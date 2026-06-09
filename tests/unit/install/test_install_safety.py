@@ -23,10 +23,21 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 import pytest
+
+# install.sh is the Unix installer; Windows ships install.ps1 instead. These
+# tests source the shell guard via ``bash``, whose availability and POSIX
+# semantics are unreliable on Windows CI runners (the validator returns a
+# generic exit code 1 rather than the documented 11/12/14 codes). Skip the
+# whole module on Windows -- the guard it exercises never runs there.
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Unix-only: install.sh safety guard is exercised via bash; Windows uses install.ps1",
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 INSTALL_SH = REPO_ROOT / "install.sh"
