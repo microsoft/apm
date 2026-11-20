@@ -620,7 +620,8 @@ def outdated(global_, verbose, parallel_checks):
             "Package",
             style="white",
             min_width=20,
-            overflow="fold" if has_replacements else "ellipsis",
+            # Fold, never clip: the name is what users copy into apm update.
+            overflow="fold",
         )
         table.add_column("Current", style="white", min_width=1 if has_replacements else 10)
         if show_wanted:
@@ -715,7 +716,6 @@ def _check_deps_with_progress(
     total = len(checkable)
 
     try:
-        from rich.console import Console
         from rich.progress import (
             BarColumn,
             Progress,
@@ -723,6 +723,8 @@ def _check_deps_with_progress(
             TaskProgressColumn,
             TextColumn,
         )
+
+        from apm_cli.utils.console import new_console
 
         # Own the Console instead of borrowing Rich's process-global singleton:
         # a caller (or a leaked test double) that poisons ``rich._console`` must
@@ -733,7 +735,7 @@ def _check_deps_with_progress(
             BarColumn(),
             TaskProgressColumn(),
             transient=True,
-            console=Console(),
+            console=new_console(),
         ) as progress:
             if parallel_checks > 0 and total > 1:
                 rows = _check_parallel(

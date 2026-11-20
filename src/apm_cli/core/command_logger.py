@@ -7,8 +7,10 @@ from apm_cli.utils.console — no new output primitives.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING
 
 from apm_cli.models.results import InstallDisposition
@@ -492,6 +494,9 @@ class InstallLogger(CommandLogger):
             cached: Whether this was a cache hit.
             ref_suffix: DEPRECATED — legacy callers still pass this.
         """
+        if ref and dep_name.endswith(f"#{ref}"):
+            # The header appends the ref itself; never print it twice.
+            dep_name = dep_name[: -len(ref) - 1]
         msg = f"  [+] {dep_name}"
         if ref_suffix:
             # Legacy path — pass-through until all callers are migrated
@@ -505,7 +510,28 @@ class InstallLogger(CommandLogger):
                 msg += f" @{sha}"
             if cached:
                 msg += " (cached)"
-        _rich_echo(msg, color="green")
+        self._emit_or_hold(partial(_rich_echo, msg, color="green"))
+
+    @contextmanager
+    def held_package_header(self) -> Iterator[list[Callable[[], None]]]:
+        """Hold one package's header lines until its integration output starts.
+
+        Install acquires every package before deploying any, so a header
+        printed at acquisition would stack above another package's tree.
+        """
+        held: list[Callable[[], None]] = []
+        self._held_header = held
+        try:
+            yield held
+        finally:
+            self._held_header = None
+
+    def _emit_or_hold(self, emit: Callable[[], None]) -> None:
+        held = getattr(self, "_held_header", None)
+        if held is None:
+            emit()
+        else:
+            held.append(emit)
 
     def download_failed(self, dep_name: str, error: str):
         """Log a download failure."""
@@ -531,13 +557,13 @@ class InstallLogger(CommandLogger):
         if not self.verbose:
             return
         type_str = f" ({token_type})" if token_type else ""
-        _rich_echo(f"    Auth: {source}{type_str}", color="dim")
+        self._emit_or_hold(partial(_rich_echo, f"    Auth: {source}{type_str}", color="dim"))
 
     def package_type_info(self, type_label: str):
         """Log detected package type (verbose only). 4-space indent."""
         if not self.verbose:
             return
-        _rich_echo(f"    Package type: {type_label}", color="dim")
+        self._emit_or_hold(partial(_rich_echo, f"    Package type: {type_label}", color="dim"))
 
     # --- Performance diagnostics (perf #1433) ---
 
@@ -934,7 +960,8 @@ class InstallLogger(CommandLogger):
         """Actionable reason for unreachable policy source."""
         return (
             f"Policy source {source} is unreachable "
-            "-- retry, check VPN/firewall, or use `--no-policy` to bypass"
+            "-- retry, check VPN/firewall, or bypass once with `--no-policy` "
+            "(install) or `APM_POLICY_DISABLE=1 apm <command>` (never export it in CI)"
         )
 
     @staticmethod
@@ -972,7 +999,8 @@ class InstallLogger(CommandLogger):
         return (
             f"Blocked by org policy at {source}{rule_part} "
             f"-- {edit}contact admin to update policy, "
-            "or use `--no-policy` for one-off bypass"
+            "or bypass once with `--no-policy` (install) or "
+            "`APM_POLICY_DISABLE=1 apm <command>` (never export it in CI)"
         )
 
     # --- Install summary ---
