@@ -75,7 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Full list of changes: https://github.com/microsoft/apm/compare/v0.39.3...v0.39.4
 ### Added
 
-- `apm install` deploys agents to Gemini CLI (`.gemini/agents/`, `~/.gemini/agents/`), writing only frontmatter Gemini accepts and skipping agents with foreign tools or models. -- by @mohitmishra786 (#4593)
+- `apm install` deploys agents to Gemini CLI (`.gemini/agents/`, `~/.gemini/agents/`), skipping with a warning any agent whose tools, model or access restrictions Gemini cannot keep. -- by @mohitmishra786 (#4593)
 
 ## [0.39.3] - 2026-12-01
 
