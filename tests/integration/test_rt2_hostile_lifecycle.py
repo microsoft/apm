@@ -628,3 +628,161 @@ def test_prune_killed_midway_converges(
     kept = sorted(p.parent.name for p in (world.project / ".claude/skills").glob("*/SKILL.md"))
     assert again.returncode == 0, _out(again)
     assert kept == ["p0-skill", "p1-skill"], kept
+
+
+# -- round 3 ---------------------------------------------------------------------
+
+
+def _same_skill_pkg(root: Path, name: str, body: str) -> None:
+    _write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\n")
+    _write(
+        root / ".apm/skills/shared-skill/SKILL.md",
+        f"---\nname: shared-skill\ndescription: from {name}\n---\n# {body}\n",
+    )
+
+
+def test_two_packages_shipping_the_same_skill_name(tmp_path: Path, apm_binary_path: Path) -> None:
+    world = _world(tmp_path, apm_binary_path)
+    _same_skill_pkg(world.project / "vendor/x", "x", "FROM-X")
+    _same_skill_pkg(world.project / "vendor/y", "y", "FROM-Y")
+    _manifest(world.project, ["./vendor/x", "./vendor/y"])
+    install = world.apm("install", expect=None)
+    skill = world.project / ".claude/skills/shared-skill/SKILL.md"
+    content = skill.read_text(encoding="utf-8") if skill.exists() else None
+    _record("collision-install", rc=install.returncode, content=content, out=_out(install))
+    if install.returncode != 0:
+        return
+    gone = world.apm("uninstall", "./vendor/x", expect=None)
+    after = skill.read_text(encoding="utf-8") if skill.exists() else None
+    _record("collision-uninstall", rc=gone.returncode, content=after, rows=_rows(world.project), out=_out(gone))
+    assert gone.returncode == 0, _out(gone)
+    assert after is not None and "FROM-Y" in after, f"y's skill lost after uninstalling x: {after!r}"
+    world.apm("install", "--frozen")
+
+
+def test_local_dependency_cycle_terminates(tmp_path: Path, apm_binary_path: Path) -> None:
+    world = _world(tmp_path, apm_binary_path)
+    _pkg(world.project / "vendor/a", "a", ("../b",))
+    _pkg(world.project / "vendor/b", "b", ("../a",))
+    _manifest(world.project, ["./vendor/a"])
+    start = time.monotonic()
+    result = world.apm("install", expect=None)
+    _record("cycle", rc=result.returncode, seconds=round(time.monotonic() - start, 1), rows=_rows(world.project), out=_out(result))
+    assert time.monotonic() - start < 120
+
+
+@pytest.mark.parametrize(
+    "spellings",
+    [("./vendor/a", "./vendor/a/"), ("./vendor/a", "./vendor/./a"), ("./vendor/a", "vendor/../vendor/a")],
+    ids=["trailing-slash", "dot", "dotdot"],
+)
+def test_one_directory_spelled_two_ways_is_one_package(
+    tmp_path: Path, apm_binary_path: Path, spellings: tuple[str, str]
+) -> None:
+    world = _world(tmp_path, apm_binary_path)
+    _pkg(world.project / "vendor/a", "a")
+    _manifest(world.project, list(spellings))
+    install = world.apm("install", expect=None)
+    rows = _rows(world.project)
+    _record("spellings-install", spellings=spellings, rc=install.returncode, rows=rows, out=_out(install))
+    if install.returncode != 0:
+        return
+    assert rows.count("a") <= 1, f"one directory got {rows.count('a')} lock rows: {rows}"
+    gone = world.apm("uninstall", spellings[1], expect=None)
+    manifest = (load_yaml(world.project / "apm.yml") or {}).get("dependencies", {}).get("apm")
+    _record("spellings-uninstall", rc=gone.returncode, manifest=manifest, rows=_rows(world.project),
+            skill=_skill(world.project, "a").exists(), out=_out(gone))
+    assert gone.returncode == 0, _out(gone)
+    frozen = world.apm("install", "--frozen", expect=None)
+    _record("spellings-frozen", rc=frozen.returncode, out=_out(frozen))
+    assert frozen.returncode == 0, _out(frozen)
+
+
+def test_subdirectory_dry_run_writes_nothing_anywhere(tmp_path: Path, apm_binary_path: Path) -> None:
+    world = _world(tmp_path, apm_binary_path)
+    _pkg(world.project / "vendor/a", "a")
+    _manifest(world.project, [])
+    sub = world.project / "src"
+    sub.mkdir()
+    before = _tree(world.project)
+    result = world.apm("install", "../vendor/a", "--dry-run", cwd=sub, expect=None)
+    after = _tree(world.project)
+    changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+    _record("subdir-dry-run", rc=result.returncode, changed=changed, out=_out(result))
+    assert changed == [], f"--dry-run from a subdirectory wrote {changed}"
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGKILL], ids=["SIGTERM", "SIGKILL"])
+@pytest.mark.parametrize("fraction", [0.2, 0.5, 0.8])
+def test_killed_install_of_a_new_package_leaves_manifest_and_lock_consistent(
+    tmp_path: Path, apm_binary_path: Path, sig: int, fraction: float
+) -> None:
+    world = _world(tmp_path, apm_binary_path)
+    deps = _many(world, 4)
+    _pkg(world.project / "vendor/new", "new", files=60)
+    world.apm("install")
+    manifest_before = (world.project / "apm.yml").read_bytes()
+    start = time.monotonic()
+    world.apm("install", "./vendor/new", "--dry-run", expect=None)
+    duration = max(time.monotonic() - start, 1.0) * 1.5
+    rc = _interrupt(world, ("install", "./vendor/new"), duration * fraction, sig)
+    declared = (load_yaml(world.project / "apm.yml") or {}).get("dependencies", {}).get("apm")
+    rows = _rows(world.project)
+    frozen = world.apm("install", "--frozen", expect=None)
+    _record("kill-add", sig=int(sig), fraction=fraction, rc=rc, declared=declared, rows=rows,
+            manifest_same=(world.project / "apm.yml").read_bytes() == manifest_before,
+            frozen=frozen.returncode, out=_out(frozen))
+    if "./vendor/new" in (declared or []) and "new" not in rows:
+        pytest.fail(f"apm.yml declares ./vendor/new but the lock has no row (rc={rc}): frozen={frozen.returncode}")
+    _converged(world, f"kill-add-{int(sig)}-{fraction}")
+    assert len(deps) == 4
+
+
+def test_two_concurrent_installs_leave_one_consistent_state(tmp_path: Path, apm_binary_path: Path) -> None:
+    world = _world(tmp_path, apm_binary_path)
+    _many(world, 6)
+    procs = [
+        subprocess.Popen((*_cmd(world), "install"), cwd=world.project, env=world.env,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        for _ in range(2)
+    ]
+    outs = [p.communicate(timeout=240)[0] for p in procs]
+    _record("concurrent", rcs=[p.returncode for p in procs], outs=[" ".join(o.split())[-400:] for o in outs])
+    _converged(world, "concurrent-converged")
+
+
+def test_uninstall_after_the_source_directory_was_deleted(tmp_path: Path, apm_binary_path: Path) -> None:
+    import shutil
+
+    world = _world(tmp_path, apm_binary_path)
+    _pkg(world.project / "vendor/a", "a")
+    _pkg(world.project / "vendor/b", "b")
+    _manifest(world.project, ["./vendor/a", "./vendor/b"])
+    world.apm("install")
+    shutil.rmtree(world.project / "vendor/a")
+    gone = world.apm("uninstall", "./vendor/a", expect=None)
+    _record("deleted-source-uninstall", rc=gone.returncode, a=_skill(world.project, "a").exists(),
+            b=_skill(world.project, "b").exists(), rows=_rows(world.project), out=_out(gone))
+    assert gone.returncode == 0, _out(gone)
+    assert not _skill(world.project, "a").exists(), "deployed files of a deleted source were kept"
+    assert _skill(world.project, "b").exists()
+    world.apm("install", "--frozen")
+
+
+def test_install_after_the_source_directory_was_deleted_keeps_state(tmp_path: Path, apm_binary_path: Path) -> None:
+    import shutil
+
+    world = _world(tmp_path, apm_binary_path)
+    _pkg(world.project / "vendor/a", "a")
+    _pkg(world.project / "vendor/b", "b")
+    _manifest(world.project, ["./vendor/a", "./vendor/b"])
+    world.apm("install")
+    lock = lock_bytes(world.project)
+    shutil.rmtree(world.project / "vendor/a")
+    result = world.apm("install", expect=None)
+    _record("deleted-source-install", rc=result.returncode, a=_skill(world.project, "a").exists(),
+            b=_skill(world.project, "b").exists(), lock_same=lock_bytes(world.project) == lock, out=_out(result))
+    assert result.returncode != 0 or _skill(world.project, "a").exists(), "a failed source silently vanished"
+    if result.returncode != 0:
+        assert lock_bytes(world.project) == lock, "a failed install changed the lock"
+        assert _skill(world.project, "a").exists() and _skill(world.project, "b").exists(), "a failed install removed files"
