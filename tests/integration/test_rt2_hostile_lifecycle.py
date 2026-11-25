@@ -504,3 +504,127 @@ def test_interrupted_pre_install_script_is_reaped_and_install_recovers(
     assert not finished, "the pre-install script outlived the interrupted install"
     (world.project / "started.txt").unlink()
     _converged(world, f"interrupt-pre-install-{int(sig)}")
+
+
+# -- round 2 ---------------------------------------------------------------------
+
+
+def test_bare_install_in_a_new_folder_under_home(tmp_path: Path, apm_binary_path: Path) -> None:
+    """`apm install` with no args in a fresh folder under HOME that holds ~/apm.yml."""
+    world = _world(tmp_path, apm_binary_path)
+    home = Path(world.env["HOME"])
+    _pkg(home / "src/pkgs/a", "a")
+    _manifest(home, ["./src/pkgs/a"])
+    (home / ".claude").mkdir(exist_ok=True)
+    newproj = home / "work/fresh"
+    newproj.mkdir(parents=True)
+    result = world.apm("install", cwd=newproj, expect=None)
+    _record(
+        "home-bare-install",
+        rc=result.returncode,
+        home_skill=_skill(home, "a").exists(),
+        home_lock=(home / "apm.lock.yaml").exists(),
+        newproj=sorted(p.name for p in newproj.iterdir()),
+        out=_out(result),
+    )
+    assert not _skill(home, "a").exists(), "bare install in a new folder deployed into ~/.claude"
+    assert not (home / "apm.lock.yaml").exists(), "bare install in a new folder wrote ~/apm.lock.yaml"
+
+
+def test_home_project_install_collides_with_user_scope(tmp_path: Path, apm_binary_path: Path) -> None:
+    """A project-scope install adopted at HOME writes the same files user scope owns."""
+    world = _world(tmp_path, apm_binary_path)
+    home = Path(world.env["HOME"])
+    _pkg(home / "src/pkgs/a", "a", body="USER")
+    user = world.apm("install", "-g", str(home / "src/pkgs/a"), cwd=home / "src", expect=None)
+    _manifest(home, [])
+    newproj = home / "work/p"
+    newproj.mkdir(parents=True)
+    proj = world.apm("install", "../../src/pkgs/a", cwd=newproj, expect=None)
+    _record(
+        "home-vs-user-scope",
+        user_rc=user.returncode,
+        proj_rc=proj.returncode,
+        user_lock=sorted(p.as_posix() for p in (home / ".apm").glob("*.lock*")),
+        home_lock=(home / "apm.lock.yaml").exists(),
+        out=_out(user) + " | " + _out(proj),
+    )
+    assert not (home / "apm.lock.yaml").exists(), "project lock written at HOME"
+
+
+def _timed_install(world: ReplayWorld) -> float:
+    start = time.monotonic()
+    world.apm("install")
+    return time.monotonic() - start
+
+
+def _reset(world: ReplayWorld) -> None:
+    import shutil
+
+    for name in ("apm.lock.yaml",):
+        (world.project / name).unlink(missing_ok=True)
+    for name in ("apm_modules", ".claude"):
+        shutil.rmtree(world.project / name, ignore_errors=True)
+    (world.project / ".claude").mkdir()
+
+
+@pytest.mark.parametrize(
+    "sig", [signal.SIGINT, signal.SIGTERM, signal.SIGKILL], ids=["SIGINT", "SIGTERM", "SIGKILL"]
+)
+@pytest.mark.parametrize("fraction", [0.15, 0.35, 0.55, 0.75, 0.9])
+def test_install_killed_at_a_fraction_of_its_runtime_recovers(
+    tmp_path: Path, apm_binary_path: Path, sig: int, fraction: float
+) -> None:
+    world = _world(tmp_path, apm_binary_path)
+    _many(world, 8)
+    duration = _timed_install(world)
+    _reset(world)
+    rc = _interrupt(world, ("install",), duration * fraction, sig)
+    _record("kill-install", sig=int(sig), fraction=fraction, duration=round(duration, 2), rc=rc)
+    _converged(world, f"kill-install-{int(sig)}-{fraction}")
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGKILL], ids=["SIGTERM", "SIGKILL"])
+@pytest.mark.parametrize("fraction", [0.3, 0.6, 0.9])
+def test_update_killed_midway_after_sources_change_recovers(
+    tmp_path: Path, apm_binary_path: Path, sig: int, fraction: float
+) -> None:
+    world = _world(tmp_path, apm_binary_path)
+    deps = _many(world, 6)
+    world.apm("install")
+    for dep in deps:
+        skill = world.project / dep / f".apm/skills/{Path(dep).name}-skill/SKILL.md"
+        skill.write_text(skill.read_text(encoding="utf-8") + "\nCHANGED\n", encoding="utf-8")
+    start = time.monotonic()
+    probe = world.apm("update", "-y", "--dry-run", expect=None)
+    duration = max(time.monotonic() - start, 1.0)
+    rc = _interrupt(world, ("update", "-y"), duration * fraction, sig)
+    _record("kill-update", sig=int(sig), fraction=fraction, rc=rc, probe=probe.returncode)
+    _converged(world, f"kill-update-{int(sig)}-{fraction}")
+    stale = [
+        Path(d).name
+        for d in deps
+        if "CHANGED" not in _skill(world.project, Path(d).name).read_text(encoding="utf-8")
+    ]
+    assert stale == [], f"converged install left stale content for {stale}"
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGKILL], ids=["SIGTERM", "SIGKILL"])
+@pytest.mark.parametrize("fraction", [0.3, 0.6])
+def test_prune_killed_midway_converges(
+    tmp_path: Path, apm_binary_path: Path, sig: int, fraction: float
+) -> None:
+    world = _world(tmp_path, apm_binary_path)
+    deps = _many(world, 6)
+    world.apm("install")
+    _manifest(world.project, deps[:2])
+    start = time.monotonic()
+    world.apm("prune", "--dry-run", expect=None)
+    duration = max(time.monotonic() - start, 1.0)
+    rc = _interrupt(world, ("prune",), duration * fraction, sig)
+    _record("kill-prune", sig=int(sig), fraction=fraction, rc=rc)
+    again = world.apm("prune", expect=None)
+    _converged(world, f"kill-prune-{int(sig)}-{fraction}")
+    kept = sorted(p.parent.name for p in (world.project / ".claude/skills").glob("*/SKILL.md"))
+    assert again.returncode == 0, _out(again)
+    assert kept == ["p0-skill", "p1-skill"], kept
