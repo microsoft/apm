@@ -183,7 +183,7 @@ jobs:
         run: |
           uv run --frozen --extra dev python -m pytest -p no:cacheprovider -q --strict-markers \
             -n 4 --dist loadgroup --durations=20 -m "not live" \
-            -rxXs -n 4 -rA tests/integration/test_rt2_hostile_lifecycle.py -k "converged or swapped or replaced_by_symlink"
+            -rxXs -n 4 -rA tests/integration/test_rt2_hostile_lifecycle.py -k "transitive or frozen_install_after or version_bump"
 
       # This job runs every required witness under tests/lifecycle outside journeys
       # (promise witnesses and the generated security, replay and machine rows), so
