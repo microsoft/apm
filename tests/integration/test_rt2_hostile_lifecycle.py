@@ -892,3 +892,83 @@ def test_prune_after_deployed_file_replaced_by_symlink_to_user_file(
     result = world.apm("prune", expect=None)
     _record("symlink-file-prune", rc=result.returncode, precious=precious.exists(), out=_out(result))
     assert precious.read_text(encoding="utf-8") == "USER DATA\n", "prune followed a symlink and deleted user data"
+
+
+# -- round 5 ---------------------------------------------------------------------
+
+
+def test_uninstalling_a_direct_dependency_that_is_also_transitive_keeps_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _world(tmp_path, apm_binary_path)
+    _pkg(world.project / "vendor/c", "c")
+    _pkg(world.project / "vendor/a", "a", ("../c",))
+    _manifest(world.project, ["./vendor/a", "./vendor/c"])
+    world.apm("install")
+    result = world.apm("uninstall", "./vendor/c", expect=None)
+    _record("direct-and-transitive", rc=result.returncode, c=_skill(world.project, "c").exists(),
+            rows=_rows(world.project), out=_out(result))
+    assert result.returncode == 0, _out(result)
+    assert _skill(world.project, "c").is_file(), "c removed while a still depends on it"
+    frozen = world.apm("install", "--frozen", expect=None)
+    audit = world.apm("audit", "--ci", "--no-policy", expect=None)
+    _record("direct-and-transitive-after", frozen=frozen.returncode, audit=audit.returncode, out=_out(audit)[-300:])
+    assert frozen.returncode == 0 and audit.returncode == 0
+
+
+def test_parent_retargets_its_transitive_to_another_directory(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _world(tmp_path, apm_binary_path)
+    _pkg(world.project / "vendor/c1", "c", body="FROM-C1")
+    _pkg(world.project / "vendor/c2", "c", body="FROM-C2")
+    _pkg(world.project / "vendor/a", "a", ("../c1",))
+    _manifest(world.project, ["./vendor/a"])
+    world.apm("install")
+    _pkg(world.project / "vendor/a", "a", ("../c2",))
+    result = world.apm("install", expect=None)
+    content = _skill(world.project, "c").read_text(encoding="utf-8") if _skill(world.project, "c").exists() else None
+    rows = _rows(world.project)
+    audit = world.apm("audit", "--ci", "--no-policy", expect=None)
+    _record("retarget-transitive", rc=result.returncode, content=content, rows=rows, audit=audit.returncode,
+            out=_out(result) + " | " + _out(audit)[-300:])
+    assert result.returncode == 0, _out(result)
+    assert content is not None and "FROM-C2" in content, f"stale transitive content: {content!r}"
+    assert rows.count("c") == 1, rows
+    assert audit.returncode == 0, _out(audit)
+
+
+def test_frozen_install_after_a_local_source_edit(tmp_path: Path, apm_binary_path: Path) -> None:
+    world = _world(tmp_path, apm_binary_path)
+    _pkg(world.project / "vendor/a", "a", body="ORIGINAL")
+    _manifest(world.project, ["./vendor/a"])
+    world.apm("install")
+    lock = lock_bytes(world.project)
+    src = world.project / "vendor/a/.apm/skills/a-skill/SKILL.md"
+    src.write_text(src.read_text(encoding="utf-8").replace("ORIGINAL", "EDITED"), encoding="utf-8")
+    frozen = world.apm("install", "--frozen", expect=None)
+    content = _skill(world.project, "a").read_text(encoding="utf-8")
+    _record("frozen-local-edit", rc=frozen.returncode, lock_same=lock_bytes(world.project) == lock,
+            content_has_edit="EDITED" in content, out=_out(frozen))
+    assert lock_bytes(world.project) == lock, "--frozen rewrote the lockfile"
+
+
+def test_local_version_bump_through_outdated_and_update(tmp_path: Path, apm_binary_path: Path) -> None:
+    world = _world(tmp_path, apm_binary_path)
+    _pkg(world.project / "vendor/a", "a", body="V1")
+    _manifest(world.project, ["./vendor/a"])
+    world.apm("install")
+    manifest = world.project / "vendor/a/apm.yml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace("1.0.0", "2.0.0"), encoding="utf-8")
+    src = world.project / "vendor/a/.apm/skills/a-skill/SKILL.md"
+    src.write_text(src.read_text(encoding="utf-8").replace("V1", "V2"), encoding="utf-8")
+    outdated = world.apm("outdated", expect=None)
+    update = world.apm("update", "-y", expect=None)
+    lock = load_yaml(world.project / "apm.lock.yaml") or {}
+    row = next((r for r in lock.get("dependencies") or [] if r.get("name") == "a"), {})
+    content = _skill(world.project, "a").read_text(encoding="utf-8")
+    _record("local-bump", outdated=outdated.returncode, update=update.returncode, version=row.get("version"),
+            v2="V2" in content, out=_out(outdated)[-300:] + " | " + _out(update)[-300:])
+    assert update.returncode == 0, _out(update)
+    assert "V2" in content, "update left the old local content deployed"
+    world.apm("install", "--frozen")
