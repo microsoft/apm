@@ -786,3 +786,109 @@ def test_install_after_the_source_directory_was_deleted_keeps_state(tmp_path: Pa
     if result.returncode != 0:
         assert lock_bytes(world.project) == lock, "a failed install changed the lock"
         assert _skill(world.project, "a").exists() and _skill(world.project, "b").exists(), "a failed install removed files"
+
+
+# -- round 4: the converged-install fast path (#5383) and link-free proof (#5382)
+
+
+def _converged_world(tmp_path: Path, apm_binary_path: Path) -> ReplayWorld:
+    world = _world(tmp_path, apm_binary_path)
+    _pkg(world.project / "vendor/a", "a", body="ORIGINAL", files=3)
+    _pkg(world.project / "vendor/b", "b", body="ORIGINAL-B")
+    _manifest(world.project, ["./vendor/a", "./vendor/b"])
+    world.apm("install")
+    world.apm("install")  # second converged install records the attested state
+    return world
+
+
+@pytest.mark.parametrize("mutation", ["edit-deployed", "delete-deployed", "delete-dir", "edit-source", "add-source-file"])
+def test_next_install_after_a_converged_install_sees_the_change(
+    tmp_path: Path, apm_binary_path: Path, mutation: str
+) -> None:
+    world = _converged_world(tmp_path, apm_binary_path)
+    skill = _skill(world.project, "a")
+    src = world.project / "vendor/a/.apm/skills/a-skill"
+    if mutation == "edit-deployed":
+        skill.write_text("HAND EDITED\n", encoding="utf-8")
+    elif mutation == "delete-deployed":
+        skill.unlink()
+    elif mutation == "delete-dir":
+        import shutil
+
+        shutil.rmtree(skill.parent)
+    elif mutation == "edit-source":
+        (src / "SKILL.md").write_text((src / "SKILL.md").read_text(encoding="utf-8").replace("ORIGINAL", "UPDATED"), encoding="utf-8")
+    else:
+        _write(src / "ref/new.md", "# brand new\n")
+    result = world.apm("install", expect=None)
+    content = skill.read_text(encoding="utf-8") if skill.exists() else None
+    new_ref = (skill.parent / "ref/new.md").exists()
+    audit = world.apm("audit", "--ci", "--no-policy", expect=None)
+    _record(f"replay-{mutation}", rc=result.returncode, content=content, new_ref=new_ref, audit=audit.returncode,
+            out=_out(result) + " | " + _out(audit)[-300:])
+    assert result.returncode == 0, _out(result)
+    if mutation == "edit-deployed":
+        # A hand edit is user content: kept and reported, or restored; never silently "up to date" with audit green.
+        assert content == "HAND EDITED\n" and audit.returncode != 0 or content != "HAND EDITED\n", "edit hidden"
+    elif mutation in ("delete-deployed", "delete-dir"):
+        assert content is not None and "ORIGINAL" in content, "deleted deployed file not restored"
+    elif mutation == "edit-source":
+        assert content is not None and "UPDATED" in content, "changed local source not redeployed"
+    else:
+        assert new_ref, "new file in local source not deployed"
+
+
+def test_converged_install_after_target_dir_swapped_for_outside_symlink(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    import shutil
+
+    world = _converged_world(tmp_path, apm_binary_path)
+    outside = world.project.parent / "outside"
+    outside.mkdir()
+    skills = world.project / ".claude/skills"
+    shutil.move(str(skills), str(outside / "skills"))
+    os.symlink(outside / "skills", skills, target_is_directory=True)
+    src = world.project / "vendor/a/.apm/skills/a-skill/SKILL.md"
+    src.write_text(src.read_text(encoding="utf-8").replace("ORIGINAL", "UPDATED"), encoding="utf-8")
+    before = _tree(outside)
+    result = world.apm("install", expect=None)
+    after = _tree(outside)
+    changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+    _record("symlink-swap-install", rc=result.returncode, outside_changed=changed, out=_out(result))
+    assert changed == [], f"install wrote outside the project through a swapped symlink: {changed}"
+
+
+def test_uninstall_after_target_dir_swapped_for_outside_symlink(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    import shutil
+
+    world = _converged_world(tmp_path, apm_binary_path)
+    outside = world.project.parent / "outside"
+    outside.mkdir()
+    skills = world.project / ".claude/skills"
+    shutil.copytree(skills, outside / "skills")
+    shutil.rmtree(skills)
+    os.symlink(outside / "skills", skills, target_is_directory=True)
+    before = _tree(outside)
+    result = world.apm("uninstall", "./vendor/a", expect=None)
+    after = _tree(outside)
+    removed = sorted(set(before) - set(after))
+    _record("symlink-swap-uninstall", rc=result.returncode, outside_removed=removed, out=_out(result))
+    assert removed == [], f"uninstall deleted files outside the project through a symlink: {removed}"
+
+
+def test_prune_after_deployed_file_replaced_by_symlink_to_user_file(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _converged_world(tmp_path, apm_binary_path)
+    precious = world.project.parent / "precious.md"
+    precious.write_text("USER DATA\n", encoding="utf-8")
+    skill = _skill(world.project, "b")
+    skill.unlink()
+    os.symlink(precious, skill)
+    _manifest(world.project, ["./vendor/a"])
+    result = world.apm("prune", expect=None)
+    _record("symlink-file-prune", rc=result.returncode, precious=precious.exists(), out=_out(result))
+    assert precious.read_text(encoding="utf-8") == "USER DATA\n", "prune followed a symlink and deleted user data"
