@@ -704,6 +704,9 @@ class JourneyRun:
             mutating=mutating,
             read_only=not mutating and not writes,
             paired={"audit": paired.result.returncode} if paired else {},
+            paired_output=(
+                {"audit": paired.result.stdout + paired.result.stderr} if paired else {}
+            ),
         )
         check_cross_cutting(before, after, command.result, model, op)
         return command

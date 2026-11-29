@@ -2667,6 +2667,7 @@ journeys:
     - x-future-vendor
     files: []
     oracles:
+    - I3
     - O1
     - O3
     - O4
@@ -2802,6 +2803,7 @@ journeys:
     - records fields this APM does not know
     files: []
     oracles:
+    - I3
     - O1
     - O3
     - O4
@@ -2947,6 +2949,7 @@ journeys:
     - x-future-vendor
     files: []
     oracles:
+    - I3
     - O1
     - O3
     - O4

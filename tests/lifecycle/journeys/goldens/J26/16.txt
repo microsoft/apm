@@ -30,3 +30,28 @@ $ apm audit --ci
 [+] Replayed 2 package(s)
 [>] Diffing scratch vs working tree...
 [+] No drift detected
+$ apm install --frozen
+[exit 2]
+--- stdout
+[>] Installing dependencies from apm.yml...
+[!] Install interrupted after <DUR>.
+--- stderr
+Usage: apm install [OPTIONS] [PACKAGES]...
+Try apm install --help' for help.
+
+Error: Multiple harnesses detected: claude, copilot
+
+APM found signals for claude, copilot but cannot decide which
+to deploy to. Pin your targets explicitly.
+
+Fix with one of:
+
+  apm install --target claude,copilot
+  apm install --target claude,copilot --dry-run   # preview first
+  apm targets                            # see all detected harnesses
+
+Or declare in apm.yml:
+
+  targets:
+    - claude
+    - copilot

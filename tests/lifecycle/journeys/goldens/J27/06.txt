@@ -8,3 +8,14 @@ Upgrade, then retry:
   apm self-update                            (installer script)
   brew upgrade apm                           (Homebrew)
   python3 -m pip install --upgrade apm-cli   (pip)
+$ apm install --frozen
+[exit 0]
+--- stdout
+[>] Installing dependencies from apm.yml...
+[i] Targets: claude, copilot  (source: apm.yml)
+  [+] acme/bot-kit #v1.0.0 @<SHA8> (cached)
+  |-- (files unchanged)
+
+[i] No changes -- install state already up to date in <DUR>.
+[i] Deployed files verified against apm.lock.yaml.
+--- stderr

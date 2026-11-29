@@ -114,8 +114,9 @@ steps:
     forbidden_lines: [x-future-entry, x-future-vendor]
     note: >-
       acme/live-kit's row did not move, so it keeps a field this APM does not know and
-      audit --ci refuses to certify it (ruling D1, a designed I3 divergence: --frozen
-      verifies bytes, audit --ci certifies fields). x- vendor keys are never named.
+      audit --ci refuses to certify it while install --frozen passes: designed I3-X2
+      (ruling D1; --frozen verifies install state, audit --ci certifies content; remedy
+      'apm self-update'). x- vendor keys are never named.
   - n: 9
     run: [apm install --frozen]
     exit: 0
@@ -202,7 +203,11 @@ steps:
       - P-COMPAT-recorded-target-fallback
     files: []
     forbidden_lines: ["records fields this APM does not know"]
-    note: both rows moved under --update, so no field this APM does not know is left to certify
+    note: >-
+      both rows moved under --update, so no field is left to certify. The paired
+      install --frozen in this same checkout sees both deployed harness dirs and exits 2:
+      designed I3-X3 (promise 6; remedy: declare targets: in apm.yml). A fresh clone
+      falls back again and passes (step 15).
   - n: 17
     run: ["apm install --frozen --target claude,copilot"]
     exit: 0

@@ -83,7 +83,9 @@ steps:
     files: []
     key_lines: ["records fields this APM does not know: dependencies[].future_dep_field"]
     forbidden_lines: [x-future-entry, x-future-vendor]
-    note: B's rewrite kept A's field under B's stamp; D1 refuses it whatever the stamp
+    note: >-
+      B's rewrite kept A's field under B's stamp; audit --ci refuses it whatever the
+      stamp while install --frozen passes: designed I3-X2 (ruling D1; remedy 'apm self-update')
   - n: 7
     edit:
       - lockfile: apm.lock.yaml
