@@ -217,5 +217,5 @@ def test_newer_generator_lockfile_runs_through_every_writer_scope(
             _ok(cwd, world.environment, *args)
         assert recorder.declared == [writer], (args, recorder.declared)
         assert _persisted(writes) in (None, 0, 1), (writer, writes)
-        if path.read_bytes() != stamped:
-            assert load_yaml(path)["apm_version"] != "99.0.0", writer
+        # Durable state: untouched, or rewritten with the running APM's stamp.
+        assert path.read_bytes() == stamped or load_yaml(path)["apm_version"] != "99.0.0", writer

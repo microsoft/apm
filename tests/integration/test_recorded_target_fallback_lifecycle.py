@@ -16,7 +16,9 @@ from pathlib import Path
 import pytest
 
 from tests.integration._lockfile_compat_kit import (
+    UNREADABLE,
     CompatProject,
+    assert_no_move_aside,
     changed,
     collapsed,
     evidence,
@@ -154,3 +156,19 @@ def test_declared_and_detected_targets_win_first(
     assert "recorded in apm.lock.yaml" not in collapsed(result.stdout + result.stderr)
     expected = "copilot" if winner == "declared" else "claude"
     assert f"Targets: {expected} (source: " in collapsed(result.stdout), evidence(result)
+
+
+@pytest.mark.parametrize("case", ["unsupported-version", "unknown-kind"])
+def test_fallback_on_an_unreadable_lockfile_exits_one(
+    tmp_path: Path, apm_binary_path: Path, case: str
+) -> None:
+    """Security fold 6: the fallback never trusts a lockfile it cannot read."""
+    project = _clean_checkout(tmp_path, apm_binary_path)
+    project.edit_lock(UNREADABLE[case])
+    before = project.tree()
+
+    result = project.run("install")
+    assert result.returncode == 1, evidence(result)
+    assert "using targets recorded in apm.lock.yaml" not in collapsed(result.stdout + result.stderr)
+    assert_no_move_aside(result)
+    assert not changed(before, project.tree())

@@ -11,6 +11,7 @@ deployment ``kind`` or enum value) is still refused before any byte changes.
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -291,14 +292,15 @@ def test_user_scope_lockfile_follows_the_format(tmp_path: Path, apm_binary_path:
     assert TOP_FIELD not in data
     assert DEP_FIELD not in dep_row(data, "pkg")
 
-    project.edit_lock(UNREADABLE["unsupported-version"], user_lock)
-    before = project.tree()
-    for args in (("install", "-g"), ("update", "-g", "--yes"), ("uninstall", "-g", "pkg")):
-        result = project.run(*args)
-        assert result.returncode == 1, evidence(result)
-        assert "Unsupported lockfile version '5'" in collapsed(result.stdout + result.stderr)
-        assert_no_move_aside(result)
-    assert project.tree() == before
+    readable = user_lock.read_text("utf-8")
+    for case, edit in sorted(UNREADABLE.items()):
+        user_lock.write_text(edit(readable), encoding="utf-8")
+        before = project.tree()
+        for args in (("install", "-g"), ("update", "-g", "--yes"), ("uninstall", "-g", "pkg")):
+            result = project.run(*args)
+            assert result.returncode == 1, (case, evidence(result))
+            assert_no_move_aside(result)
+            assert not changed(before, project.tree()), (case, args)
 
 
 # (prepare, args, graph changes, row of ``other`` moved)
@@ -402,14 +404,17 @@ def test_moved_git_dependency_drops_only_its_own_unknown_fields(
 
 
 # Mutating commands only: ``--dry-run`` previews without parsing every row.
+# Every mutating entry point (#5549 security fold 2). The project uses git
+# dependencies because ``apm pack`` refuses local paths.
 _FORMAT_WRITERS = (
     ("install",),
     ("install", "--frozen"),
     ("update", "--yes"),
-    ("uninstall", "../other"),
+    ("uninstall", "test/other"),
     ("prune",),
     ("lock",),
     ("deps", "update"),
+    ("compile",),
     ("install", "--mcp", "foo", "--", "echo", "hi"),
     ("pack",),
 )
@@ -420,21 +425,55 @@ def test_unreadable_lockfile_refuses_every_writer_unchanged(
     tmp_path: Path, apm_binary_path: Path, case: str
 ) -> None:
     """T3: what this APM cannot read is refused before any byte changes."""
-    project = CompatProject(tmp_path, apm_binary_path)
+    project = CompatProject(tmp_path, apm_binary_path, git=True)
     project.seed()
-    project.edit_package("pkg")
+    side_doors = (("unpack", project.bundle("apm")), ("install", project.bundle("plugin")))
     project.edit_lock(UNREADABLE[case])
     before = project.tree()
 
-    for args in _FORMAT_WRITERS:
+    for args in (*_FORMAT_WRITERS, *side_doors):
         result = project.run(*args)
         assert result.returncode == 1, evidence(result)
         assert_no_move_aside(result)
         assert not changed(before, project.tree()), (case, args)
-    if case == "unsupported-version":
-        output = collapsed(result.stdout + result.stderr)
-        assert "Unsupported lockfile version '5'" in output
-        assert "apm self-update" in output
+        if case == "unsupported-version":
+            output = collapsed(result.stdout + result.stderr)
+            assert "Unsupported lockfile version '5'" in output, evidence(result)
+            assert "apm self-update" in output, evidence(result)
+
+
+_PRE_COMPILE = (
+    "lifecycle:\n"
+    "  pre-compile:\n"
+    "    - type: command\n"
+    '      bash: "echo fired >> pre-compile.fired"\n'
+)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="bash lifecycle command")
+@pytest.mark.parametrize("case", ["unsupported-version", "unknown-kind", "unknown-exec-status"])
+def test_compile_refuses_before_its_pre_compile_scripts_run(
+    tmp_path: Path, apm_binary_path: Path, case: str
+) -> None:
+    """Security fold 2: no side effect, not even a trusted script, before the refusal."""
+    project = CompatProject(tmp_path, apm_binary_path)
+    project.extra_manifest = _PRE_COMPILE
+    project.write_manifest()
+    project.seed()
+    trusted = project.run("lifecycle", "trust")
+    assert trusted.returncode == 0, evidence(trusted)
+    marker = project.root / "pre-compile.fired"
+    control = project.run("compile")
+    assert control.returncode == 0, evidence(control)
+    assert marker.is_file(), evidence(control)
+    marker.unlink()
+    project.edit_lock(UNREADABLE[case])
+    before = project.tree()
+
+    result = project.run("compile")
+    assert result.returncode == 1, evidence(result)
+    assert not marker.exists(), evidence(result)
+    assert not changed(before, project.tree())
 
 
 @pytest.mark.parametrize("stamp", ["0.39.1", "newer"])
@@ -511,3 +550,23 @@ def test_fresh_bundle_install_stamps_the_running_cli(tmp_path: Path, apm_binary_
     world.apm("install", str(bundle), NO_POLICY)
     stamp = re.search(r"(?m)^apm_version: (.*)$", world.lock_bytes().decode())
     assert stamp is not None and stamp.group(1) == current
+
+
+def test_display_reader_warns_once_on_a_newer_lockfile_without_dependencies(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Security fold 7: an empty newer lockfile still gets its one ``[!]`` line."""
+    project = CompatProject(tmp_path, apm_binary_path, packages=("pkg",))
+    project.seed()
+    running = project.stamped()
+    newer = project.newer()
+    project.undeclare("pkg")
+    project.lock.write_text(
+        f"lockfile_version: '4'\napm_version: {newer}\ndependencies: []\n", encoding="utf-8"
+    )
+    before = project.lock.read_bytes()
+
+    result = project.run("deps", "list")
+    assert result.returncode == 0, evidence(result)
+    assert_newer_warning_once(result, newer, running)
+    assert project.lock.read_bytes() == before

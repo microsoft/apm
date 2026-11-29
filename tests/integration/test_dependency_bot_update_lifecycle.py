@@ -20,6 +20,7 @@ Bot facts (pinned sources in the #5549 design notes, specialists/04-bots.md):
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -146,8 +147,8 @@ class BotWorld:
         return actor.root / "repo"
 
     # -- the author's committed project ------------------------------------
-    def author_commit(self) -> tuple[str, str]:
-        """Install, age the lockfile to a newer APM with unknown fields, commit."""
+    def author_commit(self, *, unknown: bool = True) -> tuple[str, str]:
+        """Install, age the lockfile to a newer APM (with unknown fields), commit."""
         manifest: dict[str, object] = {"name": "proj", "version": "1.0.0"}
         if self.declared:
             manifest["targets"] = TARGETS.split(",")
@@ -163,10 +164,12 @@ class BotWorld:
         running = str(data["apm_version"])
         newer = f"{int(running.split('.', 1)[0]) + 1}.0.0"
         data["apm_version"] = newer
-        data[TOP_FIELD] = {"kept": True}
-        data[VENDOR_FIELD] = "vendor"
-        for row in data["dependencies"]:
-            row[DEP_FIELD] = f"dep:{row['repo_url']}"
+        self.unknown = unknown
+        if unknown:
+            data[TOP_FIELD] = {"kept": True}
+            data[VENDOR_FIELD] = "vendor"
+            for row in data["dependencies"]:
+                row[DEP_FIELD] = f"dep:{row['repo_url']}"
         dump_yaml(data, lock)
         env = self.author.env
         _git(self.repo, env, "init", "-q", "--initial-branch=main")
@@ -193,7 +196,15 @@ class BotWorld:
                 frozen.stdout + frozen.stderr
             )
         audit = self.apm(consumer, repo, "audit", "--ci")
-        assert audit.returncode == 0, evidence(audit)
+        if self.unknown:
+            # Security fold 1 (D1): fields this APM does not know are never
+            # certified, whatever the stamp; ``x-`` keys never count.
+            assert audit.returncode == 1, evidence(audit)
+            named = collapsed(audit.stdout + audit.stderr)
+            assert f"dependencies[].{DEP_FIELD}" in named, evidence(audit)
+            assert VENDOR_FIELD not in named, evidence(audit)
+        else:
+            assert audit.returncode == 0, evidence(audit)
         converged = _tree(repo)
         again = self.apm(consumer, repo, "install", "--frozen", "--target", TARGETS)
         assert again.returncode == 0, evidence(again)
@@ -217,13 +228,16 @@ def _assert_bot_result(
     lock = load_yaml(repo / "apm.lock.yaml")
     # CEO ruling D2: a rewrite records the running APM.
     assert lock["apm_version"] == running
-    assert lock[VENDOR_FIELD] == "vendor"
-    # Lead ruling 5549-toplevel-unknowns: a moved row drops graph-derived keys.
-    assert TOP_FIELD not in lock
     rows = {row["repo_url"]: row for row in lock["dependencies"]}
     kept = "test/beta" if moved == "test/alpha" else "test/alpha"
     assert DEP_FIELD not in rows[moved]
-    assert rows[kept][DEP_FIELD] == f"dep:{kept}"
+    # Lead ruling 5549-toplevel-unknowns: a moved row drops graph-derived keys.
+    assert TOP_FIELD not in lock
+    if world.unknown:
+        assert lock[VENDOR_FIELD] == "vendor"
+        assert rows[kept][DEP_FIELD] == f"dep:{kept}"
+    else:
+        assert VENDOR_FIELD not in lock and DEP_FIELD not in rows[kept]
     changed = world.changed_paths(repo, actor)
     # The bot writes only its declared set (I5): manifest, lockfile, deployed files.
     allowed = {"apm.yml", "apm.lock.yaml"} | _deployed_paths(lock)
@@ -273,13 +287,14 @@ _BOT_RUNS = {
 }
 
 
+@pytest.mark.parametrize("fields", ["stamp-only", "unknown-fields"])
 @pytest.mark.parametrize("run", sorted(_BOT_RUNS))
 def test_bot_update_is_verified_by_a_fresh_clone(
-    tmp_path: Path, apm_binary_path: Path, run: str
+    tmp_path: Path, apm_binary_path: Path, run: str, fields: str
 ) -> None:
     args, declared, ignored, change = _BOT_RUNS[run]
     world = BotWorld(tmp_path, apm_binary_path, declared=declared, ignored=ignored)
-    running, newer = world.author_commit()
+    running, newer = world.author_commit(unknown=fields == "unknown-fields")
     if change == "bump":
         world.release_alpha()
     else:
@@ -292,6 +307,11 @@ def test_bot_update_is_verified_by_a_fresh_clone(
         manifest.write_text(
             manifest.read_text("utf-8").replace(ALPHA_OLD, ALPHA_NEW), encoding="utf-8"
         )
+    if run.startswith("dependabot"):
+        # #16792 reads target names from stdout first; it must stay pure JSON.
+        listed = world.apm(bot, repo, "targets", "--json", "--all")
+        assert listed.returncode == 0, evidence(listed)
+        json.loads(listed.stdout)
     result = world.apm(bot, repo, *args)
     moved = "test/alpha" if change == "bump" else "test/beta"
     _assert_bot_result(world, bot, repo, result, newer, running, moved=moved)

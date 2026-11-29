@@ -143,6 +143,7 @@ class CompatProject:
         self.root.mkdir()
         self.targets = targets
         self.packages = list(packages)
+        self.extra_manifest = ""
         self.write_manifest()
         self.lock = self.root / LOCK
 
@@ -157,7 +158,9 @@ class CompatProject:
                 f"    - test/{name}" if self.git else f"    - path: ../{name}"
                 for name in self.packages
             ]
-        (self.root / "apm.yml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        (self.root / "apm.yml").write_text(
+            "\n".join(lines) + "\n" + self.extra_manifest, encoding="utf-8"
+        )
 
     def declare(self, name: str) -> None:
         if not (self.work / name).exists():
@@ -181,6 +184,13 @@ class CompatProject:
             cwd=cwd or self.root,
             env={**self.env, **(env or {})},
         )
+
+    def bundle(self, fmt: str) -> str:
+        """Pack this project as a *fmt* bundle outside the project; return its path."""
+        out = self.work / f"bundle-{fmt}"
+        result = self.run("pack", "--format", fmt, "-o", str(out))
+        assert result.returncode == 0, evidence(result)
+        return str(next(iter(sorted(out.iterdir()))))
 
     def seed(self, *args: str) -> None:
         seeded = self.run("install", *args)
