@@ -245,9 +245,28 @@ def check_current_cli(project_root: Path, *, command: str, readable: bool = True
     lockfile = resolve_lockfile_path_for_read(Path(project_root), read_only=True)
     scalars = _checked_scalars(lockfile, action=f"run '{command}' on", before_mutation=True)
     _warn_for_scalars(lockfile, scalars)
+    if readable:
+        _refuse_conflicted(lockfile)
     if readable and scalars is not None:
         _refuse_newer_format(lockfile, scalars, action=f"run '{command}' on")
     return project_root
+
+
+def _refuse_conflicted(path: Path) -> None:
+    """Raise :class:`LockfileGeneratorError` when *path* holds git conflict markers.
+
+    A structured fail-closed refusal with its own remedy; any other read error
+    is left to the command, as before #5549.
+    """
+    from .lockfile import LockfileConflictError, has_conflict_markers
+
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return
+    if has_conflict_markers(text):
+        error = LockfileConflictError(path)
+        raise LockfileGeneratorError(str(error)) from error
 
 
 def _warn_for_scalars(lockfile: Path, scalars: dict[str, list[str | None]] | None) -> None:
