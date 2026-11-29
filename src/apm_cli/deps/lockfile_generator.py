@@ -172,8 +172,8 @@ def _newer_value(path: Path) -> tuple[str, str] | None:
     """Return ``(reason, remedy)`` when *path* records a value only a newer APM knows.
 
     The write backstop's last check (#5549): ``LockFile.write`` must not treat
-    a lockfile with an unknown deployment ``kind``, ``exec_status`` or
-    ``host_type`` as missing and overwrite it. The parse is memoized by text.
+    a lockfile with an unknown deployment ``kind``, ``exec_status``,
+    ``host_type`` or ``exec_allowed_types`` value as missing and overwrite it. The parse is memoized by text.
     """
     from ..core.deployment_state import LocatorKind
     from .lockfile import _normalize_exec_status, _normalize_lockfile_host_type
@@ -190,9 +190,17 @@ def _newer_value(path: Path) -> tuple[str, str] | None:
         kind = row.get("kind") if isinstance(row, dict) else None
         if isinstance(kind, str) and kind not in kinds:
             return f"its deployment kind {kind!r} is unknown to this APM", _UPGRADE_HINT
+    from ..security.executables import ALL_EXEC_TYPES
+
     for row in data.get("dependencies") or ():
         if not isinstance(row, dict):
             continue
+        allowed = row.get("exec_allowed_types")
+        for item in allowed if isinstance(allowed, list) else ():
+            if isinstance(item, str) and item not in ALL_EXEC_TYPES:
+                return f"its exec_allowed_types value {item!r} is unknown to this APM", (
+                    _UPGRADE_HINT
+                )
         try:
             _normalize_exec_status(row.get("exec_status"))
             _normalize_lockfile_host_type(row.get("host_type"))

@@ -83,6 +83,9 @@ def test_frozen_scoped_lockfile_selection_is_read_only(
 def test_frozen_recovery_names_no_frozen(reasons: list[str]) -> None:
     tip = frozen_install_tip(FrozenInstallError("Cannot replay", reasons=reasons))
     # With CI set plain `apm install` is frozen again, so the tip names --no-frozen (#5549).
-    assert tip == "Tip: Run 'apm install --no-frozen' to resolve and update apm.lock.yaml."
+    assert tip == (
+        "Tip: Run 'apm install --no-frozen' to resolve and update apm.lock.yaml "
+        "(keeping --root DIR or --global if specified)."
+    )
     assert "apm update" not in tip
     assert "apm outdated" not in tip

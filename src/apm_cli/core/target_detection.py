@@ -1303,6 +1303,8 @@ def _read_recorded_targets(path: Path) -> tuple[str, ...]:
     recorded = DeploymentLedgerCodec.recorded_target_names(
         lock, scope="project", supported_targets=names - _NON_HARNESS_LEDGER_TARGETS
     )
+    # Validated like --target: a recorded alias such as "vscode" selects "copilot".
+    recorded = tuple(sorted(dict.fromkeys(canonical_target_token(t) for t in recorded)))
     _validate_canonical_v2(list(recorded))
     return recorded
 

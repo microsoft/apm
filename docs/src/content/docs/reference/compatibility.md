@@ -28,11 +28,14 @@ From APM 0.39.2:
    [!] apm.lock.yaml was written by APM 0.40.0, newer than this APM 0.39.2. Its format (lockfile_version 4) is supported, so APM continues and keeps fields it does not know. Upgrade when convenient: apm self-update
    ```
 
-3. **Unknown fields survive.** When APM rewrites the file, it keeps every
-   field it does not recognise: at the top level, in dependency rows and in
-   deployment rows. The one exception is a row whose `resolved_commit` or
-   `content_hash` changed: its unknown fields described the old content, so
-   they are dropped.
+3. **Unknown fields survive.** When APM rewrites the file, it keeps the
+   fields it does not recognise: at the top level, in dependency rows and in
+   deployment rows. Fields that may describe old content are dropped:
+   - a dependency row's, when its `resolved_commit`, `resolved_hash`,
+     `version`, `content_hash` or `source_digest` changed;
+   - a deployment row's, when its `content_hash` or owner changed;
+   - top-level fields, when a dependency was added, removed or changed.
+     Vendor `x-*` keys at the top level are always kept.
 4. **Anything unsafe to ignore is refused.** An unsupported
    `lockfile_version`, an unknown deployment `kind`, an unknown value in a
    known field (such as `exec_status` or `host_type`), or a duplicated

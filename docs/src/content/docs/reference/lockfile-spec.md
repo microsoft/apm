@@ -560,8 +560,8 @@ documented under [`apm prune`](../cli/prune/#canonical-deployment-ownership).
 - Version `"4"` keeps every earlier field and changes only how `content_hash` is computed (hash framing hardening). APM 0.37 verifies a version `"1"` to `"3"` lockfile as written. A writable `apm install` records `"4"` once every package re-hashes from verified bytes; otherwise the version stays and `--verbose` names the package to reinstall. `apm install --frozen`, `apm audit` and read-only commands never promote or rewrite it. APM 0.36 and earlier refuse version `"4"`, so update CI to APM 0.37 before committing a lockfile it wrote.
 - APM additively extends entries within each version - new optional fields
   may appear without bumping the version. Older APM clients keep unknown
-  fields when they rewrite the file, except on a row whose `resolved_commit`
-  or `content_hash` changed.
+  fields when they rewrite the file, except fields that may describe old
+  content; see [Compatibility](../compatibility/) for the exact rule.
 - Breaking changes (renames, removals, semantic shifts) require bumping
   `lockfile_version`. APM refuses an unsupported lockfile format before
   changing any file and tells the user to upgrade. See

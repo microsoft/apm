@@ -70,6 +70,17 @@ def test_no_harness_uses_recorded_targets_and_says_so_once(
     assert "No harness detected" not in captured.out
 
 
+def test_recorded_alias_resolves_to_its_canonical_target(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_lock(tmp_path, [("vscode", "project"), ("copilot", "project"), ("claude", "project")])
+
+    resolved = resolve_targets(tmp_path)
+
+    assert resolved.targets == ["claude", "copilot"]
+    assert capsys.readouterr().err.count(NOTICE) == 1
+
+
 @pytest.mark.parametrize(
     ("kwargs", "marker", "expected", "source"),
     [

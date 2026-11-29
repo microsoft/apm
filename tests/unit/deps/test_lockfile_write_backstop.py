@@ -39,3 +39,22 @@ def test_write_backstop_refuses_an_unknown_deployment_kind_without_a_prior_read(
         LockFile(mcp_servers=["new"]).write(path)
     assert "aside" not in str(exc.value).lower()
     assert path.read_bytes() == before
+
+
+_UNKNOWN_EXEC_TYPE = """lockfile_version: '1'
+apm_version: 9.9.9
+dependencies:
+- repo_url: https://github.com/o/r
+  resolved_commit: abc
+  exec_allowed_types: [future-exec-type]
+"""
+
+
+def test_write_backstop_refuses_an_unknown_exec_allowed_type(tmp_path: Path):
+    """An executable type a newer APM added is a clean refusal, not a raw ValueError."""
+    path = tmp_path / "apm.lock.yaml"
+    path.write_text(_UNKNOWN_EXEC_TYPE, encoding="utf-8")
+    before = path.read_bytes()
+    with pytest.raises(LockfileGeneratorError, match="future-exec-type"):
+        LockFile().write(path)
+    assert path.read_bytes() == before

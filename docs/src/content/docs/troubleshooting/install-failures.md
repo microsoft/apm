@@ -270,8 +270,9 @@ newer than this APM 0.39.1. ...
 Upgrade those installs to 0.39.2 or later (`apm self-update`,
 `brew upgrade apm`, or `python3 -m pip install --upgrade apm-cli`), CI and
 update bots first. A lockfile whose `apm_version` or `lockfile_version`
-appears twice, or whose `apm_version` is not a valid APM version, is refused:
-restore it from version control. See [Compatibility](../../reference/compatibility/).
+appears twice is refused: restore it from version control. From 0.39.2, an
+`apm_version` that is not a valid APM version only warns; the next rewrite
+stamps the running APM. See [Compatibility](../../reference/compatibility/).
 
 `apm install <bundle>` warns, but still installs, when the bundle's embedded
 `apm.lock.yaml` was written by a newer APM; the warning names both versions.

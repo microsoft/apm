@@ -1265,7 +1265,7 @@ _KEEP_SCOPE = "keeping --root DIR or --global if specified"
 FROZEN_LOCK_STATE_DRIFT = _entry(
     "frozen-lock-state-drift",
     "apm install --no-frozen",
-    "resolve and update apm.lock.yaml",
+    f"resolve and update apm.lock.yaml ({_KEEP_SCOPE})",
 )
 FROZEN_SELECTIONS_CHANGED = _entry(
     "frozen-selections-changed",
