@@ -468,10 +468,7 @@ def split_mcp_claims(
     keeps an unhealed claim). A lock written before 0.37 is also translated by
     version: its ``vscode`` claims and its ``copilot`` claims not settled in
     ``.mcp.json`` (fingerprint matching the entry there) name the retired
-    files. In a lock stamped later, a ``copilot`` claim whose recorded
-    fingerprint is the ``.github/mcp.json`` entry's names that file: no 0.37+
-    APM writes it, so the lock's own evidence decides, not a newer stamp
-    (#5549). Any other claim is live.
+    files. In a newer lock any other claim is live.
     """
     if user_scope:
         return RetiredMcpClaims({}, {})
@@ -510,18 +507,7 @@ def split_mcp_claims(
     )
     moved = set(kept)
     moved_unrecorded: set[str] = set()
-    predates = lock_predates_root_mcp_json(apm_version)
-    if not predates:
-        retired_copilot = entries.get("copilot", {})
-        proven = {
-            name
-            for name in candidates
-            if name in retired_copilot and live.get(name) == mcp_native_hash(retired_copilot[name])
-        }
-        names["copilot"] |= proven
-        hashes["copilot"].update({name: live[name] for name in proven})
-        moved |= proven
-    if predates:
+    if lock_predates_root_mcp_json(apm_version):
         names["copilot"] |= candidates
         hashes["copilot"].update({name: live[name] for name in candidates if name in live})
         moved |= candidates
