@@ -42,6 +42,7 @@ from tests.integration._lockfile_compat_kit import (
     deploy_rows,
     durable_project_files,
     evidence,
+    newer_warnings,
     normalized,
 )
 
@@ -95,8 +96,12 @@ def _args(command: str, project: CompatProject) -> tuple[str, ...]:
     return tuple(spec(project)) if callable(spec) else tuple(spec)
 
 
+# ``apm pack`` refuses local path dependencies, so the bundle commands use git ones.
+_GIT = frozenset({"pack", "unpack"})
+
+
 def _project(tmp_path: Path, apm_binary_path: Path, command: str, label: str) -> CompatProject:
-    project = CompatProject(tmp_path / label, apm_binary_path)
+    project = CompatProject(tmp_path / label, apm_binary_path, git=command in _GIT)
     project.seed()
     prepare = _COMMANDS[command][1]
     if prepare is not None:
@@ -151,8 +156,10 @@ def test_unknown_fields_survive_and_newer_ones_block_audit_ci(
 
     result = project.run(*_args(command, project))
     output = collapsed(result.stdout + result.stderr)
-    if stamp == "newer":
+    if stamp == "newer" and command != "audit-ci":
         assert_newer_warning_once(result, newer, running)
+    elif stamp == "newer":
+        assert newer_warnings(result) == [(newer, running)], evidence(result)
     else:
         assert_no_newer_warning(result)
     if command == "audit-ci" and stamp == "newer":
@@ -175,6 +182,18 @@ def test_unknown_fields_survive_and_newer_ones_block_audit_ci(
 
 
 _READ_AND_WRITE = tuple(sorted(_COMMANDS))
+# Display-only readers keep their v0.39.1 exit codes (a patch changes none):
+# ``deps list``/``deps tree`` degrade to an empty view; the others fail on a
+# lockfile they cannot parse. A duplicated format key parses, so they show it.
+_DISPLAY = frozenset({"deps-list", "deps-tree", "deps-why", "lock-export", "outdated"})
+
+
+def _unreadable_exit(command: str, case: str) -> int:
+    if command in {"deps-list", "deps-tree"}:
+        return 0
+    if command in _DISPLAY and case == "duplicate-lockfile-version":
+        return 0
+    return 1
 
 
 @pytest.mark.parametrize(
@@ -184,16 +203,25 @@ _READ_AND_WRITE = tuple(sorted(_COMMANDS))
 def test_unreadable_lockfile_fails_every_command_unchanged(
     tmp_path: Path, apm_binary_path: Path, case: str
 ) -> None:
-    """(iv): exit 1, nothing written, no advice to move the lockfile aside."""
-    project = CompatProject(tmp_path, apm_binary_path)
-    project.seed()
-    _bundle(project)
-    project.undeclare("other")
-    project.edit_lock(UNREADABLE[case])
-    before = project.tree()
+    """(iv): writers and certifiers exit 1; nothing is written; no move-aside advice.
+
+    On v0.39.1 an unsupported version advised moving the lockfile aside, and a
+    duplicated ``lockfile_version`` was accepted (``pack`` and ``uninstall``
+    rewrote files).
+    """
+    projects = {}
+    for git in (False, True):
+        project = CompatProject(tmp_path / f"git-{git}", apm_binary_path, git=git)
+        project.seed()
+        if git:
+            _bundle(project)
+        project.edit_lock(UNREADABLE[case])
+        projects[git] = project
 
     for command in _READ_AND_WRITE:
+        project = projects[command in _GIT]
+        before = project.tree()
         result = project.run(*_args(command, project))
-        assert result.returncode == 1, (command, evidence(result))
+        assert result.returncode == _unreadable_exit(command, case), (command, evidence(result))
         assert_no_move_aside(result)
         assert not changed(before, project.tree()), (case, command)

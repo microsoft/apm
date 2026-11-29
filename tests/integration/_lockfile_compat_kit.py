@@ -110,11 +110,26 @@ class CompatProject:
         packages: tuple[str, ...] = ("pkg", "other"),
         targets: tuple[str, ...] | None = ("copilot",),
         env: Mapping[str, str] | None = None,
+        git: bool = False,
     ) -> None:
         self.isolated = IsolatedApmEnvironment.create(
             tmp_path.resolve() / "isolated", base_env=dict(os.environ)
         )
+        self.git = git
         self.env = self.isolated.subprocess_env()
+        if git:
+            # ``apm pack`` refuses local path dependencies: serve packages from
+            # local bare repos behind https://github.com/test/<name>.
+            from tests.utils.local_git_repository import LocalGitRepositoryFactory
+
+            factory = LocalGitRepositoryFactory(self.isolated.repository_root, env=self.env)
+            routes = []
+            for name in packages:
+                source = write_package(self.isolated.package_root / name, name)
+                repository = factory.create(name, source_tree=source)
+                factory.commit(repository, message=f"publish {name}")
+                routes.append((repository, f"https://github.com/test/{name}.git"))
+            self.env = factory.url_rewrite_subprocess_env_many(routes)
         # Plain ``apm install`` is frozen under CI (install/service.py); tests opt in.
         self.env.pop("CI", None)
         self.env["COLUMNS"] = "1000"
@@ -138,7 +153,10 @@ class CompatProject:
             lines.append(f"targets: [{', '.join(self.targets)}]")
         if self.packages:
             lines += ["dependencies:", "  apm:"]
-            lines += [f"    - path: ../{name}" for name in self.packages]
+            lines += [
+                f"    - test/{name}" if self.git else f"    - path: ../{name}"
+                for name in self.packages
+            ]
         (self.root / "apm.yml").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def declare(self, name: str) -> None:
@@ -228,7 +246,13 @@ def dep_row(data: Mapping, name: str) -> dict:
 
 
 def deploy_rows(data: Mapping, owner: str) -> list[dict]:
-    rows = [row for row in data.get("deployments") or [] if row.get("active_owner") == owner]
+    """Deployment rows of the package *owner* names (``../pkg``, ``test/pkg`` or ``pkg``)."""
+    name = owner.rsplit("/", 1)[-1]
+    rows = [
+        row
+        for row in data.get("deployments") or []
+        if str(row.get("active_owner", "")).rsplit("/", 1)[-1] == name
+    ]
     assert rows, (owner, data.get("deployments"))
     return rows
 
@@ -250,12 +274,17 @@ def _unknown_kind(text: str) -> str:
     return text.replace("kind: project-relative", "kind: future-kind", 1)
 
 
-def _unknown_exec_status(text: str) -> str:
-    return re.sub(r"(?m)^(  source: local)$", r"\1\n  exec_status: future-status", text, count=1)
+def _row_field(key: str, value: str) -> Callable[[str], str]:
+    def edit(text: str) -> str:
+        edited = re.sub(r"(?m)^(- repo_url: .*)$", rf"\1\n  {key}: {value}", text, count=1)
+        assert edited != text, text
+        return edited
+
+    return edit
 
 
-def _unknown_host_type(text: str) -> str:
-    return re.sub(r"(?m)^(  source: local)$", r"\1\n  host_type: future-host", text, count=1)
+_unknown_exec_status = _row_field("exec_status", "future-status")
+_unknown_host_type = _row_field("host_type", "future-host")
 
 
 UNREADABLE: Mapping[str, Callable[[str], str]] = {
