@@ -290,7 +290,12 @@ def _pure_top_level(
         if isinstance(key_node, yaml.ScalarNode) and key_node.value == "apm_version":
             scalar = isinstance(value_node, yaml.ScalarNode)
             null = scalar and value_node.tag == "tag:yaml.org,2002:null"
-            values.append(value_node.value if scalar and not null else None)
+            if not scalar:
+                # A sequence or mapping is reported as its source text (#5549).
+                start, end = value_node.start_mark.index, value_node.end_mark.index
+                values.append(yaml_io.NonScalarValue(text[start:end]))
+            else:
+                values.append(None if null else value_node.value)
     return values
 
 
@@ -309,6 +314,7 @@ def test_the_generator_check_reads_what_the_pure_parser_or_the_reader_reads(text
     pure = _pure_top_level(text)
     if pure is not None or "\t" in text:
         assert got == pure
+        assert [type(value) for value in got or ()] == [type(value) for value in pure or ()]
     else:
         assert got == _pure_top_level(text, yaml_io._BoundedCSafeLoader)
 

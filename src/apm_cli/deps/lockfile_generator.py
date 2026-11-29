@@ -66,7 +66,7 @@ _RESTORE_HINT = (
 
 
 def _blocking_reason(
-    scalars: dict[str, list[str | None]], *, check_version: bool = True
+    scalars: dict[str, list[str | None]], path: Path, *, check_version: bool = True
 ) -> tuple[str, str] | None:
     """Return ``(reason, remedy)`` when the lockfile's format forbids its use.
 
@@ -74,25 +74,58 @@ def _blocking_reason(
     *check_version* false leaves an unsupported ``lockfile_version`` to the
     lockfile parser, which reports it with its structured remedy.
     """
+    from ..utils.yaml_io import NonScalarValue
+
     for key in _FORMAT_KEYS:
-        if len(scalars.get(key, ())) > 1:
+        values = scalars.get(key, ())
+        if len(values) > 1:
             return (
                 f"it declares {key} more than once, so its format cannot be verified",
                 _RESTORE_HINT,
             )
-    if not check_version:
+        if values and isinstance(values[0], NonScalarValue):
+            return (
+                f"its {key} {_safe(values[0])} is not a single value, so its format "
+                "cannot be verified",
+                _RESTORE_HINT,
+            )
+    unsupported = _unsupported_version(scalars, path) if check_version else None
+    if unsupported is None:
         return None
-    from .lockfile import UnsupportedLockfileVersionError, require_supported_lockfile_version
+    return _safe(unsupported.__cause__), _safe(unsupported.remediations[0].sentence())
 
+
+def _declared_version(scalars: dict[str, list[str | None]]) -> object:
+    """The ``lockfile_version`` *scalars* declare; a lockfile without one is version 1."""
     declared = scalars.get("lockfile_version")
-    version = declared[0] if declared else "1"
-    try:
-        require_supported_lockfile_version({"lockfile_version": version})
-    except UnsupportedLockfileVersionError as exc:
-        from ..core.remediation import LOCKFILE_VERSION_UPGRADE_APM
+    return declared[0] if declared else "1"
 
-        return str(exc), LOCKFILE_VERSION_UPGRADE_APM.bind(version=repr(version)).sentence()
+
+def _unsupported_version(scalars: dict[str, list[str | None]], path: Path) -> Exception | None:
+    """The parser's own refusal, with its remedy, when the declared version is unsupported.
+
+    The one check the entry gate and the write backstop share, so both name
+    the same remedy (#5549).
+    """
+    from .lockfile import UnsupportedLockfileVersionError, require_supported_lockfile_version
+    from .lockfile_version_remedy import with_version_remedy
+
+    try:
+        require_supported_lockfile_version({"lockfile_version": _declared_version(scalars)})
+    except UnsupportedLockfileVersionError as exc:
+        return with_version_remedy(exc, path)
     return None
+
+
+def _safe(value: object) -> str:
+    """Render a lockfile-sourced name or value for a terminal line (#5549).
+
+    A key such as ``a\\n::add-mask::x`` must not start a GitHub Actions
+    workflow command on stderr, and every line stays printable ASCII.
+    """
+    from ..utils.diagnostics import printable_ascii_text
+
+    return printable_ascii_text(str(value))
 
 
 _UNPARSEABLE = object()
@@ -168,9 +201,10 @@ def _checked_scalars(
             _RESTORE_HINT,
         )
     else:
-        blocked = _blocking_reason(inspected, check_version=not before_mutation)
+        blocked = _blocking_reason(inspected, path, check_version=not before_mutation)
         if blocked is None and not before_mutation:
-            blocked = _newer_value(text)
+            newer = _newer_value(text)
+            blocked = None if newer is None else (_value_reason(newer), _UPGRADE_HINT)
     if blocked is None:
         return inspected
     reason, remedy = blocked
@@ -180,19 +214,25 @@ def _checked_scalars(
         else "The lockfile was not rewritten; review other files this command changed."
     )
     raise LockfileGeneratorError(
-        f"Refusing to {action} {_display_name(path)}: {reason}. {outcome}\n{remedy}"
+        f"Refusing to {action} {_display_name(path)}: {_safe(reason)}. {outcome}\n{remedy}"
     )
 
 
-def _newer_value(text: object) -> tuple[str, str] | None:
-    """Return ``(reason, remedy)`` when lockfile *text* records a value only a newer APM knows.
+def _newer_value(text: object) -> Exception | None:
+    """Return the parser's refusal when lockfile *text* records a value only a newer APM knows.
 
-    The write backstop's last check (#5549): ``LockFile.write`` must not treat
-    a lockfile with an unknown deployment ``kind``, ``exec_status``,
-    ``host_type`` or ``exec_allowed_types`` value as missing and overwrite it. The parse is memoized by text.
+    The gate calls the parser's own validators (one vocabulary), so it refuses
+    exactly the values :meth:`LockFile.read` refuses: an unknown deployment
+    ``kind``, ``exec_status``, ``host_type`` or ``exec_allowed_types`` value.
+    Malformed rows are left to the command. The parse is memoized by text.
     """
-    from ..core.deployment_state import LocatorKind
-    from .lockfile import _normalize_exec_status, _normalize_lockfile_host_type
+    from ..core.deployment_state import validate_deployment_rows
+    from .lockfile import (
+        UnsupportedLockfileValueError,
+        _normalize_exec_allowed_types,
+        _normalize_exec_status,
+        _normalize_lockfile_host_type,
+    )
     from .lockfile_container import parse_lockfile_text
 
     if not isinstance(text, str):
@@ -203,29 +243,32 @@ def _newer_value(text: object) -> tuple[str, str] | None:
         return None  # unreadable text is the format rule's to report
     if not isinstance(data, dict):
         return None
-    kinds = {kind.value for kind in LocatorKind}
-    for row in data.get("deployments") or ():
-        kind = row.get("kind") if isinstance(row, dict) else None
-        if isinstance(kind, str) and kind not in kinds:
-            return f"its deployment kind {kind!r} is unknown to this APM", _UPGRADE_HINT
-    from ..security.executables import ALL_EXEC_TYPES
-
+    checks = [(validate_deployment_rows, [row]) for row in data.get("deployments") or ()]
     for row in data.get("dependencies") or ():
-        if not isinstance(row, dict):
-            continue
-        allowed = row.get("exec_allowed_types")
-        for item in allowed if isinstance(allowed, list) else ():
-            if isinstance(item, str) and item not in ALL_EXEC_TYPES:
-                return f"its exec_allowed_types value {item!r} is unknown to this APM", (
-                    _UPGRADE_HINT
-                )
+        if isinstance(row, dict):
+            checks += [
+                (_normalize_exec_allowed_types, row.get("exec_allowed_types")),
+                (_normalize_exec_status, row.get("exec_status")),
+                (_normalize_lockfile_host_type, row.get("host_type")),
+            ]
+    for check, value in checks:
         try:
-            _normalize_exec_status(row.get("exec_status"))
-            _normalize_lockfile_host_type(row.get("host_type"))
-        except ValueError as exc:
-            if str(exc).startswith("Unsupported lockfile"):  # a value, not a malformed row
-                return str(exc).rstrip("."), _UPGRADE_HINT
+            check(value)
+        except UnsupportedLockfileValueError as exc:
+            return exc
+        except (ValueError, TypeError):
+            continue  # malformed, not newer: the command reports it
     return None
+
+
+def _value_reason(exc: Exception) -> str:
+    """The gate's wording for a value only a newer APM writes."""
+    field, value = getattr(exc, "field", ""), getattr(exc, "value", "")
+    if field == "kind":
+        return f"its deployment kind {_safe(repr(value))} is unknown to this APM"
+    if field == "exec_allowed_types":
+        return f"its {field} value {_safe(repr(value))} is unknown to this APM"
+    return _safe(str(exc).rstrip("."))
 
 
 def forget_warnings() -> None:
@@ -287,9 +330,7 @@ def _refuse_conflicted(path: Path, text: object) -> None:
 
 def _warn_for_scalars(lockfile: Path, scalars: dict[str, list[str | None]] | None) -> None:
     if scalars is not None:
-        declared = scalars.get("lockfile_version")
-        version = declared[0] if declared else "1"
-        warn_if_newer(lockfile, _recorded(scalars), lockfile_version=version)
+        warn_if_newer(lockfile, _recorded(scalars), lockfile_version=_declared_version(scalars))
 
 
 def warn_for_project(project_root: Path) -> None:
@@ -308,20 +349,15 @@ def _refuse_newer_format(
     path: Path, text: object, scalars: dict[str, list[str | None]], *, action: str
 ) -> None:
     """Raise :class:`LockfileGeneratorError` for a version or value only a newer APM writes."""
-    from .lockfile import UnsupportedLockfileVersionError, require_supported_lockfile_version
-    from .lockfile_version_remedy import with_version_remedy
-
-    declared = scalars.get("lockfile_version")
-    try:
-        require_supported_lockfile_version({"lockfile_version": declared[0] if declared else "1"})
-    except UnsupportedLockfileVersionError as exc:
-        raise LockfileGeneratorError(str(with_version_remedy(exc, path))) from exc
-    blocked = _newer_value(text)
-    if blocked is not None:
-        reason, remedy = blocked
+    unsupported = _unsupported_version(scalars, path)
+    if unsupported is not None:
+        raise LockfileGeneratorError(_safe(unsupported)) from unsupported
+    newer = _newer_value(text)
+    if newer is not None:
         raise LockfileGeneratorError(
-            f"Refusing to {action} {_display_name(path)}: {reason}. Nothing was changed.\n{remedy}"
-        )
+            f"Refusing to {action} {_display_name(path)}: {_value_reason(newer)}. "
+            f"Nothing was changed.\n{_UPGRADE_HINT}"
+        ) from newer
 
 
 def _require_parseable(path: Path, *, action: str) -> None:
@@ -388,10 +424,10 @@ def _writer_note(recorded: object) -> tuple[bool, str] | None:
     if recorded is None or recorded in (LOCKFILE_UNKNOWN_VERSION, running):
         return None
     if _precedence(recorded) is None:
-        return False, f"its apm_version {recorded!r} is not a valid APM version"
+        return False, f"its apm_version {_safe(repr(recorded))} is not a valid APM version"
     # A build that cannot name its own version is treated as older (#5549).
     if _precedence(running) is None or _precedence(running) < _precedence(recorded):
-        return True, f"was written by APM {recorded}, newer than this APM {running}"
+        return True, f"was written by APM {_safe(recorded)}, newer than this APM {_safe(running)}"
     return None
 
 
@@ -414,7 +450,9 @@ def warn_if_newer(
     from ..utils.console import _rich_warning
 
     newer, phrase = note
-    version = f" (lockfile_version {lockfile_version})" if lockfile_version is not None else ""
+    version = (
+        f" (lockfile_version {_safe(lockfile_version)})" if lockfile_version is not None else ""
+    )
     if bundle:
         subject, keeps = f"Bundle {Path(path).name}", ""
     else:
@@ -463,6 +501,7 @@ def certification_refusal(
         writer = f"it {phrase}, and" if newer else f"{phrase}, and it"
     error = LockfileGeneratorError(
         f"'{command}' cannot certify {_display_name(path)}: {writer} records fields this "
-        f"APM does not know: {', '.join(unknown)}. Nothing was changed.\n{_UPGRADE_HINT}"
+        f"APM does not know: {', '.join(_safe(name) for name in unknown)}. "
+        f"Nothing was changed.\n{_UPGRADE_HINT}"
     )
     return error, unknown

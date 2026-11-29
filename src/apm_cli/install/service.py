@@ -135,7 +135,7 @@ def frozen_services_error(reasons: list[str]) -> Exception:
         reasons=reasons,
         tip=(
             "Tip: native MCP/LSP configs were not changed. Rerun the same "
-            "install command without --frozen, retaining the intended --target, "
+            "install command with --no-frozen, retaining the intended --target, "
             "--only, --root DIR or --global options, then commit apm.lock.yaml."
         ),
     )
@@ -556,7 +556,7 @@ class InstallService:
         lockfile_path = _frozen_lockfile_path(request)
         missing_message = (
             f"--frozen requires apm.lock.yaml to exist at {lockfile_path}. "
-            "Rerun the same install command without --frozen, retaining "
+            "Rerun the same install command with --no-frozen, retaining "
             "--root DIR or --global if specified."
         )
 
@@ -838,7 +838,7 @@ class InstallService:
                 reasons=reasons,
                 tip=(
                     "Tip: review the restored sources and lockfile before running "
-                    "'apm install' without --frozen to record the intended declarations. "
+                    "'apm install --no-frozen' to record the intended declarations. "
                     "MCP configuration has not been activated."
                 ),
             )

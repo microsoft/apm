@@ -160,15 +160,24 @@ def unknown_top_level(data: Mapping[Any, Any]) -> dict[str, Any]:
 def unknown_lockfile_fields(lock: Any) -> list[str]:
     """Name the fields in *lock* this APM does not know, ``x-`` extensions excepted.
 
-    Names are ``<key>`` for the top level, ``dependencies[].<key>`` and
-    ``deployments[].<key>`` for rows, sorted and deduplicated.
+    ``x-`` keys are vendor extensions at every mapping level, top-level and
+    per-entry (req-lk-014), so none is named. Names are ``<key>`` for the top
+    level, ``dependencies[].<key>`` and ``deployments[].<key>`` for rows,
+    sorted and deduplicated.
     """
     names = {str(key) for key in lock._extensions if not is_vendor_key(key)}
     for dep in lock.dependencies.values():
-        names.update(f"dependencies[].{key}" for key in dep._unknown_fields)
+        names.update(
+            f"dependencies[].{key}" for key in dep._unknown_fields if not is_vendor_key(key)
+        )
     for record in lock.deployment_ledger.records.values():
-        names.update(f"deployments[].{key}" for key in record.extra)
+        names.update(f"deployments[].{key}" for key in record.extra if not is_vendor_key(key))
     return sorted(names)
+
+
+def vendor_only(fields: Mapping[Any, Any]) -> dict[Any, Any]:
+    """The ``x-`` vendor keys of a row's unknown fields: they survive a stale row (req-lk-014)."""
+    return {key: value for key, value in fields.items() if is_vendor_key(key)}
 
 
 def is_vendor_key(key: object) -> bool:

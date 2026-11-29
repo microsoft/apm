@@ -115,6 +115,9 @@ def require_local_bundle_hash(path: str, content_hash: str | None) -> None:
         )
 
 
+_LOCATOR_KINDS = frozenset(kind.value for kind in LocatorKind)
+
+
 def validate_deployment_rows(rows: object) -> None:
     """Reject any malformed deployment row before ledger construction."""
     if not isinstance(rows, list):
@@ -122,6 +125,16 @@ def validate_deployment_rows(rows: object) -> None:
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
             raise ValueError(f"Lockfile deployment row {index} must be a mapping")
+        kind = row.get("kind")
+        if isinstance(kind, str) and kind not in _LOCATOR_KINDS:
+            from apm_cli.deps.lockfile import UnsupportedLockfileValueError
+
+            raise UnsupportedLockfileValueError(
+                f"Lockfile deployment row {index} has invalid locator",
+                field="kind",
+                value=kind,
+                located=True,
+            )
         try:
             LocatorKind(str(row["kind"]))
             target = row["target"]  # architecture-authority-exempt: ledger-row
