@@ -180,7 +180,7 @@ deployments:
 |---|---|---|---|
 | `lockfile_version` | string | yes | `"4"` once a new or promoted lockfile records any `content_hash`; otherwise `"1"` for plain Git projects, `"2"` for registry/Git semver evidence, and candidate `"3"` when a root replacement table is present. |
 | _(Deprecated)_ `generated_at` | ISO 8601 string | no | Legacy write timestamp. New lockfiles omit it; when an existing lockfile carries it, APM refreshes it on substantive writes. Ignored by equivalence checks. |
-| `apm_version` | string | no | APM CLI version that last changed the file; every command that rewrites it records itself. An older APM refuses to install, update, uninstall, prune, lock, compile, audit or pack against it, and read-only commands warn; see [Lockfile written by a newer APM](../../troubleshooting/install-failures/#lockfile-written-by-a-newer-apm). Missing or `unknown` values are accepted; a duplicate or invalid value is refused. Otherwise it is diagnostic except for a narrow compatibility path: exact APM 0.28 metadata, a locked `marketplace_plugin` type, and a matching content hash together authorize the receipt-less cached-plugin upgrade. It never overrides canonical `apm.yml` precedence or applies to freshly fetched dependencies. A lockfile written before 0.37 that records `copilot` or `vscode` MCP entries keeps its `apm_version` until an install moves those entries to `.mcp.json`. |
+| `apm_version` | string | no | APM CLI version that last changed the file; every command that rewrites it records itself. An older APM that reads the file's `lockfile_version` warns once and runs; APM refuses an unsupported lockfile format, not a newer writer. See [Compatibility](../compatibility/). Missing or `unknown` values are accepted; a duplicate or invalid value is refused. Otherwise it is diagnostic except for a narrow compatibility path: exact APM 0.28 metadata, a locked `marketplace_plugin` type, and a matching content hash together authorize the receipt-less cached-plugin upgrade. It never overrides canonical `apm.yml` precedence or applies to freshly fetched dependencies. A lockfile written before 0.37 that records `copilot` or `vscode` MCP entries keeps its `apm_version` until an install moves those entries to `.mcp.json`. |
 | `manifest_targets` | string list | no | Targets `apm.yml` declared when the lockfile was last changed (`[]` when it declares none and targets are auto-detected). A target this list names and `apm.yml` no longer declares is a dropped target: `apm install --frozen` refuses and `apm audit --ci` fails until `apm install` retires its files. Files of a target only an explicit `--target` deployed are not dropped. Older lockfiles without this field treat every undeclared target as dropped. |
 | `dependencies` | list | yes | Resolved APM packages. See [per-entry fields](#per-entry-fields). |
 | `mcp_servers` | list of strings | no | Names of MCP servers managed as of the last install or update, including transitively contributed servers. |
@@ -196,7 +196,7 @@ deployments:
 | `local_deployed_file_hashes` | map | no | `path -> sha256:<hex>` for `local_deployed_files`. |
 | `local_staged_files` | list | no | Local bundle instructions staged under `apm_modules/<bundle>/.apm/` as `apm compile` input for targets without native instructions (Codex, Gemini, OpenCode). Not deployment claims: `deployed-files-present` does not check them. `apm prune` removes the staging and these rows. |
 | `local_staged_file_hashes` | map | no | `path -> sha256:<hex>` for `local_staged_files`. `apm audit --ci` (`content-integrity`) fails and `apm compile` warns when staged content no longer matches. Paths without a hash (older lockfiles) make no drift claim until the next bundle install records one; a locally edited file that install skips is recorded with the bundle's hash, so the edit shows as drift. |
-| `deployments` | list | no | Canonical deployment ownership rows, additive alongside the legacy `deployed_files`/`local_deployed_files` views. See [Canonical deployment rows](#canonical-deployment-rows). |
+| `deployments` | list | no | Canonical deployment ownership rows, additive alongside the legacy `deployed_files`/`local_deployed_files` views. When `apm.yml` declares no `targets:` and no harness is detected, `apm install` deploys to the targets these rows record. See [Canonical deployment rows](#canonical-deployment-rows). |
 
 ## Canonical deployment rows
 
@@ -559,11 +559,13 @@ documented under [`apm prune`](../cli/prune/#canonical-deployment-ownership).
 - The [Version bumping](#version-bumping) table defines when each version is written. Version `"3"` is an unratified candidate; see [Root source replacement evidence](#root-source-replacement-evidence-candidate).
 - Version `"4"` keeps every earlier field and changes only how `content_hash` is computed (hash framing hardening). APM 0.37 verifies a version `"1"` to `"3"` lockfile as written. A writable `apm install` records `"4"` once every package re-hashes from verified bytes; otherwise the version stays and `--verbose` names the package to reinstall. `apm install --frozen`, `apm audit` and read-only commands never promote or rewrite it. APM 0.36 and earlier refuse version `"4"`, so update CI to APM 0.37 before committing a lockfile it wrote.
 - APM additively extends entries within each version - new optional fields
-  may appear without bumping the version. Older APM clients ignore unknown
-  fields.
+  may appear without bumping the version. Older APM clients keep unknown
+  fields when they rewrite the file, except on a row whose `resolved_commit`
+  or `content_hash` changed.
 - Breaking changes (renames, removals, semantic shifts) require bumping
-  `lockfile_version`. APM refuses to operate on a lockfile whose version it
-  does not recognize, and will instruct the user to upgrade or regenerate.
+  `lockfile_version`. APM refuses an unsupported lockfile format before
+  changing any file and tells the user to upgrade. See
+  [Compatibility](../compatibility/) for the format policy.
 
 Invalid YAML, an unsupported explicit version, an empty or non-mapping root,
 malformed container fields, and invalid deployment rows fail closed before APM

@@ -47,7 +47,7 @@ content is harmless; see [The agent supply chain](../../concepts/agent-supply-ch
           - uses: microsoft/apm-action@v1
             with:
               setup-only: 'true'
-              apm-version: '0.39.0'
+              apm-version: '0.39.2'
           - run: |
               apm install --frozen
               apm audit --ci
@@ -56,9 +56,12 @@ content is harmless; see [The agent supply chain](../../concepts/agent-supply-ch
     ```
 
     `setup-only` puts the APM CLI on `PATH` without running an install, so
-    the two commands run as written. Pin `apm-version` to the release your
-    team uses: each `microsoft/apm-action` release otherwise brings its own
-    default. Pin the action to a commit SHA if your organization requires it.
+    the two commands run as written. Pin `apm-version` to a minimum release
+    that reads your lockfile format (0.39.2 or later), not to the exact
+    release each teammate runs: a lockfile written by a newer APM in the same
+    format only warns. Each `microsoft/apm-action` release otherwise brings its
+    own default. See [Compatibility](../../reference/compatibility/). Pin the
+    action to a commit SHA if your organization requires it.
     Private packages need `GITHUB_APM_PAT`.
   </TabItem>
   <TabItem label="Azure Pipelines">
