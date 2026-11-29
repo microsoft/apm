@@ -106,7 +106,11 @@ updates:
   tag added as a comment.
 - Branch pins change the lockfile, not `apm.yml`.
 - It refreshes `apm.lock.yaml` with the APM release bundled in Dependabot.
-  That bundle needs APM 0.39.2 or later; see [Update bots](#update-bots).
+  Today that bundle is older than 0.37 and runs `apm lock`, which cannot read
+  `lockfile_version: "4"`, so its pull requests on such projects can fail
+  until [dependabot/dependabot-core#16792](https://github.com/dependabot/dependabot-core/pull/16792)
+  (APM 0.39.2 or later, `apm install --no-frozen`) ships. See
+  [Update bots](#update-bots).
 
 It skips object-form entries (`git:`, `path:`), entries without a ref, local
 paths, Azure DevOps and `http://` sources, and `mcp:` entries. Reference:
@@ -127,11 +131,15 @@ With `pinDigests` (part of `config:best-practices`), it keeps a SHA pin and its
 tag comment current. When `apm.lock.yaml` exists, Renovate refreshes it with
 the `apm` CLI, so the CLI must be available to Renovate (for example
 `binarySource=global` on a self-hosted runner). Renovate sets `CI=true`, which
-makes a plain `apm install` frozen, so a bump that edits `apm.yml` must run
-`apm install --no-frozen`; see [Update bots](#update-bots). Reference:
+makes a plain `apm install` frozen. Today Renovate runs plain `apm install`, so
+a bump that edits `apm.yml` can fail until its `apm` manager passes
+`--no-frozen`; see [Update bots](#update-bots). Reference:
 [Renovate apm manager](https://docs.renovatebot.com/modules/manager/apm/).
 
 ## Update bots
+
+These are the recommended commands for bot maintainers. They describe what a
+bot should run, not what Dependabot and Renovate run today (see above).
 
 | Bot | Run | Commit |
 |---|---|---|
@@ -143,6 +151,8 @@ makes a plain `apm install` frozen, so a bump that edits `apm.yml` must run
   written by any newer APM, so a bot pinned to them breaks within days. From
   0.39.2 a newer writer only warns, so the bundle keeps working until the
   lockfile format changes. See [Compatibility](../../reference/compatibility/).
+  A bot running an older APM records its own version in `apm_version`; that
+  line moving down in a bot PR is expected.
 - **Use `apm install --no-frozen`, not `apm lock`.** `apm lock` keeps the
   previous deployed-file rows, so its output can fail a later
   `apm install --frozen`.
