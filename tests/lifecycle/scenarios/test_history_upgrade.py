@@ -128,31 +128,52 @@ def test_upgrade_from_prior_generator(lifecycle_world, generator) -> None:
     _assert_upgraded(scenario, step, generator, deployed, rule)
 
 
-def test_newer_generator_warns_and_upgrades_like_a_prior_one(lifecycle_world) -> None:
-    """#5549: lockfile_version 1 is readable, so APM 99.0.0's stamp only warns."""
+def test_newer_generator_warns_and_upgrades_without_healing(lifecycle_world) -> None:
+    """#5549: lockfile_version 1 is readable, so APM 99.0.0's stamp only warns.
+
+    The stamp is the only record of what a ``copilot`` claim means (#4169):
+    from 0.37 it names ``.mcp.json``, so nothing proves the retired
+    ``.github/mcp.json`` is APM's and the install leaves it byte-identical.
+    This is semantic dating of the claims, not compatibility: promise 1 only
+    says the stamp never decides whether APM may use the lockfile. The same
+    fixture with a pre-0.37 stamp still heals (``test_upgrade_from_prior_generator``).
+    """
     scenario = _start(lifecycle_world, "v0.36.0", "apm_version: 99.0.0\n")
     project = lifecycle_world.project
     deployed = {path: (project / path).read_bytes() for path in DEPLOYED}
     rule = (project / ROUTED_RULE).read_bytes()
+    retired = (project / ".github/mcp.json").read_bytes()
 
     step = scenario.run("install")
     problems = newer_writer_problems(step.result, "99.0.0")
     assert not problems, f"{problems}\n{step.output}"
-    _assert_upgraded(scenario, step, "99.0.0", deployed, rule)
+    writes = tuple(path for path in UPGRADE_WRITES if path != "project:.github/mcp.json")
+    _assert_upgraded(scenario, step, "99.0.0", deployed, rule, writes=writes, healed=False)
+    assert (project / ".github/mcp.json").read_bytes() == retired, "an unproven owner is kept"
 
 
-def _assert_upgraded(scenario: Scenario, step, generator: str, deployed, rule: bytes) -> None:
+def _assert_upgraded(
+    scenario: Scenario,
+    step,
+    generator: str,
+    deployed,
+    rule: bytes,
+    *,
+    writes: tuple[str, ...] = UPGRADE_WRITES,
+    healed: bool = True,
+) -> None:
     """The first install after an upgrade, then the I3 pair and a converged rerun (I2)."""
     project = scenario.world.project
-    assert_changes(step.changed, UPGRADE_WRITES, label=f"upgrade from {generator}")
+    assert_changes(step.changed, writes, label=f"upgrade from {generator}")
     data = yaml.safe_load((project / "apm.lock.yaml").read_text(encoding="utf-8"))
     assert data["apm_version"] == _running_version(scenario)
     assert {path: (project / path).read_bytes() for path in DEPLOYED} == deployed
     assert (project / ROUTED_RULE).read_bytes() == rule, "no compile, so the rule stays"
     assert "srv" in _servers(project / ".mcp.json")
-    # The fixture's retired file holds only APM's entry and Copilot stays
-    # declared, so the healed, emptied file is deleted (#4524).
-    assert not (project / ".github/mcp.json").exists(), "the emptied retired file is deleted"
+    if healed:
+        # The fixture's retired file holds only APM's entry and Copilot stays
+        # declared, so the healed, emptied file is deleted (#4524).
+        assert not (project / ".github/mcp.json").exists(), "the emptied retired file is deleted"
 
     scenario.pair()
     rerun = scenario.run("install")

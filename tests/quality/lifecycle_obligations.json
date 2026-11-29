@@ -14344,7 +14344,7 @@
    "lane": "T-6a",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/scenarios/test_mcp_ownership_history.py::test_newer_generator_lock_warns_and_heals_for_every_mcp_owner[copilot]"
+   "witness": "tests/lifecycle/scenarios/test_mcp_ownership_history.py::test_newer_generator_lock_warns_and_runs_for_every_mcp_owner[copilot]"
   },
   "pair|LOCK=newer-generator|MCPOWN=legacy-receipt": {
    "family": "pair",
@@ -14352,7 +14352,7 @@
    "lane": "T-6a",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/scenarios/test_mcp_ownership_history.py::test_newer_generator_lock_warns_and_heals_for_every_mcp_owner[legacy-receipt]"
+   "witness": "tests/lifecycle/scenarios/test_mcp_ownership_history.py::test_newer_generator_lock_warns_and_runs_for_every_mcp_owner[legacy-receipt]"
   },
   "pair|LOCK=newer-generator|MCPOWN=vscode": {
    "family": "pair",
@@ -14360,7 +14360,7 @@
    "lane": "T-6a",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/scenarios/test_mcp_ownership_history.py::test_newer_generator_lock_warns_and_heals_for_every_mcp_owner[vscode]"
+   "witness": "tests/lifecycle/scenarios/test_mcp_ownership_history.py::test_newer_generator_lock_warns_and_runs_for_every_mcp_owner[vscode]"
   },
   "pair|LOCK=newer-generator|NET=offline": {
    "family": "pair",
