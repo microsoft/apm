@@ -8,7 +8,7 @@ $ apm update --yes
 [i] Update plan for apm.yml
 
   [~] acme/live-kit
-      ref: main (e6a472a -> 469ad60)
+      ref: main (<SHA7> -> <SHA7>)
       files: .agents/skills/live, .agents/skills/live/SKILL.md, .claude/rules/live.md, +3 more
 
   1 updated

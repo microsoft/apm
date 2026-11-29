@@ -44,6 +44,9 @@ _SUBSTITUTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"sha256:[0-9a-f]{8,63}(?=\.\.\.)"), "sha256:<H>"),
     (re.compile(r"\b[0-9a-f]{40}\b"), "<SHA40>"),
     (re.compile(r"@[0-9a-f]{8}\b"), "@<SHA8>"),
+    # A mutable ref's plan line: "ref: main (abc1234 -> def5678)" (served commits
+    # carry each runner's own dates, so their SHAs differ across machines).
+    (re.compile(r"\(([0-9a-f]{7}) -> ([0-9a-f]{7})\)"), "(<SHA7> -> <SHA7>)"),
     (re.compile(r"=[0-9a-f]{12}(?=\.\.\.)"), "=<SHA12>"),
     # N3: durations and dates.
     (re.compile(r"\b(in|after) \d+(?:\.\d+)?s\b"), r"\1 <DUR>"),
