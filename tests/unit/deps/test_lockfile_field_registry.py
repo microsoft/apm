@@ -84,3 +84,45 @@ def test_an_unregistered_emitted_field_fails_the_scan() -> None:
 
     emitted = _emitted_keys(writer, "result")
     assert sorted(emitted - set(registered_fields(DEPENDENCY))) == ["future_unclassified_field"]
+
+
+_BASE_LOCK = """lockfile_version: '4'
+apm_version: 0.1.0
+dependencies:
+- repo_url: _local/pkg
+  name: pkg
+  version: 1.0.0
+  source: local
+  local_path: ../pkg
+"""
+
+# Additive mapping-valued fields: an older APM keeps a key added INSIDE them.
+# Fields it re-emits as parsed (carried_licenses, replacement, native_plugin,
+# mcp_configs) must be format-bound instead (#5549 security fold 5).
+_NESTED_ADDITIVE = {
+    "lsp_configs": (TOP_LEVEL, {"srv": {"command": "x", "future_nested": 1}}),
+    "lsp_config_provenance": (TOP_LEVEL, {"srv": {"future_nested": 1}}),
+    "mcp_omissions": (TOP_LEVEL, {"srv": {"future_nested": 1}}),
+    "extensions": (DEPENDENCY, {"future_nested": 1}),
+    "subset_pairings": (DEPENDENCY, [{"future_nested": 1}]),
+}
+
+
+@pytest.mark.parametrize("field", sorted(_NESTED_ADDITIVE))
+def test_additive_nested_field_keeps_a_nested_key_it_does_not_know(tmp_path, field: str) -> None:
+    import yaml
+
+    section, value = _NESTED_ADDITIVE[field]
+    assert registered_fields(section)[field] == "additive"
+    data = yaml.safe_load(_BASE_LOCK)
+    (data if section == TOP_LEVEL else data["dependencies"][0])[field] = value
+    path = tmp_path / "apm.lock.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    lock = LockFile.read(path)
+    lock.mcp_servers = ["changed"]
+    lock.write(path)
+
+    written = yaml.safe_load(path.read_text(encoding="utf-8"))
+    holder = written if section == TOP_LEVEL else written["dependencies"][0]
+    assert "future_nested" in str(holder[field]), (field, holder.get(field))
