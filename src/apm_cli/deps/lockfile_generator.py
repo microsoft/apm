@@ -98,20 +98,35 @@ def _blocking_reason(
 _UNPARSEABLE = object()
 
 
-def _inspect(path: Path) -> dict[str, list[str | None]] | object | None:
+def _read(path: Path) -> str | object | None:
+    """Return *path*'s text, ``None`` without a lockfile, ``_UNPARSEABLE`` when unreadable.
+
+    Every gate check reads the file through one call, so a command's entry
+    gate opens the lockfile once (perf budget ``fs.lockfile_reads``).
+    """
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError):
+        return _UNPARSEABLE
+
+
+_NOT_READ = object()
+
+
+def _inspect(path: Path, text: object = _NOT_READ) -> dict[str, list[str | None]] | object | None:
     """Return the top-level scalars of *path*, or ``None`` without a lockfile.
 
     One composed pass reads ``apm_version`` and ``lockfile_version`` together,
     so flow style, indentation and duplicate keys (which a loader silently
     collapses) are all seen. Text whose format cannot be read is reported as
-    ``_UNPARSEABLE``.
+    ``_UNPARSEABLE``. *text* is the file's content when already read.
     """
-    try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return None
-    except (OSError, UnicodeDecodeError):
-        return _UNPARSEABLE
+    if text is _NOT_READ:
+        text = _read(path)
+    if not isinstance(text, str):
+        return text
     from ..utils.yaml_io import top_level_scalars
 
     scalars = top_level_scalars(text)
@@ -134,14 +149,15 @@ def assert_writable(path: Path, *, action: str = "use", before_mutation: bool = 
     parser's own diagnostics. The ``LockFile.write`` backstop passes false: it
     refuses both, and does not claim the command changed nothing else.
     """
-    _checked_scalars(Path(path), action=action, before_mutation=before_mutation)
+    path = Path(path)
+    _checked_scalars(path, _read(path), action=action, before_mutation=before_mutation)
 
 
 def _checked_scalars(
-    path: Path, *, action: str, before_mutation: bool
+    path: Path, text: object, *, action: str, before_mutation: bool
 ) -> dict[str, list[str | None]] | None:
-    """Apply the format rule to *path*; return its top-level scalars when readable."""
-    inspected = _inspect(path)
+    """Apply the format rule to *path* (its *text*); return its top-level scalars when readable."""
+    inspected = _inspect(path, text)
     if inspected is None:
         return None
     if inspected is _UNPARSEABLE:
@@ -154,7 +170,7 @@ def _checked_scalars(
     else:
         blocked = _blocking_reason(inspected, check_version=not before_mutation)
         if blocked is None and not before_mutation:
-            blocked = _newer_value(path)
+            blocked = _newer_value(text)
     if blocked is None:
         return inspected
     reason, remedy = blocked
@@ -168,8 +184,8 @@ def _checked_scalars(
     )
 
 
-def _newer_value(path: Path) -> tuple[str, str] | None:
-    """Return ``(reason, remedy)`` when *path* records a value only a newer APM knows.
+def _newer_value(text: object) -> tuple[str, str] | None:
+    """Return ``(reason, remedy)`` when lockfile *text* records a value only a newer APM knows.
 
     The write backstop's last check (#5549): ``LockFile.write`` must not treat
     a lockfile with an unknown deployment ``kind``, ``exec_status``,
@@ -179,8 +195,10 @@ def _newer_value(path: Path) -> tuple[str, str] | None:
     from .lockfile import _normalize_exec_status, _normalize_lockfile_host_type
     from .lockfile_container import parse_lockfile_text
 
+    if not isinstance(text, str):
+        return None
     try:
-        data = parse_lockfile_text(path.read_text(encoding="utf-8"))
+        data = parse_lockfile_text(text)  # memoized: the command's own read reuses it
     except Exception:
         return None  # unreadable text is the format rule's to report
     if not isinstance(data, dict):
@@ -243,28 +261,26 @@ def check_current_cli(project_root: Path, *, command: str, readable: bool = True
 
     # Read-only resolution also finds a legacy ``apm.lock`` without renaming it.
     lockfile = resolve_lockfile_path_for_read(Path(project_root), read_only=True)
-    scalars = _checked_scalars(lockfile, action=f"run '{command}' on", before_mutation=True)
+    text = _read(lockfile)  # the gate's one read of the file
+    action = f"run '{command}' on"
+    scalars = _checked_scalars(lockfile, text, action=action, before_mutation=True)
     _warn_for_scalars(lockfile, scalars)
     if readable:
-        _refuse_conflicted(lockfile)
+        _refuse_conflicted(lockfile, text)
     if readable and scalars is not None:
-        _refuse_newer_format(lockfile, scalars, action=f"run '{command}' on")
+        _refuse_newer_format(lockfile, text, scalars, action=action)
     return project_root
 
 
-def _refuse_conflicted(path: Path) -> None:
-    """Raise :class:`LockfileGeneratorError` when *path* holds git conflict markers.
+def _refuse_conflicted(path: Path, text: object) -> None:
+    """Raise :class:`LockfileGeneratorError` when *path*'s *text* holds git conflict markers.
 
     A structured fail-closed refusal with its own remedy; any other read error
     is left to the command, as before #5549.
     """
     from .lockfile import LockfileConflictError, has_conflict_markers
 
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return
-    if has_conflict_markers(text):
+    if isinstance(text, str) and has_conflict_markers(text):
         error = LockfileConflictError(path)
         raise LockfileGeneratorError(str(error)) from error
 
@@ -288,7 +304,9 @@ def warn_for_project(project_root: Path) -> None:
     _warn_for_scalars(lockfile, inspected if isinstance(inspected, dict) else None)
 
 
-def _refuse_newer_format(path: Path, scalars: dict[str, list[str | None]], *, action: str) -> None:
+def _refuse_newer_format(
+    path: Path, text: object, scalars: dict[str, list[str | None]], *, action: str
+) -> None:
     """Raise :class:`LockfileGeneratorError` for a version or value only a newer APM writes."""
     from .lockfile import UnsupportedLockfileVersionError, require_supported_lockfile_version
     from .lockfile_version_remedy import with_version_remedy
@@ -298,7 +316,7 @@ def _refuse_newer_format(path: Path, scalars: dict[str, list[str | None]], *, ac
         require_supported_lockfile_version({"lockfile_version": declared[0] if declared else "1"})
     except UnsupportedLockfileVersionError as exc:
         raise LockfileGeneratorError(str(with_version_remedy(exc, path))) from exc
-    blocked = _newer_value(path)
+    blocked = _newer_value(text)
     if blocked is not None:
         reason, remedy = blocked
         raise LockfileGeneratorError(
