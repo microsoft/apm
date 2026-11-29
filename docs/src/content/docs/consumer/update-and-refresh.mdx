@@ -158,7 +158,11 @@ bot should run, not what Dependabot and Renovate run today (see above).
   `apm install --frozen`.
 - **No targets needed.** On a clean checkout with gitignored harness
   directories and no `targets:` in `apm.yml`, `apm install` uses the targets
-  `apm.lock.yaml` recorded. Passing `--target` still works.
+  `apm.lock.yaml` recorded. Passing `--target` still works. The fallback can
+  deploy to several recorded targets; a later install in the same checkout
+  then finds several harness directories and stops with the ambiguous-harness
+  error (exit 2), as it does today. Declare `targets:` in `apm.yml` to avoid
+  this; update bots start from a fresh clone and are not affected.
 - **Commit the deployed files.** In a repository that commits deployed files,
   a pull request that changes only `apm.lock.yaml` fails `apm install --frozen`
   and `apm audit --ci` on a fresh clone. Commit every deployed file the run
