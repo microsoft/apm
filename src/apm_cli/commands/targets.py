@@ -76,6 +76,7 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
         CANONICAL_DEPLOY_DIRS,
         CANONICAL_SIGNAL,
         CANONICAL_TARGETS_ORDERED,
+        RECORDED_TARGETS_SOURCE,
         detect_signals,
         resolve_targets,
     )
@@ -95,7 +96,7 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
         # Same precedence as install: apm.yml targets win over detected signals (#3792).
         resolved = resolve_targets(project_root, yaml_targets=yaml_targets)
         active = resolved.targets
-        if resolved.source == APM_YML_FILENAME:
+        if resolved.source in (APM_YML_FILENAME, RECORDED_TARGETS_SOURCE):
             manifest_source = resolved.source
     except AmbiguousHarnessError:
         signals = detect_signals(project_root)
