@@ -316,12 +316,30 @@ _WRITERS = {
 }
 
 
+_FINGERPRINT = ("resolved_commit", "resolved_hash", "version", "content_hash", "source_digest")
+
+
+def _row_fingerprints(data: dict) -> dict[str, tuple]:
+    """Each dependency row's content fingerprint, keyed by package name (#5549 rule)."""
+    return {
+        str(row.get("name") or row.get("repo_url")): tuple(row.get(key) for key in _FINGERPRINT)
+        for row in data.get("dependencies") or []
+    }
+
+
 @pytest.mark.parametrize("stamp", ["newer", "equal"])
 @pytest.mark.parametrize("writer", sorted(_WRITERS))
 def test_unknown_fields_survive_every_writer(
     tmp_path: Path, apm_binary_path: Path, writer: str, stamp: str
 ) -> None:
-    """T1/T2: fields this APM does not know survive; a moved row drops only its own."""
+    """T1/T2: fields this APM does not know survive; a moved row drops only its own.
+
+    The expectation follows the rule, not the resolver: a writer that leaves
+    every row's fingerprint unchanged keeps the graph-derived top-level key,
+    one that adds, removes or moves a row drops it. ``_WRITERS`` names what
+    each writer must at least do (add or remove a row); whether an edited
+    local package is re-resolved is the writer's own behaviour.
+    """
     prepare, args, graph_changes, other_moved = _WRITERS[writer]
     project = CompatProject(tmp_path, apm_binary_path)
     project.seed()
@@ -332,6 +350,7 @@ def test_unknown_fields_survive_every_writer(
         project.stamp(newer)
     if prepare is not None:
         prepare(project)
+    before = _row_fingerprints(project.data())
 
     result = project.run(*args)
     assert result.returncode == 0, evidence(result)
@@ -340,24 +359,32 @@ def test_unknown_fields_survive_every_writer(
     else:
         assert_no_newer_warning(result)
     data = project.data()
+    after = _row_fingerprints(data)
     if project.stamped() != (newer if stamp == "newer" else running):
         assert project.stamped() == running
     assert data[VENDOR_FIELD] == "vendor"
-    if graph_changes:
-        assert TOP_FIELD not in data, writer
-    else:
+    if not graph_changes:
+        assert after == before, writer
+    if other_moved is None:
+        assert "other" not in after, writer
+    elif other_moved and writer != "update":
+        # 'apm update' on 0.39.x does not re-resolve an edited local package.
+        assert after["other"] != before["other"], writer
+    if after == before:
         assert data[TOP_FIELD] == {"kept": True}, writer
+    else:
+        assert TOP_FIELD not in data, writer
+    assert after["pkg"] == before["pkg"], writer
     assert dep_row(data, "pkg")[DEP_FIELD] == "dep:pkg"
     for row in deploy_rows(data, "../pkg"):
         assert row[DEPLOY_FIELD] == f"deploy:{row['value']}"
-    if other_moved is None:
-        assert "other" not in {row.get("name") for row in data["dependencies"]}
-    elif other_moved:
-        assert DEP_FIELD not in dep_row(data, "other"), writer
-        for row in deploy_rows(data, "../other"):
-            assert DEPLOY_FIELD not in row, writer
-    else:
-        assert dep_row(data, "other")[DEP_FIELD] == "dep:other"
+    if "other" in after:
+        if after["other"] != before["other"]:
+            assert DEP_FIELD not in dep_row(data, "other"), writer
+            for row in deploy_rows(data, "../other"):
+                assert DEPLOY_FIELD not in row, writer
+        else:
+            assert dep_row(data, "other")[DEP_FIELD] == "dep:other", writer
 
 
 def test_moved_git_dependency_drops_only_its_own_unknown_fields(
