@@ -19,8 +19,8 @@ the step proves what the gate level did to that command, so a refusal under
 a dependency deny never discharges a success cell without a GATE value.
 A lockfile cell also carries what its step acted on (``lock_context``: source,
 primitive, gate level, target, network, prior deployment) and credits only the
-implied ids that name LOCK (its anchor), so a refused write under a newer
-lockfile never discharges a success cell.
+implied ids that name LOCK (its anchor), so a refused write under a corrupt or
+symlinked lockfile never discharges a success cell.
 
 Machine vocabulary that has no factor value here (``deps``/``outdated``
 reads, ``corrupt``/``symlink`` locks, the ``native`` kind) implies nothing.
@@ -39,7 +39,7 @@ SOURCE_SPINE = (
 )
 SCOPE_LOCK_SPINE = (
     "tests/lifecycle/machines/test_m_scope_lock.py::"
-    "test_scope_lock_spine_refuses_every_write_and_keeps_reads[{scope}]"
+    "test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[{scope}]"
 )
 # M-SOURCE dependency form -> SRC (the world marketplace is a git repository).
 FORM_SOURCES: Mapping[str, str] = {

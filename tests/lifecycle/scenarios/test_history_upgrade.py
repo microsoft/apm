@@ -1,9 +1,9 @@
 """History: upgrade from every supported prior lock generator (#4100).
 
 PROMISE: P-OWN-lockfile-generator-compatibility -- the running CLI replays and
-rewrites a lockfile an older (or unstamped) APM generated, and refuses one a
-newer APM generated before changing anything (source:
-deps/lockfile_generator.py).
+rewrites a lockfile an older (or unstamped) APM generated, and one a newer APM
+generated in a format it reads, warning once on stderr for the newer one
+(#5549; source: deps/lockfile_generator.py).
 PROMISE: P-OWN-legacy-mcp-ownership-key-migration -- the first install after an
 upgrade moves APM-written copilot MCP entries out of the retired
 ``.github/mcp.json`` into ``.mcp.json``; a retired file APM wrote that the
@@ -16,7 +16,7 @@ self-defined HTTP MCP server) exactly as APM 0.35.1 and 0.36.0 wrote it,
 lockfile_version 1. Two more rows derive from the 0.35.1 lock: no
 ``apm_version`` (generators before the stamp) and ``apm_version: unknown``
 (the sentinel a CLI writes when it cannot read its own version). A newer
-generator is the refusal neighbor.
+generator upgrades the same way, with one warning.
 
 Each row runs through ``driver.run`` with org policy on, applies I1-I9 after
 every step, pins the exact changed set of the upgrade and replays it with
@@ -43,7 +43,7 @@ import pytest
 import yaml
 
 from tests.lifecycle.generator.rules import FROZEN_TARGET_CHANGE, FROZEN_TARGET_CHANGE_MESSAGES
-from tests.lifecycle.oracles import Evidence, check_obligation
+from tests.lifecycle.oracles import Evidence, check_obligation, newer_writer_problems
 from tests.lifecycle.scenarios._kit import Scenario, assert_changes, credits
 from tests.lifecycle.world import use_policy
 
@@ -125,6 +125,25 @@ def test_upgrade_from_prior_generator(lifecycle_world, generator) -> None:
     rule = (project / ROUTED_RULE).read_bytes()
 
     step = scenario.run("install")
+    _assert_upgraded(scenario, step, generator, deployed, rule)
+
+
+def test_newer_generator_warns_and_upgrades_like_a_prior_one(lifecycle_world) -> None:
+    """#5549: lockfile_version 1 is readable, so APM 99.0.0's stamp only warns."""
+    scenario = _start(lifecycle_world, "v0.36.0", "apm_version: 99.0.0\n")
+    project = lifecycle_world.project
+    deployed = {path: (project / path).read_bytes() for path in DEPLOYED}
+    rule = (project / ROUTED_RULE).read_bytes()
+
+    step = scenario.run("install")
+    problems = newer_writer_problems(step.result, "99.0.0")
+    assert not problems, f"{problems}\n{step.output}"
+    _assert_upgraded(scenario, step, "99.0.0", deployed, rule)
+
+
+def _assert_upgraded(scenario: Scenario, step, generator: str, deployed, rule: bytes) -> None:
+    """The first install after an upgrade, then the I3 pair and a converged rerun (I2)."""
+    project = scenario.world.project
     assert_changes(step.changed, UPGRADE_WRITES, label=f"upgrade from {generator}")
     data = yaml.safe_load((project / "apm.lock.yaml").read_text(encoding="utf-8"))
     assert data["apm_version"] == _running_version(scenario)
@@ -138,14 +157,6 @@ def test_upgrade_from_prior_generator(lifecycle_world, generator) -> None:
     scenario.pair()
     rerun = scenario.run("install")
     assert_changes(rerun.changed, (), label="converged install after upgrade")
-    scenario.finish()
-
-
-def test_newer_generator_is_refused_before_any_change(lifecycle_world) -> None:
-    scenario = _start(lifecycle_world, "v0.36.0", "apm_version: 99.0.0\n")
-    step = scenario.run("install", exit=1)
-    assert_changes(step.changed, (), label="newer generator")
-    assert "newer than this APM" in step.output, "I7: the refusal names its reason"
     scenario.finish()
 
 

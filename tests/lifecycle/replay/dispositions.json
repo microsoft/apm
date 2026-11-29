@@ -4324,7 +4324,7 @@
     "copilot"
    ],
    "tests": 9,
-   "why": "Traps older CLI refusing newer-generator lockfiles before writes; needs apm_version lockfile edits, bundles and user scope."
+   "why": "Traps the lockfile format gate: a newer-generator lockfile warns and runs, an unreadable format refuses before writes; needs apm_version lockfile edits, bundles and user scope."
   },
   {
    "absorb_row": null,
