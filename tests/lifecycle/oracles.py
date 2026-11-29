@@ -324,6 +324,45 @@ def check_output(result: CommandResult, op: Operation) -> None:
     _settle(outcomes, {}, None, op, None, None, result)
 
 
+# #5549: a lockfile a newer APM stamped, in a format this APM reads, only warns.
+NEWER_WRITER = "newer than this APM"
+_NEWER_WRITER_LINE = re.compile(
+    r"\[!\][^\[]*?was written by APM (\S+?), newer than this APM (\S+?)[.;,]?(?:\s|$)"
+)
+
+
+def newer_writer_says(version: str) -> str:
+    """The output pattern of the newer-writer warning for a lock stamped *version*."""
+    return rf"\[!\][^\[\n]*?was written by APM {re.escape(version)}, newer than this APM"
+
+
+def newer_writer_problems(
+    result: CommandResult, version: str, *, required: bool = True
+) -> list[str]:
+    """Why *result* breaks #5549 on a lock stamped *version* (``[]`` when it holds).
+
+    The command runs: at most one ``[!]`` newer-writer line, on stderr only and
+    naming ``lockfile_version``, and never a refusal. *required* demands the
+    line (a command that does not read the lockfile may stay silent).
+    """
+    stderr = " ".join(result.stderr.split())
+    found = _NEWER_WRITER_LINE.findall(stderr)
+    problems = []
+    if len(found) > 1 or (required and not found) or stderr.count(NEWER_WRITER) != len(found):
+        problems.append(f"want {'one' if required else 'at most one'} [!] newer-writer line")
+    problems += [
+        f"warned about APM {writer}, wanted {version}" for writer, _ in found if writer != version
+    ]
+    if found and "lockfile_version" not in stderr:
+        problems.append("the newer-writer warning does not name lockfile_version")
+    if NEWER_WRITER in result.stdout:
+        problems.append("the newer-writer warning is on stdout")
+    output = " ".join((result.stdout + result.stderr).split())
+    gate = ("Refusing to run", "will refuse until")
+    problems += [f"output says {text!r}" for text in gate if text in output]
+    return problems
+
+
 def _settle(
     outcomes: Mapping[str, list[Violation] | None],
     expected_cells: Mapping[str, Collection[ExpectedCell]],

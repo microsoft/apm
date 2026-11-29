@@ -275,11 +275,18 @@ Global dry-run bootstrap leaves an absent `~/.apm` uncreated.
 `apm install -g --mcp ... --dry-run` does not create a user manifest, lockfile,
 or runtime configuration.
 
-An APM older than the lockfile's `apm_version` refuses `install` (including
-`--frozen`, `--dry-run` and `-g`), `update`, `uninstall`, `prune`, `lock`,
-`audit` and `pack` before any change, naming both versions; read-only commands
-warn. Upgrade the CLI; there is no override. A local bundle whose embedded
-lockfile a newer APM wrote installs with a warning naming both versions.
+Compatibility is decided by the lockfile format (`lockfile_version`), not by
+`apm_version`. A lockfile a newer APM wrote in a supported format prints one
+`[!]` line on stderr and every command runs; a rewrite keeps fields this APM
+does not know. `apm audit --ci` exits 1 when the newer APM wrote fields this APM
+does not know, naming them; plain `apm audit` warns and evaluates. Every
+command refuses an unsupported lockfile format, an unknown deployment `kind` or
+enum value, or a duplicated `apm_version`/`lockfile_version` key with exit 1
+before any change; upgrade the CLI. APM 0.37.0-0.39.1 still refuse any lockfile
+a newer APM wrote, so move CI and bot bundles to 0.39.2 or later first. Update
+bots run `apm install --no-frozen` (not `apm lock`). A local bundle whose
+embedded lockfile a newer APM wrote installs with a warning naming both
+versions.
 `apm update`, `apm install --refresh`, and the deprecated `apm install --update` revalidate
 each marketplace catalog they resolve once per run and fail without changes if
 it cannot be verified; plain `apm install` keeps the cached catalog.
@@ -501,7 +508,7 @@ Files already under `~/.copilot` stay as another profile's files. The
 
 Add `--verbose` to also print a `[>] Scanned: ...` line listing every signal probed.
 
-If no `--target`, no `targets:` in `apm.yml`, and no harness signal is present, `apm install` exits 2 with a teaching message instead of silently defaulting to copilot. Run `apm targets` to inspect what APM detects in the current directory; use it for discovery, scripting (`--json`), and debugging unexpected detection.
+If no `--target`, no `targets:` in `apm.yml`, and no harness signal is present, `apm install` uses the targets `apm.lock.yaml` recorded (source `apm.lock.yaml recorded targets`, announced with one `[i]` line); with no recorded targets it exits 2 with a teaching message instead of silently defaulting to copilot. An unknown recorded target or several detected harnesses still exit 2. Run `apm targets` to inspect what APM detects in the current directory; use it for discovery, scripting (`--json`), and debugging unexpected detection.
 
 Package deployment and MCP/LSP reconciliation consume that one decision.
 If required MCP/LSP work cannot resolve a target, APM exits non-zero before

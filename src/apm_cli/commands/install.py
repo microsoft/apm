@@ -84,8 +84,7 @@ from apm_cli.install.manifest_helpers import (
     preflight_bootstrap_targets,
 )
 
-# Re-export MCP add/build helpers under their underscore-prefixed legacy
-# names. Aliases live in mcp/writer.py and mcp/entry.py respectively.
+# Re-export MCP add/build helpers under legacy names (aliases: mcp/writer.py, mcp/entry.py).
 from apm_cli.install.mcp.entry import _build_mcp_entry  # noqa: F401
 from apm_cli.install.mcp.writer import _add_mcp_to_apm_yml  # noqa: F401
 from apm_cli.install.outcome import frozen_verified_line
@@ -1258,6 +1257,7 @@ def install(  # noqa: PLR0913
         check_current_cli(
             _get_apm_dir(_InstallScope.USER if global_ else _InstallScope.PROJECT),
             command="apm install",
+            readable=not dry_run,  # before --mcp or a bundle writes anything (#5549)
         )
         is_partial = bool(packages)
         logger = InstallLogger(verbose=verbose, dry_run=dry_run, partial=is_partial)
