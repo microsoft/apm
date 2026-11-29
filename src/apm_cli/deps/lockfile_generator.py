@@ -287,6 +287,34 @@ def _refuse_newer_format(path: Path, scalars: dict[str, list[str | None]], *, ac
         )
 
 
+def _require_parseable(path: Path, *, action: str) -> None:
+    """Raise :class:`LockfileGeneratorError` when *path* exists but does not parse.
+
+    Used by the recorded-target fallback, which reads the whole lockfile; the
+    entry gate refuses only what a newer APM writes (:func:`_refuse_newer_format`).
+    """
+    from .lockfile import (
+        LockFile,
+        LockfileConflictError,
+        LockfileFormatError,
+        UnsupportedLockfileVersionError,
+    )
+
+    try:
+        LockFile.read(path)
+    except LockfileFormatError as exc:
+        message = str(exc)
+        if not isinstance(exc, (UnsupportedLockfileVersionError, LockfileConflictError)) and (
+            "\n" not in message
+        ):
+            # A diagnostic without its own next step gets the restore advice.
+            message = (
+                f"Refusing to {action} {_display_name(path)}: {message}. Nothing was changed.\n"
+                f"{_RESTORE_HINT}"
+            )
+        raise LockfileGeneratorError(message) from exc
+
+
 def require_current_cli(project_root: Path, *, command: str, readable: bool = True) -> Path:
     """Fail a writing or certifying *command* before it touches *project_root*.
 
