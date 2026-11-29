@@ -19,7 +19,14 @@ from apm_cli.core.errors import AmbiguousHarnessError, NoHarnessError, UnknownTa
 from apm_cli.core.target_detection import RECORDED_TARGETS_SOURCE, resolve_targets
 from apm_cli.deps.lockfile import LockFile
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-effective-install-target-selection")]
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.promise(
+        "P-OWN-effective-install-target-selection",
+        "P-COMPAT-audit-text-escapes-lockfile-keys",
+        "P-COMPAT-recorded-target-fallback",
+    ),
+]
 
 NOTICE = "[i] No harness detected; using targets recorded in apm.lock.yaml: claude, copilot."
 

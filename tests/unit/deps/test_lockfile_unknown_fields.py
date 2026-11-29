@@ -16,7 +16,20 @@ from apm_cli.deps.lockfile_fields import (
     unregistered_fields,
 )
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("req-lk-014")]
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.promise(
+        "req-lk-014",
+        "P-COMPAT-audit-ci-refuses-unknown-fields",
+        "P-COMPAT-audit-text-escapes-lockfile-keys",
+        "P-COMPAT-field-registry",
+        "P-COMPAT-noop-never-restamps",
+        "P-COMPAT-rewrite-stamps-running-version",
+        "P-COMPAT-stale-derived-fields-dropped",
+        "P-COMPAT-unknown-fields-preserved",
+        "P-COMPAT-vendor-keys-always-kept",
+    ),
+]
 
 _FILE = ".github/instructions/x.instructions.md"
 _COMMIT = "a" * 40
@@ -237,3 +250,19 @@ def test_stale_rows_drop_unknown_fields_but_keep_vendor_keys(lock_path):
     assert "future_dep" not in data["dependencies"][0]
     assert data["deployments"][0]["x-deploy"] == "xr"
     assert "future_row" not in data["deployments"][0]
+
+
+def test_audit_ci_escapes_hostile_unknown_keys(lock_path, capsys):
+    """A key a hostile lockfile names cannot inject a line or a workflow command (#5549 s7)."""
+    import click
+
+    hostile = '"future\\n::error file=x::owned\\e[31m": 1\n"::warning::y": 2\n'
+    lock_path.write_text(_LOCK + hostile, encoding="utf-8")
+    with pytest.raises(click.ClickException) as exc:
+        _certify(lock_path.parent)
+    exc.value.show()
+    rendered = capsys.readouterr()
+    for text in (exc.value.message, rendered.out + rendered.err):
+        assert "\x1b" not in text
+        assert not [line for line in text.splitlines() if line.lstrip().startswith("::")], text
+    assert "future?::error file=x::owned?[31m" in exc.value.message

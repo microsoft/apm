@@ -42,6 +42,17 @@ pytestmark = [
     pytest.mark.e2e,
     pytest.mark.lifecycle_smoke,
     pytest.mark.requires_apm_binary,
+    pytest.mark.promise(
+        "P-COMPAT-format-decides",
+        "P-COMPAT-newer-writer-warns-once",
+        "P-COMPAT-no-auto-download",
+        "P-COMPAT-noop-never-restamps",
+        "P-COMPAT-rewrite-stamps-running-version",
+        "P-COMPAT-stale-derived-fields-dropped",
+        "P-COMPAT-unknown-fields-preserved",
+        "P-COMPAT-unreadable-refused-unchanged",
+        "P-COMPAT-vendor-keys-always-kept",
+    ),
 ]
 
 # Every command that writes, replays or certifies the lockfile, then the readers.
@@ -597,3 +608,52 @@ def test_display_reader_warns_once_on_a_newer_lockfile_without_dependencies(
     assert result.returncode == 0, evidence(result)
     assert_newer_warning_once(result, newer, running)
     assert project.lock.read_bytes() == before
+
+
+def _apm_release_artifacts(project: CompatProject) -> set[str]:
+    """Files outside the project tree that look like an APM install or download."""
+    root = project.isolated.root
+    found = set()
+    for path in root.rglob("*"):
+        if not path.is_file() or project.work in path.parents:
+            continue
+        rel = path.relative_to(root)
+        name = path.name.lower()
+        if (
+            "bin" in rel.parts
+            or name in {"apm", "apm.exe"}
+            or name.startswith(("apm-cli", "apm_cli-"))
+            or name.endswith((".whl", ".tar.gz", ".zip"))
+        ):
+            found.add(rel.as_posix())
+    return found
+
+
+def test_newer_writer_never_downloads_or_switches_apm(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Promise 8: a newer writer only advises an upgrade; APM never fetches or swaps itself."""
+    project = CompatProject(tmp_path, apm_binary_path, packages=("pkg",))
+    project.seed()
+    running = project.stamped()
+    newer = project.newer()
+    version = project.run("--version")
+    assert version.returncode == 0, evidence(version)
+    binary = apm_binary_path.read_bytes()
+    artifacts = _apm_release_artifacts(project)
+    project.stamp(newer)
+    project.edit_package("pkg")
+
+    # Readers first: the install rewrite records the running APM (D2).
+    for args in (("audit",), ("deps", "list"), ("install",)):
+        result = project.run(*args)
+        assert result.returncode == 0, evidence(result)
+        assert_newer_warning_once(result, newer, running)
+        assert "apm self-update" in collapsed(result.stderr), evidence(result)
+
+    assert project.stamped() == running
+    assert _apm_release_artifacts(project) == artifacts
+    assert apm_binary_path.read_bytes() == binary
+    again = project.run("--version")
+    assert again.returncode == 0, evidence(again)
+    assert again.stdout == version.stdout

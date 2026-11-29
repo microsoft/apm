@@ -55,6 +55,13 @@ pytestmark = [
         "P-OWN-lockfile-generator-compatibility",
         "P-LAW-lockfile.unknown_fields_preserved",
         "P-LAW-transaction.failed_command_preserves_state",
+        "P-COMPAT-audit-ci-refuses-unknown-fields",
+        "P-COMPAT-format-decides",
+        "P-COMPAT-newer-writer-warns-once",
+        "P-COMPAT-stale-derived-fields-dropped",
+        "P-COMPAT-unknown-fields-preserved",
+        "P-COMPAT-unreadable-refused-unchanged",
+        "P-COMPAT-vendor-keys-always-kept",
     ),
 ]
 

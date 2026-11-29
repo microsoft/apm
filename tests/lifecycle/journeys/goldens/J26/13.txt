@@ -1,0 +1,20 @@
+# apm journey golden v1: J26 step 13
+$ apm install --update
+[exit 0]
+--- stdout
+[>] Installing dependencies from apm.yml...
+[>] Resolving acme/bot-kit...
+[>] Resolving acme/live-kit...
+[i] Targets: claude, copilot  (source: apm.lock.yaml recorded targets)
+  [+] acme/bot-kit #v1.1.0 @<SHA8>
+  |-- 1 skill(s) integrated -> .agents/skills/, .claude/skills/
+  [+] acme/live-kit #main @<SHA8>
+  |-- 2 instruction(s) integrated -> .claude/rules/, .github/instructions/
+  |-- 1 skill(s) integrated -> .agents/skills/, .claude/skills/
+[i] New locked content for 2 dependencies (see apm.lock.yaml)
+[i] Instructions installed for claude. Run 'apm compile' to update AGENTS.md / CLAUDE.md.
+
+[*] Installed 2 APM dependencies in <DUR>.
+--- stderr
+[!] apm.lock.yaml was written by APM 99.0.0, newer than this APM <VER>. Its format (lockfile_version 4) is supported, so APM continues and keeps fields it does not know. Upgrade when convenient: apm self-update
+[i] No harness detected; using targets recorded in apm.lock.yaml: claude, copilot.

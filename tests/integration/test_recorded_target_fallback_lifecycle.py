@@ -29,7 +29,11 @@ pytestmark = [
     pytest.mark.e2e,
     pytest.mark.lifecycle_smoke,
     pytest.mark.requires_apm_binary,
-    pytest.mark.promise("P-OWN-effective-install-target-selection"),
+    pytest.mark.promise(
+        "P-OWN-effective-install-target-selection",
+        "P-COMPAT-bot-B5-no-targets-needed",
+        "P-COMPAT-recorded-target-fallback",
+    ),
 ]
 
 RECORDED = ("claude", "copilot")

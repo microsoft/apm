@@ -37,6 +37,8 @@ _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _SUBSTITUTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     # N3: the version line carries the build commit.
     (re.compile(r"version \d+\.\d+\.\d+\S*(?: \([0-9a-f]{7,40}\))?"), "version <VER>"),
+    # N3: the running APM a newer-writer warning names (#5549).
+    (re.compile(r"this APM \d+\.\d+\.\d+[^\s.,;]*"), "this APM <VER>"),
     # N2: hex ids.
     (re.compile(r"sha256:[0-9a-f]{64}"), "sha256:<H>"),
     (re.compile(r"sha256:[0-9a-f]{8,63}(?=\.\.\.)"), "sha256:<H>"),

@@ -18,7 +18,7 @@ import pytest
 
 pytestmark = [
     pytest.mark.unit,
-    pytest.mark.promise("P-OWN-remediation-advice"),
+    pytest.mark.promise("P-OWN-remediation-advice", "P-COMPAT-frozen-tips-name-no-frozen"),
 ]
 
 _OWNER = Path(__file__).resolve().parents[3] / "src" / "apm_cli" / "core" / "remediation.py"
