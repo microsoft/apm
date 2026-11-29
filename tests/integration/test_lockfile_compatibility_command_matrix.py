@@ -40,6 +40,7 @@ from tests.integration._lockfile_compat_kit import (
     collapsed,
     dep_row,
     deploy_rows,
+    durable_project_files,
     evidence,
     normalized,
 )
@@ -104,13 +105,7 @@ def _project(tmp_path: Path, apm_binary_path: Path, command: str, label: str) ->
 
 
 def _durable(project: CompatProject) -> dict[str, bytes]:
-    return {
-        name: data
-        for name, data in project.tree().items()
-        if name.startswith("proj/")
-        and not name.startswith(("proj/apm_modules/", "proj/build/"))
-        and name != "proj/apm.lock.yaml"
-    }
+    return durable_project_files(project.tree())
 
 
 @pytest.mark.parametrize("command", sorted(_COMMANDS))

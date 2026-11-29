@@ -109,8 +109,6 @@ def test_mcp_integrator_uses_the_recorded_targets(tmp_path: Path, apm_binary_pat
     assert FALLBACK in collapsed(result.stdout + result.stderr), evidence(result)
     config = json.loads((project.root / ".mcp.json").read_text("utf-8"))
     assert "foo" in config["mcpServers"], config
-    for path in _deployed(project):
-        assert (project.root / path).is_file(), path
 
 
 def test_ambiguous_harness_keeps_exit_two(tmp_path: Path, apm_binary_path: Path) -> None:

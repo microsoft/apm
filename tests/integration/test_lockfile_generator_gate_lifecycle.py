@@ -31,6 +31,7 @@ from tests.integration._lockfile_compat_kit import (
     collapsed,
     dep_row,
     deploy_rows,
+    durable_project_files,
     evidence,
     normalized,
 )
@@ -64,14 +65,7 @@ _COMMANDS = (
 
 
 def _project_files(project: CompatProject) -> dict[str, bytes]:
-    """Durable project state, minus the package cache and pack output."""
-    return {
-        name: data
-        for name, data in project.tree().items()
-        if name.startswith("proj/")
-        and not name.startswith(("proj/apm_modules/", "proj/build/"))
-        and name != "proj/apm.lock.yaml"
-    }
+    return durable_project_files(project.tree())
 
 
 def _lock_without_stamp(project: CompatProject) -> str:

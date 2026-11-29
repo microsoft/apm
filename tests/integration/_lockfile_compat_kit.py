@@ -70,11 +70,26 @@ def assert_no_move_aside(result: CommandResult) -> None:
     assert "then run 'apm lock'" not in out, evidence(result)
 
 
-def normalized(text: str, roots: tuple[Path, ...]) -> str:
-    """Drop per-run noise (absolute roots, timings) so twin runs compare."""
+def normalized(text: str, roots: tuple[Path, ...]) -> list[str]:
+    """Drop per-run noise so twin runs compare.
+
+    Absolute roots and timings differ per run, and dependencies resolve in
+    parallel, so line order is not part of the contract.
+    """
     for root in roots:
         text = text.replace(str(root), "<root>")
-    return _TIMING.sub("<t>", text)
+    return sorted(_TIMING.sub("<t>", text).splitlines())
+
+
+def durable_project_files(tree: Mapping[str, bytes]) -> dict[str, bytes]:
+    """Project state a user commits: no package cache, pack output, install id or lockfile."""
+    return {
+        name: data
+        for name, data in tree.items()
+        if name.startswith("proj/")
+        and not name.startswith(("proj/apm_modules/", "proj/build/", "proj/.apm-local/"))
+        and name != f"proj/{LOCK}"
+    }
 
 
 def write_package(root: Path, name: str) -> Path:
