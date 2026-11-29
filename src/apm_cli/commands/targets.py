@@ -103,6 +103,13 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
         active = sorted({s.target for s in signals})
     except (NoHarnessError, click.UsageError):
         active = []
+    except click.ClickException as exc:
+        # A lockfile the recorded-target fallback must refuse: report it,
+        # keep this read-only listing's exit code.
+        from apm_cli.utils.console import _rich_warning
+
+        _rich_warning(exc.message, symbol="warning", err=True)
+        active = []
 
     # Hoist signal scan out of the per-row loop -- detect_signals walks the
     # whole signal whitelist on every call, so doing it inside _row turned a

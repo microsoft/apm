@@ -1239,7 +1239,11 @@ RECORDED_TARGETS_SOURCE = "apm.lock.yaml recorded targets"
 # Service and unattributed ledger rows are not harness targets.
 _NON_HARNESS_LEDGER_TARGETS = frozenset({"mcp", "lsp", "legacy"})
 
-_recorded_fallback_announced = False
+# Projects whose recorded-target fallback was already announced in this process.
+_recorded_fallback_announced: set[str] = set()
+
+# (lockfile path, mtime_ns, size) -> recorded harness targets, one parse per state.
+_recorded_targets_cache: dict[tuple[str, int, int], tuple[str, ...]] = {}
 
 
 def _recorded_lockfile_targets(project_root: Path) -> tuple[str, ...]:
@@ -1248,15 +1252,48 @@ def _recorded_lockfile_targets(project_root: Path) -> tuple[str, ...]:
     Used only when no harness is detected and apm.yml declares no targets.
     Names are validated like ``--target``: a name this APM does not accept
     (for example one a newer APM added) raises ``UnknownTargetError``.
-    An absent or unreadable lockfile yields ``()`` so the caller keeps
-    today's ``NoHarnessError``.
+    A lockfile this APM must refuse (unsupported format, unknown ``kind`` or
+    enum value, duplicated format key, unreadable YAML) raises the same exit-1
+    refusal as the command gate. An absent lockfile yields ``()`` so the
+    caller keeps today's ``NoHarnessError``. One parse per lockfile state.
     """
-    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
-    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.deps.lockfile import get_lockfile_path
 
+    path = get_lockfile_path(project_root)
     try:
-        lock = LockFile.read(get_lockfile_path(project_root))
-    except (OSError, ValueError):
+        stat = path.stat()
+    except OSError:
+        return ()
+    key = (str(path.absolute()), stat.st_mtime_ns, stat.st_size)
+    if key not in _recorded_targets_cache:
+        _recorded_targets_cache[key] = _read_recorded_targets(path)
+    return _recorded_targets_cache[key]
+
+
+def _read_recorded_targets(path: Path) -> tuple[str, ...]:
+    """Parse *path* once and project its recorded harness targets."""
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.deps.lockfile import LockFile, LockfileFormatError, LockfileRefusal
+    from apm_cli.deps.lockfile_generator import (
+        _require_parseable,
+        assert_writable,
+        refusal_exit,
+    )
+
+    action = "read recorded targets from"
+    try:
+        # The parser accepts a duplicated format key; the gate does not.
+        assert_writable(path, action=action)
+        lock = LockFile.read(path)
+    except LockfileRefusal as exc:
+        raise refusal_exit(exc) from exc
+    except LockfileFormatError as exc:
+        try:
+            _require_parseable(path, action=action)  # renders the gate's refusal
+        except LockfileRefusal as refusal:
+            raise refusal_exit(refusal) from exc
+        raise
+    except OSError:
         return ()
     if lock is None:
         return ()
@@ -1270,12 +1307,12 @@ def _recorded_lockfile_targets(project_root: Path) -> tuple[str, ...]:
     return recorded
 
 
-def _announce_recorded_fallback(targets: Iterable[str]) -> None:
-    """Say once per process that install uses the lockfile's recorded targets."""
-    global _recorded_fallback_announced
-    if _recorded_fallback_announced:
+def _announce_recorded_fallback(project_root: Path, targets: Iterable[str]) -> None:
+    """Say once per process and project that install uses the recorded targets."""
+    key = str(project_root.absolute())
+    if key in _recorded_fallback_announced:
         return
-    _recorded_fallback_announced = True
+    _recorded_fallback_announced.add(key)
     from apm_cli.utils.console import _rich_echo
 
     # stderr keeps machine-readable stdout (for example ``--json``) intact.
@@ -1343,7 +1380,7 @@ def resolve_targets(
         recorded = _recorded_lockfile_targets(project_root)
         if not recorded:
             raise NoHarnessError(render_no_harness_error(project_root))
-        _announce_recorded_fallback(recorded)
+        _announce_recorded_fallback(project_root, recorded)
         return ResolvedTargets(
             targets=list(recorded),
             source=RECORDED_TARGETS_SOURCE,

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import click
 import pytest
 
-from apm_cli.core import target_detection
 from apm_cli.core.deployment_state import (
     DeploymentLedger,
     DeploymentLocator,
@@ -21,11 +22,6 @@ from apm_cli.deps.lockfile import LockFile
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-effective-install-target-selection")]
 
 NOTICE = "[i] No harness detected; using targets recorded in apm.lock.yaml: claude, copilot."
-
-
-@pytest.fixture(autouse=True)
-def _fresh_notice(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(target_detection, "_recorded_fallback_announced", False)
 
 
 def _write_lock(root: Path, rows: list[tuple[str, str]]) -> None:
@@ -129,10 +125,8 @@ def test_recorded_name_rejected_like_target_flag_keeps_exit_2(
         None,
         "lockfile_version: '1'\ndependencies: []\n",
         "lockfile_version: '1'\nlocal_deployed_files:\n  - .claude/skills/x/SKILL.md\n",
-        "lockfile_version: '99'\ndependencies: []\n",
-        "not: [valid\n",
     ],
-    ids=["no-lockfile", "no-rows", "legacy-only", "unsupported-format", "unparseable"],
+    ids=["no-lockfile", "no-rows", "legacy-only"],
 )
 def test_without_usable_recorded_targets_keeps_no_harness(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], lock_text: str | None
@@ -152,3 +146,90 @@ def test_service_and_user_scope_rows_alone_keep_no_harness(tmp_path: Path) -> No
 
     with pytest.raises(NoHarnessError):
         resolve_targets(tmp_path)
+
+
+_ROW = (
+    "deployments:\n- kind: {kind}\n  target: claude\n  value: .claude/x.md\n"
+    "  runtime: null\n  scope: project\n  owners: [a]\n  active_owner: a\n"
+    "  content_hash: null\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("lock_text", "phrase"),
+    [
+        ("lockfile_version: '99'\ndependencies: []\n", "Unsupported lockfile version '99'"),
+        ("lockfile_version: '4'\ndependencies: []\n" + _ROW.format(kind="future"), "locator"),
+        (
+            "lockfile_version: '4'\nlockfile_version: '4'\ndependencies: []\n"
+            + _ROW.format(kind="project-relative"),
+            "lockfile_version more than once",
+        ),
+        ("not: [valid\n", "Invalid lockfile YAML"),
+    ],
+    ids=["unsupported-format", "unknown-kind", "duplicate-key", "unparseable"],
+)
+def test_refused_lockfile_keeps_gate_exit_1_not_no_harness(
+    tmp_path: Path, lock_text: str, phrase: str
+) -> None:
+    (tmp_path / "apm.lock.yaml").write_text(lock_text, encoding="utf-8")
+    before = (tmp_path / "apm.lock.yaml").read_bytes()
+
+    with pytest.raises(click.ClickException) as excinfo:
+        resolve_targets(tmp_path)
+
+    assert not isinstance(excinfo.value, click.UsageError)
+    assert excinfo.value.exit_code == 1
+    assert phrase in excinfo.value.message
+    if "YAML" not in phrase:  # format refusals never advise moving the lockfile aside
+        assert "aside" not in excinfo.value.message
+    assert (tmp_path / "apm.lock.yaml").read_bytes() == before
+
+
+def _count_reads(action: Callable[[], object]) -> int:
+    """Count ``LockFile.read`` calls while *action* runs, observing without patching."""
+    code = LockFile.read.__func__.__code__
+    calls = 0
+
+    def profiler(frame, event, _arg):
+        nonlocal calls
+        if event == "call" and frame.f_code is code:
+            calls += 1
+
+    previous = sys.getprofile()
+    sys.setprofile(profiler)
+    try:
+        action()
+    finally:
+        sys.setprofile(previous)
+    return calls
+
+
+def test_lockfile_is_parsed_once_per_state(tmp_path: Path) -> None:
+    _write_lock(tmp_path, [("claude", "project")])
+
+    def resolve_three_times() -> None:
+        for _ in range(3):
+            assert resolve_targets(tmp_path).targets == ["claude"]
+
+    assert _count_reads(resolve_three_times) == 1
+
+    _write_lock(tmp_path, [("claude", "project"), ("copilot", "project")])
+    assert _count_reads(lambda: resolve_targets(tmp_path)) == 1
+    assert resolve_targets(tmp_path).targets == ["claude", "copilot"]
+
+
+def test_targets_listing_reports_refused_lockfile_and_keeps_exit_0(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from apm_cli.commands.targets import targets
+
+    (tmp_path / "apm.lock.yaml").write_text("lockfile_version: '99'\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(targets, [])
+
+    assert result.exit_code == 0, result.output
+    assert "Unsupported lockfile version '99'" in result.output
