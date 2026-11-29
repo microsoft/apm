@@ -261,12 +261,12 @@ Fix: restore network access or credentials for the marketplace and retry.
 ```
 [x] --frozen: dependency selections differ from apm.lock.yaml.
   - selection for <owner>/<repo> changed: the skills and targets its declaring manifests request differ from apm.lock.yaml; run 'apm install' and commit apm.lock.yaml
-[i] Tip: run 'apm install' without --frozen, retaining --root DIR or --global if specified, then commit apm.lock.yaml.
+[i] Tip: Run 'apm install --no-frozen' to record the resolved dependency selections (keeping --root DIR or --global if specified), then commit apm.lock.yaml.
 ```
 
 Cause: several manifests narrow one dependency with different `skills:` or `targets:`, and `apm.lock.yaml` records another pairing (lockfiles from APM before 0.37 record the cross-product). `--frozen` refuses before deploying anything.
 
-Fix: run `apm install` without `--frozen` once and commit `apm.lock.yaml`.
+Fix: run `apm install --no-frozen` once and commit `apm.lock.yaml`. Plain `apm install` is frozen when `CI` is set.
 
 ### `MCP server '<name>' conflicts with the existing <runtime> connection`
 
