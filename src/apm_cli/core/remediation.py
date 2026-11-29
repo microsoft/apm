@@ -661,13 +661,7 @@ LOCKFILE_UNREADABLE = _entry(
     "regenerate apm.lock.yaml",
     before="move {lockfile} aside",
 )
-# A lockfile written by a newer APM: regenerate it, or upgrade APM (req-lk-004).
-LOCKFILE_VERSION_UNSUPPORTED = _entry(
-    "lockfile-version-unsupported",
-    "apm lock",
-    "regenerate it from apm.yml at a supported version",
-    before="move {lockfile} aside",
-)
+# A lockfile format this APM cannot read: upgrade APM, never discard the file (#5549).
 LOCKFILE_VERSION_UPGRADE_APM = _entry(
     "lockfile-version-upgrade-apm",
     "apm self-update",
@@ -1266,15 +1260,17 @@ GITHUB_GITLAB_HOST_CONFLICT = _entry(
 # Advice printed by policy/ and install/{service,integrity,errors,local_edits}.py
 # and install/phases/content_hash_stream.py. Keep W4 frozen-policy additions here.
 _UNFROZEN = "without --frozen, keeping --root DIR or --global if specified"
+# With CI set, plain `apm install` is frozen again, so these name --no-frozen (#5549).
+_KEEP_SCOPE = "keeping --root DIR or --global if specified"
 FROZEN_LOCK_STATE_DRIFT = _entry(
     "frozen-lock-state-drift",
-    "apm install",
-    f"create or repair {{lock_state}} ({_UNFROZEN})",
+    "apm install --no-frozen",
+    "resolve and update apm.lock.yaml",
 )
 FROZEN_SELECTIONS_CHANGED = _entry(
     "frozen-selections-changed",
-    "apm install",
-    f"record the resolved dependency selections ({_UNFROZEN})",
+    "apm install --no-frozen",
+    f"record the resolved dependency selections ({_KEEP_SCOPE})",
     then="commit apm.lock.yaml",
 )
 DEPENDENCY_SELECTION_CHANGED = _entry(

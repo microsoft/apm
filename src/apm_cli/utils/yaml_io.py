@@ -450,34 +450,39 @@ def load_machine_yaml_str(text: str) -> dict[str, Any] | None:
 
 
 _TOP_LEVEL_LIMIT = 4
-_top_level_values: dict[tuple[str, str], list[str | None] | None] = {}
+_top_level_values: dict[str, dict[str, list[str | None]] | None] = {}
 _top_level_lock = threading.Lock()
 
 
 def top_level_scalar_values(text: str, key: str) -> list[str | None] | None:
-    """Memoized :func:`_top_level_scalar_values`: a pure function of *text*."""
+    """Every top-level *key* occurrence's scalar text (see :func:`top_level_scalars`)."""
+    values = top_level_scalars(text)
+    return None if values is None else values.get(key, [])
+
+
+def top_level_scalars(text: str) -> dict[str, list[str | None]] | None:
+    """Memoized :func:`_top_level_scalars`: a pure function of *text*."""
     with _top_level_lock:
-        if (text, key) in _top_level_values:
-            values = _top_level_values[(text, key)]
-            return None if values is None else list(values)
-    values = _top_level_scalar_values(text, key)
+        if text in _top_level_values:
+            values = _top_level_values[text]
+            return None if values is None else {k: list(v) for k, v in values.items()}
+    values = _top_level_scalars(text)
     with _top_level_lock:
-        _top_level_values[(text, key)] = values
+        _top_level_values[text] = values
         while len(_top_level_values) > _TOP_LEVEL_LIMIT:
             _top_level_values.pop(next(iter(_top_level_values)))
-    return None if values is None else list(values)
+    return None if values is None else {k: list(v) for k, v in values.items()}
 
 
-def _top_level_scalar_values(text: str, key: str) -> list[str | None] | None:
-    """Return every top-level *key* occurrence's scalar text, in document order.
+def _top_level_scalars(text: str) -> dict[str, list[str | None]] | None:
+    """Return every top-level scalar key's value texts, in document order, in one pass.
 
     Works on the composed node graph (no object construction, so no merge-key
     expansion) and therefore sees duplicate keys that a loader would silently
     collapse, in block or flow style. A ``null`` or non-scalar value is
     ``None``. Returns ``None`` when the text is not parseable YAML or the
     top-level mapping uses a ``<<`` merge key (its effective keys are only
-    known after construction), and ``[]`` when the document is not a mapping
-    or lacks *key*.
+    known after construction), and ``{}`` when the document is not a mapping.
     """
     node = None
     if "\t" not in text and machine_yaml_admits(text):
@@ -496,15 +501,17 @@ def _top_level_scalar_values(text: str, key: str) -> list[str | None] | None:
         except (yaml.YAMLError, ValueError, RecursionError):
             return None
     if not isinstance(node, yaml.MappingNode):
-        return []
-    values: list[str | None] = []
+        return {}
+    values: dict[str, list[str | None]] = {}
     for key_node, value_node in node.value:
         if key_node.tag == "tag:yaml.org,2002:merge":
             return None
-        if isinstance(key_node, yaml.ScalarNode) and key_node.value == key:
+        if isinstance(key_node, yaml.ScalarNode):
             is_scalar = isinstance(value_node, yaml.ScalarNode)
             null = is_scalar and value_node.tag == "tag:yaml.org,2002:null"
-            values.append(value_node.value if is_scalar and not null else None)
+            values.setdefault(key_node.value, []).append(
+                value_node.value if is_scalar and not null else None
+            )
     return values
 
 

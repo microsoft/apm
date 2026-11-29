@@ -1685,10 +1685,13 @@ def audit(  # noqa: PLR0913 -- Click handler
     """
     project_root = Path.cwd()
     if not file_path:
-        # Lockfile-backed audits must not certify a newer generator's lockfile.
-        from ..deps.lockfile_generator import require_current_cli
+        # Lockfile-backed audits refuse a format this APM cannot read; --ci also
+        # refuses to certify fields a newer APM wrote that it does not know (#5549).
+        from ..deps.lockfile_generator import require_certifiable_fields, require_current_cli
 
         require_current_cli(project_root, command="apm audit")
+        if ci:
+            require_certifiable_fields(project_root, command="apm audit --ci")
     logger = CommandLogger("audit", verbose=verbose)
 
     cfg = _AuditConfig(

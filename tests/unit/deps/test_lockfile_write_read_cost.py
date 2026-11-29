@@ -57,7 +57,7 @@ class TestLockFileWrittenTextIsNotReparsed:
         _rich_lock(uuid.uuid4().hex).write(path)
 
         composes = _count_calls(
-            yaml_io._top_level_scalar_values.__code__,
+            yaml_io._top_level_scalars.__code__,
             lambda: [assert_writable(path) for _ in range(3)],
         )
 

@@ -304,7 +304,8 @@ def test_the_generator_check_reads_what_the_pure_parser_or_the_reader_reads(text
 
     Tab text is judged by the pure scanner only, as before.
     """
-    got = yaml_io._top_level_scalar_values(text, "apm_version")
+    scalars = yaml_io._top_level_scalars(text)
+    got = None if scalars is None else scalars.get("apm_version", [])
     pure = _pure_top_level(text)
     if pure is not None or "\t" in text:
         assert got == pure
@@ -321,6 +322,6 @@ def test_an_admitted_lockfile_is_composed_without_the_pure_scanner() -> None:
     text = _LOCKFILES[0].read_text(encoding="utf-8")
     scans = _count_calls(
         yaml.scanner.Scanner.fetch_more_tokens.__code__,
-        lambda: yaml_io._top_level_scalar_values(text, "apm_version"),
+        lambda: yaml_io._top_level_scalars(text),
     )
     assert scans == 0

@@ -94,7 +94,6 @@ _MOVE_ASIDE_ALLOWED = frozenset(
     {
         "claude-plugin-binding-moved",
         "lockfile-unreadable",
-        "lockfile-version-unsupported",
         "plugin-mcp-ownership-unknown",
     }
 )
