@@ -298,7 +298,9 @@ def test_every_lockfile_writer_warns_and_runs_on_a_newer_generator(
     leaf = scenario.packages.create(
         "refusal-leaf", targets=("copilot",), mcp_dependencies=({**_SERVER, "name": "leaf-server"},)
     )
-    scenario.packages.add_skill(leaf, "authority-skill", _SKILL)
+    # Its own skill name: a bundle skill sharing authority-dep's directory would
+    # make the later uninstall refuse on any stamp (v0.39.1 too), not test #5549.
+    scenario.packages.add_skill(leaf, "leaf-skill", _SKILL.replace("authority-skill", "leaf-skill"))
     for args, cwd in ((_INSTALL, root), (_INSTALL, leaf.root), (("pack", "-o", "dist"), leaf.root)):
         prepared = scenario.runner.run(
             args, scenario_id="refusal-prepare", cwd=cwd, env=scenario.environment
