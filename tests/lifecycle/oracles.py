@@ -67,7 +67,12 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         "install --frozen succeeds iff audit --ci is clean "
         "(I3-X1: frozen keeps packages apm.yml no longer declares, #3662: it may exit 0 "
         "while audit --ci fails ONLY no-orphaned-packages, if frozen names the kept "
-        "packages with their remediation; it earns no I3 receipt)",
+        "packages with their remediation; it earns no I3 receipt; "
+        "I3-X2, P-COMPAT-audit-ci-refuses-unknown-fields: audit --ci refuses non-x- "
+        "unknown lockfile fields that install --frozen accepts (ruling D1); "
+        "I3-X3, P-COMPAT-recorded-target-fallback: after a multi-target fallback the same "
+        "checkout holds both harness dirs, so install --frozen exits 2 until apm.yml "
+        "declares targets: (promise 6); neither earns an I3 receipt)",
         ("outcome.status_matches_state", "lockfile.frozen_preserves_bytes"),
     ),
     "I4": OracleLaw(
@@ -601,6 +606,9 @@ def _i3_frozen_audit(
     retained = _i3_frozen_retention(audit, frozen, op.paired_output.get("audit"), result)
     if retained is not None:
         return retained or None
+    designed = _i3_designed_divergence(audit, frozen, op.paired_output.get("audit"), result)
+    if designed is not None:
+        return designed or None
     if (audit == 0) != (frozen == 0):
         found.append(
             Violation("I3", f"audit --ci exited {audit} but install --frozen exited {frozen}")
@@ -654,6 +662,38 @@ def _i3_frozen_retention(
     if _REMEDIATION.search(" ".join(audit_text.split())):
         return []
     return [Violation("I3", f"audit --ci exited {audit} without a remediation")]
+
+
+# I3-X2 (#5549 ruling D1): an old CLI cannot certify fields it does not understand;
+# install --frozen verifies install state, audit --ci certifies content.
+_UNCERTIFIABLE = re.compile(
+    r"'apm audit --ci' cannot certify \S+: it records fields this APM does not know"
+)
+# I3-X3 (#5549 promise 6): the recorded-target fallback deployed every recorded target,
+# so a second install in the same checkout sees an ambiguous harness (v0.39.1 exit 2).
+_AMBIGUOUS_HARNESS = re.compile(r"Multiple harnesses detected")
+
+
+def _i3_designed_divergence(
+    audit: int, frozen: int, audit_text: str | None, result
+) -> list[Violation] | None:
+    """I3-X2 / I3-X3: ``None`` unless the pair diverges by design; then the failing
+    side's remediation violations (an empty list when it names its repair)."""
+    if audit_text is None:
+        return None
+    frozen_text = " ".join((result.stdout + result.stderr).split())
+    audit_flat = " ".join(audit_text.split())
+    if frozen == 0 and audit != 0 and _UNCERTIFIABLE.search(audit_flat):
+        failing = audit_flat
+    elif audit == 0 and frozen == 2 and _AMBIGUOUS_HARNESS.search(frozen_text):
+        failing = frozen_text
+        if "targets:" not in failing:
+            return [Violation("I3", "ambiguous harness without the 'targets:' remedy")]
+    else:
+        return None
+    if _REMEDIATION.search(failing):
+        return []
+    return [Violation("I3", "a designed I3 divergence printed no remediation")]
 
 
 # A remediation names an apm command line ("run 'apm install'", "apm approve <pkg>")

@@ -506,9 +506,8 @@ MARKETPLACE_REF_SWAP_ACCEPT_INSTALL = _entry(
 )
 MARKETPLACE_PROJECT_ORIGIN_RELOCK = _entry(
     "marketplace-project-origin-relock",
-    "apm install",
+    "apm install --no-frozen",  # plain 'apm install' is frozen again under CI (#5549)
     "re-resolve it through the apm.yml marketplaces: map",
-    before="drop --frozen",
     then="commit apm.lock.yaml",
 )
 MARKETPLACE_ALLOW_READD = _entry(

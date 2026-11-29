@@ -52,6 +52,17 @@ pytestmark = [
         "P-OWN-effective-install-target-selection",
         "P-LAW-lockfile.unknown_fields_preserved",
         "P-INV-I3",
+        "P-COMPAT-audit-ci-refuses-unknown-fields",
+        "P-COMPAT-bot-B1-bundle-keeps-working",
+        "P-COMPAT-bot-B2-install-no-frozen",
+        "P-COMPAT-bot-B3-update-branch-pin",
+        "P-COMPAT-bot-B4-lock-maintenance",
+        "P-COMPAT-bot-B5-no-targets-needed",
+        "P-COMPAT-bot-B6-commit-deployed-files",
+        "P-COMPAT-frozen-tips-name-no-frozen",
+        "P-COMPAT-newer-writer-warns-once",
+        "P-COMPAT-rewrite-stamps-running-version",
+        "P-COMPAT-stale-derived-fields-dropped",
     ),
 ]
 

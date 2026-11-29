@@ -334,13 +334,17 @@ def test_frozen_fails_when_a_gated_hook_retires_but_the_lock_still_claims_it(
     apm("audit", "--ci", "--no-policy", expect=1)
 
     # RA-024: frozen refuses the stale decision before any write, naming the
-    # package and 'apm install'; a second run fails the same way.
+    # package and 'apm install --no-frozen' (plain install is frozen again
+    # under CI, #5549); a second run fails the same way.
     for _attempt in range(2):
         frozen = " ".join(apm("install", "--frozen", "--no-policy", expect=1).split())
         assert "[x] --frozen: apm.lock.yaml records an executables decision" in frozen, frozen
         assert "../hooky: recorded " in frozen, frozen
-        assert "Run 'apm install'" in frozen, frozen
-        assert "commit apm.lock.yaml" in frozen, frozen
+        assert (
+            "Run 'apm install --no-frozen' to record the executables decisions the gate "
+            "makes now (keeping --root DIR or --global if specified), then commit "
+            "apm.lock.yaml." in frozen
+        ), frozen
         assert set(_hook_residue(project)) == hook_paths
         assert lock_path.read_bytes() == lock_bytes
         apm("audit", "--ci", "--no-policy", expect=1)

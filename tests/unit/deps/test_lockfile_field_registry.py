@@ -20,7 +20,7 @@ from apm_cli.deps.lockfile_fields import DEPENDENCY, DEPLOYMENT, TOP_LEVEL, regi
 
 pytestmark = [
     pytest.mark.unit,
-    pytest.mark.promise("P-LAW-lockfile.unknown_fields_preserved"),
+    pytest.mark.promise("P-LAW-lockfile.unknown_fields_preserved", "P-COMPAT-field-registry"),
 ]
 
 

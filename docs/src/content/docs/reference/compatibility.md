@@ -61,6 +61,12 @@ From APM 0.39.2:
    `--target`, `targets:` and a detected harness still win first. Several
    detected harnesses, or a recorded target this APM does not know, still exit
    2.
+
+   The fallback can deploy to several recorded targets. A later install in
+   the same checkout then finds several harness directories and stops with the
+   ambiguous-harness error (exit 2), as it does today. Declare `targets:` in
+   `apm.yml` to avoid this; update bots start from a fresh clone and are not
+   affected.
 7. **No-op runs change nothing.** A run that changes nothing leaves the
    lockfile byte-identical; it is never restamped.
 8. **APM never switches itself.** APM does not download or switch APM

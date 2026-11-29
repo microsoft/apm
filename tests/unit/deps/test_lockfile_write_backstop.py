@@ -11,7 +11,9 @@ from apm_cli.deps.lockfile_generator import LockfileGeneratorError
 
 pytestmark = [
     pytest.mark.component,
-    pytest.mark.promise("P-OWN-lockfile-generator-compatibility"),
+    pytest.mark.promise(
+        "P-OWN-lockfile-generator-compatibility", "P-COMPAT-never-overwrite-unreadable"
+    ),
 ]
 
 _UNKNOWN_KIND = """lockfile_version: '4'

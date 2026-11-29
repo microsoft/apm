@@ -1,0 +1,57 @@
+# apm journey golden v1: J26 step 16
+$ apm audit --ci
+[exit 0]
+--- stdout
+                                        [>] APM Policy Compliance
++-------------------------------------------------------------------------------------------------------+
+| Status   | Check                    | Message                                                         |
+|----------+--------------------------+-----------------------------------------------------------------|
+| [+]      | lockfile-exists          | Lockfile present                                                |
+| [+]      | ref-consistency          | All dependency refs match lockfile                              |
+| [+]      | deployment-ledger-owners | All deployment ledger owners are valid                          |
+| [+]      | deployed-files-present   | All deployed files present on disk                              |
+| [+]      | no-orphaned-packages     | No orphaned packages in lockfile                                |
+| [+]      | lockfile-targets-current | Lockfile records only declared targets                          |
+| [+]      | skill-subset-consistency | Skill subset selections match lockfile                          |
+| [+]      | config-consistency       | No MCP configs to check                                         |
+| [+]      | native-mcp-ownership     | No unrecorded native MCP entries differ from their declarations |
+| [+]      | content-integrity        | No critical hidden Unicode or hash drift detected               |
+| [+]      | local-bundle-hooks       | Local bundle hooks are approved                                 |
+| [+]      | hook-approval-pins       | Deployed hooks match their approval pins                        |
+| [+]      | exec-status-current      | Recorded executables decisions match the executables gate       |
+| [+]      | includes-consent         | No local content deployed -- includes consent check skipped     |
+| [+]      | drift                    | no drift detected against lockfile                              |
++-------------------------------------------------------------------------------------------------------+
+
+[*] All 15 check(s) passed
+--- stderr
+[!] Could not determine org from git remote; enforcement skipped (set policy.fetch_failure_default=block in apm.yml to fail closed)
+[>] Replaying install (cache-only)...
+[+] Replayed 2 package(s)
+[>] Diffing scratch vs working tree...
+[+] No drift detected
+$ apm install --frozen
+[exit 2]
+--- stdout
+[>] Installing dependencies from apm.yml...
+[!] Install interrupted after <DUR>.
+--- stderr
+Usage: apm install [OPTIONS] [PACKAGES]...
+Try apm install --help' for help.
+
+Error: Multiple harnesses detected: claude, copilot
+
+APM found signals for claude, copilot but cannot decide which
+to deploy to. Pin your targets explicitly.
+
+Fix with one of:
+
+  apm install --target claude,copilot
+  apm install --target claude,copilot --dry-run   # preview first
+  apm targets                            # see all detected harnesses
+
+Or declare in apm.yml:
+
+  targets:
+    - claude
+    - copilot

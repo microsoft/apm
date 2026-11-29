@@ -8,7 +8,17 @@ from apm_cli.deps import lockfile_generator
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.deps.lockfile_generator import LockfileGeneratorError, assert_writable
 
-pytestmark = pytest.mark.component
+pytestmark = [
+    pytest.mark.component,
+    pytest.mark.promise(
+        "P-COMPAT-format-decides",
+        "P-COMPAT-never-overwrite-unreadable",
+        "P-COMPAT-newer-writer-warns-once",
+        "P-COMPAT-noop-never-restamps",
+        "P-COMPAT-rewrite-stamps-running-version",
+        "P-COMPAT-unreadable-refused-unchanged",
+    ),
+]
 
 
 @pytest.fixture(autouse=True)
@@ -415,8 +425,13 @@ def test_noop_write_records_an_explicit_stamp(tmp_path, stamping):
             'lockfile_version: "1"\ndependencies:\n- repo_url: o/r\n  exec_status: future\n',
             "Unsupported lockfile exec_status: future",
         ),
+        (
+            'lockfile_version: "4"\n<<<<<<< HEAD\napm_version: 0.1.0\n=======\n'
+            "apm_version: 0.2.0\n>>>>>>> theirs\ndependencies: []\n",
+            "apm.lock.yaml contains unresolved git merge conflict markers.",
+        ),
     ],
-    ids=["unsupported-version", "unknown-enum"],
+    ids=["unsupported-version", "unknown-enum", "conflict-markers"],
 )
 def test_readable_entry_gate_refuses_before_any_write(
     tmp_path, running, monkeypatch, body, expected

@@ -242,7 +242,10 @@ def test_committed_catalog_origin_installs_replays_frozen_and_refuses_a_rebound_
         assert {_url_parts(CATALOG_URL), _url_parts(OTHER_CATALOG_URL)} <= _printed_urls(output), (
             _evidence(refused, proxy)
         )
-        assert "Drop --frozen, then run 'apm install'" in output, _evidence(refused, proxy)
+        assert (
+            "Run 'apm install --no-frozen' to re-resolve it through the apm.yml marketplaces: map"
+            in output
+        ), _evidence(refused, proxy)
         assert (rebound / "apm.lock.yaml").read_bytes() == locked_bytes
         _assert_nothing_deployed(rebound)
         assert (rebound / SENTINEL).read_bytes() == SENTINEL_BYTES
