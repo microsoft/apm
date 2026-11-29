@@ -176,10 +176,13 @@ def _display_name(path: Path) -> str:
     return str(path)
 
 
-def check_current_cli(project_root: Path, *, command: str) -> Path:
+def check_current_cli(project_root: Path, *, command: str, readable: bool = False) -> Path:
     """Raise :class:`LockfileGeneratorError` before *command* touches *project_root*.
 
     A lockfile a newer APM wrote in a supported format warns and passes.
+    *readable* also parses the lockfile, so a command whose first write is not
+    the lockfile (``apm install --mcp`` edits apm.yml) refuses an unsupported
+    version, deployment ``kind`` or enum value before any byte changes.
     Returns *project_root* so callers can bind the checked root inline.
     """
     from .lockfile import resolve_lockfile_path_for_read
@@ -191,7 +194,33 @@ def check_current_cli(project_root: Path, *, command: str) -> Path:
         declared = scalars.get("lockfile_version")
         version = declared[0] if declared else "1"
         warn_if_newer(lockfile, _recorded(scalars), lockfile_version=version)
+    if readable:
+        _require_parseable(lockfile, action=f"run '{command}' on")
     return project_root
+
+
+def _require_parseable(path: Path, *, action: str) -> None:
+    """Raise :class:`LockfileGeneratorError` when *path* exists but does not parse."""
+    from .lockfile import (
+        LockFile,
+        LockfileConflictError,
+        LockfileFormatError,
+        UnsupportedLockfileVersionError,
+    )
+
+    try:
+        LockFile.read(path)
+    except LockfileFormatError as exc:
+        message = str(exc)
+        if not isinstance(exc, (UnsupportedLockfileVersionError, LockfileConflictError)) and (
+            "\n" not in message
+        ):
+            # A diagnostic without its own next step gets the restore advice.
+            message = (
+                f"Refusing to {action} {_display_name(path)}: {message}. Nothing was changed.\n"
+                f"{_RESTORE_HINT}"
+            )
+        raise LockfileGeneratorError(message) from exc
 
 
 def require_current_cli(project_root: Path, *, command: str) -> Path:

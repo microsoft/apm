@@ -1230,6 +1230,7 @@ def install(  # noqa: PLR0913
         check_current_cli(
             _get_apm_dir(_InstallScope.USER if global_ else _InstallScope.PROJECT),
             command="apm install",
+            readable=not dry_run,  # before --mcp or a bundle writes anything (#5549)
         )
         is_partial = bool(packages)
         logger = InstallLogger(verbose=verbose, dry_run=dry_run, partial=is_partial)

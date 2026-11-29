@@ -405,3 +405,33 @@ def test_noop_write_records_an_explicit_stamp(tmp_path, stamping):
     lock.apm_version = "0.40.0"
     lock.write(path, existing_lockfile=LockFile.read(path))
     _assert_stamp(path, "0.40.0")
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            'lockfile_version: "5"\ndependencies: []\n',
+            "Unsupported lockfile version '5'; supported versions: 1, 2, 3, 4. Run 'apm "
+            "self-update' to install an APM release that reads lockfile version '5'.",
+        ),
+        (
+            'lockfile_version: "1"\ndependencies:\n- repo_url: o/r\n  exec_status: future\n',
+            "Unsupported lockfile exec_status: future",
+        ),
+    ],
+    ids=["unsupported-version", "unknown-enum"],
+)
+def test_readable_entry_gate_refuses_before_any_write(
+    tmp_path, running, monkeypatch, body, expected
+):
+    """``apm install --mcp`` edits apm.yml first, so its gate proves the lockfile parses (#5549)."""
+    from apm_cli.deps.lockfile_generator import check_current_cli
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "apm.lock.yaml").write_text(body, encoding="utf-8")
+    check_current_cli(tmp_path, command="apm install")  # parse errors stay the parser's
+    with pytest.raises(LockfileGeneratorError) as exc:
+        check_current_cli(tmp_path, command="apm install", readable=True)
+    assert expected in str(exc.value)
+    assert "aside" not in str(exc.value)
