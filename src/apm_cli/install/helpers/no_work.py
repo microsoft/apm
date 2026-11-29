@@ -64,7 +64,8 @@ def local_rows_need_reconciling(
     imperative bundle rows are not install-owned. *target* is the CLI
     selection the pipeline receives. When no single target set resolves
     (none detected, or several), the install stays a no-op instead of
-    failing target resolution (#3179).
+    failing target resolution (#3179). Targets recalled from apm.lock.yaml
+    itself (#5549) never authorize that cleanup: the no-op stays byte-identical.
     """
     from apm_cli.core.errors import TargetResolutionError
     from apm_cli.core.scope import is_user_scope
@@ -73,7 +74,7 @@ def local_rows_need_reconciling(
     if not _has_authored_rows(lockfile):
         return False
     if target_decision is not None:
-        return target_decision.value is not None
+        return _decides_targets(target_decision)
     try:
         decision = resolve_package_target_decision(
             project_root,
@@ -84,7 +85,14 @@ def local_rows_need_reconciling(
         )
     except TargetResolutionError:
         return False
-    return decision.value is not None
+    return _decides_targets(decision)
+
+
+def _decides_targets(decision: EffectiveTargetDecision) -> bool:
+    """Whether *decision* names targets from intent, not from the lockfile's own record."""
+    from apm_cli.core.target_detection import RECORDED_TARGETS_SOURCE
+
+    return decision.value is not None and decision.source != RECORDED_TARGETS_SOURCE
 
 
 def retained_local_work(
