@@ -180,7 +180,7 @@ steps:
     cold_cache: true
     fresh_home: true
   - n: 15
-    run: [apm install --frozen, apm audit --ci]
+    run: [apm install --frozen]
     exit: 0
     env: {CI: "true"}
     promises:
@@ -189,7 +189,21 @@ steps:
       - P-COMPAT-recorded-target-fallback
     files: [apm_modules/, .agents/*, .claude/*, .github/*]
     key_lines: ["No harness detected; using targets recorded in apm.lock.yaml: claude, copilot."]
+    docs:
+      page: reference/compatibility.md
+      output: ["[i] No harness detected; using targets recorded in apm.lock.yaml: claude, copilot."]
   - n: 16
+    run: [apm audit --ci]
+    exit: 0
+    env: {CI: "true"}
+    promises:
+      - P-COMPAT-bot-B6-commit-deployed-files
+      - P-COMPAT-audit-ci-refuses-unknown-fields
+      - P-COMPAT-recorded-target-fallback
+    files: []
+    forbidden_lines: ["records fields this APM does not know"]
+    note: both rows moved under --update, so no field this APM does not know is left to certify
+  - n: 17
     run: ["apm install --frozen --target claude,copilot"]
     exit: 0
     env: {CI: "true"}

@@ -39,6 +39,10 @@ steps:
     files: []
     key_lines: ["[!] apm.lock.yaml was written by APM 99.0.0, newer than this APM <VER>."]
     forbidden_lines: [Refusing, self-update to]
+    docs:
+      page: reference/compatibility.md
+      output:
+        - "[!] apm.lock.yaml was written by APM 0.40.0, newer than this APM 0.39.2. Its format (lockfile_version 4) is supported, so APM continues and keeps fields it does not know. Upgrade when convenient: apm self-update"
     note: B pulls and installs; nothing changes, so the lockfile is never restamped
   - n: 3
     edit:

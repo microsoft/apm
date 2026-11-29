@@ -2766,14 +2766,11 @@ journeys:
     oracles:
     - O5
   - n: 15
-    cmd: apm install --frozen && apm audit --ci
+    cmd: apm install --frozen
     argv:
     - - apm
       - install
       - --frozen
-    - - apm
-      - audit
-      - --ci
     kind: apm
     exit: 0
     key_lines:
@@ -2786,12 +2783,30 @@ journeys:
     - .github/*
     oracles:
     - O1
+    - O2
     - O3
     - O4
     - O5
     - O6
     - O9
   - n: 16
+    cmd: apm audit --ci
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines:
+    - records fields this APM does not know
+    files: []
+    oracles:
+    - O1
+    - O3
+    - O4
+    - O5
+  - n: 17
     cmd: apm install --frozen --target claude,copilot
     argv:
     - - apm
@@ -2848,6 +2863,7 @@ journeys:
     files: []
     oracles:
     - O1
+    - O2
     - O3
     - O4
     - O5
