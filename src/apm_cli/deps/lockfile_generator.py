@@ -230,12 +230,14 @@ def check_current_cli(project_root: Path, *, command: str, readable: bool = True
     """Raise :class:`LockfileGeneratorError` before *command* touches *project_root*.
 
     A lockfile a newer APM wrote in a supported format warns and passes.
-    *readable* (the default for every mutating command) also parses the
-    lockfile, so a command whose first write is not the lockfile (``apm
-    install --mcp`` edits apm.yml, ``apm compile`` runs scripts) refuses an
-    unsupported version, deployment ``kind`` or enum value before any byte
-    changes. The YAML parse is memoized by text, so the command's own read
-    reuses it. Returns *project_root* so callers can bind the checked root inline.
+    *readable* (the default for every mutating command) also refuses what
+    only a newer APM writes, so a command whose first write is not the
+    lockfile (``apm install --mcp`` edits apm.yml, ``apm compile`` runs
+    scripts) refuses an unsupported version, deployment ``kind`` or enum value
+    before any byte changes. Any other read error (invalid YAML, a dangling
+    symlink) is left to the command's own handling, as before #5549. The YAML
+    parse is memoized by text. Returns *project_root* so callers can bind the
+    checked root inline.
     """
     from .lockfile import resolve_lockfile_path_for_read
 
@@ -243,8 +245,8 @@ def check_current_cli(project_root: Path, *, command: str, readable: bool = True
     lockfile = resolve_lockfile_path_for_read(Path(project_root), read_only=True)
     scalars = _checked_scalars(lockfile, action=f"run '{command}' on", before_mutation=True)
     _warn_for_scalars(lockfile, scalars)
-    if readable and (lockfile.exists() or lockfile.is_symlink()):
-        _require_parseable(lockfile, action=f"run '{command}' on")
+    if readable and scalars is not None:
+        _refuse_newer_format(lockfile, scalars, action=f"run '{command}' on")
     return project_root
 
 
@@ -267,28 +269,22 @@ def warn_for_project(project_root: Path) -> None:
     _warn_for_scalars(lockfile, inspected if isinstance(inspected, dict) else None)
 
 
-def _require_parseable(path: Path, *, action: str) -> None:
-    """Raise :class:`LockfileGeneratorError` when *path* exists but does not parse."""
-    from .lockfile import (
-        LockFile,
-        LockfileConflictError,
-        LockfileFormatError,
-        UnsupportedLockfileVersionError,
-    )
+def _refuse_newer_format(path: Path, scalars: dict[str, list[str | None]], *, action: str) -> None:
+    """Raise :class:`LockfileGeneratorError` for a version or value only a newer APM writes."""
+    from .lockfile import UnsupportedLockfileVersionError, require_supported_lockfile_version
+    from .lockfile_version_remedy import with_version_remedy
 
+    declared = scalars.get("lockfile_version")
     try:
-        LockFile.read(path)
-    except LockfileFormatError as exc:
-        message = str(exc)
-        if not isinstance(exc, (UnsupportedLockfileVersionError, LockfileConflictError)) and (
-            "\n" not in message
-        ):
-            # A diagnostic without its own next step gets the restore advice.
-            message = (
-                f"Refusing to {action} {_display_name(path)}: {message}. Nothing was changed.\n"
-                f"{_RESTORE_HINT}"
-            )
-        raise LockfileGeneratorError(message) from exc
+        require_supported_lockfile_version({"lockfile_version": declared[0] if declared else "1"})
+    except UnsupportedLockfileVersionError as exc:
+        raise LockfileGeneratorError(str(with_version_remedy(exc, path))) from exc
+    blocked = _newer_value(path)
+    if blocked is not None:
+        reason, remedy = blocked
+        raise LockfileGeneratorError(
+            f"Refusing to {action} {_display_name(path)}: {reason}. Nothing was changed.\n{remedy}"
+        )
 
 
 def require_current_cli(project_root: Path, *, command: str, readable: bool = True) -> Path:
@@ -366,13 +362,22 @@ def warn_if_newer(
 
 
 def require_certifiable_fields(project_root: Path, *, command: str) -> None:
-    """Refuse to certify lockfile fields this APM does not know (#5549, ruling D1).
+    """Exit 1 when :func:`certification_refusal` refuses *project_root*."""
+    refused = certification_refusal(project_root, command=command)
+    if refused is not None:
+        raise refusal_exit(refused[0]) from refused[0]
+
+
+def certification_refusal(
+    project_root: Path, *, command: str
+) -> tuple[LockfileGeneratorError, list[str]] | None:
+    """Return the refusal and the unknown fields when *command* cannot certify the lockfile.
 
     Plain ``apm audit`` evaluates what it knows; ``apm audit --ci`` cannot
     vouch for what it does not, so it exits 1 naming those fields, whatever
-    the stamp: a rewrite by this APM keeps them under its own stamp. ``x-``
-    vendor keys are exempt (req-lk-014). An unreadable lockfile is left to
-    the audit's own checks.
+    the stamp: a rewrite by this APM keeps them under its own stamp (#5549,
+    ruling D1). ``x-`` vendor keys are exempt (req-lk-014). An unreadable
+    lockfile is left to the audit's own checks.
     """
     from .lockfile import LockFile, resolve_lockfile_path_for_read
     from .lockfile_fields import unknown_lockfile_fields
@@ -381,10 +386,10 @@ def require_certifiable_fields(project_root: Path, *, command: str) -> None:
     try:
         lock = LockFile.read(path)
     except Exception:
-        return
+        return None
     unknown = unknown_lockfile_fields(lock) if lock is not None else []
     if not unknown:
-        return
+        return None
     note = _writer_note("null" if lock._apm_version_null else lock.apm_version)
     if note is None:
         writer = "it"
@@ -395,4 +400,4 @@ def require_certifiable_fields(project_root: Path, *, command: str) -> None:
         f"'{command}' cannot certify {_display_name(path)}: {writer} records fields this "
         f"APM does not know: {', '.join(unknown)}. Nothing was changed.\n{_UPGRADE_HINT}"
     )
-    raise refusal_exit(error) from error
+    return error, unknown
