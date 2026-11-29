@@ -9,8 +9,8 @@ states:
       stderr, same exit code, same stdout, same resulting state as (i);
 (iii) carrying fields this APM does not know (top level, dependency row,
       deployment row): preserved on rewrite; ``audit --ci`` refuses with exit 1
-      naming them when a newer APM wrote them (CEO ruling D1), plain ``audit``
-      warns and evaluates;
+      naming them, whatever the stamp (CEO ruling D1, security fold 1); plain
+      ``audit`` evaluates;
 (iv)  unreadable (unsupported ``lockfile_version``, duplicated format key,
       unknown deployment ``kind``, unknown enum value): exit 1, no byte
       written, no advice to move the lockfile aside.
@@ -145,7 +145,7 @@ def _unknown_fields_named(output: str) -> bool:
 def test_unknown_fields_survive_and_newer_ones_block_audit_ci(
     tmp_path: Path, apm_binary_path: Path, command: str, stamp: str
 ) -> None:
-    """(iii): unknown fields are kept; ``audit --ci`` refuses only a newer APM's fields."""
+    """(iii): unknown fields are kept; ``audit --ci`` refuses to certify them."""
     project = _project(tmp_path, apm_binary_path, command, stamp)
     running = project.stamped()
     newer = project.newer()
@@ -162,10 +162,12 @@ def test_unknown_fields_survive_and_newer_ones_block_audit_ci(
         assert newer_warnings(result) == [(newer, running)], evidence(result)
     else:
         assert_no_newer_warning(result)
-    if command == "audit-ci" and stamp == "newer":
-        # CEO ruling D1: an old CLI cannot certify data it does not understand.
+    if command == "audit-ci":
+        # CEO ruling D1 (security fold 1, whatever the stamp): APM never
+        # certifies data it does not understand; ``x-`` keys never count.
         assert result.returncode == 1, evidence(result)
         assert _unknown_fields_named(output), evidence(result)
+        assert VENDOR_FIELD not in output, evidence(result)
         assert not changed(before, project.tree())
         return
     assert result.returncode == _COMMANDS[command][2], evidence(result)
