@@ -135,7 +135,7 @@ def test_frozen_extra_intellij_refuses_before_native_writes_and_recovers(
     assert _native_bytes(scenario, project) == before
     text = " ".join((result.stdout + result.stderr).split())
     assert "intellij" in text and "frozen-service" in text, text
-    assert "without --frozen" in text and "--target" in text, text
+    assert "with --no-frozen" in text and "--target" in text, text
     text.encode("ascii")
     _success(
         scenario, project, "--target", "copilot,claude,intellij", label="record-intellij-normally"

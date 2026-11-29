@@ -1305,7 +1305,11 @@ def _read_recorded_targets(path: Path) -> tuple[str, ...]:
     )
     # Validated like --target: a recorded alias such as "vscode" selects "copilot".
     recorded = tuple(sorted(dict.fromkeys(canonical_target_token(t) for t in recorded)))
-    _validate_canonical_v2(list(recorded))
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    # The lockfile is untrusted: an unknown name is echoed in the error, so a
+    # newline or control byte must not reach the terminal or a CI log.
+    _validate_canonical_v2([printable_ascii_text(target) for target in recorded])
     return recorded
 
 

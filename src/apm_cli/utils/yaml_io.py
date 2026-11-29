@@ -450,6 +450,12 @@ def load_machine_yaml_str(text: str) -> dict[str, Any] | None:
 
 
 _TOP_LEVEL_LIMIT = 4
+
+
+class NonScalarValue(str):
+    """A top-level value that is a sequence or mapping, as its source text (#5549)."""
+
+
 _top_level_values: dict[str, dict[str, list[str | None]] | None] = {}
 _top_level_lock = threading.Lock()
 
@@ -479,8 +485,8 @@ def _top_level_scalars(text: str) -> dict[str, list[str | None]] | None:
 
     Works on the composed node graph (no object construction, so no merge-key
     expansion) and therefore sees duplicate keys that a loader would silently
-    collapse, in block or flow style. A ``null`` or non-scalar value is
-    ``None``. Returns ``None`` when the text is not parseable YAML or the
+    collapse, in block or flow style. A ``null`` value is ``None``; a sequence
+    or mapping is a :class:`NonScalarValue` holding its source text. Returns ``None`` when the text is not parseable YAML or the
     top-level mapping uses a ``<<`` merge key (its effective keys are only
     known after construction), and ``{}`` when the document is not a mapping.
     """
@@ -507,12 +513,14 @@ def _top_level_scalars(text: str) -> dict[str, list[str | None]] | None:
         if key_node.tag == "tag:yaml.org,2002:merge":
             return None
         if isinstance(key_node, yaml.ScalarNode):
-            is_scalar = isinstance(value_node, yaml.ScalarNode)
-            null = is_scalar and value_node.tag == "tag:yaml.org,2002:null"
-            values.setdefault(key_node.value, []).append(
-                value_node.value if is_scalar and not null else None
-            )
+            values.setdefault(key_node.value, []).append(_scalar_text(value_node, text))
     return values
+
+
+def _scalar_text(node: Any, text: str) -> str | None:
+    if not isinstance(node, yaml.ScalarNode):
+        return NonScalarValue(text[node.start_mark.index : node.end_mark.index])
+    return None if node.tag == "tag:yaml.org,2002:null" else node.value
 
 
 def _roundtrip_yaml() -> Any:

@@ -212,3 +212,28 @@ def test_unverifiable_stamp_never_vouches_for_legacy_hashes(stamp, predates):
     from apm_cli.core.legacy_lock_evidence import _predates_receipt_evidence
 
     assert _predates_receipt_evidence(stamp) is predates
+
+
+def _vendor_rows() -> str:
+    return _LOCK.replace("  future_dep: {enabled: true}\n", "  x-dep: xd\n").replace(
+        "  future_row: 2\n", "  x-deploy: xr\n"
+    )
+
+
+def test_per_entry_vendor_keys_are_certifiable(lock_path):
+    """req-lk-014: x- keys are vendor extensions at every level, never D1 unknowns."""
+    lock_path.write_text(_vendor_rows().replace("future_top: keep\n", ""), encoding="utf-8")
+    assert unknown_lockfile_fields(LockFile.read(lock_path)) == []
+    _certify(lock_path.parent)
+    assert "x-dep: xd" in lock_path.read_text(encoding="utf-8")
+
+
+def test_stale_rows_drop_unknown_fields_but_keep_vendor_keys(lock_path):
+    text = _vendor_rows().replace("  x-dep: xd\n", "  x-dep: xd\n  future_dep: 1\n")
+    lock_path.write_text(text.replace("  x-deploy: xr\n", "  x-deploy: xr\n  future_row: 2\n"))
+    _rebuilt(commit="d" * 40, content="e").write(lock_path)
+    data = _data(lock_path)
+    assert data["dependencies"][0]["x-dep"] == "xd"
+    assert "future_dep" not in data["dependencies"][0]
+    assert data["deployments"][0]["x-deploy"] == "xr"
+    assert "future_row" not in data["deployments"][0]

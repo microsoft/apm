@@ -244,3 +244,17 @@ def test_targets_listing_reports_refused_lockfile_and_keeps_exit_0(
 
     assert result.exit_code == 0, result.output
     assert "Unsupported lockfile version '99'" in result.output
+
+
+def test_hostile_recorded_name_is_escaped_in_the_error(tmp_path: Path) -> None:
+    hostile = "zed\n::error file=x::owned\x1b[31m"
+    _write_lock(tmp_path, [("claude", "project"), (hostile, "project")])
+
+    with pytest.raises(UnknownTargetError) as excinfo:
+        resolve_targets(tmp_path)
+
+    message = str(excinfo.value)
+    assert excinfo.value.exit_code == 2
+    assert "zed?::error file=x::owned?[31m" in message
+    assert "\x1b" not in message
+    assert not any(line.startswith("::") for line in message.splitlines())

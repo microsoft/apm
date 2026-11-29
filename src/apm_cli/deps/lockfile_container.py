@@ -223,6 +223,8 @@ def validate_lockfile_container(data: object) -> dict[str, Any]:
 
         try:
             DeploymentLedgerCodec.validate_rows(data["deployments"])
+        except LockfileFormatError:
+            raise  # typed: a value only a newer APM writes
         except ValueError as exc:
             raise LockfileFormatError(str(exc)) from exc
     return data

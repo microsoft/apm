@@ -73,23 +73,33 @@ From APM 0.39.2:
    - Every lockfile field is registered as additive or format-bound, and a
      test enforces the registry.
 
-`apm audit --ci` is stricter than the other commands: if a newer APM wrote
-fields your APM does not know, it fails with exit 1 and names those fields,
-because an older APM cannot certify data it does not understand. Plain
-`apm audit` warns and evaluates. See [`apm audit`](../cli/audit/).
+`apm audit --ci` is stricter than the other commands: if the lockfile holds
+fields your APM does not know (other than `x-` vendor keys), it fails with
+exit 1 and names those fields, whatever `apm_version` says, because an APM
+cannot certify data it does not understand. Plain `apm audit` warns and
+evaluates. See [`apm audit`](../cli/audit/).
 
-## Upgrading from 0.37-0.39.1
+## Upgrade order
 
-APM 0.37.0 to 0.39.1 refuse any lockfile written by a newer APM, even in a
+Upgrade CI and update bots first, then local machines. This applies to every
+release: an APM that reads the format runs, but `apm audit --ci` refuses fields
+it does not know.
+
+APM 0.37.0 to 0.39.1 also refuse any lockfile written by a newer APM, even in a
 format they read. Once 0.39.2 or later rewrites your lockfile, those releases
-refuse it. Move CI and update bots to 0.39.2 or later first, then upgrade
-local machines.
+refuse it, so move CI and update bots to 0.39.2 or later first.
+
+A bot running an older APM records its own version in `apm_version`; that line
+moving down in a bot PR is expected.
 
 ## In CI and update bots
 
 - Pin a minimum APM in CI, not an exact one: any release that reads your
-  lockfile format works. See [Run in CI](../../consumer/run-in-ci/).
-- Update bots run `apm install --no-frozen`; see
+  lockfile format works for `apm install --frozen`. See
+  [Run in CI](../../consumer/run-in-ci/).
+- If CI runs `apm audit --ci`, keep CI's APM at least as new as the newest APM
+  that writes the lockfile; upgrade CI and update bots first.
+- The recommended bot command is `apm install --no-frozen`; see
   [Update bots](../../consumer/update-and-refresh/#update-bots).
 
 ## Related

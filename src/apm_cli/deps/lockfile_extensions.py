@@ -10,6 +10,8 @@ a rewrite keeps it, carried only from the destination's own previous lockfile:
 * deployment rows: while the row's ``content_hash`` and ``active_owner`` are
   unchanged.
 
+Per-entry ``x-`` keys survive even a stale row (req-lk-014).
+
 Carrying runs before the no-op comparison, so a run that changes nothing
 leaves the file byte-identical.
 """
@@ -19,7 +21,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-from .lockfile_fields import is_vendor_key, unknown_top_level
+from .lockfile_fields import is_vendor_key, unknown_top_level, vendor_only
 
 __all__ = ["carry_unknown_fields", "unknown_top_level"]
 
@@ -50,9 +52,10 @@ def _carry_dependency_fields(lock: Any, existing: Any) -> None:
         if key == _SELF_KEY or prior is None or dep is prior:
             continue
         if _fingerprint(dep) != _fingerprint(prior):
-            # Fields describing the old content are stale-derived: drop them.
-            if dep._unknown_fields == prior._unknown_fields:
-                dep._unknown_fields = {}
+            # Fields describing the old content are stale-derived: drop them,
+            # except x- vendor keys, which survive at every level (req-lk-014).
+            if dep._unknown_fields in (prior._unknown_fields, {}):
+                dep._unknown_fields = vendor_only(prior._unknown_fields)
         elif not dep._unknown_fields and prior._unknown_fields:
             dep._unknown_fields = dict(prior._unknown_fields)
 
@@ -73,9 +76,10 @@ def _carry_deployment_extras(lock: Any, existing: Any) -> None:
         if prior is None or not prior.extra:
             continue
         if (prior.content_hash, prior.active_owner) != (record.content_hash, record.active_owner):
-            # Fields describing the old content or owner are stale-derived: drop them.
-            if record.extra == prior.extra:
-                records[key] = replace(record, extra={})
+            # Fields describing the old content or owner are stale-derived:
+            # drop them, except x- vendor keys (req-lk-014).
+            if record.extra in (prior.extra, {}):
+                records[key] = replace(record, extra=vendor_only(prior.extra))
         elif not record.extra:
             records[key] = replace(record, extra=prior.extra)
     lock.deployment_ledger = DeploymentLedger(records=records)

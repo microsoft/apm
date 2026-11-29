@@ -234,6 +234,24 @@ class UnsupportedLockfileVersionError(LockfileFormatError):
     """Raised when a lockfile declares a version this client cannot read."""
 
 
+class UnsupportedLockfileValueError(LockfileFormatError):
+    """A known lockfile field holds a value only a newer APM writes (#5549).
+
+    The format gate and the parser share this type, so both refuse the same
+    values. *located* marks a message that already names its row.
+    """
+
+    def __init__(self, message: str, *, field: str, value: object, located: bool = False):
+        super().__init__(message)
+        self.field, self.value, self.located = field, value, located
+
+    def at(self, path: Path) -> UnsupportedLockfileValueError:
+        """This error as :meth:`LockFile.read` reports it for *path*."""
+        if self.located:
+            return self
+        return type(self)(f"Invalid lockfile at {path}: {self}", field=self.field, value=self.value)
+
+
 class LockfileConflictError(LockfileFormatError):
     """Raised when a lockfile still contains git merge conflict markers."""
 
@@ -375,9 +393,11 @@ def _normalize_lockfile_host_type(raw: Any) -> str | None:
         raise ValueError("lockfile host_type must be a non-empty string")
     value = raw.strip().lower()
     if value not in _ALLOWED_HOST_TYPES:
-        raise ValueError(
+        raise UnsupportedLockfileValueError(
             f"Unsupported lockfile host_type: {raw}. Supported values: "
-            f"{', '.join(sorted(_ALLOWED_HOST_TYPES))}"
+            f"{', '.join(sorted(_ALLOWED_HOST_TYPES))}",
+            field="host_type",
+            value=raw,
         )
     return value
 
@@ -390,9 +410,11 @@ def _normalize_exec_status(raw: Any) -> str | None:
         raise ValueError("lockfile exec_status must be a non-empty string")
     value = raw.strip()
     if value not in _ALLOWED_EXEC_STATUS:
-        raise ValueError(
+        raise UnsupportedLockfileValueError(
             f"Unsupported lockfile exec_status: {raw}. Supported values: "
-            f"{', '.join(sorted(_ALLOWED_EXEC_STATUS))}"
+            f"{', '.join(sorted(_ALLOWED_EXEC_STATUS))}",
+            field="exec_status",
+            value=raw,
         )
     return value
 
@@ -403,11 +425,12 @@ def _normalize_exec_allowed_types(raw: Any) -> tuple[str, ...]:
         return ()
     from apm_cli.security.executables import ALL_EXEC_TYPES
 
-    if not isinstance(raw, list) or any(item not in ALL_EXEC_TYPES for item in raw):
-        raise ValueError(
-            "lockfile exec_allowed_types must be a list of executable types: "
-            f"{', '.join(ALL_EXEC_TYPES)}"
-        )
+    message = f"lockfile exec_allowed_types must be a list of executable types: {', '.join(ALL_EXEC_TYPES)}"
+    if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+        raise ValueError(message)
+    for item in raw:
+        if item not in ALL_EXEC_TYPES:
+            raise UnsupportedLockfileValueError(message, field="exec_allowed_types", value=item)
     return tuple(sorted(set(raw)))
 
 
@@ -1800,6 +1823,8 @@ class LockFile:
             if has_conflict_markers(text):
                 raise LockfileConflictError(path)
             lock = cls.from_yaml(text)
+        except UnsupportedLockfileValueError as exc:
+            raise exc.at(path) from exc
         except LockfileFormatError as exc:
             raise with_version_remedy(exc, path)  # noqa: B904 -- the helper chains its cause
         except (yaml.YAMLError, ValueError, KeyError, TypeError) as exc:
