@@ -1689,7 +1689,7 @@ def audit(  # noqa: PLR0913 -- Click handler
         # refuses to certify fields a newer APM wrote that it does not know (#5549).
         from ..deps.lockfile_generator import require_certifiable_fields, require_current_cli
 
-        require_current_cli(project_root, command="apm audit")
+        require_current_cli(project_root, command="apm audit", readable=False)
         if ci:
             require_certifiable_fields(project_root, command="apm audit --ci")
     logger = CommandLogger("audit", verbose=verbose)

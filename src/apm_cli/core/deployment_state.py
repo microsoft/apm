@@ -92,11 +92,7 @@ class DeploymentRecord:
         """Return the keys of a persisted row the field registry does not know."""
         from apm_cli.deps.lockfile_fields import DEPLOYMENT_FIELDS
 
-        return {
-            key: value
-            for key, value in row.items()
-            if isinstance(key, str) and key not in DEPLOYMENT_FIELDS
-        }
+        return {key: value for key, value in row.items() if key not in DEPLOYMENT_FIELDS}
 
     def with_extra(self, row: dict[str, Any]) -> dict[str, Any]:
         """Return *row* with this record's unknown fields appended after its own."""

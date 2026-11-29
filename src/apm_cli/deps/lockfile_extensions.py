@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-from .lockfile_fields import unknown_top_level
+from .lockfile_fields import is_vendor_key, unknown_top_level
 
 __all__ = ["carry_unknown_fields", "unknown_top_level"]
 
@@ -70,20 +70,20 @@ def _carry_deployment_extras(lock: Any, existing: Any) -> None:
     records = dict(lock.deployment_ledger.records)
     for key, record in records.items():
         prior = prior_records.get(key)
-        if (
-            prior is not None
-            and prior.extra
-            and not record.extra
-            and prior.content_hash == record.content_hash
-            and prior.active_owner == record.active_owner
-        ):
+        if prior is None or not prior.extra:
+            continue
+        if (prior.content_hash, prior.active_owner) != (record.content_hash, record.active_owner):
+            # Fields describing the old content or owner are stale-derived: drop them.
+            if record.extra == prior.extra:
+                records[key] = replace(record, extra={})
+        elif not record.extra:
             records[key] = replace(record, extra=prior.extra)
     lock.deployment_ledger = DeploymentLedger(records=records)
 
 
 def _carry_top_level(lock: Any, existing: Any, *, same_graph: bool) -> None:
     for key, value in existing._extensions.items():
-        if same_graph or key.startswith("x-"):
+        if same_graph or is_vendor_key(key):
             lock._extensions.setdefault(key, value)
         elif key in lock._extensions and lock._extensions[key] == value:
             # Read from the same file, but written for a graph that changed.

@@ -357,6 +357,11 @@ def _normalized_mcp_provenance(
     }
 
 
+def _known_row(dep: LockedDependency) -> dict[str, Any]:
+    """A row as APM means it: fields this APM does not know carry no semantics (#5549)."""
+    return {k: v for k, v in dep.to_dict().items() if k not in dep._unknown_fields}
+
+
 def _json_identity(value: Any) -> str:
     """Serialize *value* so JSON type changes (``1`` vs ``true``) compare unequal."""
     return json.dumps(value, sort_keys=True, default=str)
@@ -1538,7 +1543,7 @@ class LockFile:
                 )
             if self.replacements is not None:
                 data["replacements"] = self.replacements
-            data.update(sorted(self._extensions.items()))
+            data.update(sorted(self._extensions.items(), key=lambda item: str(item[0])))
             return data
         finally:
             if _self_dep is not None:
@@ -1925,7 +1930,7 @@ class LockFile:
         for key in self_dependency_keys:
             dep = self.dependencies[key]
             other_dep = other.dependencies[key]
-            if dep.to_dict() != other_dep.to_dict():
+            if _known_row(dep) != _known_row(other_dep):
                 return False
         if sorted(self.mcp_servers) != sorted(other.mcp_servers):
             return False

@@ -10,7 +10,10 @@ Each field APM reads or writes is either:
 
 A key that is not registered here is unknown to this APM: it is preserved on
 rewrite (see :mod:`apm_cli.deps.lockfile_extensions`) and named by
-``apm audit --ci`` when a newer APM wrote it.
+``apm audit --ci``. Only top-level and row-level keys are preserved, so a field
+whose value is a nested mapping APM parses (``carried_licenses``,
+``replacement``, ``native_plugin``, ``mcp_configs``) is format-bound: adding a
+key inside it bumps ``lockfile_version``.
 """
 
 from __future__ import annotations
@@ -37,7 +40,7 @@ TOP_LEVEL_FIELDS: Mapping[str, str] = MappingProxyType(
         "dependencies": _A,
         "deployments": _A,
         "mcp_servers": _A,
-        "mcp_configs": _A,
+        "mcp_configs": _F,  # nested server configs are re-emitted as parsed
         "mcp_omissions": _A,
         "mcp_target_servers": _A,
         "mcp_config_provenance": _A,
@@ -101,12 +104,12 @@ DEPENDENCY_FIELDS: Mapping[str, str] = MappingProxyType(
         "resolved_tag": _F,
         "resolved_at": _F,
         "declared_license": _A,
-        "carried_licenses": _A,
+        "carried_licenses": _F,
         "extensions": _A,
         "exec_status": _A,
         "exec_allowed_types": _A,
         "name": _A,
-        "native_plugin": _A,
+        "native_plugin": _F,
         "native_declared": _A,
         # Replacement evidence requires version 3 (#3180).
         "replacement": _F,
@@ -149,13 +152,9 @@ def unknown_top_level(data: Mapping[Any, Any]) -> dict[str, Any]:
     """Return the top-level keys of a lockfile document this APM does not know.
 
     ``x-`` vendor extension keys (req-lk-014) are among them: APM never
-    interprets either kind.
+    interprets either kind. Non-string keys are kept too.
     """
-    return {
-        key: value
-        for key, value in data.items()
-        if isinstance(key, str) and key not in TOP_LEVEL_FIELDS
-    }
+    return {key: value for key, value in data.items() if key not in TOP_LEVEL_FIELDS}
 
 
 def unknown_lockfile_fields(lock: Any) -> list[str]:
@@ -164,9 +163,14 @@ def unknown_lockfile_fields(lock: Any) -> list[str]:
     Names are ``<key>`` for the top level, ``dependencies[].<key>`` and
     ``deployments[].<key>`` for rows, sorted and deduplicated.
     """
-    names = {key for key in lock._extensions if not key.startswith("x-")}
+    names = {str(key) for key in lock._extensions if not is_vendor_key(key)}
     for dep in lock.dependencies.values():
         names.update(f"dependencies[].{key}" for key in dep._unknown_fields)
     for record in lock.deployment_ledger.records.values():
         names.update(f"deployments[].{key}" for key in record.extra)
     return sorted(names)
+
+
+def is_vendor_key(key: object) -> bool:
+    """Whether *key* is an ``x-`` vendor extension key (req-lk-014)."""
+    return isinstance(key, str) and key.startswith("x-")

@@ -6,8 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.deps import lockfile_generator
-from apm_cli.deps.lockfile import LockedDependency, LockFile
+from apm_cli.deps.lockfile import LockedDependency, LockFile, installed_apm_version
 from apm_cli.deps.lockfile_fields import (
     DEPENDENCY,
     DEPLOYMENT,
@@ -17,13 +16,13 @@ from apm_cli.deps.lockfile_fields import (
     unregistered_fields,
 )
 
-pytestmark = [pytest.mark.component, pytest.mark.promise("req-lk-014")]
+pytestmark = [pytest.mark.unit, pytest.mark.promise("req-lk-014")]
 
 _FILE = ".github/instructions/x.instructions.md"
 _COMMIT = "a" * 40
 _LOCK = f"""\
 lockfile_version: '4'
-apm_version: 9.0.0
+apm_version: 999.0.0
 dependencies:
 - repo_url: owner/repo
   resolved_commit: {_COMMIT}
@@ -50,12 +49,7 @@ x-vendor: v
 
 
 @pytest.fixture
-def lock_path(tmp_path: Path, monkeypatch) -> Path:
-    from apm_cli.deps import lockfile as lockfile_module
-
-    monkeypatch.setattr(lockfile_generator, "running_cli_version", lambda: "0.39.2")
-    monkeypatch.setattr(lockfile_module, "installed_apm_version", lambda: "0.39.2")
-    monkeypatch.setattr(lockfile_generator, "_warned", {"lockfile", "bundle"})
+def lock_path(tmp_path: Path) -> Path:
     path = tmp_path / "apm.lock.yaml"
     path.write_text(_LOCK, encoding="utf-8")
     return path
@@ -94,7 +88,7 @@ def test_changed_rewrite_keeps_every_unknown_field(lock_path, source):
     lock.mcp_servers = ["added"]
     lock.write(lock_path)
     data = _data(lock_path)
-    assert data["apm_version"] == "0.39.2"
+    assert data["apm_version"] == installed_apm_version()
     assert data["future_top"] == "keep" and data["x-vendor"] == "v"
     assert data["dependencies"][0]["future_dep"] == {"enabled": True}
     assert data["deployments"][0]["future_row"] == 2
@@ -132,6 +126,13 @@ def test_registry_names_unregistered_keys():
     assert registered_fields(DEPENDENCY)["content_hash"] == "format-bound"
     assert registered_fields(DEPLOYMENT)["kind"] == "format-bound"
     assert registered_fields(TOP_LEVEL)["apm_version"] == "additive"
+    # Nested mappings are re-emitted as parsed, so a key added inside one bumps the format.
+    nested = {
+        TOP_LEVEL: ("mcp_configs",),
+        DEPENDENCY: ("carried_licenses", "replacement", "native_plugin"),
+    }
+    for section, names in nested.items():
+        assert {registered_fields(section)[name] for name in names} == {"format-bound"}
 
 
 def _certify(project: Path) -> None:
@@ -140,32 +141,51 @@ def _certify(project: Path) -> None:
     require_certifiable_fields(project, command="apm audit --ci")
 
 
-def test_audit_ci_refuses_unknown_fields_a_newer_apm_wrote(lock_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("stamp", "writer"),
+    [("999.0.0", "it was written by APM 999.0.0, newer than this APM"), (None, "it records")],
+    ids=["newer-writer", "own-stamp"],
+)
+def test_audit_ci_refuses_unknown_fields_whatever_the_stamp(lock_path, monkeypatch, stamp, writer):
+    """A rewrite keeps the fields under this APM's stamp; --ci still cannot vouch (D1)."""
     import click
 
+    text = _LOCK if stamp else _LOCK.replace("999.0.0", installed_apm_version())
+    lock_path.write_text(text, encoding="utf-8")
     monkeypatch.chdir(lock_path.parent)
     with pytest.raises(click.ClickException) as exc:
         _certify(lock_path.parent)
     message = exc.value.message
-    assert "written by APM 9.0.0, newer than this APM 0.39.2" in message
+    assert message.startswith(f"'apm audit --ci' cannot certify apm.lock.yaml: {writer}")
     assert "dependencies[].future_dep, deployments[].future_row, future_top" in message
-    assert lock_path.read_text(encoding="utf-8") == _LOCK
+    assert lock_path.read_text(encoding="utf-8") == text
 
 
-@pytest.mark.parametrize(
-    ("old", "new"),
-    [
-        ("apm_version: 9.0.0\n", "apm_version: 0.39.2\n"),
-        ("  future_dep: {enabled: true}\n", ""),
-    ],
-    ids=["same-writer", "newer-writer-no-unknown-row"],
-)
-def test_audit_ci_certifies_what_it_knows(lock_path, old, new):
-    text = _LOCK.replace(old, new)
-    if old.startswith("  future_dep"):
-        text = text.replace("  future_row: 2\n", "").replace("future_top: keep\n", "")
-    lock_path.write_text(text, encoding="utf-8")
+def test_audit_ci_certifies_vendor_keys(lock_path):
+    text = _LOCK.replace("  future_dep: {enabled: true}\n", "").replace("  future_row: 2\n", "")
+    lock_path.write_text(text.replace("future_top: keep\n", ""), encoding="utf-8")
     _certify(lock_path.parent)
+    assert "x-vendor: v" in lock_path.read_text(encoding="utf-8")
+
+
+def test_stale_deployment_fields_drop_when_the_owner_changes(lock_path):
+    from dataclasses import replace
+
+    lock = LockFile.read(lock_path)
+    key, record = next(iter(lock.deployment_ledger.records.items()))
+    moved = replace(record, owners=("other/repo",), active_owner="other/repo")
+    lock.deployment_ledger = type(lock.deployment_ledger)(records={key: moved})
+    lock.write(lock_path)
+    assert "future_row" not in lock_path.read_text(encoding="utf-8")
+
+
+def test_non_string_unknown_keys_are_kept_and_named(lock_path):
+    lock_path.write_text(_LOCK + "7: seven\n", encoding="utf-8")
+    lock = LockFile.read(lock_path)
+    assert "7" in unknown_lockfile_fields(lock)
+    lock.mcp_servers = ["added"]
+    lock.write(lock_path)
+    assert "7: seven" in lock_path.read_text(encoding="utf-8")
 
 
 def test_unknown_deployment_kind_still_fails_closed(lock_path):
@@ -174,3 +194,21 @@ def test_unknown_deployment_kind_still_fails_closed(lock_path):
     lock_path.write_text(_LOCK.replace("kind: project-relative", "kind: future"), encoding="utf-8")
     with pytest.raises((LockfileFormatError, ValueError)):
         LockFile.read(lock_path)
+
+
+def test_rebuilt_lock_without_unknown_fields_is_semantically_unchanged(lock_path):
+    """Install's pre-write comparison must not restamp a no-op (promise 7)."""
+    rebuilt, moved = _rebuilt(), _rebuilt(commit="d" * 40)
+    for lock in (rebuilt, moved):
+        lock.to_yaml()  # builds the deployment records, as install does before comparing
+    assert rebuilt.is_semantically_equivalent(LockFile.read(lock_path))
+    assert not moved.is_semantically_equivalent(LockFile.read(lock_path))
+
+
+@pytest.mark.parametrize(
+    ("stamp", "predates"), [(None, True), ("", True), (1.0, False), ("0.36.9", True)]
+)
+def test_unverifiable_stamp_never_vouches_for_legacy_hashes(stamp, predates):
+    from apm_cli.core.legacy_lock_evidence import _predates_receipt_evidence
+
+    assert _predates_receipt_evidence(stamp) is predates

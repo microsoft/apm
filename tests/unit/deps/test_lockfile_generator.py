@@ -12,8 +12,10 @@ pytestmark = pytest.mark.component
 
 
 @pytest.fixture(autouse=True)
-def _fresh_warning_flag(monkeypatch):
-    monkeypatch.setattr(lockfile_generator, "_warned", set())
+def _fresh_warning_flag():
+    lockfile_generator.forget_warnings()
+    yield
+    lockfile_generator.forget_warnings()
 
 
 @pytest.fixture
@@ -41,43 +43,38 @@ def test_missing_lockfile_and_missing_version_are_writable(tmp_path, running):
     assert_writable(_lock(tmp_path, ""))
 
 
-def _captured_warnings(monkeypatch) -> list[tuple[str, bool]]:
-    from apm_cli.utils import console
+@pytest.fixture
+def emitted():
+    """The warnings printed from here on (read, never patched)."""
+    from apm_cli.utils.console import EMITTED
 
-    warnings: list[tuple[str, bool]] = []
-    monkeypatch.setattr(
-        console,
-        "_rich_warning",
-        lambda message, symbol=None, *, err=False: warnings.append((message, err)),
-    )
-    return warnings
+    start = len(EMITTED)
+    return lambda: [
+        message for message in EMITTED[start:] if "apm_version" in message or "APM" in message
+    ]
 
 
 @pytest.mark.parametrize(
     ("running_version", "recorded"),
     [("0.24.0", "0.25.0"), ("0.25.0rc1", "0.25.0"), ("0.25.0a9", "0.25.0a10")],
 )
-def test_newer_writer_in_a_supported_format_warns_once_on_stderr(
-    tmp_path, running, monkeypatch, running_version, recorded
+def test_newer_writer_in_a_supported_format_warns_once(
+    tmp_path, running, monkeypatch, emitted, running_version, recorded
 ):
     from apm_cli.deps.lockfile_generator import check_current_cli
 
     running(running_version)
-    warnings = _captured_warnings(monkeypatch)
     monkeypatch.chdir(tmp_path)
     path = _lock(tmp_path, f"apm_version: {recorded}\n")
     assert_writable(path)
     check_current_cli(tmp_path, command="apm install")
     check_current_cli(tmp_path, command="apm install")
     LockFile.read(path)
-    assert warnings == [
-        (
-            f"apm.lock.yaml was written by APM {recorded}, newer than this APM "
-            f"{running_version}. Its format (lockfile_version 1) is supported, so APM "
-            "continues and keeps fields it does not know. Upgrade when convenient: "
-            "apm self-update",
-            True,
-        )
+    assert emitted() == [
+        f"apm.lock.yaml was written by APM {recorded}, newer than this APM "
+        f"{running_version}. Its format (lockfile_version 1) is supported, so APM "
+        "continues and keeps fields it does not know. Upgrade when convenient: "
+        "apm self-update"
     ]
 
 
@@ -106,13 +103,13 @@ def test_unverifiable_writer_is_not_a_format_refusal(tmp_path, running, header):
     assert_writable(path, before_mutation=False)
 
 
-def test_unknown_running_version_uses_a_versioned_lockfile(tmp_path, running, monkeypatch):
+def test_unknown_running_version_counts_as_older(tmp_path, running, emitted):
     running("unknown")
-    warnings = _captured_warnings(monkeypatch)
     path = _lock(tmp_path, "apm_version: 0.25.0\n")
     assert_writable(path, before_mutation=False)
     LockFile.read(path)
-    assert warnings == []
+    assert len(emitted()) == 1
+    assert "written by APM 0.25.0, newer than this APM unknown" in emitted()[0]
 
 
 def test_lockfile_write_rewrites_a_newer_writers_supported_format(tmp_path, running):
@@ -133,7 +130,7 @@ def test_write_backstop_refuses_an_unsupported_format(tmp_path, running, version
     assert "Run 'apm self-update' to install an APM release that reads lockfile version" in message
     assert "aside" not in message
     assert path.read_bytes() == before
-    # Entry gates leave an unsupported version to the parser's structured remedy.
+    # The format check alone leaves an unsupported version to the parser's remedy.
     assert_writable(path)
 
 
@@ -145,14 +142,13 @@ def test_write_backstop_refuses_an_unsupported_format(tmp_path, running, version
     ],
     ids=["flow", "quoted-key"],
 )
-def test_newer_generator_is_seen_in_any_yaml_style(tmp_path, running, monkeypatch, text):
+def test_newer_generator_is_seen_in_any_yaml_style(tmp_path, running, emitted, text):
     from apm_cli.deps.lockfile_generator import check_current_cli
 
-    warnings = _captured_warnings(monkeypatch)
     (tmp_path / "apm.lock.yaml").write_text(text, encoding="utf-8")
     check_current_cli(tmp_path, command="apm install")
-    assert len(warnings) == 1
-    assert "written by APM 9.0.0" in warnings[0][0]
+    assert len(emitted()) == 1
+    assert "written by APM 9.0.0" in emitted()[0]
 
 
 def test_flow_style_duplicate_key_fails_closed(tmp_path, running):
@@ -430,8 +426,27 @@ def test_readable_entry_gate_refuses_before_any_write(
 
     monkeypatch.chdir(tmp_path)
     (tmp_path / "apm.lock.yaml").write_text(body, encoding="utf-8")
-    check_current_cli(tmp_path, command="apm install")  # parse errors stay the parser's
+    check_current_cli(tmp_path, command="apm audit", readable=False)  # the parser's to report
     with pytest.raises(LockfileGeneratorError) as exc:
         check_current_cli(tmp_path, command="apm install", readable=True)
     assert expected in str(exc.value)
     assert "aside" not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "deployments:\n- {kind: future, target: claude, value: x, scope: project,"
+        " owners: [o/r], active_owner: o/r}\n",
+        "dependencies:\n- {repo_url: o/r, host_type: future}\n",
+    ],
+    ids=["unknown-kind", "unknown-host-type"],
+)
+def test_write_backstop_refuses_values_only_a_newer_apm_knows(tmp_path, running, body):
+    """A caller that skipped the read never overwrites newer data (#5549)."""
+    path = tmp_path / "apm.lock.yaml"
+    path.write_text(f'lockfile_version: "4"\n{body}', encoding="utf-8")
+    before = path.read_bytes()
+    with pytest.raises(LockfileGeneratorError, match="The lockfile was not rewritten"):
+        LockFile(apm_version="0.25.0").write(path)
+    assert path.read_bytes() == before

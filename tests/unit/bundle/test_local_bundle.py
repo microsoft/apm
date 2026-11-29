@@ -803,7 +803,7 @@ class TestBundleLockfileGenerator:
         from apm_cli.utils import console
 
         monkeypatch.setattr(lockfile_generator, "running_cli_version", lambda: "0.25.0")
-        monkeypatch.setattr(lockfile_generator, "_warned", set())
+        lockfile_generator.forget_warnings()
         captured: list[str] = []
         monkeypatch.setattr(console, "_rich_warning", lambda message, **_: captured.append(message))
         return captured
