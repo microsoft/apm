@@ -19,6 +19,8 @@ Expectations (QL rulings, never observed output):
   PHASE=download, else resolve (commits);
 - R78: a content 5xx fails closed (exit 1, no row) on every host; a GitHub-family
   content throttle takes the sparse git fallback (exit 0);
+- ``update`` resolves and fetches over git only: a faulted listing or fetch is
+  LAW (R2: an existing good row is preserved, or the command exits non-zero);
 - R63-D-a: on an API host (github, ghe.com, ghes, gitlab) a commits answer of
   429, 5xx or reset, and on a GitHub-family host a throttle 403, falls back to
   one same-host listing that locks the commit: exit 0;
@@ -61,7 +63,12 @@ def expected_for(spec: HostSpec, cell: dict[str, str]) -> Expected:
         return Expected(ruling="R107") if cell["ENV"] != "bare" else Expected()
     if resp == "3xx-cross-origin":
         return Expected(fails_at="resolve", exit=1, verdict="refused", ruling="R81")
-    if channel_for(resp, cell["PHASE"]) == "download":
+    channel = channel_for(resp, cell["PHASE"], op)
+    if channel in ("listing", "fetch"):
+        # No ruling fixes the exit of a faulted git listing or fetch: R2/D1 LAW
+        # (exit 0 keeps a committed row, else state unchanged).
+        return Expected(exit=None, verdict="law", ruling="R107-LAW")
+    if channel == "download":
         if resp == "5xx":
             return Expected(fails_at="download", exit=1, verdict="refused", ruling="R78")
         if resp in THROTTLES and spec.github_family:
@@ -113,7 +120,8 @@ def net_prepare(row: Any, ctx: Any) -> Contribution:
             cell["RESP"],
             cell["REFMOVE"],
             next_revision=2 if op == "update" else 1,
-            channel=channel_for(cell["RESP"], cell["PHASE"]),
+            channel=channel_for(cell["RESP"], cell["PHASE"], op),
+            prior=tuple(str(r.get("resolved_commit")) for r in oracles.lock_rows(arm_ctx.lockfile)),
         )
 
     def disarm(_ctx: Any) -> None:

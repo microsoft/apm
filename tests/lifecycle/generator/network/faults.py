@@ -7,7 +7,9 @@ meets the fault. While armed:
 - RESP answers one channel of the dependency on every origin of the HOST:
   ``resolve`` (the commits endpoint) or ``download`` (contents, raw, files,
   items: any dependency request that is neither git nor commits); the row's
-  PHASE picks it (download for PHASE=download, resolve otherwise). A
+  PHASE picks it (download for PHASE=download, resolve otherwise); ``update``
+  resolves and fetches over git, so its channels are the git listing
+  (``/info/refs``) and fetch (``/git-upload-pack``). A
   ``200-non-sha`` is a commits answer, so it always lands on resolve.
   ``3xx-cross-origin`` answers EVERY dependency request on the HOST with a 307
   to a mirror host that serves nothing, so no channel can succeed.
@@ -122,13 +124,22 @@ def is_content_request(request: ScriptedRequest) -> bool:
     )
 
 
-def channel_for(resp: str, phase: str) -> str:
-    return "download" if phase == "download" and resp != "200-non-sha" else "resolve"
+def channel_for(resp: str, phase: str, op: str = "install") -> str:
+    """The channel RESP lands on. ``update`` resolves and fetches over git only."""
+    download = phase == "download" and resp != "200-non-sha"
+    if op == "update":
+        return "fetch" if download else "listing"
+    return "download" if download else "resolve"
 
 
 def in_channel(channel: str, request: ScriptedRequest) -> bool:
+    path = unquote(request.path)
     if channel == "download":
         return is_content_request(request)
+    if channel == "listing":
+        return is_dependency_request(request) and path.endswith("/info/refs")
+    if channel == "fetch":
+        return is_dependency_request(request) and path.endswith("/git-upload-pack")
     return is_commits_request(request)
 
 

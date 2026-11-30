@@ -83,6 +83,8 @@ class NetWorld:
     # command made (set at disarm; the executor's I2 rerun comes after).
     armed_head: str | None = None
     when_requests: int = 0
+    # Commits the lock held for the dependency when the fault was armed.
+    prior_commits: tuple[str, ...] = ()
 
     @property
     def observations(self) -> tuple[ScriptedRequest, ...]:
@@ -93,7 +95,7 @@ class NetWorld:
 
     def reset(self) -> None:
         self.faults.disarm()
-        self.armed_head, self.when_requests = None, 0
+        self.armed_head, self.when_requests, self.prior_commits = None, 0, ()
         self.services.reset()
         revisions.restore_refs(self.repository, self.built_refs)
         self.ssh_log.unlink(missing_ok=True)
@@ -103,7 +105,16 @@ class NetWorld:
             self.repository, {FILE: instruction_text(revision)}, message=f"revision {revision}"
         )
 
-    def arm(self, resp: str, refmove: str, *, next_revision: int, channel: str) -> None:
+    def arm(
+        self,
+        resp: str,
+        refmove: str,
+        *,
+        next_revision: int,
+        channel: str,
+        prior: tuple[str, ...] = (),
+    ) -> None:
+        self.prior_commits = prior
         self.services.proxy.clear()
         self.ssh_log.unlink(missing_ok=True)
         self.armed_head = self.head()

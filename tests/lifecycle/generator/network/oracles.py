@@ -77,6 +77,9 @@ def content_identity(world: NetWorld, ctx: Any, rows: list[Mapping[str, Any]]) -
     """Exit 0: the lock names a served commit and deployed bytes come from it."""
     problems = []
     served = {world.armed_head, world.faults.advanced_to} - {None}
+    if world.faults.hits:
+        # R2: a faulted command may keep the row it found.
+        served |= set(world.prior_commits)
     for entry in rows:
         commit = entry.get("resolved_commit")
         if commit not in served:
