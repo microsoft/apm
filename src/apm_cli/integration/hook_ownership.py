@@ -338,8 +338,7 @@ def special_hook_config_refusal(
         else HOOK_CONFIG_NOT_REGULAR
     )
     return (
-        f"Refusing to {subject} that {printable_ascii_text(reason)}: "
-        f"{shown}. {remedy.sentence()}"
+        f"Refusing to {subject} that {printable_ascii_text(reason)}: {shown}. {remedy.sentence()}"
     )
 
 
