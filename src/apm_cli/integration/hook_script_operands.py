@@ -1,12 +1,17 @@
 """Which script a hook command runs, and whether its path lies outside the package.
 
 A script path is the first operand of an interpreter (``python3 /opt/x.py``,
-``node22 x.js``, ``source x.sh``, also behind ``sudo``, ``nohup``, ``exec``,
-``env`` or ``uv run``) or a program word that names a script file
-(``/opt/x.sh``). Other program words (``/usr/bin/env``) and later arguments
-(``> /tmp/log``, data files) are command text. Every shell list, pipeline and
-substitution segment is read; quoting, backslash escapes and comments are
-honoured (#5565). The caller decides whether a script word is outside.
+``node22 x.js``, also behind ``sudo``, ``nohup``, ``env``, ``timeout``,
+``nice`` or ``uv run``) or a program word that names a script
+file (``/opt/x.sh``). Other program words (``/usr/bin/env``) and later
+arguments (``> /tmp/log``, data files) are command text. Every ``&&``, ``||``,
+``;``, ``|`` and newline segment is read with quoting honoured (#5565).
+
+What this grammar cannot verify fails closed (QL R102): command substitution,
+here-documents, ``eval``/``source``, escaped or unbalanced quotes, subshells,
+background jobs, ``env -S``, package runners (``npx``, ``bunx``, ``pnpm dlx``)
+and unknown wrapper options raise :class:`AmbiguousCommand`.
+The caller decides whether a script word is outside the package.
 """
 
 from __future__ import annotations
@@ -23,55 +28,67 @@ from apm_cli.utils.path_security import is_anchored_path
 CONTAINED_REFERENCE = "APM_CONTAINED_SCRIPT"
 OutsideCheck = Callable[[str], bool]
 
+
+class AmbiguousCommand(ValueError):
+    """The command's script path cannot be verified; *reason* names the construct."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 _INTERPRETER = re.compile(
-    r"(?:bash|bun|deno|node|nodejs|perl|powershell|pwsh|python|ruby|sh|zsh)[0-9.]*|source|\."
+    r"(?:bash|bun|deno|node|nodejs|perl|powershell|pwsh|python|ruby|sh|tsx|ts-node|zsh)[0-9.]*"
 )
 _VERSION_SUFFIX = re.compile(r"[0-9.]+$")
 _SCRIPT_SUFFIXES = frozenset(
     (".bash", ".bat", ".cjs", ".cmd", ".js", ".mjs", ".pl", ".ps1", ".py", ".rb", ".sh", ".ts")
 )
 _HOME_RELATIVE = re.compile(r"(?:~|\$HOME|\$\{HOME\})(?:[\\/]|$)")
-_SEPARATORS = frozenset(";&|()\r\n")
+_UNVERIFIABLE_PROGRAMS = {"eval": "eval", "source": "source", ".": "source"}
+
+
+def _set(*words: str) -> frozenset[str]:
+    return frozenset(words)
 
 
 @dataclass(frozen=True)
 class _Options:
-    """An option grammar: the next word is a value, a script, or an inline command."""
+    """An option grammar: which options take a value, name a script, or run inline code."""
 
     values: frozenset[str] = frozenset()
+    flags: frozenset[str] = frozenset()  # wrappers only: options known to take no value
     scripts: frozenset[str] = frozenset()  # preloaded scripts; the operand still follows
     script_operand: frozenset[str] = frozenset()  # the value is the script operand
-    inline: frozenset[str] = frozenset()
-    no_script: frozenset[str] = frozenset()
+    inline: frozenset[str] = frozenset()  # the value is a command to check
+    no_script: frozenset[str] = frozenset()  # the program runs no script file
+    unverifiable: frozenset[str] = frozenset()  # the value hides the command (env -S)
     subcommands: frozenset[str] = frozenset()
+    positional: int = 0  # wrappers: words before the program (timeout DURATION)
     caseless: bool = False
     assignments: bool = False
 
 
 _INTERPRETERS = {
-    "shell": _Options(values=frozenset(("-o", "-O", "+o", "+O")), inline=frozenset(("-c",))),
+    "shell": _Options(values=_set("-o", "-O", "+o", "+O"), inline=_set("-c")),
     "pwsh": _Options(
-        values=frozenset(
-            ("-executionpolicy", "-ep", "-ex", "-workingdirectory", "-wd", "-windowstyle")
-        )
-        | frozenset(("-version", "-configurationname", "-outputformat", "-inputformat")),
-        script_operand=frozenset(("-file", "-f")),
-        inline=frozenset(("-command", "-c")),
+        values=_set("-executionpolicy", "-ep", "-ex", "-workingdirectory", "-wd", "-windowstyle")
+        | _set("-version", "-configurationname", "-outputformat", "-inputformat"),
+        script_operand=_set("-file", "-f"),
+        inline=_set("-command", "-c", "-encodedcommand", "-e", "-ec"),
         caseless=True,
     ),
     "python": _Options(
-        values=frozenset(("-W", "-X", "--check-hash-based-pycs")),
-        no_script=frozenset(("-c", "-m")),
+        values=_set("-W", "-X", "--check-hash-based-pycs"), no_script=_set("-c", "-m")
     ),
     "node": _Options(
-        values=frozenset(("--input-type", "--title", "--inspect-port", "--conditions", "-C")),
-        scripts=frozenset(("-r", "--require", "--import", "--loader", "--experimental-loader")),
-        no_script=frozenset(("-e", "--eval", "-p", "--print")),
-        subcommands=frozenset(("run",)),
+        values=_set("--input-type", "--title", "--inspect-port", "--conditions", "-C"),
+        scripts=_set("-r", "--require", "--import", "--loader", "--experimental-loader"),
+        no_script=_set("-e", "--eval", "-p", "--print"),
+        subcommands=_set("run"),
     ),
-    "ruby": _Options(values=frozenset(("-I", "-r", "-C", "-E")), no_script=frozenset(("-e",))),
-    "perl": _Options(no_script=frozenset(("-e", "-E"))),
-    "source": _Options(),
+    "ruby": _Options(values=_set("-I", "-r", "-C", "-E"), no_script=_set("-e")),
+    "perl": _Options(no_script=_set("-e", "-E")),
 }
 _FAMILIES = {
     "bash": "shell",
@@ -84,34 +101,55 @@ _FAMILIES = {
     "nodejs": "node",
     "bun": "node",
     "deno": "node",
+    "tsx": "node",
+    "ts-node": "node",
     "ruby": "ruby",
     "perl": "perl",
-    "source": "source",
-    ".": "source",
 }
-# Wrappers run the next word as the program; these options take a value.
+# Wrappers run a later word as the program. Every option is listed: an unknown
+# one may take a value that hides the program, so it is ambiguous.
 _WRAPPERS = {
-    "command": _Options(),
+    "command": _Options(flags=_set("-p"), no_script=_set("-v", "-V")),
     "nohup": _Options(),
-    "exec": _Options(values=frozenset(("-a",))),
-    "nice": _Options(values=frozenset(("-n", "--adjustment"))),
-    "time": _Options(values=frozenset(("-o", "--output", "-f", "--format"))),
+    "exec": _Options(values=_set("-a"), flags=_set("-c", "-l")),
+    "nice": _Options(values=_set("-n", "--adjustment")),
+    "time": _Options(
+        values=_set("-o", "--output", "-f", "--format"),
+        flags=_set("-p", "-v", "--verbose", "--portability", "-a", "--append", "-q", "--quiet"),
+    ),
+    "timeout": _Options(
+        values=_set("-s", "--signal", "-k", "--kill-after"),
+        flags=_set("--preserve-status", "--foreground", "-v", "--verbose"),
+        positional=1,
+    ),
     "env": _Options(
-        values=frozenset(("-u", "--unset", "-C", "--chdir", "-P")),
-        inline=frozenset(("-S", "--split-string")),
+        values=_set("-u", "--unset", "-C", "--chdir", "-P"),
+        flags=_set("-i", "--ignore-environment", "-0", "--null", "-v", "--debug", "-"),
+        unverifiable=_set("-S", "--split-string"),
         assignments=True,
     ),
     "sudo": _Options(
-        values=frozenset(("-u", "-g", "-h", "-p", "-C", "-U", "-r", "-t", "-D", "-R", "-T"))
-        | frozenset(("--user", "--group", "--host", "--prompt", "--chdir", "--other-user")),
+        values=_set("-u", "-g", "-h", "-p", "-C", "-U", "-r", "-t", "-D", "-R", "-T")
+        | _set("--user", "--group", "--host", "--prompt", "--chdir", "--other-user"),
+        flags=_set("-A", "-b", "-E", "-H", "-i", "-K", "-k", "-n", "-P", "-S", "-s")
+        | _set("--preserve-env", "--login", "--non-interactive", "--stdin", "--shell")
+        | _set("--set-home", "--background", "--askpass"),
+        no_script=_set("-l", "-v", "-V", "-e", "--list", "--validate", "--edit"),
         assignments=True,
     ),
     "uv run": _Options(
-        values=frozenset(("--python", "-p", "--with", "--with-requirements", "--with-editable"))
-        | frozenset(("--project", "--directory", "--env-file", "--extra", "--group"))
-        | frozenset(("--package", "--index", "--default-index", "--index-url")),
+        values=_set("--python", "-p", "--with", "--with-requirements", "--with-editable")
+        | _set("--project", "--directory", "--env-file", "--extra", "--group", "--package")
+        | _set("--index", "--default-index", "--index-url", "--extra-index-url"),
+        flags=_set("--frozen", "--locked", "--no-sync", "--isolated", "--no-project", "-q")
+        | _set("--quiet", "-v", "--verbose", "--offline", "--active", "--no-dev", "--script")
+        | _set("--all-extras", "--all-packages", "--no-cache", "-n", "--no-config", "--exact"),
+        no_script=_set("-m", "--module"),
     ),
 }
+_TWO_WORD_WRAPPERS = {("uv", "run"): "uv run", ("pnpm", "dlx"): "pnpm dlx"}
+# Package runners resolve the program from a registry: its script cannot be verified.
+_PACKAGE_RUNNERS = frozenset(("npx", "bunx", "pnpm dlx"))
 
 
 def is_rooted_outside(word: str) -> bool:
@@ -125,58 +163,68 @@ def _program_name(word: str) -> str:
     return name.removesuffix(".exe")
 
 
-def _segments(command: str) -> list[str]:
-    """Split *command* at list, pipeline and substitution boundaries outside quotes.
+def _ampersand(command: str, index: int) -> str:
+    """Classify ``&`` at *index*: a list operator, a redirection, or a background job."""
+    if command.startswith("&&", index):
+        return "list"
+    before = command[index - 1] if index else ""
+    after = command[index + 1 : index + 2]
+    if before in "<>" or after == ">":
+        return "redirect"
+    if before == "|":
+        return "pipe"
+    raise AmbiguousCommand("background job")
 
-    ``$(...)`` and backticks run a command even inside double quotes: they split
-    there too, and quoting restarts inside them. A backslash escapes the next
-    character outside single quotes, and an unquoted ``#`` starting a word
-    comments out the rest of its line.
+
+def _segments(command: str) -> list[str]:
+    """Split *command* at ``&&``, ``||``, ``;``, ``|`` and newlines outside quotes.
+
+    A backslash escapes the next character outside single quotes, and an
+    unquoted ``#`` starting a word comments out the rest of its line. Anything
+    the shell would expand into another command raises AmbiguousCommand.
     """
     segments: list[str] = []
     current: list[str] = []
-    outer: list[str] = []  # the quote each open substitution interrupted
     quote = ""
     index = 0
     while index < len(command):
         char = command[index]
+        if quote != "'" and (char == "`" or command.startswith("$(", index)):
+            raise AmbiguousCommand("command substitution")
         if char == "\\" and quote != "'":
+            if command[index + 1 : index + 2] in ("'", '"'):
+                raise AmbiguousCommand("escaped quote")
             current.append(command[index : index + 2])
             index += 2
             continue
-        if not quote and char == "#" and (not current or current[-1].isspace()):
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and (not current or current[-1].isspace()):
             ends = [
                 end for end in (command.find("\n", index), command.find("\r", index)) if end >= 0
             ]
             index = min(ends, default=len(command))
             continue
-        boundary = True
-        if quote != "'" and command.startswith("$(", index):
-            outer.append(quote)
-            quote = ""
-            index += 1
-        elif quote != "'" and char == "`":
-            if outer and outer[-1].startswith("`"):
-                quote = outer.pop()[1:]
-            else:
-                outer.append("`" + quote)
-                quote = ""
-        elif not quote and char == ")" and outer and not outer[-1].startswith("`"):
-            quote = outer.pop()
-        elif quote:
-            quote = "" if char == quote else quote
-            boundary = False
-        elif char in "'\"":
-            quote = char
-            boundary = False
-        else:
-            boundary = char in _SEPARATORS
-        if boundary:
+        elif command.startswith("<<", index):
+            raise AmbiguousCommand("here-document")
+        elif char in "()":
+            raise AmbiguousCommand("subshell or process substitution")
+        elif char == "&" and _ampersand(command, index) == "list":
             segments.append("".join(current))
             current = []
-        else:
-            current.append(char)
+            index += 2
+            continue
+        elif char in ";|\r\n":
+            segments.append("".join(current))
+            current = []
+            index += 1
+            continue
+        current.append(char)
         index += 1
+    if quote:
+        raise AmbiguousCommand("unbalanced quote")
     segments.append("".join(current))
     return segments
 
@@ -187,23 +235,34 @@ def _words(segment: str) -> list[str]:
     lexer.whitespace_split = True
     lexer.escape = ""
     lexer.commenters = ""
-    try:
-        return list(lexer)
-    except ValueError:
-        return [word.strip("\"'") for word in segment.split()]
+    return list(lexer)
+
+
+def _option_name(word: str, grammar: _Options) -> str:
+    """Return the option a word spells (``--user=root`` is ``--user``)."""
+    option = word.split("=", 1)[0] if word.startswith("--") else word
+    return option.lower() if grammar.caseless else option
 
 
 def _scan(
-    grammar: _Options, words: list[str], outside: OutsideCheck
+    grammar: _Options, words: list[str], outside: OutsideCheck, *, wrapper: str = ""
 ) -> tuple[int, str | None, bool]:
     """Walk *grammar*'s options; return (operand index, outside script, decided)."""
     index = 0
     while index < len(words):
         word = words[index]
-        option = word.lower() if grammar.caseless else word
-        value = words[index + 1] if index + 1 < len(words) else ""
+        option = _option_name(word, grammar)
+        attached = word.startswith("--") and "=" in word
+        value = (
+            word.split("=", 1)[1]
+            if attached
+            else (words[index + 1] if index + 1 < len(words) else "")
+        )
+        step = 1 if attached else 2
         if option in grammar.no_script:
             return len(words), None, True
+        if option in grammar.unverifiable:
+            raise AmbiguousCommand(f"{wrapper or 'option'} {option}")
         if option in grammar.inline:
             return len(words), outside_script_path(value, outside) if value else None, True
         if option in grammar.script_operand:
@@ -211,34 +270,48 @@ def _scan(
         if option in grammar.scripts:
             if value and outside(value):
                 return len(words), value, True
-            index += 2
+            index += step
         elif option in grammar.values:
-            index += 2
-        elif word.startswith(("-", "+")) or (grammar.assignments and "=" in word):
+            index += step
+        elif grammar.assignments and "=" in word and not word.startswith("-"):
+            index += 1
+        elif word.startswith(("-", "+")) and len(word) > 1:
+            if wrapper and option not in grammar.flags and not word[1:].isdigit():
+                raise AmbiguousCommand(f"unknown {wrapper} option {word}")
             index += 1
         else:
             return index, None, False
     return index, None, False
 
 
-def _segment_script(segment: str, outside: OutsideCheck) -> str | None:
-    """Return the outside script one command segment runs, if any."""
-    words = _words(segment)
+def _unwrap(words: list[str], outside: OutsideCheck) -> tuple[list[str], str | None, bool]:
+    """Strip wrappers; return (program words, outside script, decided)."""
     while words:
         name = _program_name(words[0])
-        key = "uv run" if name == "uv" and words[1:2] == ["run"] else name
-        wrapper = _WRAPPERS.get(key)
-        if wrapper is None:
-            break
-        index, script, decided = _scan(wrapper, words[2 if key == "uv run" else 1 :], outside)
+        key = _TWO_WORD_WRAPPERS.get((name, words[1] if len(words) > 1 else ""), name)
+        if key in _PACKAGE_RUNNERS:
+            raise AmbiguousCommand(f"package runner {key}")
+        grammar = _WRAPPERS.get(key)
+        if grammar is None:
+            return words, None, False
+        width = 2 if " " in key else 1
+        index, script, decided = _scan(grammar, words[width:], outside, wrapper=key)
         if decided:
-            return script
-        words = words[(2 if key == "uv run" else 1) + index :]
-    if not words:
-        return None
+            return [], script, True
+        words = words[width + index + grammar.positional :]
+    return words, None, False
+
+
+def _segment_script(segment: str, outside: OutsideCheck) -> str | None:
+    """Return the outside script one command segment runs, if any."""
+    words, script, decided = _unwrap(_words(segment), outside)
+    if decided or not words:
+        return script
     program, name = words[0], _program_name(words[0])
+    if name in _UNVERIFIABLE_PROGRAMS:
+        raise AmbiguousCommand(_UNVERIFIABLE_PROGRAMS[name])
     if _INTERPRETER.fullmatch(name):
-        grammar = _INTERPRETERS[_FAMILIES[_VERSION_SUFFIX.sub("", name) or name]]
+        grammar = _INTERPRETERS[_FAMILIES[_VERSION_SUFFIX.sub("", name)]]
         rest = words[1:]
         index, script, decided = _scan(grammar, rest, outside)
         if decided:
@@ -251,7 +324,10 @@ def _segment_script(segment: str, outside: OutsideCheck) -> str | None:
 
 
 def outside_script_path(command: str, outside: OutsideCheck) -> str | None:
-    """Return the first script any segment of *command* runs from outside the package."""
+    """Return the first script any segment of *command* runs from outside the package.
+
+    Raises AmbiguousCommand when the script path cannot be verified.
+    """
     for segment in _segments(command):
         script = _segment_script(segment, outside)
         if script is not None:

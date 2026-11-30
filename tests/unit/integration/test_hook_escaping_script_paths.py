@@ -14,12 +14,24 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.core.invocation_memo import invocation_scope
 from apm_cli.integration.hook_source_selection import (
     deployable_hook_document,
-    escaping_hook_reference,
+    refused_hook_script,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-hooks.untranslatable_fail_closed")]
+
+
+AMBIGUOUS = "<cannot verify>"
+
+
+def escaping_hook_reference(command: str, package_path: Path, hook_file_dir: Path) -> str | None:
+    """The escaping path, AMBIGUOUS for an unverifiable command, or None (deploys)."""
+    refusal = refused_hook_script(command, package_path, hook_file_dir)
+    if refusal is None:
+        return None
+    return AMBIGUOUS if refusal.ambiguous else refusal.detail
 
 
 @pytest.fixture
@@ -29,6 +41,41 @@ def package(tmp_path: Path) -> Path:
     (root / "hooks" / "ok.py").write_text("print(1)\n", encoding="utf-8")
     (tmp_path / "x.py").write_text("print(2)\n", encoding="utf-8")
     return root
+
+
+# RT-HK classes x interpreters (QL acceptance table): (launcher, suffix, options).
+_LAUNCHERS = [
+    ("python3", ".py", "-W ignore -u"),
+    ("python3.12", ".py", "-X dev"),
+    ("node", ".js", "--inspect"),
+    ("node22", ".js", "--title hook"),
+    ("bash", ".sh", "-e -o pipefail"),
+    ("sh", ".sh", "-x"),
+    ("ruby", ".rb", "-I lib"),
+    ("perl", ".pl", "-w"),
+    ("pwsh", ".ps1", "-ExecutionPolicy Bypass -File"),
+    ("/usr/bin/env python3", ".py", "-u"),
+    ("sudo -u root nohup python3", ".py", ""),
+    ("uv run --python 3.12 python3", ".py", ""),
+]
+_CLASSES = [
+    ("parent", "{l} {o} ../../x{s}", "../../x{s}"),
+    ("mid-path-parent", "{l} {o} hooks/../../../x{s}", "hooks/../../../x{s}"),
+    ("quoted-parent", '{l} {o} "../../x{s}"', "../../x{s}"),
+    ("absolute", "{l} {o} /opt/x{s}", "/opt/x{s}"),
+    ("contained", "{l} {o} hooks/ok{s}", None),
+    ("contained-then-data", "{l} {o} ./hooks/ok{s} /tmp/data.json", None),
+]
+_MATRIX = [
+    (template.format(l=launcher, o=options, s=suffix), expected and expected.format(s=suffix))
+    for launcher, suffix, options in _LAUNCHERS
+    for _name, template, expected in _CLASSES
+]
+_MATRIX_IDS = [
+    f"{name}-{launcher.replace('/', '').replace(' ', '_')}{suffix}"
+    for launcher, suffix, _options in _LAUNCHERS
+    for name, _template, _expected in _CLASSES
+]
 
 
 @pytest.mark.parametrize(
@@ -70,22 +117,49 @@ def package(tmp_path: Path) -> Path:
         ("nohup python3 /opt/x.py", "/opt/x.py"),
         ("exec /opt/x.sh", "/opt/x.sh"),
         ("uv run python /opt/x.py", "/opt/x.py"),
-        ("source /opt/env.sh", "/opt/env.sh"),
-        ("echo $(python3 /opt/x.py)", "/opt/x.py"),
-        ("echo `python3 /opt/x.py`", "/opt/x.py"),
+        ("source /opt/env.sh", AMBIGUOUS),
+        ("echo $(python3 /opt/x.py)", AMBIGUOUS),
+        ("echo `python3 /opt/x.py`", AMBIGUOUS),
         ("uv run python ./ok.py", None),
         ("echo $HOME", None),
+        ("cat <<EOF\npython3 /opt/x.py\nEOF", AMBIGUOUS),
+        ("eval python3 ./ok.py", AMBIGUOUS),
+        (". ./env.sh", AMBIGUOUS),
+        ('python3 "./ok.py', AMBIGUOUS),
+        ("python3 ./ok.py &", AMBIGUOUS),
+        ("(python3 ./ok.py)", AMBIGUOUS),
+        ("diff <(ls) ./ok.py", AMBIGUOUS),
+        ("sudo --frobnicate python3 ./ok.py", AMBIGUOUS),
+        ("env --frob python3 ./ok.py", AMBIGUOUS),
+        ("uv run --frob python3 ./ok.py", AMBIGUOUS),
+        ("python3 ./ok.py 2>&1 | tee /tmp/hook.log", None),
+        ("env FOO=1 python3 ${CLAUDE_PLUGIN_ROOT}/hooks/ok.py", None),
+        ("uv run --python 3.12 ${CLAUDE_PLUGIN_ROOT}/hooks/ok.py", None),
+        ("timeout 10 python3 /opt/x.py", "/opt/x.py"),
+        ("timeout -s KILL 10 python3 ./ok.py", None),
+        ("npx tsx /opt/x.ts", AMBIGUOUS),
+        ("npx --yes tsx ./ok.ts", AMBIGUOUS),
+        ("pnpm dlx tsx /opt/x.ts", AMBIGUOUS),
+        ("bunx --bun tsx /opt/x.ts", AMBIGUOUS),
+        ("nice -n 5 python3 /opt/x.py", "/opt/x.py"),
+        ("command -v python3", None),
+        ("timeout 5 python3 ../../x.py", "../../x.py"),
+        ("timeout -s KILL 5 node /opt/x.js", "/opt/x.js"),
+        ("timeout --frob 5 python3 ./ok.py", AMBIGUOUS),
+        ("python3 './ok.py", AMBIGUOUS),
+        ("source ./env.sh", AMBIGUOUS),
+        ("python3 ../x.py", "../x.py"),
         ("python3 hooks/../../../../outside.py", "hooks/../../../../outside.py"),
         ("python3 hooks/../hooks/ok.py", None),
-        ('echo \\" && python3 /opt/outside.py', "/opt/outside.py"),
-        ('echo "a \\" && python3 /opt/q.py"', None),
+        ('echo \\" && python3 /opt/outside.py', AMBIGUOUS),
+        ('echo "a \\" && python3 /opt/q.py"', AMBIGUOUS),
         ("echo ok\\; /opt/tool.sh", None),
         ("true # ; /opt/tool.sh", None),
         ("true # note\npython3 /opt/n.py", "/opt/n.py"),
         ("sudo -u root python3 /opt/x.py", "/opt/x.py"),
         ("sudo -u root python3 ./ok.py", None),
         ("env -u NAME python3 /opt/x.py", "/opt/x.py"),
-        ("env -S 'python3 /opt/s.py'", "/opt/s.py"),
+        ("env -S 'python3 /opt/s.py'", AMBIGUOUS),
         ("uv run --python 3.12 python3 /opt/x.py", "/opt/x.py"),
         ("uv run --python 3.12 python3 ./ok.py", None),
         ("python3 -I /opt/x.py", "/opt/x.py"),
@@ -104,10 +178,11 @@ def package(tmp_path: Path) -> Path:
         ("python3 /opt/x.py ${CLAUDE_PLUGIN_ROOT}/hooks/ok.py", "/opt/x.py"),
         ("bash -e /opt/x.sh", "/opt/x.sh"),
         ('bash -c "python3 /opt/x.py"', "/opt/x.py"),
-        ('echo "$(python3 /opt/x.py)"', "/opt/x.py"),
+        ('echo "$(python3 /opt/x.py)"', AMBIGUOUS),
         ("echo '$(python3 /opt/x.py)'", None),
         ("node -r /opt/hook.js ./ok.js", "/opt/hook.js"),
         ("pwsh -ExecutionPolicy Bypass -File C:\\x.ps1", "C:\\x.ps1"),
+        *_MATRIX,
     ],
     ids=[
         "plugin-root-parent",
@@ -148,6 +223,33 @@ def package(tmp_path: Path) -> Path:
         "backtick-substitution",
         "contained-uv-run",
         "home-as-argument",
+        "here-document",
+        "eval",
+        "dot-source",
+        "unbalanced-quote",
+        "background-job",
+        "subshell",
+        "process-substitution",
+        "unknown-sudo-option",
+        "unknown-env-option",
+        "unknown-uv-run-option",
+        "redirect-fd-contained",
+        "env-assignment-contained",
+        "uv-run-plugin-script-contained",
+        "timeout-duration",
+        "timeout-duration-contained",
+        "npx-tsx",
+        "npx-tsx-contained",
+        "pnpm-dlx-tsx",
+        "bunx-tsx",
+        "nice-value",
+        "command-lookup-contained",
+        "timeout-duration-parent",
+        "timeout-signal-value",
+        "unknown-timeout-option",
+        "unbalanced-single-quote",
+        "source-contained",
+        "bare-parent-from-root",
         "mid-path-parent",
         "mid-path-parent-contained",
         "escaped-quote-separator",
@@ -181,6 +283,7 @@ def package(tmp_path: Path) -> Path:
         "single-quoted-substitution",
         "node-require-option",
         "pwsh-policy-then-file",
+        *_MATRIX_IDS,
     ],
 )
 def test_escaping_reference_names_the_script_path_outside_the_package(
@@ -214,8 +317,9 @@ def test_refused_entries_leave_siblings_and_warn_once(
     }
     source = copy.deepcopy(data)
 
-    for _target in ("claude", "copilot"):
-        document = deployable_hook_document(data, package, package / "hooks", "p")
+    with invocation_scope():
+        for _target in ("claude", "copilot"):
+            document = deployable_hook_document(data, package, package / "hooks", "p")
 
     assert data == source
     assert document == {
@@ -238,46 +342,3 @@ def test_a_contained_document_is_rendered_unchanged(
 
     assert deployable_hook_document(data, package, package / "hooks", "p") == data
     assert capsys.readouterr().out == ""
-
-
-# RT-HK classes x interpreters (QL acceptance table): (launcher, suffix, options).
-_LAUNCHERS = [
-    ("python3", ".py", "-W ignore -u"),
-    ("python3.12", ".py", "-X dev"),
-    ("node", ".js", "--inspect"),
-    ("node22", ".js", "--title hook"),
-    ("bash", ".sh", "-e -o pipefail"),
-    ("sh", ".sh", "-x"),
-    ("ruby", ".rb", "-I lib"),
-    ("perl", ".pl", "-w"),
-    ("pwsh", ".ps1", "-ExecutionPolicy Bypass -File"),
-    ("/usr/bin/env python3", ".py", "-u"),
-    ("sudo -u root nohup python3", ".py", ""),
-    ("uv run --python 3.12 python3", ".py", ""),
-]
-_CLASSES = [
-    ("parent", "{l} {o} ../../x{s}", "../../x{s}"),
-    ("mid-path-parent", "{l} {o} hooks/../../../x{s}", "hooks/../../../x{s}"),
-    ("quoted-parent", '{l} {o} "../../x{s}"', "../../x{s}"),
-    ("absolute", "{l} {o} /opt/x{s}", "/opt/x{s}"),
-    ("contained", "{l} {o} hooks/ok{s}", None),
-    ("contained-then-data", "{l} {o} ./hooks/ok{s} /tmp/data.json", None),
-]
-
-
-@pytest.mark.parametrize(
-    ("command", "escaping"),
-    [
-        pytest.param(
-            template.format(l=launcher, o=options, s=suffix),
-            expected and expected.format(s=suffix),
-            id=f"{name}-{launcher.replace('/', '').replace(' ', '_')}{suffix}",
-        )
-        for launcher, suffix, options in _LAUNCHERS
-        for name, template, expected in _CLASSES
-    ],
-)
-def test_every_launcher_reads_its_script_operand(
-    package: Path, command: str, escaping: str | None
-) -> None:
-    assert escaping_hook_reference(command, package, package / "hooks") == escaping

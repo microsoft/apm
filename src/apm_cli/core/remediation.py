@@ -299,6 +299,12 @@ HOOK_PATH_ESCAPES_PACKAGE = _entry(
     "redeploy the hook",
     before="keep the path inside the package",
 )
+HOOK_SCRIPT_UNVERIFIABLE = _entry(
+    "hook-script-unverifiable",
+    "apm install",
+    "redeploy the hook",
+    before="write the script path plainly",
+)
 CODEX_AGENT_CLAUDE_MODEL = _entry(
     "codex-agent-claude-model",
     "apm install",

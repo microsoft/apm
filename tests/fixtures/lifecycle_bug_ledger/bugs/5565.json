@@ -9,6 +9,8 @@
     "hooks.untranslatable_fail_closed"
   ],
   "regression_tests": [
+    "tests/integration/test_hook_escaping_script_path_lifecycle.py::test_a_local_package_linked_out_of_the_package_fails_closed",
+    "tests/integration/test_hook_escaping_script_path_lifecycle.py::test_a_project_hook_linked_out_of_the_project_reaches_the_owner",
     "tests/integration/test_hook_escaping_script_path_lifecycle.py::test_a_release_whose_script_starts_escaping_retires_its_entry",
     "tests/integration/test_hook_escaping_script_path_lifecycle.py::test_a_script_linked_out_of_the_package_is_never_written_raw",
     "tests/integration/test_hook_escaping_script_path_lifecycle.py::test_an_escaping_entry_an_earlier_release_deployed_is_retired_and_named",

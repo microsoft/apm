@@ -143,11 +143,16 @@ _SHAPES = {
     "mid-path-parent": "python3 hooks/../../../apm-escape/m.py",
     "wrapper-value": "sudo -u root python3 /opt/apm-escape/u.py",
     "escaped-quote": 'echo \\" && python3 /opt/apm-escape/eq.py',
+    "here-document": "cat <<EOF\npython3 /opt/apm-escape/hd.py\nEOF",
+    "eval": "eval python3 /opt/apm-escape/ev.py",
+    "unknown-wrapper-option": "sudo --apm-escape python3 ./ok.py",
     "keep-plugin-root": f"python3 {_OK}",
     "keep-compound": f"python3 {_OK} | jq . > /tmp/apm-hook.log",
     "keep-data-argument": f"python3 {_OK} /tmp/apm-input.json",
     "keep-quoted-separator": 'echo "ok; /opt/apm-quoted/tool.sh"',
     "keep-comment": "true # ; /opt/apm-quoted/comment.sh",
+    "keep-env-assignment": f"env APM_QUOTED=1 python3 {_OK}",
+    "keep-uv-run": f"uv run --python 3.12 {_OK}",
 }
 _REFUSED = sum(not cell.startswith("keep-") for cell in _SHAPES)
 
@@ -179,7 +184,9 @@ def test_install_refuses_every_escaping_script_shape(
     for leaked in ("apm-escape", "escape.py"):
         assert leaked not in deployed, f"{target}: an escaping entry was written raw"
     text = _output(result)
-    assert text.count(_WARNING) == _REFUSED, text
+    unverifiable = text.count("Cannot verify the script path of package 'p'")
+    assert text.count(_WARNING) + unverifiable == _REFUSED, text
+    assert unverifiable == 5, text  # substitution, escaped quote, here-doc, eval, wrapper
     assert text.count("(PreToolUse entry not deployed)") == _REFUSED, text
     summary = [line for line in result.stdout.splitlines() if ": runs " in line]
     assert summary and not any("escape" in line for line in summary), summary
@@ -283,3 +290,56 @@ def test_a_script_linked_out_of_the_package_is_never_written_raw(
     assert tree_digest(world.project) == before
     assert not (world.project / "apm.lock.yaml").exists()
     assert not (world.project / "apm_modules" / "test" / "p").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize("target", _HOOK_TARGETS)
+def test_a_project_hook_linked_out_of_the_project_reaches_the_owner(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """The project's own .apm hooks are read in place, so a link out reaches the owner check."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    outside = write(tmp_path / "outside" / "linked.py", "print('outside')\n")
+    hooks = world.project / ".apm" / "hooks"
+    write(hooks / "ok.py", "print('ok')\n")
+    os.symlink(outside, hooks / "linked.py")
+    entries = [_hook("./linked.py"), _hook("./ok.py")]
+    write(
+        hooks / "hooks.json",
+        json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": entries}]}}),
+    )
+    dump_yaml({"name": "proj", "version": "1.0.0", "targets": [target]}, world.project / "apm.yml")
+    (world.project / KNOWN_TARGETS[target].root_dir).mkdir(parents=True, exist_ok=True)
+
+    result = world.apm("install")
+
+    deployed = _deployed_text(world, target)
+    assert "ok.py" in deployed, f"{target}: the contained sibling did not deploy"
+    assert "linked.py" not in deployed, f"{target}: the linked entry was written"
+    assert outside.read_text(encoding="utf-8") == "print('outside')\n"
+    text = _output(result)
+    assert text.count(f"{_WARNING} 'proj': ./linked.py (PreToolUse entry not deployed)") == 1, text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize("target", _HOOK_TARGETS)
+def test_a_local_package_linked_out_of_the_package_fails_closed(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """A local-path package whose hook script links out is refused at copy, on every target."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    outside = write(tmp_path / "outside" / "linked.py", "print('outside')\n")
+    package = world.project / "vendor" / "p"
+    _package(package, {"PreToolUse": [_hook("${CLAUDE_PLUGIN_ROOT}/hooks/linked.py"), _hook(_OK)]})
+    os.symlink(outside, package / "hooks" / "linked.py")
+    (world.project / KNOWN_TARGETS[target].root_dir).mkdir(parents=True, exist_ok=True)
+    _manifest(world, [target])
+    before = tree_digest(world.project)
+
+    result = world.apm("install", expect=1)
+
+    output = _output(result) + " " + " ".join(result.stderr.split())
+    assert "linked.py' resolves to" in output and "which escapes the package root" in output, output
+    assert "Local install aborted." in output, output
+    assert tree_digest(world.project) == before
+    assert not (world.project / "apm.lock.yaml").exists()
