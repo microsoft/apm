@@ -1457,6 +1457,35 @@ def retire_unshipped_hooks(
     return empty
 
 
+def edited_hook_files(project_root: Path, lockfile: Any, keys: Any, targets: Any) -> list[str]:
+    """Deployed hook files of the lock rows *keys* whose bytes changed since deploy (R94b).
+
+    The recorded hash (canonical ledger first) is the proof: a file that no
+    longer matches it was edited, and uninstall must not remove it. A file the
+    user deleted is not named. A file without a recorded hash is left to the
+    cleanup's deployment evidence, which may still prove it.
+    """
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.integration.cleanup import managed_hook_prefixes
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    if lockfile is None or not keys:
+        return []
+    snapshot = DeploymentLedgerCodec.cleanup_snapshot(lockfile, set(keys))
+    prefixes = managed_hook_prefixes(targets)
+    edited = []
+    for path in sorted(snapshot.paths):
+        recorded = snapshot.hashes.get(path)
+        if recorded is None or "://" in path or not path.startswith(prefixes):
+            continue
+        physical = project_root / path
+        if physical.is_symlink() or not physical.is_file():
+            continue
+        if compute_file_hash(physical) != recorded:
+            edited.append(path)
+    return edited
+
+
 def edited_entries_left_by_removal(
     project_root: Path, targets, lockfile, removed_files=frozenset()
 ) -> list[str]:

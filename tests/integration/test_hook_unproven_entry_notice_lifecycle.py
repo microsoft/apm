@@ -24,7 +24,6 @@ from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, write
-from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -201,13 +200,7 @@ def test_install_names_an_entry_whose_ownership_record_is_deleted(
     assert f"{cell.root_dir}/apm-hooks.json is missing, so {_MANAGED}" in _text(result)
 
 
-# R94b: uninstall of an entry APM cannot prove is a preflight refusal; the
-# transactional uninstall preflight lands with #5602 (tracking #5593).
-_UNINSTALL_REFUSES = KnownFailure(
-    "#5593",
-    "uninstall removes a package whose hook entry it cannot prove instead of refusing",
-    r"uninstall did not refuse",
-)
+# R94b: uninstall of an entry APM cannot prove is a preflight refusal (#5593).
 
 
 def _uninstall_state(cell: _Scoped) -> tuple:
@@ -231,9 +224,7 @@ def _assert_uninstall_refused(cell: _Scoped, notice: str) -> None:
     assert cell.apm("uninstall", cell.spec).returncode == 0
 
 
-@pytest.mark.parametrize(
-    ("target", "scope"), [pytest.param(*cell, marks=_UNINSTALL_REFUSES.mark()) for cell in _CELLS]
-)
+@pytest.mark.parametrize(("target", "scope"), _CELLS)
 def test_uninstall_refuses_an_edited_entry(
     tmp_path: Path, apm_binary_path: Path, target: str, scope: str
 ) -> None:
@@ -243,9 +234,7 @@ def test_uninstall_refuses_an_edited_entry(
     _assert_uninstall_refused(cell, f"Kept a hook entry in {cell.shown} that matches ")
 
 
-@pytest.mark.parametrize(
-    ("target", "scope"), [pytest.param(*cell, marks=_UNINSTALL_REFUSES.mark()) for cell in _CELLS]
-)
+@pytest.mark.parametrize(("target", "scope"), _CELLS)
 def test_uninstall_refuses_an_entry_whose_ownership_record_is_deleted(
     tmp_path: Path, apm_binary_path: Path, target: str, scope: str
 ) -> None:
@@ -302,10 +291,15 @@ def test_a_users_twin_survives_uninstall(tmp_path: Path, apm_binary_path: Path) 
     cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
     twin = _add_twin(cell)
 
+    before = _uninstall_state(cell)
+
     result = cell.world.apm("uninstall", cell.spec, expect=None)
 
-    # Whether uninstall retires the proven copy or refuses first (R94b, #5602),
-    # the user's twin is never removed.
+    # The twin matches p's entry without p's marker: unproven, so uninstall
+    # refuses first (R94b), names it, and changes nothing.
+    assert result.returncode == 1, _text(result)
+    assert "matches p's former PreToolUse/Bash" in _text(result), _text(result)
+    assert _uninstall_state(cell) == before
     remaining = json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
     assert twin in remaining, _text(result)
 
