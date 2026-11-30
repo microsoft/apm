@@ -271,3 +271,101 @@ def test_the_guard_never_writes_a_read_only_home(pytester, tmp_path) -> None:
     finally:
         for path in reversed(paths):
             path.chmod(stat.S_IMODE(path.stat().st_mode) | stat.S_IWUSR)
+
+
+_POSIX_LINKS = pytest.mark.skipif(sys.platform == "win32", reason="needs unprivileged symlinks")
+
+
+def _dotfiles_home(tmp_path: Path) -> Path:
+    """A home whose ~/.claude/skills is a link into a dotfiles checkout outside it."""
+    home = _fake_home(tmp_path)
+    dotfiles = tmp_path / "dotfiles"
+    (dotfiles / "skills" / "mine").mkdir(parents=True)
+    (dotfiles / "skills" / "mine" / "SKILL.md").write_text("mine-v1\n", encoding="ascii")
+    (dotfiles / "agent.md").write_text("agent-v1\n", encoding="ascii")
+    skills = home / ".claude" / "skills"
+    (skills / "mine" / "SKILL.md").unlink()
+    (skills / "mine").rmdir()
+    skills.rmdir()
+    skills.symlink_to(dotfiles / "skills", target_is_directory=True)
+    (home / ".claude" / "agents").mkdir()
+    (home / ".claude" / "agents" / "mine.md").symlink_to(dotfiles / "agent.md")
+    return home
+
+
+@_POSIX_LINKS
+@pytest.mark.parametrize(
+    ("body", "named"),
+    [
+        (
+            """
+            def test_leaks():
+                (HOME / ".claude" / "skills" / "leaked").mkdir()
+            """,
+            "~/.claude/skills/leaked (created)",
+        ),
+        (
+            """
+            def test_leaks():
+                skill = HOME / ".claude" / "skills" / "mine" / "SKILL.md"
+                skill.write_text("mine-v2\\n", encoding="ascii")
+            """,
+            "~/.claude/skills/mine/SKILL.md (changed)",
+        ),
+        (
+            """
+            def test_leaks():
+                agent = HOME / ".claude" / "agents" / "mine.md"
+                agent.write_text("agent-v2-longer\\n", encoding="ascii")
+            """,
+            "~/.claude/agents/mine.md (changed)",
+        ),
+    ],
+    ids=["linked-deploy-dir-created", "linked-deploy-dir-rewritten", "linked-file-rewritten"],
+)
+def test_a_write_through_a_linked_deploy_path_fails_the_session(
+    pytester, tmp_path, body, named
+) -> None:
+    """A dotfiles-managed deploy dir or entry is watched at its resolved real path."""
+    home = _dotfiles_home(tmp_path)
+
+    result = _run_inner(pytester, home, body)
+
+    result.assert_outcomes(passed=1)
+    assert result.ret == 1, _output(result)
+    assert named in result.stdout.str(), _output(result)
+
+
+def test_a_linked_deploy_dir_left_alone_does_not_trip_the_guard(pytester, tmp_path) -> None:
+    if sys.platform == "win32":
+        pytest.skip("needs unprivileged symlinks")
+    home = _dotfiles_home(tmp_path)
+
+    result = _run_inner(pytester, home, "def test_nothing():\n    pass\n")
+
+    result.assert_outcomes(passed=1)
+    assert result.ret == 0, _output(result)
+    assert "changed the real home" not in result.stdout.str()
+
+
+def test_an_adapter_config_outside_home_is_watched(pytester, tmp_path, monkeypatch) -> None:
+    """$XDG_CONFIG_HOME (%LOCALAPPDATA% on Windows) stays real wherever HOME points."""
+    home = _fake_home(tmp_path)
+    root = tmp_path / "outside-home"
+    monkeypatch.setenv("LOCALAPPDATA" if sys.platform == "win32" else "XDG_CONFIG_HOME", str(root))
+    config = root / "github-copilot" / "intellij" / "mcp.json"
+    config.parent.mkdir(parents=True)
+    config.write_text('{"servers": {}}\n', encoding="ascii")
+
+    result = _run_inner(
+        pytester,
+        home,
+        f"""
+        def test_leaks():
+            Path({str(config)!r}).write_text('{{"servers": {{"x": {{}}}}}}', encoding="ascii")
+        """,
+    )
+
+    result.assert_outcomes(passed=1)
+    assert result.ret == 1, _output(result)
+    assert f"{config} (changed)" in result.stdout.str(), _output(result)

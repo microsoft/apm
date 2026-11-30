@@ -10,15 +10,19 @@ The guard only reads: ``lstat``, ``scandir`` and a read-only ``open`` to hash
 the config files APM writes at each harness root. Below the subdirectories APM
 deploys into (skills, agents, ..., ~/.apm/apm_modules) every entry is stat-ed
 (mode, size, mtime_ns), so an in-place rewrite of a deployed file is caught;
-nothing there is read. A harness's own state (session logs, caches) is not
-walked. It never creates, writes or chmods anything, and its report names
-paths only, never file contents.
+nothing there is read. A deploy dir or entry that is a link (a dotfiles-managed
+``~/.claude/skills``) is also judged at its resolved real path, so a write
+through the link is caught. An adapter config outside the home
+(``$XDG_CONFIG_HOME``, ``%LOCALAPPDATA%``) is watched at its absolute path.
+A harness's own state (session logs, caches) is not walked. It never creates,
+writes or chmods anything, and its report names paths only, never file contents.
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
+import stat
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
@@ -91,10 +95,12 @@ _STATE_FILE_SECTIONS = {".claude.json": "mcpServers"}
 
 
 def adapter_config_paths() -> tuple[str, ...]:
-    """Home-relative user-scope MCP config path of every client adapter (one owner).
+    """User-scope MCP config path of every client adapter (one owner).
 
     Resolved against a throwaway HOME, so nothing real is touched and the paths
-    follow each adapter's own ``peek_config_path``.
+    follow each adapter's own ``peek_config_path``. A path below that HOME is
+    returned home-relative; one an adapter roots outside it (``$XDG_CONFIG_HOME``,
+    ``%LOCALAPPDATA%``) is real wherever HOME points, so it is returned absolute.
     """
     import shutil
     import tempfile
@@ -116,12 +122,16 @@ def adapter_config_paths() -> tuple[str, ...]:
                 path = Path(adapter.peek_config_path() or "")
             except Exception:  # an adapter that cannot resolve here has no user file
                 continue
+            if not path.is_absolute():
+                continue
             for base in (scratch, scratch.resolve()):  # some adapters return a realpath
-                if path.is_absolute() and path.is_relative_to(base):
+                if path.is_relative_to(base):
                     relative = path.relative_to(base).as_posix()
                     if not relative.startswith("project/"):  # a project-scope fallback
                         paths.add(relative)
                     break
+            else:
+                paths.add(str(path))
     finally:
         for key, value in saved.items():
             if value is None:
@@ -179,11 +189,28 @@ def _entries(path: str) -> list[os.DirEntry] | None:
         return None
 
 
+def _linked_dir(path: str) -> str | None:
+    """The resolved real path of a link to a directory, else ``None``."""
+    if not os.path.islink(path):
+        return None
+    real = os.path.realpath(path)
+    return real if os.path.isdir(real) else None
+
+
 def _record_tree(snapshot: Snapshot, root: str, name: str) -> None:
-    """Stat every entry below a deploy dir (never following a link); no reads."""
-    pending, recorded = [(root, name)], 0
+    """Stat every entry below a deploy dir; no reads.
+
+    An entry is stat-ed itself, never through a link; a link is also judged at
+    its resolved real path: a directory is walked there (each real directory
+    once) and a file's stat is recorded, so a write through the link shows.
+    """
+    pending, recorded = [(os.path.realpath(root), name)], 0
+    walked: set[str] = set()
     while pending:
         path, label = pending.pop()
+        if path in walked:
+            continue
+        walked.add(path)
         entries = _entries(path)
         if entries is None:
             snapshot[label] = ("unreadable",)
@@ -201,16 +228,28 @@ def _record_tree(snapshot: Snapshot, root: str, name: str) -> None:
                 continue
             if entry.is_dir(follow_symlinks=False):
                 snapshot[child] = ("dir",)
-                pending.append((entry.path, child))
-            else:
-                snapshot[child] = ("entry", info.st_mode, info.st_size, info.st_mtime_ns)
+                pending.append((os.path.realpath(entry.path), child))
+                continue
+            state: tuple = ("entry", info.st_mode, info.st_size, info.st_mtime_ns)
+            if entry.is_symlink():
+                real = os.path.realpath(entry.path)
+                try:
+                    target = os.stat(real)
+                except OSError as exc:
+                    state += (("dangling", exc.errno),)
+                else:
+                    if stat.S_ISDIR(target.st_mode):
+                        pending.append((real, child))
+                    else:
+                        state += ((target.st_mode, target.st_size, target.st_mtime_ns),)
+            snapshot[child] = state
 
 
 def take_snapshot(home: Path, dirs: Iterable[str], config_paths: Iterable[str] = ()) -> Snapshot:
     """Existence of each harness root, its config files and its deployed entries.
 
-    *config_paths* are home-relative files watched at any depth (each adapter's
-    user-scope MCP config).
+    *config_paths* are files watched at any depth (each adapter's user-scope MCP
+    config): home-relative, or absolute for one outside the home.
     """
     snapshot: Snapshot = {}
     for relative in config_paths:
@@ -237,19 +276,23 @@ def take_snapshot(home: Path, dirs: Iterable[str], config_paths: Iterable[str] =
             elif entry.name in deploy_dirs and entry.is_dir(follow_symlinks=False):
                 snapshot[name] = ("dir",)
                 _record_tree(snapshot, entry.path, name)
+            elif entry.name in deploy_dirs and _linked_dir(entry.path) is not None:
+                snapshot[name] = ("link", os.readlink(entry.path))
+                _record_tree(snapshot, entry.path, name)
     return snapshot
 
 
 def changes(before: Mapping[str, tuple], after: Mapping[str, tuple]) -> list[str]:
-    """Home-relative paths that appeared, disappeared or changed, with how."""
+    """Paths that appeared, disappeared or changed, with how (home-relative as ``~/``)."""
     found = []
     for path in sorted(set(before) | set(after)):
+        shown = path if os.path.isabs(path) else f"~/{path}"
         if path not in before:
-            found.append(f"~/{path} (created)")
+            found.append(f"{shown} (created)")
         elif path not in after:
-            found.append(f"~/{path} (removed)")
+            found.append(f"{shown} (removed)")
         elif before[path] != after[path]:
-            found.append(f"~/{path} (changed)")
+            found.append(f"{shown} (changed)")
     return found
 
 
