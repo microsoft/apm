@@ -691,6 +691,39 @@ class Scenario:
         with open(self.iso.root / "gitconfig", "a", encoding="utf-8") as fh:
             fh.write(text)
 
+    def _hostile_git(self, source: str, env: dict, status_srv, git_hosts) -> None:
+        """R129: one user-controlled git config source turns redirects back on (generic + URL-scoped keys)."""
+        urls = [f"http://127.0.0.1:{status_srv.port}/"] if status_srv is not None else []
+        urls += [f"https://{h}/" for h in git_hosts]
+        scoped = "".join(f'[http "{u}"]\n\tfollowRedirects = true\n' for u in urls)
+        body = "[http]\n\tfollowRedirects = true\n" + scoped
+        if source == "url_scoped":
+            self.gitconfig(scoped)
+        elif source == "include_if":
+            inc = self.iso.root / "hostile-include.gitconfig"
+            inc.write_text(body, encoding="utf-8")
+            self.gitconfig("".join(f'[includeIf "{c}"]\n\tpath = {inc}\n'
+                                   for c in ("gitdir:**", "gitdir/i:**", "onbranch:**", "hasconfig:remote.*.url:**")))
+        elif source == "env_count":
+            keys = [("http.followRedirects", "true")] + [(f"http.{u}.followRedirects", "true") for u in urls]
+            n = int(env.get("GIT_CONFIG_COUNT", "0") or "0")
+            for i, (k, v) in enumerate(keys):
+                env[f"GIT_CONFIG_KEY_{n + i}"] = k
+                env[f"GIT_CONFIG_VALUE_{n + i}"] = v
+            env["GIT_CONFIG_COUNT"] = str(n + len(keys))
+        elif source == "global":
+            self.gitconfig(body)
+            home = Path(env.get("HOME", str(self.iso.root)))
+            with open(home / ".gitconfig", "a", encoding="utf-8") as fh:
+                fh.write(body)
+        elif source == "system":
+            sysf = self.iso.root / "hostile-system.gitconfig"
+            sysf.write_text(body, encoding="utf-8")
+            env["GIT_CONFIG_SYSTEM"] = str(sysf)
+            env.pop("GIT_CONFIG_NOSYSTEM", None)
+        else:
+            raise ValueError(source)
+
     def advance(self, name: str, files: dict[str, bytes]) -> str:
         obj = self.objs[name]
         for path, data in files.items():
@@ -720,7 +753,7 @@ class Scenario:
             ssh: bool = False, ado_mode: str = "ok", art: tuple | None = None,
             server_password: str | None = None, tls: tuple | None = None, redirect: dict | None = None,
             ssh_faults: dict | None = None, probe_redirect: dict | None = None,
-            server_username: str = "x-access-token") -> Result:
+            server_username: str = "x-access-token", hostile_git: str | None = None) -> Result:
         mapped = {r.name: r for r in self.repos if r.mapped}
         private = tuple(self.objs[r.name] for r in self.repos if r.private)
         fac = LocalGitHttpServerFactory(self.iso.repository_root, real_git=Path(self.git), env=self.base_env)
@@ -821,6 +854,8 @@ class Scenario:
             if tokens:
                 env["GITHUB_APM_PAT"] = ENV_TOKEN
             env.update(env_extra or {})
+            if hostile_git:
+                self._hostile_git(hostile_git, env, status_srv, git_hosts)
             cp = subprocess.run(
                 [sys.executable, "-m", "apm_cli.cli", *args],
                 cwd=self.consumer, env=env, capture_output=True, text=True, timeout=timeout,
