@@ -12,6 +12,7 @@ import contextlib
 import json
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -520,7 +521,7 @@ def test_only_antigravity_snapshots_the_merged_config(
         copies.append(value)
         return real(value, *args, **kwargs)
 
-    monkeypatch.setattr(hook_ownership.copy, "deepcopy", spy)
+    monkeypatch.setattr(hook_ownership, "copy", SimpleNamespace(deepcopy=spy))
     gated = install(tmp_path / "gated" / "project")
     assert len(copies) == (1 if target == "antigravity" else 0)
 

@@ -1,0 +1,161 @@
+"""A user-edited hook script that a bundle reinstall stops claiming is never orphaned silently.
+
+PROMISE: P-LAW-ownership.preserve_unowned -- the edited script keeps its bytes.
+PROMISE: P-INV-I7 / P-LAW-outcome.status_matches_state -- nothing is skipped
+silently: when APM stops managing the kept file it says so once, naming the
+path and the remedy, and the lockfile no longer claims it.
+CELL: OP=install(reinstall) SRC=local-bundle PRIM=hook(script) PROV=user-edited
+      TGT={antigravity (v2 all entries refused), copilot, claude (v2 ships no hooks)}
+Red at #5590 c406ff00 (and 54d0280c): the edited script survives, but no line
+names it and the lock drops its claim (QL 18:30/18:40 finding).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise(
+        "P-LAW-ownership.preserve_unowned",
+        "P-LAW-outcome.status_matches_state",
+        "P-INV-I7",
+        "P-INV-I9",
+    ),
+]
+
+_SCRIPT = "#!/bin/sh\nexit 0\n"
+# target -> matchers the second bundle ships (None: no hooks at all).
+_CELLS = {
+    "antigravity": ("NotebookEdit",),
+    "copilot": None,
+    "claude": None,
+}
+
+
+def _bundle(base: Path, matchers: tuple[str, ...] | None) -> Path:
+    bundle = base / "bundle"
+    plugin: dict[str, str] = {"name": "Agy Bundle", "id": "agy-bundle"}
+    files = {"skills/agy/SKILL.md": "---\nname: agy\ndescription: Agy.\n---\n\nAgy.\n"}
+    if matchers is not None:
+        plugin["hooks"] = "./hooks.json"
+        entries = [
+            {
+                "matcher": matcher,
+                "hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/hooks/x.sh"}],
+            }
+            for matcher in matchers
+        ]
+        files["hooks.json"] = json.dumps({"hooks": {"PreToolUse": entries}})
+        files["hooks/x.sh"] = _SCRIPT
+    files["plugin.json"] = json.dumps(plugin)
+    for rel, content in files.items():
+        (bundle / rel).parent.mkdir(parents=True, exist_ok=True)
+        (bundle / rel).write_bytes(content.encode("ascii"))
+    hashes = {rel: hashlib.sha256(c.encode("ascii")).hexdigest() for rel, c in files.items()}
+    lock = {
+        "pack": {"format": "plugin", "target": "all", "bundle_files": hashes},
+        "dependencies": [
+            {
+                "repo_url": "owner/agy-bundle",
+                "resolved_commit": "abc123",
+                "deployed_files": sorted(files),
+                "deployed_file_hashes": hashes,
+            }
+        ],
+    }
+    (bundle / "apm.lock.yaml").write_text(yaml.safe_dump(lock), encoding="ascii")
+    return bundle
+
+
+def _claimed(project: Path) -> set[str]:
+    data = yaml.safe_load((project / "apm.lock.yaml").read_text(encoding="utf-8")) or {}
+    claimed: set[str] = set()
+    for row in data.get("dependencies") or ():
+        claimed |= set(row.get("deployed_files") or ())
+    for row in data.get("local_deployed_files") or ():
+        claimed.add(row if isinstance(row, str) else str(row))
+    return claimed
+
+
+def _describe(result: CommandResult) -> str:
+    return f"exit={result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+
+
+@pytest.mark.parametrize("target", sorted(_CELLS))
+def test_a_kept_user_edited_hook_script_is_named_and_unclaimed(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    project = isolated.work_root / "project"
+    (project / ".agents").mkdir(parents=True)
+    (project / ".github").mkdir()
+    (project / ".claude").mkdir()
+    (project / "apm.yml").write_text("name: consumer\nversion: 1.0.0\n", encoding="ascii")
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+
+    def install(bundle: Path) -> CommandResult:
+        return runner.run(
+            ("install", str(bundle), "--target", target),
+            scenario_id=f"install-{target}",
+            cwd=project,
+            env=env,
+        )
+
+    first = install(_bundle(tmp_path / "v1", ("Bash",)))
+    assert first.returncode == 0, _describe(first)
+    scripts = sorted(p for p in _claimed(project) if p.endswith("/x.sh"))
+    assert len(scripts) == 1, (scripts, _describe(first))
+    rel = scripts[0]
+    script = project / rel
+    script.write_text(_SCRIPT + "echo my-own-step\n", encoding="ascii")
+    edited = script.read_bytes()
+    before = LifecycleStateSnapshot.capture(project, targets=(target,))
+
+    second = install(_bundle(tmp_path / "v2", _CELLS[target]))
+
+    after = LifecycleStateSnapshot.capture(project, targets=(target,))
+    assert script.read_bytes() == edited, _describe(second)
+    assert rel not in _claimed(project), _describe(second)
+    named = [
+        line.strip()
+        for line in (second.stdout + second.stderr).splitlines()
+        if rel in line and line.strip().startswith("[!]")
+    ]
+    assert len(named) == 1, _describe(second)
+    assert "no longer managed" in named[0], named
+    assert second.returncode == 0, _describe(second)
+    assert after.manifest_bytes == before.manifest_bytes
+    claimed_before = {f"{target}:{p}" for p in _claimed_before(before)}
+    changed = {
+        f.relative_path
+        for f in set(before.files) ^ set(after.files)
+        if f.relative_path != "apm.lock.yaml"
+    }
+    assert rel not in changed
+    unowned = sorted(p for p in changed if not any(c.endswith(p) for c in claimed_before))
+    assert not unowned, unowned
+    for stream in (second.stdout, second.stderr):
+        assert stream.isascii(), _describe(second)
+
+
+def _claimed_before(snapshot: LifecycleStateSnapshot) -> set[str]:
+    data = yaml.safe_load(snapshot.lockfile_bytes or b"") or {}
+    claimed: set[str] = set()
+    for row in data.get("dependencies") or ():
+        claimed |= set(row.get("deployed_files") or ())
+    return claimed

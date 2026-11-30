@@ -690,12 +690,17 @@ def _script_path(project_root: Path, value: str, targets: Any) -> tuple[Path, Pa
 
 
 def _remove_unedited(
-    project_root: Path, rows: Collection[str], recorded: dict[str, str], targets: Any
+    project_root: Path,
+    rows: Collection[str],
+    recorded: dict[str, str],
+    targets: Any,
+    edited: set[str] | None = None,
 ) -> set[str]:
     """Remove deployed hook scripts whose bytes still match the lock; edits are kept.
 
     Returns the rows whose file could not be removed, including a present file
-    whose path is refused; their claims must stay.
+    whose path is refused; their claims must stay. A kept edited script's row
+    is added to *edited*: its claim goes, so the caller must name it (R85).
     """
     from apm_cli.integration import write_seam
     from apm_cli.integration.base_integrator import BaseIntegrator
@@ -718,6 +723,8 @@ def _remove_unedited(
             if digest is None or digest == compute_file_hash(path):
                 write_seam.unlink(path)
                 removed.setdefault(root, []).append(path)
+            elif edited is not None:
+                edited.add(value)
         except OSError:
             failed.add(value)
     for root, paths in removed.items():
@@ -805,18 +812,21 @@ def retire_bundle_hooks(
     kept, unwritten = _retire_per_file(project_root, targets, item)
     kept = {_relative_value(value, project_root) for value in kept}
     undeleted: set[str] = set()
+    edited: set[str] = set()
     if kept or unwritten:
         # A retained hook config still points at the scripts: they and every
         # retained claim stay until the config itself can be removed.
         rows -= scripts
     else:
         recorded = dict(lockfile.local_deployed_file_hashes) if lockfile is not None else {}
-        undeleted = _remove_unedited(project_root, scripts, recorded, targets)
+        undeleted = _remove_unedited(project_root, scripts, recorded, targets, edited)
         rows -= undeleted
     rows -= {value for value in rows if _relative_value(value, project_root) in kept}
     if rows and lock_dir is not None:
         _drop_lock_rows(lock_dir, rows)
     failed_paths = tuple(sorted(kept | unwritten | undeleted))
+    for value in sorted(edited):
+        _note_unmanaged_script(_relative_value(value, project_root), slug, logger, diagnostics)
     if reason is not None and not failed_paths:
         message = (
             f"Retired hooks from local bundle '{slug}' ({reason}). "
@@ -827,6 +837,22 @@ def retire_bundle_hooks(
         elif logger is not None:
             logger.warning(message)
     return BundleHookRetirement(True, failed_paths)
+
+
+def _note_unmanaged_script(path: str, slug: str, logger: Any, diagnostics: Any) -> None:
+    """Name one edited hook script a retirement kept and stopped claiming (R85)."""
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    message = kept_note(
+        printable_ascii_text(path),
+        f"you edited it, so it is no longer managed by APM (local bundle '{slug}')",
+        "Delete it by hand if you no longer need it.",
+    )
+    if diagnostics is not None:
+        diagnostics.warn(message=message, package=slug)
+    elif logger is not None:
+        logger.warning(message)
 
 
 def local_bundle_paths(lock_dir: Path | None) -> frozenset[str]:

@@ -66,12 +66,14 @@ def integrate_local_bundle_hooks(
     retire = not dry_run and bundle_slug_validation_error(slug) is None
     if not hook_paths:
         if retire:
-            _retire_bundle_hooks(project_root, targets, slug, scope=scope, diagnostics=diagnostics)
+            _retire_bundle_hooks(
+                project_root, targets, slug, scope=scope, diagnostics=diagnostics, logger=logger
+            )
         return result
     if not hooks_approved:
         result.skipped = len(hook_paths)
         retired = retire and _retire_bundle_hooks(
-            project_root, targets, slug, scope=scope, diagnostics=diagnostics
+            project_root, targets, slug, scope=scope, diagnostics=diagnostics, logger=logger
         )
         from ..core.scope import InstallScope
         from ..security.executables import local_bundle_approval_hint
@@ -101,7 +103,9 @@ def integrate_local_bundle_hooks(
     if not verified_files:
         result.skipped = len(hook_paths)
         if retire:
-            _retire_bundle_hooks(project_root, targets, slug, scope=scope, diagnostics=diagnostics)
+            _retire_bundle_hooks(
+                project_root, targets, slug, scope=scope, diagnostics=diagnostics, logger=logger
+            )
         _warn(
             f"Skipped {len(hook_paths)} bundle hook file(s) from {slug}: the bundle has "
             "no integrity manifest. Repack it with 'apm pack' to register its hooks.",
@@ -187,7 +191,9 @@ def integrate_local_bundle_hooks(
         # Antigravity refused every entry (#5551 R63), the only target: retire what an
         # earlier version deployed, as when a bundle stops shipping hooks. A skip that
         # kept a user's file is never a refusal, so it never reaches here.
-        _retire_bundle_hooks(project_root, targets, slug, scope=scope, diagnostics=diagnostics)
+        _retire_bundle_hooks(
+            project_root, targets, slug, scope=scope, diagnostics=diagnostics, logger=logger
+        )
     if result.hook_files and logger is not None:
         logger.verbose_detail(f"Registered {result.hook_files} hook file(s) from bundle '{slug}'")
     return result
@@ -425,6 +431,7 @@ def _retire_bundle_hooks(
     *,
     scope: Any,
     diagnostics: Any = None,
+    logger: Any = None,
 ) -> bool:
     """Retire what this bundle deployed earlier through the hook trust owner (#4216).
 
@@ -442,6 +449,8 @@ def _retire_bundle_hooks(
         slug,
         lock_dir=get_apm_dir(InstallScope.USER) if user_scope else project_root,
         reason=None,
+        logger=logger,
+        diagnostics=diagnostics,
     )
     if not retired.failed_paths:
         return bool(retired)
