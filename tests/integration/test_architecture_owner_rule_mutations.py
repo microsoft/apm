@@ -2292,6 +2292,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Advisory evidence starts claiming implementation authority.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-hook-target-regular-read",
+        rule_id="contracts-tooling-lockfile-regular-read",
+        path="src/apm_cli/integration/kiro_hook_integrator.py",
+        old="existing = read_per_file_hook(target_path, project_root, user_scope=user_scope)",
+        new="existing = target_path.read_bytes() if target_path.exists() else None",
+        intent="A per-file hook target is read with a blocking open again (#5626).",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-lifecycle-policy-errors",
         rule_id="contracts-tooling-lifecycle-policy-errors",
         path="src/apm_cli/core/lifecycle_scripts.py",
@@ -2380,6 +2388,30 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="    if read_only:\n",
         new="    if False and read_only:\n",
         intent="Read-only lockfile resolution stops guarding the mutating migration path.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-regular-read",
+        rule_id="contracts-tooling-lockfile-regular-read",
+        path="src/apm_cli/deps/lockfile_regular.py",
+        old="open_regular_file(path, follow_links=True)",
+        new="open_regular_file(path, follow_links=False)",
+        intent="The lockfile reader starts refusing links, changing lockfile link policy.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-regular-routes",
+        rule_id="contracts-tooling-lockfile-regular-read",
+        path="src/apm_cli/deps/lockfile_generator.py",
+        old="        return read_lockfile_text(path)\n",
+        new='        return path.read_text(encoding="utf-8")\n',
+        intent="The entry gate reads the lockfile with a blocking open again (#5619).",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-regular-write",
+        rule_id="contracts-tooling-lockfile-regular-read",
+        path="src/apm_cli/deps/lockfile.py",
+        old="    refuse_non_regular(path)\n",
+        new="    pass\n",
+        intent="The writer replaces a FIFO at apm.lock.yaml with a regular file.",
     ),
     MutationCase(
         guard_id="contracts-tooling-lockfile-symlink-write-guard",
@@ -2486,6 +2518,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old='        "unrecorded": RESYNC_UNRECORDED,\n',
         new="",
         intent="An emitted drift kind loses its remediation row.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-root-context-regular-read",
+        rule_id="contracts-tooling-lockfile-regular-read",
+        path="src/apm_cli/compilation/user_root_context.py",
+        old="existing = read_compiled_root(output_path)",
+        new='existing = output_path.read_text(encoding="utf-8")',
+        intent="Compile reads a user-root context file with a blocking open again (#5627).",
     ),
     MutationCase(
         guard_id="contracts-tooling-root-context-write-eligibility",
@@ -4660,7 +4700,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-rmtree-callback-fallback-attempt",
         rule_id="transport-platform-rmtree-callback-no-follow-chmod",
         path="src/apm_cli/utils/file_ops.py",
-        old="os.chmod(path, stat.S_IWRITE, follow_symlinks=False)",
+        old="os.chmod(path, mode, follow_symlinks=False)",
         new="os.lstat(path)",
         intent="A plain chmod sits in a NotImplementedError handler with no no-follow attempt.",
     ),
@@ -4668,20 +4708,20 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-rmtree-callback-fallback-follow",
         rule_id="transport-platform-rmtree-callback-no-follow-chmod",
         path="src/apm_cli/utils/file_ops.py",
-        old="os.chmod(path, stat.S_IWRITE)\n",
-        new="os.chmod(path, stat.S_IWRITE, follow_symlinks=True)\n",
+        old="os.chmod(path, mode)\n",
+        new="os.chmod(path, mode, follow_symlinks=True)\n",
         intent="The no-follow fallback asks chmod to follow a link.",
     ),
     MutationCase(
         guard_id="transport-platform-rmtree-callback-fallback-nested",
         rule_id="transport-platform-rmtree-callback-no-follow-chmod",
         path="src/apm_cli/utils/file_ops.py",
-        old="            os.chmod(path, stat.S_IWRITE, follow_symlinks=False)\n",
+        old="        os.chmod(path, mode, follow_symlinks=False)\n",
         new=(
-            "            try:\n"
-            "                os.chmod(path, stat.S_IWRITE, follow_symlinks=False)\n"
-            "            except NotImplementedError:\n"
-            "                pass\n"
+            "        try:\n"
+            "            os.chmod(path, mode, follow_symlinks=False)\n"
+            "        except NotImplementedError:\n"
+            "            pass\n"
         ),
         intent="An inner handler consumes the no-follow attempt, so the outer fallback follows.",
     ),
@@ -4689,8 +4729,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-rmtree-callback-no-follow-chmod",
         rule_id="transport-platform-rmtree-callback-no-follow-chmod",
         path="src/apm_cli/utils/file_ops.py",
-        old="os.chmod(path, stat.S_IWRITE, follow_symlinks=False)",
-        new="os.chmod(path, stat.S_IWRITE)",
+        old="os.chmod(path, mode, follow_symlinks=False)",
+        new="os.chmod(path, mode)",
         intent="The rmtree read-only callback changes a mode through a link again.",
     ),
     MutationCase(
@@ -5515,6 +5555,22 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         intent="The path_security owner stops defining filesystem-aware containment.",
     ),
     MutationCase(
+        guard_id="transport-platform-url-path-security",
+        rule_id="transport-platform-url-path-security",
+        path="src/apm_cli/utils/path_security.py",
+        old="    return user_owned_link(Path(text))",
+        new="    return True",
+        intent="A -g command follows any link under a harness root without the owner check (R117).",
+    ),
+    MutationCase(
+        guard_id="transport-platform-url-path-security",
+        rule_id="transport-platform-url-path-security",
+        path="src/apm_cli/integration/hook_ownership.py",
+        old="    if not user_owned_link(json_path):\n        # Another user's",
+        new="    if False:\n        # Another user's",
+        intent="Hook cleanup resolves a config link another user owns (R117).",
+    ),
+    MutationCase(
         guard_id="install-deployment-local-bundle-hook-trust",
         rule_id="install-deployment-local-bundle-hook-trust",
         path="src/apm_cli/install/services.py",
@@ -5649,15 +5705,15 @@ def test_owner_rules_report_nothing_before_mutation(
         pytest.param(
             "mutation_writes.neutral_hook_contract",
             "src/apm_cli/integration/hook_integrator.py",
-            "drop_source_entries(json_config[container], owned_markers, keep_events=cleared_events)",
+            "drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)",
             "json_config.setdefault(container, {})",
             id="merged-hooks-stop-retiring-undeclared-events-3665",
         ),
         pytest.param(
             "mutation_writes.neutral_hook_contract",
             "src/apm_cli/integration/hook_integrator.py",
-            "drop_source_entries(json_config[container], owned_markers, keep_events=cleared_events)",
-            "drop_source_entries(json_config[container], {source_marker}, keep_events=cleared_events)",
+            "drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)",
+            "drop_source_entries(json_config[container], {source_marker}, cleared_events, keeps)",
             id="merged-hooks-retire-without-legacy-leaf-markers",
         ),
         pytest.param(
