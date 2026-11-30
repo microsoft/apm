@@ -218,21 +218,41 @@ def test_home_project_refuses_a_linked_shared_config(tmp_path: Path, apm_binary_
     assert shared.config.name in " ".join((result.stdout + result.stderr).split())
 
 
-@pytest.mark.parametrize("kind", ["malformed", "dangling"])
+_needs_fifo = pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO")
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "malformed",
+        "dangling",
+        # A FIFO (or a link to one) is never waited on: it is unreadable (R122).
+        pytest.param("fifo", marks=_needs_fifo),
+        pytest.param("link-to-fifo", marks=_needs_fifo),
+    ],
+)
 @pytest.mark.parametrize("user", [False, True], ids=["project-uninstall", "user-uninstall"])
 def test_unreadable_other_scope_lockfile_refuses_and_changes_nothing(
     tmp_path: Path, apm_binary_path: Path, user: bool, kind: str
 ) -> None:
-    """When the other scope's lockfile is unreadable or a dangling link, uninstall fails
-    closed: it refuses, names the lockfile and changes nothing (#5595)."""
+    """When the other scope's lockfile is unreadable, a dangling link or not a regular
+    file, uninstall fails closed: it refuses, names the lockfile and changes nothing
+    (#5595); it never blocks on a FIFO (R122)."""
     shared = SharedWorld(tmp_path, apm_binary_path)
     shared.install("project-first")
     other_lock = (shared.home if user else shared.user_dir) / "apm.lock.yaml"
     if kind == "malformed":
         other_lock.write_text("lockfile_version: [unterminated\n", encoding="utf-8")
-    else:
+    elif kind == "dangling":
         other_lock.unlink()
         os.symlink(shared.home / "moved-away.lock.yaml", other_lock)
+    elif kind == "fifo":
+        other_lock.unlink()
+        os.mkfifo(other_lock)
+    else:
+        other_lock.unlink()
+        os.mkfifo(tmp_path / "pipe")
+        os.symlink(tmp_path / "pipe", other_lock)
     hooks_dir = shared.config.parent / "hooks"
     watched = [
         shared.config,
@@ -245,7 +265,7 @@ def test_unreadable_other_scope_lockfile_refuses_and_changes_nothing(
         return {
             p: ("link", os.readlink(p))
             if p.is_symlink()
-            else (p.read_bytes() if p.exists() else None)
+            else ("fifo" if p.is_fifo() else (p.read_bytes() if p.exists() else None))
             for p in watched
         }
 
