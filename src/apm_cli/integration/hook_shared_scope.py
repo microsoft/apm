@@ -54,8 +54,10 @@ NO_SHARED_OWNER = SharedScopeOwner()
 
 def entry_scope_form(entry: dict, root_dir: str) -> str | None:
     """``"project"``, ``"user"`` or ``None`` (scope-neutral) for one merged hook entry."""
+    from apm_cli.integration.hook_integrator import CLAUDE_PROJECT_DIR
+
     text = json.dumps({key: value for key, value in entry.items() if key != "_apm_source"})
-    if "CLAUDE_PROJECT_DIR" in text:
+    if CLAUDE_PROJECT_DIR in text:
         return "project"
     root = root_dir.strip("/") + "/"
     if not root_dir or root not in text:

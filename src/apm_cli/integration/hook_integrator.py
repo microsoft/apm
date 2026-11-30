@@ -113,6 +113,9 @@ from apm_cli.utils.diagnostics import printable_ascii_text
 from apm_cli.utils.path_security import PathTraversalError, user_link_logical_path
 from apm_cli.utils.paths import portable_relpath
 
+# The one owner of Claude's project-directory hook variable (read by hook_shared_scope).
+CLAUDE_PROJECT_DIR = "CLAUDE_PROJECT_DIR"
+
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.integration.cleanup import DeploymentEvidence
@@ -603,7 +606,7 @@ class HookIntegrator(BaseIntegrator):
         if "$" in target_rel or "`" in target_rel:
             raise ValueError("Claude project hook paths cannot contain shell expansion characters")
 
-        project_dir = "CLAUDE_PROJECT_DIR"
+        project_dir = CLAUDE_PROJECT_DIR
         if source_key == "powershell" or re.match(
             r"\s*(?:powershell|pwsh)(?:\.exe)?(?:\s|$)", command, re.IGNORECASE
         ):
