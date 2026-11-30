@@ -27,6 +27,14 @@ from apm_cli.utils.path_security import (
 _log = logging.getLogger(__name__)
 
 
+class HookDocumentShapeError(ValueError, TypeError):
+    """A native hook document or ``apm-hooks.json`` that is not a JSON object.
+
+    Also a ``ValueError``, so a command refuses it by name like any unreadable
+    hook file instead of failing with a traceback (#5593).
+    """
+
+
 def read_hook_object(path: Path, *, regular_only: bool = False) -> dict[str, Any]:
     """Read an optional native hook document without changing its contents.
 
@@ -47,7 +55,7 @@ def read_hook_object(path: Path, *, regular_only: bool = False) -> dict[str, Any
         return {}
     data = json.loads(text)
     if not isinstance(data, dict):
-        raise TypeError("native hook document must contain an object")
+        raise HookDocumentShapeError(f"{path.name} must contain a JSON object")
     return data
 
 
@@ -206,6 +214,18 @@ def lock_hook_markers(lockfile: Any, keys: Any) -> set[str]:
         except (ValueError, AttributeError):
             continue
     return markers
+
+
+def sidecar_records_nothing(sidecar_path: Path) -> bool:
+    """Whether an ``apm-hooks.json`` is absent or records no APM-owned entry.
+
+    Then its config holds nothing APM must clean or re-merge, so a config
+    cleanup cannot read (a link the user made, say) is no reason to stop.
+    """
+    try:
+        return not _sidecar_owners(sidecar_path)[1]
+    except (OSError, ValueError):
+        return False
 
 
 def refused_uninstall_hook_configs(

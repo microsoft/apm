@@ -84,6 +84,7 @@ from apm_cli.integration.hook_ownership import (
     remove_emptied_hook_file,
     remove_hook_sidecar,
     retire_unshipped_hooks,
+    sidecar_records_nothing,
     target_user_scope,
     write_hook_sidecar,
 )
@@ -2032,5 +2033,7 @@ class HookIntegrator(BaseIntegrator):
             elif had_sidecar:
                 remove_hook_sidecar(sidecar_path)
         except (ValueError, OSError, TypeError):
+            if sidecar_path is not None and sidecar_records_nothing(sidecar_path):
+                return  # nothing APM-owned to clean: an unrelated config never blocks
             stats["errors"] += 1
             stats.setdefault("failed_paths", []).append(json_path.as_posix())

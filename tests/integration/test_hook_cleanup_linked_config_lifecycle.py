@@ -235,3 +235,86 @@ def test_uninstall_of_a_merged_hook_package_completes_and_restores_the_config(
     assert str(package.root) not in (consumer.root / "apm.yml").read_text(encoding="utf-8")
     for stream in (removed.stdout, removed.stderr):
         assert stream.isascii(), _describe(removed)
+
+
+def _hooked_consumer(tmp_path: Path, apm_binary_path: Path):
+    """A consumer with one hooked package installed for claude: (runner, env, consumer, package)."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "shape", base_env=dict(os.environ))
+    environment = isolated.subprocess_env()
+    sources = LocalPackageFactory(isolated.package_root)
+    package = sources.create("hooked", targets=("claude",))
+    sources.add_hook(
+        package,
+        "gate",
+        {
+            "hooks": {
+                "PreToolUse": [
+                    {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo pkg"}]}
+                ]
+            }
+        },
+    )
+    consumer = LocalPackageFactory(isolated.work_root).create(
+        "consumer", dependencies=({"path": str(package.root)},), targets=("claude",)
+    )
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    installed = runner.run(_INSTALL, scenario_id="install", cwd=consumer.root, env=environment)
+    assert installed.returncode == 0, _describe(installed)
+    return runner, environment, consumer, package
+
+
+@pytest.mark.parametrize("broken", ["apm-hooks.json", "settings.json"])
+def test_a_non_object_hook_file_is_refused_by_name(
+    tmp_path: Path, apm_binary_path: Path, broken: str
+) -> None:
+    """A `[]` sidecar or config never crashes uninstall: refused by name, nothing changed."""
+    runner, environment, consumer, package = _hooked_consumer(tmp_path, apm_binary_path)
+    (consumer.root / ".claude" / broken).write_text("[]\n", encoding="utf-8")
+    tree = _tree(consumer.root)
+
+    for argv in (("uninstall", str(package.root), "--dry-run"), ("uninstall", str(package.root))):
+        result = runner.run(argv, scenario_id="uninstall", cwd=consumer.root, env=environment)
+        text = " ".join((result.stdout + result.stderr).split())
+        assert result.returncode == 1, _describe(result)
+        assert "Traceback" not in text, text
+        assert "Preserved managed hook path: .claude/settings.json" in text, text
+        assert _tree(consumer.root) == tree, _describe(result)
+
+
+def test_an_unrelated_linked_config_does_not_block_uninstall(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A linked .claude/settings.json holding no APM entry never stops an uninstall."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "unrelated", base_env=dict(os.environ))
+    environment = isolated.subprocess_env()
+    sources = LocalPackageFactory(isolated.package_root)
+    package = sources.create("plain", targets=("claude",))
+    sources.add_instruction(package, "plain", '---\napplyTo: "**"\n---\nPlain.\n')
+    consumer = LocalPackageFactory(isolated.work_root).create(
+        "consumer", dependencies=({"path": str(package.root)},), targets=("claude",)
+    )
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    installed = runner.run(_INSTALL, scenario_id="install", cwd=consumer.root, env=environment)
+    assert installed.returncode == 0, _describe(installed)
+    outside = isolated.root / "dotfiles" / "settings.json"
+    outside.parent.mkdir()
+    outside.write_text(json.dumps({"hooks": {"PostToolUse": [_USER_ENTRY]}}) + "\n", "utf-8")
+    config = consumer.root / ".claude" / "settings.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    assert not (consumer.root / ".claude" / "apm-hooks.json").exists()
+    if os.path.lexists(config):
+        config.unlink()
+    config.symlink_to(outside)
+    pointer, kept = os.readlink(config), outside.read_bytes()
+
+    removed = runner.run(
+        ("uninstall", str(package.root)),
+        scenario_id="uninstall",
+        cwd=consumer.root,
+        env=environment,
+    )
+
+    assert removed.returncode == 0, _describe(removed)
+    assert config.is_symlink() and os.readlink(config) == pointer
+    assert outside.read_bytes() == kept
+    assert str(package.root) not in (consumer.root / "apm.yml").read_text(encoding="utf-8")
