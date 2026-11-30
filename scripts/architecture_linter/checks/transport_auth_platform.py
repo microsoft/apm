@@ -947,7 +947,7 @@ def _check_git_child_environment(provider: FactsProvider) -> tuple[Violation, ..
                 'env[_MANAGED_GIT_AUTH_INTENT_ENV] = "1"',
                 'managed_auth_intent=env.get(_MANAGED_GIT_AUTH_INTENT_ENV) == "1"',
                 "if not managed and not reset_headers and not helper_reset:",
-                'f"http.{_http_config_scope(auth_fence.remote_url)}.extraheader"',
+                "scope = _http_config_scope(auth_fence.remote_url) if auth_fence",
                 "suppress_helpers=helper_reset or bool(managed)",
                 "clone_env = git_clone_env(",
                 'return "-c", "core.hooksPath=/dev/null"',

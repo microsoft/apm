@@ -84,6 +84,9 @@ class IncompleteCheckoutError(RuntimeError):
         self.stderr = stderr
 
 
+# The same-origin URL a credentialed repository moved to, kept in its bare.
+_MOVED_ORIGIN_FILE = "apm-moved-origin"
+
 _HEX_DIGITS = frozenset("0123456789abcdef")
 
 
@@ -409,6 +412,9 @@ class GitCache:
         self._cache_root = cache_root
         self._refresh = refresh
         self._read_only = read_only
+        # Verified same-host moves of credentialed repositories this run:
+        # original URL -> the URL the origin moved it to (git_credential_origin).
+        self._moved: dict[str, str] = {}
         self._db_root = get_git_db_path(cache_root)
         self._checkouts_root = get_git_checkouts_path(cache_root)
         if read_only:
@@ -573,7 +579,7 @@ class GitCache:
             sha,
             env=env,
             sparse_paths=sparse_paths,
-            promisor_url=url if use_partial else None,
+            promisor_url=self._moved.get(url, url) if use_partial else None,
         )
 
     def _inprocess_sparse_checkout(
@@ -817,11 +823,9 @@ class GitCache:
 
         Returns the path to the bare repo directory.
         """
-        from ..utils.git_credential_origin import run_moved_once
         from ..utils.git_env import (
             get_git_executable,
             git_clone_env,
-            git_network_env,
             git_no_templates_args,
         )
 
@@ -840,6 +844,7 @@ class GitCache:
             if bare_dir.is_dir() and not self._bare_trusted(bare_dir, url=url, env=env):
                 self._evict_checkout(bare_dir)
             if bare_dir.is_dir():
+                self._recall_move(bare_dir, url)
                 # Repo exists -- check if we have the required SHA
                 if self._bare_has_sha(bare_dir, sha, env=env, url=url):
                     return bare_dir
@@ -856,7 +861,6 @@ class GitCache:
             os.chmod(str(staged), 0o700)
 
             base_env = git_clone_env(url, env, staged, bare=True)
-            subprocess_env = cached_repo_env(base_env)
             clone_args = ["--bare", "--no-tags", "--no-recurse-submodules"]
             if partial:
                 # Promisor partial clone: trees + commits only. Blobs
@@ -873,7 +877,7 @@ class GitCache:
                 # all blobs must be present locally. The partial path
                 # relies on the consumer being configured as a promisor
                 # so missing blobs trigger an on-demand fetch.
-                def _clone(remote_url: str) -> None:
+                def _clone(remote_url: str) -> str:
                     clone_env = cached_repo_env(
                         base_env
                         if remote_url == url
@@ -895,9 +899,10 @@ class GitCache:
                         stdin=subprocess.DEVNULL,
                         check=True,
                     )
+                    return remote_url
 
                 # A credentialed move on the same host is cloned once at its new URL.
-                run_moved_once(_clone, url, lambda moved: git_network_env(moved, env))
+                self._clone_moved_once(_clone, url, staged, env)
             # SubprocessError also covers GitOutputDecodeError (#3056), so a
             # rejected clone output still removes the staged tree.
             except (subprocess.SubprocessError, OSError) as exc:
@@ -919,24 +924,8 @@ class GitCache:
                     staged.mkdir(parents=True, exist_ok=True)
                     os.chmod(str(staged), 0o700)
                     try:
-                        run_git_text(
-                            [
-                                git_exe,
-                                *_safe_git_args(),
-                                "clone",
-                                *git_no_templates_args(),
-                                "--bare",
-                                "--no-tags",
-                                "--no-recurse-submodules",
-                                url,
-                                str(staged),
-                            ],
-                            capture_output=True,
-                            timeout=300,
-                            env=subprocess_env,
-                            stdin=subprocess.DEVNULL,
-                            check=True,
-                        )
+                        clone_args.remove("--filter=blob:none")
+                        self._clone_moved_once(_clone, url, staged, env)
                         fallback_done = True
                         from ..utils.console import _rich_warning
 
@@ -1401,8 +1390,48 @@ class GitCache:
             bare_dir, url, sha, env=env, partial=bare_dir.name.endswith(_PARTIAL_BARE_SUFFIX)
         )
 
-    @staticmethod
+    def _recall_move(self, bare_dir: Path, url: str) -> None:
+        """Remember a same-origin move an earlier run recorded in *bare_dir*."""
+        from ..utils.git_credential_origin import _origin
+
+        moved = _recorded_move(bare_dir)
+        if moved and _origin(moved) == _origin(url):
+            self._moved.setdefault(url, moved)
+
+    def _clone_moved_once(self, clone, url: str, staged: Path, env) -> None:
+        """Clone *url* with one same-host move retry; the bare keeps *url* as its origin.
+
+        ``_bare_trusted`` keys the origin to the shard, so a moved clone gets
+        the original URL back and the move is remembered for this run's fetches
+        and promisor checkouts.
+        """
+        from ..utils.git_credential_origin import run_moved_once
+        from ..utils.git_env import get_git_executable, git_network_env, git_subprocess_env
+
+        cloned = run_moved_once(clone, url, lambda moved: git_network_env(moved, env))
+        if cloned == url:
+            return
+        self._moved[url] = cloned
+        (staged / _MOVED_ORIGIN_FILE).write_text(cloned, encoding="utf-8")
+        run_git_text(
+            [
+                get_git_executable(),
+                *_safe_git_args(),
+                "--git-dir",
+                str(staged),
+                "config",
+                "remote.origin.url",
+                url,
+            ],
+            capture_output=True,
+            timeout=30,
+            env=cached_repo_env(git_subprocess_env(env)),
+            stdin=subprocess.DEVNULL,
+            check=True,
+        )
+
     def _fetch_sha_into(
+        self,
         bare_dir: Path,
         url: str,
         sha: str,
@@ -1411,22 +1440,17 @@ class GitCache:
         partial: bool = False,
     ) -> None:
         """Fetch *sha* into a bare repository the caller already vetted."""
-        from ..utils.git_credential_origin import run_moved_once
+        from ..utils.git_credential_origin import refusal_in, run_moved_once
         from ..utils.git_env import get_git_executable, git_network_env
 
         git_exe = get_git_executable()
-        base_env = git_network_env(url, env, git_dir=bare_dir)
-        subprocess_env = cached_repo_env(base_env)
         is_partial = partial
         filter_args = ["--filter=blob:none"] if is_partial else []
+        tried: list[tuple[str, dict[str, str]]] = []
 
-        def _fetch(remote_url: str) -> tuple[str, dict[str, str]]:
+        def _fetch(remote_url: str) -> None:
             # A credentialed move on the same host is fetched once at its new URL.
-            fetch_env = cached_repo_env(
-                base_env
-                if remote_url == url
-                else git_network_env(remote_url, env, git_dir=bare_dir)
-            )
+            tried.append((remote_url, git_network_env(remote_url, env, git_dir=bare_dir)))
             run_git_text(
                 [
                     git_exe,
@@ -1440,37 +1464,39 @@ class GitCache:
                 ],
                 capture_output=True,
                 timeout=120,
-                env=fetch_env,
+                env=cached_repo_env(tried[-1][1]),
                 stdin=subprocess.DEVNULL,
                 check=True,
             )
-            return remote_url, fetch_env
 
+        start = self._moved.get(url, url)
         try:
-            url, subprocess_env = run_moved_once(
-                _fetch, url, lambda moved: git_network_env(moved, env, git_dir=bare_dir)
+            run_moved_once(
+                _fetch, start, lambda moved: git_network_env(moved, env, git_dir=bare_dir)
             )
-        except subprocess.CalledProcessError:
+        except subprocess.CalledProcessError as exc:
+            if refusal_in(str(exc.stderr or "")):
+                raise  # a move to another host: never broadened
             # Some servers do not allow fetching by SHA. Broaden the explicit
-            # validated remote without consulting any configured sibling remote.
-            fallback_fetch_args = [
-                git_exe,
-                *_safe_git_args(),
-                "--git-dir",
-                str(bare_dir),
-                "fetch",
-            ]
-            if is_partial:
-                fallback_fetch_args += ["--filter=blob:none"]
+            # validated remote (the same-host URL last tried, with its own env)
+            # without consulting any configured sibling remote.
+            requested, (url, fetch_env) = url, tried[-1]
+            if url != requested:
+                self._moved[requested] = url
+            fallback_fetch_args = [git_exe, *_safe_git_args(), "--git-dir", str(bare_dir)]
+            fallback_fetch_args += ["fetch", *filter_args]
             fallback_fetch_args += [url, *_FALLBACK_REFSPECS]
             run_git_text(
                 fallback_fetch_args,
                 capture_output=True,
                 timeout=120,
-                env=subprocess_env,
+                env=cached_repo_env(fetch_env),
                 stdin=subprocess.DEVNULL,
                 check=True,
             )
+        else:
+            if tried[-1][0] != url:
+                self._moved[url] = tried[-1][0]
 
     def _bare_trusted(
         self, bare_dir: Path, *, url: str | None = None, env: dict[str, str] | None = None
@@ -1505,7 +1531,10 @@ class GitCache:
         return cached_repo_is_trusted(
             checkout_dir,
             bare=False,
-            origin_ok=lambda url: names_shard(url) or any(_same_path(url, b) for b in bares),
+            origin_ok=lambda url: (
+                names_shard(url)
+                or any(_same_path(url, b) or url == _recorded_move(b) for b in bares)
+            ),
             alternates_root=self._db_root,
         )
 
@@ -1625,6 +1654,17 @@ class GitCache:
         if failures:
             raise CachePruneError(pruned, failures)
         return pruned
+
+
+def _recorded_move(bare_dir: Path) -> str | None:
+    """The same-origin URL recorded in *bare_dir* by a moved clone, if any."""
+    record = bare_dir / _MOVED_ORIGIN_FILE
+    if record.is_symlink() or not record.is_file():
+        return None
+    try:
+        return record.read_text(encoding="utf-8").strip() or None
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def _names_shard(shard: str):

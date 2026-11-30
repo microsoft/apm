@@ -9,6 +9,7 @@ never resolves or sends the user's credential. No real network calls.
 from __future__ import annotations
 
 import os
+import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -1563,6 +1564,30 @@ def test_gitlab_refusal_with_a_failed_listing_fails_at_lock_write(status: int) -
     assert "APM_GITHUB_AUTH_FIRST" not in str(error.value)
 
 
+def _moving_git(location: str):
+    """Process-boundary fake: git's traced probe sees one move to *location*; other
+    processes run for real."""
+    real_run = subprocess.run
+
+    def run(command, *args, **kwargs):
+        argv = [str(part) for part in command]
+        trace = (kwargs.get("env") or {}).get("GIT_TRACE_CURL")
+        if "--version" in argv:
+            return subprocess.CompletedProcess(argv, 0, "git version 2.45.0\n", "")
+        if "ls-remote" in argv and trace:
+            Path(trace).write_text(
+                "== Info: SSL connection using TLSv1.3\n"
+                "=> Send header: GET /acme/widgets/info/refs?service=git-upload-pack HTTP/1.1\n"
+                "=> Send header: Host: github.com\n"
+                f"<= Recv header: Location: {location}/info/refs\n",
+                encoding="utf-8",
+            )
+            return subprocess.CompletedProcess(argv, 128, "", "fatal: error: 302")
+        return real_run(command, *args, **kwargs)
+
+    return run
+
+
 def test_cross_host_listing_refusal_reaches_the_user_in_full() -> None:
     """A throttle-fallback listing moved to another host: the error carries the whole
     refusal line (both hosts and the remedy), never a truncated git error."""
@@ -1576,13 +1601,7 @@ def test_cross_host_listing_refusal_reaches_the_user_in_full() -> None:
             "apm_cli.utils.git_env._git_remote_refs_once",
             return_value=_ls_remote(returncode=128, stderr=noise),
         ),
-        patch(
-            "apm_cli.utils.git_credential_origin._git_redirect_target",
-            return_value=(
-                "https://github.com/acme/widgets/info/refs",
-                f"https://{other}/acme/widgets.git/info/refs",
-            ),
-        ),
+        patch("subprocess.run", side_effect=_moving_git(f"https://{other}/acme/widgets.git")),
         pytest.raises(CommitResolutionThrottledError) as error,
     ):
         GitHubPackageDownloader(auth_resolver=resolver)._resolve_commit_sha_for_ref(_dep(), "main")

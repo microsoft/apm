@@ -1,7 +1,8 @@
 """Git credentials stay on the dependency's own host.
 
 A git process that carries an APM-managed credential runs with
-``http.followRedirects=false`` (see ``git_env._materialize_git_config_snapshot``).
+``http.followRedirects=false``, also at the remote URL's own scope; no
+inherited ``followRedirects`` survives (``git_env._materialize_git_config_snapshot``).
 When such a request answers with a redirect, git itself reads the target once
 (the same transport, proxy, CA and URL handling as the failed command):
 

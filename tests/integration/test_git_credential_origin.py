@@ -159,14 +159,37 @@ def _unscoped(env: dict[str, str]) -> dict[str, str]:
     return out
 
 
+def _at_process_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    env: Callable[[dict[str, str]], dict[str, str]] | None = None,
+    git: str | None = None,
+    spawned: list[str] | None = None,
+) -> None:
+    """Test seam at the process boundary: every git child APM starts gets *env(child env)*
+    and the executable *git*; network commands are recorded in *spawned*."""
+    real = subprocess.Popen
+
+    class Popen(real):  # type: ignore[misc, valid-type]
+        def __init__(self, args, *rest, **kwargs):
+            argv = [str(part) for part in args] if isinstance(args, (list, tuple)) else args
+            if isinstance(argv, list) and argv and "http-backend" not in argv:
+                if git is not None and Path(argv[0]).stem == "git":
+                    argv[0] = git
+                if spawned is not None and {"ls-remote", "clone", "fetch"} & set(argv):
+                    spawned.append(argv[0])
+                if env is not None and kwargs.get("env") is not None:
+                    kwargs["env"] = env(dict(kwargs["env"]))
+            super().__init__(argv, *rest, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", Popen)
+
+
 @pytest.fixture(params=("scoped", "unscoped"))
 def header_scope(request, monkeypatch: pytest.MonkeyPatch) -> str:
-    """``unscoped`` strips the credential header's URL scope from every network env."""
+    """``unscoped`` strips the credential header's URL scope from every git child's env."""
     if request.param == "unscoped":
-        real = git_env_module.git_network_env
-        monkeypatch.setattr(
-            git_env_module, "git_network_env", lambda *a, **k: _unscoped(real(*a, **k))
-        )
+        _at_process_boundary(monkeypatch, env=_unscoped)
     return request.param
 
 
@@ -175,10 +198,10 @@ def _network_env(url: str, env: dict[str, str], **kwargs) -> dict[str, str]:
 
 
 def _run(operation: str, url: str, env: dict[str, str], tmp_path: Path):
-    """Run *operation* against *url* with the managed *env*; ``(ok, stderr)``."""
+    """Run *operation* against *url* with the managed *env*; the git outcome."""
     if operation == "ls-remote":
         result = git_remote_refs(url, env=env, timeout=60)
-        return result.returncode == 0, result.stderr
+        return result
     if operation == "clone":
         target = tmp_path / "clone"
 
@@ -192,7 +215,7 @@ def _run(operation: str, url: str, env: dict[str, str], tmp_path: Path):
             )
 
         result = run_moved_once(_clone, url, lambda moved: _network_env(moved, env))
-        return result.returncode == 0, result.stderr
+        return result
     if operation == "worktree-fetch":
         work = tmp_path / "worktree"
         subprocess.run([_GIT, "init", "-q", str(work)], check=True, env=_plain_env())
@@ -206,7 +229,7 @@ def _run(operation: str, url: str, env: dict[str, str], tmp_path: Path):
             cwd=str(work),
             timeout=60,
         )
-        return result.returncode == 0, result.stderr
+        return result
     from apm_cli.deps.git_file_transport import GitFileTransportError, GitSparseFileTransport
 
     dep_ref = DependencyReference(repo_url="team/rules", host="127.0.0.1")
@@ -215,9 +238,9 @@ def _run(operation: str, url: str, env: dict[str, str], tmp_path: Path):
     )
     try:
         transport.fetch_file(_FILE)
-        return True, ""
+        return subprocess.CompletedProcess(operation, 0, "", "")
     except GitFileTransportError as exc:
-        return False, str(exc)
+        return subprocess.CompletedProcess(operation, 128, "", str(exc))
     finally:
         transport.close()
 
@@ -234,13 +257,13 @@ def test_git_credential_is_presented_only_to_its_configured_host(
         away = _server(tmp_path, seen, "origin", lambda h: (302, {"Location": other_base + h.path}))
         with _serve(away) as origin:
             url = f"http://127.0.0.1:{origin.server_port}/rules.git"
-            ok, stderr = _run(operation, url, _managed_env(kind), tmp_path)
+            result = _run(operation, url, _managed_env(kind), tmp_path)
 
     assert any(name == "origin" and auth for name, _path, auth in seen), seen
     assert [path for name, path, auth in seen if name == "other" and auth] == []
-    assert not ok
-    assert "[x]" in stderr and f"localhost:{other.server_port}" in stderr
-    assert _TOKEN not in stderr
+    assert result.returncode != 0
+    assert "[x]" in result.stderr and f"localhost:{other.server_port}" in result.stderr
+    assert _TOKEN not in result.stderr
 
 
 @pytest.mark.parametrize("operation", _OPERATIONS)
@@ -261,9 +284,9 @@ def test_git_credential_still_reaches_its_own_host_after_a_same_host_move(
 
     with _serve(_server(tmp_path, seen, "origin", moved)) as origin:
         url = f"http://127.0.0.1:{origin.server_port}/original.git"
-        ok, stderr = _run(operation, url, _managed_env(kind), tmp_path)
+        result = _run(operation, url, _managed_env(kind), tmp_path)
 
-    assert ok, stderr
+    assert result.returncode == 0, result.stderr
     assert any(path.startswith("/renamed.git") and auth for _n, path, auth in seen), seen
 
 
@@ -273,7 +296,7 @@ def _without_redirect_setting(env: dict[str, str]) -> dict[str, str]:
     kept = [
         (env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"])
         for i in range(count)
-        if env[f"GIT_CONFIG_KEY_{i}"].lower() != "http.followredirects"
+        if not env[f"GIT_CONFIG_KEY_{i}"].lower().endswith(".followredirects")
     ]
     out = {
         k: v for k, v in env.items() if not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
@@ -293,31 +316,19 @@ def test_happy_path_git_requests_and_processes_are_unchanged(
     """Same requests, same git processes as the pre-change config; no extra probe."""
     _publish(tmp_path, "rules.git")
     counts: dict[str, tuple[int, int]] = {}
-    real_network_env = git_env_module.git_network_env
-    real_run = subprocess.run
     for variant in ("before", "after"):
         seen: Seen = []
         spawned: list[str] = []
-        if variant == "before":
-            monkeypatch.setattr(
-                git_env_module,
-                "git_network_env",
-                lambda *a, **k: _without_redirect_setting(real_network_env(*a, **k)),
+        with monkeypatch.context() as boundary:
+            _at_process_boundary(
+                boundary,
+                env=_without_redirect_setting if variant == "before" else None,
+                spawned=spawned,
             )
-        else:
-            monkeypatch.setattr(git_env_module, "git_network_env", real_network_env)
-
-        def counting_run(cmd, *a, _spawned=spawned, **k):
-            if any(str(arg) in ("ls-remote", "clone", "fetch") for arg in cmd):
-                _spawned.append(str(cmd[0]))
-            return real_run(cmd, *a, **k)
-
-        monkeypatch.setattr(subprocess, "run", counting_run)
-        with _serve(_server(tmp_path, seen, "origin", lambda _h: None)) as origin:
-            url = f"http://127.0.0.1:{origin.server_port}/rules.git"
-            ok, stderr = _run(operation, url, _managed_env(kind), tmp_path / variant)
-        monkeypatch.setattr(subprocess, "run", real_run)
-        assert ok, stderr
+            with _serve(_server(tmp_path, seen, "origin", lambda _h: None)) as origin:
+                url = f"http://127.0.0.1:{origin.server_port}/rules.git"
+                result = _run(operation, url, _managed_env(kind), tmp_path / variant)
+        assert result.returncode == 0, result.stderr
         assert all(auth for _n, _p, auth in seen), seen
         counts[variant] = (len(seen), len(spawned))
     assert counts["after"] == counts["before"], counts
@@ -351,7 +362,7 @@ def test_git_credential_follows_a_same_host_move_in_the_dependency_url_form(
         )
         for name, value in shim.environment.items():
             monkeypatch.setenv(name, value)
-        monkeypatch.setattr(git_env_module, "_git_executable", str(shim.root / "git"))
+        _at_process_boundary(monkeypatch, git=str(shim.root / "git"))
         result = git_remote_refs("https://github.com/acme/old.git", env=_managed_env("github"))
 
     assert result.returncode == 0, result.stderr
@@ -388,8 +399,145 @@ def test_git_credential_follows_a_same_host_move_outside_the_url_rewrite(
         )
         for name, value in shim.environment.items():
             monkeypatch.setenv(name, value)
-        monkeypatch.setattr(git_env_module, "_git_executable", str(shim.root / "git"))
+        _at_process_boundary(monkeypatch, git=str(shim.root / "git"))
         result = git_remote_refs("https://github.com/acme/rules.git", env=_managed_env("github"))
 
     assert result.returncode == 0, result.stderr
     assert any(p.startswith("/acme/rules-renamed.git") and auth for _n, p, auth in seen), seen
+
+
+def _follow_redirects_config(source: str, url: str, root: Path, monkeypatch) -> None:
+    """The user's own git config turns ``followRedirects`` on for *url* via *source*."""
+    section = f'[http "{url}"]\n\tfollowRedirects = true\n'
+    if source == "env":
+        monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+        monkeypatch.setenv("GIT_CONFIG_KEY_0", f"http.{url}.followRedirects")
+        monkeypatch.setenv("GIT_CONFIG_VALUE_0", "true")
+        return
+    config = root / "user.gitconfig"
+    if source == "include":
+        (root / "included.gitconfig").write_text(section, encoding="utf-8")
+        section = f"[include]\n\tpath = {(root / 'included.gitconfig').as_posix()}\n"
+    config.write_text(section, encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+
+
+@pytest.mark.parametrize("source", ("global", "include", "env"))
+@pytest.mark.parametrize("operation", ("ls-remote", "clone"))
+@pytest.mark.parametrize("kind", ("github", "gitlab"))
+def test_user_follow_redirects_config_cannot_carry_the_credential_to_another_host(
+    tmp_path: Path, kind: str, operation: str, source: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``http.<dependency URL>.followRedirects=true`` in the user's config does not
+    re-enable following a move to another host with the credential."""
+    _publish(tmp_path, "rules.git")
+    seen: Seen = []
+    with _serve(_server(tmp_path, seen, "other", lambda _h: None)) as other:
+        other_base = f"http://localhost:{other.server_port}"
+        away = _server(tmp_path, seen, "origin", lambda h: (302, {"Location": other_base + h.path}))
+        with _serve(away) as origin:
+            url = f"http://127.0.0.1:{origin.server_port}/rules.git"
+            _follow_redirects_config(source, url, tmp_path, monkeypatch)
+            result = _run(operation, url, _managed_env(kind), tmp_path)
+
+    assert [path for name, path, auth in seen if name == "other" and auth] == []
+    assert result.returncode != 0
+    assert f"[x] 127.0.0.1:{origin.server_port}/rules: " in result.stderr
+    assert f"localhost:{other.server_port}" in result.stderr
+
+
+def _advance(root: Path, name: str) -> str:
+    """Push one more commit to the published bare *name*; returns its SHA."""
+    env = _plain_env()
+    work = root / "work"
+    (work / "rules" / "b.instructions.md").write_text("# more\n", encoding="ascii")
+    ident = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([_GIT, "-C", str(work), "add", "."], check=True, env=env)
+    subprocess.run([_GIT, "-C", str(work), *ident, "commit", "-q", "-m", "v2"], check=True, env=env)
+    subprocess.run(
+        [_GIT, "-C", str(work), "push", "-q", str(root / name), "HEAD:main"], check=True, env=env
+    )
+    return (
+        subprocess.run(
+            [_GIT, "-C", str(work), "rev-parse", "HEAD"], check=True, env=env, capture_output=True
+        )
+        .stdout.decode()
+        .strip()
+    )
+
+
+def _renamed_route(kind: str) -> Callable:
+    expected = _authorization(kind)
+
+    def moved(handler):
+        if handler.headers.get("Authorization") != expected:
+            return 401, {"WWW-Authenticate": 'Basic realm="private"'}
+        if handler.path.startswith("/original.git"):
+            return 301, {"Location": handler.path.replace("/original.git", "/renamed.git", 1)}
+        return None
+
+    return moved
+
+
+def _git_out(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([_GIT, *args], capture_output=True, text=True, env=_plain_env())
+
+
+def _publish_filterable(root: Path) -> str:
+    """``renamed.git`` served with partial-clone filters on (blobs arrive on demand)."""
+    sha = _publish(root, "renamed.git")
+    allow = ("--git-dir", str(root / "renamed.git"), "config", "uploadpack.allowFilter", "true")
+    assert _git_out(*allow).returncode == 0
+    return sha
+
+
+@pytest.mark.parametrize("partial", (False, True), ids=("full", "partial"))
+def test_a_moved_cached_clone_stays_trusted_and_later_fetches_use_the_moved_url(
+    tmp_path: Path, partial: bool
+) -> None:
+    """A cached clone of a repository moved on its own host keeps its shard origin (so a
+    later run trusts it) and that run fetches a new commit at the moved URL directly."""
+    from apm_cli.cache.git_cache import GitCache
+    from apm_cli.cache.url_normalize import cache_shard_key
+
+    first_sha = _publish_filterable(tmp_path)
+    seen: Seen = []
+    with _serve(_server(tmp_path, seen, "origin", _renamed_route("github"))) as origin:
+        url = f"http://127.0.0.1:{origin.server_port}/original.git"
+        shard, env = cache_shard_key(url), _managed_env("github")
+        bare = GitCache(tmp_path / "cache")._ensure_bare_repo(
+            url, shard, first_sha, env=env, partial=partial
+        )
+        second_sha = _advance(tmp_path, "renamed.git")
+        seen.clear()
+        GitCache(tmp_path / "cache")._ensure_bare_repo(
+            url, shard, second_sha, env=env, partial=partial
+        )
+
+    assert _git_out("--git-dir", str(bare), "config", "remote.origin.url").stdout.strip() == url
+    assert _git_out("--git-dir", str(bare), "cat-file", "-e", second_sha).returncode == 0
+    assert seen, "the later run fetched nothing"
+    assert [path for _n, path, _a in seen if not path.startswith("/renamed.git")] == []
+
+
+def test_a_partial_checkout_of_a_moved_repository_fetches_its_files_at_the_moved_url(
+    tmp_path: Path,
+) -> None:
+    """A sparse (promisor) checkout of a moved repository fetches its file contents from
+    the moved URL with the credential, and a later run reuses that checkout."""
+    from apm_cli.cache.git_cache import GitCache
+
+    _publish_filterable(tmp_path)
+    seen: Seen = []
+    with _serve(_server(tmp_path, seen, "origin", _renamed_route("github"))) as origin:
+        url = f"http://127.0.0.1:{origin.server_port}/original.git"
+        env = _managed_env("github")
+        checkout = GitCache(tmp_path / "cache", refresh=True).get_checkout(
+            url, "main", env=env, sparse_paths=["rules"]
+        )
+        content = (checkout / _FILE).read_text(encoding="ascii")
+        again = GitCache(tmp_path / "cache")._checkout_trusted(checkout)
+
+    assert content == "# rules\n"
+    assert any(p.startswith("/renamed.git") and auth for _n, p, auth in seen), seen
+    assert again

@@ -95,7 +95,7 @@ def _check_git_credential_origin(provider: FactsProvider) -> tuple[Violation, ..
                 ("sub", '_NO_REDIRECTS = ("http.followRedirects", "false")', 1, "eq"),
                 (
                     "sub",
-                    "retained.extend(((header_key, auth_fence.managed_header), _NO_REDIRECTS))",
+                    "retained.extend(((header_key, auth_fence.managed_header), _NO_REDIRECTS, scoped))",
                     1,
                     "eq",
                 ),
