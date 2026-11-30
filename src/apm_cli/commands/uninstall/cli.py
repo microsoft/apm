@@ -605,6 +605,11 @@ def _preflight_uninstall_writes(
         deploy_root, logger, user_scope=scope is InstallScope.USER
     ):
         sys.exit(1)
+    from .hook_cleanup_preflight import refuse_refused_hook_cleanup
+
+    refuse_refused_hook_cleanup(
+        deploy_root, manifest_path, lockfile, logger, user_scope=scope is InstallScope.USER
+    )
     if not surviving_deps:
         return (None, False)
     try:

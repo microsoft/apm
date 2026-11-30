@@ -4,6 +4,9 @@ PROMISE: P-INV-I5 -- each command writes only its declared write set: cleanup
 applies the same link policy as merge, so a project config path that is a link
 is kept, named and reported as incomplete cleanup, and the link's target is
 unchanged (source: #5181 scope record; #5541 cleanup link policy).
+PROMISE: P-LAW-transaction.failed_command_preserves_state -- a refused uninstall
+keeps the package's declaration and lock row (byte-identical), so a retry after
+the link is resolved completes the removal (source: #5593 scope record; #4851).
 CELL: OP=uninstall SRC=local PRIM=hook(merged) SCOPE=project TGT=claude
       CONFIG=link-to-outside-file
 """
@@ -18,12 +21,15 @@ import pytest
 
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
 from tests.utils.local_package import LocalPackageFactory
 
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.integration,
-    pytest.mark.promise("P-INV-I5", "P-INV-I7"),
+    pytest.mark.promise(
+        "P-INV-I5", "P-INV-I7", "P-INV-I8", "P-LAW-transaction.failed_command_preserves_state"
+    ),
     pytest.mark.requires_apm_binary,
     pytest.mark.lifecycle_smoke,
 ]
@@ -46,10 +52,36 @@ def _commands(config: Path) -> list[str]:
     ]
 
 
-def test_uninstall_keeps_a_linked_hook_config_and_leaves_its_target_unchanged(
+def _tree(root: Path) -> dict[str, bytes]:
+    """Every file under *root* (apm.yml, lock, apm_modules, deployed), a link as its text."""
+    return {
+        path.relative_to(root).as_posix(): (
+            b"link:" + os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
+        )
+        for path in sorted(root.rglob("*"))
+        if path.is_symlink() or path.is_file()
+    }
+
+
+def _state(consumer: Path) -> dict[str, bytes]:
+    """The durable files a refused uninstall must not change (#5593)."""
+    return {
+        name: (consumer / name).read_bytes()
+        for name in ("apm.yml", "apm.lock.yaml", ".claude/apm-hooks.json")
+        if (consumer / name).exists()
+    }
+
+
+def test_refused_uninstall_keeps_the_package_and_a_retry_removes_it(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Uninstall keeps the linked config, reports incomplete cleanup and exits 1."""
+    """#5593: a refused uninstall changes nothing; after fixing the link a retry completes.
+
+    Half 1: exit 1, apm.yml and apm.lock.yaml byte-identical, the link unchanged,
+    the message names the path. Half 2: replace the link with a regular file and
+    run uninstall again: exit 0, declaration, lock row and entry gone, user entry
+    kept, and a further install converges (I2).
+    """
     isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
     environment = isolated.subprocess_env()
     sources = LocalPackageFactory(isolated.package_root)
@@ -81,46 +113,52 @@ def test_uninstall_keeps_a_linked_hook_config_and_leaves_its_target_unchanged(
     outside.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     config.unlink()
     config.symlink_to(outside)
+    pointer = os.readlink(config)
     outside_before = outside.read_bytes()
+    before = _state(consumer.root)
+    snapshot = LifecycleStateSnapshot.capture(consumer.root, targets=("claude",))
+    tree = _tree(consumer.root)
+    assert str(package.root) in before["apm.yml"].decode("utf-8")
 
-    removed = runner.run(
-        ("uninstall", str(package.root)),
-        scenario_id="uninstall",
-        cwd=consumer.root,
-        env=environment,
-    )
+    # Half 1: the refused uninstall is a no-op on durable state.
+    for attempt in ("uninstall", "uninstall-again"):  # a blind retry changes nothing either
+        removed = runner.run(
+            ("uninstall", str(package.root)),
+            scenario_id=attempt,
+            cwd=consumer.root,
+            env=environment,
+        )
+        assert removed.returncode == 1, _describe(removed)
+        assert _state(consumer.root) == before, _describe(removed)
+        # I7: full state -- apm.yml, lockfile, ledger and every deployed file.
+        assert LifecycleStateSnapshot.capture(consumer.root, targets=("claude",)) == snapshot
+        assert _tree(consumer.root) == tree, _describe(removed)
+        assert config.is_symlink() and os.readlink(config) == pointer, _describe(removed)
+        assert outside.read_bytes() == outside_before
+        text = " ".join(removed.stdout.split())
+        assert "Preserved managed hook path:" in text and ".claude/settings.json" in text, text
+        assert "managed hook cleanup is incomplete" in text, text
+        for stream in (removed.stdout, removed.stderr):
+            assert stream.isascii(), _describe(removed)
 
-    assert removed.returncode == 1, _describe(removed)
-    assert outside.read_bytes() == outside_before
-    assert config.is_symlink(), _describe(removed)
-    text = " ".join(removed.stdout.split())
-    assert "Preserved managed hook path:" in text and ".claude/settings.json" in text, text
-    assert "managed hook cleanup is incomplete" in text, text
-    # uninstall.md: the package is removed from apm.yml even though cleanup is incomplete.
-    assert str(package.root) not in (consumer.root / "apm.yml").read_text(encoding="utf-8")
-    for stream in (removed.stdout, removed.stderr):
-        assert stream.isascii(), _describe(removed)
-
-    # The documented remedy (uninstall.md): the declaration is already gone, so
-    # replace the link with a regular file, re-declare the package with
-    # `apm install <package>`, then uninstall it again. Only the user's own
-    # entry survives.
+    # Half 2: resolve the link, then the same command completes the removal.
     config.unlink()
     config.write_bytes(outside_before)
-    redeclared = runner.run(
-        ("install", str(package.root), "--parallel-downloads", "0"),
-        scenario_id="redeclare",
-        cwd=consumer.root,
-        env=environment,
-    )
-    assert redeclared.returncode == 0, _describe(redeclared)
-    assert _commands(config).count("echo pkg") == 1, config.read_text(encoding="utf-8")
     repaired = runner.run(
-        ("uninstall", str(package.root)), scenario_id="repair", cwd=consumer.root, env=environment
+        ("uninstall", str(package.root)), scenario_id="retry", cwd=consumer.root, env=environment
     )
     assert repaired.returncode == 0, _describe(repaired)
     commands = _commands(config)
     assert "echo pkg" not in commands, config.read_text(encoding="utf-8")
     assert "echo user" in commands, config.read_text(encoding="utf-8")
+    assert str(package.root) not in (consumer.root / "apm.yml").read_text(encoding="utf-8")
+    lock_path = consumer.root / "apm.lock.yaml"
+    # The last dependency gone, uninstall may remove the emptied lockfile.
+    lock = lock_path.read_text(encoding="utf-8") if lock_path.exists() else ""
+    assert package.root.name not in lock, lock
     assert not config.is_symlink()
     assert outside.read_bytes() == outside_before
+    converged = _state(consumer.root) | {"settings": config.read_bytes()}
+    again = runner.run(_INSTALL, scenario_id="converge", cwd=consumer.root, env=environment)
+    assert again.returncode == 0, _describe(again)
+    assert _state(consumer.root) | {"settings": config.read_bytes()} == converged

@@ -244,13 +244,12 @@ parent, uninstall preserves and lists the path. Package removal finishes, but th
 command exits nonzero because hook cleanup is incomplete. Inspect or repair the
 path before removing anything manually.
 
-Hook cleanup applies the same link policy as merge: a linked hook configuration
-inside the project (for example `.claude/settings.json`) is refused with exit 1
-and left unchanged, but the package is still removed from `apm.yml`. To remove
-its hook entries, replace the link with a regular file, run
-`apm install <package>` to declare the package again, then run
-`apm uninstall <package>`. At user scope (`-g`), a linked configuration is
-updated in place and the link is kept.
+Hook cleanup applies the same link policy as merge. If a hook configuration
+inside the project (for example `.claude/settings.json`) is a link, uninstall
+refuses before changing anything and exits 1: `apm.yml`, `apm.lock.yaml` and the
+deployed files stay as they were, and the link is left unchanged. Replace the
+link with a regular file, then run `apm uninstall <package>` again. At user
+scope (`-g`), a linked configuration is updated in place and the link is kept.
 
 If safe LSP cleanup fails after package removal, uninstall exits nonzero,
 preserves the conflicting configuration, and tells you to repair the path or
