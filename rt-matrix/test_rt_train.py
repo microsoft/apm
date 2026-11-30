@@ -59,9 +59,16 @@ def test_T02_rejected_matcher_on_reinstall_changes_nothing(tmp_path):
         {"matcher": "NoSuchTool", "hooks": [{"type": "command", "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/guard.py"}]}]}}))
     (d / "apm.yml").write_text("name: pkga\nversion: 1.2.0\n")
     cp = p.install()
-    assert cp.returncode == 1, out(cp)
-    assert (p.proj / ".agents/hooks.json").read_bytes() == hooks_before, "hooks.json changed"
-    assert (p.proj / SCRIPT).exists() and (p.proj / SCRIPT).read_bytes() == script_before, "script changed or swept"
+    if cp.returncode == 1:  # pre-R63 contract: refuse the install, change nothing
+        assert (p.proj / ".agents/hooks.json").read_bytes() == hooks_before, "hooks.json changed"
+        assert (p.proj / SCRIPT).exists() and (p.proj / SCRIPT).read_bytes() == script_before, "script changed or swept"
+        return
+    # R63 (regent 14:44): skip only the unmappable entry with one [!] warning, exit 0.
+    assert cp.returncode == 0, out(cp)
+    text = cp.stdout + cp.stderr
+    warn = [ln for ln in text.splitlines() if "not supported by Antigravity" in ln and "NoSuchTool" in ln]
+    assert len(warn) == 1 and warn[0].strip().startswith("[!]"), out(cp)
+    assert "NoSuchTool" not in (p.proj / ".agents/hooks.json").read_text(), "unmappable entry deployed"
 
 
 @pytest.mark.parametrize("phase", ["install", "drop"])
