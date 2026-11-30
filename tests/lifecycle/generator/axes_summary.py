@@ -45,6 +45,9 @@ def render(records: list[dict], shards: int | None) -> str:
         "",
         f"- array digest `{report['digest']}`, {report['rows']} rows, {len(records)} ran",
     ]
+    missing = report["rows"] - len({record["id"] for record in records})
+    if missing:
+        lines.append(f"- [x] {missing} rows did not report (a shard was lost): NOT a pass")
     lines += [
         "",
         "### Coverage proof",
