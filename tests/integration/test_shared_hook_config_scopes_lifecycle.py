@@ -213,15 +213,21 @@ def test_home_project_refuses_a_linked_shared_config(tmp_path: Path, apm_binary_
     assert shared.config.name in " ".join((result.stdout + result.stderr).split())
 
 
+@pytest.mark.parametrize("kind", ["malformed", "dangling"])
 @pytest.mark.parametrize("user", [False, True], ids=["project-uninstall", "user-uninstall"])
 def test_unreadable_other_scope_lockfile_refuses_and_changes_nothing(
-    tmp_path: Path, apm_binary_path: Path, user: bool
+    tmp_path: Path, apm_binary_path: Path, user: bool, kind: str
 ) -> None:
-    """When the other scope's lockfile is unreadable, uninstall refuses with nothing changed."""
+    """When the other scope's lockfile is unreadable or a dangling link, uninstall fails
+    closed: it refuses, names the lockfile and changes nothing (#5595)."""
     shared = SharedWorld(tmp_path, apm_binary_path)
     shared.install("project-first")
     other_lock = (shared.home if user else shared.user_dir) / "apm.lock.yaml"
-    other_lock.write_text("lockfile_version: [unterminated\n", encoding="utf-8")
+    if kind == "malformed":
+        other_lock.write_text("lockfile_version: [unterminated\n", encoding="utf-8")
+    else:
+        other_lock.unlink()
+        os.symlink(shared.home / "moved-away.lock.yaml", other_lock)
     hooks_dir = shared.config.parent / "hooks"
     watched = [
         shared.config,
@@ -229,12 +235,74 @@ def test_unreadable_other_scope_lockfile_refuses_and_changes_nothing(
         *(p for p in sorted(hooks_dir.rglob("*")) if p.is_file()),
         *(d / n for d in (shared.home, shared.user_dir) for n in ("apm.yml", "apm.lock.yaml")),
     ]
-    before = {p: p.read_bytes() for p in watched}
+
+    def state() -> dict:
+        return {
+            p: ("link", os.readlink(p))
+            if p.is_symlink()
+            else (p.read_bytes() if p.exists() else None)
+            for p in watched
+        }
+
+    before = state()
 
     args = ("uninstall", "-g", str(shared.pkgb)) if user else ("uninstall", str(shared.pkga))
     result = shared.world.apm(*args, cwd=shared.home, expect=None)
 
     output = " ".join((result.stdout + result.stderr).split())
     assert result.returncode != 0, output
-    assert {p: p.read_bytes() if p.exists() else None for p in watched} == before
+    assert state() == before
     assert str(other_lock) in output and "nothing was changed" in output, output
+
+
+def test_same_package_in_both_scopes_keeps_its_shared_script(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """pkga declared by HOME and by -g: a project uninstall keeps the script the -g entry runs."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared._manifest(shared.user_dir, "user", shared.pkga)
+    shared.install("project-first")
+    scripts = sorted(p for p in shared.home.joinpath(".claude").rglob("pkga.sh") if p.is_file())
+    assert scripts and shared.entries("pkga"), "pkga's script and entry were not deployed"
+    script_bytes = {p: p.read_bytes() for p in scripts}
+    entries, owned = shared.entries("pkga"), shared.owned("pkga")
+    user_before = shared.scope_state(user=True)
+
+    shared.apm("uninstall", str(shared.pkga))
+
+    assert {p: p.read_bytes() for p in scripts if p.is_file()} == script_bytes, (
+        "a script the -g scope still records was deleted"
+    )
+    assert shared.entries("pkga") == entries and shared.owned("pkga") == owned
+    assert shared.scope_state(user=True) == user_before
+
+
+def test_user_uninstall_keeps_the_home_projects_own_hooks(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """-g uninstall keeps the HOME-rooted project's root-local (_local/<name>) hook entries."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    marker = "home-root-local"
+    command = {"type": "command", "command": f"echo {marker}"}
+    root_hooks = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [command]}]}}
+    write(shared.home / ".apm" / "hooks" / "home.json", json.dumps(root_hooks))
+    shared.install("project-first")
+
+    def own(rows: list) -> list:
+        return [row for row in rows if marker in json.dumps(row)]
+
+    config = json.loads(shared.config.read_text(encoding="utf-8"))
+    entries = own(config["hooks"]["PreToolUse"])
+    owned = own(json.loads(shared.sidecar.read_text(encoding="utf-8"))["PreToolUse"])
+    assert entries and owned, "the HOME project's own hook was not deployed"
+    assert owned[0]["_apm_source"] == "_local/home", owned
+    project_before = shared.scope_state(user=False)
+
+    shared.apm("uninstall", "-g", str(shared.pkgb))
+
+    config = json.loads(shared.config.read_text(encoding="utf-8"))
+    assert own(config["hooks"]["PreToolUse"]) == entries, "the project's own entry was removed"
+    sidecar = json.loads(shared.sidecar.read_text(encoding="utf-8"))
+    assert own(sidecar["PreToolUse"]) == owned, "the project's own ownership row was removed"
+    assert shared.entries("pkgb") == []
+    assert shared.scope_state(user=False) == project_before

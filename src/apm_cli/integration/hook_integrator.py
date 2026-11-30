@@ -96,6 +96,7 @@ from apm_cli.integration.hook_ownership import require_hook_event_lists as _hook
 from apm_cli.integration.hook_shared_scope import (
     NO_SHARED_OWNER,
     SharedScopeOwner,
+    drop_other_scope_files,
     other_scope_owner,
 )
 from apm_cli.integration.hook_source_selection import (
@@ -1810,6 +1811,9 @@ class HookIntegrator(BaseIntegrator):
         if targets is not None:
             guard_targets = guard_targets + list(targets)
         if managed_files is not None:
+            # A script the other scope sharing HOME still records stays (#5595).
+            scope = None if targets is None else any(map(target_user_scope, targets))
+            managed_files = drop_other_scope_files(managed_files, project_root, user_scope=scope)
             from apm_cli.integration.cleanup import (
                 consent_outcome,
                 managed_hook_prefixes,
