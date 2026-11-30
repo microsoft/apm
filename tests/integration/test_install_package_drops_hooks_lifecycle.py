@@ -463,3 +463,56 @@ def test_antigravity_hook_scripts_are_owned_and_swept(
     assert user_file.is_file()
     _assert_converged(world)
     world.apm("audit", "--ci")
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        "edited",
+        "edited-legacy",
+        pytest.param(
+            "linked",
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="needs a symlink"),
+        ),
+    ],
+)
+def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
+    tmp_path: Path, apm_binary_path: Path, state: str
+) -> None:
+    """#5570 / S113: the sweep keeps an edited script, or a link and its target (#5541)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    (world.project / ".agents").mkdir()
+    _hook_package(world.project / "vendor" / "p", "p", matcher="Bash")
+    _manifest(world, ["./vendor/p"], ["./vendor/p"], ("antigravity",))
+    world.apm("install")
+    script = world.project / ".agents/hooks/p/scripts/p.sh"
+    rel = script.relative_to(world.project).as_posix()
+    outside = tmp_path / "mine.sh"
+    if state == "linked":
+        outside.write_text("#!/bin/sh\necho mine\n", encoding="utf-8")
+        script.unlink()
+        script.symlink_to(outside)
+    else:
+        script.write_text("#!/bin/sh\necho edited by me\n", encoding="utf-8")
+    if state == "edited-legacy":
+        lock_path = world.project / "apm.lock.yaml"
+        lock_path.write_text(
+            lock_path.read_text(encoding="utf-8").replace(
+                f"target: antigravity\n  value: {rel}\n", f"target: legacy\n  value: {rel}\n"
+            ),
+            encoding="utf-8",
+        )
+        assert _lock_paths(world).get(rel) == "legacy"
+
+    _drop_hooks(world.project / "vendor" / "p")
+    result = world.apm("install", expect=None)
+
+    assert result.returncode in (0, 1), result.stdout + result.stderr
+    if state == "linked":
+        assert script.is_symlink() and os.path.samefile(os.readlink(script), outside)
+        assert outside.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
+    else:
+        assert script.read_text(encoding="utf-8") == "#!/bin/sh\necho edited by me\n"
+        # An edit APM cannot prove its own is kept and named.
+        text = " ".join((result.stdout + result.stderr).split())
+        assert rel in text, text

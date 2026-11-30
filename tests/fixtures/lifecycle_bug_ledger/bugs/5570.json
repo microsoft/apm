@@ -11,6 +11,7 @@
   ],
   "regression_tests": [
     "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_antigravity_hook_scripts_are_owned_and_swept",
-    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_install_retires_hooks_in_every_merged_target"
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_install_retires_hooks_in_every_merged_target",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_antigravity_sweep_keeps_a_script_apm_cannot_prove"
   ]
 }
