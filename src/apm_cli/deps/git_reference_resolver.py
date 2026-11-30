@@ -198,6 +198,9 @@ _THROTTLE_REMEDY = (
 _RETRY = "the API rate limit is exhausted; retry after the rate limit resets"
 
 
+_LISTING_MEMO = "commit-resolution-listings"
+
+
 def _reuse_state(attempt: tuple[str | None, object]) -> str:
     """Memo credential state of a reused attempt: anonymous, or its token's source."""
     token, ctx = attempt
@@ -254,8 +257,7 @@ class GitReferenceResolver:
         self._unresolved_lock = threading.Lock()
         # Successful commit-resolution listings, keyed by (repository,
         # credential state): one ls-remote per repository per run (#5552).
-        self._listings: dict[tuple[tuple[str, str], str], list[RemoteRef]] = {}
-        self._listing_key_locks: dict[tuple[tuple[str, str], str], threading.Lock] = {}
+        self._listings: dict[object, object] = {}
         self._listing_lock = threading.Lock()
 
     def unresolved_commit_repositories(self) -> Mapping[tuple[str, str], str]:
@@ -681,11 +683,10 @@ class GitReferenceResolver:
         from .host_backends import backend_for, commits_api_sha
 
         backend = backend_for(dep_ref, host.auth_resolver, fallback_host=target_host)
-        api_url = (
-            None
-            if initial_transport_scheme(dep_ref, host._protocol_pref) == "ssh"
-            else backend.build_commits_api_url(dep_ref, ref)
-        )
+        if initial_transport_scheme(dep_ref, host._protocol_pref) == "ssh":
+            api_url = None
+        else:
+            api_url = backend.build_commits_api_url(dep_ref, ref)
         if api_url is None:
             # No commits API (generic Git, Azure DevOps) or an SSH remote:
             # the origin's own ref listing names the commit (#5552).
@@ -833,16 +834,25 @@ class GitReferenceResolver:
         state: str,
         attempt: tuple[str | None, object] | None,
     ) -> list[RemoteRef]:
-        """One listing per (repository, credential state) per resolver; successes only.
+        """One listing per (repository, credential state) per run; successes only.
 
-        A credential-free listing never answers an authenticated request, and a
-        failure is not kept, so a later genuine auth challenge can still escalate.
+        The memo is the command's invocation memo, shared by every downloader of
+        the run (resolve, validation, install), or this resolver's own outside a
+        command. A credential-free listing never answers an authenticated
+        request, and a failure is not kept, so a later genuine auth challenge
+        can still escalate.
         """
+        from ..core.invocation_memo import invocation_memo
+
         key = (throttle_repository_key(dep_ref), state)
+        memo = invocation_memo(_LISTING_MEMO)
+        listings = self._listings if memo is None else memo
         with self._listing_lock:
-            key_lock = self._listing_key_locks.setdefault(key, threading.Lock())
+            # dict.setdefault is atomic, so resolvers sharing the run's memo
+            # agree on one lock per key.
+            key_lock = listings.setdefault(("lock", key), threading.Lock())
         with key_lock:
-            cached = self._listings.get(key)
+            cached = listings.get(key)
             if cached is not None:
                 return cached
             listed = (
@@ -850,7 +860,7 @@ class GitReferenceResolver:
                 if attempt is None
                 else self.list_remote_refs_reusing(dep_ref, attempt)
             )
-            self._listings[key] = listed
+            listings[key] = listed
             return listed
 
     # -- resolve (clone-and-introspect) --------------------------------

@@ -879,9 +879,13 @@ def test_no_api_host_resolves_through_one_listing(dep, listing: str) -> None:
         unresolved = dict(downloader.unresolved_commit_repositories())
 
     _assert_no_api_requests(get)
-    assert ls_remote.call_count >= 1
+    assert ls_remote.call_count == 1
     if listing == "ok":
         assert sha == _SHA and not unresolved
+        # A rerun in the same downloader answers from the memo: no new listing.
+        with patch("apm_cli.utils.git_env.git_remote_refs") as rerun:
+            assert downloader._resolve_commit_sha_for_ref(dep, "main") == _SHA
+        assert rerun.call_count == 0
     else:
         assert sha is None and len(unresolved) == 1
         assert "git ls-remote" in next(iter(unresolved.values()))
@@ -1025,3 +1029,51 @@ def test_ssh_remote_resolves_through_a_tokenless_listing(host: str) -> None:
     url, env = calls[0]
     assert url.startswith("git@") or urlparse(url).scheme == "ssh", url
     assert _SECRET not in url and _SECRET not in "".join(env.values())
+
+
+def test_listing_memo_is_shared_by_every_downloader_of_one_run() -> None:
+    """G-B: at most one ls-remote per repository per run, across downloader instances."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    resolver, _manager = _resolver()
+    dep = DependencyReference(
+        repo_url="team/one", host="git.example.com", virtual_path="a.prompt.md", is_virtual=True
+    )
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("requests.get") as get,
+        patch("apm_cli.utils.git_env.git_remote_refs", return_value=_listing()) as ls_remote,
+    ):
+        with invocation_scope():
+            for _ in range(3):
+                downloader = GitHubPackageDownloader(auth_resolver=resolver)
+                assert downloader._resolve_commit_sha_for_ref(dep, "main") == _SHA
+        assert ls_remote.call_count == 1
+        with invocation_scope():
+            assert GitHubPackageDownloader(auth_resolver=resolver)._resolve_commit_sha_for_ref(
+                dep, "main"
+            )
+        assert ls_remote.call_count == 2
+    _assert_no_api_requests(get)
+
+
+@pytest.mark.parametrize("throttle", _THROTTLES.values(), ids=_THROTTLES.keys())
+def test_reuse_listing_triggers_no_new_credential_resolution(throttle) -> None:
+    """The throttle fallback adds 0 resolutions, gh calls and credential fills."""
+    resolver, manager = _resolver()
+    with (
+        patch.dict(os.environ, {"APM_GITHUB_AUTH_FIRST": "1"}, clear=True),
+        patch("requests.get", return_value=_response(*throttle)) as get,
+        patch("apm_cli.utils.git_env.git_remote_refs", return_value=_listing()) as ls_remote,
+        patch.object(resolver, "resolve", wraps=resolver.resolve) as resolve,
+        patch.object(resolver, "resolve_for_dep", wraps=resolver.resolve_for_dep) as for_dep,
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        assert downloader._resolve_commit_sha_for_ref(_dep(), "main") == _SHA
+
+    rest_only = 1
+    assert resolve.call_count == rest_only
+    assert for_dep.call_count == 0
+    assert manager.resolve_credential_from_git.call_count == 0
+    assert ls_remote.call_count == 1
+    _assert_requests(get, authorized=True)

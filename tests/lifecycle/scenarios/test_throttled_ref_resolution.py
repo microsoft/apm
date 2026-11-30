@@ -320,7 +320,7 @@ def test_gitlab_commits_api_id_locks_the_served_commit(lifecycle_world) -> None:
     assert world.services.proxy.hosts_receiving(TOKEN) == set()
 
 
-@pytest.mark.parametrize("status", (429, 500))
+@pytest.mark.parametrize("status", (429, 500, "unreachable"))
 def test_gitlab_degraded_api_locks_the_commit_through_one_listing(lifecycle_world, status) -> None:
     """R63 cells B and F: a degraded GitLab API recovers through ONE listing per repository."""
     world = lifecycle_world
@@ -330,12 +330,13 @@ def test_gitlab_degraded_api_locks_the_commit_through_one_listing(lifecycle_worl
     repo.head = repo.factory.commit(repo.repository, message="go").sha
     _host_project(world, "gitlab", FILE, second)
     git_host, prefix = EVERY_HOST["gitlab"]
-    world.services.script(git_host, prefix, status)
+    # "unreachable": the API answers no usable response (a gateway that drops it).
+    world.services.script(git_host, prefix, 502 if status == "unreachable" else status)
 
     result = _install(world)
 
     assert result.returncode == 0, _out(result)
-    assert _commits_hits(world, "gitlab", status) >= 1
+    assert _commits_hits(world, "gitlab", 502 if status == "unreachable" else status) >= 1
     rows = [
         r for r in yaml.safe_load((world.project / "apm.lock.yaml").read_text())["dependencies"]
     ]
@@ -377,11 +378,17 @@ def test_host_without_a_commits_api_locks_the_listed_commit(lifecycle_world) -> 
     assert result.returncode == 0, _out(result)
     assert (_row(world) or {}).get("resolved_commit") == repo.head
     assert not _null_rows(world)
-    assert _listings(world, "generic") >= 1
+    assert _listings(world, "generic") == 1
     lock = (world.project / "apm.lock.yaml").read_bytes()
+    before = _listings(world, "generic")
     again = _install(world)
     assert again.returncode == 0, _out(again)
     assert (world.project / "apm.lock.yaml").read_bytes() == lock
+    # The rerun replays the locked commit: no new listing, no API.
+    assert _listings(world, "generic") == before
+    frozen = driver.run(world, "install --frozen --target copilot")
+    assert frozen.returncode == 0, _out(frozen)
+    assert _listings(world, "generic") == before
 
 
 @pytest.mark.parametrize("throttle", THROTTLES.values(), ids=THROTTLES.keys())
@@ -395,6 +402,14 @@ def test_auth_first_throttle_reuses_the_attempt_credential(lifecycle_world, thro
     result = _install(world)
 
     assert result.returncode == 0, _out(result)
+    hits = [
+        e
+        for e in world.services.egress_log()
+        if e["host"] == API_HOST
+        and e["path"].startswith(f"/repos/{SLUG}/commits")
+        and e["status"] == throttle[0]
+    ]
+    assert hits, "the scripted commits-API throttle was not hit"
     assert (_row(world) or {}).get("resolved_commit") == repo.head
     assert not _null_rows(world)
     assert world.services.proxy.hosts_receiving(TOKEN) <= {API_HOST, GITHUB_HOST}

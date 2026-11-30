@@ -281,7 +281,8 @@ that quota does not cover; the rate limit does not make APM send your
 credential for that lookup. If `git ls-remote` also fails, the command exits
 non-zero, names the dependency, and writes no lock entry without its commit.
 A server error, an unreadable answer, or an unreachable GitHub API (for
-example a proxy that blocks `api.github.com`) fails the same way.
+example a proxy that blocks `api.github.com`) also falls back to
+`git ls-remote`, and fails only if that fails too.
 Other hosts follow the same rule. GitLab's commits API answers the commit
 directly; a GitLab throttle, server error or unreachable API falls back to
 `git ls-remote` on the same host. Hosts without a commits API (generic Git,
