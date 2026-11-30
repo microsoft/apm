@@ -10,6 +10,7 @@ clone path.
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +29,15 @@ pytestmark = [
 ]
 
 _NAMED = "did not answer as a Git smart-HTTP endpoint"
+
+
+def _assert_named_error(message: str, *, leaked: list[str]) -> None:
+    """The user-visible error names the host and repository and leaks no scratch path."""
+    assert _NAMED in message, message
+    assert re.search(r"\bgit\.example\.org returned no ", message), message
+    assert re.search(r"\bfor acme/rules\b", message), message
+    assert "rev-parse" not in message and "Cloning into" not in message, message
+    assert not any(path in message for path in leaked), message
 
 
 def _downloader() -> GitHubPackageDownloader:
@@ -54,10 +64,48 @@ def test_an_empty_clone_raises_the_named_error(tmp_path: Path, ref) -> None:
     ):
         downloader._refs.resolve(dep)
 
-    message = str(raised.value)
-    assert _NAMED in message and "git.example.org" in message and "acme/rules" in message
-    assert "rev-parse" not in message
-    assert scratch and not any(path in message for path in scratch)
+    assert scratch
+    _assert_named_error(str(raised.value), leaked=scratch)
+    assert "(empty repository or not a Git endpoint)" in str(raised.value)
+
+
+def _git(*args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+@pytest.mark.parametrize("kind", ["branch", "tag", "sha"])
+def test_a_dangling_head_still_resolves_a_declared_ref(tmp_path: Path, kind: str) -> None:
+    """No new rejection: HEAD -> master while only main exists; #main, #v1 and a sha pin
+    each resolve to their commit, as in v0.39.2."""
+    work, bare = tmp_path / "work", tmp_path / "origin.git"
+    _git("init", "-q", "-b", "main", str(work))
+    _git("-C", str(work), "commit", "-q", "--allow-empty", "-m", "a")
+    tip = _git("-C", str(work), "rev-parse", "HEAD")
+    _git("-C", str(work), "tag", "v1")
+    _git("clone", "-q", "--bare", str(work), str(bare))
+    _git("--git-dir", str(bare), "symbolic-ref", "HEAD", "refs/heads/master")
+    downloader = _downloader()
+    ref = {"branch": "main", "tag": "v1", "sha": tip}[kind]
+    dep = DependencyReference(repo_url="acme/rules", host="git.example.org", reference=ref)
+
+    def real_clone(_url, target, **kwargs):
+        options = []
+        if kwargs.get("branch"):
+            options += ["--branch", kwargs["branch"]]
+        if kwargs.get("depth"):
+            options += ["--depth", str(kwargs["depth"])]
+        _git("clone", "-q", *options, bare.resolve().as_uri(), str(target))
+
+    with patch.object(downloader, "_clone_with_fallback", side_effect=real_clone):
+        resolved = downloader._refs.resolve(dep)
+
+    assert resolved.resolved_commit == tip
+    assert (bare / "HEAD").read_text(encoding="ascii").strip() == "ref: refs/heads/master"
 
 
 def test_a_dumb_http_refusal_names_the_dependency_without_the_scratch_path() -> None:
@@ -90,5 +138,4 @@ def test_a_dumb_http_refusal_names_the_dependency_without_the_scratch_path() -> 
         last_attempt_scheme="https",
     )
 
-    assert _NAMED in message and "git.example.org" in message and "acme/rules" in message
-    assert scratch not in message and "Cloning into" not in message
+    _assert_named_error(message, leaked=[scratch])

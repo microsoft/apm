@@ -14,6 +14,8 @@ back to the dumb-HTTP protocol and clones an empty repository.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 import yaml
 
@@ -100,7 +102,8 @@ def test_html_ref_listing_fails_by_name_and_keeps_state(lifecycle_world, alias) 
     out = _out(result)
     assert result.returncode == 1, out  # I8: the documented error exit
     assert "did not answer as a Git smart-HTTP endpoint" in out, out
-    assert host in out and _NAME in out, out
+    assert re.search(rf"\b{re.escape(host)} returned no ", out), out
+    assert re.search(rf"\b{re.escape(_OWNER)}\b.*\b{re.escape(_NAME)}\b", out), out
     assert "Traceback" not in out and "CalledProcessError" not in out, out
     assert "rev-parse" not in out and str(world.root) not in out, out
     assert_snapshot_set_unchanged(before, ArtifactSnapshotSet.capture({"project": world.project}))

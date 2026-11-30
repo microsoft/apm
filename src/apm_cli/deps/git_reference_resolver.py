@@ -121,21 +121,45 @@ class NotAGitEndpointError(RuntimeError):
     """
 
 
+def _raise_if_empty_clone(host: _DownloaderContext, temp_dir: Path, dep_ref) -> None:
+    """Raise the named error when a fresh clone holds no ref at all (#5620).
+
+    Only a clone with no refs is named: one that has refs but no usable
+    ``HEAD`` (a dangling default-branch symref) keeps its own error.
+    """
+    from ..utils.git_env import get_git_executable, git_subprocess_env, run_git_text
+
+    try:
+        listed = run_git_text(
+            [get_git_executable(), "-C", str(temp_dir), "for-each-ref", "--count=1"],
+            capture_output=True,
+            timeout=30,
+            check=False,
+            env=git_subprocess_env(host.git_env),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return
+    if listed.returncode != 0 or (listed.stdout or "").strip():
+        return
+    from .git_remote_ops import not_git_endpoint_message
+
+    where = dep_ref.host or default_host()
+    if dep_ref.port:
+        where = f"{where}:{dep_ref.port}"
+    raise NotAGitEndpointError(
+        not_git_endpoint_message(str(dep_ref), where, dep_ref.repo_url, empty_clone=True)
+    )
+
+
 def _require_cloned_commit(host: _DownloaderContext, temp_dir: Path, dep_ref) -> str:
-    """The HEAD commit of a fresh clone, or a named error when it holds none."""
+    """The HEAD commit of a fresh clone; the named error when the clone holds no ref."""
     from ..utils.git_env import git_worktree_head
 
     try:
         return git_worktree_head(temp_dir, env=host.git_env)
     except subprocess.CalledProcessError:
-        from .git_remote_ops import not_git_endpoint_message
-
-        where = dep_ref.host or default_host()
-        if dep_ref.port:
-            where = f"{where}:{dep_ref.port}"
-        raise NotAGitEndpointError(
-            not_git_endpoint_message(str(dep_ref), where, dep_ref.repo_url)
-        ) from None
+        _raise_if_empty_clone(host, temp_dir, dep_ref)
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -647,19 +671,20 @@ class GitReferenceResolver:
             temp_dir = Path(tempfile.mkdtemp(dir=get_apm_temp_dir()))
 
             if is_likely_commit:
+                cloned = False
                 try:
                     host._clone_with_fallback(
                         dep_ref.repo_url, temp_dir, progress_reporter=None, dep_ref=dep_ref
                     )
-                    _require_cloned_commit(host, temp_dir, dep_ref)
+                    cloned = True
                     from ..utils.git_env import git_resolve_commit
 
                     ref_type = GitReferenceType.COMMIT
                     resolved_commit = git_resolve_commit(temp_dir, ref, env=host.git_env)
                     ref_name = ref
-                except NotAGitEndpointError:
-                    raise
                 except Exception as e:
+                    if cloned:
+                        _raise_if_empty_clone(host, temp_dir, dep_ref)
                     sanitized_error = host._sanitize_git_error(git_subprocess_error_text(e))
                     raise ValueError(  # noqa: B904
                         f"Could not resolve commit '{ref}' in repository "
@@ -682,13 +707,13 @@ class GitReferenceResolver:
                         host._clone_with_fallback(
                             dep_ref.repo_url, temp_dir, progress_reporter=None, dep_ref=dep_ref
                         )
-                        _require_cloned_commit(host, temp_dir, dep_ref)
                         try:
                             ref_type, resolved_commit = self._resolve_in_clone(
                                 temp_dir, ref, dep_ref
                             )
                             ref_name = ref
                         except Exception as e:
+                            _raise_if_empty_clone(host, temp_dir, dep_ref)
                             sanitized_error = host._sanitize_git_error(git_subprocess_error_text(e))
                             raise ValueError(  # noqa: B904
                                 f"Could not resolve reference '{ref}' in repository "

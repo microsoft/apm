@@ -18,12 +18,27 @@ def is_not_git_endpoint_error(text: str) -> bool:
     return _DUMB_HTTP_REFUSAL in (text or "")
 
 
-def not_git_endpoint_message(dependency: str, host: str, repo_url: str) -> str:
-    """The named error for a Git host that answered without a ref listing (#5620)."""
+def not_git_endpoint_message(
+    dependency: str, host: str, repo_url: str, *, empty_clone: bool = False
+) -> str:
+    """The named error for a Git host that answered without a ref listing (#5620).
+
+    An *empty_clone* may also be a repository without commits, so it says so.
+    """
+    if empty_clone:
+        what = (
+            f"{host} returned no commits for {repo_url} (empty repository or not a Git "
+            "endpoint): the repository is empty, or the server did not answer as a Git "
+            "smart-HTTP endpoint (for example an HTML login or proxy page)"
+        )
+    else:
+        what = (
+            f"{host} returned no Git refs for {repo_url}; the server did not answer as a "
+            "Git smart-HTTP endpoint (for example an HTML login or proxy page)"
+        )
     return (
-        f"Could not resolve {dependency}: {host} returned no Git refs for {repo_url}; "
-        "the server did not answer as a Git smart-HTTP endpoint (for example an HTML "
-        f"login or proxy page). Check the repository URL and any proxy in front of {host}."
+        f"Could not resolve {dependency}: {what}. Check the repository URL and any "
+        f"proxy in front of {host}."
     )
 
 
