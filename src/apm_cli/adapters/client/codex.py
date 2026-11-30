@@ -362,6 +362,7 @@ class CodexClientAdapter(MCPClientAdapter):
             UnparseableUserConfigError,
             display_path,
             parse_user_toml,
+            warn_unparseable_once,
         )
 
         path = Path(config_path)
@@ -372,13 +373,17 @@ class CodexClientAdapter(MCPClientAdapter):
             return parse_user_toml(text, path, shown=shown)
         except (UnparseableUserConfigError, TOMLKitError, UnicodeDecodeError) as exc:
             _log.debug("Failed to parse Codex config at %s", config_path, exc_info=True)
-            if not isinstance(exc, UnparseableUserConfigError):
-                exc = f"Could not read or parse {config_path}: {exc}."
-            library_logger().warning(
-                f"{exc} Skipping the config write (could not read or parse it) to avoid data "
-                "loss; inspect the file or delete it to reset Codex configuration",
-                symbol="warning",
+            next_step = (
+                "Skipping the config write (could not read or parse it) to avoid data "
+                "loss; inspect the file or delete it to reset Codex configuration"
             )
+            if isinstance(exc, UnparseableUserConfigError):
+                # One named line per file per run, however many readers ask (#5596).
+                warn_unparseable_once(exc, path, next_step)
+            else:
+                library_logger().warning(
+                    f"Could not read or parse {config_path}: {exc}. {next_step}", symbol="warning"
+                )
             return None
         except OSError:
             _log.debug("Failed to read Codex config at %s", config_path, exc_info=True)

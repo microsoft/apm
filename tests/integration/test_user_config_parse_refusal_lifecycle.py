@@ -33,9 +33,11 @@ pytestmark = [
     pytest.mark.e2e,
     pytest.mark.requires_apm_binary,
     pytest.mark.lifecycle_smoke,
-    pytest.mark.promise("P-LAW-ownership.preserve_unowned"),
-    pytest.mark.promise("P-LAW-transaction.failed_command_preserves_state"),
-    pytest.mark.promise("P-LAW-outcome.status_matches_state"),
+    pytest.mark.promise(
+        "P-LAW-ownership.preserve_unowned",
+        "P-LAW-transaction.failed_command_preserves_state",
+        "P-LAW-outcome.status_matches_state",
+    ),
 ]
 
 BOM = "\ufeff"
@@ -327,3 +329,84 @@ def test_mcp_merge_keeps_a_bom_and_the_user_servers(tmp_path: Path, apm_binary_p
     assert merged["x-user"] == 1
     assert merged["mcpServers"]["user-srv"] == user["mcpServers"]["user-srv"]
     assert "apm-srv" in merged["mcpServers"]
+
+
+def _user_mcp_world(tmp_path: Path, apm_binary_path: Path, target: str, servers: list[dict]):
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    dump_yaml(
+        {
+            "name": "user",
+            "version": "1.0.0",
+            "targets": [target],
+            "dependencies": {"mcp": servers},
+        },
+        world.isolated.config_root / "apm.yml",
+    )
+    return world
+
+
+_APM_SRV = {
+    "name": "apm-srv",
+    "registry": False,
+    "transport": "stdio",
+    "command": "echo",
+    "args": ["hello"],
+}
+
+
+def _compact(result) -> str:
+    """Output with every whitespace run removed, so a wrapped long path still matches."""
+    return "".join((result.stdout + result.stderr).split())
+
+
+@pytest.mark.parametrize(
+    ("target", "relative"),
+    [("cursor", ".cursor/mcp.json"), ("copilot", ".copilot/mcp-config.json")],
+    ids=["cursor", "copilot"],
+)
+def test_user_scope_mcp_remove_names_the_full_config_path(
+    tmp_path: Path, apm_binary_path: Path, target: str, relative: str
+) -> None:
+    """Removing a server from a broken user MCP config names its full path, as install does."""
+    world = _user_mcp_world(tmp_path, apm_binary_path, target, [_APM_SRV])
+    home = world.isolated.home
+    config = home / relative
+    config.parent.mkdir(parents=True, exist_ok=True)
+    world.apm("install", "-g", cwd=home)
+    assert "apm-srv" in config.read_text(encoding="utf-8")
+    broken = config.read_text(encoding="utf-8").rstrip().rstrip("}").rstrip() + ",\n}\n"
+    config.write_text(broken, encoding="utf-8")
+    dump_yaml(
+        {"name": "user", "version": "1.0.0", "targets": [target]},
+        world.isolated.config_root / "apm.yml",
+    )
+    before = _user_state(home, world.isolated.config_root) | {"config": config.read_bytes()}
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    compact = _compact(result)
+    assert result.returncode == 1, _text(result)
+    assert f"Refusingtochange{config}:itisnotvalidJSON(line" in compact, _text(result)
+    assert "Traceback" not in compact, _text(result)
+    assert config.read_text(encoding="utf-8") == broken
+    assert _user_state(home, world.isolated.config_root) | {"config": config.read_bytes()} == before
+
+
+def test_user_scope_codex_toml_refusal_is_one_line_without_a_none_tail(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A broken ~/.codex/config.toml ends in one named refusal and exit 1, no NoneType tail."""
+    world = _user_mcp_world(tmp_path, apm_binary_path, "codex", [_APM_SRV])
+    home = world.isolated.home
+    config = home / ".codex" / "config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(_CODEX_BROKEN, encoding="utf-8")
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    compact = _compact(result)
+    assert result.returncode == 1, _text(result)
+    assert compact.count("Refusingtochange") == 1, _text(result)
+    assert f"Refusingtochange{config}:itisnotvalidTOML(line3" in compact, _text(result)
+    assert "NoneType" not in compact and "Traceback" not in compact, _text(result)
+    assert config.read_text(encoding="utf-8") == _CODEX_BROKEN

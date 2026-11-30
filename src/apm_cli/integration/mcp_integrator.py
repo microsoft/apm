@@ -111,6 +111,11 @@ def _reject_symlink_config(
     return True
 
 
+def _shown(config_path: Path, label: str) -> str:
+    """A refusal names the file: a descriptive label gives way to the full path (#5596)."""
+    return str(config_path) if " " in label else label
+
+
 def _cleanup_failure_message(label: str, exc: Exception) -> str:
     """Return an ASCII-safe cleanup failure with the underlying cause."""
     cause = str(exc) or exc.__class__.__name__
@@ -220,7 +225,9 @@ def _clean_json_mcp_config(
     ):
         return 0
     try:
-        config = parse_user_json(config_path.read_text(encoding="utf-8"), config_path, shown=label)
+        config = parse_user_json(
+            config_path.read_text(encoding="utf-8"), config_path, shown=_shown(config_path, label)
+        )
         if not isinstance(config, dict):
             raise ValueError(f"{label} root must be a mapping")
         servers = config.get(servers_key, {})
@@ -344,7 +351,9 @@ def _clean_toml_mcp_config(
     ):
         return 0
     try:
-        config = parse_user_toml(config_path.read_text(encoding="utf-8"), config_path, shown=label)
+        config = parse_user_toml(
+            config_path.read_text(encoding="utf-8"), config_path, shown=_shown(config_path, label)
+        )
         servers = config.get("mcp_servers", {})
         if not isinstance(servers, MutableMapping):
             raise ValueError("mcp_servers must be a table")
@@ -408,7 +417,9 @@ def _clean_claude_config(
     ):
         return 0
     try:
-        config = parse_user_json(config_path.read_text(encoding="utf-8"), config_path, shown=label)
+        config = parse_user_json(
+            config_path.read_text(encoding="utf-8"), config_path, shown=_shown(config_path, label)
+        )
         if not isinstance(config, dict):
             raise ValueError(f"{label} root must be a mapping")
         servers = config.get("mcpServers", {})
