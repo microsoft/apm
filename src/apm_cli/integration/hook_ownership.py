@@ -1355,6 +1355,12 @@ def retire_unshipped_hooks(integrator, package_info, project_root: Path, target,
     if diagnostics is None:
         return empty
     shown = f"{target.root_dir}/{config.config_filename}"
+    refusals = stats.get("refusals", [])
+    for refusal in refusals:
+        # One named line; the file keeps its bytes and the install fails (#5596).
+        diagnostics.error(refusal, package=name)
+    if refusals:
+        return empty
     if stats["failed_paths"]:
         diagnostics.warn(
             kept_note(
