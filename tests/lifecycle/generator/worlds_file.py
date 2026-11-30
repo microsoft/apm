@@ -99,11 +99,14 @@ def user_scope_compiles_root(target: str) -> bool:
         return False
     scoped = profile.for_scope(user_scope=True)
     family = None if scoped is None else scoped.compile_family
-    # Older code refs (lane heads, baselines) predate the native-only set; the
-    # copilot family has never written a user root there either.
     roots = getattr(_user_root, "_ROOT_FILENAME", {})
-    native_only = getattr(_user_root, "_NATIVE_ONLY_USER_ROOT_FAMILIES", frozenset({"vscode"}))
-    return family in roots and family not in native_only and family != "claude"
+    return family in roots and family not in _native_only_families() and family != "claude"
+
+
+def _native_only_families() -> frozenset[str]:
+    # Older code refs (lane heads, baselines) predate the native-only set; the
+    # copilot family has never written a root context there either.
+    return getattr(_user_root, "_NATIVE_ONLY_USER_ROOT_FAMILIES", frozenset({"vscode"}))
 
 
 def obstacle_kind(phase: str, op: str) -> str:
@@ -220,8 +223,9 @@ def expect(cell: Mapping[str, str]) -> Expected:
 def not_applicable(cell: Mapping[str, str]) -> str | None:
     """Why a row's world cannot exist (reported N/A, never PASS)."""
     target, prov, op = cell["TGT"], cell["PROV"], cell["OP"]
-    if op == "compile" and KNOWN_TARGETS[target].compile_family == "claude":
-        return f"{target} deploys instructions as native rules; compile writes no root context"
+    family = KNOWN_TARGETS[target].compile_family
+    if op == "compile" and (family == "claude" or family in _native_only_families()):
+        return f"{target} deploys instructions natively; compile writes no root context"
     if op == "compile" and cell["SCOPE"] == "user" and not user_scope_compiles_root(target):
         return f"apm compile -g writes no root context file for {target}"
     if cell["SCOPE"] == "user" and not user_scope_deploys_hooks(target):
@@ -585,7 +589,8 @@ def _arrange(world: FileWorld, ctx: AxContext) -> None:
     install: tuple[str, ...] = ("install", "--parallel-downloads", "0")
     if cell["OP"] == BUNDLE_OP:
         world.install_target = str(_pack(world, ctx, 1))
-        install = ("install", world.install_target, "--parallel-downloads", "0")
+        # A local-bundle install is an imperative deploy: it takes no download flags.
+        install = ("install", world.install_target)
     _apm(ctx, *install, step="prior-install")
     lock = _manifest_root(cell, ctx) / LOCK
     world.lock_seed = lock.read_bytes() if lock.is_file() else None
