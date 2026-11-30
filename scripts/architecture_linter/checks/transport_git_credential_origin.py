@@ -47,7 +47,10 @@ _FOLLOW_REDIRECTS = re.compile(_CODE_LINE + r".*followRedirects")
 # Frozen inventory: files that run network git without calling the owner.
 _UNROUTED_EXEMPT: Mapping[str, str] = {
     _GIT_ENV: "owner of the git primitives the credential-origin owner wraps",
-    "src/apm_cli/deps/anonymous_ref_listing.py": "credential-free anonymous listing",
+    "src/apm_cli/deps/anonymous_ref_listing.py": (
+        "in-process listing is origin-bounded (max_hops=0, redirect -> git fallback); "
+        "its git listing goes through git_remote_refs"
+    ),
     "src/apm_cli/deps/bare_cache.py": (
         "every network action runs inside CloneEngine's attempt runner, which calls the owner"
     ),
