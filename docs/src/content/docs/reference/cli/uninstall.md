@@ -294,6 +294,14 @@ When `apm.yml` declares the package in object form (`{name: my-plugin, marketpla
 
 If a marketplace ref cannot be resolved (neither the lockfile nor the registry has a matching entry), APM logs an error and aborts without changes. Use `owner/repo` notation to uninstall directly, or run `apm deps list` to find the canonical name.
 
+### Local bundles
+
+`apm uninstall <bundle>` removes a local bundle's hooks only: their entries,
+scripts and lockfile claims. The bundle's other files (instructions, skills,
+agents and the rest) stay installed and recorded under `local_deployed_files` in
+`apm.lock.yaml`; uninstall prints how many and exits 0. APM cannot remove them
+yet.
+
 ### Supply-chain guard
 
 When marketplace notation (`name@marketplace`) falls through to the registry (Stage 2), APM refuses any canonical the registry returns that is not already recorded in `apm.lock.yaml`. The refusal is reported as a warning naming the resolved canonical so you can decide whether to re-run with `apm uninstall owner/repo` directly. This prevents a poisoned marketplace registry from coercing APM into removing an unrelated installed package.

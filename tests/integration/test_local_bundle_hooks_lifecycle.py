@@ -654,7 +654,11 @@ def test_uninstall_bundle_removes_its_hooks_and_claims(
     removed = world.apm(consumer, "uninstall", str(bundle))
     text = output(removed)
     assert "Removed hooks from local bundle 'hookpkg'" in text, text
-    assert "Kept 1 other file(s) from local bundles" in text, text
+    # R132a: exit 0; the bundle's other files are context with a docs pointer, not a kept item.
+    other = "1 other file(s) from local bundles stay installed"
+    assert text.count(other) == 1, text
+    assert "reference/cli/uninstall/#local-bundles" in text, text
+    assert "Kept 1 other file(s)" not in text, text
     assert "cannot remove local-bundle content" not in text, text
     assert removed.stdout.isascii() and removed.stderr.isascii()
     after = tree_bytes(consumer)

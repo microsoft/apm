@@ -426,13 +426,11 @@ def uninstall_local_bundles(
         logger.success(f"Removed hooks from local bundle '{slug}'", symbol="check")
     _names, kept = installed_local_bundles(scope, bundle_scope.apm_package)
     if kept:
-        from ...core.remediation import kept_note
-
-        logger.warning(
-            kept_note(
-                f"{kept} other file(s) from local bundles",
-                "'apm uninstall' removes a local bundle's hooks only",
-            )
+        # Out of uninstall's reach by design (#3700, R132a): context, not a kept item.
+        logger.info(
+            f"{kept} other file(s) from local bundles stay installed: 'apm uninstall' "
+            "removes a local bundle's hooks only. See "
+            "https://microsoft.github.io/apm/reference/cli/uninstall/#local-bundles"
         )
 
 
