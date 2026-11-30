@@ -269,6 +269,32 @@ class TestUrlSourcePath:
         with pytest.raises(ValueError, match=f"{source['source']} source path"):
             _dependency_reference_from_packed_source(plugin)
 
+    @pytest.mark.parametrize(
+        "path",
+        ["packages//tool", "packages/\x00tool", "packages/tool\n", "packages/\x7ftool"],
+        ids=["empty-segment", "nul", "newline", "del"],
+    )
+    def test_url_source_path_with_an_ambiguous_segment_is_refused(self, path):
+        url = "https://gitlab.example.com/acme/mono.git"
+        with pytest.raises(ValueError, match="url source path"):
+            self._packed(url=url, path=path, sha=self.SHA)
+        with pytest.raises(ValueError, match="url source path"):
+            _resolve_url_source({"url": url, "path": path})
+
+    def test_github_source_reads_subdir_before_path(self):
+        plugin = MarketplacePlugin(
+            name="demo",
+            source={
+                "source": "github",
+                "repo": "github.com/acme/mono",
+                "subdir": "packages/tool",
+                "path": "ignored",
+                "sha": self.SHA,
+            },
+        )
+        dependency = _dependency_reference_from_packed_source(plugin)
+        assert dependency.virtual_path == "packages/tool"
+
     def test_gitlab_url_source_authenticates_with_only_the_gitlab_credential(self, monkeypatch):
         from apm_cli.core.auth import AuthResolver
 

@@ -101,7 +101,9 @@ def _install(world: MarketplacePackWorld, name: str, catalog: str, plugin: str, 
 
 def _deployed(project: Path) -> dict[str, bytes]:
     return {
-        rel: data for rel, data in tree_bytes(project).items() if rel.endswith(_TOOL + _ROOT_ONLY)
+        rel: data
+        for rel, data in tree_bytes(project, exclude=(".git", "apm_modules")).items()
+        if rel.endswith(_TOOL + _ROOT_ONLY)
     }
 
 

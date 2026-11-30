@@ -668,19 +668,23 @@ def _source_subdirectory(source: dict, source_type: str) -> str:
     """Return the validated repository subdirectory a remote source names, or "".
 
     ``url`` sources carry it in ``path``, as ``apm pack`` emits for the Copilot
-    marketplace (#5582); ``git-subdir`` and ``gitlab`` also accept ``subdir``.
+    marketplace (#5582); the other types read ``subdir`` first, then ``path``.
+    Empty segments and control characters are refused so one subdirectory has
+    exactly one lock identity.
     """
     if source_type not in {"github", "git-subdir", "gitlab", "url"}:
         return ""
-    keys = ("path",) if source_type in {"github", "url"} else ("subdir", "path")
+    keys = ("path",) if source_type == "url" else ("subdir", "path")
     raw = next((source.get(key) for key in keys if source.get(key)), "")
     if not isinstance(raw, str):
         raise ValueError(f"Invalid {source_type} source: 'path' must be a string")
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in raw):
+        raise ValueError(f"Invalid {source_type} source path {raw!r}: control character")
     path = raw.replace("\\", "/").strip().strip("/")
     if path in ("", "."):
         return ""
     try:
-        validate_path_segments(path, context=f"{source_type} source path")
+        validate_path_segments(path, context=f"{source_type} source path", reject_empty=True)
     except PathTraversalError as exc:
         raise ValueError(str(exc)) from exc
     return path
