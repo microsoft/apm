@@ -25,6 +25,7 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.promise("P-INV-I5", "P-INV-I7"),
     pytest.mark.requires_apm_binary,
+    pytest.mark.lifecycle_smoke,
 ]
 
 _INSTALL = ("install", "--parallel-downloads", "0")
@@ -95,6 +96,8 @@ def test_uninstall_keeps_a_linked_hook_config_and_leaves_its_target_unchanged(
     text = " ".join(removed.stdout.split())
     assert "Preserved managed hook path:" in text and ".claude/settings.json" in text, text
     assert "managed hook cleanup is incomplete" in text, text
+    # uninstall.md: the package is removed from apm.yml even though cleanup is incomplete.
+    assert str(package.root) not in (consumer.root / "apm.yml").read_text(encoding="utf-8")
     for stream in (removed.stdout, removed.stderr):
         assert stream.isascii(), _describe(removed)
 
