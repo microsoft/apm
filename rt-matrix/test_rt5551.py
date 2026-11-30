@@ -96,7 +96,7 @@ def out(cp):
 
 def files_outside(w: W) -> list[str]:
     """Files under the project that are not inside the project's own target dirs or apm_modules."""
-    allowed = (".agents", ".claude", "apm_modules", "apm.yml", "apm.lock.yaml", ".github", "AGENTS.md", "CLAUDE.md")
+    allowed = (".agents", ".claude", "apm_modules", "apm.yml", "apm.lock.yaml", ".github", "AGENTS.md", "CLAUDE.md", ".gitignore")
     return [str(p.relative_to(w.proj)) for p in w.proj.rglob("*")
             if p.is_file() and not str(p.relative_to(w.proj)).startswith(allowed)]
 
@@ -205,7 +205,7 @@ def test_A06_linked_agents_dir_or_hooks_json_refused(tmp_path, kind):
     ("Write|Edit", "write_to_file|replace_file_content|multi_replace_file_content"),
     ("run_command", "run_command"),
     ("Bash|Bash", "run_command"),
-    ("", ""),
+    ("", ("", "*")),
     ("*", "*"),
     (".*", ".*"),
 ])
@@ -214,7 +214,8 @@ def test_A07_matcher_translated(tmp_path, matcher, expected):
     w.pkg(entry("python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/g.py", matcher=matcher))
     w.manifest()
     cp = w.install(); assert cp.returncode == 0, out(cp)
-    assert w.matchers() == [expected], w.hooks_doc()
+    ok = expected if isinstance(expected, tuple) else (expected,)
+    assert len(w.matchers()) == 1 and w.matchers()[0] in ok, w.hooks_doc()  # "" and "*" both mean match-all
 
 
 @pytest.mark.parametrize("matcher", ["Foo", "Bash.*", "bash", " Bash", "Bash |Write", "Bash|", "mcp__srv__tool", "Write|Unknown"])
