@@ -381,6 +381,9 @@ _NO_AUTHORITY = [
     "///github.com",
     "\\\\github.com",
     "ftp://github.com",
+    "user:secret@ghes.example.com",
+    "https://user:secret@ghes.example.com:badport",
+    "user:p@ss@ghes.example.com",
 ]
 
 
@@ -411,19 +414,31 @@ def test_no_direct_mode_blocks_every_public_github_alias(github_url: str, public
 
 @pytest.mark.parametrize("github_url", _NO_AUTHORITY)
 def test_github_url_without_an_http_authority_is_refused_before_any_route(github_url: str) -> None:
-    """R119: schemeless, protocol-relative and backslash forms are refused with a named message."""
+    """R119: schemeless, protocol-relative and backslash forms are refused with a named message.
+
+    The message is the hint alone: the rejected value is never repeated, so
+    credentials in any position stay out of the output.
+    """
     from apm_cli.bootstrap_mirror import release_metadata_public_lookup_blocked
-    from apm_cli.core.host_providers import InvalidGitHubUrlError, configured_github_url
+    from apm_cli.core.host_providers import (
+        GITHUB_URL_HINT,
+        InvalidGitHubUrlError,
+        configured_github_url,
+    )
     from apm_cli.utils.version_checker import ReleaseMetadataError, _get_air_gap_github_url
 
     env = {"GITHUB_URL": github_url, "APM_NO_DIRECT_FALLBACK": "1"}
     with patch.dict(os.environ, env, clear=True):
-        with pytest.raises(InvalidGitHubUrlError, match="GITHUB_URL takes an http"):
+        with pytest.raises(InvalidGitHubUrlError) as refused:
             configured_github_url()
-        with pytest.raises(ReleaseMetadataError):
+        with pytest.raises(ReleaseMetadataError) as release:
             _get_air_gap_github_url()
         with pytest.raises(InvalidGitHubUrlError):
             release_metadata_public_lookup_blocked(github_url)
+    for message in (str(refused.value), str(release.value)):
+        assert GITHUB_URL_HINT in message
+        assert "secret" not in message
+        assert "p@ss" not in message
 
 
 @pytest.mark.parametrize("github_url", _ROUTE_SHAPES)

@@ -114,7 +114,6 @@ def url_authority(hostname: str, port: int | None = None) -> str:
 
 
 GITHUB_URL_HINT = "GITHUB_URL takes an http(s) URL such as https://github.example.com"
-_URL_USERINFO = re.compile(r"(?<=//)[^/@]*@")
 
 
 class InvalidGitHubUrlError(ValueError):
@@ -125,8 +124,8 @@ def parse_github_url(value: str | None) -> str:
     """``GITHUB_URL`` normalised, or :class:`InvalidGitHubUrlError` without an http(s) host.
 
     Schemeless, protocol-relative (``//host``) and backslash forms have no
-    http(s) authority and are refused; the message shows the value without
-    credentials.
+    http(s) authority and are refused; the message never repeats the value,
+    which may carry credentials in any position.
     """
     text = (value or "").strip()
     if not text:
@@ -139,8 +138,7 @@ def parse_github_url(value: str | None) -> str:
     except ValueError:
         valid = False
     if not valid:
-        shown = _URL_USERINFO.sub("", text).encode("ascii", "backslashreplace").decode("ascii")
-        raise InvalidGitHubUrlError(f"{GITHUB_URL_HINT}; got '{shown}'")
+        raise InvalidGitHubUrlError(GITHUB_URL_HINT)
     return url
 
 

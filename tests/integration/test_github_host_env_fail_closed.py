@@ -132,7 +132,17 @@ def test_version_runs_with_invalid_github_host(
     assert ArtifactSnapshotSet.capture(roots) == before
 
 
-@pytest.mark.parametrize("github_url", ["//github.com", "///github.com", "\\\\github.com"])
+@pytest.mark.parametrize(
+    "github_url",
+    [
+        "//github.com",
+        "///github.com",
+        "\\\\github.com",
+        "user:secret@ghes.example.com",
+        "https://user:secret@ghes.example.com:badport",
+        "user:p@ss@ghes.example.com",
+    ],
+)
 def test_self_update_refuses_a_github_url_without_an_http_authority(
     tmp_path: Path, apm_engine_command: tuple[str, ...], github_url: str
 ) -> None:
@@ -151,10 +161,9 @@ def test_self_update_refuses_a_github_url_without_an_http_authority(
 
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
-    assert (
-        "[x] GITHUB_URL takes an http(s) URL such as https://github.example.com; "
-        f"got '{github_url}'" in output
-    )
+    assert "[x] GITHUB_URL takes an http(s) URL such as https://github.example.com" in output
+    assert "secret" not in output
+    assert "p@ss" not in output
     assert "Traceback" not in output
     assert _read(isolated.root / "net.log") == ""
     assert not [call for call in _read(isolated.root / "git.log").splitlines() if _url_hosts(call)]
