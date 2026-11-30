@@ -209,7 +209,7 @@ def _prepare_merged_mcp(
     from apm_cli.install.mcp.integration import prepare_mcp_integration
     from apm_cli.install.template import effective_allow_map
 
-    return prepare_mcp_integration(
+    prepared = prepare_mcp_integration(
         apm_package=ctx.apm_package,
         mcp_deps=list(ctx.apm_package.get_all_mcp_dependencies()),
         apm_modules_path=ctx.apm_modules_dir,
@@ -226,6 +226,18 @@ def _prepare_merged_mcp(
         prospective_lock=prospective,
         dry_run=bool(ctx.dry_run),
     )
+    # A named install (and its --dry-run preview) writes only the named packages'
+    # servers, so it judges only those; apm update reconciles every root (#5555).
+    if not getattr(ctx, "named_install", False):
+        return prepared
+    from dataclasses import replace
+
+    from apm_cli.integration.mcp_config_view import select_integration
+
+    lock = ctx.existing_lockfile
+    recorded = (set(lock.mcp_servers), dict(lock.mcp_configs)) if lock is not None else (set(), {})
+    dependencies, view, _retained, _deferred = select_integration(prepared, True, recorded)
+    return replace(prepared, dependencies=dependencies, current_view=view)
 
 
 def _check_merged_mcp_policy(ctx: InstallContext, prospective: LockFile) -> None:
@@ -245,6 +257,7 @@ def _check_merged_mcp_policy(ctx: InstallContext, prospective: LockFile) -> None
                 "mcp.allow (mcp.trust_transitive: false)"
             )
     ctx.preview_mcp_dependencies = tuple(prepared.dependencies)
+    ctx.preview_mcp_kept_roots = frozenset(getattr(view, "kept_root_names", ()))
     enforce_mcp_policy(
         list(prepared.dependencies),
         brought_in_by=view.brought_in_by if view is not None else None,
