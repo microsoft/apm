@@ -22,13 +22,25 @@ from tests.lifecycle.world import World
 from tests.lifecycle.world.builder import TAG
 from tests.lifecycle.world.scopes import use_policy
 from tests.lifecycle.world.services import DENIED_PACKAGE, HOST_ALIASES, ORG
-from tests.utils.git_link_fixture import tree_bytes
+from tests.utils.artifact_snapshot import ArtifactSnapshot
 
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.promise("P-OWN-policy-violation-subjects", "P-INV-I7"),
 ]
+
+
+def _durable(root: Path, skip: tuple[str, ...] = (".git",)) -> dict[str, tuple[str, str | None]]:
+    """Every path under *root* (kind and content hash; links as their target) outside *skip*."""
+    return {
+        entry.relative_path: (entry.kind, entry.fingerprint)
+        for entry in ArtifactSnapshot.capture(root).entries
+        if not any(
+            entry.relative_path == s or entry.relative_path.startswith(f"{s}/") for s in skip
+        )
+    }
+
 
 _DENIED = f"github.com/{ORG}/{DENIED_PACKAGE} -- denied by pattern: **/{DENIED_PACKAGE}"
 _BLOCKED = "Install blocked by org policy"
@@ -71,7 +83,7 @@ def _declare(world: World, *specs: str) -> None:
 
 def _project_state(world: World) -> dict[str, bytes]:
     """apm.yml, the lockfile and the deployed tree (links as their target), byte for byte."""
-    return tree_bytes(world.project)
+    return _durable(world.project)
 
 
 def _assert_refused_unfetched(

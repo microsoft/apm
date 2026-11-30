@@ -22,7 +22,7 @@ from apm_cli.utils.content_hash import compute_file_hash
 from apm_cli.utils.yaml_io import load_yaml
 from tests.integration._harness_output_kit import HarnessScene, describe, flat
 from tests.utils.apm_lifecycle_runner import CommandResult
-from tests.utils.git_link_fixture import tree_bytes
+from tests.utils.artifact_snapshot import ArtifactSnapshot
 from tests.utils.local_package import LocalPackageFactory
 
 pytestmark = [
@@ -31,6 +31,18 @@ pytestmark = [
     pytest.mark.promise("P-INV-I1", "P-INV-I2", "P-INV-I7"),
     pytest.mark.requires_apm_binary,
 ]
+
+
+def _durable(root: Path, skip: tuple[str, ...] = (".git",)) -> dict[str, tuple[str, str | None]]:
+    """Every path under *root* (kind and content hash; links as their target) outside *skip*."""
+    return {
+        entry.relative_path: (entry.kind, entry.fingerprint)
+        for entry in ArtifactSnapshot.capture(root).entries
+        if not any(
+            entry.relative_path == s or entry.relative_path.startswith(f"{s}/") for s in skip
+        )
+    }
+
 
 _DEPLOYED = ".copilot/agents/research.agent.md"
 _NO_CHANGES = "No changes"
@@ -366,13 +378,13 @@ def test_install_g_then_audit_accepts_a_user_root_inline_hook(scene: HarnessScen
         settings.read_text(encoding="utf-8").replace("echo guard", "echo tampered"),
         encoding="utf-8",
     )
-    state_before = tree_bytes(scene.home, exclude=_HOME_LOGS)
+    state_before = _durable(scene.home, skip=_HOME_LOGS)
     tampered = scene.runner.run(
         ("audit", "--ci", "--no-fail-fast"), cwd=scene.isolated.config_root, env=scene.env
     )
 
     assert tampered.returncode == 1, describe(tampered)
-    assert tree_bytes(scene.home, exclude=_HOME_LOGS) == state_before, describe(tampered)
+    assert _durable(scene.home, skip=_HOME_LOGS) == state_before, describe(tampered)
     assert "drift detected: 1 file(s): .claude/settings.json" in tampered.stdout, describe(tampered)
 
 
@@ -407,11 +419,11 @@ def test_install_g_then_audit_accepts_a_user_root_context_link(scene: HarnessSce
 
     # Control: a real edit to the deployed agent still reports drift.
     (scene.home / _DEPLOYED).write_text(deployed + "Hand edit.\n", encoding="utf-8")
-    state_before = tree_bytes(scene.home, exclude=_HOME_LOGS)
+    state_before = _durable(scene.home, skip=_HOME_LOGS)
     edited = audit()
 
     assert edited.returncode == 1, describe(edited)
-    assert tree_bytes(scene.home, exclude=_HOME_LOGS) == state_before, describe(edited)
+    assert _durable(scene.home, skip=_HOME_LOGS) == state_before, describe(edited)
     assert "research.agent.md" in flat(edited.stdout + edited.stderr), describe(edited)
 
 

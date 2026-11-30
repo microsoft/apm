@@ -45,7 +45,7 @@ from tests.integration._lockfile_compat_kit import (
     newer_warnings,
     normalized,
 )
-from tests.utils.git_link_fixture import tree_bytes
+from tests.utils.artifact_snapshot import ArtifactSnapshot
 
 pytestmark = [
     pytest.mark.integration,
@@ -65,6 +65,18 @@ pytestmark = [
         "P-COMPAT-vendor-keys-always-kept",
     ),
 ]
+
+
+def _durable(root: Path, skip: tuple[str, ...] = (".git",)) -> dict[str, tuple[str, str | None]]:
+    """Every path under *root* (kind and content hash; links as their target) outside *skip*."""
+    return {
+        entry.relative_path: (entry.kind, entry.fingerprint)
+        for entry in ArtifactSnapshot.capture(root).entries
+        if not any(
+            entry.relative_path == s or entry.relative_path.startswith(f"{s}/") for s in skip
+        )
+    }
+
 
 Prepare = Callable[[CompatProject], None] | None
 
@@ -161,7 +173,7 @@ def test_unknown_fields_survive_and_newer_ones_block_audit_ci(
     if stamp == "newer":
         project.stamp(newer)
     before = project.tree()
-    state_before = (tree_bytes(project.root), tree_bytes(project.isolated.config_root))
+    state_before = (_durable(project.root), _durable(project.isolated.config_root))
 
     result = project.run(*_args(command, project))
     output = collapsed(result.stdout + result.stderr)
@@ -178,7 +190,7 @@ def test_unknown_fields_survive_and_newer_ones_block_audit_ci(
         assert _unknown_fields_named(output), evidence(result)
         assert VENDOR_FIELD not in output, evidence(result)
         assert not changed(before, project.tree())
-        assert (tree_bytes(project.root), tree_bytes(project.isolated.config_root)) == state_before
+        assert (_durable(project.root), _durable(project.isolated.config_root)) == state_before
         return
     assert result.returncode == _COMMANDS[command][2], evidence(result)
     data = project.data()

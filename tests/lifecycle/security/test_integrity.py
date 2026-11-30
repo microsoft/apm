@@ -57,7 +57,7 @@ from tests.lifecycle.rows import _PROJECT_HOME_ALLOWED, _RECONCILING, Row, RowRe
 from tests.lifecycle.world import World
 from tests.lifecycle.world.builder import TAG, marketplace_document
 from tests.utils.apm_lifecycle_runner import CommandResult
-from tests.utils.git_link_fixture import tree_bytes
+from tests.utils.artifact_snapshot import ArtifactSnapshot
 from tests.utils.lockfile_write_counter import INOTIFY_AVAILABLE, count_lockfile_writes
 
 pytestmark = [
@@ -71,6 +71,18 @@ pytestmark = [
         "P-INV-I8",
     ),
 ]
+
+
+def _durable(root: Path, skip: tuple[str, ...] = (".git",)) -> dict[str, tuple[str, str | None]]:
+    """Every path under *root* (kind and content hash; links as their target) outside *skip*."""
+    return {
+        entry.relative_path: (entry.kind, entry.fingerprint)
+        for entry in ArtifactSnapshot.capture(root).entries
+        if not any(
+            entry.relative_path == s or entry.relative_path.startswith(f"{s}/") for s in skip
+        )
+    }
+
 
 LOCK = "apm.lock.yaml"
 MANIFEST = "apm.yml"
@@ -1581,16 +1593,16 @@ def test_missing_digest_for_a_repointed_alias_refuses_and_the_remedy_converges(
     # Repointing an alias is a confirmed step (#4970): the printed remedy names
     # the current registration and asks for --yes; never pre-supplied.
     state_before = (
-        tree_bytes(world.project),
-        tree_bytes(world.apm_home, exclude=("cache", "logs")),
+        _durable(world.project),
+        _durable(world.apm_home, skip=("cache", "logs")),
     )
     advised = driver.run(world, remedy.group(1))
     refusal = advised.stdout + advised.stderr
     assert advised.returncode == 1, refusal
     # The refused re-registration changes neither the project nor the registrations.
     assert (
-        tree_bytes(world.project),
-        tree_bytes(world.apm_home, exclude=("cache", "logs")),
+        _durable(world.project),
+        _durable(world.apm_home, skip=("cache", "logs")),
     ) == state_before, refusal
     registered = rf"Marketplace '{MARKETPLACE}' is already registered to \S*lifecycle/other-market"
     assert re.search(

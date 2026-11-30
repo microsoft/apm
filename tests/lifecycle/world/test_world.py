@@ -54,7 +54,7 @@ from tests.lifecycle.world.services import (
     policy_org,
 )
 from tests.lifecycle.world.shims import AZ_CALL_LOG, TRAP_EXIT, TRAPPED
-from tests.utils.git_link_fixture import tree_bytes
+from tests.utils.artifact_snapshot import ArtifactSnapshot
 
 pytestmark = [
     pytest.mark.e2e,
@@ -82,6 +82,18 @@ pytestmark = [
         "P-OWN-network-host-loopback-classification",
     ),
 ]
+
+
+def _durable(root: Path, skip: tuple[str, ...] = (".git",)) -> dict[str, tuple[str, str | None]]:
+    """Every path under *root* (kind and content hash; links as their target) outside *skip*."""
+    return {
+        entry.relative_path: (entry.kind, entry.fingerprint)
+        for entry in ArtifactSnapshot.capture(root).entries
+        if not any(
+            entry.relative_path == s or entry.relative_path.startswith(f"{s}/") for s in skip
+        )
+    }
+
 
 # A clone must stay well under a second; the median pins the steady cost.
 CLONE_BUDGET_SECONDS = 0.25
@@ -416,9 +428,9 @@ def _world_state(world: World) -> tuple[dict[str, bytes], ...]:
     A refused or failed command must leave all of it unchanged (I7); caches and logs are excluded.
     """
     return (
-        tree_bytes(world.project),
-        tree_bytes(world.home, exclude=_HOME_VOLATILE),
-        tree_bytes(world.apm_home, exclude=("cache", "logs")),
+        _durable(world.project),
+        _durable(world.home, skip=_HOME_VOLATILE),
+        _durable(world.apm_home, skip=("cache", "logs")),
     )
 
 

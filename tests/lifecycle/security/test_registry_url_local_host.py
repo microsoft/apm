@@ -16,12 +16,14 @@ control converges without the network.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 import yaml
 
 from tests.lifecycle import driver
 from tests.lifecycle.world import World
-from tests.utils.git_link_fixture import tree_bytes
+from tests.utils.artifact_snapshot import ArtifactSnapshot
 
 pytestmark = [
     pytest.mark.e2e,
@@ -29,6 +31,18 @@ pytestmark = [
     pytest.mark.lifecycle_smoke,
     pytest.mark.promise("req-sc-006", "P-INV-I7"),
 ]
+
+
+def _durable(root: Path, skip: tuple[str, ...] = (".git",)) -> dict[str, tuple[str, str | None]]:
+    """Every path under *root* (kind and content hash; links as their target) outside *skip*."""
+    return {
+        entry.relative_path: (entry.kind, entry.fingerprint)
+        for entry in ArtifactSnapshot.capture(root).entries
+        if not any(
+            entry.relative_path == s or entry.relative_path.startswith(f"{s}/") for s in skip
+        )
+    }
+
 
 _REFUSAL = "uses http:// to a non-local host"
 _HOME_CACHES = (".cache", "Library/Caches", ".apm/logs")
@@ -44,8 +58,8 @@ def _declare_registry(world: World, entry: dict[str, object]) -> None:
 def _state(world: World) -> dict[str, dict[str, bytes]]:
     """Project (apm.yml, lockfile, deployed tree) and HOME outside its caches, byte for byte."""
     return {
-        "project": tree_bytes(world.project),
-        "home": tree_bytes(world.home, exclude=_HOME_CACHES),
+        "project": _durable(world.project),
+        "home": _durable(world.home, skip=_HOME_CACHES),
     }
 
 
