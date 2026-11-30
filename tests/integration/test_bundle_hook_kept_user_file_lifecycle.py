@@ -184,6 +184,16 @@ def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
     reason = "edited since APM deployed it" if state == "edited" else "no record of the bytes"
     assert reason in named[0], named
     assert _tree(project) == tree  # full state: script, configs, sidecar, skills
+    # R134: until it is resolved, every later run names it once again; the claim stays.
+    third = install(v2)
+    assert third.returncode == 0, _describe(third)
+    again = [
+        line.strip()
+        for line in (third.stdout + third.stderr).splitlines()
+        if rel in line and line.strip().startswith("[!]")
+    ]
+    assert len(again) == 1 and "rerun install to finish cleanup" in again[0], _describe(third)
+    assert rel in _claimed(project) and _tree(project) == tree, _describe(third)
     changed = {f.relative_path for f in set(before.files) ^ set(after.files)}
     assert not changed - {"apm.lock.yaml"}, sorted(changed)
 

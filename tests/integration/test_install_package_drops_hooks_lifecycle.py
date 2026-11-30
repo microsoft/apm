@@ -523,5 +523,9 @@ def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
         assert text.count(rel) == 1, text
         assert f"Kept user-edited file {rel} of " in text or f"Kept {rel}: " in text, text
         assert "Skipped removing" not in text, text
+        # R132r class 3: exactly one [!] line names it, with a remedy.
+        named = [line for line in lines if rel in line]
+        assert len(named) == 1 and "[!]" in named[0], named
+        assert "Delete or restore it, then rerun install" in text or "Delete it manually" in text
         # R94b (as amended): the claim is retained for retry or review (I1).
         assert _lock_paths(world).get(rel) == "antigravity"

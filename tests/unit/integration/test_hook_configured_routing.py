@@ -670,3 +670,55 @@ def test_bundle_kept_script_note_names_path_owner_and_remedy(
     assert "local bundle 'agy'" in out and "so APM did not remove it" in out, out
     assert "no longer managed" not in out, out  # R94b: the claim is retained
     assert "Delete or restore it, then rerun install to finish cleanup." in out, out
+
+
+def _with_legacy_unknown_event(tmp_path: Path, project: Path) -> PackageInfo:
+    """Deploy PreToolUse, then add the owned PreToolUseX entry an older APM wrote and a
+    user's own Stop entry; return the package (still shipping only PreToolUse)."""
+    package_info = _package(tmp_path, {"hooks.json": {"hooks": {"PreToolUse": [_GUARD]}}})
+    _install(package_info, project, ["claude"])
+    claude = project / ".claude"
+    settings = json.loads((claude / "settings.json").read_text(encoding="utf-8"))
+    sidecar = json.loads((claude / "apm-hooks.json").read_text(encoding="utf-8"))
+    settings["hooks"]["PreToolUseX"] = [dict(settings["hooks"]["PreToolUse"][0])]
+    settings["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": "mine"}]}]
+    sidecar["PreToolUseX"] = [dict(sidecar["PreToolUse"][0])]
+    (claude / "settings.json").write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+    (claude / "apm-hooks.json").write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
+    return package_info
+
+
+def test_dropped_owned_unknown_event_entry_is_retired_on_install(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """G1(a), R132b: an owned entry under an event the package no longer declares is
+    retired as S1 (keep_events derives only from the current source): no keep, no [!]."""
+    project = tmp_path / "project"
+    package_info = _with_legacy_unknown_event(tmp_path, project)
+    capsys.readouterr()
+
+    _install(package_info, project, ["claude"])
+
+    claude = project / ".claude"
+    hooks = json.loads((claude / "settings.json").read_text(encoding="utf-8"))["hooks"]
+    assert set(hooks) == {"PreToolUse", "Stop"}
+    assert hooks["Stop"] == [{"hooks": [{"type": "command", "command": "mine"}]}]
+    sidecar = json.loads((claude / "apm-hooks.json").read_text(encoding="utf-8"))
+    assert "PreToolUseX" not in sidecar and "PreToolUse" in sidecar
+    out = capsys.readouterr().out
+    assert "Kept" not in out and "[!]" not in out, out
+
+
+def test_owned_unknown_event_entry_is_retired_on_uninstall(tmp_path: Path) -> None:
+    """G1(b), R132b: uninstalling the package retires its entry under an unrecognised event
+    like any other owned entry; the user's Stop entry stays and nothing is refused."""
+    project = tmp_path / "project"
+    _with_legacy_unknown_event(tmp_path, project)
+
+    stats = HookIntegrator().sync_integration(None, project, targets=[KNOWN_TARGETS["claude"]])
+
+    assert stats["errors"] == 0, stats
+    claude = project / ".claude"
+    hooks = json.loads((claude / "settings.json").read_text(encoding="utf-8"))["hooks"]
+    assert hooks == {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]}
+    assert not (claude / "apm-hooks.json").exists()
