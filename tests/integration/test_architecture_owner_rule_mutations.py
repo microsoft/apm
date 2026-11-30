@@ -4294,6 +4294,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Dependency clones load repository template configuration.",
     ),
     MutationCase(
+        guard_id="transport-platform-git-credential-origin",
+        rule_id="transport-platform-git-credential-origin",
+        path="src/apm_cli/utils/git_env.py",
+        old="            retained.extend(((header_key, auth_fence.managed_header), _NO_REDIRECTS))",
+        new="            retained.append((header_key, auth_fence.managed_header))",
+        intent="A git env with an APM-managed credential follows redirects to other hosts again.",
+    ),
+    MutationCase(
         guard_id="transport-platform-git-diagnostic-redaction",
         rule_id="transport-platform-git-child-environment",
         path="src/apm_cli/deps/git_file_transport.py",
