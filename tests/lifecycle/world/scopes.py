@@ -46,7 +46,7 @@ def use_policy(world: World, variant: str, host: str = "github") -> None:
     """Make org policy *variant* govern ``world.project``, as its git remote does for a user.
 
     ``host`` picks the remote's host: ``github`` (Contents API on api.github.com),
-    ``ghe`` (GHE Cloud, ``https://<host>/api/v3``) or ``ado`` (Azure DevOps Items API).
+    ``ghe`` (GHE Cloud, ``https://api.<host>``) or ``ado`` (Azure DevOps Items API).
     """
     org = policy_org(variant)
     git = ("git", "-C", str(world.project))
