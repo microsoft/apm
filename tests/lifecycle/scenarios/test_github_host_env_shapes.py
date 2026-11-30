@@ -8,6 +8,10 @@ PROMISE: P-LAW-auth.credentials_isolated -- the GHES token reaches only the
 normalised server host (source: tests/fixtures/lifecycle_bug_ledger/).
 PROMISE: P-INV-I2 / P-INV-I3 -- a converged reinstall changes no bytes, and
 ``audit --ci`` agrees with ``install --frozen``.
+PROMISE (#5608): a lock and manifest written by v0.39.2 with a mixed-case
+host (``Lifecycle.GHE.com/...``) converge on reinstall to one dependency
+identity: one lock row, no case-twin ``apm_modules`` directory, and a
+no-op rerun.
 
 Egress over the valid ENV shapes: each GITHUB_HOST spelling of the GHES
 server (trailing dot, scheme, case, trailing slash) installs a shorthand and
@@ -38,21 +42,27 @@ pytestmark = [
 ]
 
 GHES = HOST_ALIASES["ghes"][0]
+GHE = HOST_ALIASES["ghe"][0]
 SLUG = "acme/dotted-host-skills"
 SUBPATHS = {"dot-alpha": "skills/dot-alpha", "dot-beta": "skills/dot-beta"}
 TAG = "v1.0.0"
 TOKEN = "ghp_" + "Ghes5592Sentinel".ljust(36, "0")
-MANIFEST = "home:.apm/apm.yml"
-LOCK = "home:.apm/apm.lock.yaml"
-SKILLS = tuple(f"home:.agents/skills/{name}*" for name in SUBPATHS)
+# What a first project install writes besides the deployed skills.
+INSTALL_WRITES = (
+    "project:apm.yml",
+    "project:apm.lock.yaml",
+    "project:.gitignore",
+    "project:.apm-local*",
+    "project:apm_modules*",
+    "project:.github",
+)
+SKILLS = tuple(f"project:.agents/skills/{name}*" for name in SUBPATHS)
 
 
 ENV_SHAPES = (f"{GHES}.", f"https://{GHES}", f"{GHES.upper()}/", f"HTTPS://{GHES}./")
 
 
-@pytest.fixture(params=ENV_SHAPES, ids=("trailing-dot", "scheme", "upper-slash", "all"))
-def dotted_ghes(request, lifecycle_world):
-    world = lifecycle_world
+def _serve_dotted_repository(world) -> None:
     tree = world.root / "dotted-src"
     for name, subpath in SUBPATHS.items():
         skill = tree / subpath
@@ -65,13 +75,26 @@ def dotted_ghes(request, lifecycle_world):
     repository = factory.create("dotted-host-skills", source_tree=tree)
     factory.tag(repository, TAG, factory.commit(repository, message=SLUG))
     serve_repository(world, SLUG, repository.origin)
-    # The repository exists on the GHES server only.
+    # The repository exists on the enterprise hosts only.
     for host in (GITHUB_HOST, RAW_HOST):
         world.services.script(host, "/acme/", 404)
     world.services.script(API_HOST, "/repos/acme/", 404)
-    env = dict(world.env)
+
+
+@pytest.fixture(params=ENV_SHAPES, ids=("trailing-dot", "scheme", "upper-slash", "all"))
+def dotted_ghes(request, lifecycle_world):
+    _serve_dotted_repository(lifecycle_world)
+    env = dict(lifecycle_world.env)
     env.update(GITHUB_HOST=request.param, GITHUB_APM_PAT=TOKEN)
-    return replace(world, env=env)
+    return replace(lifecycle_world, env=env)
+
+
+@pytest.fixture
+def ghe_cloud(lifecycle_world):
+    _serve_dotted_repository(lifecycle_world)
+    env = dict(lifecycle_world.env)
+    env.pop("GITHUB_HOST", None)
+    return replace(lifecycle_world, env=env)
 
 
 def _carriers(world, secret: str) -> set[str]:
@@ -88,12 +111,10 @@ def test_github_host_shape_keeps_one_identity_and_one_credential_host(dotted_ghe
         "dot-alpha": f"{SLUG}/{SUBPATHS['dot-alpha']}#{TAG}",
         "dot-beta": f"{GHES}/{SLUG}/{SUBPATHS['dot-beta']}#{TAG}",
     }
-    scenario = Scenario(world, specs, kinds=dict.fromkeys(specs, ("skill",)), scope="user")
+    scenario = Scenario(world, specs, kinds=dict.fromkeys(specs, ("skill",)))
 
     install = scenario.run(f"install {' '.join(specs.values())}")
-    assert_changes(
-        install.changed, (MANIFEST, LOCK, "home:.apm/apm_modules*", *SKILLS), label="install"
-    )
+    assert_changes(install.changed, (*INSTALL_WRITES, *SKILLS), label="install")
     scenario.assert_deployed()
     lock = scenario.lock()
     assert lock is not None, "no apm.lock.yaml"
@@ -110,4 +131,44 @@ def test_github_host_shape_keeps_one_identity_and_one_credential_host(dotted_ghe
 
     scenario.pair()
     assert _carriers(world, TOKEN) <= {GHES}
+    scenario.finish()
+
+
+def _module_dirs(scenario: Scenario) -> set[str]:
+    """Directories under apm_modules, up to the repository level."""
+    root = scenario.manifest_root / "apm_modules"
+    return {
+        path.relative_to(root).as_posix()
+        for depth in ("*", "*/*", "*/*/*")
+        for path in root.glob(depth)
+        if path.is_dir() and not path.name.startswith(".")
+    }
+
+
+def test_mixed_case_host_from_v0_39_2_converges_to_one_identity(ghe_cloud):
+    world = ghe_cloud
+    spec = f"{GHE}/{SLUG}/{SUBPATHS['dot-alpha']}#{TAG}"
+    scenario = Scenario(world, {"dot-alpha": spec}, kinds={"dot-alpha": ("skill",)})
+    install = scenario.run(f"install {spec}")
+    assert_changes(install.changed, (*INSTALL_WRITES, SKILLS[0]), label="install")
+    modules = _module_dirs(scenario)
+
+    # The shape v0.39.2 wrote for a manifest entry spelled with a mixed-case host.
+    written = "Lifecycle.GHE.com"
+    for name in ("apm.yml", "apm.lock.yaml"):
+        path = scenario.manifest_root / name
+        path.write_text(path.read_text(encoding="utf-8").replace(GHE, written), encoding="utf-8")
+
+    upgrade = scenario.run("install")
+    lock = scenario.lock()
+    assert lock is not None, "no apm.lock.yaml"
+    rows = lock.get_package_dependencies()
+    assert [(row.host, row.repo_url, row.virtual_path) for row in rows] == [
+        (GHE, SLUG, SUBPATHS["dot-alpha"])
+    ], upgrade.output
+    assert _module_dirs(scenario) == modules, "a case-twin apm_modules directory appeared"
+    scenario.assert_deployed()
+
+    rerun = scenario.run("install")
+    assert_changes(rerun.changed, (), label="converged rerun")
     scenario.finish()
