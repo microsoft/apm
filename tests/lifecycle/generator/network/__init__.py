@@ -32,6 +32,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from apm_cli.cache.paths import get_git_db_path
 from apm_cli.cache.url_normalize import cache_shard_key
 from apm_cli.models.dependency.reference import DependencyReference
@@ -69,6 +71,16 @@ def _uninstall_name(spec: HostSpec) -> str:
     return DependencyReference.parse_from_dict(dependency).to_canonical()
 
 
+def _declare(manifest: Path, dependency: str | dict[str, str]) -> None:
+    document = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    dependencies = document.setdefault("dependencies", {}) or {}
+    document["dependencies"] = dependencies
+    declared = dependencies.get("apm") or []
+    if dependency not in declared:
+        dependencies["apm"] = [*declared, dependency]
+    manifest.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+
+
 def net_prepare(row: Any, ctx: Any) -> Contribution:
     cell = row.cell
     spec = HOSTS[cell["HOST"]]
@@ -82,7 +94,11 @@ def net_prepare(row: Any, ctx: Any) -> Contribution:
         if op == "update":
             world.publish(1)
 
-    def arm(_ctx: Any) -> None:
+    def arm(arm_ctx: Any) -> None:
+        if op == "install":
+            # Declared only now: no GIVEN or arrange install (either world's) may
+            # resolve it before the fault is armed.
+            _declare(arm_ctx.manifest, spec.dependency())
         world.arm(cell["RESP"], cell["REFMOVE"], next_revision=2 if op == "update" else 1)
 
     def disarm(_ctx: Any) -> None:
@@ -91,7 +107,7 @@ def net_prepare(row: Any, ctx: Any) -> Contribution:
     return Contribution(
         expected=expected_for(spec, cell),
         env=world.environment(cell["ENV"]),
-        deps=(spec.dependency(),),
+        deps=() if op == "install" else (spec.dependency(),),
         given=() if op == "install" else (("install",),),
         when_args=(_uninstall_name(spec),) if op == "uninstall" else (),
         arrange=arrange,

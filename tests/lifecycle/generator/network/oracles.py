@@ -176,7 +176,8 @@ def check(row: Any, ctx: Any, result: Any) -> list[str]:
             problems.append(f"uninstall exit 0 left {REPO} in the lock")
         if cell["ENV"] != "bare":
             problems += identity(world, rows)
-    elif REPO not in output:
+    elif world.faults.hits and REPO not in output:
+        # Only a failure the network fault caused must name the dependency.
         problems.append(f"exit {result.returncode} does not name the dependency {REPO}")
     evidence = {
         "row": row.id,
