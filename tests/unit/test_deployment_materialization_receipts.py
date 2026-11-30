@@ -1081,6 +1081,32 @@ def test_recreated_root_rebinds_when_every_recorded_file_holds_its_bytes(
     assert path.read_text(encoding="utf-8") == "rendered old\n"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows receipts are not rebound")
+@pytest.mark.parametrize("kind", ["regular", "fifo", "symlink", "hard-link"])
+def test_another_profiles_mcp_config_is_read_only_as_a_singly_linked_regular_file(
+    tmp_path: Path, kind: str
+) -> None:
+    """#5633: the other-profile reader refuses a FIFO, a symlink or a hard link unread."""
+    from apm_cli.core.receipt_root import profile_mcp_entries
+
+    servers = {"demo": {"command": "demo"}}
+    source = tmp_path / "source.json"
+    source.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+    config = tmp_path / "mcp-config.json"
+    if kind == "regular":
+        source.rename(config)
+    elif kind == "fifo":
+        os.mkfifo(config)  # opened non-blocking: a FIFO without a writer never hangs
+    elif kind == "symlink":
+        config.symlink_to(source)
+    else:
+        os.link(source, config)
+
+    entries = profile_mcp_entries(SimpleNamespace(mcp_servers_key="mcpServers"), config)
+
+    assert entries == (servers if kind == "regular" else None)
+
+
 def test_a_malformed_root_identity_never_rebinds_through_the_file_proof(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

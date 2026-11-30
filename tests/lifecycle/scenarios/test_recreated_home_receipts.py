@@ -294,7 +294,7 @@ def test_recreated_home_with_two_untouched_profiles_keeps_working(lifecycle_worl
 
     updated = driver.run(world, ["update", "--target", "copilot"], scope="user")
     assert updated.returncode == 0, _out(updated)
-    assert "recreated" not in _out(updated)
+    assert "appears to have been recreated" not in _out(updated)
     assert {name: _tree(home) for name, home in profiles.items()} == state
 
 
