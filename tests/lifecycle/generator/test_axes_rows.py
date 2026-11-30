@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle.generator import axes
-from tests.lifecycle.generator.axes_exec import AxContext, execute, write_result
+from tests.lifecycle.generator.axes_exec import AxContext, RowOutcome, execute, write_result
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 
 pytestmark = [
@@ -76,6 +76,21 @@ def net_worlds(tmp_path_factory: pytest.TempPathFactory):
 
 @pytest.mark.parametrize("row", ROWS, ids=[row.id for row in ROWS])
 def test_ax_row(row: axes.AxRow, tmp_path: Path, net_worlds, lifecycle_entry_point) -> None:
+    try:
+        outcome = _run(row, tmp_path, net_worlds, lifecycle_entry_point)
+    except Exception as error:
+        # A world that raises is a FAIL with evidence, never a silent gap in the summary.
+        write_result(RowOutcome(row.id, row.cell, status="FAIL", problems=[repr(error)[:600]]))
+        raise
+    write_result(outcome)
+    detail = f"{row.key}\ncommand: {' '.join(outcome.command)}\nexpected: {outcome.expected}"
+    if outcome.status == "N/A":
+        pytest.skip(f"N/A: {outcome.reason}")
+    assert outcome.asserted, f"no oracle asserted\n{detail}"
+    assert outcome.status == "PASS", "\n".join([detail, *outcome.problems])
+
+
+def _run(row: axes.AxRow, tmp_path: Path, net_worlds, entry_point) -> RowOutcome:
     network, files = _world("network"), _world("worlds_file")
     roots = {name: tmp_path / name for name in ("project", "home", "cache")}
     for path in roots.values():
@@ -83,20 +98,14 @@ def test_ax_row(row: axes.AxRow, tmp_path: Path, net_worlds, lifecycle_entry_poi
     ctx = AxContext(
         row=row,
         tmp=tmp_path,
-        runner=ApmLifecycleRunner(lifecycle_entry_point),
+        runner=ApmLifecycleRunner(entry_point),
         net_world=net_worlds(row.cell["HOST"]),
         **roots,
     )
-    outcome = execute(
+    return execute(
         ctx,
         (
             ("net", network.net_prepare(row, ctx), network.net_check),
             ("file", files.file_prepare(row, ctx), files.file_check),
         ),
     )
-    write_result(outcome)
-    detail = f"{row.key}\ncommand: {' '.join(outcome.command)}\nexpected: {outcome.expected}"
-    if outcome.status == "N/A":
-        pytest.skip(f"N/A: {outcome.reason}")
-    assert outcome.asserted, f"no oracle asserted\n{detail}"
-    assert outcome.status == "PASS", "\n".join([detail, *outcome.problems])
