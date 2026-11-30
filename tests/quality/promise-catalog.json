@@ -45,6 +45,7 @@
     "P-INV-I9": "cross-cutting lifecycle invariant I9: no duplicate lines",
     "P-LAW-auth.credentials_isolated": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Credentials remain scoped to their intended host and never enter persisted URLs or output.",
     "P-LAW-cache.successful_reads_refresh_recency": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Successful fresh HTTP cache reads protect entries from eviction without extending response TTL or causing a refetch.",
+    "P-LAW-config.host_env_normalised_once": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): GITHUB_HOST and GITHUB_URL are normalised once by one owner (scheme, case, trailing slash and dot); every host identity, credential lookup and API base derives from it, and an unusable value fails closed before any host contact.",
     "P-LAW-filesystem.open_world_observation": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): No command may create, change, or remove files outside its declared write set.",
     "P-LAW-idempotency.byte_stable": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Repeating a converged operation leaves durable bytes unchanged.",
     "P-LAW-lockfile.frozen_preserves_bytes": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Frozen install preserves the committed lockfile bytes, including when deployment adds an unrecorded path and the command fails after deployment.",

@@ -83,7 +83,9 @@ def _get_update_installer_url(
     uses its exact tag on public GitHub or a custom ``GITHUB_URL``. Without a
     resolved release, existing aka.ms and ``main`` fallbacks are preserved.
     """
-    github_url = os.environ.get("GITHUB_URL", _DEFAULT_GITHUB_URL).rstrip("/")
+    from ..core.host_providers import configured_github_url
+
+    github_url = configured_github_url()
     apm_repo = os.environ.get("APM_REPO", _DEFAULT_APM_REPO)
     script_name = "install.ps1" if _is_windows_platform() else "install.sh"
 
@@ -207,6 +209,10 @@ def _build_self_update_installer_env(
 
     # APM authored the installer: what it calls resolves outside the project.
     env = git_env.trusted_path_environment(external_process_env())
+    if env.get("GITHUB_URL", "").strip():
+        from ..core.host_providers import configured_github_url
+
+        env["GITHUB_URL"] = configured_github_url()  # the URL APM itself resolved
     install_dir = get_self_update_install_dir()
     if install_dir and _ENV_INSTALL_DIR not in env:
         env[_ENV_INSTALL_DIR] = install_dir
@@ -283,7 +289,9 @@ def self_update(check: bool) -> None:
         logger.progress(f"Current version: {current_version}")
         logger.start("Checking for updates...")
 
-        _github_url = os.environ.get("GITHUB_URL", "").rstrip("/")
+        from ..core.host_providers import configured_github_url
+
+        _github_url = configured_github_url(default="")
         if _github_url and _github_url != _DEFAULT_GITHUB_URL:
             logger.progress(f"GITHUB_URL override active -- using host: {_github_url!r}")
         _release_metadata_url = get_release_metadata_url()

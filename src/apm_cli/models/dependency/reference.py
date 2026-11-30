@@ -54,7 +54,7 @@ from .identity import (
     normalise_local_path_separators,
     normalize_package_repo_url,
 )
-from .manifest_host import manifest_host_strips, qualify_manifest_shorthand
+from .manifest_host import dependency_host, manifest_host_strips, qualify_manifest_shorthand
 from .materialization import build_materialization_path
 from .object_fields import (
     apply_optional_dependency_fields,
@@ -1813,7 +1813,7 @@ class DependencyReference(ProviderCoordinateMixin):
         # Strip scheme if present (e.g., https://host/artifactory/...)
         if "://" in _art_str:
             _art_str = _art_str.split("://", 1)[1]
-        _art_segs = _art_str.replace(f"{host}/", "", 1).split("/")
+        _art_segs = re.sub(rf"{re.escape(host)}\.?/", "", _art_str, count=1, flags=re.I).split("/")
         if is_artifactory_path(_art_segs):
             art_result = parse_artifactory_path(_art_segs)
             if art_result:
@@ -1931,6 +1931,7 @@ class DependencyReference(ProviderCoordinateMixin):
                 elif _stripped.startswith("http://"):
                     explicit_scheme = "http"
 
+        host = dependency_host(host)
         # Phase 3: full validation (all hosts) + ADO field extraction.
         # canonical_ado_coordinates is for consumers with validated input only.
         ado_organization, ado_project, ado_repo = cls._validate_final_repo_fields(

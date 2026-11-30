@@ -866,6 +866,7 @@ transport-platform-git-child-environment
 transport-platform-git-semver-preflight
 transport-platform-github-api-base-owner
 transport-platform-github-credential-class
+transport-platform-github-host-env-owner
 transport-platform-github-throttle
 transport-platform-gitlab-sparse-plan
 transport-platform-held-directory-release

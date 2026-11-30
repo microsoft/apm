@@ -14,6 +14,7 @@ from apm_cli.utils.github_host import (
     is_azure_devops_hostname,
     is_gitlab_hostname,
     is_valid_fqdn,
+    predicate_github_host,
 )
 
 ApiBaseBuilder = Callable[[str], str]
@@ -73,11 +74,49 @@ def _api_v3(host: str) -> str:
     return f"https://{host}/api/v3"
 
 
-def _bare_host(host: str) -> str:
+def bare_host(host: str) -> str:
     """Lowercase hostname without a scheme (``GITHUB_HOST`` may carry one) or trailing dot."""
     if "://" in host:
         host = urllib.parse.urlsplit(host).hostname or ""
     return host.lower().rstrip(".")
+
+
+PUBLIC_GITHUB_URL = "https://github.com"
+
+
+def normalize_github_url(value: str | None) -> str:
+    """``GITHUB_URL`` as ``scheme://host[:port][/path]`` with a bare host (#5592).
+
+    The host goes through :func:`bare_host` (case, trailing dot); the scheme is
+    lowercased and trailing slashes, credentials, query and fragment are
+    dropped. Empty means public GitHub; an unparseable value is returned as
+    written so the caller's own error names it.
+    """
+    text = (value or "").strip().rstrip("/")
+    if not text:
+        return PUBLIC_GITHUB_URL
+    try:
+        parts = urllib.parse.urlsplit(text)
+        port = parts.port
+    except ValueError:
+        return text
+    if not parts.scheme or not parts.hostname:
+        return text
+    return f"{parts.scheme.lower()}://{url_authority(parts.hostname, port)}{parts.path.rstrip('/')}"
+
+
+def url_authority(hostname: str, port: int | None = None) -> str:
+    """``host[:port]`` for a URL, the host via :func:`bare_host`; IPv6 stays bracketed."""
+    host = bare_host(hostname)
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{host}:{port}" if port else host
+
+
+def configured_github_url(default: str = PUBLIC_GITHUB_URL) -> str:
+    """The single reader of ``GITHUB_URL``, normalised; *default* when unset or empty."""
+    raw = os.environ.get("GITHUB_URL", "")
+    return normalize_github_url(raw) if raw.strip() else default
 
 
 _GHE_CLOUD_HOST = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.ghe\.com$")
@@ -91,7 +130,7 @@ def _ghe_cloud_api(host: str) -> str:
     first. Only a single-label ``<subdomain>.ghe.com`` derives a base; any other
     ``*.ghe.com`` name (``api.<subdomain>.ghe.com``, nested labels) fails closed.
     """
-    host = _bare_host(host)
+    host = bare_host(host)
     if not _GHE_CLOUD_HOST.fullmatch(host):
         raise ValueError(f"Invalid GHE.com host: {host!r}")
     return f"https://api.{host}"
@@ -114,7 +153,7 @@ def _matches_ado(host: str) -> bool:
 
 
 def _matches_ghes(host: str) -> bool:
-    configured = os.environ.get("GITHUB_HOST", "").lower()
+    configured = predicate_github_host()
     return bool(
         configured
         and configured == host
@@ -191,7 +230,7 @@ def github_api_base(host: str, port: int | None = None) -> str:
     ``*.ghe.com`` name); every other host (GitHub Enterprise Server) ->
     ``https://<host>[:port]/api/v3``.
     """
-    normalized = _bare_host(host)
+    normalized = bare_host(host)
     if _matches_github(normalized):
         return HOST_PROVIDERS["github"].build_api_base(normalized, port)
     if _matches_ghe_cloud(normalized):

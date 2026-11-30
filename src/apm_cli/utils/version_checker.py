@@ -28,8 +28,10 @@ _VERSION_CHECK_AUTH_RESOLVER_LOCK = threading.RLock()
 
 
 def _get_air_gap_github_url() -> str:
-    """Return GITHUB_URL env var (stripped of trailing slash), or the public GitHub URL."""
-    return os.environ.get("GITHUB_URL", _PUBLIC_GITHUB_URL).rstrip("/")
+    """Return the normalised GITHUB_URL, or the public GitHub URL."""
+    from ..core.host_providers import configured_github_url
+
+    return configured_github_url()
 
 
 def _get_air_gap_repo() -> str:
@@ -65,22 +67,30 @@ def _build_releases_list_api_url(github_url: str, repo: str) -> str:
 
 
 def _releases_api_root(github_url: str) -> str:
-    """API root for *github_url*: the host-provider owner decides GitHub.com and GHE.com."""
+    """API root for *github_url*, derived through the host-provider owner (#5592).
+
+    The hostname is normalised (case, trailing dot) by ``bare_host`` before the
+    owner decides: github.com -> api.github.com, ``<sub>.ghe.com`` ->
+    ``https://api.<sub>.ghe.com``. GHES keeps the configured scheme, port and
+    path prefix with ``/api/v3``.
+    """
     if github_url == _PUBLIC_GITHUB_URL:
         return _PUBLIC_API_BASE
-    from ..core.host_providers import github_api_base
+    from ..core.host_providers import bare_host, github_api_base, url_authority
 
     try:
-        host = (urlparse(github_url).hostname or "").lower()
-        if host.endswith(".ghe.com"):
+        parsed = urlparse(github_url)
+        host = bare_host(parsed.hostname or "")
+        if host == "github.com" or host.endswith(".ghe.com"):
             return github_api_base(host)
+        port = parsed.port
     except ValueError:
         raise ReleaseMetadataError(
             "configuration",
             "Invalid release metadata host configuration. Check GITHUB_URL for a valid HTTPS URL.",
         ) from None
-    # GHES keeps the configured URL (scheme, port and any path prefix).
-    return f"{github_url}/api/v3"
+    path = parsed.path.rstrip("/")
+    return f"{parsed.scheme.lower() or 'https'}://{url_authority(host, port)}{path}/api/v3"
 
 
 def _get_version_check_auth_resolver() -> AuthResolver:
@@ -106,9 +116,11 @@ def _get_github_token(github_url: str | None = None, repo: str | None = None) ->
     fallback avoids invoking gh or git credential helpers from the non-blocking
     startup update check while keeping the token precedence centralized.
     """
+    from ..core.host_providers import bare_host
+
     try:
         parsed = urlparse(github_url or _get_air_gap_github_url())
-        host = parsed.hostname or "github.com"
+        host = bare_host(parsed.hostname or "") or "github.com"
     except ValueError:
         raise ReleaseMetadataError(
             "configuration",

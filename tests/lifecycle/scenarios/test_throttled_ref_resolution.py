@@ -45,6 +45,7 @@ pytestmark = [
         "P-LAW-auth.credentials_isolated",
         "P-OWN-host-credential-resolution",
         "P-LAW-transaction.failed_command_preserves_state",
+        "P-LAW-config.host_env_normalised_once",
         "P-INV-I2",
         "P-INV-I7",
         "P-INV-I8",
@@ -338,6 +339,46 @@ def test_gitlab_commits_api_id_locks_the_served_commit(lifecycle_world) -> None:
     assert (_row(world) or {}).get("resolved_commit") == repo.head
     assert not _null_rows(world)
     assert world.services.proxy.hosts_receiving(TOKEN) == set()
+
+
+@pytest.mark.parametrize("written", ["GitLab.com", "GITLAB.COM."])
+def test_gitlab_mixed_case_file_host_locks_the_served_commit(lifecycle_world, written) -> None:
+    """#5606 D1: a GitLab file declared with a mixed-case or dotted host locks its commit.
+
+    The host is normalised once at parse, so the row is the lowercase host
+    with the served commit (never a commitless row at exit 0), the file
+    deploys, the token stays home, and a rerun and ``audit --ci`` change nothing.
+    """
+    world = lifecycle_world
+    repo = _Repo(world)
+    manifest = {
+        "name": "mixed-case-gitlab-consumer",
+        "version": "1.0.0",
+        "dependencies": {"apm": [f"{written}/{SLUG}/{FILE}"]},
+    }
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    world.env["GITHUB_APM_PAT"] = TOKEN
+    world.env.pop("APM_GITHUB_AUTH_FIRST", None)
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    data = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    rows = [r for r in data.get("dependencies") or () if r.get("repo_url")]
+    assert [(r.get("host"), r.get("repo_url"), r.get("resolved_commit")) for r in rows] == [
+        (EVERY_HOST["gitlab"][0], SLUG, repo.head)
+    ], rows
+    assert not _null_rows(world)
+    deployed = world.project / ".github" / "instructions" / "csharp.instructions.md"
+    assert deployed.read_text(encoding="ascii") == RULE.format("v1")
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+    lock = (world.project / "apm.lock.yaml").read_bytes()
+    again = _install(world)
+    assert again.returncode == 0, _out(again)
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock
+    audit = driver.run(world, "audit --ci")
+    assert audit.returncode == 0, _out(audit)
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock
 
 
 @pytest.mark.parametrize("status", (429, 500, 502), ids=("429", "500", "bad-gateway"))

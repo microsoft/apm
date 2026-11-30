@@ -41,6 +41,7 @@ from ._cache_verify import (
     load_cache_meta,
     store_raw_leaf,
 )
+from ._github_family import _is_github_host
 from ._policy_http import policy_get
 from ._remote import (  # noqa: F401  -- re-exported for callers/tests
     AmbiguousGitRemoteError,
@@ -1585,18 +1586,6 @@ def _fetch_ado_contents(
 # ---------------------------------------------------------------------------
 # GitLab policy fetch
 # ---------------------------------------------------------------------------
-
-
-def _is_github_host(host: str) -> bool:
-    """Return True if *host* is a known GitHub-family hostname."""
-    if host == "github.com":
-        return True
-    if host.endswith(".ghe.com"):
-        return True
-    gh_host = os.environ.get("GITHUB_HOST", "")
-    if gh_host and host == gh_host:  # noqa: SIM103
-        return True
-    return False
 
 
 # -- Cache ----------------------------------------------------------
