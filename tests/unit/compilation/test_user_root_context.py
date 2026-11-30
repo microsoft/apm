@@ -714,6 +714,28 @@ class TestCopilotNativeOnlyUserRoot:
         assert self._compile(tmp_path, clean=True)[0].status == expected
         assert legacy.read_bytes() == before
 
+    @pytest.mark.parametrize("listed", ["exact", "among-others", "unrelated"])
+    def test_custom_instruction_dirs_reader_keeps_the_root(self, tmp_path, monkeypatch, listed):
+        legacy = self._legacy_copy(tmp_path)
+        before = legacy.read_bytes()
+        root = tmp_path / ".copilot"
+        value = {
+            "exact": str(root),
+            "among-others": f"{tmp_path / 'other'}, {root}/ ,",
+            "unrelated": str(tmp_path / "other"),
+        }[listed]
+        monkeypatch.setenv("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", value)
+
+        status = self._compile(tmp_path, clean=True)[0].status
+
+        if listed == "unrelated":
+            assert status == "removed"
+            assert not legacy.exists()
+        else:
+            assert status == "skipped-env-reader"
+            assert legacy.read_bytes() == before
+            assert self._compile(tmp_path)[0].status == "skipped-env-reader"
+
     def test_symlinked_root_and_destination_are_preserved(self, tmp_path):
         legacy = self._legacy_copy(tmp_path)
         destination = tmp_path / ".copilot" / "saved.md"

@@ -144,7 +144,8 @@ mode no longer gets MCP servers; use the Copilot harness.
   reads user-scope instructions from `~/.copilot/instructions/`, not
   `~/.copilot/AGENTS.md`. `apm compile -g --clean` removes an unchanged
   APM-generated `~/.copilot/AGENTS.md` left by earlier versions; hand-authored
-  or edited copies are kept.
+  or edited copies, and a copy whose directory `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`
+  lists, are kept.
 - **Prompt harness limitation.** In VS Code, only Local harness sessions load
   `.github/prompts/` files; the Copilot harness and Copilot CLI do not. See
   [VS Code prompt files](https://code.visualstudio.com/docs/agent-customization/prompt-files).

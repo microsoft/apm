@@ -683,24 +683,35 @@ def test_copilot_unchanged_generated_root_is_removed_only_by_clean(
 
 
 @pytest.mark.lifecycle_smoke
-@pytest.mark.parametrize("ownership", ["hand-authored", "edited-generated"])
+@pytest.mark.parametrize("ownership", ["hand-authored", "edited-generated", "custom-dirs-reader"])
 def test_copilot_clean_never_removes_a_personal_root(
     tmp_path: Path, apm_binary_path: Path, ownership: str
 ) -> None:
-    """Neither a missing marker nor an edited generated copy authorizes overwrite or deletion."""
+    """A missing marker, an edited copy or a configured reader each forbid deletion."""
     lifecycle = _create_copilot_lifecycle(tmp_path, apm_binary_path)
     if ownership == "hand-authored":
         lifecycle.root.write_bytes(b"# My Copilot notes\nKeep these.\n")
-    else:
+    elif ownership == "edited-generated":
         lifecycle.root.write_bytes(lifecycle.legacy_root() + b"\n# My edit\n")
+    else:
+        lifecycle.legacy_root()
+        lifecycle.environment["COPILOT_CUSTOM_INSTRUCTIONS_DIRS"] = str(lifecycle.root.parent)
     content = lifecycle.root.read_bytes()
 
     output = lifecycle.run("compile", "-g")
     lifecycle.run("compile", "-g", "--clean", "--dry-run")
-    lifecycle.run("compile", "-g", "--clean")
+    cleaned = lifecycle.run("compile", "-g", "--clean")
 
     assert lifecycle.root.read_bytes() == content
-    expected = "hand-authored" if ownership == "hand-authored" else "edited or unverifiable"
+    expected = {
+        "hand-authored": "hand-authored",
+        "edited-generated": "edited or unverifiable",
+        "custom-dirs-reader": (
+            "copilot: kept ~/.copilot/AGENTS.md because COPILOT_CUSTOM_INSTRUCTIONS_DIRS "
+            "lists its directory, so Copilot CLI reads it."
+        ),
+    }[ownership]
     assert expected in output
+    assert expected in cleaned
     assert "retained redundant" not in output
     assert _COPILOT in lifecycle.codex.read_text(encoding="utf-8")

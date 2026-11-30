@@ -55,6 +55,36 @@ _ROOT_FILENAME: dict[str, str] = {
 # unchanged generated legacy copy under the Claude root-ownership rules.
 _NATIVE_ONLY_USER_ROOT_FAMILIES = frozenset({"vscode"})
 
+# Copilot CLI also loads AGENTS.md from every directory this comma-separated
+# variable lists. When it lists the Copilot root, that root has a reader, so
+# cleanup keeps it (compile still never writes it: the same instructions are
+# already loaded from ~/.copilot/instructions/).
+# Ref: https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions
+COPILOT_CUSTOM_INSTRUCTIONS_DIRS = "COPILOT_CUSTOM_INSTRUCTIONS_DIRS"
+
+
+def _custom_instruction_dirs_list(deploy_root: Path) -> bool:
+    """Return whether COPILOT_CUSTOM_INSTRUCTIONS_DIRS lists *deploy_root*."""
+    import os
+
+    raw = os.environ.get(COPILOT_CUSTOM_INSTRUCTIONS_DIRS, "")
+    if not raw.strip():
+        return False
+    try:
+        root = deploy_root.resolve()
+    except (OSError, RuntimeError):
+        root = deploy_root
+    for entry in raw.split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        try:
+            if Path(entry).expanduser().resolve() == root:
+                return True
+        except (OSError, RuntimeError):
+            continue
+    return False
+
 
 @dataclass(frozen=True)
 class UserRootCompileResult:
@@ -202,6 +232,7 @@ def compile_user_root_contexts(
         * ``"skipped-hand-authored"`` -- existing file has no APM marker
         * ``"skipped-native-rules"`` -- equivalent native rules cover all instructions
         * ``"skipped-redundant"`` -- existing redundant root requires explicit clean
+        * ``"skipped-env-reader"`` -- COPILOT_CUSTOM_INSTRUCTIONS_DIRS reads the root
         * ``"skipped-modified"`` / ``"skipped-symlink"`` -- protected existing root
         * ``"removed"`` / ``"would-remove"`` -- explicit redundant-root cleanup
         * ``"error:<msg>"``          -- OS error during read or write
@@ -317,7 +348,9 @@ def compile_user_root_contexts(
 
         if not target_instructions:
             status = "skipped-native-rules"
-            if output_path.exists():
+            if native_only and output_path.exists() and _custom_instruction_dirs_list(deploy_root):
+                status = "skipped-env-reader"
+            elif output_path.exists():
                 try:
                     status = clean_redundant_user_root(
                         output_path,

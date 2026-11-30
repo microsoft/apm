@@ -617,7 +617,8 @@ rules match the install renderer's output. Missing, unrelated, changed, or
 unsafe rules retain the compiled fallback; project rules and other targets
 are unaffected. This also supports external absolute `CLAUDE_CONFIG_DIR`.
 Global Copilot compilation writes no root file: Copilot reads
-`~/.copilot/instructions/`, never `~/.copilot/AGENTS.md`.
+`~/.copilot/instructions/`, never `~/.copilot/AGENTS.md` (unless
+`COPILOT_CUSTOM_INSTRUCTIONS_DIRS` lists that directory; then cleanup keeps it).
 An existing redundant generated user `CLAUDE.md` or `~/.copilot/AGENTS.md`
 requires explicit cleanup:
 preview with `apm compile -g --clean --dry-run`, then run

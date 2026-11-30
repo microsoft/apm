@@ -223,7 +223,9 @@ targets retain their existing output.
 
 For Copilot, `apm compile -g` writes no root file. Copilot reads user-scope
 instructions from `~/.copilot/instructions/`, which `apm install -g` already
-fills, and no Copilot reader loads `~/.copilot/AGENTS.md`.
+fills, and no Copilot reader loads `~/.copilot/AGENTS.md`. The exception is
+`COPILOT_CUSTOM_INSTRUCTIONS_DIRS`: when it lists the Copilot directory, Copilot
+CLI reads that `AGENTS.md`, so `--clean` keeps it and prints an `[i]` note.
 
 The complete Claude instruction selection is checked by the compiled-output
 security policy before native-rule suppression or cleanup, including dry-run.

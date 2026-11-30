@@ -16,6 +16,7 @@
     "tests/integration/test_global_claude_dedup_lifecycle.py::test_copilot_clean_never_removes_a_personal_root",
     "tests/unit/compilation/test_user_root_context.py::TestCopilotNativeOnlyUserRoot::test_copilot_root_not_written_while_codex_is",
     "tests/unit/compilation/test_user_root_context.py::TestCopilotNativeOnlyUserRoot::test_unchanged_generated_copy_needs_explicit_clean",
-    "tests/unit/compilation/test_user_root_context.py::TestCopilotNativeOnlyUserRoot::test_clean_never_removes_user_content"
+    "tests/unit/compilation/test_user_root_context.py::TestCopilotNativeOnlyUserRoot::test_clean_never_removes_user_content",
+    "tests/unit/compilation/test_user_root_context.py::TestCopilotNativeOnlyUserRoot::test_custom_instruction_dirs_reader_keeps_the_root"
   ]
 }
