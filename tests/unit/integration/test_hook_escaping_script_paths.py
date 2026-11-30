@@ -150,6 +150,28 @@ _MATRIX_IDS = [
         ("timeout --frob 5 python3 ./ok.py", AMBIGUOUS),
         ("python3 './ok.py", AMBIGUOUS),
         ("source ./env.sh", AMBIGUOUS),
+        ('pnpm --node-options="--import /opt/x.mjs" dlx pkg', "/opt/x.mjs"),
+        ('pnpm --node-options "--import /opt/x.mjs" dlx pkg', "/opt/x.mjs"),
+        ('pnpm --node-options="--require ./pre.js" dlx pkg', None),
+        (
+            "NODE_OPTIONS='--require ../../x.js' node ${CLAUDE_PLUGIN_ROOT}/hooks/ok.py",
+            "../../x.js",
+        ),
+        ("NODE_OPTIONS='--require ./pre.js' node ${CLAUDE_PLUGIN_ROOT}/hooks/ok.py", None),
+        ("env NODE_OPTIONS='--require /opt/x.js' node ./ok.py", "/opt/x.js"),
+        ("PYTHONPATH=/opt/lib python3 ./ok.py", "/opt/lib"),
+        ("PYTHONPATH=lib:hooks python3 ./ok.py", None),
+        ("LD_PRELOAD=/opt/x.so python3 ./ok.py", "/opt/x.so"),
+        ("DYLD_INSERT_LIBRARIES=/opt/x.dylib python3 ./ok.py", "/opt/x.dylib"),
+        ("PERL5OPT=-Mx perl ./ok.pl", AMBIGUOUS),
+        ("DENO_DIR=x deno run ./ok.ts", AMBIGUOUS),
+        ("FOO=1 python3 ./ok.py", None),
+        ("FOO=1 python3 /opt/x.py", "/opt/x.py"),
+        ("if true; then sh /opt/outside.sh; fi", AMBIGUOUS),
+        ("for f in x; do python3 ./ok.py; done", AMBIGUOUS),
+        ("iex ./ok.py", AMBIGUOUS),
+        ("bun run --require /opt/preload.js hooks/ok.js", "/opt/preload.js"),
+        ("bun run --require ./pre.js hooks/ok.js", None),
         ("& { ../../hk.ps1 }", AMBIGUOUS),
         ("& { /opt/x.ps1 }", AMBIGUOUS),
         ("{ ../../hk.sh; }", AMBIGUOUS),
@@ -306,6 +328,25 @@ _MATRIX_IDS = [
         "unknown-timeout-option",
         "unbalanced-single-quote",
         "source-contained",
+        "pnpm-node-options-attached-outside",
+        "pnpm-node-options-spaced-outside",
+        "pnpm-node-options-contained",
+        "node-options-prefix-outside",
+        "node-options-prefix-contained",
+        "env-node-options-outside",
+        "pythonpath-prefix-outside",
+        "pythonpath-prefix-contained",
+        "ld-preload-prefix-outside",
+        "dyld-prefix-outside",
+        "perl5opt-prefix",
+        "deno-variable-prefix",
+        "plain-assignment-contained",
+        "plain-assignment-then-outside",
+        "shell-if-structure",
+        "shell-for-loop",
+        "pwsh-invoke-expression",
+        "bun-run-require-outside",
+        "bun-run-require-contained",
         "pwsh-script-block-parent",
         "pwsh-script-block-absolute",
         "brace-group-parent",
@@ -490,17 +531,61 @@ def test_a_single_quote_safe_target_renders_the_name_literal(package: Path, targ
     assert commands[1].startswith("bash '") and commands[1].endswith("/p/run`id`.sh'")
 
 
-@pytest.mark.parametrize("command", ["./run$APM.sh", "true && ./run$APM.sh"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "./run$APM.sh",
+        "true && ./run$APM.sh",
+        "true\n./run$APM.sh",
+        'bash "./run${APM}.sh"',
+        'bash -c "bash ./run$APM.sh"',
+    ],
+    ids=["program-word", "after-list", "after-newline", "braced-in-quotes", "nested-shell"],
+)
 def test_an_expanding_program_word_is_skipped_even_where_quoting_is_safe(
     package: Path, command: str
 ) -> None:
-    """PowerShell prints a quoted program word instead of running it; bash rejects & 'path'."""
-    (package / "hooks" / "run$APM.sh").write_text("exit 0\n", encoding="utf-8")
+    """A program word or an enclosing shell layer would expand or not run a quoted name."""
+    for name in ("run$APM.sh", "run${APM}.sh"):
+        (package / "hooks" / name).write_text("exit 0\n", encoding="utf-8")
     data = {"hooks": {"Stop": [{"hooks": [{"command": command}]}]}}
 
     assert deployable_hook_document(data, package, package / "hooks", "p", "cursor") == {
         "hooks": {}
     }
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'python3 \\"${CLAUDE_PLUGIN_ROOT}/hooks/ok.py\\"',
+        'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/ok.py',
+        "python3 '${CLAUDE_PLUGIN_ROOT}/hooks/ok.py",
+    ],
+    ids=["escaped-double-quotes", "unbalanced-double-quote", "unbalanced-single-quote"],
+)
+def test_an_unbalanced_quote_is_refused_with_one_named_line(
+    package: Path, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    data = {"hooks": {"Stop": [{"hooks": [{"command": command}]}]}}
+
+    assert deployable_hook_document(data, package, package / "hooks", "p", "claude") == {
+        "hooks": {}
+    }
+    out = " ".join(capsys.readouterr().out.split())
+    assert out.count("[!] Cannot verify the script path of package 'p'") == 1, out
+    assert out.count("(Stop entry not deployed)") == 1, out
+
+
+def test_a_balanced_quoted_plugin_root_deploys_silently(
+    package: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = {
+        "hooks": {"Stop": [{"hooks": [{"command": 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/ok.py"'}]}]}
+    }
+
+    assert deployable_hook_document(data, package, package / "hooks", "p", "claude") == data
+    assert capsys.readouterr().out == ""
 
 
 def test_a_contained_document_is_rendered_unchanged(

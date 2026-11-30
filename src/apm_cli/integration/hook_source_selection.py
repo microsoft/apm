@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import posixpath
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import partial
@@ -14,6 +15,7 @@ from typing import Any
 from apm_cli.core.invocation_memo import invocation_memo
 from apm_cli.core.remediation import (
     HOOK_PATH_ESCAPES_PACKAGE,
+    HOOK_PLUGIN_ROOT_UNRESOLVED,
     HOOK_SCRIPT_SHELL_EXPANSION,
     HOOK_SCRIPT_UNVERIFIABLE,
 )
@@ -27,9 +29,7 @@ from apm_cli.integration.hook_command_paths import (
     plugin_root_relative_path,
     splice_references,
     unresolved_plugin_root_references,
-    wrapping_quote,
 )
-from apm_cli.integration.hook_command_warnings import warn_unresolved_plugin_root
 from apm_cli.integration.hook_file_routing import (
     configured_hook_file_selection,
     hook_package_label,
@@ -253,13 +253,34 @@ def _expanding_reference(command: str, *, quotable: bool) -> str | None:
     matches = [(match, match.group(0)) for match in iter_plugin_root_paths(command)]
     matches += [(match, match.group(1)) for match in iter_relative_script_paths(command)]
     for match, ref in matches:
-        if not any(char in ref.split("}", 1)[-1] for char in _SHELL_EXPANSION):
+        if not any(char in match.group(1) for char in _SHELL_EXPANSION):
             continue
-        if quotable and not wrapping_quote(command, match) and "'" not in ref:
-            if not _command_word(command, match.start()):
-                continue  # an operand: 'path' is literal in bash, sh and PowerShell
-        return ref
+        literal_operand = (
+            quotable
+            and "'" not in ref
+            and not _inside_quotes(command, match.start())
+            and not _command_word(command, match.start())
+        )
+        if not literal_operand:  # 'path' is literal in bash, sh and PowerShell
+            return ref
     return None
+
+
+def _inside_quotes(command: str, index: int) -> bool:
+    """Whether *index* sits inside quotes, where an outer shell layer may expand it."""
+    quote = ""
+    position = 0
+    while position < index:
+        char = command[position]
+        if char == "\\" and quote != "'":
+            position += 2
+            continue
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        position += 1
+    return bool(quote)
 
 
 def _command_word(command: str, start: int) -> bool:
@@ -268,8 +289,8 @@ def _command_word(command: str, start: int) -> bool:
     PowerShell evaluates a quoted program word as a string and runs nothing,
     while bash rejects ``& 'path'``: no single rendering runs in both (#5613).
     """
-    prefix = command[:start].rstrip()
-    return not prefix or prefix[-1] in ";|&\n("
+    prefix = re.sub(r"[ \t]+$", "", command[:start])
+    return not prefix or prefix[-1] in ";|&\r\n("
 
 
 def refused_hook_script(
@@ -336,12 +357,16 @@ def _announce_refusal(
         if notice in notices:
             return
         notices[notice] = True
-    if refusal.ambiguous and _warn_unresolved_roots(command, package_name, event):
-        return  # the cause-specific line names the refused entry
     if refusal.expands:
         message = (
             f"Hook script path in package '{label}' would be expanded by the shell: {detail} "
             f"({event} entry not deployed). {HOOK_SCRIPT_SHELL_EXPANSION.sentence()}"
+        )
+    elif refusal.ambiguous and (residual := _unresolved_root(command)):
+        message = (
+            f"Cannot verify the script path of package '{label}': {detail}. "
+            f"Unresolved plugin-root reference {printable_ascii_text(residual)} "
+            f"({event} entry not deployed). {HOOK_PLUGIN_ROOT_UNRESOLVED.sentence()}"
         )
     elif refusal.ambiguous:
         message = (
@@ -356,15 +381,12 @@ def _announce_refusal(
     _rich_warning(message, symbol="warning")
 
 
-def _warn_unresolved_roots(command: str, package_name: str, event: str) -> bool:
-    """Name a refused entry by its unreadable plugin-root token, when it has one."""
+def _unresolved_root(command: str) -> str | None:
+    """Return the first plugin-root token the parser could not read, if any."""
     normalized = normalize_quoted_plugin_root(command)
     matched = [(*match.span(), "") for match in iter_plugin_root_paths(normalized)]
     residuals = unresolved_plugin_root_references(splice_references(normalized, matched))
-    for residual in residuals[:1]:
-        outcome = f" ({event} entry not deployed)"
-        warn_unresolved_plugin_root(normalized, residual, package_name, outcome)
-    return bool(residuals)
+    return residuals[0] if residuals else None
 
 
 def deployable_hook_document(
