@@ -245,7 +245,10 @@ def preflight_cursor_hooks(
                 (home / ".claude/settings.json", home),
             ]
             for path, root in dict.fromkeys(imports):
-                imported = _existing_hooks(path, root)
+                # The user's own ~/.claude config may be a dotfiles link (#5578);
+                # a project's configs keep the project link policy (A2).
+                follow = user_scope or (root == home and project_root != home)
+                imported = _existing_hooks(path, root, follow)
                 if "claude" in retiring_targets and path == project_root / ".claude/settings.json":
                     imported = _without_retiring_owner(imported, owners)
                 claude_actions.update(
@@ -258,7 +261,7 @@ def preflight_cursor_hooks(
                 )
         if claude_files:
             for path, root in native_paths:
-                existing = _existing_hooks(path, root)
+                existing = _existing_hooks(path, root, user_scope)
                 if "cursor" in retiring_targets and path == cursor_root / "hooks.json":
                     existing = _without_retiring_owner(existing, owners)
                 cursor_actions.update(
