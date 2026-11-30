@@ -7,7 +7,9 @@ entry the other scope's lockfile records, and never deletes the shared file
 while the other scope still records a dependency. The other scope is the one
 the caller did not declare (``TargetProfile.user_scope``, #5587); sharing is
 decided by both scopes' config paths naming the same file, never by the
-project root being HOME alone.
+project root being HOME alone. Ownership is what each scope's lockfile
+records: an entry only the other scope records stays whatever its command
+text says, and a ``targets:`` edit without a reinstall changes nothing.
 """
 
 from __future__ import annotations
@@ -32,6 +34,8 @@ class SharedScopeOwner:
     # renderings of one package apart.
     retiring_user_scope: bool = False
     root_dir: str = ""
+    # The markers the retiring scope records; ``None`` when unknown (unreadable).
+    retiring_markers: frozenset[str] | None = None
 
     def keeps(self, entry: object) -> bool:
         """Whether *entry* is the other scope's and stays when this scope retires (#5595).
@@ -45,6 +49,9 @@ class SharedScopeOwner:
         marker = entry.get("_apm_source") if isinstance(entry, dict) else None
         if marker not in self.markers:
             return False
+        if self.retiring_markers is not None and marker not in self.retiring_markers:
+            # Only the other scope recorded it: its text never decides (#5595 (1)).
+            return True
         form = entry_scope_form(entry, self.root_dir)
         return form is None or form != ("user" if self.retiring_user_scope else "project")
 
@@ -115,14 +122,14 @@ def _read_other_lockfile(lock_root: Path):
     return lockfile_path, lockfile
 
 
-def _lockfile_owner(lock_root: Path) -> SharedScopeOwner:
+def _lockfile_owner(lock_root: Path, root_dir: str = "") -> SharedScopeOwner:
     """Hook markers of every dependency and root-local source the lockfile records."""
     lockfile_path = None
     try:
         lockfile_path, lockfile = _read_other_lockfile(lock_root)
         if lockfile is None:
             return NO_SHARED_OWNER
-        return _markers(lockfile, lock_root)
+        return _markers(lockfile, lock_root, root_dir)
     except Exception:
         from apm_cli.deps.lockfile import get_lockfile_path
 
@@ -148,22 +155,91 @@ def _root_local_markers(manifest_root: Path) -> set[str]:
     return markers
 
 
-def _markers(lockfile, lock_root: Path) -> SharedScopeOwner:
+def _dependency_markers(locked, apm_modules: Path) -> set[str]:
+    """The hook source markers one locked dependency's entries carry."""
     from apm_cli.integration.hook_ownership import dependency_hook_source_marker
 
+    dependency = locked.to_dependency_ref()
+    # Entries written before collision-resistant markers carry the leaf name.
+    return {
+        dependency_hook_source_marker(dependency),
+        dependency.get_install_path(apm_modules).name,
+    }
+
+
+def _under_root(path: str, root_dir: str) -> bool:
+    """Whether a recorded path (HOME-relative, ``~/``-anchored or absolute) lies in *root_dir*."""
+    text = path.replace("\\", "/")
+    if text.startswith("~/"):
+        text = text[2:]
+    elif os.path.isabs(text):
+        for home in (str(Path.home()), os.path.realpath(Path.home())):
+            if text.startswith(home.rstrip("/") + "/"):
+                text = text[len(home.rstrip("/")) + 1 :]
+                break
+    root = root_dir.strip("/")
+    return text == root or text.startswith(root + "/")
+
+
+def _records_target(paths, root_dir: str) -> bool:
+    """Whether recorded *paths* deploy to *root_dir*; no paths at all count (unknown)."""
+    paths = list(paths)
+    return not root_dir or not paths or any(_under_root(path, root_dir) for path in paths)
+
+
+def _markers(lockfile, lock_root: Path, root_dir: str = "") -> SharedScopeOwner:
+    """The scope's recorded markers and file claim for the target rooted at *root_dir*.
+
+    Protection comes from what the lockfile records, never from the manifest's
+    current ``targets:`` (#5595 (2)): a dependency whose recorded paths are all
+    under other target roots owns nothing here.
+    """
     apm_modules = lock_root / "apm_modules"
-    # The scope's own root-local hooks are its entries too (#5595).
+    # The scope's own root-local hooks are its entries too (#5595). The
+    # synthesized root-local self-entry has no dependency marker; these cover it.
     markers: set[str] = _root_local_markers(lock_root)
-    # The synthesized root-local self-entry has no dependency marker; the
-    # root-local markers above cover it (#5595).
-    dependencies = lockfile.get_package_dependencies()
-    for locked in dependencies:
-        dependency = locked.to_dependency_ref()
-        markers.add(dependency_hook_source_marker(dependency))
-        # Entries written before collision-resistant markers carry the leaf name.
-        markers.add(dependency.get_install_path(apm_modules).name)
-    claims = bool(dependencies) or bool(lockfile.local_deployed_files)
+    claims = any(_under_root(path, root_dir) for path in lockfile.local_deployed_files)
+    for locked in lockfile.get_package_dependencies():
+        if not _records_target(locked.deployed_files, root_dir):
+            continue
+        markers |= _dependency_markers(locked, apm_modules)
+        claims = (
+            claims
+            or not root_dir
+            or any(_under_root(path, root_dir) for path in locked.deployed_files)
+        )
     return SharedScopeOwner(frozenset(markers), claims)
+
+
+def note_retiring_dependencies(dependencies, lock_root: Path) -> None:
+    """Remember the markers a command retires before it rewrites its lockfile.
+
+    Prune commits its lockfile before hook reconciliation; the retiring scope
+    still recorded these dependencies when the command began (#5595 (1)).
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("hook_retiring_markers")
+    if memo is None:
+        return
+    apm_modules = lock_root / "apm_modules"
+    for locked in dependencies:
+        for marker in _dependency_markers(locked, apm_modules):
+            memo[marker] = True
+
+
+def _retiring_markers(lock_root: Path) -> frozenset[str] | None:
+    """Every marker the retiring scope records or retired in this command; ``None`` if unknown."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    try:
+        _path, lockfile = _read_other_lockfile(lock_root)
+    except Exception:
+        return None
+    noted = frozenset(invocation_memo("hook_retiring_markers") or ())
+    if lockfile is None:
+        return noted
+    return _markers(lockfile, lock_root).markers | noted
 
 
 def _covered(path: str, claims: frozenset[str]) -> bool:
@@ -211,29 +287,12 @@ def other_scope_owner(target, json_path: Path, *, user_scope: bool) -> SharedSco
     other_config = _other_scope_config(target, json_path, user_scope=user_scope)
     if other_config is None or not _same_file(json_path, other_config):
         return NO_SHARED_OWNER
-    root = _other_scope_root(user_scope=user_scope)
-    if not _declares_target(root, getattr(target, "name", "")):
-        return NO_SHARED_OWNER  # the other scope deploys nothing to this target
-    owner = _lockfile_owner(root)
-    return replace(owner, retiring_user_scope=user_scope, root_dir=getattr(target, "root_dir", ""))
-
-
-def _declares_target(manifest_root: Path, name: str) -> bool:
-    """Whether the other scope may deploy to *name*: false only for an explicit list without it."""
-    from apm_cli.core.scope import manifest_file
-    from apm_cli.models.manifest_targets import ManifestTargetDeclaration
-    from apm_cli.utils.yaml_io import load_yaml
-
-    try:
-        path = manifest_file(manifest_root)
-        declaration = ManifestTargetDeclaration.from_mapping(load_yaml(path), path)
-        restricted = declaration.restriction() is not None
-        declared = declaration.canonical
-    except Exception:
-        return True
-    if not restricted:
-        return True  # auto-detected, legacy all or unreadable targets: protect conservatively
-    return name in declared
+    root_dir = getattr(target, "root_dir", "")
+    owner = _lockfile_owner(_other_scope_root(user_scope=user_scope), root_dir)
+    retiring = _retiring_markers(_other_scope_root(user_scope=not user_scope))
+    return replace(
+        owner, retiring_user_scope=user_scope, root_dir=root_dir, retiring_markers=retiring
+    )
 
 
 def retirement_keep(target, json_path: Path, markers: frozenset[str]):

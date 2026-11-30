@@ -83,6 +83,22 @@ def _orphan_decision(
     )
 
 
+def _drop_pruned_rows(lockfile: LockFile, pruned_keys, project_root: Path) -> None:
+    """Drop the pruned rows, noting their hook markers first (#5595).
+
+    Hook reconciliation runs after the lock commit; a config shared with the
+    other install scope still tells this scope's retired entries apart.
+    """
+    from ..integration.hook_shared_scope import note_retiring_dependencies
+
+    note_retiring_dependencies(
+        [lockfile.dependencies[key] for key in pruned_keys if key in lockfile.dependencies],
+        project_root,
+    )
+    for dep_key in pruned_keys:
+        lockfile.dependencies.pop(dep_key, None)
+
+
 def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger) -> bool:
     """Refuse before any change when a merged hook config prune would rewrite is linked (#5587).
 
@@ -558,8 +574,7 @@ def prune(ctx, dry_run):
                         "manually if it is no longer needed."
                     )
 
-            for dep_key in pruned_keys:
-                lockfile.dependencies.pop(dep_key, None)
+            _drop_pruned_rows(lockfile, pruned_keys, project_root)
             _reparent_survivors(lockfile, decision)
             lockfile.retire_local_staging([*removed_packages, *absent_staging])
             DeploymentLedgerCodec.apply_to_lockfile(reconciled.ledger, lockfile)

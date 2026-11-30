@@ -7,7 +7,7 @@ entries that scope's lockfile owns; the other scope's entries, its manifest and
 lockfile stay byte-identical, and the shared file is never deleted while the
 other scope still has entries in it (source: #5595 apm-scope:v1 record).
 CELL: OP=uninstall|prune|install-orphan SRC=local PRIM=hook(merged) SCOPE=project@HOME x user
-ORDER=project-first|user-first TGT=claude
+ORDER=project-first|user-first TGT=claude|codex|gemini|cursor|antigravity
 """
 
 from __future__ import annotations
@@ -375,3 +375,159 @@ def test_other_scope_targeting_elsewhere_protects_nothing_here(
     assert result.returncode == 0, result.stdout + result.stderr
     assert shared.entries("pkga") == [] and shared.owned("pkga") == []
     assert shared.scope_state(user=True) == user_before
+
+
+# -- #5595 amended record (7295155713): ownership comes from the recording scope ----------
+
+
+def _inline_package(root: Path, name: str, command: str) -> None:
+    write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\n")
+    hooks = {
+        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}]
+    }
+    write(root / ".apm" / "hooks" / f"{name}.json", json.dumps({"hooks": hooks}))
+
+
+def _runs(config: Path, needle: str) -> bool:
+    return config.exists() and needle in config.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("order", _ORDERS)
+def test_a_user_hook_naming_the_project_dir_stays_a_user_entry(
+    tmp_path: Path, apm_binary_path: Path, order: str
+) -> None:
+    """(1) A -g hook whose command mentions CLAUDE_PROJECT_DIR is kept by a HOME uninstall
+    and removed by the user-scope uninstall: its text never decides its scope."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    pkgg = shared.world.isolated.package_root / "pkgg"
+    _inline_package(pkgg, "pkgg", 'echo "$CLAUDE_PROJECT_DIR" > /dev/null # pkgg-marker')
+    shared._manifest(shared.user_dir, "user", pkgg)
+    shared.install(order)
+    assert _runs(shared.config, "pkgg-marker"), "pkgg's -g entry was not deployed"
+    user_before = shared.scope_state(user=True)
+
+    shared.apm("uninstall", str(shared.pkga))
+
+    assert _runs(shared.config, "pkgg-marker"), "a HOME uninstall deleted the -g entry"
+    assert shared.entries("pkga") == []
+    assert shared.scope_state(user=True) == user_before
+
+    shared.apm("uninstall", "-g", str(pkgg))
+
+    assert not _runs(shared.config, "pkgg-marker"), "the -g uninstall left its own entry"
+
+
+@pytest.mark.parametrize("command", ["uninstall", "prune"])
+def test_a_targets_edit_without_reinstall_keeps_the_other_scopes_entries(
+    tmp_path: Path, apm_binary_path: Path, command: str
+) -> None:
+    """(2) -g's manifest stops naming claude but was not reinstalled: its recorded Claude
+    entry still belongs to -g, so a HOME uninstall or prune keeps it."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.install("project-first")
+    entries, owned = shared.entries("pkgb"), shared.owned("pkgb")
+    assert entries and owned
+    manifest = shared.user_dir / "apm.yml"
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8").replace("- claude", "- codex"), encoding="utf-8"
+    )
+    user_before = shared.scope_state(user=True)
+
+    if command == "uninstall":
+        shared.apm("uninstall", str(shared.pkga))
+    else:
+        shared.drop_from_manifest(user=False)
+        shared.apm("prune")
+
+    assert shared.entries("pkga") == []
+    _assert_other_scope_kept(
+        shared, kept="pkgb", before=user_before, entries=entries, owned=owned, user=True
+    )
+
+
+_PRUNE_TARGETS = sorted(
+    name for name in _MERGE_HOOK_TARGETS if name in {"codex", "gemini", "cursor", "antigravity"}
+)
+
+
+@pytest.mark.parametrize("user", [False, True], ids=["project-prune", "user-orphan-install"])
+@pytest.mark.parametrize("target", _PRUNE_TARGETS)
+def test_prune_keeps_the_other_scopes_entries_on_every_merged_target(
+    tmp_path: Path, apm_binary_path: Path, target: str, user: bool
+) -> None:
+    """(3) Removing one scope's package keeps the other scope's entry on each merged target,
+    whether both scopes share the config file or not."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home, user_dir = world.isolated.home, world.isolated.config_root
+    packages = {name: world.isolated.package_root / name for name in ("pkga", "pkgb")}
+    for name, root in packages.items():
+        _inline_package(root, name, f"echo {name}-marker")
+    profile = KNOWN_TARGETS[target]
+    config_name = _MERGE_HOOK_TARGETS[target].config_filename
+    project_config = home / profile.root_dir / config_name
+    user_config = home / profile.for_scope(user_scope=True).root_dir / config_name
+    for config in (project_config, user_config):
+        config.parent.mkdir(parents=True, exist_ok=True)
+
+    def manifest(directory: Path, name: str, package: Path | None) -> None:
+        deps = [str(package)] if package else []
+        dump_yaml(
+            {
+                "name": name,
+                "version": "1.0.0",
+                "targets": [target],
+                "dependencies": {"apm": deps},
+                "executables": {"allow": {dep: {"hooks": True} for dep in deps}},
+            },
+            directory / "apm.yml",
+        )
+
+    manifest(home, "home", packages["pkga"])
+    manifest(user_dir, "user", packages["pkgb"])
+    world.apm("install", cwd=home)
+    world.apm("install", "-g", cwd=home)
+    assert _runs(project_config, "pkga-marker") and _runs(user_config, "pkgb-marker")
+    gone, kept, kept_config = (
+        ("pkgb", "pkga", project_config) if user else ("pkga", "pkgb", user_config)
+    )
+    kept_bytes = kept_config.read_bytes()
+
+    if user:
+        manifest(user_dir, "user", None)
+        world.apm("install", "-g", cwd=home)
+    else:
+        manifest(home, "home", None)
+        world.apm("prune", cwd=home)
+
+    assert _runs(kept_config, f"{kept}-marker"), f"{target}: the other scope's entry was removed"
+    assert not _runs(project_config, f"{gone}-marker") and not _runs(
+        user_config, f"{gone}-marker"
+    ), f"{target}: the pruned scope left its entry"
+    if project_config != user_config:
+        assert kept_config.read_bytes() == kept_bytes, f"{target}: the other scope's file changed"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize("target", _PRUNE_TARGETS)
+def test_a_no_op_prune_ignores_a_link_apm_never_wrote(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """A linked hook config with no APM entry is not refused by a prune that has nothing to do."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    profile = KNOWN_TARGETS[target]
+    config = world.project / profile.root_dir / _MERGE_HOOK_TARGETS[target].config_filename
+    config.parent.mkdir(parents=True, exist_ok=True)
+    real = tmp_path / "dotfiles" / config.name
+    write(real, '{"hooks": {}}\n')
+    os.symlink(real, config)
+    dump_yaml(
+        {"name": "proj", "version": "1.0.0", "targets": [target], "dependencies": {"apm": []}},
+        world.project / "apm.yml",
+    )
+    pointer, before = os.readlink(config), real.read_bytes()
+
+    result = world.apm("prune", expect=None)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert config.is_symlink() and os.readlink(config) == pointer
+    assert real.read_bytes() == before
