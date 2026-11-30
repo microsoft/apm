@@ -705,7 +705,8 @@ def test_GA_same_host_redirect_on_listing(tmp_path, host_key, status, kind, acce
     if host_key == "ado":
         extra["remote_aliases"] = {"adoorg/proj/_git/rules": repo}
     res = s.run(INSTALL, tokens=True, auth_ok=False, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, env_extra=env,
-                git_fault={repo: status + "same"}, server_password=ENV_TOKEN, **extra)
+                git_fault={repo: status + "same"}, server_password=ENV_TOKEN,
+                server_username="oauth2" if host_key == "gitlab" else "x-access-token", **extra)
     rows = [r for r in res.rows() if r.get("repo_url")]
     hits = [h for h in getattr(res, "status_hits", [])]
     print("EVIDENCE " + json.dumps({"cell": f"GAsamehost-{host_key}-{status}-{kind}-{access}", "exit": res.rc,
