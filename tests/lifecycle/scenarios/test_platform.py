@@ -357,6 +357,14 @@ def _modes(root: Path) -> dict[str, int]:
     }
 
 
+def _bytes(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
+
+
 def _grant_owner(root: Path) -> None:
     """Restore owner access below *root*, entering each directory before its children."""
     if root.is_symlink() or not root.exists():
@@ -419,21 +427,38 @@ def test_read_only_local_source_installs_reinstalls_and_uninstalls(lifecycle_wor
         _grant_owner(scenario.manifest_root / "apm_modules")
 
 
+_HELD_LINK_CELLS = [
+    *(
+        ("project", op, parent_mode, link)
+        for op in ("reinstall", "uninstall")
+        for parent_mode in ("read-only", "unsearchable")
+        for link in ("to-file", "to-dir")
+    ),
+    # S113: -g writes may go through a user-owned link, but a followed link is never a
+    # deletion root at any scope; prune has no user scope.
+    ("user", "uninstall", "read-only", "to-dir"),
+    ("user", "uninstall", "read-only", "to-file"),
+    ("project", "prune", "read-only", "to-dir"),
+]
+
+
 @pytest.mark.skipif(
     sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
     reason="POSIX mode bits do not bind root, and Windows symlinks need a privilege",
 )
-@pytest.mark.parametrize("link", ("to-file", "to-dir"))
-@pytest.mark.parametrize("parent_mode", ("read-only", "unsearchable"))
-@pytest.mark.parametrize("op", ("reinstall", "uninstall"))
+@pytest.mark.parametrize(
+    ("scope", "op", "parent_mode", "link"),
+    _HELD_LINK_CELLS,
+    ids=["-".join(cell) for cell in _HELD_LINK_CELLS],
+)
 def test_a_link_in_a_read_only_directory_of_the_copy_is_removed(
-    lifecycle_world, op, parent_mode, link
+    lifecycle_world, scope, op, parent_mode, link
 ) -> None:
     """#5568: replacing or removing a copy whose read-only directory holds a link removes
     the link itself; its target outside apm_modules stays byte- and mode-identical."""
     name = "p-held-link"
     source = _skill_package(lifecycle_world, name)
-    scenario = Scenario(lifecycle_world, {name: str(source)}, kinds={name: ["skill"]})
+    scenario = Scenario(lifecycle_world, {name: str(source)}, kinds={name: ["skill"]}, scope=scope)
     copy = scenario.manifest_root / "apm_modules" / "_local" / source.name
     outside = lifecycle_world.root / "link-targets"
     (outside / "dir").mkdir(parents=True)
@@ -442,7 +467,7 @@ def test_a_link_in_a_read_only_directory_of_the_copy_is_removed(
     target.write_text("outside apm_modules\n", encoding="ascii")
     target.chmod(stat.S_IRUSR)
     (outside / "dir").chmod(stat.S_IRUSR | stat.S_IXUSR)
-    target_state = _modes(outside), target.read_bytes(), os.stat(target)
+    target_state = _modes(outside), _bytes(outside), os.stat(target)
     try:
         scenario.run(["install", name])
         held = copy / "held"
@@ -456,6 +481,10 @@ def test_a_link_in_a_read_only_directory_of_the_copy_is_removed(
         if op == "reinstall":
             step = scenario.run("install")  # re-materializes every local copy
             assert (copy / "apm.yml").is_file(), step.output
+        elif op == "prune":
+            scenario.drop_from_manifest(name)
+            step = scenario.run("prune")
+            assert not os.path.lexists(copy), sorted(_modes(copy))
         else:
             step = scenario.run(["uninstall", name])
             assert not os.path.lexists(copy), sorted(_modes(copy))
@@ -467,7 +496,7 @@ def test_a_link_in_a_read_only_directory_of_the_copy_is_removed(
         assert "cleanup is incomplete" not in step.output, step.output
         modes, data, info = target_state
         assert _modes(outside) == modes, "a link target outside apm_modules changed mode"
-        assert target.read_bytes() == data
+        assert _bytes(outside) == data, "a link target outside apm_modules changed bytes"
         assert os.stat(target).st_mtime_ns == info.st_mtime_ns, "the link target was written"
         scenario.assert_deployed()
         scenario.finish()
