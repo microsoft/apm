@@ -1,6 +1,6 @@
 name: QL fail-before
 
-# QL VF2 AUD(A) probe (never merged): #5598 67d15668 merged with #5601 ed3b54fa; mutant drops strict_user_links.
+# QL VF2 AUD(A) probe (never merged): #5598 67d15668 merged with #5601 ed3b54fa; per-use strict_user_links mutants.
 on:
   push:
     branches: ['ql-fb/**']
@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        v: [merged, merged-no-strict-user-links]
+        v: [mut-decorator-only, mut-rebinding-only]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,14 +32,13 @@ jobs:
           APM_E2E_TESTS: "1"
         run: |
           export APM_BINARY_PATH="$GITHUB_WORKSPACE/.venv/bin/apm"
-          if [ "$V" = merged-no-strict-user-links ]; then
-            python - <<'PY'
-          import pathlib;p=pathlib.Path("src/apm_cli/utils/file_ops.py");s=p.read_text()
+          python - "$V" <<'PY'
+          import pathlib,sys;p=pathlib.Path("src/apm_cli/utils/file_ops.py");s=p.read_text()
           a="@strict_user_links\n";b="_on_readonly_retry = strict_user_links(_on_readonly_retry)\n"
-          assert s.count(a)==1 and s.count(b)==1;p.write_text(s.replace(a,"").replace(b,""))
+          assert s.count(a)==1 and s.count(b)==1
+          p.write_text(s.replace(a,"") if sys.argv[1]=="mut-decorator-only" else s.replace(b,""))
           PY
-            git diff --stat
-          fi
+          git diff --stat
           set +e
           uv run --frozen --no-sync python -m pytest -p no:cacheprovider -q -rfEx -n 4 --dist loadgroup \
             "tests/unit/utils/test_user_link_policy.py::test_tree_removal_leaves_a_user_links_target_untouched" \
