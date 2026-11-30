@@ -355,7 +355,10 @@ def _clean_toml_mcp_config(
         return 0
     try:
         config = parse_user_toml(
-            config_path.read_text(encoding="utf-8"), config_path, shown=_shown(config_path, label)
+            config_path.read_text(encoding="utf-8"),
+            config_path,
+            shown=_shown(config_path, label),
+            tables=("mcp_servers",),
         )
         servers = config.get("mcp_servers", {})
         if not isinstance(servers, MutableMapping):

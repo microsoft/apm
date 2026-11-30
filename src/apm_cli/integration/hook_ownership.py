@@ -248,7 +248,8 @@ def read_cleanup_hook_configs(
     # A user-scope link was resolved by user_link_target: the file read is never
     # a link, FIFO or device, so a special target raises instead of blocking.
     config = user_link_target(json_path, root, user_scope=user_scope)
-    shown = display_path(json_path, root)
+    # A user-scope config is named by its full path, never relative to a harness root.
+    shown = display_path(json_path, root if project else None)
     return read_hook_object(config, regular_only=True, shown=shown), sidecar
 
 
@@ -350,7 +351,7 @@ def read_merged_hook_config(json_path: Path, project_root: Path, *, user_scope: 
         return {}
     with open(json_path, "rb") as handle:
         raw = handle.read()
-    shown = display_path(json_path, project_root)
+    shown = display_path(json_path, None if user_scope else project_root)
     text = decode_user_config(raw, json_path, kind="JSON", shown=shown)
     return parse_user_json(text, json_path, shown=shown, require_object=True)
 

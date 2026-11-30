@@ -22,6 +22,10 @@ if TYPE_CHECKING:
     from apm_cli.models.apm_package import PackageInfo
 
 
+class HookConfigRefusal(HookContractError):
+    """The user's merged hook config itself cannot be used; its message is the whole remedy."""
+
+
 def _read_config(path: Path, root: Path) -> dict[str, Any]:
     """Read existing config without following links or replacing malformed content."""
     ensure_path_within(path, root)
@@ -31,19 +35,30 @@ def _read_config(path: Path, root: Path) -> dict[str, Any]:
         return {}
     from apm_cli.integration.user_config_reader import (
         UnparseableUserConfigError,
+        decode_user_config,
         display_path,
-        read_user_json,
+        parse_user_json,
     )
+    from apm_cli.utils.path_security import open_regular_file
 
+    shown = display_path(path, root)
     try:
-        data = read_user_json(path, shown=display_path(path, root), require_object=True)
+        # Never blocks and never reads a directory, FIFO or device (#5596).
+        with open_regular_file(path) as handle:
+            raw = handle.read()
+    except OSError as exc:
+        reason = (exc.strerror or str(exc)).lower()
+        raise HookConfigRefusal(
+            f"Refusing to change {printable_ascii_text(str(path))}: it is not a readable "
+            f"regular file ({printable_ascii_text(reason)}). APM left it unchanged. "
+            "Remove it or replace it with a regular JSON file, then run the command again"
+        ) from exc
+    try:
+        text = decode_user_config(raw, path, kind="JSON", shown=shown)
+        data = parse_user_json(text, path, shown=shown, require_object=True)
     except UnparseableUserConfigError as exc:
         # Named with the parse position; the file keeps its bytes (#5596).
-        raise HookContractError(str(exc)) from None
-    except (OSError, ValueError) as exc:
-        raise HookContractError(
-            f"cannot read hook configuration {printable_ascii_text(path.name)}"
-        ) from exc
+        raise HookConfigRefusal(str(exc).rstrip(".")) from None
     if not isinstance(data, dict):
         raise HookContractError("hook configuration must be a JSON object")
     return data
@@ -249,6 +264,11 @@ def preflight_cursor_hooks(
                 "Select one hook target per dependency; existing Claude hooks can use "
                 "Cursor's third-party import instead. No import setting was changed"
             )
+    except HookConfigRefusal as exc:
+        # The refusal already names the file and its remedy.
+        raise HookContractError(
+            f"Cannot install hooks for {printable_ascii_text(package_name)}: {exc}."
+        ) from exc
     except HookContractError as exc:
         raise HookContractError(
             f"Cannot install hooks for {printable_ascii_text(package_name)}: "

@@ -252,9 +252,10 @@ def test_user_scope_merge_refuses_an_unparseable_hook_config(
 
     result = world.apm("install", "-g", cwd=home, expect=None)
 
-    text = _text(result)
+    text, compact = _text(result), _compact(result)
     assert result.returncode == 1, text
-    assert text.count("Refusing to change .claude/settings.json: it is not valid JSON") == 1, text
+    # Named by its full path, never relative to a harness root.
+    assert compact.count(f"Refusingtochange{settings}:itisnotvalidJSON") == 1, text
     assert "line 4 column 1" in text and "Traceback" not in text, text
     assert _user_state(home, config_root) == before, text
 
@@ -416,3 +417,59 @@ def test_user_scope_codex_toml_refusal_is_one_line_without_a_none_tail(
     assert f"Refusingtochange{config}:itisnotvalidTOML(line3" in compact, _text(result)
     assert "NoneType" not in compact and "Traceback" not in compact, _text(result)
     assert config.read_text(encoding="utf-8") == _CODEX_BROKEN
+
+
+def test_cursor_hook_config_directory_is_refused_by_full_path(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A .cursor/hooks.json directory is named by full path with its own remedy."""
+    world = _hook_world(tmp_path, apm_binary_path, "cursor")
+    config = world.project / ".cursor" / "hooks.json"
+    config.mkdir()
+    before = tree_digest(world.project)
+
+    result = world.apm("install", expect=None)
+
+    text, compact = _text(result), _compact(result)
+    assert result.returncode == 1, text
+    assert f"Refusingtochange{config}:itisnotareadableregularfile" in compact, text
+    assert "Removeitorreplaceitwitharegular" in compact, text
+    assert "Cursor-native" not in text and "Traceback" not in text, text
+    assert config.is_dir() and tree_digest(world.project) == before
+
+
+def test_codex_mcp_servers_scalar_is_refused_by_name(tmp_path: Path, apm_binary_path: Path) -> None:
+    """`mcp_servers = 5` is refused by name, with no internal error text."""
+    world = _mcp_world(tmp_path, apm_binary_path, "codex")
+    config = world.project / ".codex" / "config.toml"
+    config.parent.mkdir(parents=True)
+    content = 'model = "gpt-5"\nmcp_servers = 5\n'
+    config.write_text(content, encoding="utf-8")
+    before = tree_digest(world.project)
+
+    result = world.apm("install", expect=None)
+
+    _assert_refused(result, ".codex/config.toml", "key mcp_servers: must be a table", before, world)
+    text = _text(result)
+    assert "Integer" not in text and "item access" not in text, text
+    assert config.read_text(encoding="utf-8") == content
+
+
+def test_dropped_target_cleanup_refuses_an_unparseable_hook_config(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Dropping claude from targets never rewrites a broken settings.json and exits 1."""
+    world = _hook_world(tmp_path, apm_binary_path, "claude")
+    world.apm("install")
+    settings = world.project / ".claude" / "settings.json"
+    broken = settings.read_text(encoding="utf-8").rstrip().rstrip("}").rstrip() + ",\n}\n"
+    settings.write_text(broken, encoding="utf-8")
+    (world.project / ".codex").mkdir()
+    _hook_manifest(world, "codex", ["h"])
+
+    result = world.apm("install", expect=None)
+
+    text = _text(result)
+    assert result.returncode == 1, text
+    assert "Refusing to change .claude/settings.json: it is not valid JSON (line" in text, text
+    assert settings.read_text(encoding="utf-8") == broken

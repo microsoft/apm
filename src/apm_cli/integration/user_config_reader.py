@@ -181,13 +181,21 @@ def render_user_json(data: Any, *, indent: int | None = 2, trailing_newline: boo
     return getattr(data, "bom", "") + rendered
 
 
-def parse_user_toml(text: str, path: Path, *, shown: str | None = None):
-    """Parse the text of a user-owned TOML config, or refuse it by name."""
+def parse_user_toml(
+    text: str, path: Path, *, shown: str | None = None, tables: tuple[str, ...] = ()
+):
+    """Parse the text of a user-owned TOML config, or refuse it by name.
+
+    Each key in *tables* that is present must hold a table: merging into a
+    scalar would fail with an internal error instead of naming the file.
+    """
+    from collections.abc import MutableMapping
+
     import tomlkit
     from tomlkit.exceptions import ParseError
 
     try:
-        return tomlkit.parse(text)
+        document = tomlkit.parse(text)
     except ParseError as exc:
         raise UnparseableUserConfigError(
             shown or str(path),
@@ -195,3 +203,16 @@ def parse_user_toml(text: str, path: Path, *, shown: str | None = None):
             f"line {exc.line} column {exc.col}",
             str(exc).split(" at line ", 1)[0],
         ) from None
+    for key in tables:
+        value = document.get(key)
+        if value is not None and not isinstance(value, MutableMapping):
+            kind = {bool: "a boolean", str: "a string", int: "a number", float: "a number"}
+            found = next((v for t, v in kind.items() if isinstance(value, t)), "an array")
+            raise UnparseableUserConfigError(
+                shown or str(path),
+                "TOML",
+                f"key {key}",
+                f"must be a table, found {found}",
+                expected="a usable config",
+            )
+    return document

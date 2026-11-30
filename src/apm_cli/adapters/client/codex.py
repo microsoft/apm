@@ -370,7 +370,7 @@ class CodexClientAdapter(MCPClientAdapter):
             with open(path, encoding="utf-8") as config_file:
                 text = config_file.read()
             shown = display_path(path, None if self.user_scope else self.project_root)
-            return parse_user_toml(text, path, shown=shown)
+            return parse_user_toml(text, path, shown=shown, tables=("mcp_servers",))
         except (UnparseableUserConfigError, TOMLKitError, UnicodeDecodeError) as exc:
             _log.debug("Failed to parse Codex config at %s", config_path, exc_info=True)
             next_step = (

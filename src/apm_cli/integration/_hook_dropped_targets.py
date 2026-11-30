@@ -78,7 +78,7 @@ def reconcile_dropped_targets(
                 _reconcile_sidecar_only_orphan(sidecar_path, stats)
             continue
 
-        errors_before = stats["errors"]
+        errors_before, refused_before = stats["errors"], len(stats.get("refusals", []))
         _hi.HookIntegrator._clean_apm_entries_from_json(
             json_path,
             stats,
@@ -89,7 +89,8 @@ def reconcile_dropped_targets(
             user_scope=target_user_scope(scoped),
             shared=other_scope_owner(scoped, json_path, user_scope=target_user_scope(scoped)),
         )
-        if stats["errors"] > errors_before:
+        refused = len(stats.get("refusals", [])) > refused_before
+        if stats["errors"] > errors_before and not refused:
             _rich_warning(
                 f"Hook config {json_path} is unreadable or malformed; left "
                 f"unmodified. {HOOK_CONFIG_UNREADABLE.sentence()}"
