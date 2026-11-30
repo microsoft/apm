@@ -1560,3 +1560,34 @@ def test_gitlab_refusal_with_a_failed_listing_fails_at_lock_write(status: int) -
     with pytest.raises(RuntimeError, match=rf"acme/loose-prompts.*HTTP {status}") as error:
         refuse_throttle_unresolved_rows(ctx)
     assert "APM_GITHUB_AUTH_FIRST" not in str(error.value)
+
+
+def test_cross_host_listing_refusal_reaches_the_user_in_full() -> None:
+    """A throttle-fallback listing moved to another host: the error carries the whole
+    refusal line (both hosts and the remedy), never a truncated git error."""
+    other = "mirror-" + "x" * 40 + ".example"
+    noise = "fatal: " + "n" * 400 + " The requested URL returned error: 302"
+    resolver, _manager = _resolver()
+    with (
+        patch.dict(os.environ, {"APM_GITHUB_AUTH_FIRST": "1"}, clear=True),
+        _patch_get(return_value=_response(429)),
+        patch(
+            "apm_cli.utils.git_env._git_remote_refs_once",
+            return_value=_ls_remote(returncode=128, stderr=noise),
+        ),
+        patch(
+            "apm_cli.utils.git_credential_origin._git_redirect_target",
+            return_value=(
+                "https://github.com/acme/widgets/info/refs",
+                f"https://{other}/acme/widgets.git/info/refs",
+            ),
+        ),
+        pytest.raises(CommitResolutionThrottledError) as error,
+    ):
+        GitHubPackageDownloader(auth_resolver=resolver)._resolve_commit_sha_for_ref(_dep(), "main")
+
+    assert (
+        f"[x] github.com redirected to {other}; credentials are not sent across hosts. "
+        "Pin the dependency to the repository's final URL."
+    ) in str(error.value)
+    assert _SECRET not in str(error.value)

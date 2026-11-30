@@ -283,9 +283,14 @@ def _listed_commit(dep_ref: DependencyReference, ref: str, listed: list[RemoteRe
 
 def _diagnostic_reason(exc: BaseException) -> str:
     """One sanitized line for an error message: no token, no URL userinfo."""
+    from ..utils.git_credential_origin import refusal_in
     from ..utils.git_env import redact_git_diagnostic
 
     text = " ".join(redact_git_diagnostic(str(exc) or type(exc).__name__).split())
+    # A cross-host refusal names both hosts and the remedy: shown whole.
+    refusal = refusal_in(text)
+    if refusal:
+        return refusal
     return text if len(text) <= 300 else f"{text[:297]}..."
 
 
