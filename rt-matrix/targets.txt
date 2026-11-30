@@ -1,4 +1,2 @@
 # label  commit-sha  suites
-nd5606 fa81753c2391b269ee12345d6f050762a46f8de2 nd
-nd-a0b7 a0b7e9c3ad0979b718376c2777481dd915d14bbe nd
-nd-main 45a49d9cf4badde0537f5f1e9a565b46025bb19e nd
+nd5606-fold 1ab548d763148b2b81ded4cac8b96ab879aa59da nd
