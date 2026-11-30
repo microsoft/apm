@@ -66,3 +66,14 @@ def test_memo_never_shares_anonymous_and_authenticated_listings() -> None:
     assert _reuse_state((None, None)) == "reuse:anonymous"
     assert _reuse_state(("t", ctx)) == "reuse:GITLAB_TOKEN"
     assert "baseline" not in {_reuse_state((None, None)), _reuse_state(("t", ctx))}
+
+
+def test_unresolved_key_keeps_case_on_a_case_sensitive_host() -> None:
+    """Case-distinct repositories on a case-sensitive host never share a key."""
+    from apm_cli.deps.git_reference_resolver import throttle_repository_key
+
+    upper = DependencyReference(repo_url="Team/Rules", host="git.example.com")
+    lower = DependencyReference(repo_url="team/rules", host="git.example.com")
+    github = DependencyReference(repo_url="Team/Rules", host="github.com")
+    assert throttle_repository_key(upper) != throttle_repository_key(lower)
+    assert throttle_repository_key(github) == ("github.com", "team/rules")

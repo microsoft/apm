@@ -128,7 +128,13 @@ def throttle_repository_key(dep_ref: DependencyReference) -> tuple[str, str]:
     host = (dep_ref.host or default_host() or "").lower()
     if dep_ref.port:
         host = f"{host}:{dep_ref.port}"
-    return host, str(dep_ref.repo_url or "").lower().removesuffix(".git")
+    try:
+        # Host-specific normalization: case-distinct repositories on a
+        # case-sensitive host keep distinct keys.
+        repo = dep_ref.canonical_repo_url or ""
+    except Exception:
+        repo = str(dep_ref.repo_url or "")
+    return host, str(repo).removesuffix(".git")
 
 
 def _throttle_fallback_names(ref: str, *, declared: bool) -> tuple[str, ...]:
@@ -704,10 +710,14 @@ class GitReferenceResolver:
 
         def _request(token: str | None, _git_env: dict[str, str]) -> str | None:
             attempts.append((token, auth_first_ctx[0] if auth_first_ctx else None))
-            headers: dict[str, str] = {"Accept": "application/vnd.github.sha"}
             from ..core.auth import AuthResolver
 
-            headers.update(AuthResolver.github_rest_headers(token))
+            if backend.kind == "gitlab":
+                headers: dict[str, str] = {"Accept": "application/json"}
+                headers.update(AuthResolver.gitlab_rest_headers(token))
+            else:
+                headers = {"Accept": "application/vnd.github.sha"}
+                headers.update(AuthResolver.github_rest_headers(token))
             response = host._resilient_get(
                 api_url,
                 headers=headers,
@@ -761,6 +771,10 @@ class GitReferenceResolver:
             )
         except Exception as exc:
             cause = _indeterminate_cause(exc, target_host)
+            if cause is None and not dep_ref.reference and getattr(exc, "status_code", None) == 404:
+                # The default branch is not ``main`` (for example ``master``):
+                # the listing names the branch the file download falls back to.
+                cause = f"{target_host} has no commit for the default branch; check the repository"
             if cause is None:
                 return None
             # No usable API answer: the host's own listing, with the

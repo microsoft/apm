@@ -255,6 +255,7 @@ def test_update_that_cannot_resolve_keeps_the_good_row(lifecycle_world, failure:
         _break_ls_remote(world)
     else:
         world.services.script(API_HOST, f"/repos/{SLUG}/commits", 500)
+        _break_ls_remote(world)
 
     result = _refresh_lock(world)
 

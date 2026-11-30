@@ -115,7 +115,10 @@ def _assert_requests(
     assert calls, "no request reached the GitHub API"
     for call in calls:
         assert urlparse(call.args[0]).hostname in hosts
-    sent = ["Authorization" in (call.kwargs.get("headers") or {}) for call in calls]
+    sent = [
+        bool({"Authorization", "PRIVATE-TOKEN"} & set(call.kwargs.get("headers") or {}))
+        for call in calls
+    ]
     if authorized is None:
         assert sent[0] is False and True in sent, sent
     else:
@@ -407,7 +410,11 @@ def test_throttled_abbreviated_commit_cannot_expand_and_raises() -> None:
 
 
 def test_non_throttle_failure_keeps_the_existing_none_outcome() -> None:
-    """A REST 404 is unchanged: no ls-remote fallback, no new error."""
+    """A REST 404 for a declared ref is unchanged: no ls-remote fallback, no new error.
+
+    R63 (Copilot review, #5591): an undeclared ref's 404 now lists the default
+    branch; see test_undeclared_default_branch_404_resolves_master_through_the_listing.
+    """
     resolver, _manager = _resolver()
 
     def get(url: str, **kwargs: object) -> MagicMock:
@@ -419,7 +426,7 @@ def test_non_throttle_failure_keeps_the_existing_none_outcome() -> None:
         patch("apm_cli.utils.git_env.git_remote_refs") as ls_remote,
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
-        assert downloader._resolve_commit_sha_for_ref(_dep(), "main") is None
+        assert downloader._resolve_commit_sha_for_ref(_dep("v1"), "heads/v1") is None
 
     ls_remote.assert_not_called()
     _assert_requests(captured, authorized=None)
@@ -553,25 +560,57 @@ def test_indeterminate_commits_failure_is_recorded_for_the_lock_guard(response) 
     with (
         patch.dict(os.environ, {}, clear=True),
         patch("requests.get", return_value=response) as get,
+        patch(
+            "apm_cli.utils.git_env.git_remote_refs",
+            return_value=_ls_remote(returncode=128, stderr="fatal: unable to access"),
+        ) as ls_remote,
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
         assert downloader._resolve_commit_sha_for_ref(_dep(), "main") is None
         assert set(downloader.unresolved_commit_repositories()) == {("github.com", "acme/widgets")}
+    assert ls_remote.call_count == 1
 
     _assert_requests(get, authorized=False)
 
 
-def test_not_found_is_not_recorded() -> None:
-    """A 404 is an answer (the existing ``None`` contract), not an indeterminate failure."""
+def test_not_found_is_not_recorded_for_a_declared_ref() -> None:
+    """A 404 for a declared ref is an answer (the existing ``None`` contract)."""
     resolver, _manager = _resolver()
     with (
         patch.dict(os.environ, {}, clear=True),
         patch("requests.get", return_value=_response(404)) as get,
+        patch("apm_cli.utils.git_env.git_remote_refs") as ls_remote,
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
-        assert downloader._resolve_commit_sha_for_ref(_dep(), "main") is None
+        assert downloader._resolve_commit_sha_for_ref(_dep("v1"), "heads/v1") is None
         assert not downloader.unresolved_commit_repositories()
 
+    ls_remote.assert_not_called()
+    _assert_requests(get, authorized=None)
+
+
+@pytest.mark.parametrize(("listing", "resolved"), (("master", _SHA), ("none", None)))
+def test_undeclared_default_branch_404_resolves_master_through_the_listing(
+    listing, resolved
+) -> None:
+    """A repository whose default branch is not ``main`` locks the listed ``master``."""
+    resolver, _manager = _resolver()
+    listed = (
+        _ls_remote(f"{_SHA}\trefs/heads/master\n")
+        if listing == "master"
+        else _ls_remote(f"{_SHA}\trefs/heads/trunk\n")
+    )
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("requests.get", return_value=_response(404)) as get,
+        patch("apm_cli.utils.git_env.git_remote_refs", return_value=listed) as ls_remote,
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        assert downloader._resolve_commit_sha_for_ref(_dep(), "main") == resolved
+        unresolved = dict(downloader.unresolved_commit_repositories())
+
+    assert ls_remote.call_count == 1
+    assert bool(unresolved) is (resolved is None)
     _assert_requests(get, authorized=None)
 
 
@@ -1077,3 +1116,22 @@ def test_reuse_listing_triggers_no_new_credential_resolution(throttle) -> None:
     assert manager.resolve_credential_from_git.call_count == 0
     assert ls_remote.call_count == 1
     _assert_requests(get, authorized=True)
+
+
+def test_gitlab_commits_lookup_sends_the_gitlab_token_header() -> None:
+    """A private GitLab lookup authenticates with ``PRIVATE-TOKEN``, not GitHub's header."""
+    resolver, _manager = _resolver()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch(
+            "requests.get",
+            return_value=_response(200, body=b'{"id": "' + _SHA.encode() + b'"}'),
+        ) as get,
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        assert downloader._resolve_commit_sha_for_ref(_gitlab_dep(), "main") == _SHA
+
+    headers = get.call_args.kwargs["headers"]
+    assert headers.get("PRIVATE-TOKEN") == _SECRET
+    assert "Authorization" not in headers
+    assert urlparse(get.call_args.args[0]).hostname == "gitlab.com"
