@@ -1,6 +1,5 @@
 """GitHub package downloader for APM dependencies."""
 
-import contextlib
 import logging
 import os
 import re
@@ -48,6 +47,7 @@ from ..utils.git_sparse import (
     sparse_checkout_active,
 )
 from ..utils.github_host import (
+    InvalidGitHubHostError,
     default_host,
     is_github_hostname,
 )
@@ -60,7 +60,7 @@ from .bare_cache import (
 )
 from .carried_license import carry_licenses, checked_license
 from .download_strategies import DownloadDelegate
-from .git_lazy import bind_git_name, git_command_error
+from .git_lazy import bind_git_name, close_repo, git_command_error
 from .git_remote_ops import (
     parse_ls_remote_output,
     semver_sort_key,
@@ -94,14 +94,8 @@ def _debug(message: str) -> None:
         print(f"[DEBUG] {redact_git_diagnostic(message)}", file=sys.stderr)
 
 
-def _close_repo(repo) -> None:
-    """Release GitPython handles so directories can be deleted on Windows."""
-    if repo is None:
-        return
-    with contextlib.suppress(Exception):
-        repo.git.clear_cache()
-    with contextlib.suppress(Exception):
-        repo.close()
+# Moved to git_lazy.close_repo; the name stays for importers and patch targets.
+_close_repo = close_repo
 
 
 def _rmtree(path) -> None:
@@ -1342,6 +1336,8 @@ class GitHubPackageDownloader:
                     return False
 
             return _repair(env)
+        except InvalidGitHubHostError:
+            raise
         except Exception as e:
             _debug(f"Sparse-checkout failed: {git_subprocess_error_text(e)}")
             return False

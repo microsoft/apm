@@ -1829,11 +1829,13 @@ class DeploymentLedgerCodec(RowProjection):
     @staticmethod
     def from_rows(rows: Any) -> DeploymentLedger:
         """Parse additive rows, rejecting malformed entries."""
+        from apm_cli.models.dependency.identity import canonical_dependency_key as owner_key
+
         DeploymentLedgerCodec.validate_rows(rows)
         records: dict[str, DeploymentRecord] = {}
         for row in rows:
-            owners = tuple(str(owner) for owner in row.get("owners", ()) if owner)
-            active_owner = str(row.get("active_owner") or "")
+            owners = tuple(owner_key(str(owner)) for owner in row.get("owners", ()) if owner)
+            active_owner = owner_key(str(row.get("active_owner") or ""))
             locator = DeploymentLocator(
                 kind=LocatorKind(str(row["kind"])),
                 target=str(row["target"]),  # architecture-authority-exempt: ledger-row
