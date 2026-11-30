@@ -1,0 +1,144 @@
+"""Git credentials stay on the dependency's own host.
+
+A git process that carries an APM-managed credential runs with
+``http.followRedirects=false`` (see ``git_env._materialize_git_config_snapshot``).
+When such a request answers with a redirect, this module reads the target once:
+
+- the same origin (scheme, host and port), for example a renamed repository:
+  the command is retried once at the new location, with the same credential;
+- any other origin: the command fails, naming both hosts, and git is not run
+  against the other host.
+
+Happy path cost: 0 (no extra request or process). A same-origin redirect costs
+one request (to read the target) and one more git process.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+from collections.abc import Callable, Mapping
+from urllib.parse import urljoin, urlsplit, urlunsplit
+
+_REDIRECT_ERROR_RE = re.compile(r"returned error: 30[12378]\b")
+_INFO_REFS = "/info/refs"
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    port = parts.port or {"https": 443, "http": 80}.get(scheme)
+    return scheme, (parts.hostname or "").lower(), port
+
+
+def _host_label(url: str) -> str:
+    parts = urlsplit(url)
+    host = parts.hostname or "the server"
+    return f"{host}:{parts.port}" if parts.port else host
+
+
+def managed_authorization(env: Mapping[str, str]) -> str | None:
+    """The APM-managed ``Authorization`` header a materialized git env carries, if any."""
+    try:
+        count = int(env.get("GIT_CONFIG_COUNT", "0") or "0")
+    except ValueError:
+        return None
+    header = None
+    for index in range(max(0, count)):
+        key = str(env.get(f"GIT_CONFIG_KEY_{index}", "")).lower()
+        value = str(env.get(f"GIT_CONFIG_VALUE_{index}", ""))
+        if key.startswith("http.") and key.endswith(".extraheader"):
+            if value.strip().lower().startswith("authorization:"):
+                header = value
+            elif not value.strip():
+                header = None
+    return header
+
+
+def _redirect_target(remote_url: str, authorization: str, timeout: float) -> str | None:
+    """Where the origin sends the git request, or ``None`` when it does not redirect."""
+    from apm_cli.utils.http_credentials import unfollowed_redirect_request
+
+    name, _sep, value = authorization.partition(":")
+    probe = f"{remote_url.rstrip('/')}{_INFO_REFS}?service=git-upload-pack"
+    response = unfollowed_redirect_request(
+        "GET", probe, headers={name.strip(): value.strip()}, timeout=timeout
+    )
+    try:
+        location = response.headers.get("Location")
+        if response.status_code not in (301, 302, 303, 307, 308) or not location:
+            return None
+        return urljoin(probe, location)
+    finally:
+        response.close()
+
+
+def _repository_url(target: str) -> str:
+    """The repository URL a redirected ``info/refs`` request names."""
+    parts = urlsplit(target)
+    path = parts.path
+    if path.endswith(_INFO_REFS):
+        path = path[: -len(_INFO_REFS)]
+    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+
+
+def _refused(remote_url: str, target: str, command: object) -> subprocess.CompletedProcess[str]:
+    message = (
+        f"[x] {_host_label(remote_url)} moved this Git repository to another host "
+        f"({_host_label(target)}). APM sends Git credentials only to the dependency's "
+        "own host, so it did not follow. Update the dependency to the repository's "
+        "current URL."
+    )
+    return subprocess.CompletedProcess(command, 128, stdout="", stderr=message)
+
+
+def run_on_credential_origin(
+    run: Callable[[str], subprocess.CompletedProcess[str]],
+    remote_url: str,
+    child_env: Callable[[str], Mapping[str, str]],
+    *,
+    timeout: float = 30,
+) -> subprocess.CompletedProcess[str]:
+    """Run *run(remote_url)*; follow a credentialed redirect only on the same origin.
+
+    *child_env(url)* returns the materialized git env for *url* (read for the
+    managed credential only).
+    """
+    result = run(remote_url)
+    if result.returncode == 0 or not _REDIRECT_ERROR_RE.search(str(result.stderr or "")):
+        return result
+    authorization = managed_authorization(child_env(remote_url))
+    if authorization is None:
+        return result
+    try:
+        target = _redirect_target(remote_url, authorization, timeout)
+    except Exception:
+        return result
+    if target is None:
+        return result
+    if _origin(target) != _origin(remote_url):
+        return _refused(remote_url, target, result.args)
+    return run(_repository_url(target))
+
+
+def git_remote_refs(
+    remote_url: str,
+    *patterns: str,
+    env: dict[str, object] | None = None,
+    check: bool = False,
+    **kwargs,
+) -> subprocess.CompletedProcess[str]:
+    """Run ``git ls-remote`` (see ``git_env._git_remote_refs_once``) on the credential's origin."""
+    from apm_cli.utils import git_env
+
+    result = run_on_credential_origin(
+        lambda url: git_env._git_remote_refs_once(url, *patterns, env=env, **kwargs),
+        remote_url,
+        lambda url: git_env.git_network_env(url, env),
+        timeout=kwargs.get("timeout", 30),
+    )
+    if check and result.returncode != 0:
+        raise subprocess.CalledProcessError(
+            result.returncode, result.args, output=result.stdout, stderr=result.stderr
+        )
+    return result
