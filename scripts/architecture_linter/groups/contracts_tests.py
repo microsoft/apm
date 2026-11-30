@@ -27,6 +27,9 @@ from scripts.architecture_linter.checks.contracts_linter_cache import RULES as L
 from scripts.architecture_linter.checks.contracts_local_path_anchor import (
     RULES as LOCAL_PATH_ANCHOR_RULES,
 )
+from scripts.architecture_linter.checks.contracts_lock_commit_backstop import (
+    RULES as LOCK_COMMIT_BACKSTOP_RULES,
+)
 from scripts.architecture_linter.checks.contracts_lockfile_generator import (
     RULES as LOCKFILE_GENERATOR_RULES,
 )
@@ -61,6 +64,7 @@ RULES = (
     *CI_TOPOLOGY_RULES,
     *LINTER_CACHE_RULES,
     *CI_SHARD_FILE_LIST_RULES,
+    *LOCK_COMMIT_BACKSTOP_RULES,
 )
 
 __all__ = ["COLLECTORS", "RULES"]
