@@ -1739,6 +1739,36 @@ class TestSyncIntegration:
         assert stats["errors"] == 1
         assert link.is_symlink() and os.readlink(link) == str(fifo)
 
+    def test_user_scope_cleanup_never_deletes_a_link_target(self, tmp_path, monkeypatch):
+        """Emptying a -g config reached through a dotfiles link keeps its target and link (#5541)."""
+        from apm_cli.integration import config_file_provenance as provenance
+
+        home = tmp_path / "home"
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.delenv("APM_HOME", raising=False)
+        target = home / "dotfiles" / "settings.json"
+        target.parent.mkdir(parents=True)
+        with provenance.recorded_config_write(target, skeleton={}):  # APM created it
+            target.write_text(json.dumps({"hooks": {"Stop": [{"_apm_source": "pkg"}]}}))
+        link = home / ".claude" / "settings.json"
+        link.parent.mkdir()
+        link.symlink_to(target)
+        stats = {"files_removed": 0, "errors": 0}
+
+        HookIntegrator._clean_apm_source_from_json(
+            link,
+            frozenset({"pkg"}),
+            stats,
+            container="hooks",
+            sidecar_path=link.parent / "apm-hooks.json",
+            defaults={},
+            root=home,
+            user_scope=True,
+        )
+
+        assert link.is_symlink() and os.path.samefile(os.readlink(link), target)
+        assert target.is_file() and "_apm_source" not in target.read_text()
+
     def test_cleanup_never_deletes_below_a_symlinked_ancestor(self, tmp_path):
         """A hook file under a symlinked ancestor below the root is kept, never written (#5541)."""
         outside = tmp_path / "outside"

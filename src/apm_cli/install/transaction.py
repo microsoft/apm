@@ -145,9 +145,12 @@ def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
 
 def _restore_manifest_from_snapshot(manifest_path: Path, snapshot: bytes) -> None:
     """Atomically replace *manifest_path* with byte-exact *snapshot*."""
+    from apm_cli.utils.atomic_io import publish_target
+
+    destination = publish_target(manifest_path)  # -g: through the user's link (#5578)
     fd, temporary_name = tempfile.mkstemp(
         prefix="apm-restore-",
-        dir=str(manifest_path.parent),
+        dir=str(destination.parent),
     )
     try:
         with os.fdopen(fd, "wb") as handle:
@@ -157,7 +160,7 @@ def _restore_manifest_from_snapshot(manifest_path: Path, snapshot: bytes) -> Non
             os.unlink(temporary_name)
         raise
     try:
-        os.replace(temporary_name, manifest_path)
+        os.replace(temporary_name, destination)
     except OSError as exc:
         raise OSError(
             f"Could not restore {manifest_path}: {exc}. "

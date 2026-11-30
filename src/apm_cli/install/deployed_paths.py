@@ -11,6 +11,7 @@ from apm_cli.utils.path_security import (
     SymlinkedDeployError,
     ensure_path_within,
     resolve_for_containment,
+    user_link_logical_path,
 )
 from apm_cli.utils.paths import portable_relpath
 from apm_cli.utils.realpath import resolve_path
@@ -81,6 +82,10 @@ def deployed_path_entry(
     def _resolved_candidate() -> Path:
         # Resolved lazily, once per call (external-root targets never need it).
         if not resolved:
+            logical = user_link_logical_path(target_path)
+            if logical is not None:
+                resolved.append(logical)
+                return logical
             try:
                 resolved.append(resolve_for_containment(target_path))
             except (OSError, RuntimeError):
@@ -130,7 +135,8 @@ def deployed_path_entry(
             return result
     try:
         project_path = ensure_path_within(target_path, project_root)
-        return portable_relpath(project_path, project_root)
+        logical = user_link_logical_path(target_path)
+        return portable_relpath(project_path if logical is None else logical, project_root)
     except (OSError, RuntimeError):
         refuse_symlinked_deploy(target_path, project_root)
         raise

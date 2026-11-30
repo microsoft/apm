@@ -590,7 +590,7 @@ class DeploymentMaterializationSession:
         prepared: list[tuple[DeploymentRecord, str, str]] = []
         roots = _deployment_queries.CallRoots()  # this call only: each root resolved once
         for path, content_hash in written.items():
-            candidate = resolve_for_containment(path)
+            candidate = _deployment_queries.locator_path(path)
             locator = self._write_locator(path, targets, roots, candidate)
             if locator is None or path.is_symlink() or not is_canonical_bundle_hash(content_hash):
                 raise ValueError(f"Cannot record unverified materialization: {path}")
@@ -1761,7 +1761,7 @@ class DeploymentLedgerCodec(RowProjection):
             )
 
         root = resolve_for_containment(project_root) if resolved_root is None else resolved_root
-        candidate = Path(path) if candidate_resolved else resolve_for_containment(Path(path))
+        candidate = Path(path) if candidate_resolved else _deployment_queries.locator_path(path)
         relative = resolved_relative_within(candidate, root)
         if relative is not None:
             return DeploymentLocator(

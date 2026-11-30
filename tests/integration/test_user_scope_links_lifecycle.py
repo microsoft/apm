@@ -1,0 +1,346 @@
+"""User scope follows the links a user owns in their harness roots (#5578).
+
+PROMISE: P-LAW-ownership.preserve_unowned -- at user scope (``apm install -g``)
+a dotfiles-managed harness root (``~/.claude``, ``~/.cursor``) or merged hook
+config (``~/.claude/settings.json``) that the user linked is followed: install,
+reinstall and uninstall read and write through it and the link stays a link to
+the same place; APM never replaces a link with a regular file and never deletes
+a link's target. At project scope a committed link stays refused with a named
+message and no write (source: #5578 apm-scope:v1 record; LINK POLICY R45/A2/S113).
+CELL: OP=install|uninstall SRC=local PRIM=hook(merged) SCOPE=user TGT=claude|cursor
+LINK=harness-dir|config-file|broken-config
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+from apm_cli.integration.targets import KNOWN_TARGETS
+from apm_cli.utils.yaml_io import dump_yaml
+from tests.integration._install_audit_replay_kit import ReplayWorld, write
+from tests.lifecycle.known import KnownFailure
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink"),
+    pytest.mark.promise(
+        "P-LAW-links.scope_policy",
+        "P-LAW-ownership.preserve_unowned",
+        "P-INV-I1",
+        "P-INV-I2",
+        "P-INV-I5",
+        "P-INV-I7",
+    ),
+]
+
+# The record names Claude and Cursor; both merge hooks into one shared config.
+_LINKED_TARGETS = ("claude", "cursor")
+
+
+def _hook_package(root: Path) -> None:
+    write(root / "apm.yml", "name: p\nversion: 1.0.0\n")
+    hooks = {
+        "PreToolUse": [
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash ./scripts/p.sh"}]}
+        ]
+    }
+    write(root / ".apm" / "hooks" / "p.json", json.dumps({"hooks": hooks}))
+    write(root / ".apm" / "hooks" / "scripts" / "p.sh", "#!/bin/bash\nexit 0\n")
+
+
+def _user_world(tmp_path: Path, apm_binary_path: Path, target: str) -> tuple[ReplayWorld, Path]:
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    package = world.isolated.package_root / "p"
+    _hook_package(package)
+    dump_yaml(
+        {
+            "name": "user",
+            "version": "1.0.0",
+            "targets": [target],
+            "dependencies": {"apm": [str(package)]},
+            "executables": {"allow": {str(package): {"hooks": True}}},
+        },
+        world.isolated.config_root / "apm.yml",
+    )
+    return world, package
+
+
+def _home_state(home: Path) -> dict[str, bytes]:
+    """Durable state under HOME: the user manifest, the lockfile and deployed files."""
+    transient = (home / ".apm" / "apm_modules", home / ".cache")
+    return {
+        path.relative_to(home).as_posix(): path.read_bytes()
+        for path in sorted(home.rglob("*"))
+        if path.is_file()
+        and not path.is_symlink()
+        and path.name != ".apm-lifecycle.lock"
+        and not any(path.is_relative_to(root) for root in transient)
+    }
+
+
+def _root(target: str) -> str:
+    return KNOWN_TARGETS[target].for_scope(user_scope=True).root_dir
+
+
+def _config(target: str) -> str:
+    return _MERGE_HOOK_TARGETS[target].config_filename
+
+
+@pytest.mark.parametrize("target", _LINKED_TARGETS)
+def test_user_scope_writes_through_a_linked_harness_root(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """install, reinstall and uninstall -g go through a linked ~/.<harness>; the link stays."""
+    world, package = _user_world(tmp_path, apm_binary_path, target)
+    home = world.isolated.home
+    real = home / "dotfiles" / target
+    real.mkdir(parents=True)
+    link = home / _root(target)
+    link.parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(real, link, target_is_directory=True)
+    pointer = os.readlink(link)
+
+    world.apm("install", "-g", cwd=home)
+
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert "p.sh" in (real / _config(target)).read_text(encoding="utf-8")
+    before = (real / _config(target)).read_bytes()
+    world.apm("install", "-g", cwd=home)  # I2: converged, still through the link
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert (real / _config(target)).read_bytes() == before
+
+    world.apm("uninstall", "-g", str(package), cwd=home)
+
+    assert link.is_symlink() and os.readlink(link) == pointer and real.is_dir()
+    config = real / _config(target)
+    assert "p.sh" not in (config.read_text(encoding="utf-8") if config.exists() else "")
+
+
+@pytest.mark.parametrize("target", _LINKED_TARGETS)
+def test_user_scope_writes_through_a_linked_hook_config(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """A stow-style linked config is merged in place: the link stays and its target gets the hook."""
+    world, package = _user_world(tmp_path, apm_binary_path, target)
+    home = world.isolated.home
+    dotfiles = home / "dotfiles"
+    dotfiles.mkdir()
+    real = dotfiles / _config(target)
+    real.write_text("{}\n", encoding="utf-8")
+    link = home / _root(target) / _config(target)
+    link.parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(real, link)
+    pointer = os.readlink(link)
+
+    world.apm("install", "-g", cwd=home)
+
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert "p.sh" in real.read_text(encoding="utf-8")
+    world.apm("install", "-g", cwd=home)
+    assert link.is_symlink() and os.readlink(link) == pointer
+
+    world.apm("uninstall", "-g", str(package), cwd=home)
+
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert real.is_file() and "p.sh" not in real.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("kind", ["dangling", "directory", "loop"])
+def test_user_scope_never_replaces_an_unusable_config_link(
+    tmp_path: Path, apm_binary_path: Path, kind: str
+) -> None:
+    """A -g config link APM cannot write through is named and left alone, never replaced."""
+    world, _ = _user_world(tmp_path, apm_binary_path, "claude")
+    home = world.isolated.home
+    link = home / ".claude" / "settings.json"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "dangling":
+        os.symlink(home / "missing.json", link)
+    elif kind == "directory":
+        (home / "a-dir").mkdir()
+        os.symlink(home / "a-dir", link)
+    else:
+        os.symlink(link, link)
+    pointer = os.readlink(link)
+    before = _home_state(home)
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    # I7: refused before any write; the link, the user manifest, the lockfile
+    # and every deployed file are exactly as they were.
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert _home_state(home) == before, text
+    assert f".claude/settings.json -> {pointer}" in text, text
+    assert "Point the link at a regular file or remove it, then retry." in text, text
+
+
+_DECLARATION_DROPPED = KnownFailure(
+    "#5593",
+    "a refused uninstall still drops the package's declaration and lock row",
+    r"state changed after a refused uninstall",
+)
+
+
+def _home_project(tmp_path: Path, apm_binary_path: Path) -> tuple[ReplayWorld, Path, Path, Path]:
+    """A project rooted at HOME (no -g) whose installed settings.json is then linked."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    package = world.isolated.package_root / "p"
+    _hook_package(package)
+    (home / ".claude").mkdir(parents=True, exist_ok=True)
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [str(package)]},
+            "executables": {"allow": {str(package): {"hooks": True}}},
+        },
+        home / "apm.yml",
+    )
+    world.apm("install", cwd=home)
+    link = home / ".claude" / "settings.json"
+    real = home / "dotfiles" / "settings.json"
+    real.parent.mkdir()
+    link.rename(real)
+    link.symlink_to(real)
+    return world, package, link, real
+
+
+@pytest.mark.parametrize(
+    ("op", "code"),
+    [
+        ("install", 1),
+        pytest.param("uninstall", 1, marks=_DECLARATION_DROPPED.mark()),
+        ("prune", 1),
+        ("update", 0),
+    ],
+)
+def test_home_rooted_project_refuses_a_linked_config(
+    tmp_path: Path, apm_binary_path: Path, op: str, code: int
+) -> None:
+    """A HOME-rooted project is project scope: every command refuses the link alike (#5587).
+
+    install, uninstall and prune refuse with exit 1 and name the link and its
+    target; prune refuses before any change. update has nothing to merge and
+    writes nothing. The link, its target and the durable state stay
+    byte-for-byte.
+    """
+    world, package, link, real = _home_project(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    if op == "prune":
+        dump_yaml({"name": "proj", "version": "1.0.0", "targets": ["claude"]}, home / "apm.yml")
+    pointer, kept, before = os.readlink(link), real.read_bytes(), _home_state(home)
+    argv = ("uninstall", str(package)) if op == "uninstall" else (op,)
+
+    result = world.apm(*argv, cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == code, text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert real.read_bytes() == kept
+    if code:
+        assert f".claude/settings.json -> {pointer}" in text, text
+    if op == "prune":
+        line = f"[!] Refusing to rewrite a linked hook config: .claude/settings.json -> {pointer}"
+        assert line in result.stdout + result.stderr, text
+    assert _home_state(home) == before, f"state changed after a refused {op}: {text}"
+
+
+@pytest.mark.parametrize("op", ["install-drop", "uninstall"])
+@pytest.mark.parametrize("kind", ["regular", "dangling", "directory", "fifo", "loop"])
+def test_home_rooted_project_cleanup_refuses_every_link_kind(
+    tmp_path: Path, apm_binary_path: Path, op: str, kind: str
+) -> None:
+    """Cleanup at a HOME root refuses any linked config with exit 1, as merge does (#5587)."""
+    world, package, link, real = _home_project(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    link.unlink()
+    if kind == "regular":
+        link.symlink_to(real)
+    elif kind == "dangling":
+        link.symlink_to(home / "missing.json")
+    elif kind == "directory":
+        (home / "a-dir").mkdir()
+        link.symlink_to(home / "a-dir")
+    elif kind == "fifo":
+        os.mkfifo(home / "pipe")
+        link.symlink_to(home / "pipe")
+    else:
+        link.symlink_to(link)
+    pointer = os.readlink(link)
+    if op == "install-drop":
+        shutil.rmtree(package / ".apm" / "hooks")
+        write(package / ".apm" / "instructions" / "keep.instructions.md", "---\n---\nKeep.\n")
+        argv: tuple[str, ...] = ("install",)
+    else:
+        argv = ("uninstall", str(package))
+
+    result = world.apm(*argv, cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert f".claude/settings.json -> {pointer}" in text, text
+
+
+def test_user_scope_twin_writes_through_the_same_link(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The -g twin of the HOME-root cells: install, update and uninstall write through."""
+    world, package = _user_world(tmp_path, apm_binary_path, "claude")
+    home = world.isolated.home
+    link = home / ".claude" / "settings.json"
+    real = home / "dotfiles" / "settings.json"
+    real.parent.mkdir()
+    real.write_text("{}\n", encoding="utf-8")
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(real)
+    pointer = os.readlink(link)
+
+    for argv in (("install", "-g"), ("update", "-g")):
+        world.apm(*argv, cwd=home)
+        assert link.is_symlink() and os.readlink(link) == pointer
+        assert "p.sh" in real.read_text(encoding="utf-8")
+    world.apm("uninstall", "-g", str(package), cwd=home)
+
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert real.is_file() and "p.sh" not in real.read_text(encoding="utf-8")
+
+
+def test_user_scope_writes_through_a_linked_user_manifest(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A dotfiles-linked ~/.apm/apm.yml is updated in place by install -g PKG; the link stays."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    package = world.isolated.package_root / "p"
+    write(package / "apm.yml", "name: p\nversion: 1.0.0\n")
+    write(package / ".apm" / "instructions" / "keep.instructions.md", "---\n---\nKeep.\n")
+    real = home / "dotfiles" / "apm.yml"
+    real.parent.mkdir(parents=True)
+    dump_yaml(
+        {"name": "user", "version": "1.0.0", "targets": ["claude"], "dependencies": {"apm": []}},
+        real,
+    )
+    manifest = world.isolated.config_root / "apm.yml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.symlink_to(real)
+    pointer = os.readlink(manifest)
+
+    world.apm("install", "-g", str(package), cwd=home)
+
+    assert manifest.is_symlink() and os.readlink(manifest) == pointer
+    assert str(package) in real.read_text(encoding="utf-8")
