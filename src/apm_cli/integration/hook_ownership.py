@@ -1285,6 +1285,8 @@ def retire_unshipped_hooks(integrator, package_info, project_root: Path, target,
     if project and json_path.is_symlink():
         # Merge refuses this link at project scope; cleanup fails the same way.
         raise linked_config_refusal(root, json_path)
+    # A directory, FIFO or unusable -g link refuses as merge does (R94 S6).
+    merge_config_target(json_path, user_scope=user_scope)
     matched = recorded
     try:
         config_file = user_link_target(json_path, root, user_scope=user_scope)

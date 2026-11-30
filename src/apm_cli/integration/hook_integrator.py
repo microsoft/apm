@@ -2019,8 +2019,9 @@ class HookIntegrator(BaseIntegrator):
             if not data[container]:
                 del data[container]
 
-            removable = modified and not shared.claims_file
-            if removable and remove_emptied_hook_file(json_path, data, defaults or {}, root, stats):
+            if shared.claims_file:
+                root = None  # another scope still records the file: never delete it (#5595)
+            if modified and remove_emptied_hook_file(json_path, data, defaults or {}, root, stats):
                 stats["files_removed"] += 1
             elif modified:
                 with provenance.recorded_config_write(json_path, skeleton=defaults or {}):

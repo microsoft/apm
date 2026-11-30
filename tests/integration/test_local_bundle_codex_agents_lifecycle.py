@@ -220,8 +220,13 @@ def test_codex_bundle_agent_through_a_user_agents_link_is_written_through(
 
     assert agents.is_symlink() and os.readlink(agents) == pointer, text
     assert tomllib.loads((outside / "rev.toml").read_text(encoding="utf-8")) == _EXPECTED_TOML
-    lock = load_yaml(world.isolated.config_root / "apm.lock.yaml")
+    lock_path = world.isolated.config_root / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
     assert ".codex/agents/rev.toml" in lock["local_deployed_file_hashes"], lock
+    # R45 lock integrity: rows name the logical path, never the dotfiles target.
+    rows = [*lock.get("local_deployed_files", []), *lock["local_deployed_file_hashes"]]
+    assert all(not row.startswith("/") for row in rows), rows
+    assert outside.name not in lock_path.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("codex_home", [False, True], ids=["default-home", "codex-home"])

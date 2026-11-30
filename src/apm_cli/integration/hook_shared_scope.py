@@ -129,10 +129,10 @@ def refuse_unreadable_shared_lockfile(project_root: Path, logger, *, user_scope:
     for shown in named:
         logger.warning(f"Refusing to clean a hook config another scope shares: {shown}")
     if named:
-        from apm_cli.core.remediation import HOOK_SHARED_LOCKFILE_UNREADABLE
+        from apm_cli.core.remediation import SHARED_SCOPE_LOCKFILE_UNREADABLE
 
         # The other scope repairs its own lockfile: -g for user scope, plain for HOME.
-        remedy = HOOK_SHARED_LOCKFILE_UNREADABLE
+        remedy = SHARED_SCOPE_LOCKFILE_UNREADABLE
         if not user_scope:
             remedy = remedy.with_command("apm install -g")
         logger.error(

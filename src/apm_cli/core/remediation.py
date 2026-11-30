@@ -433,7 +433,7 @@ UNINSTALL_REANCHOR_STALE_COPY = _entry(
     "recopy the edited local source into apm_modules",
     then="retry the uninstall",
 )
-HOOK_SHARED_LOCKFILE_UNREADABLE = _entry(
+SHARED_SCOPE_LOCKFILE_UNREADABLE = _entry(
     "hook-shared-lockfile-unreadable",
     "apm install",
     "rebuild that scope's lockfile",

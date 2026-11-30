@@ -360,11 +360,13 @@ def test_user_scope_cleanup_skips_a_link_to_a_special_file(
     pointer = os.readlink(settings)
 
     _drop_hooks(p, keep_rule=False)
-    result = world.apm("install", "-g", cwd=home)
+    result = world.apm("install", "-g", cwd=home, expect=None)
 
-    assert settings.is_symlink() and os.readlink(settings) == pointer
+    # R94 S6: a refused write changes nothing, is named once and exits 1.
     text = " ".join((result.stdout + result.stderr).split())
-    assert "Kept hook entries of p in .claude/settings.json" in text, text
+    assert result.returncode == 1, text
+    assert settings.is_symlink() and os.readlink(settings) == pointer
+    assert f".claude/settings.json -> {pointer}" in text, text
 
 
 def _user_manifest(root: Path, package: Path, name: str = "user") -> None:

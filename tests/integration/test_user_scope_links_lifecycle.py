@@ -375,3 +375,30 @@ def test_user_scope_writes_through_a_linked_user_lockfile(
     assert lock.is_symlink() and os.readlink(lock) == pointer
     text = real.read_text(encoding="utf-8")
     assert "_local/a" in text and "_local/b" in text, text
+
+
+@pytest.mark.parametrize("op", ["install-drop", "uninstall"])
+def test_home_rooted_project_refuses_a_directory_settings_json(
+    tmp_path: Path, apm_binary_path: Path, op: str
+) -> None:
+    """A directory at .claude/settings.json is refused with exit 1, named, nothing changed (R94)."""
+    world, package, link, _real = _home_project(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    link.unlink()
+    link.mkdir()
+    if op == "install-drop":
+        shutil.rmtree(package / ".apm" / "hooks")
+        write(package / ".apm" / "instructions" / "keep.instructions.md", "---\n---\nKeep.\n")
+        argv: tuple[str, ...] = ("install",)
+    else:
+        argv = ("uninstall", str(package))
+    before = _home_state(home)
+
+    result = world.apm(*argv, cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert link.is_dir() and not link.is_symlink()
+    assert ".claude/settings.json" in text and "apm-atomic" not in text, text
+    if op == "install-drop":
+        assert _home_state(home) == before, f"state changed after a refused {op}: {text}"
