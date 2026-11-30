@@ -146,15 +146,16 @@ def throttle_repository_key(dep_ref: DependencyReference) -> tuple[str, str]:
 
 
 def _throttle_fallback_names(ref: str) -> tuple[str, ...]:
-    """Listing names that answer the commits-API query *ref* (``heads/x`` -> ``refs/heads/x``).
+    """Listing names that answer *ref*, in the order Git resolves them.
 
-    ``HEAD`` (an undeclared ref) is the origin's default branch (#5560).
+    ``HEAD`` (an undeclared ref) is the origin's default branch (#5560). A
+    ``heads/x`` or ``tags/x`` name follows gitrevisions(7): ``refs/<ref>``,
+    then ``refs/tags/<ref>``, then ``refs/heads/<ref>``; the first that exists wins.
     """
     if ref == "HEAD":
         return ("HEAD",)
-    for namespace in ("heads", "tags"):
-        if ref.startswith(f"{namespace}/"):
-            return (f"refs/{ref}",)
+    if ref.startswith(("heads/", "tags/")):
+        return (f"refs/{ref}", f"refs/tags/{ref}", f"refs/heads/{ref}")
     return (ref,)
 
 

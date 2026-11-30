@@ -425,11 +425,17 @@ class TestFetchAtResolvedCommitOnEveryHost:
         _assert_installed(tmp_path / "vpkg")
 
 
+def _assert_verbose_names_ref(lines: list[str], ref: str) -> None:
+    """``--verbose`` validation output names the ref the probe used, and only that ref."""
+    assert any(f'at ref "{ref}"' in line for line in lines), lines
+    assert any(f"@{ref}" in line and "[+]" in line for line in lines), lines
+    other = "main" if ref == "HEAD" else "HEAD"
+    assert not any(f"@{other}" in line for line in lines), lines
+
+
 def _assert_verbose_names_head(lines: list[str]) -> None:
     """``--verbose`` validation output names the default branch (HEAD), never ``main``."""
-    assert any('at ref "HEAD"' in line for line in lines), lines
-    assert any("@HEAD" in line and "[+]" in line for line in lines), lines
-    assert not any("@main" in line for line in lines), lines
+    _assert_verbose_names_ref(lines, "HEAD")
 
 
 class TestUnpinnedResolvesTheDefaultBranch:
@@ -512,6 +518,45 @@ class TestUnpinnedResolvesTheDefaultBranch:
             assert downloader.validate_virtual_package_exists(dep, verbose_callback=lines.append)
 
         _assert_verbose_names_head(lines)
+
+
+class TestArtifactoryUnpinnedValidation:
+    """D-a(A): an unpinned Artifactory route validates the branch its download uses (main)."""
+
+    @pytest.mark.parametrize("route", ["explicit", "proxy"])
+    def test_main_only_artifactory_route_validates(
+        self, downloader: GitHubPackageDownloader, route: str
+    ) -> None:
+        if route == "explicit":
+            dep = DependencyReference(
+                repo_url="owner/repo",
+                host="artifactory.example.com",
+                artifactory_prefix="api/vcs/git",
+                reference=None,
+                virtual_path="prompts/p.prompt.md",
+                is_virtual=True,
+            )
+        else:
+            dep = _make_virtual_file_dep(ref=None)
+
+        def serve(_dep, _path, ref="main", **_kwargs):
+            if ref == "main":
+                return _file_content()
+            raise RuntimeError(f"File not found at ref {ref!r}")
+
+        lines: list[str] = []
+        with (
+            patch.object(
+                downloader,
+                "_parse_artifactory_base_url",
+                return_value=("art.example.com", "api/vcs/github", "https"),
+            ),
+            patch.object(downloader, "_should_use_artifactory_proxy", return_value=True),
+            patch.object(downloader, "download_raw_file", side_effect=serve),
+        ):
+            assert downloader.validate_virtual_package_exists(dep, verbose_callback=lines.append)
+
+        _assert_verbose_names_ref(lines, "main")
 
 
 class TestDeclaredRefAdmission:

@@ -754,6 +754,18 @@ def admit_and_resolve(downloader, dep_ref):
     return resolved
 
 
+# The branch an unpinned Artifactory route serves: it has no Git HEAD to read (#5560).
+UNPINNED_ROUTE_BRANCH = "main"
+
+
+def by_name_route(downloader, dep_ref) -> bool:
+    """Whether *dep_ref* is served by an Artifactory route (fetched by name, no Git origin)."""
+    return dep_ref.is_artifactory() or bool(
+        downloader._parse_artifactory_base_url()
+        and downloader._should_use_artifactory_proxy(dep_ref)
+    )
+
+
 def admit_ref_commit(downloader, dep_ref, ref: str) -> tuple[str, str | None]:
     """Return ``(fetch_ref, resolved_commit)`` for a single-file dependency.
 
@@ -776,13 +788,9 @@ def admit_ref_commit(downloader, dep_ref, ref: str) -> tuple[str, str | None]:
     from ..deps.tiered_ref_resolver import _ABBREVIATED_COMMIT_RE, _exact_ref_queries
 
     full = len(ref) in (40, 64) and bool(_COMMIT_RE.match(ref))
-    by_name_route = dep_ref.is_artifactory() or bool(
-        downloader._parse_artifactory_base_url()
-        and downloader._should_use_artifactory_proxy(dep_ref)
-    )
-    if by_name_route:
+    if by_name_route(downloader, dep_ref):
         # No Git origin to read HEAD from: the route's branch name, as before.
-        name = ref if dep_ref.reference else "main"
+        name = ref if dep_ref.reference else UNPINNED_ROUTE_BRANCH
         return name, downloader._resolve_commit_sha_for_ref(dep_ref, name)
     if not dep_ref.reference or (dep_ref.is_azure_devops() and not full):
         sha = downloader._resolve_commit_sha_for_ref(dep_ref, ref)

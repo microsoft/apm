@@ -29,7 +29,7 @@ import yaml
 from tests.lifecycle import driver
 from tests.lifecycle.scenarios._kit import serve_repository
 from tests.lifecycle.world.scopes import use_ado_pat
-from tests.lifecycle.world.services import ADO_HOST, API_HOST, HOST_ALIASES, RAW_HOST
+from tests.lifecycle.world.services import ADO_HOST, API_HOST, GITHUB_HOST, HOST_ALIASES, RAW_HOST
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
 pytestmark = [
@@ -87,12 +87,31 @@ class _Repo:
         return self.head
 
 
-def _advance_on_first_fetch(world, repo: _Repo, hosts=_CONTENT_HOSTS) -> None:
+def _resolves(request, *, commits: bool) -> bool:
+    """Whether *request* completes a commit resolution: a commits-API answer or a listing.
+
+    A listing is a v2 ``command=ls-refs`` request or a v0 ``info/refs``
+    advertisement (the in-process anonymous listing sends no protocol header).
+    """
+    if commits and "/commits" in unquote(request.path):
+        return True
+    body = request.body or b""
+    if (request.header("Content-Encoding") or "").lower() == "gzip":
+        body = gzip.decompress(body)
+    if b"command=ls-refs" in body:
+        return True
+    v2 = "version=2" in (request.header("Git-Protocol") or "")
+    return request.method == "GET" and request.path.endswith("/info/refs") and not v2
+
+
+def _advance_on_first_fetch(
+    world, repo: _Repo, hosts=_CONTENT_HOSTS, *, api_throttled: bool = False
+) -> None:
     """Move the branch to B right after the commit is resolved, then serve the request.
 
-    The resolution is the commits-API answer or the first ref listing
-    (``command=ls-refs``); the branch advances before the next request the
-    world sees, so every later fetch by branch name would get B.
+    The resolution is the commits-API answer, or the ref listing when the API
+    is throttled; the branch advances before the next request the world sees,
+    so every later fetch by branch name would get B.
     """
     seen: list[str] = []
     moved: list[str] = []
@@ -100,10 +119,7 @@ def _advance_on_first_fetch(world, repo: _Repo, hosts=_CONTENT_HOSTS) -> None:
     def advance_then_pass(request) -> bool:
         if seen and not moved:
             moved.append(repo.advance())
-        body = request.body or b""
-        if (request.header("Content-Encoding") or "").lower() == "gzip":
-            body = gzip.decompress(body)
-        if "/commits" in unquote(request.path) or b"command=ls-refs" in body:
+        if _resolves(request, commits=not api_throttled):
             seen.append(request.host)
         return False
 
@@ -155,7 +171,9 @@ def test_unpinned_file_bytes_match_the_locked_commit_when_the_branch_moves(
     if resolve == "ls-remote":
         # A throttled commits API resolves through the ref listing (#5552).
         world.services.script(API_HOST, f"/repos/{SLUG}/commits", 429)
-    _advance_on_first_fetch(world, repo)
+    _advance_on_first_fetch(
+        world, repo, (*_CONTENT_HOSTS, GITHUB_HOST), api_throttled=resolve == "ls-remote"
+    )
 
     result = driver.run(world, "install --target copilot")
 
