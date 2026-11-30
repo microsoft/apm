@@ -13,6 +13,8 @@ ORDER=project-first|user-first TGT=claude
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -182,3 +184,25 @@ def test_removing_one_scopes_package_keeps_the_other_scope(shared: SharedWorld, 
     _assert_other_scope_kept(
         shared, kept=kept, before=other_before, entries=entries, owned=owned, user=not user
     )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_home_project_refuses_a_linked_shared_config(shared: SharedWorld) -> None:
+    """At a HOME-rooted project a linked shared config is refused; -g's entries stay (A2)."""
+    real = shared.home / "dotfiles" / shared.config.name
+    real.parent.mkdir()
+    real.write_text("{}\n", encoding="utf-8")
+    shared.config.parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(real, shared.config)
+    pointer = os.readlink(shared.config)
+    shared.apm("install", "-g")  # user scope writes through the link (R45)
+    assert "pkgb.sh" in real.read_text(encoding="utf-8")
+    before, user_before = real.read_bytes(), shared.scope_state(user=True)
+
+    result = shared.world.apm("install", cwd=shared.home, expect=None)
+
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert shared.config.is_symlink() and os.readlink(shared.config) == pointer
+    assert real.read_bytes() == before, "the linked shared config changed"
+    assert shared.scope_state(user=True) == user_before
+    assert shared.config.name in " ".join((result.stdout + result.stderr).split())
