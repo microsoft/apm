@@ -246,12 +246,11 @@ def listed_origin_commits(dep_ref: DependencyReference, protocol_pref) -> frozen
     return frozenset(commits)
 
 
-def _reuse_state(attempt: tuple[str | None, object]) -> str:
-    """Memo credential state of a reused attempt: anonymous, or its token's source."""
-    token, ctx = attempt
-    if token is None:
-        return "reuse:anonymous"
-    return f"reuse:{getattr(ctx, 'source', None) or 'token'}"
+def _token_identity(token: object) -> str:
+    """A credential's memo identity: a digest, never the token itself."""
+    import hashlib
+
+    return "token:" + hashlib.sha256(str(token).encode("utf-8")).hexdigest()[:16]
 
 
 def _listed_commit(dep_ref: DependencyReference, ref: str, listed: list[RemoteRef]) -> str:
@@ -872,7 +871,7 @@ class GitReferenceResolver:
         if not _throttle_recovery_host(dep_ref, throttle):
             raise unresolved("no git ls-remote fallback is attempted for this host")
         try:
-            listed = self._memoized_listing(dep_ref, _reuse_state(attempt), attempt)
+            listed = self._memoized_listing(dep_ref, attempt)
             return _listed_commit(dep_ref, ref, listed)
         except Exception as exc:
             raise unresolved(_diagnostic_reason(exc)) from exc
@@ -888,29 +887,82 @@ class GitReferenceResolver:
         backstop refuses a row without its commit, and ``None`` is returned.
         """
         try:
-            listed = self._memoized_listing(dep_ref, "baseline", None)
+            listed = self._memoized_listing(dep_ref, None)
             return _listed_commit(dep_ref, ref, listed)
         except Exception as exc:
             self._record_unresolved(dep_ref, f"{remedy} (git ls-remote: {_diagnostic_reason(exc)})")
             return None
 
+    def memoized_remote_refs(self, dep_ref: DependencyReference) -> list[RemoteRef]:
+        """:meth:`list_remote_refs` through the run's listing memo (one ls-remote per origin).
+
+        The commits-API tier's exact listing and commit admission read
+        branches and tags here, so a package and the files of its repository
+        share one listing per run (#5552).
+        """
+        return self._memoized_listing(dep_ref, None)
+
+    def _credential_identity(
+        self,
+        dep_ref: DependencyReference,
+        attempt: tuple[str | None, object] | None,
+    ) -> str:
+        """The credential a listing of *dep_ref* presents, as a memo identity (never the secret).
+
+        A reused attempt presents its own token (or none). A baseline listing
+        presents what :meth:`_list_remote_refs` would: SSH keys, the Azure
+        DevOps chain, the public github.com anonymous-first chain, the
+        dependency's resolved token, or git's own credential helpers. Two
+        listings share a result only when they present the same credential,
+        so a listing never answers another user or credential (#5552 M1).
+        """
+        host = self._host
+        if initial_transport_scheme(dep_ref, host._protocol_pref) == "ssh":
+            return "ssh"
+        public_first = (
+            not getattr(dep_ref, "is_insecure", False)
+            and host.auth_resolver.uses_public_github_anonymous_first(
+                dep_ref.host or default_host(),
+                port=dep_ref.port,
+                host_type=dep_ref.host_type,
+            )
+            is True
+        )
+        if attempt is not None:
+            if attempt[0]:
+                return _token_identity(attempt[0])
+            # No token: public github.com keeps its anonymous-first chain;
+            # every other host lists with credential helpers suppressed.
+            return "anonymous-first" if public_first else "anonymous"
+        if dep_ref.is_azure_devops():
+            return "ado-chain"
+        if public_first:
+            return "anonymous-first"
+        token = host._resolve_dep_token(dep_ref)
+        return _token_identity(token) if token else "git-helpers"
+
     def _memoized_listing(
         self,
         dep_ref: DependencyReference,
-        state: str,
         attempt: tuple[str | None, object] | None,
     ) -> list[RemoteRef]:
-        """One listing per (repository, credential state) per run; successes only.
+        """One listing per (repository, endpoint, credential identity) per run; successes only.
 
         The memo is the command's invocation memo, shared by every downloader of
         the run (resolve, validation, install), or this resolver's own outside a
-        command. A credential-free listing never answers an authenticated
-        request, and a failure is not kept, so a later genuine auth challenge
-        can still escalate.
+        command. The key holds the repository, its effective origin
+        (:func:`_listing_origin`) and the credential presented
+        (:meth:`_credential_identity`, a digest), so a credential-free listing
+        never answers an authenticated request and one token never answers
+        another. A failure is not kept, so a later genuine auth challenge can
+        still escalate.
         """
         from ..core.invocation_memo import invocation_memo
 
-        key = (*_listing_origin(dep_ref, self._host._protocol_pref), state)
+        key = (
+            *_listing_origin(dep_ref, self._host._protocol_pref),
+            self._credential_identity(dep_ref, attempt),
+        )
         memo = invocation_memo(_LISTING_MEMO)
         listings = self._listings if memo is None else memo
         with self._listing_lock:

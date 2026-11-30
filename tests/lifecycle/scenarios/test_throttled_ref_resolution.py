@@ -629,3 +629,48 @@ def test_a_file_and_the_package_of_one_repo_share_one_listing(lifecycle_world) -
     assert {r.get("resolved_commit") for r in _rows(world)} == {repo.head}
     assert len(_rows(world)) == 2
     assert _listings(world, "gitlab") == 1
+
+
+# -- #5552 M2/M4: a package and a file of one repository share ONE listing --------
+_GITLAB_PAT = "glpat-" + "ListingMemo5552Pat".ljust(20, "0")
+
+
+@pytest.mark.parametrize("status", (429, 500), ids=("429", "500"))
+def test_package_and_file_of_one_repository_list_once_per_run(lifecycle_world, status) -> None:
+    """R-d: the package (admission) and the file (degraded API) share one listing;
+    the no-op rerun and ``--frozen`` list nothing."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    (repo.repository.worktree / "apm.yml").write_text(
+        "name: rules\nversion: 1.0.0\n", encoding="ascii"
+    )
+    repo.head = repo.factory.commit(repo.repository, message="package").sha
+    git_host, prefix = EVERY_HOST["gitlab"]
+    manifest = {
+        "name": "every-host-consumer",
+        "version": "1.0.0",
+        "dependencies": {"apm": [f"{git_host}/{SLUG}/{FILE}", f"{git_host}/{SLUG}"]},
+    }
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    world.env["GITLAB_APM_PAT"] = _GITLAB_PAT
+    world.env.pop("APM_GITHUB_AUTH_FIRST", None)
+    world.services.script(git_host, prefix, status)
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    assert _commits_hits(world, "gitlab", status) >= 1
+    assert {r.get("resolved_commit") for r in _rows(world) if r.get("repo_url") == SLUG} == {
+        repo.head
+    }
+    assert not _null_rows(world)
+    assert _listings(world, "gitlab") == 1
+    lock = (world.project / "apm.lock.yaml").read_bytes()
+    again = _install(world)
+    assert again.returncode == 0, _out(again)
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock
+    assert _listings(world, "gitlab") == 1
+    frozen = driver.run(world, "install --frozen --target copilot")
+    assert frozen.returncode == 0, _out(frozen)
+    assert _listings(world, "gitlab") == 1
+    assert world.services.proxy.hosts_receiving(_GITLAB_PAT) <= {git_host}
