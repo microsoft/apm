@@ -135,7 +135,8 @@ def test_copilot_url_source_installs_only_its_subdirectory(
         assert row["resolved_commit"] == sha, row
     # I3: a frozen reinstall is byte-stable and audit --ci is clean.
     settled = LifecycleStateSnapshot.capture(copilot, targets=("copilot",))
-    world.apm(copilot, "install", "--frozen")
+    frozen = world.apm(copilot, "install", "--frozen", expect=None)
+    assert frozen.returncode == 0, output(frozen)
     assert LifecycleStateSnapshot.capture(copilot, targets=("copilot",)) == settled
     audit = world.apm(copilot, "audit", "--ci")
     assert audit.returncode == 0, output(audit)
