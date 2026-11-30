@@ -250,15 +250,24 @@ def test_first_install_over_user_entries_names_nothing(
     assert cell.config.read_text(encoding="utf-8") == rendered
 
 
-def test_sibling_entry_is_not_named_as_this_package(tmp_path: Path, apm_binary_path: Path) -> None:
-    """With an unreadable record, siblings' kept entries share ONE line, attributed to neither."""
+def test_two_packages_kept_in_one_config_share_one_line(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I9: two packages' unprovable entries in one config give ONE file-level [!], to neither."""
     cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
-    _hook_package(cell.world.project / "vendor" / "q", "q")
+    sibling = cell.world.project / "vendor" / "q"
+    _hook_package(sibling, "q")
     cell.manifest([cell.spec, "./vendor/q"])
     assert cell.apm("install").returncode == 0
     cell.sidecar.write_text("{not json", encoding="utf-8")
     _ship(cell.package, {"PreToolUse": _bash("bash ./scripts/p.sh --v2")})
+    write(
+        sibling / ".apm" / "hooks" / "q.json",
+        json.dumps({"hooks": {"PreToolUse": _bash("bash ./scripts/q.sh --v2")}}),
+    )
 
     text = _assert_kept_named_once(cell.apm("install"), cell, "is unreadable")
 
     assert "q's former" not in text, text
+    rendered = cell.config.read_text(encoding="utf-8")
+    assert rendered.count("p.sh") == 2 and rendered.count("q.sh") == 2, rendered

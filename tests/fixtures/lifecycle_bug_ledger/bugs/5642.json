@@ -18,6 +18,6 @@
     "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_unattributed_entries_are_named_once_per_config",
     "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_recorded_reinstall_names_nothing",
     "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_first_install_over_user_entries_names_nothing",
-    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_sibling_entry_is_not_named_as_this_package"
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_two_packages_kept_in_one_config_share_one_line"
   ]
 }
