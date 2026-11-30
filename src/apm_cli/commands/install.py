@@ -1194,6 +1194,9 @@ def install(  # noqa: PLR0913
     ctx.with_resource(
         InstallService.catalog_freshness(update_refs=update, refresh=refresh, frozen=frozen)
     )
+    from ..integration.targets import user_scope_link_policy
+
+    ctx.with_resource(user_scope_link_policy(global_))
     try:
         if mcp_name is not None:
             InstallService.reject_frozen_mutation(frozen, "--mcp")

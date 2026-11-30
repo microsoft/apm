@@ -2,6 +2,7 @@
 
 import os
 import re
+import stat
 from pathlib import Path
 
 import pytest
@@ -466,3 +467,37 @@ def test_removing_created_apm_modules_keeps_one_that_existed_or_holds_a_package(
     assert session.commit() == []
     assert session.remove_created_modules_dir() == []
     assert (destination / "apm.yml").is_file()
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="POSIX directory permissions do not bind root"
+)
+def test_rollback_after_a_failure_removes_a_read_only_published_copy(tmp_path: Path) -> None:
+    """#5544: rolling back a copy of a read-only source restores the old package."""
+    modules = tmp_path / "apm_modules"
+    package = modules / "_local" / "pkg"
+    package.mkdir(parents=True)
+    (package / "old.txt").write_text("old", encoding="utf-8")
+    session = ResolutionStagingSession(modules)
+    replacement = session.prepare_replacement(package)
+    skill = replacement / ".apm" / "skills" / "hello"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("hello\n", encoding="utf-8")
+    session.publish_replacement(replacement)
+    # The copy an earlier APM made of a read-only source keeps no write bit.
+    for path in sorted([package, *package.rglob("*")], reverse=True):
+        path.chmod(stat.S_IMODE(path.stat().st_mode) & ~0o222)
+    try:
+        issues = session.rollback()
+
+        assert issues == []
+        assert (package / "old.txt").read_text(encoding="utf-8") == "old"
+        assert not (package / ".apm").exists()
+    finally:
+        stack = [modules]
+        while stack:  # enter each directory before its children: a failed run can leave d-w-
+            path = stack.pop()
+            if os.path.lexists(path) and not path.is_symlink():
+                path.chmod(stat.S_IRWXU)
+                if path.is_dir():
+                    stack.extend(path.iterdir())

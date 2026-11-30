@@ -1867,6 +1867,42 @@ def _check_url_path_security(provider: FactsProvider) -> tuple[Violation, ...]:
             exempt=False,
         )
     )
+    # -g link ownership (#5578, R117): one owner check decides every followed
+    # link, and the hook config writers route through it.
+    findings.extend(
+        _count_checks(
+            provider,
+            inv,
+            _RID_URL_PATH,
+            _PATH_SECURITY_OWNER,
+            (
+                ("re", r"^def user_owned_link\(", 1, "eq"),
+                ("sub", "return user_owned_link(Path(text))", 1, "eq"),
+            ),
+            "followed_user_link must decide ownership through utils/path_security.user_owned_link",
+        )
+    )
+    findings.extend(
+        _count_checks(
+            provider,
+            inv,
+            _RID_URL_PATH,
+            "src/apm_cli/integration/hook_ownership.py",
+            (("sub", "if not user_owned_link(json_path):", 2, "eq"),),
+            "Hook config merge and cleanup must refuse a foreign link through user_owned_link",
+        )
+    )
+    findings.extend(
+        _forbid_scan(
+            provider,
+            inv,
+            _RID_URL_PATH,
+            _src_python(provider, exclude={_PATH_SECURITY_OWNER}),
+            re.compile(r"^\s*def \w*(?:owned|owner)_link\w*\("),
+            "Link ownership must be decided by utils/path_security.user_owned_link",
+            exempt=False,
+        )
+    )
     findings.extend(_verdict_link_routing(provider, inv, _RID_URL_PATH))
 
     # AC10a -- strict percent-encoded URL-path decoding authority.

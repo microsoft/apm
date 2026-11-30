@@ -433,6 +433,14 @@ class AgentsCompiler:
             )
 
             agents_failed = False
+            # A non-regular root context file refuses the compile before its
+            # first write, so no sibling output changes (#5627).
+            for family, root_file, wanted in (
+                ("claude", "CLAUDE.md", should_compile_claude_md),
+                ("gemini", "GEMINI.md", should_compile_gemini_md),
+            ):
+                if family in requested_outputs and wanted(routing_target):
+                    refuse_unsafe_output(self.base_dir / root_file, self.base_dir, managed=False)
             # Claude reads these AGENTS.md outputs, so compile records their coverage.
             self._claude_consumes_agents_md = "claude" in requested_outputs and (
                 should_compile_claude_md(routing_target)
