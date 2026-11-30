@@ -184,6 +184,26 @@ def test_antigravity_unscoped_instructions_deploy_always_on_rule(tmp_path: Path)
     assert target.read_text(encoding="utf-8") == "---\ntrigger: always_on\n---\n\nFail fast.\n"
 
 
+@pytest.mark.parametrize("apply_to", ["**", "**/*"])
+def test_antigravity_universal_apply_to_deploys_always_on_rule(
+    tmp_path: Path, apply_to: str
+) -> None:
+    (tmp_path / ".agents").mkdir()
+    package_dir = tmp_path / "pkg"
+    instructions_dir = package_dir / ".apm" / "instructions"
+    instructions_dir.mkdir(parents=True)
+    (instructions_dir / "always.instructions.md").write_text(
+        f'---\napplyTo: "{apply_to}"\n---\n\nFail fast.\n', encoding="utf-8"
+    )
+
+    InstructionIntegrator().integrate_instructions_for_target(
+        KNOWN_TARGETS["antigravity"], _make_package_info(package_dir), tmp_path
+    )
+
+    target = tmp_path / ".agents" / "rules" / "always.md"
+    assert target.read_text(encoding="utf-8") == "---\ntrigger: always_on\n---\n\nFail fast.\n"
+
+
 # -----------------------------------------------------------------------------------------------------------
 # Skills -> .agents/skills/<pkg>/SKILL.md
 # ---------------------------------------------------------------------------
@@ -368,7 +388,8 @@ def test_antigravity_hooks_merge_into_native_hooks_json(tmp_path: Path) -> None:
     assert isinstance(pre, list) and len(pre) == 1
     assert "hooks" in pre[0]
     pre_handler = pre[0]["hooks"][0]
-    assert pre_handler["command"] == "python .agents/hooks/agyhooks/hooks/check.py"
+    # Commands are relative to the folder holding .agents/hooks.json (#5551).
+    assert pre_handler["command"] == "python ./hooks/agyhooks/hooks/check.py"
     # timeout stays in SECONDS (no ms conversion, unlike Gemini).
     assert pre_handler["timeout"] == 15
 
@@ -377,7 +398,7 @@ def test_antigravity_hooks_merge_into_native_hooks_json(tmp_path: Path) -> None:
     assert isinstance(stop, list) and len(stop) == 1
     stop_handler = stop[0]
     assert "hooks" not in stop_handler
-    assert stop_handler["command"] == "python .agents/hooks/agyhooks/hooks/done.py"
+    assert stop_handler["command"] == "python ./hooks/agyhooks/hooks/done.py"
     assert stop_handler["timeout"] == 20
 
     # Scripts land under the .agents hooks tree.
@@ -421,6 +442,114 @@ def test_antigravity_hooks_skip_when_agents_dir_absent(tmp_path: Path) -> None:
 
     assert result.files_integrated == 0
     assert not (tmp_path / ".agents" / "hooks.json").exists()
+
+
+def _seed_matcher_hook_package(tmp_path: Path, matchers: dict[str, str]) -> Path:
+    """Issue #5551 repro: Claude-authored tool matchers running ./scripts/check.sh."""
+    package_dir = tmp_path / "pkg"
+    hooks_dir = package_dir / ".apm" / "hooks"
+    hooks_dir.mkdir(parents=True)
+    scripts_dir = package_dir / "scripts"
+    scripts_dir.mkdir()
+    (scripts_dir / "check.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    hook_data = {
+        "hooks": {
+            event: [
+                {
+                    "matcher": matcher,
+                    "hooks": [{"type": "command", "command": "./scripts/check.sh"}],
+                }
+            ]
+            for event, matcher in matchers.items()
+        }
+    }
+    (hooks_dir / "guard.json").write_text(json.dumps(hook_data), encoding="utf-8")
+    return package_dir
+
+
+def test_antigravity_hooks_translate_claude_matchers_and_anchor_at_hooks_json(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / ".agents").mkdir()
+    package_dir = _seed_matcher_hook_package(
+        tmp_path, {"PreToolUse": "Bash", "PostToolUse": "Write|Edit"}
+    )
+
+    HookIntegrator().integrate_hooks_for_target(
+        KNOWN_TARGETS["antigravity"], _make_package_info(package_dir, "pkg"), tmp_path
+    )
+
+    container = json.loads((tmp_path / ".agents" / "hooks.json").read_text(encoding="utf-8"))["apm"]
+    pre, post = container["PreToolUse"][0], container["PostToolUse"][0]
+    # Tool names from https://antigravity.google/docs/hooks ("Supported tools").
+    assert pre["matcher"] == "run_command"
+    assert post["matcher"] == "write_to_file|replace_file_content|multi_replace_file_content"
+    assert pre["hooks"][0]["command"] == "./hooks/pkg/scripts/check.sh"
+    assert post["hooks"][0]["command"] == "./hooks/pkg/scripts/check.sh"
+    assert (tmp_path / ".agents" / "hooks" / "pkg" / "scripts" / "check.sh").is_file()
+
+
+@pytest.mark.parametrize(
+    ("matcher", "expected"),
+    [
+        ("run_command|view_file", "run_command|view_file"),
+        ("Bash|run_command", "run_command"),
+        ("Edit|MultiEdit", "replace_file_content|multi_replace_file_content"),
+        ("*", "*"),
+        ("", "*"),
+    ],
+)
+def test_antigravity_hook_matcher_passthrough_and_dedupe(matcher: str, expected: str) -> None:
+    from apm_cli.integration.hook_native_formats import _to_antigravity_hook_entries
+
+    rendered = _to_antigravity_hook_entries(
+        [{"matcher": matcher, "hooks": [{"type": "command", "command": "x"}]}], "PreToolUse"
+    )
+
+    assert rendered[0]["matcher"] == expected
+
+
+@pytest.mark.parametrize("matcher", ["NotebookEdit", "Bash.*", "Bash | Write", "browser_.*"])
+def test_antigravity_unknown_hook_matcher_fails_closed_before_write(
+    tmp_path: Path, matcher: str
+) -> None:
+    from apm_cli.hook_contract import HookContractError
+    from apm_cli.integration.hook_source_selection import HookSourceSelection
+
+    (tmp_path / ".agents").mkdir()
+    hooks_file = tmp_path / ".agents" / "hooks.json"
+    hooks_file.write_text('{"mine": {}}', encoding="utf-8")
+    package_dir = _seed_matcher_hook_package(tmp_path, {"PreToolUse": matcher})
+    package_info = _make_package_info(package_dir, "pkg")
+    selection = HookIntegrator().select_deployable_hook_sources(package_dir, ("antigravity",))
+
+    with pytest.raises(HookContractError, match="Antigravity has no documented tool"):
+        HookSourceSelection.require_deployable(selection, package_info, {})
+    with pytest.raises(HookContractError, match="Antigravity has no documented tool"):
+        HookIntegrator().integrate_hooks_for_target(
+            KNOWN_TARGETS["antigravity"], package_info, tmp_path
+        )
+
+    assert hooks_file.read_text(encoding="utf-8") == '{"mine": {}}'
+    assert not (tmp_path / ".agents" / "hooks" / "pkg").exists()
+
+
+def test_antigravity_user_scope_hook_paths_stay_absolute(tmp_path: Path) -> None:
+    package_dir = _seed_matcher_hook_package(tmp_path, {"PreToolUse": "Bash"})
+    deploy_root = tmp_path / "home" / ".gemini" / "config"
+
+    rewritten, _scripts = HookIntegrator()._rewrite_hooks_data(
+        json.loads((package_dir / ".apm" / "hooks" / "guard.json").read_text(encoding="utf-8")),
+        package_dir,
+        "pkg",
+        "antigravity",
+        hook_file_dir=package_dir / ".apm" / "hooks",
+        root_dir=".gemini/config",
+        deploy_root=deploy_root,
+    )
+
+    command = rewritten["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    assert command == str((deploy_root / ".gemini/config/hooks/pkg/scripts/check.sh").resolve())
 
 
 def test_antigravity_instructions_included_without_rules_dir(tmp_path: Path) -> None:
