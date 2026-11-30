@@ -496,11 +496,9 @@ def run_mcp_integration(  # noqa: PLR0913
     from apm_cli.install.errors import MCPNativeConflictError
     from apm_cli.install.mcp.retired_destinations import (
         RetiredMcpClaims,
-        heal_retired_project_mcp_destinations,
-        healable_names,
+        heal_retired_claims,
         lock_holds_untranslated_mcp_claims,
         moved_root_entry_fingerprints,
-        report_retired_mcp_heal,
         restore_pending_retired_claims,
         split_mcp_claims,
     )
@@ -650,20 +648,15 @@ def run_mcp_integration(  # noqa: PLR0913
     def _heal_retired(
         declared: builtins.set, copilot_claims: builtins.set | None
     ) -> dict[str, builtins.set]:
-        if not retired_owned.names:
-            return {}
-        healable = healable_names(
-            retired_owned.names, declared=declared, copilot_claims=copilot_claims
-        )
-        heal = heal_retired_project_mcp_destinations(
-            healable,
+        kept = current_view.kept_root_names if current_view is not None else frozenset()
+        return heal_retired_claims(
+            retired_owned,
+            (declared, copilot_claims, kept),
             stored_configs=old_mcp_configs,
-            native_hashes=retired_owned.hashes,
             project_root=project_root,
             keep_signal_files=frozen,
+            logger=logger,
         )
-        report_retired_mcp_heal(heal, logger)
-        return healable
 
     def _keep_unhealed(healed: dict[str, builtins.set]) -> None:
         """Keep the retired claims this run did not heal, for the next install."""

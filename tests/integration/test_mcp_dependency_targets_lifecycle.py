@@ -408,3 +408,52 @@ def test_a_named_install_leaves_a_foreign_entry_named_like_a_root_server(
     # The plain install that would write root-srv still refuses the foreign entry.
     _checked(chain, "install", "--target", "codex", exit_code=1)
     assert codex.read_bytes() == seeded
+
+
+def test_a_named_update_refuses_a_root_collision_before_any_write(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5555: ``apm update PKG`` reconciles every root server, so its preflight judges them all."""
+    chain = Chain(tmp_path / "update", apm_binary_path, dirs=(".codex",))
+    codex = chain.project / ".codex" / "config.toml"
+    codex.write_text('[mcp_servers.root-srv]\ncommand = "/usr/bin/true"\n', "utf-8")
+    chain.write_manifest([stdio_server("root-srv", "root")])
+    plain = _skill_package(chain.isolated.work_root / "pkgs" / "plain", "plain")
+    _checked(chain, "install", str(plain), "--target", "codex")
+    source = plain / ".apm" / "skills" / "plain" / "SKILL.md"
+    source.write_text(source.read_text("utf-8").replace("Test.", "Edited."), "utf-8")
+    before = _tree(chain.project)
+
+    _checked(chain, "update", str(plain), "--target", "codex", "--yes", exit_code=1)
+    assert _changed(before, _tree(chain.project)) == set()
+
+
+def test_a_named_install_keeps_a_retained_root_server_in_a_legacy_destination(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5555: a 0.36 lock's root server keeps its .github/mcp.json entry on a codex named install."""
+    chain = Chain(tmp_path / "legacy", apm_binary_path, dirs=(".codex",))
+    echo = {"name": "echo", "registry": False, "transport": "stdio", "command": "echo"}
+    chain.write_manifest([echo])
+    legacy = chain.project / ".github" / "mcp.json"
+    legacy.parent.mkdir(parents=True)
+    entry = {"type": "local", "tools": ["*"], "id": "", "command": "echo", "args": []}
+    legacy.write_text(json.dumps({"mcpServers": {"echo": entry}}, indent=2) + "\n", "utf-8")
+    lock = {
+        "lockfile_version": "1",
+        "apm_version": "0.36.1",
+        "dependencies": [],
+        "mcp_servers": ["echo"],
+        "mcp_configs": {"echo": echo},
+        "mcp_target_servers": {"copilot": ["echo"]},
+    }
+    (chain.project / "apm.lock.yaml").write_text(yaml.safe_dump(lock), encoding="utf-8")
+    seeded = legacy.read_bytes()
+    owned = _skill_package(
+        chain.isolated.work_root / "pkgs" / "owned", "owned", [stdio_server("pkg-srv", "pkg")]
+    )
+
+    _checked(chain, "install", str(owned), "--target", "codex", "--trust-transitive-mcp")
+    assert "pkg-srv" in chain.codex_servers()
+    assert legacy.read_bytes() == seeded
+    assert chain.lock()["mcp_target_servers"].get("copilot") == ["echo"]
