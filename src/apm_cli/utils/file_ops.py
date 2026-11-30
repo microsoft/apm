@@ -343,20 +343,22 @@ def _on_readonly_retry(
     A directory the walk could not open or list (a copy of a read-only source,
     ``d-w-------`` left by an earlier APM) is made searchable and removed again
     with *onerror*. A link is removed itself, never made writable: changing
-    its mode would change its target's. The retry never follows links below
+    its mode would change its target's; its directory inside *root* is made
+    writable first, as for any other entry. The retry never follows links below
     the removal root: an entry reached through one is refused.
     """
     try:
         if root is not None and _reached_through_link(root, path):
             # A directory replaced by a link mid-walk: never change a mode or remove through it.
             raise OSError(errno.ELOOP, "refusing to follow a link below the removal root", path)
+        parent = os.path.dirname(path)
+        if root is not None and parent and os.path.normcase(path) != os.path.normcase(root):
+            # The guard above proved the parent a real directory inside the tree.
+            _grant_owner_access(parent)
         if func is os.path.islink or _is_link(path):
-            _remove_link(path)
+            _remove_link(path)  # the link itself: its target is never followed or changed
             return
         if not _is_walk_lookup(func):
-            parent = os.path.dirname(path)
-            if root is not None and parent and os.path.normcase(path) != os.path.normcase(root):
-                _grant_owner_access(parent)
             _grant_owner_access(path)
             func(path)
             return
