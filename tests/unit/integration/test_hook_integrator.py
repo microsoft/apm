@@ -1765,7 +1765,7 @@ class TestSyncIntegration:
             root=home,
         )
 
-        assert link.is_symlink() and os.readlink(link) == str(target)
+        assert link.is_symlink() and os.path.samefile(os.readlink(link), target)
         assert target.is_file() and "_apm_source" not in target.read_text()
 
     def test_cleanup_never_deletes_below_a_symlinked_ancestor(self, tmp_path):

@@ -401,7 +401,7 @@ def test_user_scope_cleanup_keeps_a_linked_target_apm_created(
     world.apm("install", "-g", cwd=home)
 
     link = claude / "settings.json"
-    assert link.is_symlink() and os.readlink(link) == str(target)
+    assert link.is_symlink() and os.path.samefile(os.readlink(link), target)
     assert target.is_file()
     assert "p.sh" not in target.read_text(encoding="utf-8")
 
@@ -428,6 +428,6 @@ def test_home_rooted_project_uninstall_keeps_a_linked_target_apm_created(
 
     world.apm("uninstall", str(p), cwd=home)
 
-    assert link.is_symlink() and os.readlink(link) == str(target)
+    assert link.is_symlink() and os.path.samefile(os.readlink(link), target)
     assert target.is_file()
     assert "p.sh" not in target.read_text(encoding="utf-8")
