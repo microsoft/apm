@@ -224,11 +224,12 @@ def test_user_scope_install_refuses_a_link_to_a_special_file(
 
     result = world.apm("install", "-g", cwd=home, expect=None)
 
-    # The -g link policy (#5578) refuses a link to no regular file before any read.
+    # Whichever reader meets the link first refuses it by name: the -g link
+    # policy (#5578) or, for Cursor, its preflight reader (#5561).
     text = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 1, text
-    linked = "Refusing to merge hooks through a linked config that is not a regular file:"
-    assert linked in text and f"{config.name} -> {pointer}" in text, text
+    assert "Refusing to merge hooks" in text and config.name in text, text
+    assert "not a regular file" in text, text
     assert _durable(home, world.isolated.config_root, rel) == before
     assert os.readlink(config) == str(pointer)
     assert special != "fifo" or stat.S_ISFIFO(pointer.lstat().st_mode)

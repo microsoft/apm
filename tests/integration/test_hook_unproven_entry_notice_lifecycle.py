@@ -50,7 +50,7 @@ _CELLS = [
     *((target, "project") for target in sorted(_MERGE_HOOK_TARGETS)),
     *((target, "user") for target in _USER_TARGETS),
 ]
-_KEEP = "Remove it if it is not needed."
+_MANAGED = "APM no longer manages it"
 
 
 def _hook_package(root: Path, name: str = "p") -> None:
@@ -65,11 +65,13 @@ def _hook_package(root: Path, name: str = "p") -> None:
     }
     write(root / ".apm" / "hooks" / f"{name}.json", json.dumps({"hooks": hooks}))
     write(root / ".apm" / "hooks" / "scripts" / f"{name}.sh", "#!/bin/bash\nexit 0\n")
+    # A non-hook primitive too, so every target records a lock row and uninstall
+    # reconciles it (antigravity hooks alone record none, #5570).
+    write(root / ".apm" / "instructions" / f"{name}.instructions.md", "---\n---\nKeep.\n")
 
 
 def _drop_hooks(root: Path) -> None:
     shutil.rmtree(root / ".apm" / "hooks")
-    write(root / ".apm" / "instructions" / "keep.instructions.md", "---\n---\nKeep.\n")
 
 
 @dataclass
@@ -162,7 +164,7 @@ def _assert_named_once(result, subject: str) -> None:
     assert text.count(subject) == 1, text
     tail = text[text.index(subject) :]
     assert "p.sh" in tail.split(")", 1)[0], text
-    assert _KEEP in tail, text
+    assert _MANAGED in tail, text
 
 
 @pytest.mark.parametrize(("target", "scope"), _CELLS)
@@ -178,8 +180,8 @@ def test_install_names_an_edited_entry_it_keeps(
     result = cell.apm("install")
 
     assert cell.config.read_bytes() == before
-    _assert_named_once(result, f"Kept an edited hook entry of p in {cell.shown} (command: ")
-    assert "--strict" in _text(result) and "it is no longer managed by APM" in _text(result)
+    _assert_named_once(result, f"Kept a hook entry in {cell.shown} that matches p's former ")
+    assert "--strict)" in _text(result), _text(result)
 
 
 @pytest.mark.parametrize(("target", "scope"), _CELLS)
@@ -195,8 +197,8 @@ def test_install_names_an_entry_whose_ownership_record_is_deleted(
     result = cell.apm("install")
 
     assert cell.config.read_bytes() == before
-    _assert_named_once(result, f"Kept a hook entry of p in {cell.shown} (command: ")
-    assert f"{cell.root_dir}/apm-hooks.json is missing" in _text(result)
+    _assert_named_once(result, f"Kept a hook entry in {cell.shown} that runs p's former script")
+    assert f"{cell.root_dir}/apm-hooks.json is missing, so {_MANAGED}" in _text(result)
 
 
 # R94b: uninstall of an entry APM cannot prove is a preflight refusal; the
@@ -221,7 +223,7 @@ def _assert_uninstall_refused(cell: _Scoped, notice: str) -> None:
 
     text = _text(result)
     assert result.returncode == 1, "uninstall did not refuse an unproven entry: " + text
-    assert text.count(notice) == 1 and f"in {cell.shown} (command: " in text, text
+    assert text.count(notice) == 1 and "(command: " in text, text
     assert _uninstall_state(cell) == before
     doc = json.loads(cell.config.read_text(encoding="utf-8"))
     doc[_MERGE_HOOK_TARGETS[cell.target].event_container_key] = {}
@@ -238,7 +240,7 @@ def test_uninstall_refuses_an_edited_entry(
     """S2 on uninstall: refused before any change, named; rerun after the fix completes."""
     cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
     cell.edit_entry()
-    _assert_uninstall_refused(cell, "Kept an edited hook entry of ")
+    _assert_uninstall_refused(cell, f"Kept a hook entry in {cell.shown} that matches ")
 
 
 @pytest.mark.parametrize(
@@ -250,18 +252,62 @@ def test_uninstall_refuses_an_entry_whose_ownership_record_is_deleted(
     """S4 on uninstall: refused before any change, named; rerun after the fix completes."""
     cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
     cell.sidecar.unlink()
-    _assert_uninstall_refused(cell, "Kept a hook entry of p in ")
+    _assert_uninstall_refused(cell, f"Kept a hook entry in {cell.shown} that runs p's former")
 
 
 def test_unedited_entry_is_retired_without_a_notice(tmp_path: Path, apm_binary_path: Path) -> None:
-    """Control: a provable entry is removed and nothing is named."""
+    """S1 control: the proven entry goes, the user's keys and entries stay, nothing is named."""
     cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    doc["model"] = "mine"
+    doc["hooks"]["Stop"] = [{"matcher": "Mine", "hooks": [{"type": "command", "command": "true"}]}]
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
 
     _drop_hooks(cell.package)
     result = cell.apm("install")
 
-    assert "p.sh" not in cell.config.read_text(encoding="utf-8")
+    assert result.returncode == 0, _text(result)
+    after = json.loads(cell.config.read_text(encoding="utf-8"))
+    assert after["model"] == "mine" and after["hooks"] == {"Stop": doc["hooks"]["Stop"]}
     assert "Kept " not in _text(result), _text(result)
+
+
+def _add_twin(cell: _Scoped) -> dict:
+    """The user's byte-identical, unmarked copy of the deployed entry."""
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    twin = json.loads(json.dumps(doc["hooks"]["PreToolUse"][0]))
+    doc["hooks"]["PreToolUse"].append(twin)
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    return twin
+
+
+def test_a_users_twin_of_a_retired_entry_survives_and_is_named(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """F: only the proven copy is removed; the user's identical twin stays and is named."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    twin = _add_twin(cell)
+
+    _drop_hooks(cell.package)
+    result = cell.apm("install")
+
+    assert json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"] == [twin]
+    _assert_named_once(
+        result, "Kept a hook entry in .claude/settings.json that matches p's former PreToolUse/Bash"
+    )
+
+
+def test_a_users_twin_survives_uninstall(tmp_path: Path, apm_binary_path: Path) -> None:
+    """F on uninstall: the user's identical twin is never removed."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    twin = _add_twin(cell)
+
+    result = cell.world.apm("uninstall", cell.spec, expect=None)
+
+    # Whether uninstall retires the proven copy or refuses first (R94b, #5602),
+    # the user's twin is never removed.
+    remaining = json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+    assert twin in remaining, _text(result)
 
 
 @pytest.mark.parametrize("op", ["install", "uninstall"])
@@ -302,8 +348,10 @@ def test_metadata_naming_a_script_is_not_attributed(tmp_path: Path, apm_binary_p
     _drop_hooks(cell.package)
     result = cell.apm("install")
 
-    _assert_named_once(result, "Kept a hook entry of p in .claude/settings.json (command: ")
-    assert "true;" not in _text(result) and "; true" not in _text(result), _text(result)
+    _assert_named_once(
+        result, "Kept a hook entry in .claude/settings.json that runs p's former script"
+    )
+    assert "(command: true)" not in _text(result), _text(result)
 
 
 def test_a_sidecar_recreated_by_a_sibling_still_names_the_entry(
@@ -324,7 +372,10 @@ def test_a_sidecar_recreated_by_a_sibling_still_names_the_entry(
 
     assert "k.sh" in cell.sidecar.read_text(encoding="utf-8")
     assert "p.sh" in cell.config.read_text(encoding="utf-8")
-    _assert_named_once(result, "Kept a hook entry of p in .claude/settings.json (command: ")
+    _assert_named_once(
+        result, "Kept a hook entry in .claude/settings.json that runs p's former script"
+    )
+    assert ".claude/apm-hooks.json has no record of it" in _text(result), _text(result)
 
 
 def test_a_corrupt_sidecar_names_the_entry(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -337,5 +388,7 @@ def test_a_corrupt_sidecar_names_the_entry(tmp_path: Path, apm_binary_path: Path
     result = cell.apm("install")
 
     assert cell.config.read_bytes() == before
-    _assert_named_once(result, "Kept a hook entry of p in .claude/settings.json (command: ")
+    _assert_named_once(
+        result, "Kept a hook entry in .claude/settings.json that runs p's former script"
+    )
     assert ".claude/apm-hooks.json is unreadable" in _text(result)

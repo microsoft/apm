@@ -1362,9 +1362,8 @@ def retire_unshipped_hooks(
             )
             if kept:
                 state = _record_state(json_path, sidecar, unreadable)
-                diagnostics.warn(
-                    _unrecorded_notice(kept, name, shown, target.root_dir, state), package=name
-                )
+                for line in _unrecorded_notice(kept, name, shown, target.root_dir, state):
+                    diagnostics.warn(line, package=name)
         return empty
     if project and json_path.is_symlink():
         # Merge refuses this link at project scope; cleanup fails the same way.
@@ -1385,7 +1384,8 @@ def retire_unshipped_hooks(
             package=name,
         )
     elif edited:
-        diagnostics.warn(_edited_notice(edited, name, shown), package=name)
+        for line in _edited_notice(edited, name, shown):
+            diagnostics.warn(line, package=name)
     return empty
 
 
@@ -1445,7 +1445,7 @@ def edited_entries_left_by_removal(
             kept = kept_unproven_entries(hooks, sidecar, {owner})
             reported += kept
             if kept:
-                notices.append(_edited_notice(kept, owner, shown))
+                notices += _edited_notice(kept, owner, shown)
         parent = hook_scripts_parent(config.target_key, target.root_dir)
         for name in sorted(_claimed_packages(removed_files, parent)):
             kept = [
@@ -1455,37 +1455,37 @@ def edited_entries_left_by_removal(
             ]
             if kept:
                 state = _record_state(json_path, sidecar, unreadable)
-                notices.append(_unrecorded_notice(kept, name, shown, target.root_dir, state))
+                notices += _unrecorded_notice(kept, name, shown, target.root_dir, state)
     return notices
 
 
-def edited_entry_notice(project_root: Path, target, markers: set[str], owner: str) -> str | None:
-    """The one notice for *owner*'s edited entries left in *target*'s merged config (R94 S2).
+def edited_entry_notice(project_root: Path, target, markers: set[str], owner: str) -> list[str]:
+    """The notices for *owner*'s unproven candidates left in *target*'s merged config (R94, R100).
 
-    ``None`` when the config is linked at project scope, has no readable
-    sidecar, or holds no edited entry of *markers*.
+    Empty when the config is linked at project scope, has no readable
+    sidecar, or holds no candidate of *markers*.
     """
     from apm_cli.integration.hook_bundle import hook_cleanup_root
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 
     config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
     if config is None:
-        return None
+        return []
     json_path = project_root / target.root_dir / config.config_filename
     root = hook_cleanup_root(target, project_root)
     user_scope = target_user_scope(target)
     if project_hook_config(root, json_path, user_scope=user_scope) and has_symlink_component(
         root, json_path.parent
     ):
-        return None
+        return []
     try:
         sidecar = _sidecar_owners(json_path.parent / "apm-hooks.json")[0]
     except (OSError, ValueError, TypeError):
-        return None
+        return []
     hooks = _owned_view(json_path, root, config, sidecar, user_scope)
     kept = kept_unproven_entries(hooks, sidecar, markers) if sidecar else []
     shown = f"{target.root_dir}/{config.config_filename}"
-    return _edited_notice(kept, owner, shown) if kept else None
+    return _edited_notice(kept, owner, shown)
 
 
 def _claimed_packages(files, parent: str) -> set[str]:
@@ -1497,26 +1497,44 @@ def _claimed_packages(files, parent: str) -> set[str]:
     }
 
 
-def _edited_notice(kept: list, owner: str, shown: str) -> str:
+def _edited_notice(kept: list, owner: str, shown: str) -> list[str]:
+    """One neutral line per remaining candidate of *owner* (R100).
+
+    A candidate is not proven *owner*'s, so the line never calls it theirs
+    or asks for its removal: it says what it matches and that APM no longer
+    manages it.
+    """
     from apm_cli.core.remediation import kept_note
+    from apm_cli.utils.diagnostics import printable_ascii_text
 
-    return kept_note(
-        f"{_entries_noun(kept, 'an edited hook entry')} of {owner} in {shown}"
-        f"{_commands_suffix(kept)}",
-        "it is no longer managed by APM",
-        "Remove it if it is not needed.",
-    )
+    lines = []
+    for event, entry in kept:
+        matcher = entry.get("matcher") if isinstance(entry.get("matcher"), str) else "(no matcher)"
+        slot = printable_ascii_text(f"{owner}'s former {event}/{matcher}")
+        lines.append(
+            kept_note(
+                f"a hook entry in {shown} that matches {slot} entry"
+                f"{_commands_suffix([(event, entry)])}",
+                "APM no longer manages it",
+            )
+        )
+    return list(dict.fromkeys(lines))
 
 
-def _unrecorded_notice(kept: list, name: str, shown: str, root_dir: str, state: str) -> str:
+def _unrecorded_notice(kept: list, name: str, shown: str, root_dir: str, state: str) -> list[str]:
+    """One neutral line per entry still running *name*'s former script, with no record (S4)."""
     from apm_cli.core.remediation import kept_note
+    from apm_cli.utils.diagnostics import printable_ascii_text
 
-    return kept_note(
-        f"{_entries_noun(kept, 'a hook entry')} of {name} in {shown}{_commands_suffix(kept)}",
-        f"{root_dir}/apm-hooks.json {state}, so APM cannot prove "
-        f"it wrote {'it' if len(kept) == 1 else 'them'}",
-        "Remove it if it is not needed.",
-    )
+    lines = [
+        kept_note(
+            f"a hook entry in {shown} that runs {printable_ascii_text(name)}'s former script"
+            f"{_commands_suffix([pair])}",
+            f"{root_dir}/apm-hooks.json {state}, so APM no longer manages it",
+        )
+        for pair in kept
+    ]
+    return list(dict.fromkeys(lines))
 
 
 def _owned_view(
@@ -1534,81 +1552,55 @@ def _owned_view(
     return hooks
 
 
-def _unmatched_records(hooks: dict, sidecar: dict, markers: set[str]) -> list[tuple[str, dict]]:
-    """The sidecar records of *markers* (with their events) no config entry matches."""
-    on_disk = Counter(
-        _content_key(entry)
-        for entries in hooks.values()
-        if isinstance(entries, list)
-        for entry in entries
-        if _owned_entry(entry) and entry["_apm_source"] in markers
-    )
-    unmatched = []
-    for event, entries in sidecar.items():
-        for entry in entries if isinstance(entries, list) else ():
-            if not (_owned_entry(entry) and entry["_apm_source"] in markers):
-                continue
-            key = _content_key(entry)
-            if on_disk[key]:
-                on_disk[key] -= 1
-            else:
-                unmatched.append((event, entry))
-    return unmatched
-
-
 def kept_unproven_entries(
     hooks: dict, sidecar: dict, markers: set[str], scripts: tuple[str, ...] = ()
 ) -> list[tuple[str, dict]]:
-    """Entries still on disk that owner *markers* can no longer prove it wrote (R94).
+    """Entries still on disk that may be owner *markers*' but are not proven (R94, R100).
 
-    The one identity rule for hook retirement (install drop and uninstall):
-    an entry is a candidate of the owner if it carries its marker (inline,
-    or restored from *sidecar* by :func:`reinject_apm_source_from_sidecar`
-    before this call), or matches one of its sidecar records on event and
-    matcher, or on event and a recorded command. A candidate that no longer
-    equals its record is edited, so neither a matcher nor a command edit is
-    kept silently. So, among unmarked entries:
-
-    - a record no entry matches any more, with an entry left on its event
-      and matcher, is an edited entry (S2); a record with nothing left there
-      was deleted by the user (S3) and names nothing;
-    - with no record of the owner at all (sidecar missing, unreadable or
-      rewritten without it), an entry still running one of its deployed
-      *scripts* is unprovable (S4).
-
-    Only entries that remain are returned, each once, for the caller to name
-    with its current command; user entries (S5) are never returned.
+    The one identity rule for hook retirement (install drop and uninstall).
+    PROVEN: the entry carries the owner's marker, inline or restored from
+    *sidecar* by :func:`reinject_apm_source_from_sidecar` before this call
+    (an exact event + matcher + command match); only proven entries are
+    ever removed (S1). CANDIDATE: an unmarked entry matching one of the
+    owner's records on event + matcher (a matcherless entry is keyed as
+    event + no matcher) or on event + a recorded command. A candidate is
+    kept and named (S2), so a user's byte-identical twin of a proven entry
+    survives and is named too. With no record of the owner at all (sidecar
+    missing, unreadable or rewritten without it), a candidate is an entry
+    still running one of its deployed *scripts* (S4). A record whose entry
+    the user deleted names nothing (S3); other entries are never returned
+    (S5). Each remaining candidate is returned once.
     """
-    records = _unmatched_records(hooks, sidecar, markers)
-    has_record = any(
-        _owned_entry(entry) and entry["_apm_source"] in markers
-        for entries in sidecar.values()
+    records = [
+        (event, record)
+        for event, entries in sidecar.items()
         if isinstance(entries, list)
-        for entry in entries
-    )
+        for record in entries
+        if _owned_entry(record) and record["_apm_source"] in markers
+    ]
     kept: list[tuple[str, dict]] = []
     for event, entries in hooks.items():
         for entry in entries if isinstance(entries, list) else ():
             if not isinstance(entry, dict) or "_apm_source" in entry:
                 continue
-            if has_record:
-                owned = any(
-                    record_event == event and _same_slot(record, entry, record_event)
+            if records:
+                candidate = any(
+                    record_event == event and _same_slot(record, entry, event)
                     for record_event, record in records
                 )
             else:
-                owned = any(
+                candidate = any(
                     prefix in command
                     for command in _entry_commands(event, entry)
                     for prefix in scripts
                 )
-            if owned and (event, entry) not in kept:
+            if candidate and (event, entry) not in kept:
                 kept.append((event, entry))
     return kept
 
 
 def _same_slot(record: dict, entry: dict, event: str) -> bool:
-    if "matcher" in record and entry.get("matcher") == record["matcher"]:
+    if record.get("matcher") == entry.get("matcher"):
         return True
     return bool(set(_entry_commands(event, record)) & set(_entry_commands(event, entry)))
 
@@ -1647,10 +1639,6 @@ def _record_state(json_path: Path, sidecar: dict, unreadable: bool) -> str:
     if sidecar:
         return "has no record of it"
     return "is missing" if not (json_path.parent / "apm-hooks.json").exists() else "is empty"
-
-
-def _entries_noun(entries: list, one: str) -> str:
-    return one if len(entries) == 1 else one.split(" ", 1)[1].replace("entry", "entries")
 
 
 def _commands_suffix(entries: list[tuple[str, dict]]) -> str:

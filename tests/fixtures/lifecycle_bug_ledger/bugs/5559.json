@@ -16,6 +16,8 @@
     "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_a_sidecar_recreated_by_a_sibling_still_names_the_entry",
     "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_a_corrupt_sidecar_names_the_entry",
     "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_metadata_naming_a_script_is_not_attributed",
-    "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_an_entry_the_user_deleted_is_not_named"
+    "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_an_entry_the_user_deleted_is_not_named",
+    "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_a_users_twin_of_a_retired_entry_survives_and_is_named",
+    "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_unedited_entry_is_retired_without_a_notice"
   ]
 }

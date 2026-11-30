@@ -535,8 +535,7 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
         (unsafe if path else safe).append(path or target)
     key = dependency.get_unique_key()
     for target in safe:
-        notice = edited_entry_notice(project_root, target, {marker}, key)
-        if notice:
+        for notice in edited_entry_notice(project_root, target, {marker}, key):
             ctx.diagnostics.warn(notice, package=key)
     stats = HookIntegrator().reconcile_package_target_restriction(package, project_root, safe)
     failed = [*unsafe, *stats["failed_paths"]]

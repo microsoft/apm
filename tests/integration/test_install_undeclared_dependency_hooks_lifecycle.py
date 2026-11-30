@@ -130,8 +130,8 @@ def test_install_names_a_command_edited_entry_of_an_undeclared_dependency(
     assert _entries(world) == {"PreToolUse": ["Bash"]}
     assert settings.read_bytes() == before
     text = " ".join((result.stdout + result.stderr).split())
-    assert "Kept an edited hook entry of " in text, text
-    assert text.count("in .claude/settings.json (command: echo h --strict)") == 1, text
+    assert text.count("Kept a hook entry in .claude/settings.json that matches ") == 1, text
+    assert "(command: echo h --strict): APM no longer manages it" in text, text
 
 
 def test_install_keeps_an_edited_entry_of_an_undeclared_dependency(
@@ -155,8 +155,8 @@ def test_install_keeps_an_edited_entry_of_an_undeclared_dependency(
     assert _entries(world) == {"PreToolUse": ["Edit"]}
     assert settings.read_bytes() == before
     text = " ".join((result.stdout + result.stderr).split())
-    assert "Kept an edited hook entry of " in text, text
-    assert text.count("in .claude/settings.json (command: echo h)") == 1, text
+    assert text.count("Kept a hook entry in .claude/settings.json that matches ") == 1, text
+    assert "(command: echo h): APM no longer manages it" in text, text
 
 
 def test_install_retires_the_hooks_in_a_declared_target_it_skips(

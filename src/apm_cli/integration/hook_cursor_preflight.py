@@ -31,20 +31,33 @@ if TYPE_CHECKING:
     from apm_cli.models.apm_package import PackageInfo
 
 
-def _read_config(path: Path, root: Path) -> dict[str, Any]:
-    """Read existing config without following links or replacing malformed content."""
+def _read_config(path: Path, root: Path, user_scope: bool = False) -> dict[str, Any]:
+    """Read existing config without replacing malformed content or blocking (#5561).
+
+    Project scope refuses any link on the path. At user scope a user-owned
+    link is followed and its resolved target must be a regular file, as the
+    -g write-through owner requires (#5578); a FIFO, device, socket,
+    directory, dangling target or loop is refused by name.
+    """
     ensure_path_within(path, root)
-    if has_symlink_component(root, path):
+    if not user_scope and has_symlink_component(root, path):
         raise HookContractError("hook configuration must not be a symlink")
     try:
-        # Never blocks on a FIFO or device (#5561).
-        with open_regular_file(path) as handle:
+        with open_regular_file(path, follow_links=user_scope) as handle:
             data = json.loads(handle.read().decode("utf-8"))
     except FileNotFoundError:
+        if user_scope and path.is_symlink():
+            raise HookContractError(
+                special_hook_config_refusal(path, root, "it is a link to a missing file")
+            ) from None
         return {}
     except NotRegularFileError:
         raise HookContractError(special_hook_config_refusal(path, root)) from None
-    except (OSError, ValueError) as exc:
+    except OSError as exc:
+        raise HookContractError(
+            special_hook_config_refusal(path, root, f"it could not be read ({exc.strerror or exc})")
+        ) from exc
+    except ValueError as exc:
         raise HookContractError(
             f"cannot read hook configuration {printable_ascii_text(path.name)}"
         ) from exc
@@ -53,9 +66,9 @@ def _read_config(path: Path, root: Path) -> dict[str, Any]:
     return data
 
 
-def _existing_hooks(path: Path, root: Path) -> dict[str, Any]:
-    data = _read_config(path, root)
-    sidecar = _read_config(path.with_name("apm-hooks.json"), root)
+def _existing_hooks(path: Path, root: Path, user_scope: bool = False) -> dict[str, Any]:
+    data = _read_config(path, root, user_scope)
+    sidecar = _read_config(path.with_name("apm-hooks.json"), root, user_scope)
     hooks = data.get("hooks", {})
     if not isinstance(hooks, dict) or any(not isinstance(v, list) for v in hooks.values()):
         raise HookContractError("existing hook configuration requires event arrays")
@@ -209,7 +222,7 @@ def preflight_cursor_hooks(
         cursor_actions = source_actions(cursor_files, cursor=True)
         claude_actions = source_actions(claude_files, cursor=False)
         if cursor_files:
-            existing = _existing_hooks(cursor_root / "hooks.json", project_root)
+            existing = _existing_hooks(cursor_root / "hooks.json", project_root, user_scope)
             candidate = copy.deepcopy(existing)
             candidate.setdefault("version", 1)
             candidate.update(_without_retiring_owner(candidate, owners))
