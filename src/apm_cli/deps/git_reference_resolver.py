@@ -154,9 +154,10 @@ def _throttle_recovery_host(dep_ref: DependencyReference, throttle: GitHubThrott
     """Whether a throttled commits API on this host recovers through ``git ls-remote``.
 
     Exact public github.com without a port (#5552), and GHE Cloud or GHES when
-    the throttle came from the dependency's own git host (#5567): the commits
-    API lives at ``api.<host>`` or ``<host>/api/v3``, but the throttle is
-    recorded under the git host the listing contacts. Other hosts fail closed.
+    the throttle came from the dependency's own git host (#5567). APM calls
+    the commits API at ``https://<host>/api/v3`` for both kinds
+    (``core/host_providers.py`` ``_api_v3``) and records the throttle under
+    that git host, which the listing contacts. Other hosts fail closed.
     """
     throttled = (throttle.host or "").lower()
     if throttled == "github.com":
