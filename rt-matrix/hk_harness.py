@@ -250,3 +250,21 @@ STDIN_KINDS = {"stdin"}
 def evidence(cell: str, promise: str, cls: str, **kw) -> None:
     """One machine-readable line per cell; cls is gate | guard | info."""
     print("EVIDENCE " + json.dumps({"cell": cell, "promise": promise, "class": cls, **kw}, default=str))
+
+
+def tree_bytes_home(w: "World") -> dict[str, bytes]:
+    """Every regular file and link under the consumer root (links as their target text), caches out."""
+    out: dict[str, bytes] = {}
+    skip = (".cache", ".apm/cache", ".apm/logs", "Library/Caches")
+    for dp, dn, fn in os.walk(w.base):
+        rel_dir = os.path.relpath(dp, w.base)
+        dn[:] = [d for d in dn if not any(os.path.normpath(os.path.join(rel_dir, d)).startswith(s) for s in skip)
+                 and not os.path.islink(os.path.join(dp, d))]
+        for f in fn + [d for d in os.listdir(dp) if os.path.islink(os.path.join(dp, d)) and d not in fn]:
+            p = os.path.join(dp, f)
+            rel = os.path.normpath(os.path.join(rel_dir, f))
+            if os.path.islink(p):
+                out[rel] = b"link:" + os.readlink(p).encode()
+            elif os.path.isfile(p) and stat.S_ISREG(os.lstat(p).st_mode):
+                out[rel] = open(p, "rb").read()
+    return out

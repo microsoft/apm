@@ -186,3 +186,31 @@ def test_HK87_refused_uninstall_stays_consistent(tmp_path, cause, scope):
     else:
         assert not entry or (declared and locked), \
             "uninstall exited 0, dropped the package, and left its hook entry behind\n" + r.tail()
+
+
+@pytest.mark.parametrize("kind", ["regular", "dirlink", "dangling"])
+def test_HK87_home_root_prune_is_a_preflight_refusal(tmp_path, kind):
+    """REGENT ruling (a): prune at a HOME-rooted project with a linked hook config refuses before any
+    change (exit != 0, link named), and never prunes partially (apm_modules, lock, manifest, link and
+    target bytes all unchanged). Promise: P-LAW-transaction.failed_command_preserves_state."""
+    from hk_harness import tree_bytes_home
+
+    w = World(tmp_path, "home_root")
+    w.hooked()
+    w.manifest()
+    r0 = w.install()
+    assert r0.rc == 0, r0.tail()
+    w.manifest([])  # pkga is now orphaned: prune would remove it and clean its hook entry
+    link, real = _linkify(w, kind)
+    before = (lstate(link), read_bytes(real) if real is not None else None, tree_bytes_home(w))
+    r = w.apm("prune")
+    after = (lstate(link), read_bytes(real) if real is not None else None, tree_bytes_home(w))
+    named = link.name in r.text
+    evidence(f"5587/home_root/prune/{kind}", "P-LAW-transaction.failed_command_preserves_state", "gate",
+             rc=r.rc, hang=r.hang, named=named, link_kept=after[0] == before[0],
+             target_same=after[1] == before[1], state_same=after[2] == before[2], warns=r.warns()[:3])
+    assert not r.hang, r.tail()
+    assert after[0] == before[0], "link object changed\n" + r.tail()
+    assert after[1] == before[1], "link target bytes changed\n" + r.tail()
+    assert r.rc not in (0, None) and named, "prune did not refuse the linked config by name\n" + r.tail()
+    assert after[2] == before[2], "refused prune changed state (partial prune)\n" + r.tail()
