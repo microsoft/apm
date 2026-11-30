@@ -585,11 +585,8 @@ class HookIntegrator(BaseIntegrator):
             if home_reference is None:
                 return str(path)
             return home_reference.anchor(path, source_key, quote=path_quote)
-        if target == "antigravity":
-            # Antigravity runs hooks from the folder holding .agents/hooks.json (#5551).
-            return f"./{target_rel.partition('/')[2]}"
-        if target != "claude":
-            return target_rel
+        if target != "claude":  # Antigravity runs hooks from the .agents/hooks.json folder (#5551).
+            return f"./{target_rel.partition('/')[2]}" if target == "antigravity" else target_rel
 
         if "$" in target_rel or "`" in target_rel:
             raise ValueError("Claude project hook paths cannot contain shell expansion characters")
