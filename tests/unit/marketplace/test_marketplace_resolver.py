@@ -251,6 +251,42 @@ class TestUrlSourcePath:
         with pytest.raises(ValueError, match="url source path"):
             _resolve_url_source({"url": url, "path": path})
 
+    @pytest.mark.parametrize(
+        "source",
+        [
+            {"source": "github", "repo": "github.com/acme/mono", "path": "../escape"},
+            {
+                "source": "git-subdir",
+                "url": "https://gitlab.example.com/acme/mono",
+                "path": "a/../..",
+            },
+            {"source": "gitlab", "repo": "gitlab.com/acme/mono", "subdir": "../escape"},
+        ],
+        ids=["github", "git-subdir", "gitlab"],
+    )
+    def test_packed_subdirectory_traversal_is_refused_for_every_source_type(self, source):
+        plugin = MarketplacePlugin(name="demo", source={**source, "sha": self.SHA})
+        with pytest.raises(ValueError, match=f"{source['source']} source path"):
+            _dependency_reference_from_packed_source(plugin)
+
+    def test_gitlab_url_source_authenticates_with_only_the_gitlab_credential(self, monkeypatch):
+        from apm_cli.core.auth import AuthResolver
+
+        for name in ("GITHUB_APM_PAT", "GITHUB_TOKEN", "GH_TOKEN"):
+            monkeypatch.setenv(name, "github-secret")
+        monkeypatch.setenv("GITLAB_APM_PAT", "gitlab-secret")
+        monkeypatch.delenv("GITLAB_TOKEN", raising=False)
+        dependency = self._packed(
+            url="https://gitlab.com/acme/mono.git", path="packages/tool", sha=self.SHA
+        )
+        assert (dependency.host, dependency.virtual_path) == ("gitlab.com", "packages/tool")
+
+        context = AuthResolver().resolve_for_dep(dependency)
+
+        assert context.host_info.kind == "gitlab"
+        assert (context.token, context.source) == ("gitlab-secret", "GITLAB_APM_PAT")
+        assert "github-secret" not in repr(sorted(context.git_env.items()))
+
     def test_legacy_url_projection_keeps_its_path(self):
         source = {"url": "https://github.com/acme/mono", "path": "/packages/tool/", "sha": self.SHA}
         assert _resolve_url_source(source) == f"acme/mono/packages/tool#{self.SHA}"

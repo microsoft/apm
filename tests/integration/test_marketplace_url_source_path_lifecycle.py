@@ -64,6 +64,7 @@ def _world(tmp_path: Path, binary: Path) -> tuple[MarketplacePackWorld, Path, st
     _, commit = world.publish("mono", mono)
 
     producer = src / "market"
+    producer.mkdir(parents=True)
     source = remote_url("mono").removeprefix("https://")
     package = {"source": source, "ref": commit.sha, "version": "1.0.0", "description": "d"}
     manifest = {
@@ -129,6 +130,12 @@ def test_copilot_url_source_installs_only_its_subdirectory(
             assert not _has(project, suffix), (project.name, suffix, sorted(_deployed(project)))
         row = lock_dep(world.lock(project), "acme/mono", _SUBDIR)
         assert row["resolved_commit"] == sha, row
+    # I3: a frozen reinstall is byte-stable and audit --ci is clean.
+    settled = LifecycleStateSnapshot.capture(copilot, targets=("copilot",))
+    world.apm(copilot, "install", "--frozen", "--no-policy")
+    assert LifecycleStateSnapshot.capture(copilot, targets=("copilot",)) == settled
+    audit = world.apm(copilot, "audit", "--ci", "--no-policy")
+    assert audit.returncode == 0, output(audit)
     assert _deployed(copilot) == _deployed(claude)
     assert len(_deployed(copilot)) == len(_TOOL), sorted(_deployed(copilot))
 
