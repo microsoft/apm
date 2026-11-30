@@ -85,6 +85,75 @@ def harness_dirs() -> tuple[str, ...]:
     return tuple(sorted(roots))
 
 
+# Harness state files APM merges one section into: only that section is hashed, so
+# the harness rewriting its own state (Claude Code updates ~/.claude.json) is ignored.
+_STATE_FILE_SECTIONS = {".claude.json": "mcpServers"}
+
+
+def adapter_config_paths() -> tuple[str, ...]:
+    """Home-relative user-scope MCP config path of every client adapter (one owner).
+
+    Resolved against a throwaway HOME, so nothing real is touched and the paths
+    follow each adapter's own ``peek_config_path``.
+    """
+    import shutil
+    import tempfile
+
+    from apm_cli.factory import ClientFactory
+
+    scratch = Path(tempfile.mkdtemp(prefix="apm-guard-home-"))
+    saved = {key: os.environ.get(key) for key in ("HOME", "USERPROFILE")}
+    os.environ["HOME"] = str(scratch)
+    if os.name == "nt":
+        os.environ["USERPROFILE"] = str(scratch)
+    paths = set()
+    try:
+        for client in sorted(ClientFactory.supported_clients()):
+            try:
+                adapter = ClientFactory.create_client(
+                    client, project_root=scratch / "project", user_scope=True
+                )
+                path = Path(adapter.peek_config_path() or "")
+            except Exception:  # an adapter that cannot resolve here has no user file
+                continue
+            for base in (scratch, scratch.resolve()):  # some adapters return a realpath
+                if path.is_absolute() and path.is_relative_to(base):
+                    relative = path.relative_to(base).as_posix()
+                    if not relative.startswith("project/"):  # a project-scope fallback
+                        paths.add(relative)
+                    break
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        shutil.rmtree(scratch, ignore_errors=True)
+    return tuple(sorted(paths))
+
+
+def _section_digest(path: str, section: str) -> str:
+    import json
+
+    with open(path, encoding="utf-8") as handle:  # read-only
+        data = json.load(handle)
+    value = data.get(section) if isinstance(data, dict) else None
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def _config_state(home: Path, relative: str) -> tuple | None:
+    path = os.path.join(home, relative)
+    if not os.path.lexists(path):
+        return None
+    section = _STATE_FILE_SECTIONS.get(relative)
+    if section is None:
+        return _file_state(path)
+    try:
+        return ("section", section, _section_digest(path, section))
+    except (OSError, ValueError) as exc:
+        return ("unreadable", getattr(exc, "errno", None))
+
+
 def _digest(path: str) -> str:
     sha = hashlib.sha256()
     with open(path, "rb") as handle:  # read-only
@@ -137,9 +206,17 @@ def _record_tree(snapshot: Snapshot, root: str, name: str) -> None:
                 snapshot[child] = ("entry", info.st_mode, info.st_size, info.st_mtime_ns)
 
 
-def take_snapshot(home: Path, dirs: Iterable[str]) -> Snapshot:
-    """Existence of each harness root, its config files and its deployed entry names."""
+def take_snapshot(home: Path, dirs: Iterable[str], config_paths: Iterable[str] = ()) -> Snapshot:
+    """Existence of each harness root, its config files and its deployed entries.
+
+    *config_paths* are home-relative files watched at any depth (each adapter's
+    user-scope MCP config).
+    """
     snapshot: Snapshot = {}
+    for relative in config_paths:
+        state = _config_state(home, relative)
+        if state is not None:
+            snapshot[relative] = state
     for relative in dirs:
         root = os.path.join(home, relative)
         if not os.path.lexists(root):
@@ -153,6 +230,8 @@ def take_snapshot(home: Path, dirs: Iterable[str]) -> Snapshot:
         deploy_dirs = DEPLOY_DIRS | _ROOT_DEPLOY_DIRS.get(relative, frozenset())
         for entry in entries:
             name = f"{relative}/{entry.name}"
+            if name in snapshot:
+                continue  # an adapter config path, already recorded
             if entry.name in config_files:
                 snapshot[name] = _file_state(entry.path)
             elif entry.name in deploy_dirs and entry.is_dir(follow_symlinks=False):
@@ -177,9 +256,15 @@ def changes(before: Mapping[str, tuple], after: Mapping[str, tuple]) -> list[str
 class RealHomeGuard:
     """pytest plugin: fail the session if it changed *home*'s harness directories."""
 
-    def __init__(self, home: Path | None, dirs: Iterable[str] | None = None) -> None:
+    def __init__(
+        self,
+        home: Path | None,
+        dirs: Iterable[str] | None = None,
+        config_paths: Iterable[str] | None = None,
+    ) -> None:
         self.home = home
         self.dirs = tuple(dirs) if dirs is not None else None
+        self.config_paths = tuple(config_paths) if config_paths is not None else None
         self.before: Snapshot | None = None
 
     def _active(self, config: pytest.Config) -> bool:
@@ -190,16 +275,24 @@ class RealHomeGuard:
             self.dirs = harness_dirs()
         return self.dirs
 
+    def _config_paths(self) -> tuple[str, ...]:
+        if self.config_paths is None:
+            self.config_paths = adapter_config_paths()
+        return self.config_paths
+
+    def _snapshot(self) -> Snapshot:
+        return take_snapshot(self.home, self._dirs(), self._config_paths())
+
     @pytest.hookimpl(tryfirst=True)
     def pytest_sessionstart(self, session: pytest.Session) -> None:
         if self._active(session.config):
-            self.before = take_snapshot(self.home, self._dirs())
+            self.before = self._snapshot()
 
     @pytest.hookimpl(tryfirst=True)
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
         if self.before is None or not self._active(session.config):
             return
-        found = changes(self.before, take_snapshot(self.home, self._dirs()))
+        found = changes(self.before, self._snapshot())
         if not found:
             return
         lines = [

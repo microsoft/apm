@@ -37,6 +37,11 @@ def _fake_home(tmp_path: Path) -> Path:
     (home / ".claude" / "skills" / "mine" / "SKILL.md").write_text("mine-v1\n", encoding="ascii")
     (home / ".apm" / "apm_modules").mkdir(parents=True)
     (home / ".apm" / "config.json").write_text('{"auto_integrate": true}\n', encoding="ascii")
+    (home / ".config" / "opencode").mkdir(parents=True)
+    (home / ".config" / "opencode" / "opencode.json").write_text('{"mcp": {}}\n', encoding="ascii")
+    (home / ".kiro" / "settings").mkdir(parents=True)
+    (home / ".kiro" / "settings" / "mcp.json").write_text('{"mcpServers": {}}\n', encoding="ascii")
+    (home / ".claude.json").write_text('{"mcpServers": {}, "numStartups": 1}\n', encoding="ascii")
     return home
 
 
@@ -109,6 +114,30 @@ def _output(result: pytest.RunResult) -> str:
             """,
             "~/.claude/skills/mine/SKILL.md (changed)",
         ),
+        (
+            """
+            def test_leaks():
+                path = HOME / ".config" / "opencode" / "opencode.json"
+                path.write_text('{"mcp": {"x": {}}}', encoding="ascii")
+            """,
+            "~/.config/opencode/opencode.json (changed)",
+        ),
+        (
+            """
+            def test_leaks():
+                path = HOME / ".kiro" / "settings" / "mcp.json"
+                path.write_text('{"mcpServers": {"x": {}}}', encoding="ascii")
+            """,
+            "~/.kiro/settings/mcp.json (changed)",
+        ),
+        (
+            """
+            def test_leaks():
+                path = HOME / ".claude.json"
+                path.write_text('{"mcpServers": {"x": {}}, "numStartups": 1}', encoding="ascii")
+            """,
+            "~/.claude.json (changed)",
+        ),
     ],
     ids=[
         "mcp-config-written",
@@ -118,6 +147,9 @@ def _output(result: pytest.RunResult) -> str:
         "apm-config-written",
         "global-install-leaked",
         "deployed-file-rewritten-in-place",
+        "opencode-mcp-written",
+        "kiro-mcp-written",
+        "claude-json-mcp-servers-written",
     ],
 )
 def test_a_leaking_test_fails_the_session_and_names_the_file(
@@ -127,10 +159,10 @@ def test_a_leaking_test_fails_the_session_and_names_the_file(
 
     result = _run_inner(pytester, home, body)
 
+    result.assert_outcomes(passed=1)  # the inner test passes; the session fails
     assert result.ret == 1, _output(result)
-    assert "1 passed" in _output(result), _output(result)  # the session, not the test, fails
-    assert named in _output(result), _output(result)
-    assert _SECRET not in _output(result), "the guard printed file contents"
+    result.stdout.fnmatch_lines([f"*{named}*"])
+    assert _SECRET not in result.stdout.str() + result.stderr.str(), "contents printed"
 
 
 def test_reading_the_real_config_does_not_trip_the_guard(pytester, tmp_path) -> None:
@@ -145,7 +177,29 @@ def test_reading_the_real_config_does_not_trip_the_guard(pytester, tmp_path) -> 
         """,
     )
 
+    result.assert_outcomes(passed=1)
     assert result.ret == 0, _output(result)
+    assert "changed the real home" not in result.stdout.str()
+
+
+@pytest.mark.parametrize("key", ["numStartups", "projects"])
+def test_claude_rewriting_its_own_state_does_not_trip_the_guard(pytester, tmp_path, key) -> None:
+    """~/.claude.json is Claude Code's live state: only its mcpServers section is watched."""
+    home = _fake_home(tmp_path)
+
+    result = _run_inner(
+        pytester,
+        home,
+        f"""
+        def test_claude_state():
+            path = HOME / ".claude.json"
+            path.write_text('{{"mcpServers": {{}}, "{key}": 2}}', encoding="ascii")
+        """,
+    )
+
+    result.assert_outcomes(passed=1)
+    assert result.ret == 0, _output(result)
+    assert "changed the real home" not in result.stdout.str()
 
 
 @pytest.mark.skipif(
@@ -161,7 +215,9 @@ def test_the_guard_never_writes_a_read_only_home(pytester, tmp_path) -> None:
     try:
         result = _run_inner(pytester, home, "def test_nothing():\n    pass\n")
 
+        result.assert_outcomes(passed=1)
         assert result.ret == 0, _output(result)
+        assert "changed the real home" not in result.stdout.str()
         assert changes(before, take_snapshot(home, (".copilot", ".claude"))) == []
     finally:
         for path in reversed(paths):
