@@ -93,6 +93,7 @@ from apm_cli.integration.hook_source_selection import (
     HookSourceSelection,
     _parse_hook_json,
     _referenced_hook_source_files,
+    deployable_hook_document,
     resolve_plugin_root_hook_script,
     resolve_relative_hook_script,
     select_hook_sources,
@@ -734,9 +735,7 @@ class HookIntegrator(BaseIntegrator):
         Returns:
             Tuple of (rewritten_data_copy, list of (source_file, target_rel_path))
         """
-        import copy
-
-        rewritten = copy.deepcopy(data)
+        rewritten = deployable_hook_document(data, package_path, hook_file_dir, package_name)
         all_scripts: list[tuple[Path, str]] = []
 
         hooks = rewritten.get("hooks", {})
