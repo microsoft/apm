@@ -993,3 +993,35 @@ def test_pinned_commit_costs_no_request_and_no_listing(dep) -> None:
         assert downloader._resolve_commit_sha_for_ref(dep, _SHA) == _SHA
     _assert_no_api_requests(get)
     assert ls_remote.call_count == 0
+
+
+@pytest.mark.parametrize("host", ("gitlab.com", "github.com"))
+def test_ssh_remote_resolves_through_a_tokenless_listing(host: str) -> None:
+    """R63 cell E: an SSH dependency skips the HTTPS API and lists over SSH, no token."""
+    resolver, _manager = _resolver()
+    dep = DependencyReference(
+        repo_url="team/rules",
+        host=host,
+        explicit_scheme="ssh",
+        virtual_path="rules/a.instructions.md",
+        is_virtual=True,
+    )
+    calls: list[tuple[str, dict[str, str]]] = []
+
+    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+        calls.append((url, dict(env)))
+        return _listing()
+
+    with (
+        patch.dict(os.environ, {"GITHUB_APM_PAT": _SECRET, "GITLAB_TOKEN": _SECRET}, clear=True),
+        patch("requests.get") as get,
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        assert downloader._resolve_commit_sha_for_ref(dep, "main") == _SHA
+
+    _assert_no_api_requests(get)
+    assert len(calls) == 1
+    url, env = calls[0]
+    assert url.startswith("git@") or urlparse(url).scheme == "ssh", url
+    assert _SECRET not in url and _SECRET not in "".join(env.values())
