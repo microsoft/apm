@@ -49,7 +49,9 @@ SHAPES = {  # id: (class, command template; {R} root, {t} token)
     "env_dashdash_escaping": ("escaping", "env -- python3 ../../{t}.py"),
     "env_dashdash_contained": ("control", "env -- python3 {R}/hooks/scripts/{t}.py"),
     "env_var_dashdash_escaping": ("escaping", "env FOO=1 -- python3 /opt/{t}.py"),
+    # R102d (clarified): a comment never causes a refusal; deployed verbatim or stripped is fine.
     "comment_escaping_ref": ("control", "python3 {R}/hooks/scripts/{t}.py # see ../../outside-{t}.py"),
+    "comment_after_escaping_segment": ("escaping", "python3 {R}/hooks/scripts/ok.js; python3 ../../{t}.py # c"),
     "dollar_paren_in_quoted_root": ("ambiguous", 'python3 "{R}/hooks/scripts/$(id){t}.py"'),
     "backtick_in_quoted_root": ("ambiguous", 'python3 "{R}/hooks/scripts/`id`{t}.py"'),
     "node_script_data": ("control", "node {R}/hooks/scripts/{t}.js /tmp/data.json --flag ../../x"),
@@ -86,8 +88,6 @@ def _cell(tmp_path, target, cid, cls, template, extra_file=None):
     assert not r.hang and "Traceback" not in r.text, r.tail()
     if cls == "control":
         assert r.rc == 0 and deployed and not named, f"control refused or not deployed: {cmd!r} {named}\n" + r.tail()
-        if "outside-" in cmd:
-            assert not w.tree_has(target, f"outside-{tok}"), "comment with an escaping ref was deployed verbatim"
     elif cls in ("escaping", "ambiguous"):
         assert not deployed, f"{cls} command deployed: {cmd!r}\n" + r.tail()
         assert named or r.rc not in (0, None), f"{cls} command refused silently: {cmd!r}\n" + r.tail()
