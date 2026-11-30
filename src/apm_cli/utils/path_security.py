@@ -229,21 +229,26 @@ def user_link_logical_path(path: Path) -> Path | None:
 def escapes_through_user_link(path: Path, resolved: Path, resolved_base: Path) -> bool:
     """Whether *path* leaves *resolved_base* only through a link the user owns (#5578).
 
-    The deepest followed link on *path* must itself sit inside the base (its
-    directory resolves under *resolved_base*), and *resolved* must stay inside
-    that link's own target. A path that leaves the base first (a package
-    reference climbing into ``~/.claude``) is never admitted. Consulted only
-    after a containment check fails, so the common path pays nothing.
+    The chain of followed links on *path* must start inside the base (its
+    outermost link's directory resolves under *resolved_base*), and *resolved*
+    must stay inside the deepest link's own target. A path that leaves the base
+    first (a package reference climbing into ``~/.claude``) is never admitted.
+    Consulted only after a containment check fails, so the common path pays
+    nothing.
     """
     if not _USER_LINK_ROOTS.get():
         return False
     current = Path(os.path.abspath(path))
+    base = _strip_extended_prefix(resolved_base)
+    target = None
     for candidate in (current, *current.parents):
-        if candidate.is_symlink() and followed_user_link(candidate):
-            parent = _strip_extended_prefix(resolve_path(candidate.parent))
-            if not is_within(parent, _strip_extended_prefix(resolved_base)):
-                return False
+        if not (candidate.is_symlink() and followed_user_link(candidate)):
+            continue
+        if target is None:
             target = _strip_extended_prefix(resolve_path(candidate))
+        # A nested dotfiles chain (~/.claude -> dotfiles, an inner link below it) is
+        # anchored at its outermost followed link, which must sit inside the base.
+        if is_within(_strip_extended_prefix(resolve_path(candidate.parent)), base):
             return is_within(_strip_extended_prefix(resolved), target)
     return False
 

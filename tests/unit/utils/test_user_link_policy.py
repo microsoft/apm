@@ -167,3 +167,23 @@ def test_a_foreign_intermediate_link_in_a_link_target_is_refused(
 
     monkeypatch.setattr(os, "lstat", lstat)
     assert not path_security.user_owned_link(link)
+
+
+def test_a_nested_dotfiles_chain_is_followed_from_its_outer_link(
+    home: Path, tmp_path: Path
+) -> None:
+    """~/.claude -> dotfiles/claude with dotfiles/claude/skills -> dotfiles/skills (#5598)."""
+    (tmp_path / "dotfiles" / "skills" / "s").mkdir(parents=True)
+    (tmp_path / "dotfiles" / "claude" / "skills").symlink_to(
+        tmp_path / "dotfiles" / "skills", target_is_directory=True
+    )
+    deployed = home / ".claude" / "skills" / "s" / "SKILL.md"
+    with following_user_links([home / ".claude"]):
+        assert (
+            ensure_path_within(deployed, home)
+            == (tmp_path / "dotfiles" / "skills" / "s" / "SKILL.md").resolve()
+        )
+        package = home / ".apm" / "apm_modules" / "p"
+        package.mkdir(parents=True)
+        with pytest.raises(PathTraversalError):
+            ensure_path_within(package / ".." / ".." / ".." / ".claude" / "skills" / "x", package)
