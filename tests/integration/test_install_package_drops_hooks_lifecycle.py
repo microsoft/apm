@@ -359,3 +359,75 @@ def test_user_scope_cleanup_skips_a_link_to_a_special_file(
     assert settings.is_symlink() and os.readlink(settings) == pointer
     text = " ".join((result.stdout + result.stderr).split())
     assert "Kept hook entries of p in .claude/settings.json" in text, text
+
+
+def _user_manifest(root: Path, package: Path, name: str = "user") -> None:
+    dump_yaml(
+        {
+            "name": name,
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [str(package)]},
+            "executables": {"allow": {str(package): {"hooks": True}}},
+        },
+        root / "apm.yml",
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_user_scope_cleanup_keeps_a_linked_target_apm_created(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A -g config linked to a file APM created is emptied in place, never deleted (#5541)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    p = world.isolated.package_root / "p"
+    _hook_package(p, "p")
+    _user_manifest(world.isolated.config_root, p)
+    dotfiles = home / "dotfiles-claude"
+    dotfiles.mkdir(parents=True)
+    env = world.env
+    world.env = {**env, "CLAUDE_CONFIG_DIR": str(dotfiles)}
+    world.apm("install", "-g", cwd=home)  # APM creates the target and records it
+    world.env = env
+    target = dotfiles / "settings.json"
+    assert "p.sh" in target.read_text(encoding="utf-8")
+    claude = home / ".claude"
+    claude.mkdir(exist_ok=True)
+    (claude / "settings.json").symlink_to(target)
+    shutil.copyfile(dotfiles / "apm-hooks.json", claude / "apm-hooks.json")
+
+    _drop_hooks(p, keep_rule=False)
+    world.apm("install", "-g", cwd=home)
+
+    link = claude / "settings.json"
+    assert link.is_symlink() and os.readlink(link) == str(target)
+    assert target.is_file()
+    assert "p.sh" not in target.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_home_rooted_project_uninstall_keeps_a_linked_target_apm_created(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A project at HOME (no -g) whose linked config names a file APM created keeps it (#5541)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    p = world.isolated.package_root / "p"
+    _hook_package(p, "p")
+    other = home / "dot"
+    for root in (home, other):
+        (root / ".claude").mkdir(parents=True, exist_ok=True)
+        _user_manifest(root, p, "proj")
+        world.apm("install", cwd=root)  # each install creates and records its config
+    target = other / ".claude" / "settings.json"
+    link = home / ".claude" / "settings.json"
+    assert link.read_bytes() == target.read_bytes()
+    link.unlink()
+    link.symlink_to(target)
+
+    world.apm("uninstall", str(p), cwd=home)
+
+    assert link.is_symlink() and os.readlink(link) == str(target)
+    assert target.is_file()
+    assert "p.sh" not in target.read_text(encoding="utf-8")
