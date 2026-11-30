@@ -74,10 +74,12 @@ from apm_cli.integration.hook_ownership import (
     drop_source_entries,
     legacy_source_marker_is_unambiguous,
     local_bundle_hook_source_marker,
-    read_hook_object,
+    read_cleanup_hook_configs,
     read_merged_hook_config,
     remove_emptied_hook_file,
     remove_hook_sidecar,
+    retire_unshipped_hooks,
+    user_link_target,
     write_hook_sidecar,
 )
 from apm_cli.integration.hook_ownership import (
@@ -585,8 +587,8 @@ class HookIntegrator(BaseIntegrator):
             if home_reference is None:
                 return str(path)
             return home_reference.anchor(path, source_key, quote=path_quote)
-        if target != "claude":
-            return target_rel
+        if target != "claude":  # Antigravity runs hooks from the .agents/hooks.json folder (#5551).
+            return f"./{target_rel.partition('/')[2]}" if target == "antigravity" else target_rel
 
         if "$" in target_rel or "`" in target_rel:
             raise ValueError("Claude project hook paths cannot contain shell expansion characters")
@@ -675,8 +677,8 @@ class HookIntegrator(BaseIntegrator):
                 continue
             warn_unresolved_plugin_root(new_command, residual, package_label)
 
-        edits = []
-        for match in iter_relative_script_paths(new_command):
+        plugin_root_edits, edits = edits, []
+        for match in iter_relative_script_paths(new_command, plugin_root_edits):
             rel_ref = match.group(1)
             # Normalize to forward slashes for path resolution
             rel_path = rel_ref[2:].replace("\\", "/")
@@ -1217,8 +1219,8 @@ class HookIntegrator(BaseIntegrator):
             source_plan=source_plan,
         )
         hook_files = hook_sources.descriptors_for(config.target_key)
-        if not hook_files:
-            return _empty
+        if not hook_files:  # An earlier release's entries must not outlive it (#5541).
+            return retire_unshipped_hooks(self, package_info, project_root, target, diagnostics)
         if config.target_key == "claude":  # write-boundary re-check, as for Cursor
             require_claude_native_events(
                 hook_files, self._parse_hook_json, _HOOK_EVENT_MAP, hook_package_label(package_info)
@@ -1785,9 +1787,9 @@ class HookIntegrator(BaseIntegrator):
         """Remove one package owner while preserving user and sibling entries."""
         if not json_path.exists() and not sidecar_path.exists():
             return
+        json_path = user_link_target(json_path, root)
         try:
-            data = read_hook_object(json_path)
-            sidecar_data = read_hook_object(sidecar_path)
+            data, sidecar_data = read_cleanup_hook_configs(json_path, sidecar_path, root)
 
             hooks = data.get(container)
             native_modified = False
@@ -2057,14 +2059,14 @@ class HookIntegrator(BaseIntegrator):
         empty event arrays and the *container* key itself.  *container*
         defaults to ``"hooks"``; Antigravity passes ``"apm"`` (its reserved
         hook-name container) so sibling user hook-names are left intact.
-        The cleaned file replaces *json_path* atomically, so a linked config
-        path becomes a regular file and the link's target is not written.
+        Cleanup applies the same link policy as merge: a linked or special
+        config or sidecar is never read or written; it is kept and counted.
         """
         if not json_path.exists():
             return
+        json_path = user_link_target(json_path, root)
         try:
-            with open(json_path, encoding="utf-8") as f:
-                data = json.load(f)
+            data, sidecar_data = read_cleanup_hook_configs(json_path, sidecar_path, root)
 
             if container not in data:
                 if sidecar_path is not None and sidecar_path.exists():
@@ -2073,10 +2075,7 @@ class HookIntegrator(BaseIntegrator):
 
             had_sidecar = sidecar_path is not None and sidecar_path.exists()
             if had_sidecar:
-                with open(sidecar_path, encoding="utf-8") as f:
-                    sidecar_data = json.load(f)
-                if isinstance(sidecar_data, dict):
-                    _reinject_apm_source_from_sidecar(data[container], sidecar_data)
+                _reinject_apm_source_from_sidecar(data[container], sidecar_data)
 
             # Local-bundle hooks are not dependency-owned; keep them (#3700).
             modified = drop_dependency_owned_entries(data[container])
@@ -2094,6 +2093,6 @@ class HookIntegrator(BaseIntegrator):
                 write_hook_sidecar(sidecar_path, kept)
             elif had_sidecar:
                 remove_hook_sidecar(sidecar_path)
-        except (json.JSONDecodeError, OSError):
+        except (ValueError, OSError, TypeError):
             stats["errors"] += 1
             stats.setdefault("failed_paths", []).append(json_path.as_posix())
