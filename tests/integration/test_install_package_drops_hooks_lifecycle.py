@@ -505,9 +505,11 @@ def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
         assert _lock_paths(world).get(rel) == "legacy"
 
     _drop_hooks(world.project / "vendor" / "p")
-    result = world.apm("install", expect=None)
+    # Stale cleanup keeps what it cannot prove APM's and the install succeeds.
+    result = world.apm("install")
 
-    assert result.returncode in (0, 1), result.stdout + result.stderr
+    lines = [line.strip() for line in (result.stdout + result.stderr).splitlines() if line.strip()]
+    assert len(lines) == len(set(lines)), lines  # I9: no repeated line
     if state == "linked":
         assert script.is_symlink() and os.path.samefile(os.readlink(script), outside)
         assert outside.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
@@ -516,3 +518,5 @@ def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
         # An edit APM cannot prove its own is kept and named.
         text = " ".join((result.stdout + result.stderr).split())
         assert rel in text, text
+        # R94b (as amended): the claim is retained for retry or review (I1).
+        assert _lock_paths(world).get(rel) == "antigravity"
