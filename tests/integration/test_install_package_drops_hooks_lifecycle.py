@@ -522,5 +522,6 @@ def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
         # logger's second line into this one and rebinds the text pin.
         skip_lines = text.count(f"Skipped removing {rel}:") + text.count(f"Kept {rel}:")
         assert skip_lines == 1, text
-        # R94b (as amended): the claim is retained for retry or review (I1).
-        assert _lock_paths(world).get(rel) == "antigravity"
+        assert "Delete it manually" in text, text  # R132: the line carries a remedy
+    # R132: the kept script's claim is unchanged, for retry or review (I1).
+    assert _lock_paths(world).get(rel) == "antigravity"
