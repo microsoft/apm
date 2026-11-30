@@ -21,8 +21,7 @@ from __future__ import annotations
 import pytest
 import yaml
 
-from tests.lifecycle import driver
-from tests.lifecycle.scenarios._kit import serve_repository
+from tests.lifecycle.scenarios._kit import run_failure_preserves_state, serve_repository
 from tests.lifecycle.world.services import HOST_ALIASES
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
@@ -143,7 +142,7 @@ def _assert_throttled(world, alias: str, status: int) -> None:
 
 
 def _install(world):
-    return driver.run(world, "install --target copilot")
+    return run_failure_preserves_state(world, "install --target copilot")
 
 
 _CELLS = [
@@ -216,7 +215,7 @@ def test_enterprise_update_keeps_the_good_row_until_the_listing_recovers(
     world.services.reset()
     _break_ls_remote(world, alias)
 
-    failed = driver.run(world, "install --update --target copilot")
+    failed = run_failure_preserves_state(world, "install --update --target copilot")
 
     assert failed.returncode == 1, _out(failed)
     assert (world.project / "apm.lock.yaml").read_bytes() == lock
@@ -228,7 +227,7 @@ def test_enterprise_update_keeps_the_good_row_until_the_listing_recovers(
     ], "update must not depend on the commits API"
     world.services.reset()
 
-    moved = driver.run(world, "install --update --target copilot")
+    moved = run_failure_preserves_state(world, "install --update --target copilot")
 
     assert moved.returncode == 0, _out(moved)
     assert (_row(world) or {}).get("resolved_commit") == repo.head

@@ -24,8 +24,7 @@ from __future__ import annotations
 import pytest
 import yaml
 
-from tests.lifecycle import driver
-from tests.lifecycle.scenarios._kit import serve_repository
+from tests.lifecycle.scenarios._kit import run_failure_preserves_state, serve_repository
 from tests.lifecycle.world.services import API_HOST, GITHUB_HOST
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
@@ -127,7 +126,7 @@ def _out(result) -> str:
 
 
 def _install(world):
-    return driver.run(world, "install --target copilot")
+    return run_failure_preserves_state(world, "install --target copilot")
 
 
 @pytest.mark.parametrize("throttle", THROTTLES.values(), ids=THROTTLES.keys())
@@ -252,7 +251,7 @@ def _seed(world) -> tuple[_Repo, bytes]:
 
 
 def _refresh_lock(world):
-    return driver.run(world, "install --update --target copilot")
+    return run_failure_preserves_state(world, "install --update --target copilot")
 
 
 @pytest.mark.parametrize("throttle", THROTTLES.values(), ids=THROTTLES.keys())

@@ -72,7 +72,6 @@ pytestmark = [
     pytest.mark.lifecycle_smoke,
     pytest.mark.promise(
         "P-INV-I4",
-        "P-INV-I7",
         "P-INV-I8",
         "P-OWN-executable-item-admission",
         "P-OWN-local-bundle-compile-staging",

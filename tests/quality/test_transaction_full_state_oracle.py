@@ -48,6 +48,7 @@ FULL_STATE = frozenset(
         "assert_snapshot_set_unchanged",
         "capture_surfaces",
         "check_cross_cutting",
+        "run_failure_preserves_state",
     }
 )
 _EXIT_ATTRS = frozenset({"returncode", "exit_code"})
@@ -119,12 +120,15 @@ def _names(func: ast.AST) -> set[str]:
 
 
 def _scenario_run(func: ast.AST) -> bool:
-    """``<scenario>.run(..., exit=N)``: Scenario.run applies I1-I9 on the step."""
+    """``scenario.run(...)`` / ``<x>.run(..., exit=N)``: Scenario.run applies I1-I9 on the step."""
     return any(
         isinstance(n, ast.Call)
         and isinstance(n.func, ast.Attribute)
         and n.func.attr == "run"
-        and any(k.arg == "exit" for k in n.keywords)
+        and (
+            any(k.arg == "exit" for k in n.keywords)
+            or (isinstance(n.func.value, ast.Name) and "scenario" in n.func.value.id)
+        )
         for n in ast.walk(func)
     )
 

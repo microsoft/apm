@@ -20,13 +20,13 @@ import re
 
 import pytest
 
-from tests.lifecycle import driver
 from tests.lifecycle.scenarios._kit import (
     Known,
     Scenario,
     assert_changes,
     credits,
     known_defect,
+    run_failure_preserves_state,
 )
 from tests.lifecycle.scenarios._sources import (
     MARKETPLACES,
@@ -345,7 +345,7 @@ def test_a_denied_local_bundle_is_refused_before_any_write(lifecycle_world) -> N
     scenario = Scenario(world, specs, policy="allow", kinds=kinds)
     _deny(scenario, "p-exec-bundle")
     # Warm the policy cache first, so the refusal itself may change no cache byte.
-    warmed = driver.run(world, ["policy", "status"])
+    warmed = run_failure_preserves_state(world, ["policy", "status"])
     assert warmed.returncode == 0, warmed.stdout + warmed.stderr
     roots = dict(scenario.snapshot_roots())
     cache = world.cache_root

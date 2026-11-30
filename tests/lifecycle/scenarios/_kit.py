@@ -1373,3 +1373,72 @@ def credit_step(
             evidence=evidence,
             scope=scope,
         )
+
+
+# Never durable project or user state: download staging, git metadata and caches.
+_NOT_DURABLE = frozenset({"apm_modules", ".git", "cache", ".cache"})
+
+
+def _durable_tree(root: Path) -> dict[str, object]:
+    """Every file and link under *root* (bytes or link target), skipping non-durable dirs."""
+    tree: dict[str, object] = {}
+    if not root.exists():
+        return tree
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root)
+        if _NOT_DURABLE & set(rel.parts):
+            continue
+        if path.is_symlink():
+            tree[rel.as_posix()] = ("link", str(path.readlink()))
+        elif path.is_file():
+            tree[rel.as_posix()] = path.read_bytes()
+    return tree
+
+
+def _durable_state(world, scope: str) -> tuple:
+    """apm.yml, the lock and records (LifecycleStateSnapshot) plus every durable file.
+
+    The whole project tree is compared, so no target directory the cell deploys
+    to can be skipped; HOME is added only for a user-scope command.
+    """
+    from tests.utils.lifecycle_state import LifecycleStateSnapshot
+
+    roots = [world.project]
+    if scope == "user":
+        roots.append(Path(world.env["HOME"]))
+    snap = LifecycleStateSnapshot.capture(world.project, targets=tuple(KNOWN_TARGETS))
+    return (
+        snap.manifest_bytes,
+        snap.lockfile_bytes,
+        snap.deployment_records,
+        tuple(_durable_tree(root) for root in roots),
+    )
+
+
+def _changed_fields(before: tuple, after: tuple) -> list[str]:
+    names = ("apm.yml", "lockfile", "deployment records")
+    changed = [n for n, b, a in zip(names, before, after, strict=False) if b != a]
+    for b_tree, a_tree in zip(before[3], after[3], strict=True):
+        changed += sorted(k for k in set(b_tree) | set(a_tree) if b_tree.get(k) != a_tree.get(k))
+    return changed
+
+
+def run_failure_preserves_state(world, argv, *, scope: str = "project", **kwargs) -> CommandResult:
+    """Run *argv* through the driver; a non-zero exit must change no durable state.
+
+    P-LAW-transaction.failed_command_preserves_state / P-INV-I7: a command that
+    fails or is refused keeps apm.yml, the lockfile, the deployment records and
+    every target's deployed tree byte-identical (project root, plus HOME at
+    user scope).
+    """
+    before = _durable_state(world, scope)
+    result = driver.run(world, argv, scope=scope, **kwargs)
+    if result.returncode != 0:
+        after = _durable_state(world, scope)
+        if after != before:
+            changed = _changed_fields(before, after)
+            raise AssertionError(
+                f"'{argv}' exited {result.returncode} but changed durable state: {changed}\n"
+                f"{result.stdout}\n{result.stderr}"
+            )
+    return result

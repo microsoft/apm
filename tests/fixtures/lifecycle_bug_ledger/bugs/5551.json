@@ -8,7 +8,8 @@
   ],
   "properties": [
     "routing.authorized_targets_only",
-    "outcome.status_matches_state"
+    "outcome.status_matches_state",
+    "hooks.untranslatable_fail_closed"
   ],
   "regression_tests": [
     "tests/lifecycle/scenarios/test_file_routing.py::test_antigravity_renders_native_rules_and_hooks",

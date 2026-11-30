@@ -26,7 +26,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.lifecycle import driver
+from tests.lifecycle.scenarios._kit import run_failure_preserves_state
 from tests.utils.local_package import LocalPackageFactory
 
 pytestmark = [
@@ -104,7 +104,7 @@ def _inputs(world) -> dict[str, bytes | None]:
 def _assert_refused(world, spec: str, kind: str) -> str:
     """The install exits 1 naming the policy field and *kind*; nothing of it deploys."""
     before = _inputs(world)
-    result = driver.run(world, ["install", spec])
+    result = run_failure_preserves_state(world, ["install", spec])
     text = _text(result)
     assert result.returncode == 1, text
     assert "content_types" in text and kind in text, text
@@ -141,7 +141,7 @@ def test_a_hook_package_meets_a_skill_only_allow_list(lifecycle_world, enforceme
         text = _assert_refused(world, spec, "hook")
         assert not _hooks(world, "t-hooked"), text
         return
-    result = driver.run(world, ["install", spec])
+    result = run_failure_preserves_state(world, ["install", spec])
     text = _text(result)
     assert result.returncode == 0, text
     assert "content" in text and "hook" in text, text
@@ -167,7 +167,7 @@ def test_an_unnamed_source_directory_is_its_own_kind(lifecycle_world, allow, adm
     if not admitted:
         _assert_refused(world, spec, "rules")
         return
-    result = driver.run(world, ["install", spec])
+    result = run_failure_preserves_state(world, ["install", spec])
     assert result.returncode == 0, _text(result)
     assert (world.project / ".agents/skills/t-rules").is_dir(), _text(result)
 
@@ -212,7 +212,7 @@ def test_an_inherited_allow_list_only_narrows_by_kind(
         _assert_refused(world, spec, "instruction")
         assert not _deployed(world, "t-inherit.instructions.md")
         return
-    result = driver.run(world, ["install", spec])
+    result = run_failure_preserves_state(world, ["install", spec])
     assert result.returncode == 0, _text(result)
     assert _deployed(world, "t-inherit.instructions.md"), _text(result)
 
@@ -222,10 +222,12 @@ def test_deleting_apm_modules_does_not_hide_a_disallowed_kind_from_audit(lifecyc
     it rebuilds the locked package and names the kind it ships."""
     world = lifecycle_world
     _serve_policy(world, "policy-ct-no-modules", _policy(["skill"]))
-    installed = driver.run(world, ["install", "--no-policy", world.packages["p-exec:git"].spec])
+    installed = run_failure_preserves_state(
+        world, ["install", "--no-policy", world.packages["p-exec:git"].spec]
+    )
     assert installed.returncode == 0, _text(installed)
     shutil.rmtree(world.project / "apm_modules")
-    audit = driver.run(world, ["audit", "--ci"])
+    audit = run_failure_preserves_state(world, ["audit", "--ci"])
     text = _text(audit)
     assert audit.returncode == 1, text
     assert "content-types" in text, text
