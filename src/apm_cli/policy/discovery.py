@@ -1325,10 +1325,12 @@ def _fetch_github_contents(
         return None, f"Invalid repo reference: {repo_ref}"
 
     # Build API URL
-    if host == "github.com":
-        api_url = f"https://api.github.com/repos/{owner}/{repo}/contents/{file_path}"
-    else:
-        api_url = f"https://{host}/api/v3/repos/{owner}/{repo}/contents/{file_path}"
+    from ..core.host_providers import github_api_base
+
+    try:
+        api_url = f"{github_api_base(host)}/repos/{owner}/{repo}/contents/{file_path}"
+    except ValueError as exc:
+        return None, str(exc)
 
     from ..core.auth_outcome import AuthAttemptFailed
 
