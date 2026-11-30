@@ -49,6 +49,7 @@ from apm_cli.integration.hook_command_paths import (
     iter_relative_script_paths,
     normalize_quoted_plugin_root,
     plugin_root_relative_path,
+    shell_literal_path,
     splice_references,
     unresolved_plugin_root_references,
     wrapping_quote,
@@ -567,7 +568,8 @@ class HookIntegrator(BaseIntegrator):
                 return str(path)
             return home_reference.anchor(path, source_key, quote=path_quote)
         if target != "claude":  # Antigravity runs hooks from the .agents/hooks.json folder (#5551).
-            return f"./{target_rel.partition('/')[2]}" if target == "antigravity" else target_rel
+            rel = f"./{target_rel.partition('/')[2]}" if target == "antigravity" else target_rel
+            return rel if path_quote else shell_literal_path(rel)
 
         if "$" in target_rel or "`" in target_rel:
             raise ValueError("Claude project hook paths cannot contain shell expansion characters")
@@ -713,7 +715,9 @@ class HookIntegrator(BaseIntegrator):
         Returns:
             Tuple of (rewritten_data_copy, list of (source_file, target_rel_path))
         """
-        rewritten = deployable_hook_document(data, package_path, hook_file_dir, package_name)
+        rewritten = deployable_hook_document(
+            data, package_path, hook_file_dir, package_name, target, deploy_root
+        )
         all_scripts: list[tuple[Path, str]] = []
 
         hooks = rewritten.get("hooks", {})

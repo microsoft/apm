@@ -8,10 +8,15 @@ from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.diagnostics import printable_ascii_text
 
 
-def warn_unresolved_plugin_root(command: str, reference: str, package_name: str) -> None:
-    """Warn with remediation matched to the unresolved reference shape."""
+def warn_unresolved_plugin_root(
+    command: str, reference: str, package_name: str, outcome: str = ""
+) -> None:
+    """Warn with remediation matched to the unresolved reference shape.
+
+    *outcome* (``" (Stop entry not deployed)"``) names a refused entry in the same line.
+    """
     package_label = printable_ascii_text(package_name)
-    safe_reference = printable_ascii_text(reference)
+    safe_reference = printable_ascii_text(reference) + outcome
     if not residual_plugin_root_has_path(command, reference):
         _rich_warning(
             f"Plugin-root reference has no path in package '{package_label}': "

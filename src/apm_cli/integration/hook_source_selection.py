@@ -1,26 +1,35 @@
 """Target-aware source selection for deployable hook descriptors and bundles."""
 
 import copy
-import functools
 import json
 import logging
 import os
+import posixpath
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Any
 
-from apm_cli.core.remediation import HOOK_PATH_ESCAPES_PACKAGE
+from apm_cli.core.invocation_memo import invocation_memo
+from apm_cli.core.remediation import (
+    HOOK_PATH_ESCAPES_PACKAGE,
+    HOOK_SCRIPT_SHELL_EXPANSION,
+    HOOK_SCRIPT_UNVERIFIABLE,
+)
 from apm_cli.hook_contract import HOOK_COMMAND_KEYS, walk_hook_commands
 from apm_cli.integration.hook_bundle import _hook_source_root, hook_bundle_deploys_json
 from apm_cli.integration.hook_command_paths import (
+    SINGLE_QUOTE_SAFE_HOOK_TARGETS,
     iter_plugin_root_paths,
     iter_relative_script_paths,
     normalize_quoted_plugin_root,
     plugin_root_relative_path,
     splice_references,
+    unresolved_plugin_root_references,
+    wrapping_quote,
 )
+from apm_cli.integration.hook_command_warnings import warn_unresolved_plugin_root
 from apm_cli.integration.hook_file_routing import (
     configured_hook_file_selection,
     hook_package_label,
@@ -30,8 +39,10 @@ from apm_cli.integration.hook_file_routing import (
 from apm_cli.integration.hook_native_formats import require_claude_native_events
 from apm_cli.integration.hook_script_operands import (
     CONTAINED_REFERENCE,
+    AmbiguousCommand,
     is_rooted_outside,
     outside_script_path,
+    strip_comments,
 )
 from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.diagnostics import printable_ascii_text
@@ -165,41 +176,48 @@ def resolve_plugin_root_hook_script(
     return fallback if fallback.exists() or fallback.is_symlink() else candidate
 
 
-# (package root, event, reference) already announced; installs render each entry per target.
-_REFUSED_NOTICES: set[tuple[str, str, str, str]] = set()
+@dataclass(frozen=True)
+class ScriptRefusal:
+    """Why a hook command is not deployed: its escaping script, or an unverifiable construct."""
+
+    detail: str
+    ambiguous: bool = False
+    expands: bool = False  # a contained script name a shell would expand ($, backtick)
 
 
-@functools.lru_cache(maxsize=4096)
-def escaping_hook_reference(
-    command: str,
-    package_path: Path,
-    hook_file_dir: Path | None,
-) -> str | None:
-    """Return the first script path in *command* that resolves outside the package.
+def _root_relative_escape(word: str) -> bool:
+    """Return whether a bare relative word normalizes above the package root."""
+    if word.startswith("./"):
+        return False  # a ./ reference resolves from the hook directory first
+    normalized = posixpath.normpath(word)
+    return normalized == ".." or normalized.startswith("../")
 
-    A plugin-root or ``./`` reference escapes through ``..``, a drive anchor or
-    a link (containment resolves links); the script a command segment runs
-    (an interpreter's operand, or a script file run directly) escapes when it
-    is anchored or home-relative, or when it resolves outside the package from
-    the hook directory and the package root, as a ``./`` reference does. Every ``&&``, ``||``, ``;``, ``|``, newline,
-    ``$(...)`` or backtick segment counts. ``None`` means every script path is
-    contained. Verdicts are memoized: one install renders each entry once per
-    target, and package content does not change while it runs.
-    """
-    command = normalize_quoted_plugin_root(command)
-    plugin_refs = list(iter_plugin_root_paths(command))
-    for match in plugin_refs:
+
+def _refusal(command: str, package_path: Path, hook_file_dir: Path | None) -> ScriptRefusal | None:
+    """Decide *command* without memoization (see :func:`refused_hook_script`)."""
+    command = strip_comments(normalize_quoted_plugin_root(command))
+    existing: list[tuple[int, int, str]] = []
+    for match in iter_plugin_root_paths(command):
         try:
-            resolve_plugin_root_hook_script(package_path, plugin_root_relative_path(match.group(1)))
+            source = resolve_plugin_root_hook_script(
+                package_path, plugin_root_relative_path(match.group(1))
+            )
         except PathTraversalError:
-            return match.group(0)
-    remainder = splice_references(
-        command, [(*match.span(), CONTAINED_REFERENCE) for match in plugin_refs]
-    )
-    for match in iter_relative_script_paths(remainder):
+            return ScriptRefusal(match.group(0))
+        if source.is_file():
+            existing.append((*match.span(), CONTAINED_REFERENCE))
+    for match in iter_relative_script_paths(command):
         rel_path = match.group(1)[2:].replace("\\", "/")
-        if resolve_relative_hook_script(package_path, hook_file_dir, rel_path) is None:
-            return match.group(1)
+        source = resolve_relative_hook_script(package_path, hook_file_dir, rel_path)
+        if source is None:
+            return ScriptRefusal(match.group(1))
+        if source.is_file() and not any(
+            start <= match.start(1) < end for start, end, _ in existing
+        ):
+            existing.append((*match.span(1), CONTAINED_REFERENCE))
+    # An existing contained file is a script path each target renders under its own
+    # policy; anything else stays in place for the fail-closed parser to read.
+    remainder = splice_references(command, existing)
 
     def outside(word: str) -> bool:
         if word == CONTAINED_REFERENCE:
@@ -207,9 +225,77 @@ def escaping_hook_reference(
         if is_rooted_outside(word):
             return True
         rel_path = word.replace("\\", "/")
+        if _root_relative_escape(rel_path):
+            return True
         return resolve_relative_hook_script(package_path, hook_file_dir, rel_path) is None
 
-    return outside_script_path(remainder, outside)
+    try:
+        script = outside_script_path(remainder, outside)
+    except AmbiguousCommand as ambiguous:
+        return ScriptRefusal(ambiguous.reason, ambiguous=True)
+    return ScriptRefusal(script) if script is not None else None
+
+
+_SHELL_EXPANSION = ("$", "`")
+
+
+def _expanding_reference(command: str, *, quotable: bool) -> str | None:
+    """Return a script reference holding ``$`` or a backtick that cannot be rendered literal.
+
+    Claude rejects such a path itself (req-tg-010). On a target whose runner
+    uses only bash, POSIX sh or PowerShell (SINGLE_QUOTE_SAFE_HOOK_TARGETS) an
+    unquoted project-scope operand is rendered single-quoted, which every one of
+    those shells keeps literal. Elsewhere (Codex runs cmd.exe on Windows; Kiro
+    and Antigravity document no shell), for a program word, or when the
+    reference is already quoted, the entry is skipped (#5613).
+    """
+    command = strip_comments(normalize_quoted_plugin_root(command))
+    matches = [(match, match.group(0)) for match in iter_plugin_root_paths(command)]
+    matches += [(match, match.group(1)) for match in iter_relative_script_paths(command)]
+    for match, ref in matches:
+        if not any(char in ref.split("}", 1)[-1] for char in _SHELL_EXPANSION):
+            continue
+        if quotable and not wrapping_quote(command, match) and "'" not in ref:
+            if not _command_word(command, match.start()):
+                continue  # an operand: 'path' is literal in bash, sh and PowerShell
+        return ref
+    return None
+
+
+def _command_word(command: str, start: int) -> bool:
+    """Whether the word at *start* is a segment's program (not an operand).
+
+    PowerShell evaluates a quoted program word as a string and runs nothing,
+    while bash rejects ``& 'path'``: no single rendering runs in both (#5613).
+    """
+    prefix = command[:start].rstrip()
+    return not prefix or prefix[-1] in ";|&\n("
+
+
+def refused_hook_script(
+    command: str,
+    package_path: Path,
+    hook_file_dir: Path | None,
+) -> ScriptRefusal | None:
+    """Return why *command* must not deploy, or ``None`` when every script is contained.
+
+    A plugin-root or ``./`` reference escapes through ``..``, a drive anchor or
+    a link (containment resolves links). The script a command segment runs (an
+    interpreter's operand, or a script file run directly) escapes when it is
+    anchored or home-relative, normalizes above the package root, or resolves
+    outside the package as a ``./`` reference does. A command whose script path
+    cannot be verified (command substitution, here-document, eval or source,
+    escaped or unbalanced quotes, subshell, background job, unknown wrapper
+    option) is refused as ambiguous. Verdicts are memoized per invocation.
+    """
+    memo = invocation_memo("hook_script_refusals")
+    key = (command, package_path, hook_file_dir)
+    if memo is not None and key in memo:
+        return memo[key]
+    verdict = _refusal(command, package_path, hook_file_dir)
+    if memo is not None:
+        memo[key] = verdict
+    return verdict
 
 
 def _pointer_tokens(pointer: str) -> tuple[str, ...]:
@@ -238,17 +324,65 @@ def _without_refused(entries: list, event: str, refused: set[tuple[str, ...]]) -
     return kept
 
 
+def _announce_refusal(
+    refusal: ScriptRefusal, package_path: Path, package_name: str, event: str, command: str
+) -> None:
+    """Warn once per invocation for each refused package, event and path."""
+    label, detail = printable_ascii_text(package_name), printable_ascii_text(refusal.detail)
+    event = printable_ascii_text(event)
+    notices = invocation_memo("hook_refusal_notices")
+    notice = (str(package_path), label, event, detail, refusal.ambiguous, refusal.expands)
+    if notices is not None:
+        if notice in notices:
+            return
+        notices[notice] = True
+    if refusal.ambiguous and _warn_unresolved_roots(command, package_name, event):
+        return  # the cause-specific line names the refused entry
+    if refusal.expands:
+        message = (
+            f"Hook script path in package '{label}' would be expanded by the shell: {detail} "
+            f"({event} entry not deployed). {HOOK_SCRIPT_SHELL_EXPANSION.sentence()}"
+        )
+    elif refusal.ambiguous:
+        message = (
+            f"Cannot verify the script path of package '{label}': {detail} "
+            f"({event} entry not deployed). {HOOK_SCRIPT_UNVERIFIABLE.sentence()}"
+        )
+    else:
+        message = (
+            f"Hook path escapes package '{label}': {detail} ({event} entry not deployed). "
+            f"{HOOK_PATH_ESCAPES_PACKAGE.sentence()}"
+        )
+    _rich_warning(message, symbol="warning")
+
+
+def _warn_unresolved_roots(command: str, package_name: str, event: str) -> bool:
+    """Name a refused entry by its unreadable plugin-root token, when it has one."""
+    normalized = normalize_quoted_plugin_root(command)
+    matched = [(*match.span(), "") for match in iter_plugin_root_paths(normalized)]
+    residuals = unresolved_plugin_root_references(splice_references(normalized, matched))
+    for residual in residuals[:1]:
+        outcome = f" ({event} entry not deployed)"
+        warn_unresolved_plugin_root(normalized, residual, package_name, outcome)
+    return bool(residuals)
+
+
 def deployable_hook_document(
     data: dict,
     package_path: Path,
     hook_file_dir: Path | None,
     package_name: str,
+    target: str | None = None,
+    deploy_root: Path | None = None,
 ) -> dict:
     """Return a copy of *data* without the entries whose script path escapes the package.
 
-    Such an entry is never rendered for any target (#5565): it would run a
-    file APM did not deploy. Each refusal is announced once per package,
-    event and path; the package's other entries are unchanged.
+    Such an entry, or one whose script path cannot be verified, is never
+    rendered for any target (#5565): it would run a file APM did not deploy.
+    For every *target* but Claude (which rejects them itself, req-tg-010), an
+    entry whose contained script name holds ``$`` or a backtick is skipped
+    unless the target renders it single-quoted (#5613). Each refusal is announced once per invocation, package, event and
+    path; the package's other entries are unchanged.
     """
     document = copy.deepcopy(data)
     hooks = document.get("hooks")
@@ -256,20 +390,17 @@ def deployable_hook_document(
         return document
     refused: set[tuple[str, ...]] = set()
     for declaration in walk_hook_commands(document):
-        reference = escaping_hook_reference(declaration.command, package_path, hook_file_dir)
-        if reference is None:
+        refusal = refused_hook_script(declaration.command, package_path, hook_file_dir)
+        if refusal is None and target != "claude":
+            quotable = target in SINGLE_QUOTE_SAFE_HOOK_TARGETS and deploy_root is None
+            expanding = _expanding_reference(declaration.command, quotable=quotable)
+            refusal = ScriptRefusal(expanding, expands=True) if expanding else None
+        if refusal is None:
             continue
         refused.add(_pointer_tokens(declaration.json_pointer)[:-1])
-        label, path = printable_ascii_text(package_name), printable_ascii_text(reference)
-        event = printable_ascii_text(declaration.event)
-        notice = (str(package_path), label, event, path)
-        if notice not in _REFUSED_NOTICES:
-            _REFUSED_NOTICES.add(notice)
-            _rich_warning(
-                f"Hook path escapes package '{label}': {path} ({event} entry not deployed). "
-                f"{HOOK_PATH_ESCAPES_PACKAGE.sentence()}",
-                symbol="warning",
-            )
+        _announce_refusal(
+            refusal, package_path, package_name, declaration.event, declaration.command
+        )
     for event in {tokens[1] for tokens in refused}:
         kept = _without_refused(hooks[event], event, refused)
         if kept:
@@ -287,7 +418,7 @@ def _referenced_hook_source_files(
     """Resolve existing package files referenced by a parsed hook document."""
     source_files: set[Path] = set()
     for declaration in walk_hook_commands(data):
-        if escaping_hook_reference(declaration.command, package_path, hook_file_dir):
+        if refused_hook_script(declaration.command, package_path, hook_file_dir):
             continue  # a refused entry brings no files
         command = normalize_quoted_plugin_root(declaration.command)
         for match in iter_plugin_root_paths(command):

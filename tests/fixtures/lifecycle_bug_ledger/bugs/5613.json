@@ -1,0 +1,16 @@
+{
+  "issue": 5613,
+  "fixed_in": "Unreleased",
+  "summary": "A contained hook script whose file name holds $ or a backtick was rendered raw into non-Claude hook configs, where the target's shell expands it; Copilot, Cursor, Gemini and Windsurf now render it single-quoted (their runners use bash, POSIX sh or PowerShell), Codex, Kiro and Antigravity skip the entry with one warning naming the path, and Claude keeps its req-tg-010 rejection.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "hooks.untranslatable_fail_closed"
+  ],
+  "regression_tests": [
+    "tests/integration/test_hook_escaping_script_path_lifecycle.py::test_a_script_name_a_shell_would_expand_is_never_rendered",
+    "tests/unit/integration/test_hook_escaping_script_paths.py::test_a_script_name_a_shell_would_expand_is_skipped_outside_claude",
+    "tests/unit/integration/test_hook_escaping_script_paths.py::test_a_single_quote_safe_target_renders_the_name_literal"
+  ]
+}
