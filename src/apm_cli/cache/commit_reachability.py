@@ -458,6 +458,14 @@ def _url_only_env(env) -> dict[str, str]:
     return scrubbed
 
 
+def _listed_this_run(downloader, dep_ref, commit: str) -> bool:
+    """Whether this run's commit-resolution listing of *dep_ref*'s origin named *commit*."""
+    from ..deps.git_reference_resolver import listed_origin_commits
+
+    protocol_pref = getattr(downloader, "_protocol_pref", None)
+    return commit.lower() in listed_origin_commits(dep_ref, protocol_pref)
+
+
 def admit_pinned_commit(downloader, dep_ref, sha: str | None, resolved=None) -> None:
     """Admit a dependency's commit before any cache, bare or clone fetch.
 
@@ -485,10 +493,29 @@ def admit_pinned_commit(downloader, dep_ref, sha: str | None, resolved=None) -> 
         return
     # A hex-like name may have been expanded by the hosting service's commits API,
     # which observes no Git destination: its commit is verified where Git fetches.
-    if fresh_tip and not hex_name:
+    # A tip this run's ref listing of the same origin named is fresh too, so one
+    # run lists one origin once (#5552).
+    if not sha and not fresh_tip:
+        # A commit this run cloned (no declared ref): list its origin once
+        # through the run's listing memo, in place of admission's own listing,
+        # so a file of the same repository resolved later lists nothing (#5552).
+        # A commit replayed from the lockfile never lists here.
+        _list_origin_once(downloader, dep_ref)
+    if not hex_name and (fresh_tip or _listed_this_run(downloader, dep_ref, commit)):
         _record_tip(downloader, dep_ref, commit)
         return
     _require_at_origin(downloader, dep_ref, commit.lower())
+
+
+def _list_origin_once(downloader, dep_ref) -> None:
+    """Fill the run's listing memo for *dep_ref*'s origin; a failure leaves it to admission."""
+    listing = getattr(getattr(downloader, "_refs", None), "memoized_remote_refs", None)
+    if listing is None:
+        return
+    try:
+        listing(dep_ref)
+    except Exception:
+        return
 
 
 def admit_fetch_ref(downloader, dep_ref, ref: str | None) -> str | None:
@@ -760,6 +787,7 @@ def admit_ref_commit(downloader, dep_ref, ref: str) -> tuple[str, str | None]:
         CommitNotReachableError: The ref names no origin branch or tag, its
             commit is not admitted, or it cannot be resolved.
     """
+    from ..deps.github_rate_limit import CommitResolutionThrottledError
     from ..deps.tiered_ref_resolver import _ABBREVIATED_COMMIT_RE, _exact_ref_queries
 
     full = len(ref) in (40, 64) and bool(_COMMIT_RE.match(ref))
@@ -787,6 +815,8 @@ def admit_ref_commit(downloader, dep_ref, ref: str) -> tuple[str, str | None]:
         for query in _exact_ref_queries(ref):
             try:
                 sha = downloader._resolve_commit_sha_for_ref(dep_ref, query)
+            except CommitResolutionThrottledError:
+                raise
             except Exception:
                 sha = None
             if sha and len(sha) == 40 and _COMMIT_RE.match(sha):

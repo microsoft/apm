@@ -381,3 +381,41 @@ class TestBackendDispatch:
     def test_backend_for_host_with_port(self):
         backend = backend_for_host("bitbucket.example.com", self.resolver, port=7999)
         assert backend.host_info.port == 7999
+
+
+_COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+
+@pytest.mark.parametrize(
+    ("kind", "body", "expected"),
+    (
+        ("gitlab", '{"id": "' + _COMMIT + '", "short_id": "0123456"}', _COMMIT),
+        ("gitlab", '{"id": "' + _COMMIT.upper() + '"}', _COMMIT),
+        ("gitlab", '{"id": "0123456"}', None),
+        ("gitlab", '{"id": "' + "z" * 40 + '"}', None),
+        ("gitlab", '{"short_id": "0123456"}', None),
+        ("gitlab", '[{"id": "' + _COMMIT + '"}]', None),
+        ("gitlab", "<html>not json</html>", None),
+        ("gitlab", _COMMIT, None),
+        ("github", _COMMIT, _COMMIT),
+        ("github", '{"id": "' + _COMMIT + '"}', None),
+    ),
+    ids=(
+        "gitlab-id",
+        "gitlab-upper",
+        "gitlab-short",
+        "gitlab-non-hex",
+        "gitlab-missing",
+        "gitlab-list",
+        "gitlab-non-json",
+        "gitlab-bare",
+        "github-bare",
+        "github-json",
+    ),
+)
+def test_commits_api_sha_reads_each_backends_answer(kind: str, body: str, expected) -> None:
+    """#5552: GitLab names the commit in a JSON ``id``; GitHub answers the bare SHA."""
+    from apm_cli.deps.host_backends import commits_api_sha
+
+    backend = types.SimpleNamespace(kind=kind)
+    assert commits_api_sha(backend, body) == expected
