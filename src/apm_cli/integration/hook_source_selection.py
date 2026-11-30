@@ -25,8 +25,10 @@ from apm_cli.integration.hook_command_paths import (
     normalize_quoted_plugin_root,
     plugin_root_relative_path,
     splice_references,
+    unresolved_plugin_root_references,
     wrapping_quote,
 )
+from apm_cli.integration.hook_command_warnings import warn_unresolved_plugin_root
 from apm_cli.integration.hook_file_routing import (
     configured_hook_file_selection,
     hook_package_label,
@@ -322,7 +324,7 @@ def _without_refused(entries: list, event: str, refused: set[tuple[str, ...]]) -
 
 
 def _announce_refusal(
-    refusal: ScriptRefusal, package_path: Path, package_name: str, event: str
+    refusal: ScriptRefusal, package_path: Path, package_name: str, event: str, command: str
 ) -> None:
     """Warn once per invocation for each refused package, event and path."""
     label, detail = printable_ascii_text(package_name), printable_ascii_text(refusal.detail)
@@ -349,6 +351,16 @@ def _announce_refusal(
             f"{HOOK_PATH_ESCAPES_PACKAGE.sentence()}"
         )
     _rich_warning(message, symbol="warning")
+    if refusal.ambiguous:
+        _warn_unresolved_roots(command, package_name)
+
+
+def _warn_unresolved_roots(command: str, package_name: str) -> None:
+    """Keep the cause-specific diagnosis for a plugin-root token the parser could not read."""
+    normalized = normalize_quoted_plugin_root(command)
+    matched = [(*match.span(), "") for match in iter_plugin_root_paths(normalized)]
+    for residual in unresolved_plugin_root_references(splice_references(normalized, matched)):
+        warn_unresolved_plugin_root(normalized, residual, package_name)
 
 
 def deployable_hook_document(
@@ -382,7 +394,9 @@ def deployable_hook_document(
         if refusal is None:
             continue
         refused.add(_pointer_tokens(declaration.json_pointer)[:-1])
-        _announce_refusal(refusal, package_path, package_name, declaration.event)
+        _announce_refusal(
+            refusal, package_path, package_name, declaration.event, declaration.command
+        )
     for event in {tokens[1] for tokens in refused}:
         kept = _without_refused(hooks[event], event, refused)
         if kept:
