@@ -228,7 +228,7 @@ def _ls_remote_all(res) -> tuple[dict[str, int], int]:
     return counts, total
 
 
-@pytest.mark.parametrize("host", ["bitbucket_ssh", "gitlab429"])
+@pytest.mark.parametrize("host", ["gitlab2f429", "gitlab2f500", "gitlab429", "bitbucket_ssh"])
 def test_GA_global_ls_remote_count(tmp_path, host):
     """Full apm install: repo X as a file, a package and a second file, plus 1 file of repo Y.
     At most 1 ls-remote per repo over the whole run; 0 on the no-op rerun."""
@@ -239,6 +239,11 @@ def test_GA_global_ls_remote_count(tmp_path, host):
         deps = [{"git": ux, "path": "instructions/x.instructions.md"}, {"git": ux},
                 {"git": ux, "path": "instructions/y.instructions.md"}, {"git": uy, "path": "instructions/t.instructions.md"}]
         kw = {"ssh": True}
+    elif host.startswith("gitlab2f"):
+        # QL 17:3x: exactly 2 GitLab virtual files from one repo, API 429 / 500 -> exactly 1 ls-remote process.
+        x, y = "grp/rules", "grp/two"
+        deps = ["gitlab.com/grp/rules/instructions/x.instructions.md", "gitlab.com/grp/rules/instructions/y.instructions.md"]
+        kw = {"gitlab_hosts": ("gitlab.com",), "gitlab_mode": host[-3:]}
     else:
         x, y = "grp/rules", "grp/two"
         deps = ["gitlab.com/grp/rules/instructions/x.instructions.md", "gitlab.com/grp/rules",
@@ -253,7 +258,15 @@ def test_GA_global_ls_remote_count(tmp_path, host):
     again = s.run(INSTALL, **common)
     c2, t2 = _ls_remote_all(again)
     rows = [r for r in first.rows() if r.get("repo_url")]
+    procs = {}
+    for e in first.shim:
+        if e["event"] == "git":
+            sub = e.get("subcommand") or e.get("command")
+            procs[sub] = procs.get(sub, 0) + 1
     print("EVIDENCE " + json.dumps({"cell": f"GAglobal-{host}", "exit": first.rc, "counts": c1, "total": t1,
+          "git_processes": {k: v for k, v in procs.items() if k in ("ls-remote", "fetch", "clone", "sparse-checkout")},
+          "ls_remote_ts": [round(e.get("ts", 0), 3) for e in first.shim if e["event"] == "git"
+                           and (e.get("subcommand") or e.get("command")) == "ls-remote"],
           "rerun_exit": again.rc, "rerun_total": t2,
           "rows": [(r.get("repo_url"), r.get("virtual_path"), r.get("resolved_commit")) for r in rows]}))
     msgs = []
@@ -266,7 +279,9 @@ def test_GA_global_ls_remote_count(tmp_path, host):
         msgs.append(f"exit {first.rc}")
     if t2:
         msgs.append(f"no-op rerun ran {t2} ls-remote: {c2}")
-    if host == "gitlab429" and not any(e.get("status") == 429 for e in first.http):
+    if host.startswith("gitlab2f") and t1 != 1:
+        msgs.append(f"expected exactly 1 ls-remote process for {x}, saw {t1}")
+    if host in ("gitlab429", "gitlab2f429") and not any(e.get("status") == 429 for e in first.http):
         msgs.append("VACUOUS: no GitLab 429 observed")
     assert not msgs, "; ".join(msgs) + "\n" + first.out[-1000:]
 
