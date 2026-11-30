@@ -386,7 +386,7 @@ def test_C38_body_only_throttle_no_credential_on_any_rest_caller(tmp_path, mode,
 CAUSE_WORDS = {
     "500": ("500", "server error"),
     "garbage200": ("unreadable", "invalid", "unexpected", "not a commit", "malformed", "could not read"),
-    "network": ("network", "connection", "timed out", "timeout", "reset", "unreachable", "refused"),
+    "network": ("network", "connection", "timed out", "timeout", "reset", "unreachable", "refused", "could not reach"),
 }
 
 
