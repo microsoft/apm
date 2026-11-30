@@ -22,9 +22,12 @@ Design
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import errno
 import os
 import urllib.parse as _up
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from stat import S_ISLNK, S_ISREG
 from typing import BinaryIO
@@ -36,6 +39,70 @@ from .realpath import proven_link_free, resolve_path
 
 class PathTraversalError(ValueError):
     """Raised when a computed path escapes its expected base directory."""
+
+
+# The harness roots whose user-owned links a user-scope (-g) command writes
+# through (#5578). Empty outside such a command: project scope, including a
+# project rooted at HOME, refuses every link (#5587). Integration runs on the
+# main thread, which is where the command enters this policy.
+_USER_LINK_ROOTS: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
+    "apm_user_link_roots", default=()
+)
+
+
+@contextlib.contextmanager
+def following_user_links(roots: Iterable[Path]) -> Iterator[None]:
+    """Write through the links the user owns under *roots* for one user-scope command.
+
+    A dotfiles-managed ``~/.claude`` or ``~/.cursor``, or a link inside such a
+    root, is followed by the link walk and containment checks; the link is
+    never replaced or deleted. Windows keeps the existing refusal.
+    """
+    active = () if os.name == "nt" else tuple(os.path.abspath(root) for root in roots)
+    token = _USER_LINK_ROOTS.set(active)
+    try:
+        yield
+    finally:
+        _USER_LINK_ROOTS.reset(token)
+
+
+def followed_user_link(link: Path) -> bool:
+    """Whether *link* is one a user-scope command writes through (#5578).
+
+    It lies at or below an active harness root, the current user owns it,
+    and it resolves to something that exists: a dangling link or a loop is
+    never followed, so it stays refused and named.
+    """
+    roots = _USER_LINK_ROOTS.get()
+    if not roots:
+        return False
+    text = os.path.abspath(link)
+    if not any(text == root or text.startswith(root.rstrip(os.sep) + os.sep) for root in roots):
+        return False
+    try:
+        if os.lstat(text).st_uid != os.getuid():
+            return False
+        os.stat(text)
+    except OSError:
+        return False
+    return True
+
+
+def escapes_through_user_link(path: Path, resolved: Path) -> bool:
+    """Whether *path* leaves its base only through a link the user owns (#5578).
+
+    The deepest followed link on *path* bounds it instead: *resolved* must stay
+    inside that link's own target. Consulted only after a containment check
+    fails, so the common path pays nothing.
+    """
+    if not _USER_LINK_ROOTS.get():
+        return False
+    current = Path(os.path.abspath(path))
+    for candidate in (current, *current.parents):
+        if candidate.is_symlink() and followed_user_link(candidate):
+            target = _strip_extended_prefix(resolve_path(candidate))
+            return is_within(_strip_extended_prefix(resolved), target)
+    return False
 
 
 def symlinked_deploy_refusal(link: str) -> str:
@@ -271,7 +338,7 @@ def ensure_path_within_resolved(path: Path, resolved_base: Path) -> Path:
     resolved = _strip_extended_prefix(resolve_path(path))
     resolved_base = _strip_extended_prefix(resolved_base)
     try:
-        if not is_within(resolved, resolved_base):
+        if not is_within(resolved, resolved_base) and not escapes_through_user_link(path, resolved):
             raise PathTraversalError(
                 f"Path '{path}' resolves to '{resolved}' which is outside "
                 f"the allowed base directory '{resolved_base}'"
@@ -375,7 +442,7 @@ def first_symlink_component(base_dir: Path, path: Path) -> Path | None:
         # command (utils/realpath.py); only the leaf can be a link.
         leaf = base_dir.joinpath(*parts)
         try:
-            return leaf if _is_link(leaf) else None
+            return leaf if _is_link(leaf) and not followed_user_link(leaf) else None
         except FileNotFoundError:
             return None
     current = base_dir
@@ -385,7 +452,7 @@ def first_symlink_component(base_dir: Path, path: Path) -> Path | None:
             linked = _is_link(current)
         except FileNotFoundError:
             return None
-        if linked:
+        if linked and not followed_user_link(current):
             return current
     return None
 

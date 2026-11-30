@@ -20,9 +20,12 @@ from __future__ import annotations
 
 import posixpath
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
 
 from click import ClickException
 
@@ -433,6 +436,14 @@ class TargetProfile:
     sense at user scope; project-scope cowork is intentionally rejected.
     """
 
+    user_scope: bool = field(default=False, compare=False)
+    """Whether ``for_scope(user_scope=True)`` produced this profile.
+
+    The declared install scope travels with the scoped target, so an owner
+    that receives the target applies that scope's policy (#5587); it is never
+    inferred from whether the deploy root is HOME. Excluded from equality.
+    """
+
     generated_files: tuple[str, ...] = ()
     """Additional generated files associated with this target.
 
@@ -674,6 +685,7 @@ class TargetProfile:
                 self,
                 primitives=filtered,
                 resolved_deploy_root=resolved_root,
+                user_scope=True,
             )
 
         if not self.user_supported:
@@ -726,7 +738,11 @@ class TargetProfile:
             filtered = merged
 
         return replace(
-            self, root_dir=new_root, primitives=filtered, generated_files=generated_files
+            self,
+            root_dir=new_root,
+            primitives=filtered,
+            generated_files=generated_files,
+            user_scope=True,
         )
 
 
@@ -1538,6 +1554,34 @@ def selected_user_profiles() -> dict[str, TargetProfile]:
         if scoped is not None:
             profiles[name] = scoped
     return profiles
+
+
+def user_scope_link_policy(user_scope: bool) -> AbstractContextManager[None]:
+    """Enter the declared scope's link policy for one command (#5578, #5587).
+
+    At user scope (``-g``) the links a user owns at or below each harness root
+    (a dotfiles-managed ``~/.claude``, ``~/.cursor``, or a link inside one)
+    are written through and kept. Project scope, including a project rooted
+    at HOME, keeps refusing every link.
+    """
+    from contextlib import nullcontext
+
+    from apm_cli.utils.path_security import following_user_links
+
+    if not user_scope:
+        return nullcontext()
+    home = Path.home()
+    roots = []
+    for profile in KNOWN_TARGETS.values():
+        scoped = None
+        if profile.user_supported and profile.user_root_resolver is None:
+            try:
+                scoped = scoped_profile_or_none(profile, user_scope=True)
+            except PathTraversalError:
+                scoped = None
+        if scoped is not None:
+            roots.append(home / scoped.root_dir)
+    return following_user_links(roots)
 
 
 def scoped_profile_or_none(profile: TargetProfile, *, user_scope: bool) -> TargetProfile | None:

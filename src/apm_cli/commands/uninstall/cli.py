@@ -1337,6 +1337,9 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
     )
 
     scope = InstallScope.USER if global_ else InstallScope.PROJECT
+    from ...integration.targets import user_scope_link_policy
+
+    ctx.with_resource(user_scope_link_policy(global_))
 
     manifest_path = get_manifest_path(scope)
     apm_dir = require_current_cli(get_apm_dir(scope), command="apm uninstall")

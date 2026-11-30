@@ -462,6 +462,7 @@ def _unsafe_hook_config(target, project_root: Path) -> str | None:
     """The merged hook config of *target* when its path is linked or escapes; else None."""
     from apm_cli.integration.hook_bundle import hook_cleanup_root
     from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
+    from apm_cli.integration.hook_ownership import project_hook_config, target_user_scope
     from apm_cli.utils.path_security import has_symlink_component
 
     config = _MERGE_HOOK_TARGETS.get(target.name)
@@ -469,7 +470,10 @@ def _unsafe_hook_config(target, project_root: Path) -> str | None:
         return None
     json_path = project_root / target.root_dir / config.config_filename
     root = hook_cleanup_root(target, project_root)
-    for path in (json_path, json_path.parent / _APM_HOOKS_SIDECAR):
+    # User scope writes through a user's linked config, as merge does (#5578).
+    project = project_hook_config(root, json_path, user_scope=target_user_scope(target))
+    checked = json_path if project else json_path.parent
+    for path in (checked, json_path.parent / _APM_HOOKS_SIDECAR):
         if root is None or not path.is_relative_to(root) or has_symlink_component(root, path):
             return portable_relpath(json_path, project_root)
     return None

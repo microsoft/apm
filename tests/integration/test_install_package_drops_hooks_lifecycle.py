@@ -407,10 +407,14 @@ def test_user_scope_cleanup_keeps_a_linked_target_apm_created(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
-def test_home_rooted_project_uninstall_keeps_a_linked_target_apm_created(
+def test_home_rooted_project_cleanup_refuses_a_linked_config(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """A project at HOME (no -g) whose linked config names a file APM created keeps it (#5541)."""
+    """A project at HOME (no -g) is project scope: cleanup refuses a linked config as merge does (#5587).
+
+    The run's real scope decides, not whether the project root is HOME: the
+    link and its target stay byte-for-byte and the kept entry is named.
+    """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     home = world.isolated.home
     p = world.isolated.package_root / "p"
@@ -425,9 +429,11 @@ def test_home_rooted_project_uninstall_keeps_a_linked_target_apm_created(
     assert link.read_bytes() == target.read_bytes()
     link.unlink()
     link.symlink_to(target)
+    kept = target.read_bytes()
 
-    world.apm("uninstall", str(p), cwd=home)
+    result = world.apm("uninstall", str(p), cwd=home, expect=None)
 
     assert link.is_symlink() and os.path.samefile(os.readlink(link), target)
-    assert target.is_file()
-    assert "p.sh" not in target.read_text(encoding="utf-8")
+    assert target.read_bytes() == kept
+    text = " ".join((result.stdout + result.stderr).split())
+    assert "Preserved managed hook path:" in text and ".claude/settings.json" in text, text
