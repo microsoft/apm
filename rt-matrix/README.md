@@ -8,3 +8,6 @@ https remotes are blocked. No external network and no real credentials.
 
 `targets.txt` lists the commits to test. A push to this branch runs `.github/workflows/rt-matrix.yml`
 once per target and posts PASS/FAIL per cell in the job summary.
+
+Hook-cluster cells (test_rt_hk*.py, branch ql-rt-hk): hook config special files, script paths outside the
+package, user-owned links at user scope, entries APM cannot attribute, scope of cleanup at a HOME-rooted project.

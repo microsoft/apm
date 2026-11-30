@@ -1,7 +1,7 @@
 name: rt-matrix
 on:
   push:
-    branches: [ql-rt-matrix]
+    branches: [ql-rt-hk]
     paths: ["rt-matrix/**", ".github/workflows/rt-matrix.yml"]
   workflow_dispatch:
 permissions:
@@ -43,7 +43,7 @@ jobs:
         target: ${{ fromJson(needs.plan.outputs.targets) }}
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     name: ${{ matrix.target.label }} @ ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -90,7 +90,7 @@ jobs:
           for x in $suites; do
             if [ "$OS_NAME" = macos-latest ]; then
               # macOS lane: filesystem-sensitive cells only (case/normalization-insensitive FS, BSD chmod).
-              case "$x" in 5541) files="$files test_rt5541.py"; sel="H20 or H23 or H28 or H30 or H31 or rt5544";; 5544) files="$files test_rt5544.py";; 5551) files="$files test_rt5551.py";; 5580) files="$files test_rt5580.py";; train) files="$files test_rt_train.py";; 5573) files="$files test_rt5573.py";; esac
+              case "$x" in hk5561|hk5587) files="$files test_rt_$x.py";; 5541) files="$files test_rt5541.py"; sel="H20 or H23 or H28 or H30 or H31 or rt5544";; 5544) files="$files test_rt5544.py";; 5551) files="$files test_rt5551.py";; 5580) files="$files test_rt5580.py";; train) files="$files test_rt_train.py";; 5573) files="$files test_rt5573.py";; esac
             else
               case "$x" in [0-9]*) files="$files test_rt$x.py";; *) files="$files test_rt_$x.py";; esac
             fi
@@ -102,7 +102,7 @@ jobs:
           if [ -n "$sel" ]; then
             "$RT_REPO/.venv/bin/python" -m pytest $files -p no:xdist -rA -q --junitxml=junit.xml -k "$sel" > out.log 2>&1
           else
-            "$RT_REPO/.venv/bin/python" -m pytest $files -p no:xdist -rA -q --junitxml=junit.xml > out.log 2>&1
+            "$RT_REPO/.venv/bin/python" -m pytest $files -n 4 -rA -q --junitxml=junit.xml > out.log 2>&1
           fi
           rc=$?
           set -e
@@ -113,8 +113,10 @@ jobs:
             echo "### ${{ matrix.target.label }} @ ${{ matrix.target.sha }} (${OS_NAME})"
             echo '```'
             grep -E "^(PASSED|FAILED|ERROR|SKIPPED)|passed|failed" out.log | sed 's/ - .*//'
+            echo "collected cells: $(grep -cE '^(PASSED|FAILED|ERROR) ' out.log)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          grep "^EVIDENCE" out.log || true
           tail -n 400 out.log
           echo "pytest exit $rc (RED cells are expected on a baseline commit)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
