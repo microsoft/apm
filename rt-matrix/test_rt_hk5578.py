@@ -17,7 +17,8 @@ from hk_harness import World, evidence, lstate, make_kind, read_bytes
 
 PROMISE = "P-LAW-links.preserve_user_links"
 USER = {"userKey": 1}
-CURSOR_USER = {"version": 1, "userKey": 1, "hooks": {}}
+# Cursor rejects unknown top-level keys: the user's own content is a Cursor-native hook entry.
+CURSOR_USER = {"version": 1, "hooks": {"beforeShellExecution": [{"command": "echo userKey"}]}}
 
 
 def _layout(w: World, layout: str):
