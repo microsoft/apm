@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.39.2] - 2026-11-29
+
+### Breaking changes and upgrade notes
+
+- APM 0.37.0 to 0.39.1 refuse a lockfile that 0.39.2 rewrites; move CI and update-bot APM bundles to 0.39.2 first. (#5554)
+
+### Fixed
+
+- A lockfile from a newer APM in a supported format now warns instead of refusing and keeps unknown fields; clean checkouts install to its recorded targets. (closes #5549, #5554)
+
 ## [0.39.1] - 2026-11-26
 
 ### Fixed

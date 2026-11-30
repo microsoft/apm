@@ -248,27 +248,46 @@ and lockfiles invalid for other reasons keep their existing behavior.
 
 ### Lockfile written by a newer APM
 
-`apm.lock.yaml` records the APM version that wrote it in `apm_version`. If your
-APM is older, `apm install` (including `--frozen` and `-g`), `apm update`,
-`apm uninstall`, `apm prune`, `apm lock`, `apm compile`, `apm audit` and
-`apm pack` stop before changing anything and name both versions:
+`apm.lock.yaml` records the APM version that wrote it in `apm_version`. From
+APM 0.39.2, a lockfile written by a newer APM in a format your APM reads
+(`lockfile_version`) is not an error: every command prints one warning on
+stderr and runs, and a rewrite keeps the fields your APM does not know.
 
 ```text
-Refusing to run 'apm install' on apm.lock.yaml: it was written by APM 0.38.0,
-newer than this APM 0.37.0. ...
+[!] apm.lock.yaml was written by APM 0.40.0, newer than this APM 0.39.2. Its format (lockfile_version 4) is supported, so APM continues and keeps fields it does not know. Upgrade when convenient: apm self-update
 ```
 
-An older APM can drop or misread what a newer one recorded, so there is no
-override. Upgrade (`apm self-update`, `brew upgrade apm`, or
-`python3 -m pip install --upgrade apm-cli`) and retry. Read-only commands such
-as `apm deps list` and `apm outdated` still run with a warning. Pin the same APM
-version in CI as your team uses locally. Prereleases sort before their release
-(`0.37.0rc1` < `0.37.0`); `+build` suffixes are ignored. A lockfile whose
-`apm_version` appears twice or is not a valid APM version is refused too:
-restore it from version control.
+`apm audit --ci` is the exception: it fails with exit 1 when the newer APM
+wrote fields your APM does not know, and names them. Upgrade APM in CI.
+
+APM 0.37.0 to 0.39.1 refuse any lockfile written by a newer APM:
+
+```text
+Refusing to run 'apm install' on apm.lock.yaml: it was written by APM 0.39.2,
+newer than this APM 0.39.1. ...
+```
+
+Upgrade those installs to 0.39.2 or later (`apm self-update`,
+`brew upgrade apm`, or `python3 -m pip install --upgrade apm-cli`), CI and
+update bots first. A lockfile whose `apm_version` or `lockfile_version`
+appears twice is refused: restore it from version control. From 0.39.2, an
+`apm_version` that is not a valid APM version only warns; the next rewrite
+stamps the running APM. See [Compatibility](../../reference/compatibility/).
 
 `apm install <bundle>` warns, but still installs, when the bundle's embedded
 `apm.lock.yaml` was written by a newer APM; the warning names both versions.
+
+### Unsupported lockfile format
+
+APM refuses an unsupported lockfile format, an unknown deployment `kind`, or
+an unknown value in a known field before it changes any file, and exits 1:
+
+```text
+[x] Unsupported lockfile version '5'; supported versions: 1, 2, 3, 4. Run 'apm self-update' to install an APM release that reads lockfile version '5'.
+```
+
+Upgrade APM and retry. Do not move the lockfile aside: it holds data a newer
+APM recorded.
 
 APM 0.36 and earlier also refuse a lockfile that APM 0.37 promoted to
 `lockfile_version: "4"` (hash framing hardening):

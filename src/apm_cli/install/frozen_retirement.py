@@ -261,7 +261,7 @@ def frozen_missing_files_error(
         "--frozen: files recorded in apm.lock.yaml are missing from disk.",
         reasons=reasons,
         tip=(
-            f"Tip: run '{command}' without --frozen, retaining --root DIR if specified, "
+            f"Tip: run '{command} --no-frozen', retaining --root DIR if specified, "
             "then commit apm.lock.yaml."
         ),
     )

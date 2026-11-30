@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.integration._lockfile_compat_kit import assert_newer_warning_once
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
@@ -138,15 +139,16 @@ def _dependency_keys(lock: dict[str, object]) -> list[str]:
 def test_compile_commits_the_lockfile_through_the_authority(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Compile is a named writer: one commit on contraction, refusal before mutation."""
+    """Compile is a named writer: one commit on contraction, on a newer-stamped lock too."""
     scenario = _new_scenario(tmp_path / "compile", apm_binary_path, ("copilot", "claude"))
     root = scenario.project.root
     installed = _run(scenario, _INSTALL, "compile-install")
     assert installed.returncode == 0, _evidence(installed)
     scenario.packages.set_targets(scenario.project, ("copilot",))
 
-    # A lockfile a newer APM generated: compile must refuse before it removes
-    # any deployed file, like every other lockfile writer.
+    # A lockfile a newer APM generated in a format this APM reads (#5549):
+    # compile warns once, then contracts and commits like any writer, stamping
+    # the running APM.
     lock_path = root / _LOCKFILE
     lock = load_yaml(lock_path)
     current_version = lock["apm_version"]
@@ -156,24 +158,14 @@ def test_compile_commits_the_lockfile_through_the_authority(
     assert _claude_files(before), before.files
 
     with count_lockfile_writes(root) as counter:
-        refused = _run(scenario, ("compile",), "compile-refused")
-
-    assert refused.returncode != 0, _evidence(refused)
-    assert "99.0.0" in refused.stdout + refused.stderr, _evidence(refused)
-    after = _snapshot(scenario)
-    assert after.lockfile_bytes == before.lockfile_bytes
-    assert after.files == before.files, _evidence(refused)
-    assert counter.writes == 0, counter.events
-
-    lock["apm_version"] = current_version
-    dump_yaml(lock, lock_path)
-    with count_lockfile_writes(root) as counter:
         compiled = _run(scenario, ("compile",), "compile-contract")
 
     assert compiled.returncode == 0, _evidence(compiled)
+    assert_newer_warning_once(compiled, "99.0.0", current_version)
     assert counter.writes == 1, (counter.events, _evidence(compiled))
     contracted = _snapshot(scenario)
     assert not _claude_files(contracted), contracted.files
+    assert load_yaml(lock_path)["apm_version"] == current_version
 
 
 @_needs_inotify
@@ -293,16 +285,22 @@ _HTTP_MCP = ("--transport", "http", "--url", "https://mcp.example.invalid/mcp")
 
 
 @_needs_inotify
-def test_every_lockfile_writer_refuses_a_newer_generator_before_changing_files(
+def test_every_lockfile_writer_warns_and_runs_on_a_newer_generator(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Each writer in the closed set refuses before it mutates anything."""
-    scenario = _new_scenario(tmp_path / "refusal", apm_binary_path, ("copilot", "claude"))
+    """Each writer in the closed set runs on a newer-stamped lock (#5549).
+
+    It warns once, commits the lockfile at most once, stamps the running APM
+    when it writes and never carries bundle-only keys into the project lock.
+    """
+    scenario = _new_scenario(tmp_path / "newer", apm_binary_path, ("copilot", "claude"))
     root = scenario.project.root
     leaf = scenario.packages.create(
         "refusal-leaf", targets=("copilot",), mcp_dependencies=({**_SERVER, "name": "leaf-server"},)
     )
-    scenario.packages.add_skill(leaf, "authority-skill", _SKILL)
+    # Its own skill name: a bundle skill sharing authority-dep's directory would
+    # make the later uninstall refuse on any stamp (v0.39.1 too), not test #5549.
+    scenario.packages.add_skill(leaf, "leaf-skill", _SKILL.replace("authority-skill", "leaf-skill"))
     for args, cwd in ((_INSTALL, root), (_INSTALL, leaf.root), (("pack", "-o", "dist"), leaf.root)):
         prepared = scenario.runner.run(
             args, scenario_id="refusal-prepare", cwd=cwd, env=scenario.environment
@@ -311,13 +309,11 @@ def test_every_lockfile_writer_refuses_a_newer_generator_before_changing_files(
     (bundle,) = (leaf.root / "dist").iterdir()
     scenario.packages.set_targets(scenario.project, ("copilot",))
     lock_path = root / _LOCKFILE
-    lock = load_yaml(lock_path)
-    lock["apm_version"] = "99.0.0"
-    dump_yaml(lock, lock_path)
+    running = load_yaml(lock_path)["apm_version"]
     writers = (
         ("install", *_INSTALL[1:]),
-        ("install", "--mcp", "refused-api", *_HTTP_MCP),
-        ("mcp", "install", "refused-alias", *_HTTP_MCP),
+        ("install", "--mcp", "newer-api", *_HTTP_MCP),
+        ("mcp", "install", "newer-alias", *_HTTP_MCP),
         ("install", str(bundle)),
         ("lock",),
         ("deps", "update"),
@@ -327,17 +323,27 @@ def test_every_lockfile_writer_refuses_a_newer_generator_before_changing_files(
         ("compile",),
     )
     for args in writers:
-        before = _snapshot(scenario)
-        manifest = scenario.project.manifest_path.read_bytes()
+        # A write stamps the running APM, so each writer meets a fresh newer stamp.
+        lock = load_yaml(lock_path)
+        lock["apm_version"] = "99.0.0"
+        dump_yaml(lock, lock_path)
+        stamped = lock_path.read_bytes()
         with count_lockfile_writes(root) as counter:
-            refused = _run(scenario, args, "refusal-" + args[0])
-        assert refused.returncode != 0, _evidence(refused)
-        assert "99.0.0" in refused.stdout + refused.stderr, _evidence(refused)
-        assert counter.writes == 0, (args, counter.events)
-        after = _snapshot(scenario)
-        assert after.lockfile_bytes == before.lockfile_bytes, args
-        assert after.files == before.files, (args, _evidence(refused))
-        assert scenario.project.manifest_path.read_bytes() == manifest, args
+            ran = _run(scenario, args, "newer-" + args[0])
+        assert ran.returncode == 0, _evidence(ran)
+        assert_newer_warning_once(ran, "99.0.0", running)
+        written = lock_path.read_bytes() != stamped
+        assert counter.writes == int(written), (args, counter.events)
+        after = load_yaml(lock_path)
+        assert after["apm_version"] == ("99.0.0" if not written else running), args
+        assert "pack" not in after, (args, sorted(after))
+        # The command did its job: the MCP entries are declared, the dependency is gone.
+        if "--mcp" in args or args[0] == "mcp":
+            assert args[2] in scenario.project.manifest_path.read_text(encoding="utf-8"), args
+        if args[0] == "uninstall":
+            assert not any("authority-dep" in key for key in _dependency_keys(after)), after
+    # The narrowed targets reconciled: no Claude file is left.
+    assert not _claude_files(_snapshot(scenario)), _snapshot(scenario).files
 
 
 @pytest.mark.skipif(not INOTIFY_AVAILABLE, reason="requires Linux inotify")

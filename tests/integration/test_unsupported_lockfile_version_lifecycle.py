@@ -1,23 +1,22 @@
-"""Installed-CLI contract: a lockfile from a newer APM names both remedies (#4233, req-lk-004).
+"""Installed-CLI contract: a lockfile format this APM cannot read names the upgrade (#5549).
 
 A lockfile whose ``lockfile_version`` this APM cannot read must fail closed
-with an ``[x]`` diagnostic that offers both ways out: regenerate the lockfile
-from ``apm.yml`` (the exact ``apm`` command), or upgrade APM. The failed
-command changes nothing, and running the printed regenerate step writes a
-lockfile at a supported version.
+(req-lk-004, #4233) with an ``[x]`` diagnostic whose one way out is upgrading
+APM (``apm self-update``). It never advises moving the lockfile aside: that
+throws away what a newer APM recorded (#5549, promise 4). The failed command
+changes nothing.
 """
 
 from __future__ import annotations
 
 import os
 import re
-import shlex
 from pathlib import Path
 
 import pytest
 
-from apm_cli.deps.lockfile import SUPPORTED_LOCKFILE_VERSIONS
-from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from apm_cli.utils.yaml_io import dump_yaml
+from tests.integration._lockfile_compat_kit import assert_no_move_aside
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
@@ -32,11 +31,6 @@ pytestmark = [
 ]
 
 _FUTURE = "99"
-_REMEDY = re.compile(
-    r"Move (?P<path>\S+) aside, then run '(?P<command>apm [^']+)' to regenerate it from "
-    r"apm\.yml at a supported version, or 'apm self-update' to install an APM release "
-    rf"that reads lockfile version '{_FUTURE}'\."
-)
 
 
 @pytest.mark.parametrize(
@@ -49,7 +43,7 @@ _REMEDY = re.compile(
     ],
     ids=lambda args: " ".join(args),
 )
-def test_unsupported_lockfile_version_names_both_remedies(
+def test_unsupported_lockfile_version_names_the_upgrade_remedy(
     tmp_path: Path, apm_binary_path: Path, args: tuple[str, ...]
 ) -> None:
     isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
@@ -68,13 +62,7 @@ def test_unsupported_lockfile_version_names_both_remedies(
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
     assert re.search(rf"^.*\[x\].*Unsupported lockfile version '{_FUTURE}'", output, re.M), output
-    remedy = _REMEDY.search(" ".join(output.split()))
-    assert remedy, output
-    assert remedy["path"] == "apm.lock.yaml" and remedy["command"] == "apm lock", remedy.group(0)
+    # The one remedy upgrades APM; it cannot run in a hermetic world, so its text is the proof.
+    assert "apm self-update" in " ".join(output.split()), output
+    assert_no_move_aside(result)
     assert {path.name: path.read_bytes() for path in project.iterdir()} == before
-
-    # Follow the printed regenerate remedy literally.
-    lock.rename(project / f"{remedy['path']}.aside")
-    regenerated = runner.run(tuple(shlex.split(remedy["command"])[1:]), cwd=project, env=env)
-    assert regenerated.returncode == 0, regenerated.stdout + regenerated.stderr
-    assert str(load_yaml(lock)["lockfile_version"]) in SUPPORTED_LOCKFILE_VERSIONS

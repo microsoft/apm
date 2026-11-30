@@ -1813,18 +1813,17 @@ class DeploymentLedgerCodec(RowProjection):
         for key in sorted(ledger.records):
             record = ledger.records[key]
             locator = record.locator
-            rows.append(
-                {
-                    "kind": locator.kind.value,
-                    "target": locator.target,
-                    "value": locator.value,
-                    "runtime": locator.runtime,
-                    "scope": locator.scope,
-                    "owners": list(record.owners),
-                    "active_owner": record.active_owner,
-                    "content_hash": record.content_hash,
-                }
-            )
+            row = {
+                "kind": locator.kind.value,
+                "target": locator.target,
+                "value": locator.value,
+                "runtime": locator.runtime,
+                "scope": locator.scope,
+                "owners": list(record.owners),
+                "active_owner": record.active_owner,
+                "content_hash": record.content_hash,
+            }
+            rows.append(record.with_extra(row))
         return rows
 
     @staticmethod
@@ -1846,9 +1845,8 @@ class DeploymentLedgerCodec(RowProjection):
                 locator=locator,
                 owners=owners,
                 active_owner=active_owner,
-                content_hash=(
-                    str(row["content_hash"]) if row.get("content_hash") is not None else None
-                ),
+                content_hash=None if row.get("content_hash") is None else str(row["content_hash"]),
+                extra=DeploymentRecord.row_extra(row),
             )
         return DeploymentLedger(records=records)
 

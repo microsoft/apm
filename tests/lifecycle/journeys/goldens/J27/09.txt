@@ -1,0 +1,12 @@
+# apm journey golden v1: J27 step 9
+$ apm install
+[exit 1]
+--- stdout
+[i] CI is set and apm.lock.yaml exists: installing as --frozen. Pass --no-frozen to resolve and update it.
+[>] Installing dependencies from apm.yml...
+  - .agents/skills/triage/SKILL.md: expected sha256:<H>, observed sha256:<H>
+[i] Tip: nothing was deployed. Move the edited files aside, then run 'apm install' to restore the locked content, or 'apm export-patch' to export the local edits as upstream patches.
+--- stderr
+[!] apm.lock.yaml was written by APM 99.0.0, newer than this APM <VER>. Its format (lockfile_version 4) is supported, so APM continues and keeps fields it does not know. Upgrade when convenient: apm self-update
+[x] --frozen: deployed files do not match the hashes recorded in apm.lock.yaml.
+[x] Install failed after <DUR>.

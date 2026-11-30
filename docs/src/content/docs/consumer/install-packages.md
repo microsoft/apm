@@ -200,8 +200,9 @@ apm audit
   write. Move it and rerun.
 - **`--frozen` fails with `Content hash mismatch`.** See
   [Common errors](../../troubleshooting/common-errors/#content-hash-mismatch-for-pkg-expected-a-got-b).
-- **Lockfile written by a newer APM.** Upgrade APM; see
-  [Install failures](../../troubleshooting/install-failures/#lockfile-written-by-a-newer-apm).
+- **Lockfile written by a newer APM.** APM warns and continues when it reads
+  the lockfile format. It refuses an unsupported lockfile format; upgrade APM.
+  See [Install failures](../../troubleshooting/install-failures/#lockfile-written-by-a-newer-apm).
 
 :::tip[Other options]
 `--dev` adds to `devDependencies` (left out of `apm pack`). `--dry-run`

@@ -522,6 +522,59 @@ def _report_passed(ci_result: "CIAuditResult", total: int) -> None:
     )
 
 
+def _ci_report_format(cfg: _AuditConfig) -> str:
+    """The format a CI report is written in: ``--format``, else the output file's extension."""
+    if cfg.output_path and cfg.output_format == "text":
+        from ..security.audit_report import detect_format_from_extension
+
+        return detect_format_from_extension(Path(cfg.output_path))
+    return cfg.output_format
+
+
+def _write_ci_report(cfg: _AuditConfig, output: str) -> None:
+    if cfg.output_path:
+        Path(cfg.output_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(cfg.output_path).write_text(output, encoding="utf-8")
+        cfg.logger.success(f"CI audit report written to {cfg.output_path}")
+    else:
+        click.echo(output)
+
+
+def _refuse_uncertifiable_fields(cfg: _AuditConfig) -> None:
+    """Exit 1 when the lockfile records fields this APM cannot certify (#5549, ruling D1).
+
+    A structured report still prints its document, one failed check naming
+    the fields, so stdout stays machine-readable; the verdict goes to stderr.
+    """
+    from ..deps.lockfile_generator import certification_refusal, refusal_exit
+
+    refused = certification_refusal(cfg.project_root, command="apm audit --ci")
+    if refused is None:
+        return
+    error, unknown = refused
+    report_format = _ci_report_format(cfg)
+    if report_format not in ("json", "sarif"):
+        raise refusal_exit(error) from error
+    import json as _json
+
+    from ..policy.models import CheckResult, CIAuditResult
+
+    ci_result = CIAuditResult(
+        checks=[
+            CheckResult(
+                name="lockfile-fields-certifiable",
+                passed=False,
+                message=str(error).split("\n", 1)[0],
+                details=list(unknown),
+            )
+        ]
+    )
+    payload = ci_result.to_sarif() if report_format == "sarif" else ci_result.to_json()
+    _write_ci_report(cfg, _json.dumps(payload, indent=2))
+    _render_ci_failures_to_stderr(ci_result)
+    sys.exit(1)
+
+
 def _render_ci_failures_to_stderr(ci_result: "CIAuditResult") -> None:
     """Name each failed check and its details on stderr (#4224).
 
@@ -772,7 +825,7 @@ def _audit_ci_gate(
     and (optionally) org-policy checks, then emits a structured report
     and exits with 0 (clean) or 1 (violations).
     """
-    logger = cfg.logger
+    _refuse_uncertifiable_fields(cfg)
 
     from ..install.audit_replay import resolve_ci_audit_materialization
     from ..install.exec_gate import exec_policy_from_discovery
@@ -952,13 +1005,7 @@ def _audit_ci_gate(
             err=True,
         )
 
-    # Resolve effective format
-    effective_format = cfg.output_format
-    if cfg.output_path and effective_format == "text":
-        from ..security.audit_report import detect_format_from_extension
-
-        effective_format = detect_format_from_extension(Path(cfg.output_path))
-
+    effective_format = _ci_report_format(cfg)
     if effective_format in ("json", "sarif"):
         import json as _json
 
@@ -978,13 +1025,7 @@ def _audit_ci_gate(
                 payload["drift"] = render_drift_json(drift_findings)
             payload["policy"] = policy_report
 
-        output = _json.dumps(payload, indent=2)
-        if cfg.output_path:
-            Path(cfg.output_path).parent.mkdir(parents=True, exist_ok=True)
-            Path(cfg.output_path).write_text(output, encoding="utf-8")
-            logger.success(f"CI audit report written to {cfg.output_path}")
-        else:
-            click.echo(output)
+        _write_ci_report(cfg, _json.dumps(payload, indent=2))
         _render_ci_failures_to_stderr(ci_result)
     else:
         policy_report = _policy_enforcement_report(fetch_result)
@@ -1681,10 +1722,11 @@ def audit(  # noqa: PLR0913 -- Click handler
     """
     project_root = Path.cwd()
     if not file_path:
-        # Lockfile-backed audits must not certify a newer generator's lockfile.
+        # Lockfile-backed audits refuse a format this APM cannot read; --ci also
+        # refuses to certify fields a newer APM wrote that it does not know (#5549).
         from ..deps.lockfile_generator import require_current_cli
 
-        require_current_cli(project_root, command="apm audit")
+        require_current_cli(project_root, command="apm audit", readable=False)
     logger = CommandLogger("audit", verbose=verbose)
 
     cfg = _AuditConfig(

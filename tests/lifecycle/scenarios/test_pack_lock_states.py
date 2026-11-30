@@ -5,8 +5,8 @@ built from apm.lock.yaml: a dependency apm.yml declares but the lock does not
 record is not packed (source: docs/src/content/docs/reference/cli/pack.md,
 "The bundle is built from apm.lock.yaml").
 PROMISE: P-OWN-lockfile-generator-compatibility -- a lock written by a newer
-APM is refused before anything is written, and the refusal names the upgrade
-(source: deps/lockfile_generator.py).
+APM in a format this APM reads only warns: pack builds from it as usual (#5549;
+source: deps/lockfile_generator.py).
 
 T4 (OP x SCOPE x LOCK) for OP=pack at project scope: pack has no user-scope
 form. Each row applies I1-I9 through the scenario kit.
@@ -70,18 +70,17 @@ def test_pack_builds_from_a_stale_lock(lifecycle_world) -> None:
     scenario.finish()
 
 
-_NEWER = r"Refusing to run 'apm pack' on apm\.lock\.yaml: it was written by APM 99\.0\.0"
-
-
-def test_pack_refuses_a_lock_a_newer_apm_wrote(lifecycle_world) -> None:
+def test_pack_warns_and_builds_from_a_lock_a_newer_apm_wrote(lifecycle_world) -> None:
     scenario = _installed(lifecycle_world)
     text = scenario.lock_path.read_text(encoding="utf-8")
     text, count = re.subn(r"^apm_version: .*$", "apm_version: 99.0.0", text, flags=re.M)
     assert count == 1, text
     scenario.lock_path.write_text(text, encoding="utf-8")
     scenario.model = scenario.model.with_lock("newer-generator")
-    step = scenario.run("pack", exit=1, credit=[{**_PACK, "LOCK": "newer-generator"}], refusal=True)
-    assert "Install APM 99.0.0 or newer" in step.output, "I7: the refusal names the upgrade"
+    # The kit holds the step to the one-warning law (#5549).
+    step = scenario.run("pack --dry-run", exit=0, credit=[{**_PACK, "LOCK": "newer-generator"}])
+    assert "skills/p-skill/SKILL.md" in _packed(step), step.output
+    assert_changes(step.changed, (), label="pack --dry-run")
     scenario.finish()
 
 
@@ -89,6 +88,8 @@ CREDITS = credits(
     __file__,
     {
         "test_pack_builds_from_a_stale_lock": [{**_PACK, "LOCK": "stale"}],
-        "test_pack_refuses_a_lock_a_newer_apm_wrote": [{**_PACK, "LOCK": "newer-generator"}],
+        "test_pack_warns_and_builds_from_a_lock_a_newer_apm_wrote": [
+            {**_PACK, "LOCK": "newer-generator"}
+        ],
     },
 )

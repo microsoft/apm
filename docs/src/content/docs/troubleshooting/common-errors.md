@@ -201,14 +201,18 @@ See also: [Install failures](../install-failures/)
 ### `Refusing to run '<command>' on apm.lock.yaml: it was written by APM <version>`
 
 ```
-Refusing to run 'apm install' on apm.lock.yaml: it was written by APM 0.38.0, newer than this APM 0.37.0. An older APM can drop or misread what a newer one recorded. Nothing was changed.
-Install APM 0.38.0 or newer. Upgrade, then retry:
-  apm self-update                            (installer script)
-  brew upgrade apm                           (Homebrew)
-  python3 -m pip install --upgrade apm-cli   (pip)
+Refusing to run 'apm install' on apm.lock.yaml: it was written by APM 0.39.2, newer than this APM 0.39.1. An older APM can drop or misread what a newer one recorded. Nothing was changed.
 ```
 
-Cause and fix: a newer APM wrote the lockfile. There is no override; upgrade APM and retry. See [Lockfile written by a newer APM](../install-failures/#lockfile-written-by-a-newer-apm).
+Cause and fix: APM 0.37.0 to 0.39.1 refuse a lockfile written by any newer APM. Upgrade to 0.39.2 or later, which only warns when the lockfile format is supported. See [Lockfile written by a newer APM](../install-failures/#lockfile-written-by-a-newer-apm).
+
+### `Unsupported lockfile version '<N>'`
+
+```
+[x] Unsupported lockfile version '5'; supported versions: 1, 2, 3, 4. Run 'apm self-update' to install an APM release that reads lockfile version '5'.
+```
+
+Cause and fix: APM refuses an unsupported lockfile format before changing any file. Upgrade APM and retry; do not move the lockfile aside. See [Unsupported lockfile format](../install-failures/#unsupported-lockfile-format).
 
 ### `marketplace '<name>' now points at <origin>, but apm.lock.yaml recorded ...`
 
@@ -257,12 +261,12 @@ Fix: restore network access or credentials for the marketplace and retry.
 ```
 [x] --frozen: dependency selections differ from apm.lock.yaml.
   - selection for <owner>/<repo> changed: the skills and targets its declaring manifests request differ from apm.lock.yaml; run 'apm install' and commit apm.lock.yaml
-[i] Tip: run 'apm install' without --frozen, retaining --root DIR or --global if specified, then commit apm.lock.yaml.
+[i] Tip: Run 'apm install --no-frozen' to record the resolved dependency selections (keeping --root DIR or --global if specified), then commit apm.lock.yaml.
 ```
 
 Cause: several manifests narrow one dependency with different `skills:` or `targets:`, and `apm.lock.yaml` records another pairing (lockfiles from APM before 0.37 record the cross-product). `--frozen` refuses before deploying anything.
 
-Fix: run `apm install` without `--frozen` once and commit `apm.lock.yaml`.
+Fix: run `apm install --no-frozen` once and commit `apm.lock.yaml`. Plain `apm install` is frozen when `CI` is set.
 
 ### `MCP server '<name>' conflicts with the existing <runtime> connection`
 
@@ -305,7 +309,7 @@ Target-resolution errors print with `Error:` or `[x]` in front, depending on the
 [x] No harness detected
 ```
 
-Cause: the project has no harness markers (`.github/copilot-instructions.md`, `.claude/`, `.cursor/`, ...) and no `targets:` block in `apm.yml`. APM no longer defaults to copilot.
+Cause: the project has no harness markers (`.github/copilot-instructions.md`, `.claude/`, `.cursor/`, ...), no `targets:` block in `apm.yml`, and no targets recorded in `apm.lock.yaml`. APM no longer defaults to copilot.
 
 Fix: pass `--target <harness>` on the command, or declare `targets:` in `apm.yml`. Run `apm targets` to list supported harnesses.
 

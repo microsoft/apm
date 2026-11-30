@@ -1,7 +1,8 @@
 """LOCK states across the lifecycle factors (#4097).
 
 PROMISE: P-OWN-lockfile-generator-compatibility -- a lockfile a newer APM wrote
-is refused by every resolving command before anything changes (source:
+in a format this APM reads never blocks a command: each one runs with its normal
+outcome and prints one ``[!]`` line on stderr (#5549; source:
 src/apm_cli/deps/lockfile_generator.py).
 PROMISE: P-INV-I1 / P-INV-I4 -- a stale lockfile (the manifest moved past it)
 and a missing one reconcile on the next install: every declared package deploys
@@ -13,9 +14,11 @@ before every command turns its lockfile into one drifted state by hand (an
 input edit, never a command): ``stale`` flips a dependency in apm.yml,
 ``absent`` deletes apm.lock.yaml, ``newer-generator`` stamps APM 99.0.0 into
 it. The command runs through the scenario kit (I1-I9 every step) and credits
-the pairs its assignment implies. A newer lockfile's refusal credits only
-through ``_kit.EXPECTED_REFUSALS`` (NEWER_LOCK), with two-factor assignments,
-so a refusal never discharges a success cell. ``consistent`` pairs are
+the pairs its assignment implies. A newer lockfile reconciles like any other:
+its pairs credit as successes, and the kit holds every step on it to the
+one-warning law (``_kit.NEWER_LOCK_SAYS``). Only a declared refusal (a deny,
+the user's own file) credits through ``_kit.EXPECTED_REFUSALS``, with
+two-factor assignments, so a refusal never discharges a success cell. ``consistent`` pairs are
 credited where a converged world already runs a command
 (test_target_history_sources, test_ownership_siblings, test_policy_pairs).
 """
@@ -32,6 +35,7 @@ import yaml
 
 from tests.lifecycle import driver
 from tests.lifecycle.scenarios._kit import (
+    NEWER_LOCK_VERSION,
     PROJECT_HOME_ALLOWED,
     Scenario,
     credits,
@@ -87,10 +91,17 @@ class Row:
 
 
 def stamp_newer(scenario: Scenario) -> None:
-    """A newer APM wrote the lockfile (it records its generator once)."""
+    """A newer APM wrote the lockfile (it records its generator once).
+
+    Idempotent: a command that rewrote the lock stamped this APM, so each newer
+    row stamps again before its command.
+    """
     path = scenario.lock_path
     text, count = re.subn(
-        r"^apm_version: .*$", "apm_version: 99.0.0", path.read_text("utf-8"), flags=re.M
+        r"^apm_version: .*$",
+        f"apm_version: {NEWER_LOCK_VERSION}",
+        path.read_text("utf-8"),
+        flags=re.M,
     )
     assert count == 1, "the lock records its generator once"
     path.write_text(text, encoding="utf-8")
@@ -222,10 +233,18 @@ def _gated_rows(lock: str) -> tuple[Row, ...]:
         ("install --no-policy", "NOPOLICY"),
     )
     return (
-        Row(("stamp",), "install", _gate_pairs(lock), True),
-        *(Row((), line, (_pair(lock, **{flag: "on"}),), True) for line, flag in flags),
-        Row(("deny",), "install", (_pair(lock, GATE="denied-dependency"),), True),
-        Row(("allow", "offline"), "install", (_pair(lock, NET="offline"),), True),
+        Row(("stamp",), "install", _gate_pairs(lock)),
+        *(
+            Row(
+                ("stamp",),
+                line,
+                (_pair(lock, **{flag: "on"}),),
+                says=says if flag == "NOPOLICY" else (),
+            )
+            for line, flag in flags
+        ),
+        Row(("stamp", "deny"), "install", (_pair(lock, GATE="denied-dependency"),), True),
+        Row(("allow", "stamp", "offline"), "install", (_pair(lock, NET="offline"),)),
     )
 
 
@@ -247,8 +266,7 @@ _LOCKS = ("stale", "absent", NEWER)
 def test_gates_modifiers_and_network_under_a_drifted_lock(lifecycle_world, lock) -> None:
     scenario = _gated(lifecycle_world)
     play(scenario, _gated_rows(lock))
-    if lock != NEWER:
-        scenario.assert_deployed()
+    scenario.assert_deployed()
     scenario.finish()
 
 
@@ -294,30 +312,28 @@ _CHILD_SKILL = ".agents/skills/p-child/SKILL.md"
 )
 def test_deployed_state_under_a_drifted_lock(lifecycle_world, lock, deployed) -> None:
     scenario = _deployed(lifecycle_world, lock, deployed)
-    refused = lock == NEWER
     if (lock, deployed) == ("absent", "unowned"):
         drift: tuple[str, ...] = ()
     elif deployed == "absent":
-        drift = ("toggle", "stamp") if refused else ("toggle",)
+        drift = ("toggle", "stamp") if lock == NEWER else ("toggle",)
     else:
         drift = (_DRIFT[lock],)
     # The user's file sits where p-skill deploys: install p-skill must meet it and
-    # refuse to take it over (a newer lock refuses before that).
-    line = "install p-skill" if deployed == "unowned" and not refused else "install"
-    refusal = refused or deployed == "unowned"
-    row = Row(drift, line, (_pair(lock, DEPLOYED=deployed),), refusal)
+    # refuse to take it over, whatever APM stamped the lock.
+    line = "install p-skill" if deployed == "unowned" else "install"
+    row = Row(drift, line, (_pair(lock, DEPLOYED=deployed),), deployed == "unowned")
     play(scenario, (row,), keep=_KEEP)
     if deployed == "absent":
         deployed_now = (lifecycle_world.project / _CHILD_SKILL).is_file()
-        assert deployed_now != refused, "p-child deploys unless the newer lock refuses"
+        assert deployed_now, "p-child deploys, whatever APM stamped the lock"
     scenario.finish()
 
 
 # -- a target change ------------------------------------------------------------------
 
-# Lock -> (declared targets at the start, [(TGT, targets after the edit)]). A
-# stale or absent chain reconciles each step, so the next shape starts there; a
-# newer lockfile refuses, so every edit starts from the deployed targets.
+# Lock -> (declared targets at the start, [(TGT, targets after the edit)]). Every
+# chain reconciles each step (a newer lockfile only warns, #5549), so the next
+# shape starts there.
 _TARGET_CHAINS = {
     "stale": (
         ("copilot",),
@@ -369,17 +385,11 @@ def test_target_change_under_a_drifted_lock(lifecycle_world, chain) -> None:
     use_policy(lifecycle_world, "allow")
     scenario = Scenario(lifecycle_world, ("p-skill", _TOGGLE), targets=start, policy="allow")
     scenario.run("install p-skill")
-    if lock == NEWER:
-        stamp_newer(scenario)
     for tgt, after in steps:
-        if lock == NEWER:
-            scenario.set_targets(*start)
-        else:
-            EDITS[_DRIFT[lock]](scenario)
+        EDITS[_DRIFT[lock]](scenario)
         scenario.set_targets(*after)
-        play(scenario, (Row((), "install", (_pair(lock, TGT=tgt),), lock == NEWER),))
-        if lock != NEWER:
-            scenario.assert_deployed(unproven_kept=lock == "absent")
+        play(scenario, (Row((), "install", (_pair(lock, TGT=tgt),)),))
+        scenario.assert_deployed(unproven_kept=lock == "absent")
     scenario.finish()
 
 
@@ -435,20 +445,19 @@ def _sources(world, name: str) -> tuple[Scenario, dict[str, object]]:
 def test_sources_under_a_drifted_lock(lifecycle_world, world, lock) -> None:
     scenario, fields = _sources(lifecycle_world, world)
     drift = "checkout" if lock == "absent" else _DRIFT[lock]
-    row = Row((drift,), "install", tuple(_source_credit(world, lock)), lock == NEWER)
+    row = Row((drift,), "install", tuple(_source_credit(world, lock)))
     play(scenario, (row,), **fields)
-    if lock != NEWER:
-        scenario.assert_deployed()
-        if world == "direct":
-            # The root inline server apm.yml declares comes back with the rest.
-            problems = mcp_server_problems(scenario, {"p-inline"})
-            assert not problems, problems
-        # Every source package the world declares has its lock row again, a parked
-        # native plugin included.
-        rows = scenario.lock_names()
-        sources = [name.split(":")[0] for name in scenario.specs if name != _TOGGLE]
-        missing = [name for name in sources if not any(name in row for row in rows)]
-        assert not missing, f"lock rows missing for {missing}: {sorted(rows)}"
+    scenario.assert_deployed()
+    if world == "direct":
+        # The root inline server apm.yml declares comes back with the rest.
+        problems = mcp_server_problems(scenario, {"p-inline"})
+        assert not problems, problems
+    # Every source package the world declares has its lock row again, a parked
+    # native plugin included.
+    rows = scenario.lock_names()
+    sources = [name.split(":")[0] for name in scenario.specs if name != _TOGGLE]
+    missing = [name for name in sources if not any(name in row for row in rows)]
+    assert not missing, f"lock rows missing for {missing}: {sorted(rows)}"
     scenario.finish()
 
 
@@ -462,6 +471,7 @@ _BIN = "p-native-claude-bin"
 
 def _bin_credit(lock: str) -> list[dict[str, str]]:
     found = [_pair(lock, PRIM="bin")]
+    # The stale row witnesses the user-scope bin cell.
     return found if lock == NEWER else [*found, {"PRIM": "bin", "SCOPE": "user"}]
 
 
@@ -481,10 +491,9 @@ def test_user_bin_plugin_under_a_drifted_lock(lifecycle_world, lock) -> None:
     scenario.run("install --trust-bin")
     scenario.assert_deployed()
     drift = "stamp" if lock == NEWER else "toggle"
-    row = Row((drift,), "install --trust-bin", tuple(_bin_credit(lock)), lock == NEWER)
+    row = Row((drift,), "install --trust-bin", tuple(_bin_credit(lock)))
     play(scenario, (row,))
-    if lock != NEWER:
-        scenario.assert_deployed()
+    scenario.assert_deployed()
     scenario.finish()
 
 

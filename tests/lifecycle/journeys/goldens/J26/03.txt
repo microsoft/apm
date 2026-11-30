@@ -1,0 +1,18 @@
+# apm journey golden v1: J26 step 3
+$ apm install --no-frozen
+[exit 0]
+--- stdout
+[>] Installing dependencies from apm.yml...
+[>] Resolving acme/bot-kit...
+[>] Resolving acme/live-kit...
+[i] Targets: claude, copilot  (source: apm.yml)
+  [+] acme/bot-kit #v1.1.0 @<SHA8>
+  |-- 1 skill(s) integrated -> .agents/skills/, .claude/skills/
+  [+] acme/live-kit #main @<SHA8>
+  |-- (files unchanged)
+[i] New locked content for 1 dependency (see apm.lock.yaml)
+[i] Instructions installed for claude. Run 'apm compile' to update AGENTS.md / CLAUDE.md.
+
+[*] Installed 2 APM dependencies in <DUR>.
+--- stderr
+[!] apm.lock.yaml was written by APM 99.0.0, newer than this APM <VER>. Its format (lockfile_version 4) is supported, so APM continues and keeps fields it does not know. Upgrade when convenient: apm self-update

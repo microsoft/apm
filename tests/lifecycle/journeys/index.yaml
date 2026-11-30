@@ -1,4 +1,4 @@
-# Stable catalogue of the 25 lifecycle journeys (Part of #4110).
+# Stable catalogue of the 27 lifecycle journeys (Part of #4110).
 # Transcribed from the steward's journey model. Ids, step numbers and oracle ids
 # are pinned by tests/quality/test_journey_index.py. key_lines must print;
 # forbidden_lines must not print. Step oracles may also name an invariant
@@ -2531,3 +2531,473 @@ journeys:
     oracles:
     - O5
     - O8a
+- id: J26
+  persona: consumer
+  title: Update bot on a lockfile a newer APM wrote
+  golden: true
+  tier: pr
+  docs:
+  - consumer/update-and-refresh.mdx
+  - reference/compatibility.md
+  fixtures:
+  - 'acme/bot-kit tags v1.0.0, v1.1.0; acme/live-kit #main'
+  - lockfile restamped 99.0.0 with unknown top-level, row and x- fields
+  - fresh clone, cold cache, empty APM_HOME, CI=true per bot run
+  steps:
+  - n: 1
+    cmd: git -c maintenance.auto=false -c gc.auto=0 commit -qam "lock written by APM 99.0.0"
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O9
+  - n: 2
+    cmd: git clone -q . ../dependabot
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 3
+    cmd: apm install --no-frozen
+    argv:
+    - - apm
+      - install
+      - --no-frozen
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[!] apm.lock.yaml was written by APM 99.0.0, newer than this APM <VER>.'
+    forbidden_lines:
+    - Refusing
+    - No harness detected
+    files:
+    - apm.lock.yaml
+    - apm_modules/
+    - .agents/skills/*
+    - .claude/skills/*
+    oracles:
+    - O1
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 4
+    cmd: apm update --yes --target copilot,claude acme/live-kit
+    argv:
+    - - apm
+      - update
+      - --yes
+      - --target
+      - copilot,claude
+      - acme/live-kit
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines:
+    - Refusing
+    files: []
+    oracles:
+    - O1
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 5
+    cmd: 'git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -qm "dependabot: bump acme/bot-kit and acme/live-kit" && git status --porcelain'
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines:
+    - ?? apm_modules/
+    - ?? .apm-local/
+    files: []
+    oracles:
+    - O5
+    - O9
+  - n: 6
+    cmd: git clone -q . ../consumer
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 7
+    cmd: apm install --frozen
+    argv:
+    - - apm
+      - install
+      - --frozen
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[i] Deployed files verified against apm.lock.yaml.'
+    forbidden_lines:
+    - newer than this APM
+    files:
+    - apm_modules/
+    oracles:
+    - O1
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 8
+    cmd: apm audit --ci
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines:
+    - 'records fields this APM does not know: dependencies[].future_dep_field'
+    forbidden_lines:
+    - x-future-entry
+    - x-future-vendor
+    files: []
+    oracles:
+    - I3
+    - O1
+    - O3
+    - O4
+    - O5
+  - n: 9
+    cmd: apm install --frozen
+    argv:
+    - - apm
+      - install
+      - --frozen
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O1
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 10
+    cmd: git clone -q ../project ../renovate
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 11
+    cmd: git rm -rq --cached .agents .claude .github && git -c maintenance.auto=false -c gc.auto=0 commit -qam "gitignore the deployed files" && rm -rf .agents .claude .github apm_modules
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - .agents/
+    - .claude/
+    - .github/
+    oracles:
+    - O5
+    - O9
+  - n: 12
+    cmd: apm install
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 1
+    key_lines:
+    - '--frozen: apm.lock.yaml is out of sync with apm.yml.'
+    - Run 'apm install --no-frozen'
+    forbidden_lines:
+    - Run 'apm install' to create or repair
+    files: []
+    oracles:
+    - O1
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+    - O8a
+  - n: 13
+    cmd: apm install --update
+    argv:
+    - - apm
+      - install
+      - --update
+    kind: apm
+    exit: 0
+    key_lines:
+    - 'No harness detected; using targets recorded in apm.lock.yaml: claude, copilot.'
+    forbidden_lines: []
+    files:
+    - apm.lock.yaml
+    - apm_modules/
+    - .agents/*
+    - .claude/*
+    - .github/*
+    oracles:
+    - O1
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 14
+    cmd: 'git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -qm "renovate: lock maintenance" && git clone -q . ../consumer2'
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 15
+    cmd: apm install --frozen
+    argv:
+    - - apm
+      - install
+      - --frozen
+    kind: apm
+    exit: 0
+    key_lines:
+    - 'No harness detected; using targets recorded in apm.lock.yaml: claude, copilot.'
+    forbidden_lines: []
+    files:
+    - apm_modules/
+    - .agents/*
+    - .claude/*
+    - .github/*
+    oracles:
+    - O1
+    - O2
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 16
+    cmd: apm audit --ci
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines:
+    - records fields this APM does not know
+    files: []
+    oracles:
+    - I3
+    - O1
+    - O3
+    - O4
+    - O5
+  - n: 17
+    cmd: apm install --frozen --target claude,copilot
+    argv:
+    - - apm
+      - install
+      - --frozen
+      - --target
+      - claude,copilot
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O1
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+- id: J27
+  persona: consumer
+  title: Mixed-version team on one lockfile
+  golden: true
+  tier: pr
+  docs:
+  - reference/compatibility.md
+  - consumer/update-and-refresh.mdx
+  fixtures:
+  - 'acme/bot-kit tags v1.0.0, v1.1.0; acme/live-kit #main'
+  - teammate A on a newer APM (lockfile restamped 99.0.0 with unknown fields)
+  steps:
+  - n: 1
+    cmd: 'git -c maintenance.auto=false -c gc.auto=0 commit -qam "A: lock written by APM 99.0.0"'
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O9
+  - n: 2
+    cmd: apm install
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[!] apm.lock.yaml was written by APM 99.0.0, newer than this APM <VER>.'
+    forbidden_lines:
+    - Refusing
+    - self-update to
+    files: []
+    oracles:
+    - O1
+    - O2
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 3
+    cmd: apm update --yes
+    argv:
+    - - apm
+      - update
+      - --yes
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[!] apm.lock.yaml was written by APM 99.0.0, newer than this APM <VER>.'
+    forbidden_lines: []
+    files:
+    - apm.lock.yaml
+    - apm_modules/
+    - .github/instructions/*
+    - .claude/*
+    oracles:
+    - O1
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 4
+    cmd: apm uninstall acme/live-kit
+    argv:
+    - - apm
+      - uninstall
+      - acme/live-kit
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines:
+    - newer than this APM
+    files:
+    - apm.yml
+    - apm.lock.yaml
+    - apm_modules/
+    - .agents/*
+    - .claude/*
+    - .github/*
+    oracles:
+    - O1
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 5
+    cmd: apm audit
+    argv:
+    - - apm
+      - audit
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O1
+    - O3
+    - O4
+    - O5
+  - n: 6
+    cmd: apm audit --ci
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines:
+    - 'records fields this APM does not know: dependencies[].future_dep_field'
+    forbidden_lines:
+    - x-future-entry
+    - x-future-vendor
+    files: []
+    oracles:
+    - I3
+    - O1
+    - O3
+    - O4
+    - O5
+  - n: 7
+    cmd: 'git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -qm "B: update and uninstall; A: restamped"'
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O9
+  - n: 8
+    cmd: apm install
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines:
+    - 'CI is set and apm.lock.yaml exists: installing as --frozen.'
+    - '[!] apm.lock.yaml was written by APM 99.0.0, newer than this APM <VER>.'
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O1
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 9
+    cmd: apm install
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 1
+    key_lines:
+    - '[x] --frozen: deployed files do not match the hashes recorded in apm.lock.yaml.'
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O1
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9

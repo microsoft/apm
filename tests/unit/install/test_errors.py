@@ -34,7 +34,7 @@ def test_non_conflict_install_failures_keep_existing_prefix(error_type):
     [
         (
             None,
-            f"Tip: {FROZEN_LOCK_STATE_DRIFT.bind(lock_state='package lock state').sentence()}",
+            f"Tip: {FROZEN_LOCK_STATE_DRIFT.sentence()}",
         ),
         ("", None),
         ("Keep the explicit remedy.", "Keep the explicit remedy."),

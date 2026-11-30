@@ -608,6 +608,9 @@ def _report_native_plugins(apm_dir, logger) -> None:
 
 def _show_scope_deps(scope_label, apm_dir, logger, console, has_rich, insecure_only=False):
     """Display dependencies for a single scope (Project or Global)."""
+    from ...deps.lockfile_generator import warn_for_project
+
+    warn_for_project(apm_dir)  # one [!] line even when no dependency is listed (#5549)
     scope = "user" if scope_label == "Global" else "project"
     installed_packages, orphaned_packages = _resolve_scope_deps(
         apm_dir, logger, insecure_only, scope=scope
