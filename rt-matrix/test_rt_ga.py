@@ -797,6 +797,7 @@ MC = {
     "ghe_cloud": ("ghe-org/rules", "Acme.GHE.com/ghe-org/rules", {}),
     "ghes": ("ghes-org/rules", "GHES.Example.com/ghes-org/rules", {"GITHUB_HOST": "ghes.example.com"}),
     "gitlab": ("grp/rules", "GitLab.com/grp/rules", {}),
+    "gitlab_lc": ("grp/rules", "gitlab.com/grp/rules", {}),  # lowercase control for the stacking claim
 }
 
 
@@ -816,9 +817,9 @@ def test_GA_mixed_case_host_lock_under_throttle(tmp_path, host_key, kind, op):
         return w
 
     base_kw = dict(tokens=True, auth_ok=False, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, env_extra=env)
-    if host_key == "gitlab":
+    if host_key.startswith("gitlab"):
         base_kw["gitlab_hosts"] = ("gitlab.com",)
-    fault = dict(base_kw, **({"gitlab_mode": "429"} if host_key == "gitlab" else {"default_mode": "429"}))
+    fault = dict(base_kw, **({"gitlab_mode": "429"} if host_key.startswith("gitlab") else {"default_mode": "429"}))
     args = ["update", "--yes"] if op == "update" else INSTALL
     ctrl = world(tmp_path / "ctrl")
     assert ctrl.run(INSTALL, **base_kw).rc == 0
