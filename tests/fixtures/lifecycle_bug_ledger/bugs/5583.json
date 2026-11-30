@@ -1,0 +1,20 @@
+{
+  "issue": 5583,
+  "fixed_in": "Unreleased",
+  "summary": "An unpinned virtual-file dependency resolved its commit, then fetched the file by branch name, so a branch that moved in between installed bytes from another commit than the lock recorded; it is now fetched at the recorded commit on every host.",
+  "failure_modes": [
+    "reference"
+  ],
+  "properties": [
+    "source.ref_cache_coherent"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_unpinned_file_content_identity.py::test_unpinned_file_bytes_match_the_locked_commit_when_the_branch_moves",
+    "tests/lifecycle/scenarios/test_unpinned_file_content_identity.py::test_every_host_installs_the_locked_commit_when_the_branch_moves",
+    "tests/lifecycle/scenarios/test_unpinned_file_content_identity.py::test_pinned_file_control_installs_its_pinned_commit",
+    "tests/unit/deps/test_github_downloader_single_file_sha.py::TestFetchAtResolvedCommitOnEveryHost::test_fetch_ref_is_the_locked_commit",
+    "tests/unit/deps/test_github_downloader_single_file_sha.py::TestSingleFileShaResolution::test_sparse_throttle_fallback_fetches_the_resolved_commit",
+    "tests/unit/deps/test_github_downloader_single_file_sha.py::TestSingleFileShaResolution::test_sparse_throttle_fallback_on_another_commit_is_refused",
+    "tests/unit/deps/test_github_downloader_single_file_sha.py::TestAdoUnpinnedFileByCommit::test_unpinned_ado_file_is_fetched_as_a_commit_version"
+  ]
+}

@@ -1470,7 +1470,9 @@ def _gitlab_run(answer, *, fill: str | None, during=(), refill: bool = False):
     resolver = AuthResolver(token_manager=manager)
     envs: list[dict[str, str]] = []
 
-    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+    def ls_remote(
+        url: str, *_patterns: str, env: dict[str, str], options: tuple[str, ...]
+    ) -> MagicMock:
         assert urlparse(url).hostname == "gitlab.com"
         envs.append(dict(env))
         if refill:

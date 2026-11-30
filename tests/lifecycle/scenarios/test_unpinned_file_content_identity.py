@@ -20,14 +20,17 @@ so a fetch by branch name returns B's bytes while the lock records A.
 
 from __future__ import annotations
 
+import gzip
 import subprocess
+from urllib.parse import unquote
 
 import pytest
 import yaml
 
 from tests.lifecycle import driver
 from tests.lifecycle.scenarios._kit import serve_repository
-from tests.lifecycle.world.services import API_HOST, RAW_HOST
+from tests.lifecycle.world.scopes import use_ado_pat
+from tests.lifecycle.world.services import ADO_HOST, API_HOST, HOST_ALIASES, RAW_HOST
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
 pytestmark = [
@@ -41,6 +44,21 @@ SLUG = "moving5583/rules"
 FILE = "instructions/style.instructions.md"
 DEPLOYED = ".github/instructions/style.instructions.md"
 RULE = "---\napplyTo: '**'\ndescription: style\n---\n# Style rules {}\n"
+TOKEN = "ghp_" + "Moving5583Sentinel".ljust(36, "0")
+GHE, GHES = HOST_ALIASES["ghe"][0], HOST_ALIASES["ghes"][0]
+GITLAB, GENERIC = HOST_ALIASES["gitlab"][0], HOST_ALIASES["generic"][0]
+_OWNER, _NAME = SLUG.split("/")
+# Every host kind, as the manifest declares it (X3: one cell per host and transport).
+EVERY_HOST = {
+    "github": f"{SLUG}/{FILE}",
+    "ghe": f"{GHE}/{SLUG}/{FILE}",
+    "ghes": f"{GHES}/{SLUG}/{FILE}",
+    "gitlab": f"{GITLAB}/{SLUG}/{FILE}",
+    "generic": f"{GENERIC}/{SLUG}/{FILE}",
+    "ado": {"git": f"https://{ADO_HOST}/{_OWNER}/lifecycle/_git/{_NAME}", "path": FILE},
+    "ssh": {"git": f"git@{GITLAB}:{SLUG}.git", "path": FILE},
+}
+_CONTENT_HOSTS = (RAW_HOST, API_HOST, f"api.{GHE}", GHE, GHES, GITLAB, GENERIC, ADO_HOST)
 
 
 class _Repo:
@@ -70,26 +88,40 @@ class _Repo:
         return self.head
 
 
-def _advance_on_first_fetch(world, repo: _Repo) -> None:
-    """Move the branch to B when the file is first fetched, then serve the request."""
+def _advance_on_first_fetch(world, repo: _Repo, hosts=(RAW_HOST,)) -> None:
+    """Move the branch to B as the content fetch starts, then serve the request.
+
+    The content fetch is the first request naming the file (raw, contents,
+    items or GitLab files API) or a Git fetch's second ref listing (a sparse
+    fetch lists refs again before it asks for objects; the first listing was
+    the commit resolution).
+    """
     moved: list[str] = []
+    listings: list[str] = []
+    name = FILE.rsplit("/", 1)[-1]
 
     def advance_then_pass(request) -> bool:
-        if not moved and FILE in request.path:
+        body = request.body or b""
+        if (request.header("Content-Encoding") or "").lower() == "gzip":
+            body = gzip.decompress(body)
+        if b"command=ls-refs" in body:
+            listings.append(request.host)
+        if not moved and (name in unquote(request.target) or len(listings) >= 2):
             moved.append(repo.advance())
         return False
 
-    world.services.script(RAW_HOST, f"/{SLUG}/", 200, when=advance_then_pass)
+    for host in hosts:
+        world.services.script(host, "/", 200, when=advance_then_pass)
 
 
-def _project(world, dep: str) -> None:
+def _project(world, dep) -> None:
     manifest = {"name": "moving-consumer", "version": "1.0.0", "dependencies": {"apm": [dep]}}
     (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
 
 
 def _row(world) -> dict:
     data = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
-    rows = [r for r in data.get("dependencies") or () if r.get("repo_url") == SLUG]
+    rows = [r for r in data.get("dependencies") or () if r.get("virtual_path") == FILE]
     assert len(rows) == 1, data
     return rows[0]
 
@@ -160,3 +192,33 @@ def test_unpinned_file_resolves_a_trunk_default_branch(lifecycle_world, resolve)
 
     assert result.returncode == 0, _out(result)
     _assert_content_matches_lock(world, repo)
+
+
+@pytest.mark.parametrize("host", EVERY_HOST.values(), ids=EVERY_HOST.keys())
+def test_every_host_installs_the_locked_commit_when_the_branch_moves(lifecycle_world, host) -> None:
+    """X3: on every host and transport the fetch uses the recorded commit, never the branch."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    _project(world, host)
+    world.env["GITHUB_APM_PAT"] = TOKEN
+    if isinstance(host, str) and host.startswith(GHES):
+        world.env["GITHUB_HOST"] = GHES
+    if isinstance(host, dict) and host["git"].startswith("git@"):
+        _ssh_via_https(world)
+    if isinstance(host, dict) and ADO_HOST in host["git"]:
+        use_ado_pat(world)
+    _advance_on_first_fetch(world, repo, _CONTENT_HOSTS)
+
+    result = driver.run(world, "install --target copilot")
+
+    assert result.returncode == 0, _out(result)
+    assert repo.head != repo.first, "the branch must have moved during the install"
+    _assert_content_matches_lock(world, repo)
+
+
+def _ssh_via_https(world) -> None:
+    """Route the SSH remote to the world's HTTPS origin (git ``insteadOf``)."""
+    count = int(world.env.get("GIT_CONFIG_COUNT", "0") or "0")
+    world.env["GIT_CONFIG_COUNT"] = str(count + 1)
+    world.env[f"GIT_CONFIG_KEY_{count}"] = f"url.https://{GITLAB}/{SLUG}.git.insteadOf"
+    world.env[f"GIT_CONFIG_VALUE_{count}"] = f"git@{GITLAB}:{SLUG}.git"

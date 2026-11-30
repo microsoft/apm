@@ -520,6 +520,7 @@ class GitReferenceResolver:
         if include_head:
             # One listing names the branches, the tags and the default branch.
             ls_args, patterns = ("--symref",), HEAD_LISTING_PATTERNS
+        head_kwarg = {"head": True} if include_head else {}
 
         def _run_remote(url: str, env: dict[str, str]) -> str:
             if g is not None and type(g).__module__.startswith("unittest.mock"):
@@ -543,7 +544,7 @@ class GitReferenceResolver:
                     from .anonymous_ref_listing import list_refs_authenticated
 
                     listed = list_refs_authenticated(
-                        remote_url, include_heads=include_heads, env=ls_env, head=include_head
+                        remote_url, include_heads=include_heads, env=ls_env, **head_kwarg
                     )
                     if listed is not None:
                         return ("ok", listed)
@@ -573,7 +574,7 @@ class GitReferenceResolver:
                     from .anonymous_ref_listing import list_refs_anonymously
 
                     listed = list_refs_anonymously(
-                        public_url, include_heads=include_heads, env=git_env, head=include_head
+                        public_url, include_heads=include_heads, env=git_env, **head_kwarg
                     )
                     if listed is not None:
                         return ("ok", listed)

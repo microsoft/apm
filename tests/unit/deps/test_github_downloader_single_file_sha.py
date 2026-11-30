@@ -65,6 +65,13 @@ def _isolated_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+def _assert_installed(root: Path, marker: str = "Test prompt") -> None:
+    """The virtual package on disk holds the fetched file's bytes."""
+    deployed = list(root.rglob("*.prompt.md"))
+    assert len(deployed) == 1, deployed
+    assert marker.encode() in deployed[0].read_bytes()
+
+
 def _ls_remote(stdout: str, returncode: int = 0) -> MagicMock:
     return MagicMock(returncode=returncode, stdout=stdout, stderr="")
 
@@ -154,6 +161,7 @@ class TestSingleFileShaResolution:
         assert pkg_info.resolved_reference is not None
         assert pkg_info.resolved_reference.resolved_commit == self.SHA
         fallback.assert_called_once_with(dep, dep.virtual_path, self.SHA, throttle)
+        _assert_installed(tmp_path / "vpkg")
 
     def test_sparse_throttle_fallback_on_another_commit_is_refused(
         self, tmp_path: Path, downloader: GitHubPackageDownloader
@@ -196,6 +204,7 @@ class TestSingleFileShaResolution:
 
         assert pkg_info.resolved_reference.resolved_commit == self.SHA
         fallback.assert_called_once_with(dep, dep.virtual_path, "HEAD", throttle)
+        _assert_installed(tmp_path / "vpkg")
 
     def test_unpinned_file_is_fetched_at_its_resolved_commit(
         self, tmp_path: Path, downloader: GitHubPackageDownloader
@@ -375,6 +384,7 @@ class TestAdoUnpinnedFileByCommit:
         assert auth.try_with_fallback.call_count == 1
         auth.resolve_for_dep.assert_not_called()
         auth.resolve.assert_not_called()
+        _assert_installed(tmp_path / "vpkg")
 
 
 _HOST_SPECS = {
@@ -412,6 +422,14 @@ class TestFetchAtResolvedCommitOnEveryHost:
 
         assert fetch.call_args.args[2] == self.SHA
         assert pkg_info.resolved_reference.resolved_commit == self.SHA
+        _assert_installed(tmp_path / "vpkg")
+
+
+def _assert_verbose_names_head(lines: list[str]) -> None:
+    """``--verbose`` validation output names the default branch (HEAD), never ``main``."""
+    assert any('at ref "HEAD"' in line for line in lines), lines
+    assert any("@HEAD" in line and "[+]" in line for line in lines), lines
+    assert not any("@main" in line for line in lines), lines
 
 
 class TestUnpinnedResolvesTheDefaultBranch:
@@ -458,6 +476,7 @@ class TestUnpinnedResolvesTheDefaultBranch:
         assert api.call_count == 1  # the happy path keeps one REST call
         assert pkg_info.resolved_reference.resolved_commit == self.SHA
         assert [c.kwargs["ref"] for c in dl.call_args_list] == [self.SHA]
+        _assert_installed(tmp_path / "vpkg", marker=branch)
 
     @pytest.mark.parametrize("branch", ["trunk", "main", "master"])
     def test_ls_remote_fallback_resolves_the_head_symref(
@@ -481,14 +500,18 @@ class TestUnpinnedResolvesTheDefaultBranch:
         assert [c.kwargs["ref"] for c in dl.call_args_list] == [self.SHA]
         assert listing.call_count == 1
         assert "--symref" in listing.call_args.kwargs["options"]
+        _assert_installed(tmp_path / "vpkg", marker=branch)
 
     def test_unpinned_validation_probes_the_default_branch(
         self, downloader: GitHubPackageDownloader
     ) -> None:
         dep = _make_virtual_file_dep(ref=None)
 
+        lines: list[str] = []
         with patch.object(downloader, "download_raw_file", side_effect=self._serve("trunk")):
-            assert downloader.validate_virtual_package_exists(dep) is True
+            assert downloader.validate_virtual_package_exists(dep, verbose_callback=lines.append)
+
+        _assert_verbose_names_head(lines)
 
 
 class TestDeclaredRefAdmission:
