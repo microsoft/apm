@@ -1370,11 +1370,12 @@ def test_uninstall_reports_a_kept_hook_when_another_bundle_record_update_fails(
         world, consumer, "uninstall", "hookpkg", "team-hooks", expect=1, locked="team-hooks"
     )
 
+    # R126: a refused uninstall exits 1, names the blocker once, and leaves apm.yml,
+    # apm.lock.yaml and every deployed file byte-identical.
     text = " ".join(output(failed).split())
     assert "Traceback" not in failed.stderr, failed.stderr
-    assert (
-        f"Cannot remove hook file .github/hooks/{kept_name}: it is no longer a regular file" in text
-    ), text
+    refusal = f"Cannot remove hook file .github/hooks/{kept_name}: it is no longer a regular file"
+    assert text.count(refusal) == 1, text
     assert "managed hook cleanup is incomplete" in text, text
     assert "Removed hooks from local bundle" not in text, text
     assert hook.is_symlink() and elsewhere.is_file()
@@ -2137,11 +2138,7 @@ def _edit_bundle_entry(project: Path) -> tuple[Path, str]:
         for hook in entry.get("hooks", []):
             hook["command"] = f"{hook['command']} --edited"
     settings.write_text(json.dumps(data, indent=2))
-    # The edited entry still runs the bundle's script, so the in-use check refuses first.
-    return (
-        settings,
-        "Hooks from local bundle 'hookpkg' could not all be removed (.claude/settings.json)",
-    )
+    return settings, "Cannot remove a hook entry in .claude/settings.json that "
 
 
 @pytest.mark.parametrize("edit", [_edit_bundle_script, _edit_bundle_entry], ids=["script", "entry"])
@@ -2161,8 +2158,7 @@ def test_uninstall_bundle_refuses_an_edited_hook_before_any_change(
         refused = world.apm(consumer, "uninstall", str(bundle), *preview, expect=1)
         text = output(refused)
         assert line in text, text
-        if edit is _edit_bundle_script:
-            assert "managed hook cleanup is incomplete" in text, text
+        assert "managed hook cleanup is incomplete" in text, text
         assert "Removed hooks from local bundle" not in text, text
         assert refused.stdout.isascii() and refused.stderr.isascii()
         assert tree_bytes(consumer) == edited
