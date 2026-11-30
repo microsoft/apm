@@ -276,7 +276,7 @@ def test_branch_moving_after_ls_remote_resolution_installs_the_locked_commit(
 
 
 def test_unresolved_default_branch_exits_without_a_fetch_or_a_lock_row(lifecycle_world) -> None:
-    """D1: the commits API answers 403 (no throttle, no credential to escalate to), so the
+    """D1: the commits API answers 404 for HEAD and the origin's ref listing fails, so the
     default branch resolves to no commit. The file is never fetched by branch name: the
     install exits non-zero naming the dependency and writes no lock row for it."""
     world = lifecycle_world
@@ -284,17 +284,14 @@ def test_unresolved_default_branch_exits_without_a_fetch_or_a_lock_row(lifecycle
     _project(world, f"{SLUG}/{FILE}")
     for name in ("GITHUB_APM_PAT", "GITHUB_TOKEN", "GH_TOKEN"):
         world.env.pop(name, None)
+    world.services.script(API_HOST, f"/repos/{SLUG}/commits", 404)
     world.services.script(
-        API_HOST,
-        f"/repos/{SLUG}/commits",
-        403,
-        {"Content-Type": "application/json"},
-        b'{"message": "Resource not accessible"}',
+        GITHUB_HOST, f"/{SLUG}", 503, when=lambda request: "/info/refs" in request.path
     )
 
     result = driver.run(world, "install --target copilot")
 
-    assert result.returncode != 0, _out(result)
+    assert result.returncode == 1, _out(result)  # I8: the documented error exit
     assert FILE.rsplit("/", 1)[-1] in _out(result) or SLUG in _out(result), _out(result)
     assert not (world.project / DEPLOYED).exists()
     lock = world.project / "apm.lock.yaml"
@@ -307,3 +304,27 @@ def test_unresolved_default_branch_exits_without_a_fetch_or_a_lock_row(lifecycle
         if e["host"] == RAW_HOST and FILE.rsplit("/", 1)[-1] in unquote(e["path"])
     ]
     assert fetched == [], fetched
+
+
+def test_refused_api_with_a_working_listing_locks_the_listed_commit(lifecycle_world) -> None:
+    """Twin of the D1 cell: the commits API refuses (404 for HEAD) but the origin's ref
+    listing works, so the install exits 0, locks the listed HEAD commit and fetches the
+    file at that commit, never by branch name."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    _project(world, f"{SLUG}/{FILE}")
+    for name in ("GITHUB_APM_PAT", "GITHUB_TOKEN", "GH_TOKEN"):
+        world.env.pop(name, None)
+    world.services.script(API_HOST, f"/repos/{SLUG}/commits", 404)
+
+    result = driver.run(world, "install --target copilot")
+
+    assert result.returncode == 0, _out(result)
+    name = FILE.rsplit("/", 1)[-1]
+    raw = [
+        unquote(e["path"])
+        for e in world.services.egress_log()
+        if e["host"] == RAW_HOST and name in unquote(e["path"])
+    ]
+    assert raw and all(f"/{repo.first}/" in path for path in raw), raw
+    _assert_content_matches_lock(world, repo)

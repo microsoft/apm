@@ -18,6 +18,7 @@
     "tests/unit/deps/test_github_downloader_single_file_sha.py::TestSingleFileShaResolution::test_sparse_throttle_fallback_on_another_commit_is_refused",
     "tests/unit/deps/test_github_downloader_single_file_sha.py::TestAdoUnpinnedFileByCommit::test_unpinned_ado_file_is_fetched_as_a_commit_version",
     "tests/lifecycle/scenarios/test_unpinned_file_content_identity.py::test_unresolved_default_branch_exits_without_a_fetch_or_a_lock_row",
-    "tests/unit/deps/test_github_downloader_single_file_sha.py::TestShaResolutionFallback::test_no_commit_refuses_the_file_and_names_it"
+    "tests/unit/deps/test_github_downloader_single_file_sha.py::TestShaResolutionFallback::test_no_commit_refuses_the_file_and_names_it",
+    "tests/lifecycle/scenarios/test_unpinned_file_content_identity.py::test_refused_api_with_a_working_listing_locks_the_listed_commit"
   ]
 }
