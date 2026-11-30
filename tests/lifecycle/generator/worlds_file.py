@@ -696,10 +696,11 @@ def _output(result) -> str:
 
 
 def _warn_lines(result, needle: str) -> list[str]:
+    """Diagnostic lines naming *needle*: [!]/[x] lines and the '+-' items listed under them."""
     return [
         line
         for line in _output(result).splitlines()
-        if ("[!]" in line or "[x]" in line) and needle in line
+        if ("[!]" in line or "[x]" in line or line.lstrip().startswith("+- ")) and needle in line
     ]
 
 
