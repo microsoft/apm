@@ -271,19 +271,20 @@ def execute(
     started = time.monotonic()
     row = ctx.row
     outcome = RowOutcome(row.id, row.cell)
-    na = [f"{name}: {c.na}" for name, c in worlds if c.na]
+    parts = [(name, contribution) for name, contribution, _ in worlds]
+    na = [f"{name}: {c.na}" for name, c in parts if c.na]
     if na:
         outcome.reason = "; ".join(na)
         return outcome
-    expected = merge([c.expected for _, c in worlds])
+    expected = merge([c.expected for _, c in parts])
     outcome.expected = _record(expected)
     ctx.env = base_env(ctx)
-    for _, contribution in worlds:
+    for _, contribution in parts:
         ctx.env.update(contribution.env)
     for name in CI_MARKERS:
         ctx.env.pop(name, None)
-    write_manifest(ctx, [dep for _, c in worlds for dep in c.deps])
-    for _, contribution in worlds:
+    write_manifest(ctx, [dep for _, c in parts for dep in c.deps])
+    for _, contribution in parts:
         for argv in contribution.given:
             result = run_apm(ctx, (*argv, *ctx.scope_flags))
             if result.returncode != 0:
@@ -293,20 +294,20 @@ def execute(
                 )
                 outcome.seconds = time.monotonic() - started
                 return outcome
-    for _, contribution in worlds:
+    for _, contribution in parts:
         if contribution.arrange:
             contribution.arrange(ctx)
-    for _, contribution in worlds:
+    for _, contribution in parts:
         if contribution.arm:
             contribution.arm(ctx)
     roots = ("project", "home", "cache")
     before = _trees(ctx, roots)
-    argv = (row.cell["OP"], *(a for _, c in worlds for a in c.when_args), *ctx.scope_flags)
+    argv = (row.cell["OP"], *(a for _, c in parts for a in c.when_args), *ctx.scope_flags)
     outcome.command = ("apm", *argv)
     try:
         result = run_apm(ctx, argv)
     finally:
-        for _, contribution in worlds:
+        for _, contribution in parts:
             if contribution.disarm:
                 contribution.disarm(ctx)
     after = _trees(ctx, roots)
@@ -337,7 +338,7 @@ def execute(
     if result.returncode == 0:
         outcome.asserted.append("D1 resolved_commit on every remote lock entry")
         outcome.problems.extend(check_d1(ctx))
-    waived = [name for name, c in worlds if not c.i2]
+    waived = [name for name, c in parts if not c.i2]
     if waived:
         outcome.expected["i2_waived_by"] = waived
         if (row.cell["OP"], row.cell["REFMOVE"]) not in I2_WAIVABLE:
