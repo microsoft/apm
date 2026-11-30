@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 from collections import Counter, deque
 from collections.abc import Callable
 from pathlib import Path
@@ -99,7 +100,11 @@ def merge_config_target(json_path: Path, *, user_scope: bool) -> Path:
     if not usable:
         from apm_cli.utils.diagnostics import printable_ascii_text
 
-        shown = printable_ascii_text(f"{json_path.parent.name}/{json_path.name}")
+        try:
+            pointer = os.readlink(json_path)
+        except OSError:
+            pointer = "?"
+        shown = printable_ascii_text(f"{json_path.parent.name}/{json_path.name} -> {pointer}")
         raise PathTraversalError(
             f"Refusing to merge hooks through a linked config that is not a regular file: "
             f"{shown}. Point the link at a regular file or remove it, then retry."

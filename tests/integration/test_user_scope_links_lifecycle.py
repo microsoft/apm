@@ -31,7 +31,14 @@ pytestmark = [
     pytest.mark.requires_apm_binary,
     pytest.mark.lifecycle_smoke,
     pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink"),
-    pytest.mark.promise("P-LAW-ownership.preserve_unowned", "P-INV-I1", "P-INV-I2", "P-INV-I5"),
+    pytest.mark.promise(
+        "P-LAW-links.scope_policy",
+        "P-LAW-ownership.preserve_unowned",
+        "P-INV-I1",
+        "P-INV-I2",
+        "P-INV-I5",
+        "P-INV-I7",
+    ),
 ]
 
 # The record names Claude and Cursor; both merge hooks into one shared config.
@@ -64,6 +71,19 @@ def _user_world(tmp_path: Path, apm_binary_path: Path, target: str) -> tuple[Rep
         world.isolated.config_root / "apm.yml",
     )
     return world, package
+
+
+def _home_state(home: Path) -> dict[str, bytes]:
+    """Durable state under HOME: the user manifest, the lockfile and deployed files."""
+    transient = (home / ".apm" / "apm_modules", home / ".cache")
+    return {
+        path.relative_to(home).as_posix(): path.read_bytes()
+        for path in sorted(home.rglob("*"))
+        if path.is_file()
+        and not path.is_symlink()
+        and path.name != ".apm-lifecycle.lock"
+        and not any(path.is_relative_to(root) for root in transient)
+    }
 
 
 def _root(target: str) -> str:
@@ -150,9 +170,15 @@ def test_user_scope_never_replaces_an_unusable_config_link(
     else:
         os.symlink(link, link)
     pointer = os.readlink(link)
+    before = _home_state(home)
 
     result = world.apm("install", "-g", cwd=home, expect=None)
 
-    assert link.is_symlink() and os.readlink(link) == pointer
+    # I7: refused before any write; the link, the user manifest, the lockfile
+    # and every deployed file are exactly as they were.
     text = " ".join((result.stdout + result.stderr).split())
-    assert "settings.json" in text, text
+    assert result.returncode == 1, text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert _home_state(home) == before, text
+    assert f".claude/settings.json -> {pointer}" in text, text
+    assert "Point the link at a regular file or remove it, then retry." in text, text

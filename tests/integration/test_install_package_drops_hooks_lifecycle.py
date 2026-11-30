@@ -32,7 +32,11 @@ pytestmark = [
     pytest.mark.requires_apm_binary,
     pytest.mark.lifecycle_smoke,
     pytest.mark.promise(
-        "P-LAW-ownership.preserve_unowned", "P-OWN-neutral-hook-contract", "P-INV-I1", "P-INV-I2"
+        "P-LAW-ownership.preserve_unowned",
+        "P-LAW-links.scope_policy",
+        "P-OWN-neutral-hook-contract",
+        "P-INV-I1",
+        "P-INV-I2",
     ),
 ]
 

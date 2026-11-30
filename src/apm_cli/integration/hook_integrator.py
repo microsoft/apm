@@ -107,9 +107,7 @@ from apm_cli.integration.hook_source_selection import (
 )
 from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.diagnostics import printable_ascii_text
-from apm_cli.utils.path_security import (
-    PathTraversalError,
-)
+from apm_cli.utils.path_security import PathTraversalError, user_link_logical_path
 from apm_cli.utils.paths import portable_relpath
 
 if TYPE_CHECKING:
@@ -591,7 +589,8 @@ class HookIntegrator(BaseIntegrator):
     ) -> str:
         """Return a target-native script reference without sacrificing portability."""
         if deploy_root is not None:
-            path = (deploy_root / target_rel).resolve()
+            path = deploy_root / target_rel
+            path = user_link_logical_path(path) or path.resolve()
             if home_reference is None:
                 return str(path)
             return home_reference.anchor(path, source_key, quote=path_quote)

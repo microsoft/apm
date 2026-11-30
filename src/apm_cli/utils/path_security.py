@@ -88,6 +88,25 @@ def followed_user_link(link: Path) -> bool:
     return True
 
 
+def user_link_logical_path(path: Path) -> Path | None:
+    """*path* resolved up to the first followed user link, spelled as written after it (#5578).
+
+    Lockfile rows and hook commands keep naming the path the user configured
+    (``~/.claude/...``), not the link's target, so they stay valid when the
+    dotfiles move. ``None`` when no followed link lies on *path*.
+    """
+    if not _USER_LINK_ROOTS.get():
+        return None
+    current = Path(os.path.abspath(path))
+    if ".." in current.parts:
+        return None
+    for candidate in reversed((current, *current.parents)):
+        if candidate.is_symlink() and followed_user_link(candidate):
+            parent = _strip_extended_prefix(resolve_path(candidate.parent))
+            return parent / current.relative_to(candidate.parent)
+    return None
+
+
 def escapes_through_user_link(path: Path, resolved: Path) -> bool:
     """Whether *path* leaves its base only through a link the user owns (#5578).
 
