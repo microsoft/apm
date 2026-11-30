@@ -688,7 +688,8 @@ class Scenario:
             port_modes: dict | None = None, git_fault: dict | None = None, remote_aliases: dict | None = None,
             ssh: bool = False, ado_mode: str = "ok", art: tuple | None = None,
             server_password: str | None = None, tls: tuple | None = None, redirect: dict | None = None,
-            ssh_faults: dict | None = None, probe_redirect: dict | None = None) -> Result:
+            ssh_faults: dict | None = None, probe_redirect: dict | None = None,
+            server_username: str = "x-access-token") -> Result:
         mapped = {r.name: r for r in self.repos if r.mapped}
         private = tuple(self.objs[r.name] for r in self.repos if r.private)
         fac = LocalGitHttpServerFactory(self.iso.repository_root, real_git=Path(self.git), env=self.base_env)
@@ -700,7 +701,7 @@ class Scenario:
                       else None)
         tls_kw = {"certfile": tls[0], "keyfile": tls[1]} if tls else {}
         with fac.start(tuple(self.objs.values()), private_repositories=private,
-                       password=server_password or SERVER_PASSWORD, **tls_kw) as server:
+                       password=server_password or SERVER_PASSWORD, username=server_username, **tls_kw) as server:
             remote_map = {n: server.remote_url(self.objs[n]) for n in mapped}
             if status_srv is not None:
                 # A git-level 3xx sends the client to the loopback git server: a DIFFERENT origin (other port).

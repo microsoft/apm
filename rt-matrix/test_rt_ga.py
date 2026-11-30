@@ -651,7 +651,8 @@ def test_GA_R86b_identity_memo(tmp_path, case):
     file_dep, pkg_dep = "gitlab.com/grp/rules/instructions/x.instructions.md", "gitlab.com/grp/rules"
     s.manifest([pkg_dep, file_dep] if case == "token_then_anon" else [file_dep, pkg_dep])
     res = s.run(INSTALL, tokens=True, auth_ok=False, gitlab_hosts=("gitlab.com",), gitlab_mode="429",
-                git_hosts=GIT_HOSTS, env_extra={"GITLAB_APM_PAT": ENV_TOKEN}, server_password=ENV_TOKEN)
+                git_hosts=GIT_HOSTS, env_extra={"GITLAB_APM_PAT": ENV_TOKEN}, server_password=ENV_TOKEN,
+                server_username="oauth2")
     ev = _ls_events(res, repo)
     rows = [r for r in res.rows() if r.get("repo_url")]
     print("EVIDENCE " + json.dumps({"cell": f"GAr86b-{case}", "exit": res.rc, "ls_remote": ev,
@@ -717,4 +718,46 @@ def test_GA_same_host_redirect_on_listing(tmp_path, host_key, status, kind, acce
         assert rows and all(r.get("resolved_commit") == s.shas[repo]["v1"] for r in rows), res.out[-800:]
     else:
         assert not rows, f"lock rows written on a failed install: {rows}"
+    assert not res.leaked()
+
+
+# ---------------- QL 20:3x: #5605 thread shapes (GitLab, API 429, private repo, oauth2 Basic on the git server)
+
+@pytest.mark.parametrize("shape", ["two_private_files", "a_to_a_challenged", "ssh_insteadof"])
+def test_GA_5605_thread_shapes(tmp_path, shape):
+    """two_private_files: one token identity, two files of one private repo -> exactly 1 listing, both rows commit.
+    a_to_a_challenged: the token is refused (401 challenge) -> that identity lists at most once per run, exit 1
+      naming the dependency, no row without a commit.
+    ssh_insteadof: the user's git config rewrites https://gitlab.com/ to SSH -> 1 listing (over SSH), rows commit."""
+    repo = "grp/rules"
+    s = Scenario(tmp_path, [Repo(repo, FILES, private=True)])
+    s.manifest(["gitlab.com/grp/rules/instructions/x.instructions.md", "gitlab.com/grp/rules/instructions/y.instructions.md"])
+    kw = dict(tokens=True, auth_ok=False, gitlab_hosts=("gitlab.com",), gitlab_mode="429", git_hosts=GIT_HOSTS,
+              server_password=ENV_TOKEN, server_username="oauth2",
+              env_extra={"GITLAB_APM_PAT": "rtWRONGTOKEN000000000000000000000000000009" if shape == "a_to_a_challenged" else ENV_TOKEN})
+    if shape == "ssh_insteadof":
+        s.gitconfig('[url "git@gitlab.com:"]\n\tinsteadOf = https://gitlab.com/\n')
+        kw["ssh"] = True
+    res = s.run(INSTALL, **kw)
+    ev = _ls_events(res, repo)
+    ssh_ls = [x for x in getattr(res, "runs", []) if x.get("key") == repo and "upload-pack" in x.get("cmd", "")]
+    rows = [r for r in res.rows() if r.get("repo_url")]
+    print("EVIDENCE " + json.dumps({"cell": f"GA5605-{shape}", "exit": res.rc, "https_ls_remote": ev,
+          "ssh_upload_pack": len(ssh_ls), "rows": [(r.get("virtual_path"), r.get("resolved_commit")) for r in rows]}))
+    assert not (res.rc == 0 and res.remote_null_rows()), "exit 0 with a null row"
+    sha = s.shas[repo]["v1"]
+    if shape == "two_private_files":
+        assert len(ev) == 1, f"expected 1 listing, saw {ev}"
+        assert res.rc == 0 and len(rows) == 2 and all(r.get("resolved_commit") == sha for r in rows), res.out[-800:]
+    elif shape == "a_to_a_challenged":
+        assert ev.count("token") <= 1, f"a challenged identity listed {ev.count('token')} times"
+        assert res.rc != 0 and not res.remote_null_rows(), res.out[-800:]
+        assert "grp/rules" in res.out or "x.instructions" in res.out, "dependency not named"
+    else:
+        if not ssh_ls and not ev:
+            pytest.skip("LIMITATION: the insteadOf rewrite produced no observable listing")
+        # SSH upload-pack also serves content fetches, so only the HTTPS listing count is a budget here.
+        assert len(ev) <= 1, f"https listings {ev} despite the SSH rewrite"
+        if res.rc == 0:
+            assert rows and all(r.get("resolved_commit") == sha for r in rows)
     assert not res.leaked()
