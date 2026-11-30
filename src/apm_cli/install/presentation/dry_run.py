@@ -140,6 +140,7 @@ def render_and_exit(
             project_root,
             declared=plan.selected_mcp_dependencies,
             target_runtimes=plan.mcp_target_runtimes,
+            kept=plan.mcp_kept_roots,
         )
         for retired, names in retired_preview.moves.items():
             logger.progress(f"MCP servers that would move from {retired} to .mcp.json:")

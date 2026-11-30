@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -72,6 +73,30 @@ def _api_v3(host: str) -> str:
     return f"https://{host}/api/v3"
 
 
+def _bare_host(host: str) -> str:
+    """Lowercase hostname without a scheme (``GITHUB_HOST`` may carry one) or trailing dot."""
+    if "://" in host:
+        host = urllib.parse.urlsplit(host).hostname or ""
+    return host.lower().rstrip(".")
+
+
+_GHE_CLOUD_HOST = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.ghe\.com$")
+
+
+def _ghe_cloud_api(host: str) -> str:
+    """GHE.com REST and GraphQL base: ``https://api.<subdomain>.ghe.com``.
+
+    Ref: https://docs.github.com/en/enterprise-cloud@latest/admin/data-residency/about-github-enterprise-cloud-with-data-residency#api-access
+    A scheme (``GITHUB_HOST`` may carry one) and a trailing dot are dropped
+    first. Only a single-label ``<subdomain>.ghe.com`` derives a base; any other
+    ``*.ghe.com`` name (``api.<subdomain>.ghe.com``, nested labels) fails closed.
+    """
+    host = _bare_host(host)
+    if not _GHE_CLOUD_HOST.fullmatch(host):
+        raise ValueError(f"Invalid GHE.com host: {host!r}")
+    return f"https://api.{host}"
+
+
 def _gitlab_api(host: str) -> str:
     return "https://gitlab.com/api/v4" if host == "gitlab.com" else f"https://{host}/api/v4"
 
@@ -119,7 +144,7 @@ _HOST_PROVIDERS = (
     HostProviderDescriptor(
         kind="ghe_cloud",
         matcher=_matches_ghe_cloud,
-        api_base=_api_v3,
+        api_base=_ghe_cloud_api,
         has_public_repos=False,
         credential_purpose="modules",
     ),
@@ -156,6 +181,24 @@ _HOST_PROVIDERS = (
 )
 
 HOST_PROVIDERS = MappingProxyType({provider.kind: provider for provider in _HOST_PROVIDERS})
+
+
+def github_api_base(host: str, port: int | None = None) -> str:
+    """Return the REST API base for a GitHub-family *host* (the single owner).
+
+    ``github.com`` -> ``https://api.github.com``; ``<subdomain>.ghe.com`` ->
+    ``https://api.<subdomain>.ghe.com`` (raises ``ValueError`` for any other
+    ``*.ghe.com`` name); every other host (GitHub Enterprise Server) ->
+    ``https://<host>[:port]/api/v3``.
+    """
+    normalized = _bare_host(host)
+    if _matches_github(normalized):
+        return HOST_PROVIDERS["github"].build_api_base(normalized, port)
+    if _matches_ghe_cloud(normalized):
+        return HOST_PROVIDERS["ghe_cloud"].build_api_base(normalized, port)
+    return HOST_PROVIDERS["ghes"].build_api_base(normalized, port)
+
+
 _BACKEND_FACTORIES: dict[str, type[Any]] = {}
 
 

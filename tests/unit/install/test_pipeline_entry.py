@@ -205,7 +205,23 @@ def test_pipeline_options_pass_every_install_choice_through() -> None:
         "trust_bin": "<trust_bin>",
         "transaction": "<transaction>",
         "lsp_preflight": lsp,
+        "named_install": False,
     }
+
+
+@pytest.mark.parametrize(("only_packages", "named"), [(None, False), ([], False), (["a"], True)])
+def test_pipeline_named_install_follows_the_named_packages(
+    only_packages: list[str] | None, named: bool
+) -> None:
+    """#5555: preview and install narrow MCP exactly when packages are named."""
+    options = install_pipeline_options(
+        _install_ctx(only_packages=only_packages),
+        None,
+        logger=None,
+        install_mcp=True,
+        lsp_preflight=None,
+    )
+    assert options["named_install"] is named
 
 
 def test_pipeline_target_falls_back_to_the_runtime() -> None:
