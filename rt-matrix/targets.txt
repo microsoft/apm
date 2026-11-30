@@ -1,3 +1,2 @@
 # label  commit-sha  suites
-pr5598-a df56300ebf2205d7fcc19a4a4dad482a6a78853b hk5578,hk5587,hkmcp
-pr5598-mx df56300ebf2205d7fcc19a4a4dad482a6a78853b hkmatrix
+pr5600-65 9a0ebf2cfcfa704d89d288058847d338383298ea hk5565,hk5565g,hk5565w
