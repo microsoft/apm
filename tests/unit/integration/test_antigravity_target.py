@@ -524,14 +524,18 @@ def test_antigravity_hooks_translate_claude_matchers_and_anchor_at_hooks_json(
         ("", "*"),
     ],
 )
-def test_antigravity_hook_matcher_passthrough_and_dedupe(matcher: str, expected: str) -> None:
-    from apm_cli.integration.hook_native_formats import _to_antigravity_hook_entries
+def test_antigravity_hook_matcher_passthrough_and_dedupe(
+    tmp_path: Path, matcher: str, expected: str
+) -> None:
+    (tmp_path / ".agents").mkdir()
+    package_dir = _seed_matcher_hook_package(tmp_path, {"PreToolUse": matcher})
 
-    rendered = _to_antigravity_hook_entries(
-        [{"matcher": matcher, "hooks": [{"type": "command", "command": "x"}]}], "PreToolUse"
+    HookIntegrator().integrate_hooks_for_target(
+        KNOWN_TARGETS["antigravity"], _make_package_info(package_dir, "pkg"), tmp_path
     )
 
-    assert rendered[0]["matcher"] == expected
+    written = json.loads((tmp_path / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+    assert written["apm"]["PreToolUse"][0]["matcher"] == expected
 
 
 @pytest.mark.parametrize("matcher", ["NotebookEdit", "Bash.*", "Bash | Write", "browser_.*"])
