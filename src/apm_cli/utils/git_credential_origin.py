@@ -178,16 +178,22 @@ class GitCredentialOriginError(RuntimeError):
     """A credentialed git request was moved to another host; it was not followed."""
 
 
+def _dependency_label(remote_url: str) -> str:
+    """``host[:port]/path`` of the dependency's repository URL: no userinfo, query or ``.git``."""
+    path = urlsplit(remote_url).path.strip("/").removesuffix(".git")
+    return f"{_host_label(remote_url)}/{path}" if path else _host_label(remote_url)
+
+
 def _refusal(remote_url: str, target: str) -> str:
     return (
-        f"[x] {_host_label(remote_url)} redirected to {_host_label(target)}; "
-        "not following with credentials. Pin the final URL."
+        f"[x] {_dependency_label(remote_url)}: {_host_label(remote_url)} redirected to "
+        f"{_host_label(target)}; not following with credentials. Pin the final URL."
     )
 
 
 _REFUSAL_RE = re.compile(
     # Never a server-echoed ``remote:`` line: only APM's own refusal is typed.
-    r"(?<!remote: )\[x\] \S+ redirected to \S+; not following with credentials\. Pin the final URL\."
+    r"(?<!remote: )\[x\] \S+: \S+ redirected to \S+; not following with credentials\. Pin the final URL\."
 )
 
 

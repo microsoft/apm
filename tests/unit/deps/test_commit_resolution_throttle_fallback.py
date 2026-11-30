@@ -1588,7 +1588,8 @@ def test_cross_host_listing_refusal_reaches_the_user_in_full() -> None:
         GitHubPackageDownloader(auth_resolver=resolver)._resolve_commit_sha_for_ref(_dep(), "main")
 
     line = (
-        f"[x] github.com redirected to {other}; not following with credentials. Pin the final URL."
+        f"[x] github.com/acme/widgets: github.com redirected to {other}; "
+        "not following with credentials. Pin the final URL."
     )
     assert line in str(error.value)
     assert isinstance(error.value.__cause__, GitCredentialOriginError)
