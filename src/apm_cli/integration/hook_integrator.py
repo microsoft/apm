@@ -53,6 +53,7 @@ from apm_cli.integration.hook_command_paths import (
     unresolved_plugin_root_references,
     wrapping_quote,
 )
+from apm_cli.integration.hook_command_warnings import warn_empty_hook_source as _warn_empty
 from apm_cli.integration.hook_command_warnings import warn_unresolved_plugin_root
 from apm_cli.integration.hook_cursor_preflight import preflight_cursor_hooks
 from apm_cli.integration.hook_file_routing import hook_package_label
@@ -80,6 +81,7 @@ from apm_cli.integration.hook_ownership import (
     remove_emptied_hook_file,
     remove_hook_sidecar,
     retire_unshipped_hooks,
+    settle_reserved_container,
     write_hook_sidecar,
 )
 from apm_cli.integration.hook_ownership import (
@@ -99,9 +101,7 @@ from apm_cli.integration.hook_source_selection import (
 )
 from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.diagnostics import printable_ascii_text
-from apm_cli.utils.path_security import (
-    PathTraversalError,
-)
+from apm_cli.utils.path_security import PathTraversalError
 from apm_cli.utils.paths import portable_relpath
 
 if TYPE_CHECKING:
@@ -1265,6 +1265,7 @@ class HookIntegrator(BaseIntegrator):
         # Read existing JSON config
         json_path = target_dir / config.config_filename
         json_config = read_merged_hook_config(json_path, project_root, user_scope=user_scope)
+        disk_config = json.loads(json.dumps(json_config))
 
         # Load external ownership metadata before reconciling native entries.
         sidecar_path = target_dir / _APM_HOOKS_SIDECAR
@@ -1339,7 +1340,7 @@ class HookIntegrator(BaseIntegrator):
             reverse_map: dict[str, set[str]] = {}
             for source_name, norm_name in event_map.items():
                 reverse_map.setdefault(norm_name, set()).add(source_name)
-            entries_appended_for_file = False
+            entries_appended_for_file = refused = False  # refused: Antigravity skips (R63)
             file_event_entries: dict = {}
             for raw_event_name, entries in hooks.items():
                 if not isinstance(entries, list) or not entries:
@@ -1363,7 +1364,10 @@ class HookIntegrator(BaseIntegrator):
                 elif config.target_key == "gemini":
                     entries = _to_gemini_hook_entries(entries)
                 elif config.target_key == "antigravity":
-                    entries = _to_antigravity_hook_entries(entries, event_name)
+                    entries = _to_antigravity_hook_entries(
+                        entries, event_name, (package_name, hook_file.name)
+                    )
+                    refused = refused or not entries
 
                 # Mark each entry with APM source for sync/cleanup
                 for entry in entries:
@@ -1454,7 +1458,7 @@ class HookIntegrator(BaseIntegrator):
                         seen_keys.add(dedup_key)
                         deduped.append(entry)
                 json_config[container][event_name] = deduped
-                entries_appended_for_file = True
+                entries_appended_for_file = entries_appended_for_file or bool(entries)
                 # Retain references so ownership stripping also cleans display JSON.
                 file_event_entries.setdefault(event_name, []).extend(
                     e for e in entries if isinstance(e, dict)
@@ -1470,19 +1474,10 @@ class HookIntegrator(BaseIntegrator):
                         file_event_entries,
                     )
                 )
+            elif refused:
+                continue  # R63: nothing from this file deploys, so none of its scripts do
             else:
-                # Empty sources must not produce misleading success (#1499).
-                rel_hook = hook_file.name
-                _rich_warning(
-                    f"Hook file {rel_hook} contributed no entries to "
-                    f"{config.target_key} settings; skipped."
-                )
-                _log.warning(
-                    "Hook file %s contributed no entries to %s settings "
-                    "(all events empty or non-list); skipping.",
-                    hook_file,
-                    config.target_key,
-                )
+                _warn_empty(hook_file, config.target_key, _log)
 
             copy_result = copy_deployed_hook_bundle(
                 self,
@@ -1529,9 +1524,13 @@ class HookIntegrator(BaseIntegrator):
             )
 
         # Cursor's strict config must not be observable half-written by its watcher.
-        rendered = json.dumps(json_config, indent=2) + "\n"
-        with provenance.recorded_install_write(json_path, project_root, user_scope):
-            changed = self.write_text_if_changed(json_path, rendered, write_seam.atomic_write_text)
+        changed = False
+        if not settle_reserved_container(config.target_key, json_config, container, disk_config):
+            rendered = json.dumps(json_config, indent=2) + "\n"
+            with provenance.recorded_install_write(json_path, project_root, user_scope):
+                changed = self.write_text_if_changed(
+                    json_path, rendered, write_seam.atomic_write_text
+                )
 
         return HookIntegrationResult(
             files_integrated=hooks_integrated if changed else 0,
