@@ -44,6 +44,24 @@ def read_hook_object(path: Path, *, regular_only: bool = False) -> dict[str, Any
     return data
 
 
+def read_cleanup_hook_configs(
+    json_path: Path, sidecar_path: Path, root: Path | None
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Read a merged hook config and its sidecar for cleanup, as merge reads them (#5541).
+
+    Neither file is read through a link or as a non-regular file, and no
+    directory below *root* may be a link: ``OSError`` reports the refusal, so
+    the caller keeps the file and names it instead of rewriting it.
+    """
+    for path in (json_path, sidecar_path):
+        if root is not None and has_symlink_component(root, path):
+            raise OSError(f"refusing to clean hooks through a linked path: {path.name}")
+    return (
+        read_hook_object(json_path, regular_only=True),
+        read_hook_object(sidecar_path, regular_only=True),
+    )
+
+
 def require_hook_event_lists(
     hooks: dict, events, path: Path, project_root: Path, user_scope: bool = False
 ) -> None:
@@ -971,4 +989,71 @@ def hook_file_emptied(data: dict, defaults: dict[str, Any]) -> bool:
     return all(
         key in defaults and type(defaults[key]) is type(value) and defaults[key] == value
         for key, value in data.items()
+    )
+
+
+def retire_unshipped_hooks(integrator, package_info, project_root: Path, target, diagnostics):
+    """Retire a package's merged entries for *target* once it ships no hooks there (#5541).
+
+    Left in place, they keep running a script this install deletes. The
+    uninstall owner removes only entries carrying the package's marker. Only
+    a config whose ``apm-hooks.json`` sidecar records the package is
+    rewritten, so a package that never shipped hooks costs one sidecar open.
+    An entry the user edited no longer matches its record: it stays, named.
+    Returns the empty integration result of a package without hooks.
+    """
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS, HookIntegrationResult
+
+    empty = HookIntegrationResult(
+        files_integrated=0, files_updated=0, files_skipped=0, target_paths=[]
+    )
+    config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+    if config is None:
+        return empty
+    json_path = project_root / target.root_dir / config.config_filename
+    try:
+        sidecar = read_hook_object(json_path.parent / "apm-hooks.json", regular_only=True)
+    except (OSError, ValueError, TypeError):
+        return empty
+    name = integrator._get_package_name(package_info, project_root)
+    markers = {name, integrator._get_hook_source_marker(package_info, project_root, name)}
+    recorded = _count_owned(sidecar, markers)
+    if not recorded:
+        return empty
+    matched = recorded
+    try:
+        hooks = read_hook_object(json_path, regular_only=True).get(config.event_container_key)
+        if isinstance(hooks, dict):
+            reinject_apm_source_from_sidecar(hooks, sidecar)
+            matched = _count_owned(hooks, markers)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass  # the retirement below reports an unreadable config
+    stats = integrator.reconcile_package_target_restriction(package_info, project_root, [target])
+    if diagnostics is None:
+        return empty
+    shown = f"{target.root_dir}/{config.config_filename}"
+    if stats["failed_paths"]:
+        diagnostics.warn(
+            f"Kept hook entries of {name} in {shown}: the file could not be rewritten safely",
+            package=name,
+            detail="Replace a linked or special file with a regular one; "
+            "the next install retries the removal.",
+        )
+    elif matched < recorded:
+        diagnostics.warn(
+            f"Kept an edited hook entry of {name} in {shown}: "
+            "it no longer matches what APM deployed",
+            package=name,
+            detail="Remove the entry manually if it is no longer needed.",
+        )
+    return empty
+
+
+def _count_owned(events: dict, markers: set[str]) -> int:
+    return sum(
+        1
+        for entries in events.values()
+        if isinstance(entries, list)
+        for entry in entries
+        if isinstance(entry, dict) and entry.get("_apm_source") in markers
     )

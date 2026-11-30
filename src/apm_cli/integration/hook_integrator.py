@@ -74,10 +74,11 @@ from apm_cli.integration.hook_ownership import (
     drop_source_entries,
     legacy_source_marker_is_unambiguous,
     local_bundle_hook_source_marker,
-    read_hook_object,
+    read_cleanup_hook_configs,
     read_merged_hook_config,
     remove_emptied_hook_file,
     remove_hook_sidecar,
+    retire_unshipped_hooks,
     write_hook_sidecar,
 )
 from apm_cli.integration.hook_ownership import (
@@ -1217,8 +1218,8 @@ class HookIntegrator(BaseIntegrator):
             source_plan=source_plan,
         )
         hook_files = hook_sources.descriptors_for(config.target_key)
-        if not hook_files:
-            return _empty
+        if not hook_files:  # An earlier release's entries must not outlive it (#5541).
+            return retire_unshipped_hooks(self, package_info, project_root, target, diagnostics)
         if config.target_key == "claude":  # write-boundary re-check, as for Cursor
             require_claude_native_events(
                 hook_files, self._parse_hook_json, _HOOK_EVENT_MAP, hook_package_label(package_info)
@@ -1786,8 +1787,7 @@ class HookIntegrator(BaseIntegrator):
         if not json_path.exists() and not sidecar_path.exists():
             return
         try:
-            data = read_hook_object(json_path)
-            sidecar_data = read_hook_object(sidecar_path)
+            data, sidecar_data = read_cleanup_hook_configs(json_path, sidecar_path, root)
 
             hooks = data.get(container)
             native_modified = False
