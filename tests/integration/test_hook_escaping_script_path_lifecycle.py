@@ -345,3 +345,33 @@ def test_a_local_package_linked_out_of_the_package_fails_closed(
     assert "Local install aborted." in output, output
     assert tree_digest(world.project) == before
     assert not (world.project / "apm.lock.yaml").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs $ and backticks in file names")
+@pytest.mark.parametrize("target", _HOOK_TARGETS)
+def test_a_script_name_a_shell_would_expand_is_never_rendered(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """#5613: outside Claude the entry is skipped and named; Claude keeps req-tg-010."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    package = world.project / "vendor" / "p"
+    entries = [_hook("./run$APM.sh"), _hook("./run`id`.sh"), _hook(_OK)]
+    _package(package, {"PreToolUse": entries})
+    for name in ("run$APM.sh", "run`id`.sh"):
+        write(package / "hooks" / name, "exit 0\n")
+    (world.project / KNOWN_TARGETS[target].root_dir).mkdir(parents=True, exist_ok=True)
+    _manifest(world, [target])
+
+    if target == "claude":
+        result = world.apm("install", expect=1)
+        assert "shell expansion characters" in _output(result) + " " + result.stderr
+        return
+    result = world.apm("install")
+
+    deployed = _deployed_text(world, target)
+    assert "ok.py" in deployed, f"{target}: the sibling did not deploy"
+    assert "run$APM" not in deployed and "run`id`" not in deployed, deployed
+    text = _output(result)
+    for name in ("run$APM.sh", "run`id`.sh"):
+        line = f"would be expanded by the shell: ./{name} (PreToolUse entry not deployed)"
+        assert text.count(line) == 1, text

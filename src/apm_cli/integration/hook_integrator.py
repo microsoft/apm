@@ -735,7 +735,9 @@ class HookIntegrator(BaseIntegrator):
         Returns:
             Tuple of (rewritten_data_copy, list of (source_file, target_rel_path))
         """
-        rewritten = deployable_hook_document(data, package_path, hook_file_dir, package_name)
+        rewritten = deployable_hook_document(
+            data, package_path, hook_file_dir, package_name, target
+        )
         all_scripts: list[tuple[Path, str]] = []
 
         hooks = rewritten.get("hooks", {})

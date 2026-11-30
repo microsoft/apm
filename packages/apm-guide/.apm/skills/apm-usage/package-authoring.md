@@ -338,6 +338,8 @@ here-documents, `eval`, `source`, escaped or unbalanced quotes, subshells,
 background jobs, `env -S`, `ruby -e`/`perl -e` and unknown wrapper options.
 `npx`, `bunx`, `pnpm dlx` and `yarn dlx` running a registry package deploy; a
 path they run is checked like any script path.
+Name hook scripts without `$` or backticks: Claude rejects such a path and
+every other target skips the entry with a warning.
 
 Root hook JSON descriptors, symlinks, and `.apm-pin` markers are not
 deployed. JavaScript and TypeScript hook bundles get a minimal

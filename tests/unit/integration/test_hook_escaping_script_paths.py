@@ -420,6 +420,23 @@ def test_refused_entries_leave_siblings_and_warn_once(
     assert "${CLAUDE_PLUGIN_ROOT}/../x.py (Stop entry not deployed)." in "\n".join(lines)
 
 
+@pytest.mark.parametrize("name", ["run$APM.sh", "run`id`.sh"], ids=["dollar", "backtick"])
+def test_a_script_name_a_shell_would_expand_is_skipped_outside_claude(
+    package: Path, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    (package / "hooks" / name).write_text("exit 0\n", encoding="utf-8")
+    ok = {"command": "python3 ./ok.py"}
+    data = {"hooks": {"Stop": [{"hooks": [{"command": f"bash ./{name}"}, ok]}]}}
+
+    skipped = deployable_hook_document(data, package, package / "hooks", "p", "cursor")
+    kept = deployable_hook_document(data, package, package / "hooks", "p", "claude")
+
+    assert skipped == {"hooks": {"Stop": [{"hooks": [ok]}]}}
+    assert kept == data  # Claude's writer rejects it (req-tg-010)
+    out = " ".join(capsys.readouterr().out.split())
+    assert f"[!] Hook script path in package 'p' would be expanded by the shell: ./{name}" in out
+
+
 def test_a_contained_document_is_rendered_unchanged(
     package: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

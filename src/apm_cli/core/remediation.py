@@ -305,6 +305,12 @@ HOOK_SCRIPT_UNVERIFIABLE = _entry(
     "redeploy the hook",
     before="write the script path plainly",
 )
+HOOK_SCRIPT_SHELL_EXPANSION = _entry(
+    "hook-script-shell-expansion",
+    "apm install",
+    "redeploy the hook",
+    before="rename the script without '$' or backticks",
+)
 CODEX_AGENT_CLAUDE_MODEL = _entry(
     "codex-agent-claude-model",
     "apm install",

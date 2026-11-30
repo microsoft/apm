@@ -11,7 +11,11 @@ from pathlib import Path
 from typing import Any
 
 from apm_cli.core.invocation_memo import invocation_memo
-from apm_cli.core.remediation import HOOK_PATH_ESCAPES_PACKAGE, HOOK_SCRIPT_UNVERIFIABLE
+from apm_cli.core.remediation import (
+    HOOK_PATH_ESCAPES_PACKAGE,
+    HOOK_SCRIPT_SHELL_EXPANSION,
+    HOOK_SCRIPT_UNVERIFIABLE,
+)
 from apm_cli.hook_contract import HOOK_COMMAND_KEYS, walk_hook_commands
 from apm_cli.integration.hook_bundle import _hook_source_root, hook_bundle_deploys_json
 from apm_cli.integration.hook_command_paths import (
@@ -173,6 +177,7 @@ class ScriptRefusal:
 
     detail: str
     ambiguous: bool = False
+    expands: bool = False  # a contained script name a shell would expand ($, backtick)
 
 
 def _root_relative_escape(word: str) -> bool:
@@ -224,6 +229,31 @@ def _refusal(command: str, package_path: Path, hook_file_dir: Path | None) -> Sc
     except AmbiguousCommand as ambiguous:
         return ScriptRefusal(ambiguous.reason, ambiguous=True)
     return ScriptRefusal(script) if script is not None else None
+
+
+_SHELL_EXPANSION = ("$", "`")
+
+
+def _expanding_reference(command: str) -> str | None:
+    """Return a script reference whose path holds ``$`` or a backtick, which a shell expands.
+
+    Claude rejects such a path itself (req-tg-010). Other targets run the command
+    in the OS shell: Copilot runs ``bash`` on Linux and macOS and ``powershell``
+    on Windows (https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/use-hooks),
+    and the other targets document no quoting rule, so no single quoting is safe
+    for every shell and the entry is skipped instead (#5613).
+    """
+    command = strip_comments(normalize_quoted_plugin_root(command))
+    references = [match.group(0) for match in iter_plugin_root_paths(command)]
+    references += [match.group(1) for match in iter_relative_script_paths(command)]
+    return next(
+        (
+            ref
+            for ref in references
+            if any(char in ref.split("}", 1)[-1] for char in _SHELL_EXPANSION)
+        ),
+        None,
+    )
 
 
 def refused_hook_script(
@@ -285,12 +315,17 @@ def _announce_refusal(
     label, detail = printable_ascii_text(package_name), printable_ascii_text(refusal.detail)
     event = printable_ascii_text(event)
     notices = invocation_memo("hook_refusal_notices")
-    notice = (str(package_path), label, event, detail, refusal.ambiguous)
+    notice = (str(package_path), label, event, detail, refusal.ambiguous, refusal.expands)
     if notices is not None:
         if notice in notices:
             return
         notices[notice] = True
-    if refusal.ambiguous:
+    if refusal.expands:
+        message = (
+            f"Hook script path in package '{label}' would be expanded by the shell: {detail} "
+            f"({event} entry not deployed). {HOOK_SCRIPT_SHELL_EXPANSION.sentence()}"
+        )
+    elif refusal.ambiguous:
         message = (
             f"Cannot verify the script path of package '{label}': {detail} "
             f"({event} entry not deployed). {HOOK_SCRIPT_UNVERIFIABLE.sentence()}"
@@ -308,13 +343,16 @@ def deployable_hook_document(
     package_path: Path,
     hook_file_dir: Path | None,
     package_name: str,
+    target: str | None = None,
 ) -> dict:
     """Return a copy of *data* without the entries whose script path escapes the package.
 
     Such an entry, or one whose script path cannot be verified, is never
     rendered for any target (#5565): it would run a file APM did not deploy.
-    Each refusal is announced once per invocation, package, event and path;
-    the package's other entries are unchanged.
+    For every *target* but Claude (which rejects them itself, req-tg-010), an
+    entry whose contained script name holds ``$`` or a backtick is skipped too
+    (#5613). Each refusal is announced once per invocation, package, event and
+    path; the package's other entries are unchanged.
     """
     document = copy.deepcopy(data)
     hooks = document.get("hooks")
@@ -323,6 +361,9 @@ def deployable_hook_document(
     refused: set[tuple[str, ...]] = set()
     for declaration in walk_hook_commands(document):
         refusal = refused_hook_script(declaration.command, package_path, hook_file_dir)
+        if refusal is None and target != "claude":
+            expanding = _expanding_reference(declaration.command)
+            refusal = ScriptRefusal(expanding, expands=True) if expanding else None
         if refusal is None:
             continue
         refused.add(_pointer_tokens(declaration.json_pointer)[:-1])
