@@ -99,8 +99,8 @@ def test_HK98S_a_self_entry_lock_is_readable(tmp_path, own, phase):
     lock_before = read_bytes(home / "apm.lock.yaml")
     r = s.uninstall("user") if phase == "uninstall" else s.drop("user")
     evidence(f"5598s/a/{own}/{phase}", PROMISE, "gate", rc=r.rc, hang=r.hang, bad=_bad(r)[:2],
-             local_deployed="local_deployed_files" in lock_text, own_before=len(own_before),
-             own_after=len(s.entries(f"own{tok}")), pkga_before=len(pkga_before),
+             local_deployed="local_deployed_files" in lock_text, own_before=own_before,
+             own_after=s.entries(f"own{tok}"), out=r.text[-1500:], pkga_before=len(pkga_before),
              pkga_after=len(s.entries("pkga.py")), lock_same=read_bytes(home / "apm.lock.yaml") == lock_before)
     assert own_before and pkga_before, "setup: entries not deployed\n" + r2.tail()
     assert not r.hang and r.rc == 0 and not _bad(r), "a valid self-entry lock was refused\n" + r.tail()
@@ -130,7 +130,7 @@ def test_HK98S_b_same_dep_both_scopes(tmp_path, hook, first, phase):
     after_both = s.entries(s.needle)
     evidence(f"5598s/b/{hook}/{first}/{phase}", PROMISE, "gate", rc=r.rc, rc2=r2.rc, hang=r.hang or r2.hang,
              bad=(_bad(r) + _bad(r2))[:2], only_other=only_other, both=both, after_first=after_first,
-             after_both=after_both)
+             after_both=after_both, out1=r1.text[-800:])
     assert only_other, "setup: the other scope deployed no entry\n" + r0.tail()
     assert not (r.hang or r2.hang) and r.rc == 0 and r2.rc == 0, r.tail() + r2.tail()
     assert not _bad(r) and not _bad(r2), r.tail() + r2.tail()
