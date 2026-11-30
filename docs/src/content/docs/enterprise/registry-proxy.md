@@ -100,7 +100,9 @@ dependencies:
 
 Set `PROXY_REGISTRY_ONLY` in the same place you pin the APM version: the same shorthand parses
 differently without it. Configure the proxy's GitLab remote with a token that has
-`read_repository` scope, and pin refs on projects whose default branch is not `main`.
+`read_repository` scope, and pin refs on projects whose default branch is not `main`. Artifactory
+does not report a repository's default branch, so for an unpinned dependency APM assumes `main`,
+prints one `[!]` warning naming the dependency, and locks it without `resolved_commit`.
 
 ## Install with no network
 

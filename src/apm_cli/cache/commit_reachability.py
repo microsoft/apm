@@ -771,6 +771,33 @@ def admit_and_resolve(downloader, dep_ref):
     return resolved
 
 
+# The branch an unpinned Artifactory route serves: it has no Git HEAD to read (#5560).
+def _full_commit(sha) -> str | None:
+    if isinstance(sha, str) and len(sha) in (40, 64) and _COMMIT_RE.match(sha.lower()):
+        return sha.lower()
+    return None
+
+
+def _unresolved_commit(downloader, dep_ref, ref: str) -> CommitNotReachableError:
+    """D1: a ref that resolves to no commit is never fetched by name, nor locked."""
+    from ..deps.git_reference_resolver import throttle_repository_key
+
+    unresolved = getattr(downloader, "unresolved_commit_repositories", None)
+    remedy = (unresolved() if callable(unresolved) else {}).get(throttle_repository_key(dep_ref))
+    return CommitNotReachableError(
+        f"Could not resolve {ref!r} of {dep_ref} to a commit, so it cannot be locked: "
+        + (remedy or "check that the repository exists and is readable, or pin a commit")
+    )
+
+
+def by_name_route(downloader, dep_ref) -> bool:
+    """Whether *dep_ref* is served by an Artifactory route (fetched by name, no Git origin)."""
+    return dep_ref.is_artifactory() or bool(
+        downloader._parse_artifactory_base_url()
+        and downloader._should_use_artifactory_proxy(dep_ref)
+    )
+
+
 def admit_ref_commit(downloader, dep_ref, ref: str) -> tuple[str, str | None]:
     """Return ``(fetch_ref, resolved_commit)`` for a single-file dependency.
 
@@ -779,9 +806,13 @@ def admit_ref_commit(downloader, dep_ref, ref: str) -> tuple[str, str | None]:
     by ``git ls-remote`` over the dependency's own transport. An abbreviated
     commit resolves through the commits API and is then admitted as a pin.
 
-    An undeclared ref (the default branch), an Azure DevOps branch name
-    (resolved exactly by the items API) and an Artifactory route (no Git
-    origin) keep fetching by name.
+    An undeclared ref (the origin's default branch, ``HEAD``) and an Azure
+    DevOps branch or tag name are fetched by the commit they resolve to, so a
+    branch that moves before the fetch cannot install other bytes than the
+    recorded commit (#5583); one that resolves to no commit is refused, never
+    fetched by name (D1). An unpinned Artifactory route resolves through the same
+    owner and names its branch assumption when it cannot
+    (``GitReferenceResolver.unpinned_artifactory_ref``).
 
     Raises:
         CommitNotReachableError: The ref names no origin branch or tag, its
@@ -791,16 +822,15 @@ def admit_ref_commit(downloader, dep_ref, ref: str) -> tuple[str, str | None]:
     from ..deps.tiered_ref_resolver import _ABBREVIATED_COMMIT_RE, _exact_ref_queries
 
     full = len(ref) in (40, 64) and bool(_COMMIT_RE.match(ref))
-    if (
-        not dep_ref.reference
-        or (dep_ref.is_azure_devops() and not full)
-        or dep_ref.is_artifactory()
-        or (
-            downloader._parse_artifactory_base_url()
-            and downloader._should_use_artifactory_proxy(dep_ref)
-        )
-    ):
+    if by_name_route(downloader, dep_ref):
+        if not dep_ref.reference:
+            return downloader._refs.unpinned_artifactory_ref(dep_ref)
         return ref, downloader._resolve_commit_sha_for_ref(dep_ref, ref)
+    if not dep_ref.reference or (dep_ref.is_azure_devops() and not full):
+        commit = _full_commit(downloader._resolve_commit_sha_for_ref(dep_ref, ref))
+        if commit is None:
+            raise _unresolved_commit(downloader, dep_ref, ref)
+        return commit, commit
     if full:
         _require_at_origin(downloader, dep_ref, ref.lower())
         return ref.lower(), ref.lower()
@@ -823,6 +853,25 @@ def admit_ref_commit(downloader, dep_ref, ref: str) -> tuple[str, str | None]:
                 _require_at_origin(downloader, dep_ref, sha.lower())
                 return sha.lower(), sha.lower()
         raise
+
+
+def fetched_at_commit(dep_ref, fetch_ref: str, resolved: str | None, fetched: str | None):
+    """The commit a fallback fetch installed: the resolved one, or what it observed.
+
+    A file fetched by name records the commit the fetch observed. A file
+    fetched at its resolved commit must have landed on that commit (#5583).
+
+    Raises:
+        RuntimeError: The fetch landed on another commit than the resolved one.
+    """
+    if not resolved or fetch_ref != resolved:
+        return fetched
+    if (fetched or "").lower() != resolved.lower():
+        raise RuntimeError(
+            f"Failed to download virtual package {dep_ref}: the fetch returned commit "
+            f"{fetched or 'unknown'}, not the resolved commit {resolved}"
+        )
+    return resolved.lower()
 
 
 class _NoSuchRef(CommitNotReachableError):

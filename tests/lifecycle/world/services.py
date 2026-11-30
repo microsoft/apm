@@ -648,6 +648,18 @@ class WorldServices:
         )
         return result.stdout.strip() if result.returncode == 0 else None
 
+    def _head_branch(self, repository: Path) -> str:
+        """The branch the bare repository's HEAD names (the served default branch)."""
+        git = shutil.which("git") or "git"
+        result = subprocess.run(
+            (git, "--git-dir", str(repository), "symbolic-ref", "--short", "HEAD"),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        return result.stdout.strip() if result.returncode == 0 else "main"
+
     def _api(self, request: ScriptedRequest, path: str | None = None) -> ScriptedResponse:
         parts = unquote(path or request.path).lstrip("/").split("/", 4)
         if len(parts) < 3 or parts[0] != "repos":
@@ -659,7 +671,10 @@ class WorldServices:
         if repository is None:
             return _not_found()
         if len(parts) == 3:
-            return _json(200, {"full_name": f"{owner}/{repo}", "default_branch": "main"})
+            return _json(
+                200,
+                {"full_name": f"{owner}/{repo}", "default_branch": self._head_branch(repository)},
+            )
         if len(parts) == 5 and parts[3] == "commits":
             return self._api_commit(request, repository, parts[4])
         if len(parts) == 5 and parts[3] == "contents":

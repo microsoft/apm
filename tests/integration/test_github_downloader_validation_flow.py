@@ -327,7 +327,8 @@ class TestDownloadVirtualFilePackage:
         assert result.package.description == "My custom description"
         assert APMPackage.from_apm_yml(target / "apm.yml").description == result.package.description
         assert (target / ".apm/instructions/.instructions.md").read_bytes() == file_content
-        dl.download_raw_file.assert_called_once_with(dep_ref, ".instructions.md", "main")
+        # #5583: fetched at the resolved commit, never by the moving branch name.
+        dl.download_raw_file.assert_called_once_with(dep_ref, ".instructions.md", "a" * 40)
         assert result.resolved_reference.resolved_commit == "a" * 40
 
     def test_frontmatter_parse_failure_uses_default(self, tmp_path):

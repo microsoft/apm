@@ -874,9 +874,12 @@ def build_ado_api_url(
     quoted_repo = urllib.parse.quote(repo, safe="")
     quoted_ref = urllib.parse.quote(ref, safe="")
     org_path = "" if is_visualstudio_legacy_hostname(api_host) else f"{quoted_org}/"
+    # A full commit is a commit version, never a branch of that name (#5583).
+    is_commit = len(ref) in (40, 64) and re.fullmatch(r"[0-9a-fA-F]+", ref) is not None
+    version_type = "&versionDescriptor.versionType=commit" if is_commit else ""
     return (
         f"https://{api_netloc}/{org_path}{quoted_project}/_apis/git/repositories/{quoted_repo}/items"
-        f"?path={encoded_path}&versionDescriptor.version={quoted_ref}&api-version=7.0"
+        f"?path={encoded_path}&versionDescriptor.version={quoted_ref}{version_type}&api-version=7.0"
     )
 
 
