@@ -316,23 +316,16 @@ def _is_walk_lookup(func: Callable) -> bool:
 
 
 def _reached_through_link(root: str, path: str) -> bool:
-    """Whether *path* lies outside *root* or is reached through a link below it.
+    """Whether *path* lies outside *root* or its directory is reached through a link.
 
-    The final component is not checked here: a link there is removed itself.
+    The final component is not judged here: a link there is removed itself.
     """
-    try:
-        relative = os.path.relpath(path, root)
-    except ValueError:  # another drive
-        return True
-    parts = [part for part in relative.split(os.sep) if part not in ("", ".")]
-    if parts[:1] == [os.pardir]:
-        return True
-    current = root
-    for part in parts[:-1]:
-        current = os.path.join(current, part)
-        if _is_link(current):
-            return True
-    return False
+    # Function-local: path_security imports this module.
+    from apm_cli.utils.path_security import has_symlink_component
+
+    if os.path.normcase(path) == os.path.normcase(root):
+        return False
+    return has_symlink_component(Path(root), Path(os.path.dirname(path)))
 
 
 def _on_readonly_retry(
@@ -354,12 +347,12 @@ def _on_readonly_retry(
     the removal root: an entry reached through one is refused.
     """
     try:
-        if func is os.path.islink or _is_link(path):
-            _remove_link(path)
-            return
         if root is not None and _reached_through_link(root, path):
             # A directory replaced by a link mid-walk: never change a mode or remove through it.
             raise OSError(errno.ELOOP, "refusing to follow a link below the removal root", path)
+        if func is os.path.islink or _is_link(path):
+            _remove_link(path)
+            return
         if not _is_walk_lookup(func):
             parent = os.path.dirname(path)
             if root is not None and parent and os.path.normcase(path) != os.path.normcase(root):

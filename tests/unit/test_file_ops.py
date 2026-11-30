@@ -659,8 +659,14 @@ class TestReadOnlyTreeRemoval:
             _restore_writable(tree)
 
     @_SYMLINKS
-    @pytest.mark.parametrize("func", [os.unlink, os.open], ids=lambda f: f.__name__)
-    def test_the_retry_never_follows_a_link_below_the_removal_root(self, tmp_path, func):
+    @pytest.mark.parametrize(
+        ("func", "entry_name"),
+        [(os.unlink, "inner/kept.txt"), (os.open, "inner"), (os.unlink, "leaf")],
+        ids=["unlink", "open", "link-leaf"],
+    )
+    def test_the_retry_never_follows_a_link_below_the_removal_root(
+        self, tmp_path, func, entry_name
+    ):
         """A directory swapped for a link mid-walk: nothing outside the root changes."""
         tree = tmp_path / "pkg"
         tree.mkdir()
@@ -670,15 +676,19 @@ class TestReadOnlyTreeRemoval:
         kept = inner / "kept.txt"
         kept.write_text("kept", encoding="ascii")
         kept.chmod(stat.S_IRUSR)
+        leaf = outside / "leaf"
+        leaf.symlink_to(kept)
         inner.chmod(stat.S_IWUSR)  # unreadable: a descent would make it searchable
-        outside.chmod(stat.S_IRUSR | stat.S_IXUSR)
+        # A writable outside directory: only the refusal keeps its link leaf.
+        outside.chmod(stat.S_IRWXU if entry_name == "leaf" else stat.S_IRUSR | stat.S_IXUSR)
         (tree / "sub").symlink_to(outside, target_is_directory=True)
-        entry = tree / "sub" / ("inner" if func is os.open else "inner/kept.txt")
+        entry = tree / "sub" / entry_name
         before = {path: stat.S_IMODE(path.lstat().st_mode) for path in (outside, inner)}
         try:
             with pytest.raises(OSError, match="link below the removal root"):
                 _on_readonly_retry(func, str(entry), None, root=str(tree))
 
+            assert leaf.is_symlink()
             assert {path: stat.S_IMODE(path.lstat().st_mode) for path in before} == before
             outside.chmod(stat.S_IRWXU)
             inner.chmod(stat.S_IRWXU)
