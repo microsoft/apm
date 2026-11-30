@@ -392,57 +392,120 @@ def _runs(config: Path, needle: str) -> bool:
     return config.exists() and needle in config.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("order", _ORDERS)
+def _rows(path: Path, needle: str, *, config: bool) -> list:
+    """The PreToolUse entries (config) or ownership rows (sidecar) mentioning *needle*."""
+    if not path.exists():
+        return []
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    rows = (doc.get("hooks", {}) if config else doc).get("PreToolUse", [])
+    return [row for row in rows if needle in json.dumps(row)]
+
+
+_PROJECT_DIR_TEXTS = {
+    "dollar": 'echo "$CLAUDE_PROJECT_DIR" > /dev/null # pkgg-marker',
+    "braced": 'echo "${CLAUDE_PROJECT_DIR}" > /dev/null # pkgg-marker',
+    "settings-path": "echo .claude/settings.json > /dev/null # pkgg-marker",
+}
+
+
+@pytest.mark.parametrize("phase", ["uninstall", "drop"])
+@pytest.mark.parametrize("text", sorted(_PROJECT_DIR_TEXTS))
 def test_a_user_hook_naming_the_project_dir_stays_a_user_entry(
-    tmp_path: Path, apm_binary_path: Path, order: str
+    tmp_path: Path, apm_binary_path: Path, text: str, phase: str
 ) -> None:
-    """(1) A -g hook whose command mentions CLAUDE_PROJECT_DIR is kept by a HOME uninstall
-    and removed by the user-scope uninstall: its text never decides its scope."""
+    """(1) dl1: a -g-only hook whose command names the project dir or .claude/ is kept,
+    with its ownership row, when the HOME project retires pkga, and removed by the -g
+    uninstall: its text never decides its scope."""
     shared = SharedWorld(tmp_path, apm_binary_path)
     pkgg = shared.world.isolated.package_root / "pkgg"
-    _inline_package(pkgg, "pkgg", 'echo "$CLAUDE_PROJECT_DIR" > /dev/null # pkgg-marker')
+    _inline_package(pkgg, "pkgg", _PROJECT_DIR_TEXTS[text])
     shared._manifest(shared.user_dir, "user", pkgg)
-    shared.install(order)
-    assert _runs(shared.config, "pkgg-marker"), "pkgg's -g entry was not deployed"
+    shared.install("user-first")
+    g_entries = _rows(shared.config, "pkgg-marker", config=True)
+    g_rows = _rows(shared.sidecar, "pkgg-marker", config=False)
+    assert len(g_entries) == 1 and len(g_rows) == 1, "pkgg's -g entry or row is missing"
+    assert shared.entries("pkga") and shared.owned("pkga")
     user_before = shared.scope_state(user=True)
 
-    shared.apm("uninstall", str(shared.pkga))
+    result = _retire(shared, user=False, phase=phase, package=shared.pkga)
 
-    assert _runs(shared.config, "pkgg-marker"), "a HOME uninstall deleted the -g entry"
-    assert shared.entries("pkga") == []
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _rows(shared.config, "pkgg-marker", config=True) == g_entries, (
+        "a HOME retirement deleted or changed the -g-only entry (#5650)"
+    )
+    assert _rows(shared.sidecar, "pkgg-marker", config=False) == g_rows, (
+        "a HOME retirement deleted or changed the -g ownership row (#5650)"
+    )
+    assert shared.entries("pkga") == [] and shared.owned("pkga") == []
     assert shared.scope_state(user=True) == user_before
+    home_after = shared.scope_state(user=False)["apm.lock.yaml"] or b""
+    assert b"pkga" not in home_after, "the HOME lockfile still records pkga"
+    assert "pkgg-marker" not in result.stdout + result.stderr, "the kept -g entry was named"
 
     shared.apm("uninstall", "-g", str(pkgg))
 
     assert not _runs(shared.config, "pkgg-marker"), "the -g uninstall left its own entry"
 
 
-@pytest.mark.parametrize("command", ["uninstall", "prune"])
+_FLIPS = [
+    ("same", "user", "uninstall"),
+    ("same", "user", "cleanup"),
+    ("same", "project", "uninstall"),
+    ("same", "project", "cleanup"),
+    ("distinct", "user", "uninstall"),
+    ("distinct", "project", "uninstall"),
+    ("distinct", "user", "prune"),
+]
+
+
+@pytest.mark.parametrize(("pkgs", "flipped", "action"), _FLIPS, ids=["-".join(f) for f in _FLIPS])
 def test_a_targets_edit_without_reinstall_keeps_the_other_scopes_entries(
-    tmp_path: Path, apm_binary_path: Path, command: str
+    tmp_path: Path, apm_binary_path: Path, pkgs: str, flipped: str, action: str
 ) -> None:
-    """(2) -g's manifest stops naming claude but was not reinstalled: its recorded Claude
-    entry still belongs to -g, so a HOME uninstall or prune keeps it."""
+    """(2) dl2: one scope's manifest flips claude to codex without a reinstall; its
+    recorded Claude entries still belong to it, so the other scope's uninstall, drop
+    cleanup or prune keeps them."""
     shared = SharedWorld(tmp_path, apm_binary_path)
+    flipped_user = flipped == "user"
+    if pkgs == "same":
+        shared._manifest(shared.user_dir, "user", shared.pkga)
+        kept_name = retired_name = "pkga"
+    else:
+        kept_name, retired_name = ("pkgb", "pkga") if flipped_user else ("pkga", "pkgb")
     shared.install("project-first")
-    entries, owned = shared.entries("pkgb"), shared.owned("pkgb")
-    assert entries and owned
-    manifest = shared.user_dir / "apm.yml"
+    own_form = _user_form if flipped_user else _project_form
+    entries = own_form(shared.entries(kept_name))
+    owned = own_form(shared.owned(kept_name))
+    assert entries and owned, "the flipped scope deployed nothing"
+    manifest = (shared.user_dir if flipped_user else shared.home) / "apm.yml"
     manifest.write_text(
         manifest.read_text(encoding="utf-8").replace("- claude", "- codex"), encoding="utf-8"
     )
-    user_before = shared.scope_state(user=True)
+    flipped_before = shared.scope_state(user=flipped_user)
+    package = shared.pkga if retired_name == "pkga" else shared.pkgb
 
-    if command == "uninstall":
-        shared.apm("uninstall", str(shared.pkga))
+    if action == "prune":
+        shared.drop_from_manifest(user=not flipped_user)
+        result = shared.apm("prune")
     else:
-        shared.drop_from_manifest(user=False)
-        shared.apm("prune")
+        phase = "uninstall" if action == "uninstall" else "drop"
+        result = _retire(shared, user=not flipped_user, phase=phase, package=package)
 
-    assert shared.entries("pkga") == []
-    _assert_other_scope_kept(
-        shared, kept="pkgb", before=user_before, entries=entries, owned=owned, user=True
-    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    if pkgs == "same":
+        assert shared.entries("pkga") == entries, "a rendering survived or the kept one changed"
+        assert shared.owned("pkga") == owned
+    else:
+        assert shared.entries(retired_name) == []
+        _assert_other_scope_kept(
+            shared,
+            kept=kept_name,
+            before=flipped_before,
+            entries=entries,
+            owned=owned,
+            user=flipped_user,
+        )
+    assert shared.scope_state(user=flipped_user) == flipped_before
 
 
 _PRUNE_TARGETS = sorted(
