@@ -83,6 +83,34 @@ def _orphan_decision(
     )
 
 
+def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger) -> bool:
+    """Refuse before any change when a merged hook config prune would rewrite is linked (#5587).
+
+    Prune's hook reconciliation runs after the lock commit, so a link it must
+    refuse would leave a partial prune; the refusal comes first instead.
+    """
+    from ..integration.hook_ownership import refused_hook_config_links
+    from ..integration.targets import resolve_targets
+
+    try:
+        targets = resolve_targets(
+            project_root,
+            user_scope=False,
+            explicit_target=list(apm_package.canonical_targets) or None,
+        )
+    except Exception:
+        return False  # the reconciliation below reports an unresolvable target
+    refused = refused_hook_config_links(project_root, targets)
+    for shown in refused:
+        logger.warning(f"Refusing to rewrite a linked hook config: {shown}")
+    if refused:
+        logger.error(
+            "Prune stopped: project scope never writes through a linked hook config. "
+            "Replace the link with a regular file or remove it, then retry; nothing was changed."
+        )
+    return bool(refused)
+
+
 def _refuse_lock_graph(lockfile: LockFile | None, removed: set[str], logger, note: str) -> None:
     """Exit 1 if the lock owner rejects *lockfile* without *removed* (#5140).
 
@@ -402,6 +430,9 @@ def prune(ctx, dry_run):
             )
             logger.success("Dry run complete - no changes made")
             return
+
+        if pruned_hooks_preflight_refused(apm_package, project_root, logger):
+            sys.exit(1)
 
         # Again on the lockfile reconciliation left, right before the first removal.
         _refuse_lock_graph(

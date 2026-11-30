@@ -131,6 +131,7 @@ def test_a_symlinked_deploy_refusal_names_the_link_and_next_step(
     assert standard in text, f"nonstandard symlink refusal: {text}"
 
 
+@pytest.mark.lifecycle_smoke
 def test_install_g_writes_through_a_skills_link_the_user_owns(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

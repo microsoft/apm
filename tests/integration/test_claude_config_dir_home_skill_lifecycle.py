@@ -148,6 +148,7 @@ def test_install_g_deploys_a_skill_when_claude_config_dir_is_home(
     assert not (world.home / "skills" / "demo").exists(), _evidence(removed)
 
 
+@pytest.mark.lifecycle_smoke
 def test_a_symlinked_skills_dir_under_a_home_claude_root_is_written_through(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

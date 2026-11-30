@@ -444,4 +444,6 @@ def test_home_rooted_project_cleanup_refuses_a_linked_config(
     assert link.is_symlink() and os.path.samefile(os.readlink(link), target)
     assert target.read_bytes() == kept
     assert (user_lock.read_bytes() if user_lock.exists() else None) == user_lock_before
-    assert "Preserved managed hook path:" in text and ".claude/settings.json" in text, text
+    assert f".claude/settings.json -> {os.readlink(link)}" in text, text
+    assert "Preserved managed hook path:" in text, text
+    assert "managed hook cleanup is incomplete" in text, text

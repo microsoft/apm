@@ -223,20 +223,24 @@ def _home_project(tmp_path: Path, apm_binary_path: Path) -> tuple[ReplayWorld, P
     [
         ("install", 1),
         pytest.param("uninstall", 1, marks=_DECLARATION_DROPPED.mark()),
+        ("prune", 1),
         ("update", 0),
     ],
 )
 def test_home_rooted_project_refuses_a_linked_config(
     tmp_path: Path, apm_binary_path: Path, op: str, code: int
 ) -> None:
-    """A HOME-rooted project is project scope: merge and cleanup refuse the link alike (#5587).
+    """A HOME-rooted project is project scope: every command refuses the link alike (#5587).
 
-    install and uninstall refuse with exit 1, naming the link and its target;
-    update has nothing to merge and writes nothing. The link, its target and
-    the durable state stay byte-for-byte.
+    install, uninstall and prune refuse with exit 1 and name the link and its
+    target; prune refuses before any change. update has nothing to merge and
+    writes nothing. The link, its target and the durable state stay
+    byte-for-byte.
     """
     world, package, link, real = _home_project(tmp_path, apm_binary_path)
     home = world.isolated.home
+    if op == "prune":
+        dump_yaml({"name": "proj", "version": "1.0.0", "targets": ["claude"]}, home / "apm.yml")
     pointer, kept, before = os.readlink(link), real.read_bytes(), _home_state(home)
     argv = ("uninstall", str(package)) if op == "uninstall" else (op,)
 
@@ -249,24 +253,6 @@ def test_home_rooted_project_refuses_a_linked_config(
     if code:
         assert f".claude/settings.json -> {pointer}" in text, text
     assert _home_state(home) == before, f"state changed after a refused {op}: {text}"
-
-
-def test_home_rooted_project_prune_keeps_a_linked_config(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """prune at a HOME root never writes through the link; its hook reconcile warns (#5587)."""
-    world, _package, link, real = _home_project(tmp_path, apm_binary_path)
-    home = world.isolated.home
-    pointer, kept = os.readlink(link), real.read_bytes()
-    dump_yaml({"name": "proj", "version": "1.0.0", "targets": ["claude"]}, home / "apm.yml")
-
-    result = world.apm("prune", cwd=home, expect=None)
-
-    text = " ".join((result.stdout + result.stderr).split())
-    assert result.returncode == 0, text
-    assert link.is_symlink() and os.readlink(link) == pointer
-    assert real.read_bytes() == kept
-    assert "Hook reconciliation incomplete" in text, text
 
 
 def test_user_scope_twin_writes_through_the_same_link(
