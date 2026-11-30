@@ -157,7 +157,8 @@ def integrate_local_bundle_hooks(
         # Entries recorded under an earlier key are replaced, never kept beside.
         from .local_bundle_hook_trust import retire_merged_bundle_entries
 
-        retire_merged_bundle_entries(project_root, targets, slug)
+        keep = _refused_claude_events(integrator, package_info, hook_targets)
+        retire_merged_bundle_entries(project_root, targets, slug, keep=keep)
         registered = 0
         for outcome in _integrate_hook_targets(
             integrator,
@@ -197,6 +198,24 @@ def integrate_local_bundle_hooks(
     if result.hook_files and logger is not None:
         logger.verbose_detail(f"Registered {result.hook_files} hook file(s) from bundle '{slug}'")
     return result
+
+
+def _refused_claude_events(integrator: Any, package_info: Any, hook_targets: Any) -> set[str]:
+    """Claude events this bundle's hooks name but Claude Code does not document (#5584).
+
+    Their earlier entries are never retired because of the refusal.
+    """
+    if "claude" not in {target.name for target in hook_targets}:
+        return set()
+    from ..integration.hook_integrator import _HOOK_EVENT_MAP
+    from ..integration.hook_native_formats import representable_hooks
+
+    keep: set[str] = set()
+    sources = integrator.select_deployable_hook_sources(package_info.install_path, ("claude",))
+    for path in sources.descriptors_for("claude"):
+        document = integrator._parse_hook_json(path)
+        representable_hooks(document, "claude", _HOOK_EVENT_MAP.get("claude", {}), None, keep)
+    return keep
 
 
 def _antigravity_refused_all(integrator: Any, package_info: Any, hook_targets: Any) -> bool:

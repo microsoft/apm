@@ -66,6 +66,8 @@ from apm_cli.integration.hook_native_formats import (
     _to_gemini_hook_entries,
     representable_hooks,
     require_claude_native_events,
+    require_wellformed_claude_event,
+    validate_copilot_payload,
 )
 from apm_cli.integration.hook_ownership import (
     LocalBundleMarkers,
@@ -313,31 +315,6 @@ def _emit_hook_event_diagnostics(
             target_key,
             ", ".join(safe_mismatched),
         )
-
-
-def _validate_copilot_payload(payload: dict) -> list[str]:
-    """Return native payload shape errors before any filesystem mutation."""
-    errors: list[str] = []
-    if payload.get("version") != 1:
-        errors.append("top-level version must equal 1")
-    hooks = payload.get("hooks")
-    if not isinstance(hooks, dict):
-        return [*errors, "top-level hooks must be an object"]
-    for event, entries in hooks.items():
-        if not isinstance(entries, list):
-            errors.append(f"hook event {event!r} must contain a list")
-            continue
-        for index, entry in enumerate(entries):
-            if not isinstance(entry, dict):
-                errors.append(f"hook event {event!r} entry {index} must be an object")
-                continue
-            handlers = entry.get("hooks")
-            if handlers is not None and (
-                not isinstance(handlers, list)
-                or not all(isinstance(handler, dict) for handler in handlers)
-            ):
-                errors.append(f"hook event {event!r} entry {index} handlers must be objects")
-    return errors
 
 
 _MERGE_HOOK_TARGETS: dict[str, _MergeHookConfig] = {
@@ -1083,7 +1060,7 @@ class HookIntegrator(BaseIntegrator):
                 rewritten["hooks"] = renamed_hooks
 
             rewritten.setdefault("version", 1)
-            errors = _validate_copilot_payload(rewritten)
+            errors = validate_copilot_payload(rewritten)
             validation = NativePayloadValidation(
                 valid=not errors,
                 contract="copilot-hooks-v1",
@@ -1354,7 +1331,9 @@ class HookIntegrator(BaseIntegrator):
                     if isinstance(entry, dict)
                 }
                 if config.target_key == "claude":
-                    entries = _to_claude_hook_entries(entries)
+                    entries = _to_claude_hook_entries(
+                        require_wellformed_claude_event(event_name, entries)
+                    )
                 elif config.target_key == "cursor":
                     entries = _to_cursor_hook_entries(
                         entries, event_name, foreign=raw_event_name in event_map
@@ -1474,10 +1453,10 @@ class HookIntegrator(BaseIntegrator):
                         file_event_entries,
                     )
                 )
-            elif refused:
-                continue  # R63: nothing from this file deploys, so none of its scripts do
-            else:
+            elif not refused:
                 _warn_empty(hook_file, config.target_key, _log)
+            elif refused != "events":  # a refused event's kept entries still run its scripts
+                continue  # R63, #5577: nothing from this file deploys, so none of its scripts do
 
             copy_result = copy_deployed_hook_bundle(
                 self,
@@ -1732,12 +1711,18 @@ class HookIntegrator(BaseIntegrator):
         markers = frozenset({source_marker, *legacy_source_markers})
         return self._retire_source_markers(project_root, excluded_targets, markers, dry_run)
 
-    def retire_local_bundle_hooks(self, bundle_id: str, project_root: Path, targets):
-        """Remove one local bundle's merged hooks; its next install ships none (#3700)."""
-        return self._retire_source_markers(project_root, targets, LocalBundleMarkers(bundle_id))
+    def retire_local_bundle_hooks(self, bundle_id: str, project_root: Path, targets, keep=()):
+        """Remove one local bundle's merged hooks, except Claude events in *keep* (#3700)."""
+        markers = LocalBundleMarkers(bundle_id)
+        return self._retire_source_markers(project_root, targets, markers, keep_events=keep)
 
     def _retire_source_markers(
-        self, project_root: Path, excluded_targets, source_markers: frozenset[str], dry_run=False
+        self,
+        project_root: Path,
+        excluded_targets,
+        source_markers: frozenset[str],
+        dry_run=False,
+        keep_events=(),
     ) -> HookTargetReconcileStats:
         stats: HookTargetReconcileStats = {
             "files_removed": 0,
@@ -1762,6 +1747,7 @@ class HookIntegrator(BaseIntegrator):
                 dry_run=dry_run,
                 defaults=config.top_level_defaults,
                 root=hook_cleanup_root(target, project_root),
+                keep_events=frozenset(keep_events if target.name == "claude" else ()),
             )
             if existed and not dry_run and not json_path.exists():
                 stats["deleted_paths"].append(portable_relpath(json_path, project_root))
@@ -1782,6 +1768,7 @@ class HookIntegrator(BaseIntegrator):
         dry_run: bool = False,
         defaults: dict[str, Any] | None = None,
         root: Path | None = None,
+        keep_events: frozenset[str] = frozenset(),
     ) -> None:
         """Remove one package owner while preserving user and sibling entries."""
         if not json_path.exists() and not sidecar_path.exists():
@@ -1797,8 +1784,8 @@ class HookIntegrator(BaseIntegrator):
                     _reinject_apm_source_from_sidecar(hooks, sidecar_data)
                 for event_name in list(hooks):
                     entries = hooks[event_name]
-                    if not isinstance(entries, list):
-                        continue
+                    if not isinstance(entries, list) or event_name in keep_events:
+                        continue  # a refused event's entries stay (#5584)
                     filtered = [
                         entry
                         for entry in entries

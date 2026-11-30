@@ -20,6 +20,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from apm_cli.bundle.local_bundle import detect_local_bundle
+from apm_cli.security.executables import local_bundle_approval_key
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
@@ -116,7 +118,13 @@ def test_a_kept_user_edited_hook_script_is_named_and_unclaimed(
             env=env,
         )
 
-    first = install(_bundle(tmp_path / "v1", ("Bash",)))
+    v1, v2 = _bundle(tmp_path / "v1", ("Bash",)), _bundle(tmp_path / "v2", _CELLS[target])
+    # Copilot :129: grant both exact bundle keys up front, so v1's hooks deploy and the
+    # manifest is byte-identical across the reinstall under test.
+    manifest = yaml.safe_load((project / "apm.yml").read_text(encoding="ascii"))
+    manifest["executables"] = {"allow": {_key(b): {"hooks": True} for b in (v1, v2)}}
+    (project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    first = install(v1)
     assert first.returncode == 0, _describe(first)
     scripts = sorted(p for p in _claimed(project) if p.endswith("/x.sh"))
     assert len(scripts) == 1, (scripts, _describe(first))
@@ -126,7 +134,7 @@ def test_a_kept_user_edited_hook_script_is_named_and_unclaimed(
     edited = script.read_bytes()
     before = LifecycleStateSnapshot.capture(project, targets=(target,))
 
-    second = install(_bundle(tmp_path / "v2", _CELLS[target]))
+    second = install(v2)
 
     after = LifecycleStateSnapshot.capture(project, targets=(target,))
     assert script.read_bytes() == edited, _describe(second)
@@ -140,22 +148,36 @@ def test_a_kept_user_edited_hook_script_is_named_and_unclaimed(
     assert "no longer managed" in named[0], named
     assert second.returncode == 0, _describe(second)
     assert after.manifest_bytes == before.manifest_bytes
-    claimed_before = {f"{target}:{p}" for p in _claimed_before(before)}
+    claimed_before = _claimed_before(before)
     changed = {
         f.relative_path
         for f in set(before.files) ^ set(after.files)
         if f.relative_path != "apm.lock.yaml"
     }
-    assert rel not in changed
-    unowned = sorted(p for p in changed if not any(c.endswith(p) for c in claimed_before))
+    # The snapshot tracks lock-claimed paths only, so the now-unclaimed script leaves it;
+    # its bytes are pinned above (script.read_bytes() == edited) and on disk here.
+    assert rel in claimed_before and rel in {f.relative_path for f in before.files}
+    assert rel in changed and script.is_file()
+    unowned = sorted(
+        p for p in changed - {rel} if not any(c.endswith(p) for c in claimed_before)
+    )
     assert not unowned, unowned
     for stream in (second.stdout, second.stderr):
         assert stream.isascii(), _describe(second)
 
 
 def _claimed_before(snapshot: LifecycleStateSnapshot) -> set[str]:
+    """Copilot :158: local-bundle claims live in top-level local_deployed_files."""
     data = yaml.safe_load(snapshot.lockfile_bytes or b"") or {}
     claimed: set[str] = set()
     for row in data.get("dependencies") or ():
         claimed |= set(row.get("deployed_files") or ())
+    for row in data.get("local_deployed_files") or ():
+        claimed.add(row if isinstance(row, str) else str(row))
     return claimed
+
+
+def _key(bundle: Path) -> str:
+    info = detect_local_bundle(bundle)
+    version = str(info.plugin_json.get("version") or "")
+    return local_bundle_approval_key(info.package_id, version, info.source_dir, info.lockfile)

@@ -525,10 +525,91 @@ def test_only_antigravity_snapshots_the_merged_config(
     gated = install(tmp_path / "gated" / "project")
     assert len(copies) == (1 if target == "antigravity" else 0)
 
-    monkeypatch.setattr(
-        hook_ownership, "reserved_container_snapshot", lambda _target, config: real(config)
-    )
-    monkeypatch.setattr(
-        "apm_cli.integration.hook_integrator.reserved_container_snapshot", lambda _t, c: real(c)
-    )
+    # Negative control: a snapshot forced on every target is seen by the same spy (the
+    # count assertion above would go red), and it changes no deployed byte.
+    copies.clear()
+
+    def forced(_target, config):
+        return hook_ownership.copy.deepcopy(config)
+
+    monkeypatch.setattr("apm_cli.integration.hook_integrator.reserved_container_snapshot", forced)
     assert install(tmp_path / "forced" / "project") == gated
+    assert len(copies) == 1, "the spy must see a forced copy on every target"
+
+
+def test_malformed_claude_event_name_fails_closed_before_any_write(tmp_path: Path) -> None:
+    """PGM (c): a malformed name is refused (exit 1 path); only a well-formed one is skipped."""
+    package_info = _package(tmp_path, {"hooks.json": {"hooks": {"X\u001bEvt": [_GUARD]}}})
+    project = tmp_path / "project"
+    settings = project / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text('{"model": "keep"}', encoding="utf-8")
+
+    with pytest.raises(HookContractError, match=r"'X\?Evt' is not a valid Claude Code event"):
+        _install(package_info, project, ["claude"])
+
+    assert settings.read_text(encoding="utf-8") == '{"model": "keep"}'
+
+
+def test_refused_claude_event_keeps_the_script_its_kept_entry_runs(tmp_path: Path) -> None:
+    """Thread hook_integrator.py:1478: a file holding only a refused event that an older
+    APM deployed still deploys and returns its script, so cleanup never deletes it."""
+    script_entry = {"hooks": [{"type": "command", "command": "./scripts/x.sh"}]}
+    package_info = _package(
+        tmp_path,
+        {
+            "a.json": {"hooks": {"Stop": [script_entry]}},
+            "b.json": {"hooks": {"PreToolUse": [_GUARD]}},
+        },
+    )
+    hooks_dir = Path(package_info.install_path) / "hooks"
+    (hooks_dir / "scripts").mkdir()
+    (hooks_dir / "scripts" / "x.sh").write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
+    project = tmp_path / "project"
+    claude = KNOWN_TARGETS["claude"]
+    HookIntegrator().integrate_hooks_for_target(claude, package_info, project)
+    # As an older APM wrote it: the same entry under the now-refused event name.
+    for name in ("settings.json", "apm-hooks.json"):
+        path = project / ".claude" / name
+        data = json.loads(path.read_text(encoding="utf-8"))
+        container = data.get("hooks", data)
+        container["PreToolUseX"] = container.pop("Stop")
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    (hooks_dir / "a.json").write_text(
+        json.dumps({"hooks": {"PreToolUseX": [script_entry]}}), encoding="utf-8"
+    )
+
+    result = HookIntegrator().integrate_hooks_for_target(claude, package_info, project)
+
+    assert any(Path(path).name == "x.sh" for path in result.target_paths), result.target_paths
+    hooks = _claude_hooks(project)
+    assert "x.sh" in json.dumps(hooks["PreToolUseX"]) and set(hooks) == {
+        "PreToolUse",
+        "PreToolUseX",
+    }
+
+
+def test_local_bundle_retire_keeps_entries_of_a_refused_claude_event(tmp_path: Path) -> None:
+    """Thread local_bundle_hooks.py:156: the pre-integration retire keeps the bundle's
+    entries under an event Claude refuses (#5584); its other entries are replaced."""
+    from apm_cli.install.local_bundle_hook_trust import retire_merged_bundle_entries
+    from apm_cli.integration.hook_ownership import local_bundle_hook_source_marker
+
+    marker = local_bundle_hook_source_marker("agy", "agy#1.0.0@sha256:" + "0" * 64)
+    owned = {"matcher": "*", "hooks": [{"type": "command", "command": "x"}], "_apm_source": marker}
+    settings = tmp_path / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(
+        json.dumps({"hooks": {"PreToolUse": [dict(owned)], "PreToolUseX": [dict(owned)]}}),
+        encoding="utf-8",
+    )
+
+    failed = retire_merged_bundle_entries(
+        tmp_path, [KNOWN_TARGETS["claude"]], "agy", keep={"PreToolUseX"}
+    )
+
+    assert failed == []
+    hooks = json.loads(settings.read_text(encoding="utf-8"))["hooks"]
+    assert set(hooks) == {"PreToolUseX"}
+    sidecar = json.loads((settings.parent / "apm-hooks.json").read_text(encoding="utf-8"))
+    assert [entry["_apm_source"] for entry in sidecar["PreToolUseX"]] == [marker]
