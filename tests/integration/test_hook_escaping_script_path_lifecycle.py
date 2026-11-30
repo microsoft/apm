@@ -380,7 +380,8 @@ def test_a_script_name_a_shell_would_expand_is_never_rendered(
     for name in ("run$APM.sh", "run`id`.sh"):
         line = f"would be expanded by the shell: ./{name} (PreToolUse entry not deployed)"
         if target in _SINGLE_QUOTE_TARGETS:  # bash, POSIX sh and PowerShell keep it literal
-            assert re.search(rf"'[^'\\s]*/{re.escape(name)}'", deployed), (target, deployed)
+            quoted = re.findall(rf"'[^'\s]*/{re.escape(name)}'", deployed)
+            assert quoted and deployed.count(name) == len(quoted), (target, deployed)
             assert line not in text, text
         else:  # Codex runs cmd.exe on Windows; Kiro and Antigravity document no shell
             assert name not in deployed, (target, deployed)
