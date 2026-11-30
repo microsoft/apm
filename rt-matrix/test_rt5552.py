@@ -269,7 +269,7 @@ def test_C17b_update_throttle_adds_no_credential_resolution(tmp_path):
     and sends none on REST. A lookup the update path makes without any throttle is out of scope."""
     ctrl, ctrl_events = _update_cred_events(tmp_path / "ctrl", "ok")
     res, events = _update_cred_events(tmp_path / "thr", "403rem0")
-    extra = [e for e in events if e not in ctrl_events or events.count(e) > ctrl_events.count(e)]
+    extra = __import__("rt5552_harness").r14_excess(res.cred_events(), ctrl.cred_events())
     assert not extra, f"throttle-triggered credential resolution: {extra}"
     assert not res.api_auth(), "credential sent on REST after throttle"
     assert not res.leaked()
@@ -843,7 +843,7 @@ def test_C52_gitlab_unpinned_vfile(tmp_path, gmode, listing):
         msgs.append("credential sent on REST for a GitLab response")
     if gmode != "ok":  # R14 differential: no credential beyond the no-fault baseline
         b = world(tmp_path / "base").run(INSTALL, gitlab_hosts=("gitlab.com",), gitlab_mode="ok", git_hosts=("gitlab.com",))
-        if len(res.cred_events()) > len(b.cred_events()):
+        if __import__("rt5552_harness").r14_excess(res.cred_events(), b.cred_events()):
             msgs.append(f"R14: {res.cred_events()} beyond baseline {b.cred_events()}")
     assert not msgs, "; ".join(msgs) + "\n" + res.out[-1500:]
 

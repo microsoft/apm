@@ -80,7 +80,12 @@ def _rt_send(self, request, **kwargs):
     cfg = _rtjson.loads(_rtos.environ["APM_RT_CFG"])
     p = _rtparse(request.url)
     host = p.hostname
-    auth = request.headers.get("Authorization")
+    # Regent 18:00 auth-bearing set: Authorization (Bearer/Basic/token), PRIVATE-TOKEN, JOB-TOKEN, Deploy-Token,
+    # and userinfo embedded in the URL.
+    _rtkinds = [h for h in ("Authorization", "PRIVATE-TOKEN", "JOB-TOKEN", "Deploy-Token") if request.headers.get(h)]
+    if p.username or p.password:
+        _rtkinds.append("url-userinfo")
+    auth = ";".join(f"{h}" for h in _rtkinds) or None
     resp = requests.Response(); resp.request = request; resp.url = request.url
     resp.status_code = 404; resp._content = b'{"message":"Not Found"}'
     segs = [s for s in p.path.split("/") if s]
@@ -94,7 +99,7 @@ def _rt_send(self, request, **kwargs):
         resp.raw = _rtio.BytesIO(b""); resp._content_consumed = True
         with open(_rtos.environ["APM_RT_HTTP_LOG"], "a", encoding="utf-8") as fh:
             fh.write(_rtjson.dumps({"ts": __import__("time").time(), "host": host, "port": p.port, "path": p.path,
-                "status": resp.status_code, "mode": "redirect", "auth": auth,
+                "status": resp.status_code, "mode": "redirect", "auth": auth, "auth_kinds": _rtkinds,
                 "private_token": request.headers.get("PRIVATE-TOKEN")}) + "\n")
         if kwargs.get("allow_redirects", True):
             kw = {k: v for k, v in kwargs.items() if k != "allow_redirects"}
@@ -234,7 +239,8 @@ def _rt_send(self, request, **kwargs):
     with open(_rtos.environ["APM_RT_HTTP_LOG"], "a", encoding="utf-8") as fh:
         fh.write(_rtjson.dumps({"ts": __import__("time").time(), "host": host, "port": p.port, "path": p.path,
             "status": mode if mode in ("reset", "unreachable", "timeout") else resp.status_code,
-            "mode": mode, "auth": auth, "private_token": request.headers.get("PRIVATE-TOKEN")}) + "\n")
+            "mode": mode, "auth": auth, "auth_kinds": _rtkinds,
+            "private_token": request.headers.get("PRIVATE-TOKEN")}) + "\n")
     if mode == "reset":
         raise requests.exceptions.ConnectionError("('Connection aborted.', ConnectionResetError(54, 'Connection reset by peer'))")
     if mode == "timeout":
@@ -452,6 +458,22 @@ def _cell_id() -> str:
     base = m.group(1) if m else cur
     params = cur[cur.find("[") + 1:-1] if "[" in cur else ""
     return base + ("-" + params if params else "")
+
+
+def r14_key(e: dict) -> tuple:
+    """R14 differential key (QL/regent 18:00): (event, host, path, protocol); ts and other noise dropped."""
+    ev = e.get("event")
+    if ev == "gh":
+        return ("gh-auth-token", (e.get("command") or [None])[-1], None, None)
+    return (ev, e.get("host"), e.get("path"), e.get("protocol"))
+
+
+def r14_excess(fault_events: list[dict], base_events: list[dict]) -> list[tuple]:
+    """Multiset difference with counts: every resolution beyond the no-fault baseline (a duplicate counts)."""
+    from collections import Counter
+
+    extra = Counter(r14_key(e) for e in fault_events) - Counter(r14_key(e) for e in base_events)
+    return sorted(extra.elements(), key=str)
 
 
 PENDING_EVIDENCE: list[dict] = []  # flushed by conftest at test teardown

@@ -15,7 +15,7 @@ import pytest
 
 import os
 
-from rt5552_harness import ENV_TOKEN, GH_TOKEN, Repo, Scenario
+from rt5552_harness import ENV_TOKEN, GH_TOKEN, Repo, Scenario, r14_excess
 
 CRED_RULE = os.environ.get("CRED_RULE", "reuse")  # regent 15:44
 
@@ -166,7 +166,7 @@ def test_GA(tmp_path, host_key, transport, kind, fault):
                 msgs.append("null row written")
     if fault != "200":
         _b, base, _ = _run(tmp_path / "base", host_key, transport, kind, "200")
-        extra = [e for e in _creds(res) if _creds(res).count(e) > _creds(base).count(e)]
+        extra = r14_excess(res.cred_events(), base.cred_events())
         if extra:
             msgs.append(f"R14: credential events beyond the no-fault baseline: {extra}")
         # 429: the post-throttle credential rule is enforced by the conftest gate (CRED_RULE)
@@ -277,7 +277,7 @@ def test_GA_global_ls_remote_count(tmp_path, host):
         msgs.append("exit 0 with rows lacking resolved_commit")
     if first.rc not in (0, 1):
         msgs.append(f"exit {first.rc}")
-    if t2:
+    if t2 and first.rc == 0:  # a failed first run wrote no lock, so its rerun is not a no-op (QL 18:2x)
         msgs.append(f"no-op rerun ran {t2} ls-remote: {c2}")
     if host.startswith("gitlab2f") and t1 != 1:
         msgs.append(f"expected exactly 1 ls-remote process for {x}, saw {t1}")
@@ -598,3 +598,19 @@ def test_GA_thread_memo_key_separates_transport(tmp_path, variant):
             f"{failing} locked {by.get(failing)} though its own transport's listing failed (memo crossed transports)"
     assert not (res.rc == 0 and res.remote_null_rows()), "exit 0 with a null row"
     assert not res.leaked()
+
+
+def test_R14_negative_control_single_extra_fill(tmp_path):
+    """The re-keyed R14 oracle (multiset, ts dropped) still goes RED on ONE injected extra fill, and stays GREEN
+    on events that differ only in ts."""
+    s = Scenario(tmp_path, [Repo("grp/rules", FILES)])
+    s.manifest(["gitlab.com/grp/rules/instructions/x.instructions.md"])
+    base = s.run(INSTALL, tokens=True, auth_ok=False, gitlab_hosts=("gitlab.com",), git_hosts=GIT_HOSTS)
+    ev = base.cred_events()
+    fill = {"event": "credential-fill", "host": "gitlab.com", "path": "grp/rules.git", "protocol": "https", "ts": 1.0}
+    shifted = [dict(e, ts=(e.get("ts") or 0) + 99) for e in ev]
+    print("EVIDENCE " + json.dumps({"cell": "R14neg", "baseline_events": len(ev)}))
+    assert r14_excess(shifted, ev) == [], "ts-only differences must not count as excess"
+    assert len(r14_excess(ev + [fill], ev)) == 1, "one injected extra fill must be RED"
+    if ev:
+        assert len(r14_excess(ev + [dict(ev[0], ts=123.0)], ev)) == 1, "a duplicated fill (ts differs) must be RED"

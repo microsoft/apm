@@ -81,7 +81,7 @@ def test_C54_ghe_throttle_recovers_via_ls_remote(tmp_path, host_key, mode):
         msgs.append(f"exit {thr.rc}")
     if thr.remote_null_rows():
         msgs.append("null resolved_commit row")
-    extra = [e for e in _creds(thr) if _creds(thr).count(e) > _creds(ctrl).count(e)]
+    extra = __import__('rt5552_harness').r14_excess(thr.cred_events(), ctrl.cred_events())
     if extra:
         msgs.append(f"credential beyond the no-throttle baseline: {extra}")
     if thr.leaked():
