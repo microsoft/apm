@@ -16,6 +16,7 @@ from apm_cli.integration import write_seam
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
+    first_symlink_component,
     has_symlink_component,
     open_regular_file,
     validate_path_segments,
@@ -80,6 +81,19 @@ def user_link_target(json_path: Path, root: Path | None, *, user_scope: bool) ->
         return json_path
 
 
+def named_link(path: Path, shown: str) -> str:
+    """*shown*, followed by `` -> <target>`` when *path* is a link (printable ASCII).
+
+    A link refusal names both the link and where it points (#5587, #5578).
+    """
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    try:
+        return printable_ascii_text(f"{shown} -> {os.readlink(path)}")
+    except OSError:
+        return printable_ascii_text(shown)
+
+
 def merge_config_target(json_path: Path, *, user_scope: bool) -> Path:
     """The file merge reads and writes for *json_path* (#5578).
 
@@ -98,13 +112,7 @@ def merge_config_target(json_path: Path, *, user_scope: bool) -> Path:
     except (OSError, RuntimeError):
         usable = False
     if not usable:
-        from apm_cli.utils.diagnostics import printable_ascii_text
-
-        try:
-            pointer = os.readlink(json_path)
-        except OSError:
-            pointer = "?"
-        shown = printable_ascii_text(f"{json_path.parent.name}/{json_path.name} -> {pointer}")
+        shown = named_link(json_path, f"{json_path.parent.name}/{json_path.name}")
         raise PathTraversalError(
             f"Refusing to merge hooks through a linked config that is not a regular file: "
             f"{shown}. Point the link at a regular file or remove it, then retry."
@@ -222,8 +230,13 @@ def read_merged_hook_config(json_path: Path, project_root: Path, *, user_scope: 
     entries are never merged into (or read from) a file outside the project.
     """
     if not user_scope and has_symlink_component(project_root, json_path):
+        link = first_symlink_component(project_root, json_path) or json_path
+        try:
+            shown = link.relative_to(project_root).as_posix()
+        except ValueError:
+            shown = link.name
         raise PathTraversalError(
-            f"Refusing to merge hooks through a symlinked config file: {json_path.name}. "
+            f"Refusing to merge hooks through a symlinked config file: {named_link(link, shown)}. "
             "Replace the symlink with a regular file or remove it, then retry."
         )
     if not json_path.exists():
