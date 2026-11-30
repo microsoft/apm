@@ -703,6 +703,14 @@ def _install_bundle(project: Path, bundle: Path):
     return CliRunner().invoke(cli, ["install", str(bundle), "--target", "antigravity"])
 
 
+def _audit_ci(project: Path):
+    from click.testing import CliRunner
+
+    from apm_cli.cli import cli
+
+    return CliRunner().invoke(cli, ["audit", "--ci"])
+
+
 def _agy_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     project = tmp_path / "project"
     (project / ".agents").mkdir(parents=True)
@@ -727,6 +735,10 @@ def test_antigravity_all_unmappable_fresh_install_writes_no_hooks_json(
     assert notices[0].lstrip().startswith("[!] "), notices
     assert "contributed no entries" not in result.output
     assert not (project / ".agents" / "hooks.json").exists()
+    # No script of a refused entry is deployed or claimed, so ownership stays whole.
+    assert not (project / ".agents" / "hooks" / "agy-bundle").exists()
+    audit = _audit_ci(project)
+    assert audit.exit_code == 0, audit.output
 
 
 def test_antigravity_all_unmappable_keeps_user_hooks_json_bytes(
@@ -761,6 +773,10 @@ def test_antigravity_reinstall_with_all_entries_unmappable_retires_the_package_g
 
     assert second.exit_code == 0, second.output
     assert json.loads(hooks_json.read_bytes()) == {"mine": {"Stop": []}}
+    # The v1 script is retired with its lock claim, as when a bundle stops shipping hooks.
+    assert not (project / ".agents" / "hooks" / "agy-bundle").exists()
+    audit = _audit_ci(project)
+    assert audit.exit_code == 0, audit.output
 
 
 def test_antigravity_authored_path_after_a_rewritten_one_is_deployed(tmp_path: Path) -> None:

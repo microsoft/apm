@@ -154,6 +154,7 @@ def integrate_local_bundle_hooks(
         from .local_bundle_hook_trust import retire_merged_bundle_entries
 
         retire_merged_bundle_entries(project_root, targets, slug)
+        registered = 0
         for outcome in _integrate_hook_targets(
             integrator,
             hook_targets,
@@ -168,6 +169,7 @@ def integrate_local_bundle_hooks(
             scope=scope,
         ):
             result.hook_files += outcome.files_integrated
+            registered += outcome.hooks_registered
             for target_path in outcome.target_paths:
                 dest = Path(target_path)
                 record = _record_path(dest, project_root, user_scope=user_scope)
@@ -180,6 +182,10 @@ def integrate_local_bundle_hooks(
             for path in integrator.take_rendered_writes()
         }
         result.written = [record for record in result.scripts if record in written]
+    if not registered and not result.scripts:
+        # Every entry was refused (#5551 R63): retire the scripts and lock claims an
+        # earlier version deployed, as when a bundle stops shipping hooks.
+        _retire_bundle_hooks(project_root, targets, slug, scope=scope, diagnostics=diagnostics)
     if result.hook_files and logger is not None:
         logger.verbose_detail(f"Registered {result.hook_files} hook file(s) from bundle '{slug}'")
     return result

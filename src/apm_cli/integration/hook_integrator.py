@@ -1338,8 +1338,7 @@ class HookIntegrator(BaseIntegrator):
             reverse_map: dict[str, set[str]] = {}
             for source_name, norm_name in event_map.items():
                 reverse_map.setdefault(norm_name, set()).add(source_name)
-            entries_appended_for_file = False
-            refused = False  # Antigravity entries skipped with a warning (R63)
+            entries_appended_for_file = refused = False  # refused: Antigravity skips (R63)
             file_event_entries: dict = {}
             for raw_event_name, entries in hooks.items():
                 if not isinstance(entries, list) or not entries:
@@ -1473,7 +1472,9 @@ class HookIntegrator(BaseIntegrator):
                         file_event_entries,
                     )
                 )
-            elif not refused:
+            elif refused:
+                continue  # R63: nothing from this file deploys, so none of its scripts do
+            else:
                 _warn_empty(hook_file, config.target_key, _log)
 
             copy_result = copy_deployed_hook_bundle(
@@ -1522,9 +1523,7 @@ class HookIntegrator(BaseIntegrator):
 
         # Cursor's strict config must not be observable half-written by its watcher.
         changed = False
-        if config.target_key != "antigravity" or not settle_reserved_container(
-            json_config, container, disk_config
-        ):
+        if not settle_reserved_container(config.target_key, json_config, container, disk_config):
             rendered = json.dumps(json_config, indent=2) + "\n"
             with provenance.recorded_install_write(json_path, project_root, user_scope):
                 changed = self.write_text_if_changed(

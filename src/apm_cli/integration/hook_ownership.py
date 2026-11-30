@@ -132,13 +132,15 @@ def read_merged_hook_config(json_path: Path, project_root: Path, *, user_scope: 
         return {}
 
 
-def settle_reserved_container(config: dict, container: str, original: dict) -> bool:
+def settle_reserved_container(target: str, config: dict, container: str, original: dict) -> bool:
     """Prune empty event lists and an empty APM-reserved *container* (#5551 R63).
 
-    Return True when the result equals *original*, so the caller writes nothing:
-    an install whose every Antigravity entry was refused neither creates
-    ``.agents/hooks.json`` nor re-serializes a user's existing file.
+    Antigravity only: return True when the result equals *original*, so the
+    caller writes nothing. An install whose every Antigravity entry was refused
+    neither creates ``.agents/hooks.json`` nor re-serializes a user's file.
     """
+    if target != "antigravity":
+        return False
     hooks = config.get(container)
     if isinstance(hooks, dict):
         for event in [name for name, entries in hooks.items() if entries == []]:
