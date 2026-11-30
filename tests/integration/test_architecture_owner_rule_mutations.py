@@ -3561,6 +3561,16 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A registry update download skips the locked-hash check for an unchanged version.",
     ),
     MutationCase(
+        guard_id="install-deployment-user-config-parse-routing",
+        rule_id="install-deployment-user-config-parse-routing",
+        path="src/apm_cli/integration/hook_ownership.py",
+        old="    return parse_user_json(text, json_path, shown=shown, require_object=True)\n",
+        new=(
+            "    try:\n        return json.loads(text)\n    except ValueError:\n        return {}\n"
+        ),
+        intent="An unparseable merged hook config reads as empty and is overwritten.",
+    ),
+    MutationCase(
         guard_id="marketplace-catalog-origin-fetch-pin",
         rule_id="marketplace-integrations-catalog-origin",
         path="src/apm_cli/marketplace/client.py",

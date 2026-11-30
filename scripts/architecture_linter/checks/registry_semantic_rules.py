@@ -251,6 +251,37 @@ _MCP_NATIVE_COMPARISON_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] =
 )
 _MCP_RUNTIME_NAME_GATE = r"""\{\s*["']claude["']\s*,\s*["']codex["']\s*\}"""
 
+# Every merge and cleanup reader of a user-owned hook or MCP config parses
+# through integration/user_config_reader.py, which refuses an unparseable file
+# by name instead of reading it as empty (#5596).
+_USER_CONFIG_PARSE_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    (
+        "src/apm_cli/integration/hook_ownership.py",
+        "read_merged_hook_config",
+        ("return parse_user_json(text, json_path, shown=shown, require_object=True)",),
+    ),
+    (
+        "src/apm_cli/integration/hook_ownership.py",
+        "read_hook_object",
+        ("return parse_user_json(text, path, shown=shown, require_object=True)",),
+    ),
+    (
+        "src/apm_cli/integration/hook_cursor_preflight.py",
+        "_read_config",
+        ("data = parse_user_json(text, path, shown=shown, require_object=True)",),
+    ),
+    (
+        "src/apm_cli/adapters/client/base.py",
+        "MCPClientAdapter._parse_json_config_for_update",
+        ("config = parse_mcp_json_or_warn(raw, config_path, root)",),
+    ),
+    (
+        "src/apm_cli/adapters/client/codex.py",
+        "CodexClientAdapter.get_current_config",
+        ("return parse_user_toml(text, path, shown=shown, tables=('mcp_servers',))",),
+    ),
+)
+
 _DRIFT_OWNER = "src/apm_cli/install/drift.py"
 _DRIFT_CLAIMS_OWNER = "src/apm_cli/install/drift_claims.py"
 _DRIFT_CLASSIFICATION_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
@@ -582,6 +613,16 @@ def _check_mcp_native_comparison(provider: FactsProvider) -> Iterable[Violation]
         )
     )
     return findings
+
+
+def _check_user_config_parse_routing(provider: FactsProvider) -> Iterable[Violation]:
+    """User-owned hook and MCP configs parse through the refusal owner (#5596)."""
+    rule_id = "install-deployment-user-config-parse-routing"
+    paths = tuple(dict.fromkeys(path for path, _, _ in _USER_CONFIG_PARSE_CONTRACTS))
+    _, failures = _read_required(provider, rule_id, paths)
+    if failures:
+        return failures
+    return list(_function_contract_violations(provider, rule_id, _USER_CONFIG_PARSE_CONTRACTS))
 
 
 def _check_drift_unmanaged_classification(provider: FactsProvider) -> Iterable[Violation]:
@@ -927,6 +968,13 @@ RULES: tuple[Rule, ...] = (
         guard_ids=("install-deployment-mcp-native-comparison",),
         description="Same-name MCP connections must be compared through native_comparison_clients.",
         check=_check_mcp_native_comparison,
+    ),
+    Rule(
+        id="install-deployment-user-config-parse-routing",
+        group=GROUP,
+        guard_ids=("install-deployment-user-config-parse-routing",),
+        description="User-owned hook and MCP configs must parse through user_config_reader.",
+        check=_check_user_config_parse_routing,
     ),
     Rule(
         id="install-deployment-drift-claim-classification",

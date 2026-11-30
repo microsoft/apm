@@ -30,7 +30,11 @@ def _read_config(path: Path, root: Path) -> dict[str, Any]:
     """Read existing config without following links or replacing malformed content."""
     ensure_path_within(path, root)
     if has_symlink_component(root, path):
-        raise HookContractError("hook configuration must not be a symlink")
+        raise HookConfigRefusal(
+            "Refusing to merge hooks through a symlinked config file: "
+            f"{printable_ascii_text(str(path))}. Replace the symlink with a regular file "
+            "or remove it, then retry"
+        )
     if not path.exists():
         return {}
     from apm_cli.integration.user_config_reader import (

@@ -18,6 +18,7 @@ CONFIG={trailing-comma,bom,toml-error}.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -488,3 +489,59 @@ def test_dropped_target_cleanup_refuses_an_unparseable_hook_config(
     assert result.returncode == 1, text
     assert "Refusing to change .claude/settings.json: it is not valid JSON (line" in text, text
     assert settings.read_text(encoding="utf-8") == broken
+
+
+def _user_hook_world(tmp_path: Path, apm_binary_path: Path, target: str) -> ReplayWorld:
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    package = world.isolated.package_root / "h"
+    write(package / "apm.yml", "name: h\nversion: 1.0.0\n")
+    write(package / ".apm" / "hooks" / "h.json", json.dumps({"hooks": {"PreToolUse": [_HOOK]}}))
+    dump_yaml(
+        {
+            "name": "user",
+            "version": "1.0.0",
+            "targets": [target],
+            "dependencies": {"apm": [str(package)]},
+            "executables": {"allow": {str(package): {"hooks": True}}},
+        },
+        world.isolated.config_root / "apm.yml",
+    )
+    root = KNOWN_TARGETS[target].for_scope(user_scope=True).root_dir
+    (world.isolated.home / root).mkdir(parents=True, exist_ok=True)
+    return world
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+@pytest.mark.parametrize("kind", ["project-config", "user-config", "user-sidecar"])
+def test_cursor_preflight_link_policy(tmp_path: Path, apm_binary_path: Path, kind: str) -> None:
+    """Cursor preflight: a project link is refused, a -g user link is read through, and
+    APM's own sidecar is never followed (#5596)."""
+    if kind == "project-config":
+        world = _hook_world(tmp_path, apm_binary_path, "cursor")
+        base, argv = world.project, ("install",)
+    else:
+        world = _user_hook_world(tmp_path, apm_binary_path, "cursor")
+        base, argv = world.isolated.home, ("install", "-g")
+    dotfiles = world.isolated.work_root / "dotfiles"
+    dotfiles.mkdir()
+    name = "apm-hooks.json" if kind == "user-sidecar" else "hooks.json"
+    target = dotfiles / name
+    body = '{"version": 1, "hooks": {}}\n' if name == "hooks.json" else "{}\n"
+    target.write_text(body, encoding="utf-8")
+    link = base / ".cursor" / name
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target)
+
+    result = world.apm(*argv, cwd=base, expect=None)
+
+    text = _text(result)
+    assert link.is_symlink() and os.readlink(link) == str(target), text
+    assert "Traceback" not in text, text
+    if kind == "user-config":
+        # A user-owned -g link is written through: the hook lands in its target.
+        assert result.returncode == 0, text
+        assert "echo h" in target.read_text(encoding="utf-8")
+    else:
+        assert result.returncode == 1, text
+        assert name in text, text
+        assert target.read_text(encoding="utf-8") == body
