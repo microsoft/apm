@@ -254,11 +254,18 @@ def changes(before: Mapping[str, tuple], after: Mapping[str, tuple]) -> list[str
 
 
 OPT_OUT = "APM_REAL_HOME_GUARD"
+# tests/conftest.py drops CI after importing this module; keep the runner's value.
+_CI_AT_IMPORT = os.environ.get("CI", "")
+
+
+def _on_ci() -> bool:
+    values = (os.environ.get("GITHUB_ACTIONS", ""), os.environ.get("CI", ""), _CI_AT_IMPORT)
+    return any(value.strip().lower() not in ("", "0", "false") for value in values)
 
 
 def opted_out(config: pytest.Config | None = None) -> bool:
-    """``APM_REAL_HOME_GUARD=0`` turns the guard off for a local run; CI ignores it."""
-    if os.environ.get(OPT_OUT) != "0" or os.environ.get("GITHUB_ACTIONS") == "true":
+    """``APM_REAL_HOME_GUARD=0`` turns the guard off for a local run; any CI ignores it."""
+    if os.environ.get(OPT_OUT) != "0" or _on_ci():
         return False
     if config is not None and not getattr(config, "_apm_real_home_opt_out_said", False):
         config._apm_real_home_opt_out_said = True

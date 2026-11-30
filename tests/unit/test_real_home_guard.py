@@ -194,10 +194,19 @@ def test_leaks():
 """
 
 
+def _local_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No CI marker at all: neither in the environment nor captured at import."""
+    from tests.utils import real_home_guard
+
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setattr(real_home_guard, "_CI_AT_IMPORT", "")
+
+
 def test_the_local_opt_out_turns_the_guard_off(pytester, tmp_path, monkeypatch) -> None:
     home = _fake_home(tmp_path)
+    _local_run(monkeypatch)
     monkeypatch.setenv("APM_REAL_HOME_GUARD", "0")
-    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
 
     result = _run_inner(pytester, home, _LEAK)
 
@@ -206,10 +215,14 @@ def test_the_local_opt_out_turns_the_guard_off(pytester, tmp_path, monkeypatch) 
     result.stdout.fnmatch_lines(["*real-home guard disabled by APM_REAL_HOME_GUARD=0*"])
 
 
-def test_ci_ignores_the_opt_out(pytester, tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("variable", "value"), [("GITHUB_ACTIONS", "true"), ("CI", "true"), ("CI", "1")]
+)
+def test_ci_ignores_the_opt_out(pytester, tmp_path, monkeypatch, variable, value) -> None:
     home = _fake_home(tmp_path)
+    _local_run(monkeypatch)
     monkeypatch.setenv("APM_REAL_HOME_GUARD", "0")
-    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv(variable, value)
 
     result = _run_inner(pytester, home, _LEAK)
 
