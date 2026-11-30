@@ -59,9 +59,9 @@ def publish_target(path: Path) -> Path:
     """The file an atomic write to *path* replaces (#5578).
 
     A user-scope (``-g``) command writes through a link the user owns at or
-    below a harness root, the Claude profile config, or APM's own ``-g``
-    manifest and lockfile (the roots ``user_scope_link_policy`` enters): the
-    staged file replaces the link's regular-file target and the link stays.
+    below a harness root or the Claude profile config (the roots
+    ``user_scope_link_policy`` enters): the staged file replaces the link's
+    regular-file target and the link stays. APM's own state is never a root.
     Any other link a ``-g`` write meets is refused and named, never replaced.
     Outside ``-g`` the path is returned unchanged; callers keep their refusal.
     """

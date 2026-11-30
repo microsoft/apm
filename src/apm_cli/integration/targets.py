@@ -1589,15 +1589,12 @@ def user_scope_link_policy(user_scope: bool) -> AbstractContextManager[None]:
 
 
 def _user_files_outside_roots() -> list[Path]:
-    """-g files no harness root holds: ``~/.claude.json`` and APM's own manifest and lockfile."""
-    from apm_cli.adapters.client.claude import ClaudeClientAdapter
-    from apm_cli.core.scope import get_apm_home, manifest_file
-    from apm_cli.deps.lockfile import get_lockfile_path
-
-    apm_home = get_apm_home()
-    files = [manifest_file(apm_home), get_lockfile_path(apm_home)]
+    """Harness configs no harness root holds (``~/.claude.json``); APM's own state never (R105)."""
     from contextlib import suppress
 
+    from apm_cli.adapters.client.claude import ClaudeClientAdapter
+
+    files: list[Path] = []
     with suppress(PathTraversalError):
         files.append(ClaudeClientAdapter.resolve_user_claude_unresolved_path())
     return files

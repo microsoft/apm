@@ -247,9 +247,29 @@ def test_project_scope_mcp_cleanup_refuses_a_linked_config(
     )
 
 
-@pytest.mark.parametrize("target", sorted(_USER_CONFIGS))
+def _linked_harness_dir(home: Path, relative: str, content: str) -> tuple[Path, Path, str]:
+    """A dotfiles-linked harness root (``~/.cursor``) holding the config *relative* names."""
+    harness = Path(relative).parts[0]
+    real_dir = home / "dotfiles" / harness.lstrip(".")
+    real_dir.mkdir(parents=True)
+    real = real_dir.joinpath(*Path(relative).parts[1:])
+    real.parent.mkdir(parents=True, exist_ok=True)
+    real.write_text(content, encoding="utf-8")
+    link = home / harness
+    os.symlink(real_dir, link, target_is_directory=True)
+    return link, real, os.readlink(link)
+
+
+# A linked harness directory holds the config; ~/.claude.json sits in no harness dir.
+_LINK_KINDS = [
+    *((target, "config-file") for target in sorted(_USER_CONFIGS)),
+    *((target, "harness-dir") for target in sorted(_USER_CONFIGS) if target != "claude"),
+]
+
+
+@pytest.mark.parametrize(("target", "link_kind"), _LINK_KINDS)
 def test_user_scope_mcp_cleanup_that_empties_a_linked_config_keeps_it(
-    tmp_path: Path, apm_binary_path: Path, target: str
+    tmp_path: Path, apm_binary_path: Path, target: str, link_kind: str
 ) -> None:
     """Removing APM's last server through a link leaves a valid file and the link (S113)."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
@@ -258,7 +278,8 @@ def test_user_scope_mcp_cleanup_that_empties_a_linked_config_keeps_it(
     _mcp_package(package, [_KEEP])
     _package_manifest(user_dir, target, package)
     seed = 'model = "x"\n' if target == "codex" else json.dumps({"personal": {"theme": "mine"}})
-    link, real, pointer = _linked_config(home, _USER_CONFIGS[target][0], seed + "\n")
+    linker = _linked_config if link_kind == "config-file" else _linked_harness_dir
+    link, real, pointer = linker(home, _USER_CONFIGS[target][0], seed + "\n")
     world.apm("install", "-g", "--trust-transitive-mcp", cwd=home)
     assert _KEEP in real.read_text(encoding="utf-8")
 

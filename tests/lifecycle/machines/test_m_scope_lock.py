@@ -4,11 +4,8 @@ PROMISE: P-OWN-lockfile-generator-compatibility -- a lockfile a newer APM wrote
 in a format this APM reads blocks no command: writers and certifiers run with
 their normal exit code and every command prints one ``[!]`` line on stderr
 (#5549; source: src/apm_cli/deps/lockfile_generator.py).
-PROMISE: P-OWN-read-only-lockfile-path -- APM never writes a project lockfile
-through a symbolic link (source: src/apm_cli/deps/lockfile.py
-ensure_lockfile_writable). PROMISE: P-LAW-links.scope_policy -- at user scope a
-``~/.apm/apm.lock.yaml`` link the user owns to a regular file is written through
-and stays a link (R99, #5578): there the symlinked lock runs like a good one.
+PROMISE: P-OWN-read-only-lockfile-path -- APM never writes a lockfile through a
+symbolic link (source: src/apm_cli/deps/lockfile.py ensure_lockfile_writable).
 PROMISE: P-INV-I5 / P-INV-I7 -- a refused command (corrupt or symlinked lockfile)
 leaves every byte unchanged.
 CELL: OP x SCOPE x LOCK (the T4 triples, ``T4_CELLS``).
@@ -74,7 +71,6 @@ pytestmark = [
         "P-OWN-lockfile-generator-compatibility",
         "P-OWN-read-only-lockfile-path",
         "P-LAW-transaction.failed_command_preserves_state",
-        "P-LAW-links.scope_policy",
     ),
 ]
 
@@ -145,10 +141,6 @@ class ScopeLockMachine(MachineBase):
 
     # -- helpers ---------------------------------------------------------------
 
-    def written_through(self) -> bool:
-        """R99: at user scope a linked lockfile is the user's own and is written through."""
-        return self.lock_state == "symlink" and self.bench.scope == "user"
-
     def _args(self, op: str) -> tuple[str, ...]:
         if op in ("add", "remove"):
             verb = "install" if op == "add" else "uninstall"
@@ -158,7 +150,7 @@ class ScopeLockMachine(MachineBase):
     def exits(self, op: str) -> frozenset[int]:
         """Exit codes the model allows for *op* in the current lock state."""
         present = TOGGLE in self.model.declared
-        if self.lock_state in ("consistent", "newer") or self.written_through():
+        if self.lock_state in ("consistent", "newer"):
             return frozenset({1}) if op == "remove" and not present else frozenset({0})
         if op in WRITERS:
             if (
@@ -180,7 +172,7 @@ class ScopeLockMachine(MachineBase):
         self.current = op
         if self.lock_state == "newer":
             self.stamp_newer_again()
-        bad = self.lock_state in REFUSED_LOCKS and not self.written_through()
+        bad = self.lock_state in REFUSED_LOCKS
         read_only = bad or op in READERS
         requested = self._requested(op)
         present = TOGGLE in self.model.declared
@@ -219,11 +211,7 @@ class ScopeLockMachine(MachineBase):
 
     def credit(self, cell: str, step: Step, bad: bool) -> None:
         """Credit the T4 cell: a bad lockfile leaves every durable byte unchanged."""
-        if bad or self.current in READERS:
-            unchanged = self.durable()
-        else:
-            # A written-through lock lands in its link's target, outside the scope root.
-            unchanged = {"project": ("*",)} if self.written_through() else {"outside": ("*",)}
+        unchanged = self.durable() if bad or self.current in READERS else {"outside": ("*",)}
         check_obligation(
             cell,
             strength="e2e-evidence",
@@ -314,11 +302,6 @@ class ScopeLockMachine(MachineBase):
             self.model = self.model.with_lock("consistent")
             return
 
-        written_through = self.written_through()
-        if written_through:
-            # Commands wrote through the link: keep what they wrote, as a regular file.
-            good = path.read_bytes()
-
         def change() -> None:
             path.unlink()
             path.write_bytes(good)
@@ -327,7 +310,7 @@ class ScopeLockMachine(MachineBase):
 
         self.edit("lock-repair", change)
         self.lock_state = "consistent"
-        self.converged = self.converged if written_through else self.good_converged
+        self.converged = self.good_converged
         self.model = self.model.with_lock("consistent")
 
     @rule(op=st.sampled_from(MUTATING))
