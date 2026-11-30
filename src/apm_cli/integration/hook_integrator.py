@@ -1515,8 +1515,8 @@ class HookIntegrator(BaseIntegrator):
         drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)
         canonical_hook_order(json_config[container])
         name_merge_kept_entries(  # an unproven kept entry is named once (#5642)
-            json_config[container], sidecar_data, sidecar_path, source_marker, package_name,
-            f"{root_dir}/{config.config_filename}", diagnostics,
+            json_config[container], sidecar_data, sidecar_path, owned_markers, package_name,
+            config, root_dir, managed_files, diagnostics,
         )  # fmt: skip
         # Shared configs are cleaned by ownership, never file-level deletion.
         write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)

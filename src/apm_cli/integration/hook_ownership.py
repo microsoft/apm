@@ -1542,61 +1542,37 @@ def name_merge_kept_entries(
     hooks: dict,
     sidecar: dict,
     sidecar_path: Path,
-    marker: str,
-    owner: str,
-    shown: str,
+    markers: set[str],
+    name: str,
+    config,
+    root_dir: str,
+    managed_files,
     diagnostics,
 ) -> None:
-    """Name each entry a merge kept that may be *owner*'s but has no record (#5642).
+    """Name each unproven entry an install or update merge kept (#5642, R94 S4).
 
-    With a record of the package in ``apm-hooks.json``, an edited entry is
-    already named by the retirement owner. With none (the sidecar is
-    missing, unreadable or recreated without the package), install and
-    update keep every unmarked entry; through :func:`kept_unproven_entries`
-    (the one identity rule), the package's entries this merge just wrote
-    stand in for its records, and each kept candidate is named once with a
-    ``[!]`` line instead of a logger-only warning.
+    Install and update keep every unmarked entry. Like the drop path
+    (:func:`retire_unshipped_hooks`), only an entry still running the
+    package's former script, under a scripts directory its last install
+    deployed, is named: once per run, with a ``[!]`` line, never a
+    logger-only warning. A user's own entry in the same slot, or a sibling
+    package's, runs no script of this package and is not named.
     """
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+
     if diagnostics is None or not isinstance(hooks, dict):
         return
-    if any(
-        _owned_entry(record) and record["_apm_source"] == marker
-        for entries in sidecar.values()
-        if isinstance(entries, list)
-        for record in entries
-    ):
+    scripts = f"{hook_scripts_parent(config.target_key, root_dir)}{name}/"
+    if scripts not in _hook_script_claims(managed_files):
         return
-    current = {
-        event: [e for e in entries if isinstance(e, dict) and e.get("_apm_source") == marker]
-        for event, entries in hooks.items()
-        if isinstance(entries, list)
-    }
-    kept = kept_unproven_entries(hooks, current, {marker})
-    state = _record_state(sidecar_path, sidecar, bool(sidecar_path.exists() and not sidecar))
-    for line in _merge_unrecorded_notice(kept, owner, shown, sidecar_path, state):
-        diagnostics.warn(line, package=owner)
-
-
-def _merge_unrecorded_notice(
-    kept: list, owner: str, shown: str, sidecar_path: Path, state: str
-) -> list[str]:
-    """One neutral line per kept entry in the slot of *owner*'s current entry (no record)."""
-    from apm_cli.core.remediation import kept_note
-    from apm_cli.utils.diagnostics import printable_ascii_text
-
-    lines = []
-    for event, entry in kept:
-        matcher = entry.get("matcher") if isinstance(entry.get("matcher"), str) else "(no matcher)"
-        slot = printable_ascii_text(f"{owner}'s {event}/{matcher}")
-        lines.append(
-            kept_note(
-                f"a hook entry in {shown} in the slot of {slot} entry"
-                f"{_commands_suffix([(event, entry)])}",
-                f"{sidecar_path.parent.name}/{sidecar_path.name} {state}, so APM cannot "
-                "prove it wrote this entry and no longer manages it",
-            )
-        )
-    return list(dict.fromkeys(lines))
+    kept = kept_unproven_entries(hooks, {}, markers, (scripts,))
+    if not kept:
+        return
+    unreadable = bool(sidecar_path.exists() and not sidecar)
+    state = _record_state(sidecar_path, sidecar, unreadable)
+    shown = f"{root_dir}/{config.config_filename}"
+    for line in _unrecorded_notice(kept, name, shown, root_dir, state):
+        diagnostics.warn(line, package=name)
 
 
 def _claimed_packages(files, parent: str) -> set[str]:
