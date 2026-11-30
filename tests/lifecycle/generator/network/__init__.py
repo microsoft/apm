@@ -97,11 +97,15 @@ def net_prepare(row: Any, ctx: Any) -> Contribution:
         arrange=arrange,
         arm=arm,
         disarm=disarm,
+        # A rerun update after the branch moved legitimately takes the newer head.
+        i2=not (op == "update" and cell["REFMOVE"] == "advance-between-resolve-and-fetch"),
     )
 
 
-def net_check(row: Any, ctx: Any, before: Any, after: Any, result: Any) -> list[str]:
-    del before, after  # the executor's R93/I2 oracles own the full-state diff
+def net_check(
+    row: Any, ctx: Any, before: Any, after: Any, result: Any, effective: Any = None
+) -> list[str]:
+    del before, after, effective  # the executor's R93/I2 oracles own the full-state diff
     return oracles.check(row, ctx, result)
 
 
