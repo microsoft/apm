@@ -55,6 +55,39 @@ def umask_file_mode(path: Path) -> int | None:
             os.unlink(probe)
 
 
+def _user_owned_home_link(path: Path) -> bool:
+    try:
+        owned = os.lstat(path).st_uid == os.getuid()
+    except (AttributeError, OSError):
+        return False
+    return owned and Path(os.path.abspath(path)).is_relative_to(Path.home())
+
+
+def publish_target(path: Path) -> Path:
+    """The file an atomic write to *path* replaces (#5578).
+
+    A user-scope (``-g``) command writes through a link the user owns under
+    HOME, such as a dotfiles-managed ``~/.cursor/mcp.json``: the staged file
+    replaces the link's target and the link stays. A link that does not
+    resolve to a regular file is refused rather than replaced. Every other
+    path, including any link at project scope, is returned unchanged; callers
+    there keep their own refusal.
+    """
+    if not path.is_symlink():
+        return path
+    from apm_cli.utils.path_security import user_link_policy_active
+
+    if not user_link_policy_active() or not _user_owned_home_link(path):
+        return path
+    resolved = Path(os.path.realpath(path))
+    if not resolved.is_file() or resolved.is_symlink():
+        raise OSError(
+            f"Refusing to replace the link {path}: it does not resolve to a regular file. "
+            "Point it at a file or remove it, then retry."
+        )
+    return resolved
+
+
 def _replace_atomic_file(source: str, destination: Path) -> None:
     """Replace one atomic temp file, with a narrow installed-binary test seam."""
     if os.environ.get("APM_TEST_FAIL_LOCK_REPLACE") == "1" and destination.name == "apm.lock.yaml":
@@ -77,7 +110,9 @@ def atomic_copy(source: Path, destination: Path, *, metadata: bool = True) -> Pa
     through the link. On failure the temp file is removed (made writable
     first, for Windows) and the destination is untouched.
     """
-    target = Path(os.path.realpath(destination)) if destination.is_symlink() else destination
+    target = publish_target(destination)
+    if target.is_symlink():
+        target = Path(os.path.realpath(destination))
     source_stat = os.stat(source)
     if metadata:
         mode: int | None = stat.S_IMODE(source_stat.st_mode)
@@ -209,6 +244,7 @@ def atomic_write_text(
     On any failure, the temp file is removed and the original target
     file (if any) remains untouched.
     """
+    path = publish_target(path)
     existed = path.exists()
     existing_mode = stat.S_IMODE(path.stat().st_mode) if existed else None
     _validate_temp_name_fragment(temp_prefix, "temp_prefix")

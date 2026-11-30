@@ -66,6 +66,11 @@ def following_user_links(roots: Iterable[Path]) -> Iterator[None]:
         _USER_LINK_ROOTS.reset(token)
 
 
+def user_link_policy_active() -> bool:
+    """Whether the running command is user scope (``-g``) and writes through user links."""
+    return bool(_USER_LINK_ROOTS.get())
+
+
 def followed_user_link(link: Path) -> bool:
     """Whether *link* is one a user-scope command writes through (#5578).
 
