@@ -140,10 +140,14 @@ _SHAPES = {
     "home": "python3 ~/apm-escape/h.py",
     "wrapper": "sudo nohup python3 /opt/apm-escape/s.py",
     "substitution": 'echo "$(python3 /opt/apm-escape/sub.py)"',
+    "mid-path-parent": "python3 hooks/../../../apm-escape/m.py",
+    "wrapper-value": "sudo -u root python3 /opt/apm-escape/u.py",
+    "escaped-quote": 'echo \\" && python3 /opt/apm-escape/eq.py',
     "keep-plugin-root": f"python3 {_OK}",
     "keep-compound": f"python3 {_OK} | jq . > /tmp/apm-hook.log",
     "keep-data-argument": f"python3 {_OK} /tmp/apm-input.json",
     "keep-quoted-separator": 'echo "ok; /opt/apm-quoted/tool.sh"',
+    "keep-comment": "true # ; /opt/apm-quoted/comment.sh",
 }
 _REFUSED = sum(not cell.startswith("keep-") for cell in _SHAPES)
 

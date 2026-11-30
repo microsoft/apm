@@ -27,7 +27,11 @@ from apm_cli.integration.hook_file_routing import (
     raise_for_legacy_routing,
 )
 from apm_cli.integration.hook_native_formats import require_claude_native_events
-from apm_cli.integration.hook_script_operands import CONTAINED_REFERENCE, outside_script_path
+from apm_cli.integration.hook_script_operands import (
+    CONTAINED_REFERENCE,
+    is_rooted_outside,
+    outside_script_path,
+)
 from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.diagnostics import printable_ascii_text
 from apm_cli.utils.path_security import PathTraversalError, ensure_path_within, is_anchored_path
@@ -175,7 +179,8 @@ def escaping_hook_reference(
     A plugin-root or ``./`` reference escapes through ``..``, a drive anchor or
     a link (containment resolves links); the script a command segment runs
     (an interpreter's operand, or a script file run directly) escapes when it
-    is anchored or home-relative. Every ``&&``, ``||``, ``;``, ``|``, newline,
+    is anchored or home-relative, or when it resolves outside the package from
+    the hook directory and the package root, as a ``./`` reference does. Every ``&&``, ``||``, ``;``, ``|``, newline,
     ``$(...)`` or backtick segment counts. ``None`` means every script path is
     contained. Verdicts are memoized: one install renders each entry once per
     target, and package content does not change while it runs.
@@ -194,7 +199,16 @@ def escaping_hook_reference(
         rel_path = match.group(1)[2:].replace("\\", "/")
         if resolve_relative_hook_script(package_path, hook_file_dir, rel_path) is None:
             return match.group(1)
-    return outside_script_path(remainder)
+
+    def outside(word: str) -> bool:
+        if word == CONTAINED_REFERENCE:
+            return False
+        if is_rooted_outside(word):
+            return True
+        rel_path = word.replace("\\", "/")
+        return resolve_relative_hook_script(package_path, hook_file_dir, rel_path) is None
+
+    return outside_script_path(remainder, outside)
 
 
 def _pointer_tokens(pointer: str) -> tuple[str, ...]:

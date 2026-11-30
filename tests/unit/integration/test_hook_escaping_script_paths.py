@@ -75,6 +75,24 @@ def package(tmp_path: Path) -> Path:
         ("echo `python3 /opt/x.py`", "/opt/x.py"),
         ("uv run python ./ok.py", None),
         ("echo $HOME", None),
+        ("python3 hooks/../../../../outside.py", "hooks/../../../../outside.py"),
+        ("python3 hooks/../hooks/ok.py", None),
+        ('echo \\" && python3 /opt/outside.py', "/opt/outside.py"),
+        ('echo "a \\" && python3 /opt/q.py"', None),
+        ("echo ok\\; /opt/tool.sh", None),
+        ("true # ; /opt/tool.sh", None),
+        ("true # note\npython3 /opt/n.py", "/opt/n.py"),
+        ("sudo -u root python3 /opt/x.py", "/opt/x.py"),
+        ("sudo -u root python3 ./ok.py", None),
+        ("env -u NAME python3 /opt/x.py", "/opt/x.py"),
+        ("env -S 'python3 /opt/s.py'", "/opt/s.py"),
+        ("uv run --python 3.12 python3 /opt/x.py", "/opt/x.py"),
+        ("uv run --python 3.12 python3 ./ok.py", None),
+        ("python3 -I /opt/x.py", "/opt/x.py"),
+        ("python3 -I ./ok.py", None),
+        ("deno run --allow-read /opt/x.ts", "/opt/x.ts"),
+        ("deno run --allow-read ./ok.ts", None),
+        ("pwsh -File ./ok.ps1 /tmp/data.json", None),
         ("python3 ../../outside.py", "../../outside.py"),
         ("python3 hooks/ok.py", None),
         ("python3.12 ./ok.py", None),
@@ -130,6 +148,24 @@ def package(tmp_path: Path) -> Path:
         "backtick-substitution",
         "contained-uv-run",
         "home-as-argument",
+        "mid-path-parent",
+        "mid-path-parent-contained",
+        "escaped-quote-separator",
+        "escaped-quote-contained",
+        "escaped-separator-contained",
+        "comment-contained",
+        "comment-then-command",
+        "sudo-user-value",
+        "sudo-user-value-contained",
+        "env-unset-value",
+        "env-split-string",
+        "uv-run-python-value",
+        "uv-run-python-value-contained",
+        "python-isolated-flag",
+        "python-isolated-flag-contained",
+        "deno-run",
+        "deno-run-contained",
+        "pwsh-file-then-data",
         "bare-parent-operand",
         "contained-bare-operand",
         "versioned-contained",
@@ -202,3 +238,46 @@ def test_a_contained_document_is_rendered_unchanged(
 
     assert deployable_hook_document(data, package, package / "hooks", "p") == data
     assert capsys.readouterr().out == ""
+
+
+# RT-HK classes x interpreters (QL acceptance table): (launcher, suffix, options).
+_LAUNCHERS = [
+    ("python3", ".py", "-W ignore -u"),
+    ("python3.12", ".py", "-X dev"),
+    ("node", ".js", "--inspect"),
+    ("node22", ".js", "--title hook"),
+    ("bash", ".sh", "-e -o pipefail"),
+    ("sh", ".sh", "-x"),
+    ("ruby", ".rb", "-I lib"),
+    ("perl", ".pl", "-w"),
+    ("pwsh", ".ps1", "-ExecutionPolicy Bypass -File"),
+    ("/usr/bin/env python3", ".py", "-u"),
+    ("sudo -u root nohup python3", ".py", ""),
+    ("uv run --python 3.12 python3", ".py", ""),
+]
+_CLASSES = [
+    ("parent", "{l} {o} ../../x{s}", "../../x{s}"),
+    ("mid-path-parent", "{l} {o} hooks/../../../x{s}", "hooks/../../../x{s}"),
+    ("quoted-parent", '{l} {o} "../../x{s}"', "../../x{s}"),
+    ("absolute", "{l} {o} /opt/x{s}", "/opt/x{s}"),
+    ("contained", "{l} {o} hooks/ok{s}", None),
+    ("contained-then-data", "{l} {o} ./hooks/ok{s} /tmp/data.json", None),
+]
+
+
+@pytest.mark.parametrize(
+    ("command", "escaping"),
+    [
+        pytest.param(
+            template.format(l=launcher, o=options, s=suffix),
+            expected and expected.format(s=suffix),
+            id=f"{name}-{launcher.replace('/', '').replace(' ', '_')}{suffix}",
+        )
+        for launcher, suffix, options in _LAUNCHERS
+        for name, template, expected in _CLASSES
+    ],
+)
+def test_every_launcher_reads_its_script_operand(
+    package: Path, command: str, escaping: str | None
+) -> None:
+    assert escaping_hook_reference(command, package, package / "hooks") == escaping
