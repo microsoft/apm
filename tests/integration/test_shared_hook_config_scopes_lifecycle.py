@@ -116,11 +116,6 @@ class SharedWorld:
         return [row for row in rows if f"{name}.sh" in json.dumps(row)]
 
 
-@pytest.fixture
-def shared(tmp_path: Path, apm_binary_path: Path) -> SharedWorld:
-    return SharedWorld(tmp_path, apm_binary_path)
-
-
 def _assert_other_scope_kept(
     shared: SharedWorld, *, kept: str, before: dict, entries: list, owned: list, user: bool
 ) -> None:
@@ -131,8 +126,11 @@ def _assert_other_scope_kept(
 
 
 @pytest.mark.parametrize("order", _ORDERS)
-def test_project_uninstall_keeps_user_scope_entries(shared: SharedWorld, order: str) -> None:
+def test_project_uninstall_keeps_user_scope_entries(
+    tmp_path: Path, apm_binary_path: Path, order: str
+) -> None:
     """apm uninstall pkga at HOME removes pkga's entry; pkgb's entry, record and file stay."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
     shared.install(order)
     entries, owned = shared.entries("pkgb"), shared.owned("pkgb")
     assert entries and owned and shared.entries("pkga")
@@ -150,8 +148,11 @@ def test_project_uninstall_keeps_user_scope_entries(shared: SharedWorld, order: 
 
 
 @pytest.mark.parametrize("order", _ORDERS)
-def test_user_uninstall_keeps_project_entries(shared: SharedWorld, order: str) -> None:
+def test_user_uninstall_keeps_project_entries(
+    tmp_path: Path, apm_binary_path: Path, order: str
+) -> None:
     """apm uninstall -g pkgb removes pkgb's entry; the HOME project's pkga entry stays."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
     shared.install(order)
     entries, owned = shared.entries("pkga"), shared.owned("pkga")
     assert entries and owned and shared.entries("pkgb")
@@ -166,8 +167,11 @@ def test_user_uninstall_keeps_project_entries(shared: SharedWorld, order: str) -
 
 
 @pytest.mark.parametrize("user", [False, True], ids=["project-prune", "user-orphan-install"])
-def test_removing_one_scopes_package_keeps_the_other_scope(shared: SharedWorld, user: bool) -> None:
+def test_removing_one_scopes_package_keeps_the_other_scope(
+    tmp_path: Path, apm_binary_path: Path, user: bool
+) -> None:
     """prune at HOME, or install -g after pkgb leaves the user manifest, keeps the other scope."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
     shared.install("project-first")
     gone, kept = ("pkgb", "pkga") if user else ("pkga", "pkgb")
     entries, owned = shared.entries(kept), shared.owned(kept)
@@ -187,8 +191,9 @@ def test_removing_one_scopes_package_keeps_the_other_scope(shared: SharedWorld, 
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
-def test_home_project_refuses_a_linked_shared_config(shared: SharedWorld) -> None:
+def test_home_project_refuses_a_linked_shared_config(tmp_path: Path, apm_binary_path: Path) -> None:
     """At a HOME-rooted project a linked shared config is refused; -g's entries stay (A2)."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
     real = shared.home / "dotfiles" / shared.config.name
     real.parent.mkdir()
     real.write_text("{}\n", encoding="utf-8")
