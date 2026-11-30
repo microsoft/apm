@@ -96,11 +96,11 @@ def refuse_unusable_github_host(run: Callable[..., _T]) -> Callable[..., _T]:
 def strict_credential_host() -> str:
     """The one host strict mode lets GitHub-class environment tokens reach.
 
-    ``GITHUB_HOST`` may carry a scheme (``https://ghe.example.com``); only its
-    hostname counts. Unset means ``github.com``.
+    ``GITHUB_HOST`` may carry a scheme (``https://ghe.example.com``) or a port;
+    only its hostname counts, as in v0.39.2. Unset means ``github.com``.
     """
     try:
-        return configured_github_host() or "github.com"
+        return configured_github_host().partition(":")[0] or "github.com"
     except InvalidGitHubHostError:
         # Strict mode then lets GitHub-class tokens reach no configured host.
         return ""

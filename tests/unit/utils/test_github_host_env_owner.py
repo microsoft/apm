@@ -226,19 +226,69 @@ def test_every_github_url_reader_sees_the_normalised_url(github_url: str, normal
         assert "secret" not in installer
 
 
-@pytest.mark.parametrize("strict", ["", "1"])
-def test_host_port_credential_routing_matches_v0_39_2(strict: str) -> None:
+@pytest.mark.parametrize(
+    "written",
+    [
+        "Art.Example.com/artifactory/github/owner/repo",
+        "art.example.com./artifactory/github/owner/repo",
+        "https://ART.example.com/artifactory/github/owner/repo",
+    ],
+)
+def test_artifactory_prefix_survives_host_case_and_trailing_dot(written: str) -> None:
+    """Copilot review: host normalisation must not drop the Artifactory VCS prefix."""
+    from apm_cli.models.apm_package import DependencyReference
+
+    dependency = DependencyReference.parse(written)
+    assert dependency.host == "art.example.com"
+    assert dependency.artifactory_prefix == "artifactory/github"
+    assert dependency.repo_url == "owner/repo"
+    assert dependency.is_artifactory()
+
+
+@pytest.mark.parametrize(
+    ("github_url", "normalised"),
+    [
+        ("https://[2001:DB8::1]/", "https://[2001:db8::1]"),
+        ("https://[2001:db8::1]:8443/prefix/", "https://[2001:db8::1]:8443/prefix"),
+    ],
+)
+def test_ipv6_github_url_keeps_its_brackets(github_url: str, normalised: str) -> None:
+    """Copilot review: a bracketed IPv6 GITHUB_URL stays a usable authority everywhere."""
+    from apm_cli.core.host_providers import normalize_github_url
+    from apm_cli.utils.version_checker import _build_releases_api_url
+
+    assert normalize_github_url(github_url) == normalised
+    assert _build_releases_api_url(github_url, "acme/apm") == (
+        f"{normalised}/api/v3/repos/acme/apm/releases/latest"
+    )
+
+
+@pytest.mark.parametrize(
+    ("github_host", "strict", "github_com", "ghe_com"),
+    [
+        ("ghes.example.com:8443", "", True, True),
+        ("ghes.example.com:8443", "1", False, False),
+        ("github.com:443", "", True, True),
+        ("github.com:443", "1", True, False),
+        ("acme.ghe.com:8443", "", True, True),
+        ("acme.ghe.com:8443", "1", False, True),
+    ],
+)
+def test_host_port_credential_routing_matches_v0_39_2(
+    github_host: str, strict: str, github_com: bool, ghe_com: bool
+) -> None:
     """Port parity: with GITHUB_HOST=host:port the env token reaches the same hosts as v0.39.2.
 
-    v0.39.2 classified ``ghes.example.com`` as generic when GITHUB_HOST carried a
-    port, so the env token reached no GHES origin, and strict mode withheld it
-    from github.com and *.ghe.com. Both hold unchanged.
+    The table is v0.39.2's: a port makes a GHES server generic (no env token on
+    any port); strict mode compares the configured hostname only, so
+    ``github.com:443`` keeps github.com and ``acme.ghe.com:8443`` keeps that
+    tenant, while other GitHub-family hosts are withheld.
     """
     from apm_cli.core.auth import AuthResolver
     from apm_cli.models.apm_package import DependencyReference
 
     env = {
-        "GITHUB_HOST": "ghes.example.com:8443",
+        "GITHUB_HOST": github_host,
         "GITHUB_APM_PAT": "tok-port-parity",
         "APM_STRICT_HOST_CREDENTIALS": strict,
     }
@@ -246,21 +296,17 @@ def test_host_port_credential_routing_matches_v0_39_2(strict: str) -> None:
         dependency = DependencyReference.parse("acme/repo")
         resolver = AuthResolver(allow_external_fallback=False)
         reached = {
-            f"{host}:{port}": resolver.resolve(host, port=port).token is not None
-            for host, port in (
-                (dependency.host, dependency.port),
-                ("ghes.example.com", 8443),
-                ("ghes.example.com", None),
-                ("github.com", None),
-                ("acme.ghe.com", None),
-            )
+            "dependency": resolver.resolve(dependency.host, port=dependency.port).token is not None,
+            "ghes.example.com:8443": resolver.resolve("ghes.example.com", port=8443).token
+            is not None,
+            "github.com": resolver.resolve("github.com").token is not None,
+            "acme.ghe.com": resolver.resolve("acme.ghe.com").token is not None,
         }
     assert reached == {
-        "ghes.example.com:8443:None": False,
+        "dependency": False,
         "ghes.example.com:8443": False,
-        "ghes.example.com:None": False,
-        "github.com:None": not strict,
-        "acme.ghe.com:None": not strict,
+        "github.com": github_com,
+        "acme.ghe.com": ghe_com,
     }
 
 

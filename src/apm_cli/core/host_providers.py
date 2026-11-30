@@ -102,8 +102,15 @@ def normalize_github_url(value: str | None) -> str:
         return text
     if not parts.scheme or not parts.hostname:
         return text
-    netloc = bare_host(parts.hostname) + (f":{port}" if port else "")
-    return f"{parts.scheme.lower()}://{netloc}{parts.path.rstrip('/')}"
+    return f"{parts.scheme.lower()}://{url_authority(parts.hostname, port)}{parts.path.rstrip('/')}"
+
+
+def url_authority(hostname: str, port: int | None = None) -> str:
+    """``host[:port]`` for a URL, the host via :func:`bare_host`; IPv6 stays bracketed."""
+    host = bare_host(hostname)
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{host}:{port}" if port else host
 
 
 def configured_github_url(default: str = PUBLIC_GITHUB_URL) -> str:

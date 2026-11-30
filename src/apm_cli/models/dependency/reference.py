@@ -1813,7 +1813,7 @@ class DependencyReference(ProviderCoordinateMixin):
         # Strip scheme if present (e.g., https://host/artifactory/...)
         if "://" in _art_str:
             _art_str = _art_str.split("://", 1)[1]
-        _art_segs = _art_str.replace(f"{host}/", "", 1).split("/")
+        _art_segs = re.sub(rf"{re.escape(host)}\.?/", "", _art_str, count=1, flags=re.I).split("/")
         if is_artifactory_path(_art_segs):
             art_result = parse_artifactory_path(_art_segs)
             if art_result:

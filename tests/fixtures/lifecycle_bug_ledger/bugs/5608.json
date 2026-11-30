@@ -12,8 +12,9 @@
   "regression_tests": [
     "tests/unit/utils/test_github_host_env_owner.py::test_dependency_host_case_and_dot_parse_to_one_identity",
     "tests/lifecycle/scenarios/test_github_host_env_shapes.py::test_v0_39_2_mixed_case_lock_replays_frozen_without_churn",
-    "tests/lifecycle/scenarios/test_github_host_env_shapes.py::test_mixed_case_host_from_v0_39_2_converges_to_one_identity",
     "tests/unit/utils/test_github_host_env_owner.py::test_lock_written_with_an_older_host_spelling_loads_canonical",
-    "tests/unit/utils/test_github_host_env_owner.py::test_canonical_dependency_key_rewrites_only_the_host_segment"
+    "tests/unit/utils/test_github_host_env_owner.py::test_canonical_dependency_key_rewrites_only_the_host_segment",
+    "tests/unit/utils/test_github_host_env_owner.py::test_artifactory_prefix_survives_host_case_and_trailing_dot",
+    "tests/lifecycle/scenarios/test_github_host_env_shapes.py::test_v0_39_2_mixed_case_lock_install_is_a_no_op_until_update"
   ]
 }

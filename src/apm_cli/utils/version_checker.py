@@ -76,7 +76,7 @@ def _releases_api_root(github_url: str) -> str:
     """
     if github_url == _PUBLIC_GITHUB_URL:
         return _PUBLIC_API_BASE
-    from ..core.host_providers import bare_host, github_api_base
+    from ..core.host_providers import bare_host, github_api_base, url_authority
 
     try:
         parsed = urlparse(github_url)
@@ -89,9 +89,8 @@ def _releases_api_root(github_url: str) -> str:
             "configuration",
             "Invalid release metadata host configuration. Check GITHUB_URL for a valid HTTPS URL.",
         ) from None
-    netloc = f"{host}:{port}" if port else host
     path = parsed.path.rstrip("/")
-    return f"{parsed.scheme.lower() or 'https'}://{netloc}{path}/api/v3"
+    return f"{parsed.scheme.lower() or 'https'}://{url_authority(host, port)}{path}/api/v3"
 
 
 def _get_version_check_auth_resolver() -> AuthResolver:

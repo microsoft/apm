@@ -28,7 +28,7 @@ import pytest
 
 from tests.lifecycle.scenarios._kit import Scenario, assert_changes, serve_repository
 from tests.lifecycle.world.services import API_HOST, GITHUB_HOST, HOST_ALIASES, RAW_HOST
-from tests.utils.local_git_repository import LocalGitRepositoryFactory
+from tests.utils.local_git_repository import LocalGitRepository, LocalGitRepositoryFactory
 
 pytestmark = [
     pytest.mark.e2e,
@@ -63,7 +63,7 @@ SKILLS = tuple(f"project:.agents/skills/{name}*" for name in SUBPATHS)
 ENV_SHAPES = (f"{GHES}.", f"https://{GHES}", f"{GHES.upper()}/", f"HTTPS://{GHES}./")
 
 
-def _serve_dotted_repository(world) -> None:
+def _serve_dotted_repository(world) -> tuple[LocalGitRepositoryFactory, LocalGitRepository]:
     tree = world.root / "dotted-src"
     for name, subpath in SUBPATHS.items():
         skill = tree / subpath
@@ -80,6 +80,7 @@ def _serve_dotted_repository(world) -> None:
     for host in (GITHUB_HOST, RAW_HOST):
         world.services.script(host, "/acme/", 404)
     world.services.script(API_HOST, "/repos/acme/", 404)
+    return factory, repository
 
 
 @pytest.fixture(params=ENV_SHAPES, ids=("trailing-dot", "scheme", "upper-slash", "all"))
@@ -92,10 +93,10 @@ def dotted_ghes(request, lifecycle_world):
 
 @pytest.fixture
 def ghe_cloud(lifecycle_world):
-    _serve_dotted_repository(lifecycle_world)
+    factory, repository = _serve_dotted_repository(lifecycle_world)
     env = dict(lifecycle_world.env)
     env.pop("GITHUB_HOST", None)
-    return replace(lifecycle_world, env=env)
+    return replace(lifecycle_world, env=env), factory, repository
 
 
 def _carriers(world, secret: str) -> set[str]:
@@ -155,7 +156,7 @@ def _write_v0_39_2_host_spelling(scenario: Scenario, written: str) -> None:
 
 def test_v0_39_2_mixed_case_lock_replays_frozen_without_churn(ghe_cloud):
     """AUD (#5608): a mixed-case v0.39.2 lock passes audit --ci and install --frozen as is."""
-    world = ghe_cloud
+    world, _factory, _repository = ghe_cloud
     spec = f"{GHE}/{SLUG}/{SUBPATHS['dot-alpha']}#{TAG}"
     scenario = Scenario(world, {"dot-alpha": spec}, kinds={"dot-alpha": ("skill",)})
     install = scenario.run(f"install {spec}")
@@ -168,26 +169,50 @@ def test_v0_39_2_mixed_case_lock_replays_frozen_without_churn(ghe_cloud):
     scenario.finish()
 
 
-def test_mixed_case_host_from_v0_39_2_converges_to_one_identity(ghe_cloud):
-    world = ghe_cloud
-    spec = f"{GHE}/{SLUG}/{SUBPATHS['dot-alpha']}#{TAG}"
+def test_v0_39_2_mixed_case_lock_install_is_a_no_op_until_update(ghe_cloud):
+    """Regent (#5608): a v0.39.2 lock keeps working unchanged; only a lock write normalises it.
+
+    ``install`` is a no-op (exit 0, lock bytes unchanged, one identity, no
+    case-twin apm_modules directory) and ``audit --ci`` is green. A later
+    ``update`` that writes the lock anyway records the canonical host once,
+    and the next audit is green.
+    """
+    world, factory, repository = ghe_cloud
+    spec = f"{GHE}/{SLUG}/{SUBPATHS['dot-alpha']}"
     scenario = Scenario(world, {"dot-alpha": spec}, kinds={"dot-alpha": ("skill",)})
     install = scenario.run(f"install {spec}")
     assert_changes(install.changed, (*INSTALL_WRITES, SKILLS[0]), label="install")
     modules = _module_dirs(scenario)
-
     _write_v0_39_2_host_spelling(scenario, "Lifecycle.GHE.com")
+    lock_path = scenario.manifest_root / "apm.lock.yaml"
+    old_bytes = lock_path.read_bytes()
 
-    upgrade = scenario.run("install")
+    noop = scenario.run("install")
+    assert_changes(noop.changed, (), label="install over a v0.39.2 lock")
+    assert lock_path.read_bytes() == old_bytes
     lock = scenario.lock()
     assert lock is not None, "no apm.lock.yaml"
-    rows = lock.get_package_dependencies()
-    assert [(row.host, row.repo_url, row.virtual_path) for row in rows] == [
-        (GHE, SLUG, SUBPATHS["dot-alpha"])
-    ], upgrade.output
+    assert [
+        (row.host, row.repo_url, row.virtual_path) for row in lock.get_package_dependencies()
+    ] == [(GHE, SLUG, SUBPATHS["dot-alpha"])], noop.output
     assert _module_dirs(scenario) == modules, "a case-twin apm_modules directory appeared"
-    scenario.assert_deployed()
+    frozen = scenario.pair()
+    assert_changes(frozen.changed, (), label="audit and frozen over a v0.39.2 lock")
 
+    skill = repository.worktree / SUBPATHS["dot-alpha"] / "SKILL.md"
+    skill.write_text(skill.read_text(encoding="ascii") + "\nRevised.\n", encoding="ascii")
+    factory.commit(repository, message="dot-alpha revised")
+    scenario.source_moved()
+    update = scenario.run("update --yes")
+    assert_changes(
+        update.changed,
+        ("project:apm.lock.yaml", "project:apm_modules*", SKILLS[0]),
+        label="update writes the lock",
+    )
+    written = lock_path.read_text(encoding="utf-8")
+    assert "Lifecycle.GHE.com" not in written
+    assert f"host: {GHE}" in written
+    scenario.pair()
     rerun = scenario.run("install")
     assert_changes(rerun.changed, (), label="converged rerun")
     scenario.finish()

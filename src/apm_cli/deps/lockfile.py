@@ -1739,7 +1739,12 @@ class LockFile:
         from ..utils.yaml_io import machine_yaml_to_str
         from . import lockfile_write_authority as authority
         from .lockfile_container import plain_lockfile_document, remember_lockfile_text
-        from .lockfile_document import holds_document, read_destination, same_document
+        from .lockfile_document import (
+            canonical_twin,
+            holds_document,
+            read_destination,
+            same_document,
+        )
 
         legacy_timestamp_present = False
         unset = isinstance(existing_lockfile, _ExistingLockfileUnset)
@@ -1791,15 +1796,22 @@ class LockFile:
             # The generator gate's only signal: whoever changes it owns it (#3962).
             self.apm_version = installed_apm_version()
         document = self._document(user_scope=user_scope)
+        twin = canonical_twin(existing, user_scope=user_scope) if unchanged else None
         if (plain := plain_lockfile_document(document)) is not None:
             assert_no_staging_paths(plain, path.name)  # the emitted text holds these strings
-            if unchanged and holds_document(existing_text, plain, existing_document):
+            if unchanged and (
+                holds_document(existing_text, plain, existing_document)
+                or (twin is not None and plain_lockfile_document(twin) == plain)
+            ):
                 return True  # a proven no-op keeps the file's own bytes
             if authority.stage_document(path, plain):  # emitted once, at commit (#4939)
                 return True
         serialized = machine_yaml_to_str(document)
         assert_no_staging_paths(serialized, path.name)
-        if unchanged and same_document(existing_text, serialized, existing_document):
+        if unchanged and (
+            same_document(existing_text, serialized, existing_document)
+            or (twin is not None and machine_yaml_to_str(twin) == serialized)
+        ):
             # A proven no-op keeps the file's own bytes (comments, key style).
             return True
         if not authority.stage_lockfile(path, serialized):
