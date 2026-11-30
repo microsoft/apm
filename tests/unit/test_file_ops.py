@@ -626,6 +626,21 @@ class TestReadOnlyTreeRemoval:
         finally:
             _restore_writable(tree)
 
+    def test_a_wrapped_unlink_is_still_retried_as_a_removal(self, tmp_path):
+        """An audit hook or probe that wraps ``os.unlink`` keeps the removal retry."""
+        tree = tmp_path / "pkg"
+        skill_file = self._read_only_tree(tree) / "SKILL.md"
+
+        def wrapped_unlink(path, *args, **kwargs):
+            return os.unlink(path, *args, **kwargs)
+
+        try:
+            _on_readonly_retry(wrapped_unlink, str(skill_file), None, root=str(tree))
+
+            assert not skill_file.exists()
+        finally:
+            _restore_writable(tree)
+
     def test_an_entry_it_cannot_remove_raises_an_oserror_naming_it(self, tmp_path):
         outside = tmp_path / "outside"
         tree = outside / "pkg"

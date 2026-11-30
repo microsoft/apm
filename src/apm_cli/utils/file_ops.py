@@ -306,7 +306,13 @@ def _grant_owner_access(path: str) -> bool:
     return True
 
 
-_REMOVALS = (os.unlink, os.remove, os.rmdir)
+def _is_walk_lookup(func: Callable) -> bool:
+    """Whether *func* is a call the rmtree walk reports that cannot be retried with a path alone.
+
+    Read at call time: a wrapped ``os.unlink`` (an audit hook, a test probe)
+    is still a removal and is retried as one.
+    """
+    return func in (os.open, os.scandir, os.lstat, os.stat, os.close)
 
 
 def _on_readonly_retry(
@@ -330,14 +336,13 @@ def _on_readonly_retry(
         if func is os.path.islink or _is_link(path):
             _remove_link(path)
             return
-        if func in _REMOVALS:
+        if not _is_walk_lookup(func):
             parent = os.path.dirname(path)
             if root is not None and parent and os.path.normcase(path) != os.path.normcase(root):
                 _grant_owner_access(parent)
             _grant_owner_access(path)
             func(path)
             return
-        # os.open / os.scandir / os.lstat ... cannot be retried with the path alone.
         error = exc_info[1] if exc_info else None
         if os.path.isdir(path) and _grant_owner_access(path):
             # Without a known root, the directory being entered bounds the recovery.
