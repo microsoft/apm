@@ -651,6 +651,10 @@ class TestMultipleTargets:
 class TestCopilotNativeOnlyUserRoot:
     """~/.copilot/AGENTS.md is never written; only a generated legacy copy is cleaned."""
 
+    @pytest.fixture(autouse=True)
+    def _no_inherited_custom_dirs(self, monkeypatch):
+        monkeypatch.delenv("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", raising=False)
+
     def _compile(self, tmp_path, *, dry_run=False, clean=False):
         from apm_cli.compilation.user_root_context import compile_user_root_contexts
 

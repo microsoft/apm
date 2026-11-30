@@ -600,7 +600,12 @@ def _create_copilot_lifecycle(tmp_path: Path, apm_binary_path: Path) -> _Copilot
     isolated = IsolatedApmEnvironment.create(tmp_path / "lifecycle", base_env=dict(os.environ))
     environment = isolated.subprocess_env()
     environment["APM_NO_CACHE"] = "1"
-    for variable in ("COPILOT_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+    for variable in (
+        "COPILOT_HOME",
+        "COPILOT_CUSTOM_INSTRUCTIONS_DIRS",
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
+    ):
         environment.pop(variable, None)
     factory = LocalPackageFactory(isolated.package_root)
     package = factory.create("user-primitives")
