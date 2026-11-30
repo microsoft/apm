@@ -20,8 +20,10 @@ import pytest
 import yaml
 
 from apm_cli.utils.yaml_io import dump_yaml
+from tests.integration._path_corner_world_kit import tree_bytes
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
 pytestmark = [
@@ -541,6 +543,7 @@ def test_user_scope_branch_switch_then_source_edit_never_deletes_skill_members(
     _write(package / ".apm/skills/x/SKILL.md", _LOCAL_SKILL + "Read a (A2).\n")
     before = _tree(home, _X)
     lock_before = lock.read_bytes()
+    durable = tree_bytes(home, exclude=(".git", ".apm/apm_modules", ".cache"))
     result = world.apm("install", "-g", cwd=home)
     output = _output(result)
     _assert_nothing_deleted(before, home)
@@ -548,6 +551,7 @@ def test_user_scope_branch_switch_then_source_edit_never_deletes_skill_members(
     assert set(_tree(home, _X)) == members
     if result.returncode != 0:
         assert lock.read_bytes() == lock_before
+        assert tree_bytes(home, exclude=(".git", ".apm/apm_modules", ".cache")) == durable
     assert set(_locked_files_at(lock)) >= members
 
 
@@ -710,6 +714,7 @@ def test_user_edit_after_branch_round_trip_is_still_refused(
     member.write_text(member.read_text(encoding="ascii") + _USER_EDIT, encoding="ascii")
     before = _deployed(world)
     lock_before = (world.project / "apm.lock.yaml").read_bytes()
+    full = LifecycleStateSnapshot.capture(world.project)
 
     refused = world.apm("install")
     output = _output(refused)
@@ -719,6 +724,7 @@ def test_user_edit_after_branch_round_trip_is_still_refused(
     assert f"move {_X}/ aside" in output, output
     assert _deployed(world) == before
     assert (world.project / "apm.lock.yaml").read_bytes() == lock_before
+    assert LifecycleStateSnapshot.capture(world.project) == full
 
 
 @pytest.mark.parametrize("removed", ["member", "skill"])

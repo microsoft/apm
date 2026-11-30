@@ -22,6 +22,7 @@ from apm_cli.utils.content_hash import compute_file_hash
 from apm_cli.utils.yaml_io import load_yaml
 from tests.integration._harness_output_kit import HarnessScene, describe, flat
 from tests.utils.apm_lifecycle_runner import CommandResult
+from tests.utils.durable_tree import durable_tree
 from tests.utils.local_package import LocalPackageFactory
 
 pytestmark = [
@@ -31,12 +32,17 @@ pytestmark = [
     pytest.mark.requires_apm_binary,
 ]
 
+
 _DEPLOYED = ".copilot/agents/research.agent.md"
 _NO_CHANGES = "No changes"
 
 
 def _agent(body: str) -> str:
     return f"---\nname: research\ndescription: Research helper\n---\n\n{body}\n"
+
+
+# A failing audit is read-only: HOME (user manifest, lock, deployed tree) stays byte-identical.
+_HOME_LOGS = (".apm/logs", ".cache")
 
 
 @pytest.fixture
@@ -361,11 +367,13 @@ def test_install_g_then_audit_accepts_a_user_root_inline_hook(scene: HarnessScen
         settings.read_text(encoding="utf-8").replace("echo guard", "echo tampered"),
         encoding="utf-8",
     )
+    state_before = durable_tree(scene.home, exclude=_HOME_LOGS)
     tampered = scene.runner.run(
         ("audit", "--ci", "--no-fail-fast"), cwd=scene.isolated.config_root, env=scene.env
     )
 
     assert tampered.returncode == 1, describe(tampered)
+    assert durable_tree(scene.home, exclude=_HOME_LOGS) == state_before, describe(tampered)
     assert "drift detected: 1 file(s): .claude/settings.json" in tampered.stdout, describe(tampered)
 
 
@@ -400,9 +408,11 @@ def test_install_g_then_audit_accepts_a_user_root_context_link(scene: HarnessSce
 
     # Control: a real edit to the deployed agent still reports drift.
     (scene.home / _DEPLOYED).write_text(deployed + "Hand edit.\n", encoding="utf-8")
+    state_before = durable_tree(scene.home, exclude=_HOME_LOGS)
     edited = audit()
 
     assert edited.returncode == 1, describe(edited)
+    assert durable_tree(scene.home, exclude=_HOME_LOGS) == state_before, describe(edited)
     assert "research.agent.md" in flat(edited.stdout + edited.stderr), describe(edited)
 
 

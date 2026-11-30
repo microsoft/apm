@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.integration._path_corner_world_kit import tree_bytes
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
@@ -234,6 +235,7 @@ def test_a_parked_native_replacement_keeps_the_loose_claude_skill(
 
     # The kept copy is still bound by its recorded hash: an edit fails the audit.
     (world.home / _CLAUDE_SKILL).write_text(_skill("Tampered."), encoding="ascii")
+    durable = tree_bytes(world.home, exclude=(".apm/apm_modules", ".cache"))
     tampered = world.runner.run(
         ("audit", "--ci", "--no-policy"),
         scenario_id="parked-native-replacement-tampered",
@@ -242,6 +244,7 @@ def test_a_parked_native_replacement_keeps_the_loose_claude_skill(
     )
     assert tampered.returncode == 1, _evidence(tampered)
     assert f"hash-drift: {_CLAUDE_SKILL}" in _text(tampered), _evidence(tampered)
+    assert tree_bytes(world.home, exclude=(".apm/apm_modules", ".cache")) == durable
 
 
 def test_an_admitted_native_replacement_still_retires_the_loose_claude_skill(

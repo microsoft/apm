@@ -15,6 +15,7 @@ from pathlib import Path
 
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.durable_tree import durable_tree
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import (
     GitCommit,
@@ -54,17 +55,8 @@ def output(result: CommandResult) -> str:
 
 
 def tree_bytes(root: Path, *, exclude: Sequence[str] = (".git",)) -> dict[str, bytes]:
-    """Map every regular file under *root* (symlinks as their target text) to bytes."""
-    result: dict[str, bytes] = {}
-    for path in sorted(root.rglob("*")):
-        rel = path.relative_to(root).as_posix()
-        if any(rel == part or rel.startswith(f"{part}/") for part in exclude):
-            continue
-        if path.is_symlink():
-            result[rel] = b"symlink:" + os.readlink(path).encode()
-        elif path.is_file():
-            result[rel] = path.read_bytes()
-    return result
+    """Map every durable file under *root* to bytes; the shared R93 helper decides."""
+    return durable_tree(root, exclude=exclude)
 
 
 @dataclass

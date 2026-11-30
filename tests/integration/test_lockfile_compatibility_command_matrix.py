@@ -45,6 +45,7 @@ from tests.integration._lockfile_compat_kit import (
     newer_warnings,
     normalized,
 )
+from tests.utils.durable_tree import durable_tree
 
 pytestmark = [
     pytest.mark.integration,
@@ -64,6 +65,7 @@ pytestmark = [
         "P-COMPAT-vendor-keys-always-kept",
     ),
 ]
+
 
 Prepare = Callable[[CompatProject], None] | None
 
@@ -160,6 +162,7 @@ def test_unknown_fields_survive_and_newer_ones_block_audit_ci(
     if stamp == "newer":
         project.stamp(newer)
     before = project.tree()
+    state_before = (durable_tree(project.root), durable_tree(project.isolated.config_root))
 
     result = project.run(*_args(command, project))
     output = collapsed(result.stdout + result.stderr)
@@ -176,6 +179,10 @@ def test_unknown_fields_survive_and_newer_ones_block_audit_ci(
         assert _unknown_fields_named(output), evidence(result)
         assert VENDOR_FIELD not in output, evidence(result)
         assert not changed(before, project.tree())
+        assert (
+            durable_tree(project.root),
+            durable_tree(project.isolated.config_root),
+        ) == state_before
         return
     assert result.returncode == _COMMANDS[command][2], evidence(result)
     data = project.data()

@@ -22,12 +22,14 @@ from tests.lifecycle.world import World
 from tests.lifecycle.world.builder import TAG
 from tests.lifecycle.world.scopes import use_policy
 from tests.lifecycle.world.services import DENIED_PACKAGE, HOST_ALIASES, ORG
+from tests.utils.durable_tree import durable_tree
 
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.promise("P-OWN-policy-violation-subjects", "P-INV-I7"),
 ]
+
 
 _DENIED = f"github.com/{ORG}/{DENIED_PACKAGE} -- denied by pattern: **/{DENIED_PACKAGE}"
 _BLOCKED = "Install blocked by org policy"
@@ -69,11 +71,8 @@ def _declare(world: World, *specs: str) -> None:
 
 
 def _project_state(world: World) -> dict[str, bytes]:
-    return {
-        path.relative_to(world.project).as_posix(): path.read_bytes()
-        for path in sorted(world.project.rglob("*"))
-        if path.is_file() and ".git" not in path.relative_to(world.project).parts
-    }
+    """apm.yml, the lockfile and the deployed tree (links as their target), byte for byte."""
+    return durable_tree(world.project)
 
 
 def _assert_refused_unfetched(

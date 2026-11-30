@@ -23,6 +23,7 @@ from tests.integration._install_audit_replay_kit import (
     tree_digest,
 )
 from tests.utils.apm_lifecycle_runner import CommandResult
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
 pytestmark = [
     pytest.mark.integration,
@@ -84,11 +85,13 @@ def test_frozen_names_the_locked_package_it_could_not_fetch(
     shutil.rmtree(world.isolated.cache_root)
     world.isolated.cache_root.mkdir(parents=True)
     before = _durable(world)
+    full = LifecycleStateSnapshot.capture(world.project, targets=("copilot",))
 
     frozen = world.apm("install", "--frozen", expect=None)
 
     assert frozen.returncode != 0, _evidence(frozen)
     assert _durable(world) == before, "I7: refused frozen install changed durable state"
+    assert LifecycleStateSnapshot.capture(world.project, targets=("copilot",)) == full
     errors = _error_lines(frozen)
     # The first [x] line is the restore failure and names the package.
     assert errors, _evidence(frozen)

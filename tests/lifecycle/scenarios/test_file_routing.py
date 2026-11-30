@@ -49,6 +49,7 @@ pytestmark = [
         "P-OWN-claude-agents-md-instruction-routing",
         "P-OWN-neutral-hook-contract",
         "P-LAW-routing.authorized_targets_only",
+        "P-LAW-hooks.untranslatable_fail_closed",
         "P-LAW-outcome.status_matches_state",
     ),
 ]

@@ -23,7 +23,11 @@ pytestmark = [
     pytest.mark.lifecycle_smoke,
     pytest.mark.e2e,
     pytest.mark.promise(
-        "P-LAW-ownership.preserve_unowned", "P-OWN-neutral-hook-contract", "P-INV-I1", "P-INV-I2"
+        "P-LAW-ownership.preserve_unowned",
+        "P-LAW-ownership.retire_owned",
+        "P-OWN-neutral-hook-contract",
+        "P-INV-I1",
+        "P-INV-I2",
     ),
 ]
 

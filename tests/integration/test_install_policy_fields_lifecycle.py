@@ -38,6 +38,7 @@ from tests.lifecycle.world.packages import _skill_package
 from tests.lifecycle.world.scopes import use_policy
 from tests.lifecycle.world.services import policy_org
 from tests.utils.apm_lifecycle_runner import CommandResult
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
 from tests.utils.local_package import LocalPackageFactory
 
 pytestmark = [
@@ -294,9 +295,11 @@ def test_unmanaged_files_deny_refuses_an_install_that_would_leave_drift(
     if offending:
         text = _assert_refused(world, _UNMANAGED, spec, keep_git_cache=True)
         assert _HAND_WRITTEN in text, text
+        full = LifecycleStateSnapshot.capture(world.project)
         audit = _apm(world, "audit", "--ci")
         assert audit.returncode == 1, _evidence(audit)
         assert _HAND_WRITTEN in _text(audit), _evidence(audit)
+        assert LifecycleStateSnapshot.capture(world.project) == full
     else:
         _assert_ok(world, "install", spec)
         assert (world.project / ".agents" / "skills" / "p-skill" / "SKILL.md").is_file()
@@ -525,6 +528,7 @@ def test_max_depth_terminates_on_a_cycle_without_a_false_refusal(
     use_policy(world, "max-depth-2")
     _seed(world, package="p-skill:git")
     before = _state(world, None, keep_git_cache=True)
+    full = LifecycleStateSnapshot.capture(world.project)
 
     result = _apm(world, "install", str(first.root))
 
@@ -533,6 +537,7 @@ def test_max_depth_terminates_on_a_cycle_without_a_false_refusal(
     assert "Circular dependencies detected" in text, text
     assert _DEPTH[0] not in text, text
     assert _state(world, None, keep_git_cache=True) == before
+    assert LifecycleStateSnapshot.capture(world.project) == full
 
 
 def test_max_depth_judges_the_resolved_graph_not_the_old_lockfile(
@@ -794,6 +799,7 @@ def test_unmanaged_files_deny_flags_claude_hook_files_whose_ownership_does_not_v
     except (AttributeError, OSError):
         pytest.skip("symlinks or named pipes are unavailable")
     before = {name: _fingerprint(claude / name) for name in ("apm-hooks.json", "settings.json")}
+    full = LifecycleStateSnapshot.capture(world.project)
 
     audit = _apm(world, "audit", "--ci")
     text = _text(audit)
@@ -812,6 +818,7 @@ def test_unmanaged_files_deny_flags_claude_hook_files_whose_ownership_does_not_v
         assert ".claude/apm-hooks.json -- not tracked in apm.lock.yaml" in text, _evidence(audit)
         assert ".claude/settings.json -- not tracked in apm.lock.yaml" in text, _evidence(audit)
     assert {name: _fingerprint(claude / name) for name in before} == before
+    assert LifecycleStateSnapshot.capture(world.project) == full
 
 
 def test_unmanaged_files_deny_still_flags_a_user_file_beside_verified_hook_files(
@@ -823,6 +830,7 @@ def test_unmanaged_files_deny_still_flags_a_user_file_beside_verified_hook_files
     _seed(world)
     _approved_hook_bundle_install(world, "claude")
     (world.project / ".claude" / "notes.md").write_text("# mine\n", encoding="utf-8")
+    full = LifecycleStateSnapshot.capture(world.project, targets=("claude",))
 
     audit = _apm(world, "audit", "--ci")
     text = _text(audit)
@@ -832,6 +840,7 @@ def test_unmanaged_files_deny_still_flags_a_user_file_beside_verified_hook_files
     assert ".claude/notes.md -- not tracked in apm.lock.yaml" in text, _evidence(audit)
     assert ".claude/settings.json" not in text, _evidence(audit)
     assert ".claude/apm-hooks.json" not in text, _evidence(audit)
+    assert LifecycleStateSnapshot.capture(world.project, targets=("claude",)) == full
 
 
 # #4956: the files an install writes through server ownership (MCP configs) and the
@@ -1099,10 +1108,12 @@ def test_bundle_preview_leaves_the_provenance_store_unchanged(
     document["hooks"].setdefault("PreToolUse", []).append(_USER_HOOK)
     settings.write_text(json.dumps(document) + "\n", encoding="utf-8")
     before = _state(world, None, keep_git_cache=False)
+    full = LifecycleStateSnapshot.capture(world.project, targets=("claude",))
 
     result = _apm(world, "install", *flags, "--target", "claude", bundle)
 
     assert (result.returncode != 0) == (not flags or "--dry-run" not in flags), _evidence(result)
     after = _state(world, None, keep_git_cache=False)
     assert after == before
+    assert LifecycleStateSnapshot.capture(world.project, targets=("claude",)) == full
     assert not [key for key, data in after.items() if b"apm-bundle-hook-preview" in data]

@@ -1,0 +1,4 @@
+{
+  "description": "Failure cells that marked P-INV-I7 or P-LAW-transaction.failed_command_preserves_state without a full-state oracle when tests/quality/test_transaction_full_state_oracle.py landed (0.39.3, PROMISE-GAPS-0393). Shrink only.",
+  "grandfathered": []
+}

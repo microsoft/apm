@@ -7,7 +7,8 @@
     "ownership"
   ],
   "properties": [
-    "ownership.preserve_unowned"
+    "ownership.preserve_unowned",
+    "ownership.retire_owned"
   ],
   "regression_tests": [
     "tests/integration/test_hook_removed_file_event_retirement_lifecycle.py::test_hooks_a_source_stops_shipping_leave_no_merged_entry",

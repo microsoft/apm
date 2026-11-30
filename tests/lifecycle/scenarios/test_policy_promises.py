@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.lifecycle import driver
+from tests.lifecycle.scenarios._kit import run_failure_preserves_state
 from tests.lifecycle.world import use_policy, use_registry
 from tests.lifecycle.world.services import REGISTRY_SERVER
 from tests.utils.local_package import LocalPackageFactory
@@ -103,14 +103,14 @@ def _gate_off(world) -> None:
 def _install(world, path: str, parent: str, child: Path):
     """Reach the transitive server the path's way; return the deciding install."""
     if path == "flag":
-        return driver.run(world, ["install", parent, "--trust-transitive-mcp"])
+        return run_failure_preserves_state(world, ["install", parent, "--trust-transitive-mcp"])
     if path == "registry":
-        return driver.run(world, ["install", parent])
-    first = driver.run(world, ["install", parent])
+        return run_failure_preserves_state(world, ["install", parent])
+    first = run_failure_preserves_state(world, ["install", parent])
     assert first.returncode == 0, _text(first)
-    approve = driver.run(world, ["approve", f"local:{child}"])
+    approve = run_failure_preserves_state(world, ["approve", f"local:{child}"])
     assert approve.returncode == 0, _text(approve)
-    return driver.run(world, ["install"])
+    return run_failure_preserves_state(world, ["install"])
 
 
 def _install_under_policy(world, path: str, parent: str, child: Path, **mcp):
@@ -122,12 +122,12 @@ def _install_under_policy(world, path: str, parent: str, child: Path, **mcp):
     if path != "approved":
         _transitive_policy(world, path, **mcp)
         return _install(world, path, parent, child)
-    first = driver.run(world, ["install", parent])
+    first = run_failure_preserves_state(world, ["install", parent])
     assert first.returncode == 0, _text(first)
-    approve = driver.run(world, ["approve", f"local:{child}"])
+    approve = run_failure_preserves_state(world, ["approve", f"local:{child}"])
     assert approve.returncode == 0, _text(approve)
     _transitive_policy(world, path, **mcp)
-    return driver.run(world, ["install"])
+    return run_failure_preserves_state(world, ["install"])
 
 
 # An unrelated deny entry keeps the policy non-empty: a policy that only restates
@@ -203,7 +203,7 @@ def test_trust_transitive_false_fails_audit_for_an_unlisted_transitive_server(
     installed = _install(lifecycle_world, path, parent, child)
     assert installed.returncode == 0, _text(installed)
     _transitive_policy(lifecycle_world, path, trust_transitive=False)
-    audit = driver.run(lifecycle_world, ["audit", "--ci"])
+    audit = run_failure_preserves_state(lifecycle_world, ["audit", "--ci"])
     assert audit.returncode == 1, _text(audit)
     # The policy names the cause: a one-run flag install already fails audit on
     # its own (the consumer trust check), so the server name alone proves nothing.
@@ -248,7 +248,7 @@ def test_audit_reports_a_transitive_server_in_both_allow_and_deny(lifecycle_worl
     installed = _install(lifecycle_world, path, parent, child)
     assert installed.returncode == 0, _text(installed)
     _transitive_policy(lifecycle_world, path, trust_transitive=False, allow=[name], deny=[name])
-    audit = driver.run(lifecycle_world, ["audit", "--ci"])
+    audit = run_failure_preserves_state(lifecycle_world, ["audit", "--ci"])
     text = _text(audit)
     assert audit.returncode == 1, text
     assert name in text, text
@@ -263,10 +263,10 @@ def test_a_direct_dependency_server_is_not_transitive(lifecycle_world) -> None:
     _skill(factory, package, "t-direct")
     _gate_off(lifecycle_world)
     _transitive_policy(lifecycle_world, "direct", trust_transitive=False)
-    result = driver.run(lifecycle_world, ["install", str(package.root)])
+    result = run_failure_preserves_state(lifecycle_world, ["install", str(package.root)])
     assert result.returncode == 0, _text(result)
     assert _configured(lifecycle_world, "p-registry"), _text(result)
-    audit = driver.run(lifecycle_world, ["audit", "--ci"])
+    audit = run_failure_preserves_state(lifecycle_world, ["audit", "--ci"])
     assert audit.returncode == 0, _text(audit)
 
 
@@ -278,7 +278,7 @@ def test_a_root_redeclared_server_is_judged_as_a_direct_one(lifecycle_world) -> 
     data.setdefault("dependencies", {}).setdefault("mcp", []).append(name)
     manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     _transitive_policy(lifecycle_world, "redeclared", deny=[name])
-    result = driver.run(lifecycle_world, ["install", parent])
+    result = run_failure_preserves_state(lifecycle_world, ["install", parent])
     assert result.returncode == 1, _text(result)
     assert "mcp-denylist" in _text(result), _text(result)
     assert not _configured(lifecycle_world, _CONFIGURED_NAME["registry"]), _text(result)
@@ -288,7 +288,7 @@ def test_a_dry_run_previews_the_trust_transitive_refusal(lifecycle_world) -> Non
     """--dry-run names the refused transitive server and writes nothing (#4455 convention)."""
     parent, _child, name = _author(lifecycle_world, "registry")
     _transitive_policy(lifecycle_world, "dry-run", trust_transitive=False)
-    result = driver.run(lifecycle_world, ["install", parent, "--dry-run"])
+    result = run_failure_preserves_state(lifecycle_world, ["install", parent, "--dry-run"])
     assert result.returncode == 0, _text(result)
     assert f"Would be blocked by policy: {name}" in _text(result), _text(result)
     assert not _configured(lifecycle_world, _CONFIGURED_NAME["registry"]), _text(result)
@@ -355,7 +355,7 @@ def test_content_types_control_an_instruction_deploys(lifecycle_world) -> None:
     """Control: with no content-type restriction the package's instruction deploys."""
     use_policy(lifecycle_world, "allow")
     spec = _skill_and_instruction(lifecycle_world)
-    result = driver.run(lifecycle_world, ["install", spec])
+    result = run_failure_preserves_state(lifecycle_world, ["install", spec])
     assert result.returncode == 0, _text(result)
     assert _instruction_deployed(lifecycle_world), _text(result)
 
@@ -378,7 +378,7 @@ def test_content_types_allow_list_keeps_other_types_out(lifecycle_world) -> None
         name: (project / name).read_bytes() if (project / name).exists() else None
         for name in ("apm.yml", "apm.lock.yaml")
     }
-    result = driver.run(lifecycle_world, ["install", spec])
+    result = run_failure_preserves_state(lifecycle_world, ["install", spec])
     assert result.returncode == 1, _text(result)
     assert not _instruction_deployed(lifecycle_world), _text(result)
     # A refusal before any deploy write: no skill either, and apm.yml and the lock unchanged.
@@ -410,7 +410,7 @@ def test_content_types_refuse_a_plugin_root_agent(lifecycle_world) -> None:
     agents = Path(package.root) / "agents"
     agents.mkdir()
     (agents / "reviewer.md").write_text("---\nname: reviewer\n---\n\nReview.\n", encoding="utf-8")
-    result = driver.run(lifecycle_world, ["install", str(package.root)])
+    result = run_failure_preserves_state(lifecycle_world, ["install", str(package.root)])
     assert result.returncode == 1, _text(result)
     deployed = [
         p for p in lifecycle_world.project.rglob("reviewer*") if "apm_modules" not in p.parts
@@ -423,10 +423,10 @@ def test_audit_ci_fails_a_lock_that_ships_a_disallowed_content_type(lifecycle_wo
     """A package installed outside the policy still fails audit --ci under it."""
     _serve_policy(lifecycle_world, "policy-g2-audit", _SKILLS_ONLY)
     spec = _skill_and_instruction(lifecycle_world)
-    installed = driver.run(lifecycle_world, ["install", "--no-policy", spec])
+    installed = run_failure_preserves_state(lifecycle_world, ["install", "--no-policy", spec])
     assert installed.returncode == 0, _text(installed)
     assert _instruction_deployed(lifecycle_world), _text(installed)
-    audit = driver.run(lifecycle_world, ["audit", "--ci"])
+    audit = run_failure_preserves_state(lifecycle_world, ["audit", "--ci"])
     assert audit.returncode != 0, _text(audit)
     assert "content-types" in _text(audit) and "instruction" in _text(audit), _text(audit)
 
@@ -450,7 +450,9 @@ def test_content_types_judge_a_local_source_not_its_stale_copy(lifecycle_world) 
     factory = LocalPackageFactory(lifecycle_world.root / "g2-stale")
     first = factory.create("t-first", version="1.0.0")
     _skill(factory, first, "t-first")
-    assert driver.run(lifecycle_world, ["install", str(first.root)]).returncode == 0
+    assert (
+        run_failure_preserves_state(lifecycle_world, ["install", str(first.root)]).returncode == 0
+    )
     hooks = Path(first.root) / ".apm" / "hooks"
     hooks.mkdir(parents=True)
     hook = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "t-first"}]}]}}
@@ -458,7 +460,7 @@ def test_content_types_judge_a_local_source_not_its_stale_copy(lifecycle_world) 
     second = factory.create("t-second", version="1.0.0")
     _skill(factory, second, "t-second")
 
-    locked = driver.run(lifecycle_world, ["install", str(second.root)])
+    locked = run_failure_preserves_state(lifecycle_world, ["install", str(second.root)])
     assert locked.returncode == 0, _text(locked)
     assert not _hook_deployed(lifecycle_world), _text(locked)
 
@@ -468,7 +470,7 @@ def test_content_types_judge_a_local_source_not_its_stale_copy(lifecycle_world) 
     lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
     third = factory.create("t-third", version="1.0.0")
     _skill(factory, third, "t-third")
-    result = driver.run(lifecycle_world, ["install", str(third.root)])
+    result = run_failure_preserves_state(lifecycle_world, ["install", str(third.root)])
     assert result.returncode == 1, _text(result)
     assert "content_types" in _text(result) and "hook" in _text(result), _text(result)
     assert not _hook_deployed(lifecycle_world), _text(result)
@@ -489,7 +491,7 @@ def _scripts_deny(world) -> None:
 def test_scripts_deny_accepts_a_manifest_without_scripts(lifecycle_world) -> None:
     """Control: under scripts: deny a manifest with no scripts block is compliant."""
     _scripts_deny(lifecycle_world)
-    audit = driver.run(lifecycle_world, ["audit", "--ci"])
+    audit = run_failure_preserves_state(lifecycle_world, ["audit", "--ci"])
     output = " ".join((audit.stdout + audit.stderr).split())
     assert "No scripts section (compliant with deny policy)" in output, output
 
@@ -502,7 +504,7 @@ def test_scripts_deny_fails_audit_for_a_scripts_block(lifecycle_world) -> None:
     data["scripts"] = {"hello": "echo hello"}
     manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     before = manifest.read_bytes()
-    audit = driver.run(lifecycle_world, ["audit", "--ci"])
+    audit = run_failure_preserves_state(lifecycle_world, ["audit", "--ci"])
     assert audit.returncode == 1, _text(audit)
     assert "scripts-policy" in _text(audit), _text(audit)
     assert "Scripts section present but denied by policy" in _text(audit), _text(audit)
@@ -529,7 +531,7 @@ def _self_defined(world, level: str) -> None:
 def test_self_defined_allow_installs_an_inline_server(lifecycle_world) -> None:
     """Control: self_defined allow writes the inline server with no self-defined finding."""
     _self_defined(lifecycle_world, "allow")
-    result = driver.run(lifecycle_world, list(_INLINE))
+    result = run_failure_preserves_state(lifecycle_world, list(_INLINE))
     assert result.returncode == 0, _text(result)
     assert _configured(lifecycle_world, "p-inline"), _text(result)
 
@@ -537,7 +539,7 @@ def test_self_defined_allow_installs_an_inline_server(lifecycle_world) -> None:
 def test_self_defined_warn_installs_an_inline_server_and_says_so(lifecycle_world) -> None:
     """mcp.self_defined: warn -- the inline server is written and the warning names it."""
     _self_defined(lifecycle_world, "warn")
-    result = driver.run(lifecycle_world, list(_INLINE))
+    result = run_failure_preserves_state(lifecycle_world, list(_INLINE))
     assert result.returncode == 0, _text(result)
     assert _configured(lifecycle_world, "p-inline"), _text(result)
     # The policy finding itself, not the "(self-defined, stdio)" progress label.
@@ -552,7 +554,7 @@ def test_self_defined_deny_refuses_an_inline_server(lifecycle_world) -> None:
     _self_defined(lifecycle_world, "deny")
     manifest = lifecycle_world.project / "apm.yml"
     before = manifest.read_bytes()
-    result = driver.run(lifecycle_world, list(_INLINE))
+    result = run_failure_preserves_state(lifecycle_world, list(_INLINE))
     assert result.returncode == 1, _text(result)
     assert "self-defined" in _text(result), _text(result)
     assert not _configured(lifecycle_world, "p-inline"), _text(result)
@@ -589,10 +591,12 @@ def _max_depth(world, depth: int) -> None:
 @pytest.mark.parametrize(("depth", "passes"), [(5, True), (1, False)], ids=["within", "exceeded"])
 def test_max_depth_bounds_the_locked_graph_in_audit(lifecycle_world, depth, passes) -> None:
     """dependencies.max_depth -- audit --ci fails when the locked graph is deeper, naming the limit."""
-    installed = driver.run(lifecycle_world, ["install", _three_deep(lifecycle_world)])
+    installed = run_failure_preserves_state(
+        lifecycle_world, ["install", _three_deep(lifecycle_world)]
+    )
     assert installed.returncode == 0, _text(installed)
     _max_depth(lifecycle_world, depth)
-    audit = driver.run(lifecycle_world, ["audit", "--ci"])
+    audit = run_failure_preserves_state(lifecycle_world, ["audit", "--ci"])
     if passes:
         assert f"All dependencies within depth limit ({depth})" in _text(audit), _text(audit)
     else:
@@ -613,7 +617,7 @@ def test_require_resolution_decides_a_pinned_required_package_mismatch(
     """dependencies.require_resolution -- a required pin the lock does not match fails audit
     under policy-wins and block; project-wins keeps the project's ref."""
     spec = lifecycle_world.packages["p-skill:git"].spec
-    installed = driver.run(lifecycle_world, ["install", spec])
+    installed = run_failure_preserves_state(lifecycle_world, ["install", spec])
     assert installed.returncode == 0, _text(installed)
     _serve_policy(
         lifecycle_world,
@@ -628,7 +632,7 @@ def test_require_resolution_decides_a_pinned_required_package_mismatch(
             },
         },
     )
-    audit = driver.run(lifecycle_world, ["audit", "--ci"])
+    audit = run_failure_preserves_state(lifecycle_world, ["audit", "--ci"])
     if fails:
         assert audit.returncode == 1, _text(audit)
         assert "version mismatch" in _text(audit), _text(audit)
@@ -659,7 +663,7 @@ def test_source_attribution_policy_requires_the_manifest_setting(lifecycle_world
         data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
         data["compilation"] = {"source_attribution": True}
         manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
-    audit = driver.run(lifecycle_world, ["audit", "--ci"])
+    audit = run_failure_preserves_state(lifecycle_world, ["audit", "--ci"])
     if enabled:
         assert "Source attribution enabled" in _text(audit), _text(audit)
     else:
@@ -705,7 +709,7 @@ def test_unmanaged_files_policy_in_audit(lifecycle_world, case, fields, fails, r
     reports it, and exclude suppresses it."""
     _unmanaged_policy(lifecycle_world, case, **fields)
     _hand_written_file(lifecycle_world)
-    audit = driver.run(lifecycle_world, ["audit", "--ci"])
+    audit = run_failure_preserves_state(lifecycle_world, ["audit", "--ci"])
     text = _text(audit)
     assert audit.returncode == (1 if fails else 0), text
     # deny names each file; warn reports only the count; exclude suppresses it.
@@ -723,7 +727,9 @@ def test_unmanaged_files_deny_blocks_an_install_that_would_leave_drift(lifecycle
     kept = {name: (project / name).read_bytes() for name in ("apm.yml", _UNMANAGED)}
     lock = project / "apm.lock.yaml"
     lock_before = lock.read_bytes() if lock.exists() else None
-    result = driver.run(lifecycle_world, ["install", lifecycle_world.packages["p-skill:git"].spec])
+    result = run_failure_preserves_state(
+        lifecycle_world, ["install", lifecycle_world.packages["p-skill:git"].spec]
+    )
     assert result.returncode == 1, _text(result)
     assert "unmanaged_files.action: deny" in _text(result), _text(result)
     assert "hand-written.instructions.md" in _text(result), _text(result)
@@ -763,7 +769,9 @@ def test_unmanaged_files_deny_skips_harness_owned_local_files(
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('{"permissions": {"allow": []}}\n', encoding="utf-8")
     before = path.read_bytes()
-    result = driver.run(lifecycle_world, ["install", lifecycle_world.packages["p-skill:git"].spec])
+    result = run_failure_preserves_state(
+        lifecycle_world, ["install", lifecycle_world.packages["p-skill:git"].spec]
+    )
     text = _text(result)
     assert path.read_bytes() == before, text
     assert text.isascii(), text
@@ -780,10 +788,10 @@ def test_unmanaged_files_deny_skips_harness_owned_local_files(
     assert "unmanaged file(s)" not in text, text
     assert (project / ".agents" / "skills" / "p-skill").is_dir(), text
     # A converged reinstall (fast or attested path) still prints the skip line once.
-    again = driver.run(lifecycle_world, ["install"])
+    again = run_failure_preserves_state(lifecycle_world, ["install"])
     assert again.returncode == 0, _text(again)
     assert _text(again).count(_LOCAL_SETTINGS_NOTE) == 1, _text(again)
-    audit = driver.run(lifecycle_world, ["audit", "--ci"])
+    audit = run_failure_preserves_state(lifecycle_world, ["audit", "--ci"])
     assert audit.returncode == 0, _text(audit)
     assert _text(audit).count(_LOCAL_SETTINGS_NOTE) == 1, _text(audit)
 
@@ -807,7 +815,7 @@ def test_unmanaged_files_warn_enforcement_audit_keeps_the_harness_local_skip_lin
     local = lifecycle_world.project / _LOCAL_SETTINGS
     local.parent.mkdir(parents=True, exist_ok=True)
     local.write_text("{}\n", encoding="utf-8")
-    audit = driver.run(lifecycle_world, ["audit", "--ci"])
+    audit = run_failure_preserves_state(lifecycle_world, ["audit", "--ci"])
     text = _text(audit)
     assert audit.returncode == 0, text
     assert "(enforcement: warn)" in text, text
@@ -821,7 +829,7 @@ def test_unmanaged_files_warn_enforcement_audit_keeps_the_harness_local_skip_lin
 @pytest.mark.parametrize("fail_on_drift", [True, False], ids=["on", "off"])
 def test_fail_on_drift_decides_the_bare_audit_exit_code(lifecycle_world, fail_on_drift) -> None:
     """security.audit.fail_on_drift -- a bare ``apm audit`` exits non-zero on drift only when on."""
-    installed = driver.run(
+    installed = run_failure_preserves_state(
         lifecycle_world, ["install", lifecycle_world.packages["p-skill:git"].spec]
     )
     assert installed.returncode == 0, _text(installed)
@@ -839,7 +847,7 @@ def test_fail_on_drift_decides_the_bare_audit_exit_code(lifecycle_world, fail_on
             "security": {"audit": {"fail_on_drift": fail_on_drift}},
         },
     )
-    audit = driver.run(lifecycle_world, ["audit"])
+    audit = run_failure_preserves_state(lifecycle_world, ["audit"])
     assert (audit.returncode != 0) is fail_on_drift, _text(audit)
     assert "SKILL.md" in _text(audit), _text(audit)
     assert "Edited by hand." in skill.read_text(encoding="utf-8")
@@ -869,7 +877,7 @@ def test_require_pinned_constraint_refuses_an_unbounded_direct_dependency(
     )
     manifest = lifecycle_world.project / "apm.yml"
     before = manifest.read_bytes()
-    result = driver.run(lifecycle_world, ["install", f"lifecycle/p-skill{ref}"])
+    result = run_failure_preserves_state(lifecycle_world, ["install", f"lifecycle/p-skill{ref}"])
     if refused:
         assert result.returncode == 1, _text(result)
         assert "dependency-pinned-constraint" in _text(result), _text(result)
@@ -903,7 +911,7 @@ def test_require_explicit_includes_in_audit(lifecycle_world, includes, fails) ->
     if includes is not None:
         data["includes"] = includes
     manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
-    audit = driver.run(lifecycle_world, ["audit", "--ci"])
+    audit = run_failure_preserves_state(lifecycle_world, ["audit", "--ci"])
     text = _text(audit)
     if fails:
         assert audit.returncode == 1, text
@@ -932,7 +940,7 @@ def _registry_only(world) -> None:
 def test_registry_only_policy_admits_a_registry_package(lifecycle_world) -> None:
     """Control: registry_source allow_non_registry false installs a registry package."""
     _registry_only(lifecycle_world)
-    result = driver.run(
+    result = run_failure_preserves_state(
         lifecycle_world, ["install", lifecycle_world.packages["p-skill:registry"].spec]
     )
     output = " ".join((result.stdout + result.stderr).split())
@@ -948,7 +956,7 @@ def test_registry_only_policy_refuses_a_non_registry_package(lifecycle_world) ->
     _skill(factory, package, "t-local")
     manifest = lifecycle_world.project / "apm.yml"
     before = manifest.read_bytes()
-    result = driver.run(lifecycle_world, ["install", str(package.root)])
+    result = run_failure_preserves_state(lifecycle_world, ["install", str(package.root)])
     output = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 1, output
     assert "non-registry source not permitted" in output, output
@@ -976,7 +984,7 @@ _WARNED = [("[!] 1 policy warning", "+- [p-inline] self-defined server")]
 def test_install_mcp_reports_a_self_defined_server_only_under_warn(lifecycle_world, level) -> None:
     """--mcp writes the inline server; only mcp.self_defined: warn names it in a [!] line."""
     _self_defined(lifecycle_world, level)
-    result = driver.run(lifecycle_world, list(_INLINE))
+    result = run_failure_preserves_state(lifecycle_world, list(_INLINE))
     assert result.returncode == 0, _text(result)
     assert _configured(lifecycle_world, "p-inline"), _text(result)
     expected = _WARNED if level == "warn" else []
@@ -986,9 +994,9 @@ def test_install_mcp_reports_a_self_defined_server_only_under_warn(lifecycle_wor
 def test_install_reports_a_declared_self_defined_server_under_warn(lifecycle_world) -> None:
     """A plain install of an apm.yml declaring an inline server names it under warn."""
     _self_defined(lifecycle_world, "allow")
-    assert driver.run(lifecycle_world, list(_INLINE)).returncode == 0
+    assert run_failure_preserves_state(lifecycle_world, list(_INLINE)).returncode == 0
     _self_defined(lifecycle_world, "warn")
-    result = driver.run(lifecycle_world, ["install"])
+    result = run_failure_preserves_state(lifecycle_world, ["install"])
     assert result.returncode == 0, _text(result)
     assert _configured(lifecycle_world, "p-inline"), _text(result)
     assert _self_defined_warnings(result) == _WARNED, _text(result)

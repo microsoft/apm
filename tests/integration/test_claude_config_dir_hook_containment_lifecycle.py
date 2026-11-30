@@ -19,6 +19,7 @@ import pytest
 
 from tests.integration._harness_output_kit import HarnessScene, describe
 from tests.utils.apm_lifecycle_runner import CommandResult
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
 pytestmark = [
     pytest.mark.integration,
@@ -116,11 +117,13 @@ def test_a_symlinked_hooks_dir_under_the_claude_config_root_is_refused(
     (scene.isolated.config_root / "hooks" / "guard.json").write_text(
         _hook("./scripts/g.sh"), encoding="utf-8"
     )
+    before = LifecycleStateSnapshot.capture(scene.project)
 
     result = _install(scene)
 
     assert result.returncode != 0, describe(result)
     assert _files(outside) == set(), describe(result)
+    assert LifecycleStateSnapshot.capture(scene.project) == before, describe(result)
 
 
 def _hook_package(scene: HarnessScene) -> str:

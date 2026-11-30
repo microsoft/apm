@@ -36,6 +36,7 @@ from apm_cli.utils.content_hash import compute_file_hash
 from tests.integration._mcp_chain_kit import Chain, stdio_server
 from tests.lifecycle import driver
 from tests.utils.apm_lifecycle_runner import CommandResult
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
 pytestmark = [
     pytest.mark.integration,
@@ -1043,6 +1044,7 @@ def test_a_group_writable_apm_home_defers_replay_until_chmod_then_restores(
     assert paths, _journal(store)
     gate.cure(chain)
     leftover = _tree_state(chain.project)
+    full = LifecycleStateSnapshot.capture(chain.project)
 
     deferred = chain.run("install", *gate.args)
     text = _text(deferred)
@@ -1053,6 +1055,7 @@ def test_a_group_writable_apm_home_defers_replay_until_chmod_then_restores(
     assert all(path in text for path in paths), _evidence(deferred)
     assert text.isascii(), _evidence(deferred)
     assert _tree_state(chain.project) == leftover, _evidence(deferred)
+    assert LifecycleStateSnapshot.capture(chain.project) == full, _evidence(deferred)
     assert _stores(chain) == [store], _stores(chain)
     assert not (store / "RETAINED").exists()
 

@@ -1,0 +1,16 @@
+{
+  "engine": "v0.39.2 (7c7f7993)",
+  "renders": {
+    "full": {
+      "exit": 0,
+      "files": {
+        ".claude/apm-hooks.json": "{\n  \"PreToolUse\": [\n    {\n      \"matcher\": \"Bash\",\n      \"hooks\": [\n        {\n          \"type\": \"command\",\n          \"command\": \"\\\"${CLAUDE_PROJECT_DIR}/.claude/hooks/hookpkg/a.sh\\\"\"\n        }\n      ],\n      \"_apm_source\": \"_local/hookpkg\"\n    },\n    {\n      \"matcher\": \"Edit|Write\",\n      \"hooks\": [\n        {\n          \"type\": \"command\",\n          \"command\": \"\\\"${CLAUDE_PROJECT_DIR}/.claude/hooks/hookpkg/scripts/b.sh\\\"\"\n        }\n      ],\n      \"_apm_source\": \"_local/hookpkg\"\n    },\n    {\n      \"matcher\": \"NotebookEdit\",\n      \"hooks\": [\n        {\n          \"type\": \"command\",\n          \"command\": \"\\\"${CLAUDE_PROJECT_DIR}/.claude/hooks/hookpkg/scripts/b.sh\\\"\"\n        }\n      ],\n      \"_apm_source\": \"_local/hookpkg\"\n    }\n  ]\n}\n",
+        ".claude/hooks/hookpkg/a.sh": "#!/bin/sh\necho a\n",
+        ".claude/hooks/hookpkg/apm.yml": "name: hookpkg\nversion: 1.0.0\n",
+        ".claude/hooks/hookpkg/scripts/b.sh": "#!/bin/sh\necho b\n",
+        ".claude/settings.json": "{\n  \"hooks\": {\n    \"PreToolUse\": [\n      {\n        \"matcher\": \"Bash\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"\\\"${CLAUDE_PROJECT_DIR}/.claude/hooks/hookpkg/a.sh\\\"\"\n          }\n        ]\n      },\n      {\n        \"matcher\": \"Edit|Write\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"\\\"${CLAUDE_PROJECT_DIR}/.claude/hooks/hookpkg/scripts/b.sh\\\"\"\n          }\n        ]\n      },\n      {\n        \"matcher\": \"NotebookEdit\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"\\\"${CLAUDE_PROJECT_DIR}/.claude/hooks/hookpkg/scripts/b.sh\\\"\"\n          }\n        ]\n      }\n    ]\n  }\n}\n"
+      }
+    }
+  },
+  "target": "claude"
+}

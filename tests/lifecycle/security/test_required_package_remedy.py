@@ -18,12 +18,14 @@ from apm_cli.core.remediation import REQUIRED_PACKAGE_UNLOCKED
 from tests.lifecycle import driver
 from tests.lifecycle.world import World
 from tests.lifecycle.world.services import ORG
+from tests.utils.durable_tree import durable_tree
 
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.promise("P-OWN-remediation-advice", "P-INV-I7"),
 ]
+
 
 _POLICY_ORG = "policy-require-remedy"
 _REQUIRED = f"{ORG}/p-skill"
@@ -84,6 +86,7 @@ def test_required_package_missing_from_the_lock_converges_with_plain_install(
         },
     )
     # Fail-fast (the default): the first failing check names the remedy.
+    state_before = durable_tree(world.project)
     refused = driver.run(world, ["audit", "--ci"])
     assert refused.returncode == 1, _flat(refused)
     assert "1 ref mismatch -- run 'apm install' to update lockfile" in _flat(refused)
@@ -93,6 +96,8 @@ def test_required_package_missing_from_the_lock_converges_with_plain_install(
     every = driver.run(world, ["audit", "--ci", "--no-fail-fast"])
     expected = f"1 required package(s) absent from the lockfile. Hint: {REQUIRED_PACKAGE_UNLOCKED.sentence()}"
     assert expected in _flat(every), _flat(every)
+    # Neither refused audit touched apm.yml, the lockfile or the deployed tree.
+    assert durable_tree(world.project) == state_before
 
     remedy = driver.run(world, ["install"])
     assert remedy.returncode == 0, _flat(remedy)

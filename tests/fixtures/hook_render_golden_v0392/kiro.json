@@ -1,0 +1,17 @@
+{
+  "engine": "v0.39.2 (7c7f7993)",
+  "renders": {
+    "full": {
+      "exit": 0,
+      "files": {
+        ".kiro/hooks/hookpkg-guard-pretooluse-1.json": "{\n  \"version\": \"v1\",\n  \"hooks\": [\n    {\n      \"name\": \"hookpkg PreToolUse 1\",\n      \"trigger\": \"PreToolUse\",\n      \"action\": {\n        \"type\": \"command\",\n        \"command\": \".kiro/hooks/hookpkg/a.sh\"\n      },\n      \"matcher\": \"Bash\"\n    }\n  ]\n}\n",
+        ".kiro/hooks/hookpkg-guard-pretooluse-2.json": "{\n  \"version\": \"v1\",\n  \"hooks\": [\n    {\n      \"name\": \"hookpkg PreToolUse 2\",\n      \"trigger\": \"PreToolUse\",\n      \"action\": {\n        \"type\": \"command\",\n        \"command\": \".kiro/hooks/hookpkg/scripts/b.sh\"\n      },\n      \"matcher\": \"Edit|Write\"\n    }\n  ]\n}\n",
+        ".kiro/hooks/hookpkg-guard-pretooluse-3.json": "{\n  \"version\": \"v1\",\n  \"hooks\": [\n    {\n      \"name\": \"hookpkg PreToolUse 3\",\n      \"trigger\": \"PreToolUse\",\n      \"action\": {\n        \"type\": \"command\",\n        \"command\": \".kiro/hooks/hookpkg/scripts/b.sh\"\n      },\n      \"matcher\": \"NotebookEdit\"\n    }\n  ]\n}\n",
+        ".kiro/hooks/hookpkg/a.sh": "#!/bin/sh\necho a\n",
+        ".kiro/hooks/hookpkg/apm.yml": "name: hookpkg\nversion: 1.0.0\n",
+        ".kiro/hooks/hookpkg/scripts/b.sh": "#!/bin/sh\necho b\n"
+      }
+    }
+  },
+  "target": "kiro"
+}

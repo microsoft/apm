@@ -27,6 +27,7 @@ pytestmark = [
     pytest.mark.promise(
         "P-LAW-routing.authorized_targets_only",
         "P-LAW-filesystem.open_world_observation",
+        "P-LAW-selection.named_install_scoped",
         "P-OWN-mcp-declaration-scope",
         "P-INV-I2",
     ),

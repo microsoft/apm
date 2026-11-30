@@ -16,6 +16,7 @@
     "tests/unit/core/test_github_api_base_owner.py::test_ghe_cloud_requests_and_token_reach_only_the_tenant_hosts",
     "tests/unit/core/test_github_api_base_owner.py::test_non_tenant_ghe_host_fails_closed_without_sending_a_token",
     "tests/unit/core/test_github_api_base_owner.py::test_version_check_on_ghe_cloud_resolves_the_git_host_and_calls_its_api",
-    "tests/lifecycle/world/test_world.py::test_ghe_cloud_policy_is_read_through_the_api_subdomain"
+    "tests/lifecycle/world/test_world.py::test_ghe_cloud_policy_is_read_through_the_api_subdomain",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution_enterprise.py::test_ghe_cloud_install_calls_the_api_subdomain_and_scopes_the_token"
   ]
 }

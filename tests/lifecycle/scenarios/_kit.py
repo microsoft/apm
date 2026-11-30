@@ -1373,3 +1373,59 @@ def credit_step(
             evidence=evidence,
             scope=scope,
         )
+
+
+# Never durable state: download staging and git metadata in the project, plus the
+# module cache under HOME (empty lifecycle locks: tests/utils/durable_tree.py, R93).
+_PROJECT_TRANSIENT = ("apm_modules", ".git")
+_HOME_TRANSIENT = (".apm/apm_modules", ".cache", ".git")
+
+
+def _durable_state(world, scope: str) -> tuple:
+    """apm.yml, the lock and records (LifecycleStateSnapshot) plus every durable file.
+
+    The whole project tree is compared, so no target directory the cell deploys
+    to can be skipped; HOME is added only for a user-scope command.
+    """
+    from tests.utils.durable_tree import durable_tree
+    from tests.utils.lifecycle_state import LifecycleStateSnapshot
+
+    trees = [durable_tree(world.project, exclude=_PROJECT_TRANSIENT)]
+    if scope == "user":
+        trees.append(durable_tree(Path(world.env["HOME"]), exclude=_HOME_TRANSIENT))
+    snap = LifecycleStateSnapshot.capture(world.project, targets=tuple(KNOWN_TARGETS))
+    return (
+        snap.manifest_bytes,
+        snap.lockfile_bytes,
+        snap.deployment_records,
+        tuple(trees),
+    )
+
+
+def _changed_fields(before: tuple, after: tuple) -> list[str]:
+    names = ("apm.yml", "lockfile", "deployment records")
+    changed = [n for n, b, a in zip(names, before, after, strict=False) if b != a]
+    for b_tree, a_tree in zip(before[3], after[3], strict=True):
+        changed += sorted(k for k in set(b_tree) | set(a_tree) if b_tree.get(k) != a_tree.get(k))
+    return changed
+
+
+def run_failure_preserves_state(world, argv, *, scope: str = "project", **kwargs) -> CommandResult:
+    """Run *argv* through the driver; a non-zero exit must change no durable state.
+
+    P-LAW-transaction.failed_command_preserves_state / P-INV-I7: a command that
+    fails or is refused keeps apm.yml, the lockfile, the deployment records and
+    every target's deployed tree byte-identical (project root, plus HOME at
+    user scope).
+    """
+    before = _durable_state(world, scope)
+    result = driver.run(world, argv, scope=scope, **kwargs)
+    if result.returncode != 0:
+        after = _durable_state(world, scope)
+        if after != before:
+            changed = _changed_fields(before, after)
+            raise AssertionError(
+                f"'{argv}' exited {result.returncode} but changed durable state: {changed}\n"
+                f"{result.stdout}\n{result.stderr}"
+            )
+    return result
