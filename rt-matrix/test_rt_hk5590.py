@@ -20,8 +20,8 @@ import pytest
 from hk_harness import World, evidence, lstate, read_bytes
 
 PROMISE = "P-LAW-ownership.preserve_unowned"
-TARGETS = ("antigravity", "copilot")
-ROOTS = {"antigravity": ".agents", "copilot": ".github"}
+TARGETS = ("antigravity", "copilot", "claude")
+ROOTS = {"antigravity": ".agents", "copilot": ".github", "claude": ".claude"}
 PROVS = ("unedited", "edited_cfg", "edited_script", "user_owned_cfg", "linked_cfg", "linked_script",
          "unparseable_cfg")
 PHASES = ("install", "bundle", "reinstall", "retire", "uninstall")
