@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -30,8 +29,17 @@ def _read_config(path: Path, root: Path) -> dict[str, Any]:
         raise HookContractError("hook configuration must not be a symlink")
     if not path.exists():
         return {}
+    from apm_cli.integration.user_config_reader import (
+        UnparseableUserConfigError,
+        display_path,
+        read_user_json,
+    )
+
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = read_user_json(path, shown=display_path(path, root), require_object=True)
+    except UnparseableUserConfigError as exc:
+        # Named with the parse position; the file keeps its bytes (#5596).
+        raise HookContractError(str(exc)) from None
     except (OSError, ValueError) as exc:
         raise HookContractError(
             f"cannot read hook configuration {printable_ascii_text(path.name)}"
