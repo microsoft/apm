@@ -226,7 +226,10 @@ def _clean_json_mcp_config(
         return 0
     try:
         config = parse_user_json(
-            config_path.read_text(encoding="utf-8"), config_path, shown=_shown(config_path, label)
+            config_path.read_text(encoding="utf-8"),
+            config_path,
+            shown=_shown(config_path, label),
+            require_object=True,
         )
         if not isinstance(config, dict):
             raise ValueError(f"{label} root must be a mapping")
@@ -418,7 +421,10 @@ def _clean_claude_config(
         return 0
     try:
         config = parse_user_json(
-            config_path.read_text(encoding="utf-8"), config_path, shown=_shown(config_path, label)
+            config_path.read_text(encoding="utf-8"),
+            config_path,
+            shown=_shown(config_path, label),
+            require_object=True,
         )
         if not isinstance(config, dict):
             raise ValueError(f"{label} root must be a mapping")

@@ -32,13 +32,15 @@ class UnparseableUserConfigError(ValueError):
     catches it and keeps the file.
     """
 
-    def __init__(self, shown: str, kind: str, position: str, detail: str) -> None:
+    def __init__(
+        self, shown: str, kind: str, position: str, detail: str, *, expected: str = ""
+    ) -> None:
         from apm_cli.utils.diagnostics import printable_ascii_text
 
         self.shown = printable_ascii_text(shown)
         self.position = position
         super().__init__(
-            f"Refusing to change {self.shown}: it is not valid {kind} ({position}: "
+            f"Refusing to change {self.shown}: it is not {expected or 'valid ' + kind} ({position}: "
             f"{printable_ascii_text(detail)}). APM left the file unchanged. "
             "Fix the file, then run the command again."
         )
@@ -62,18 +64,22 @@ def display_path(path: Path, root: Path | None = None) -> str:
     return str(path)
 
 
-def parse_user_json(text: str, path: Path, *, shown: str | None = None) -> Any:
+def parse_user_json(
+    text: str, path: Path, *, shown: str | None = None, require_object: bool = False
+) -> Any:
     """Parse the text of a user-owned JSON config, or refuse it by name.
 
     A leading BOM is stripped before parsing; when the document is an
     object it is returned as a :class:`UserJsonDocument` carrying the BOM.
+    With *require_object* a valid document whose root is not an object (for
+    example ``[]``) is refused by name too: merging would replace it.
     """
     bom = UTF8_BOM if text.startswith(UTF8_BOM) else ""
     try:
         data = json.loads(text[len(bom) :])
     except json.JSONDecodeError as exc:
         raise UnparseableUserConfigError(
-            shown or Path(path).as_posix(),
+            shown or str(path),
             "JSON",
             f"line {exc.lineno} column {exc.colno}",
             exc.msg,
@@ -82,6 +88,15 @@ def parse_user_json(text: str, path: Path, *, shown: str | None = None) -> Any:
         document = UserJsonDocument(data)
         document.bom = bom
         return document
+    if require_object:
+        found = {list: "an array", str: "a string", bool: "a boolean", type(None): "null"}
+        raise UnparseableUserConfigError(
+            shown or str(path),
+            "JSON",
+            "root",
+            f"found {found.get(type(data), 'a number')}",
+            expected="a JSON object",
+        )
     return data
 
 
@@ -108,7 +123,7 @@ def parse_mcp_json_or_warn(text: str, path: Path, root: Path | None) -> Any:
     """
     try:
         # A leading BOM is valid input; the JSON config writer keeps it (#5596).
-        return parse_user_json(text, path, shown=display_path(path, root))
+        return parse_user_json(text, path, shown=display_path(path, root), require_object=True)
     except UnparseableUserConfigError as exc:
         next_step = "Skipping the config write to avoid data loss; fix the file or add this server manually."
         warn_unparseable_once(exc, path, next_step)
@@ -125,7 +140,7 @@ def read_user_json_view(
     *on_error* also sees every read or parse error (an adapter's own log).
     """
     try:
-        return read_user_json(path, shown=display_path(path, root))
+        return read_user_json(path, shown=display_path(path, root), require_object=True)
     except FileNotFoundError:
         return {}
     except (OSError, UnparseableUserConfigError) as exc:
@@ -143,20 +158,19 @@ def decode_user_config(raw: bytes, path: Path, *, kind: str, shown: str | None =
         return raw.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise UnparseableUserConfigError(
-            shown or Path(path).as_posix(), kind, f"byte {exc.start}", "not UTF-8 text"
+            shown or str(path), kind, f"byte {exc.start}", "not UTF-8 text"
         ) from None
 
 
-def read_user_json(path: Path, *, shown: str | None = None) -> Any:
+def read_user_json(path: Path, *, shown: str | None = None, require_object: bool = False) -> Any:
     """Read and parse a user-owned JSON config that exists, or refuse it by name.
 
     ``FileNotFoundError`` and other ``OSError`` propagate unchanged: an
     unreadable file is the caller's refusal, never an empty document.
     """
     raw = Path(path).read_bytes()
-    return parse_user_json(
-        decode_user_config(raw, path, kind="JSON", shown=shown), path, shown=shown
-    )
+    text = decode_user_config(raw, path, kind="JSON", shown=shown)
+    return parse_user_json(text, path, shown=shown, require_object=require_object)
 
 
 def render_user_json(data: Any, *, indent: int | None = 2, trailing_newline: bool = True) -> str:
@@ -176,7 +190,7 @@ def parse_user_toml(text: str, path: Path, *, shown: str | None = None):
         return tomlkit.parse(text)
     except ParseError as exc:
         raise UnparseableUserConfigError(
-            shown or Path(path).as_posix(),
+            shown or str(path),
             "TOML",
             f"line {exc.line} column {exc.col}",
             str(exc).split(" at line ", 1)[0],

@@ -51,10 +51,7 @@ def read_hook_object(
     else:
         text = path.read_text(encoding="utf-8")
     # A user-owned config may start with a BOM; a parse error names the file (#5596).
-    data = parse_user_json(text, path, shown=shown)
-    if not isinstance(data, dict):
-        raise TypeError("native hook document must contain an object")
-    return data
+    return parse_user_json(text, path, shown=shown, require_object=True)
 
 
 def target_user_scope(target: Any) -> bool:
@@ -355,7 +352,7 @@ def read_merged_hook_config(json_path: Path, project_root: Path, *, user_scope: 
         raw = handle.read()
     shown = display_path(json_path, project_root)
     text = decode_user_config(raw, json_path, kind="JSON", shown=shown)
-    return parse_user_json(text, json_path, shown=shown)
+    return parse_user_json(text, json_path, shown=shown, require_object=True)
 
 
 def drop_source_entries(

@@ -83,3 +83,13 @@ def test_read_only_mcp_view_names_an_unparseable_config_once(tmp_path: Path) -> 
     message = warn.call_args.args[0]
     assert message.startswith("Refusing to change .cursor/mcp.json: it is not valid JSON (line 3")
     assert config.read_text(encoding="utf-8") == '{\n  "mcpServers": {},\n}\n'
+
+
+def test_a_non_object_root_is_refused_only_when_an_object_is_required() -> None:
+    assert parse_user_json("[]", _PATH) == []
+    with pytest.raises(UnparseableUserConfigError) as caught:
+        parse_user_json("[]", _PATH, shown=".claude/settings.json", require_object=True)
+
+    assert str(caught.value).startswith(
+        "Refusing to change .claude/settings.json: it is not a JSON object (root: found an array)"
+    )

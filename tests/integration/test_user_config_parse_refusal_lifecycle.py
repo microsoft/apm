@@ -91,7 +91,7 @@ def _assert_refused(
     # One exit for every refusal path: merge, cleanup and MCP alike (I8).
     assert result.returncode == 1, text
     assert "Traceback" not in text, text
-    assert text.count(f"Refusing to change {shown}: it is not valid") == 1, text
+    assert text.count(f"Refusing to change {shown}: it is not ") == 1, text
     assert position in text, text
     assert text.isascii(), text
     # Full-state oracle: apm.yml, lockfile, deployed tree and user file bytes.
@@ -103,8 +103,13 @@ def _assert_refused(
     [
         *[(name, _TRAILING_COMMA, "line 4 column 1") for name in sorted(_HOOK_CONFIGS)],
         ("claude", _TRUNCATED, "line 3 column 12"),
+        ("claude", "[]\n", "root: found an array"),
     ],
-    ids=[*[f"{name}-trailing-comma" for name in sorted(_HOOK_CONFIGS)], "claude-truncated"],
+    ids=[
+        *[f"{name}-trailing-comma" for name in sorted(_HOOK_CONFIGS)],
+        "claude-truncated",
+        "claude-array-root",
+    ],
 )
 def test_merge_refuses_an_unparseable_hook_config_by_name(
     tmp_path: Path, apm_binary_path: Path, target: str, content: str, position: str
@@ -291,8 +296,9 @@ _CODEX_BROKEN = '# personal\nmodel = "gpt-5"\n[mcp_servers.personal\ncommand = "
         ("claude", ".mcp.json", _MCP_TRAILING_COMMA, "line 4 column 3"),
         ("cursor", ".cursor/mcp.json", _MCP_TRAILING_COMMA, "line 4 column 3"),
         ("codex", ".codex/config.toml", _CODEX_BROKEN, "line 3"),
+        ("copilot", ".mcp.json", "[]\n", "it is not a JSON object (root: found an array)"),
     ],
-    ids=["copilot-json", "claude-json", "cursor-json", "codex-toml"],
+    ids=["copilot-json", "claude-json", "cursor-json", "codex-toml", "copilot-array-root"],
 )
 def test_mcp_merge_refuses_an_unparseable_config_by_name(
     tmp_path: Path,
