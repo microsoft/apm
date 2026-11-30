@@ -97,3 +97,27 @@ def test_uninstall_keeps_a_linked_hook_config_and_leaves_its_target_unchanged(
     assert "managed hook cleanup is incomplete" in text, text
     for stream in (removed.stdout, removed.stderr):
         assert stream.isascii(), _describe(removed)
+
+    # The documented remedy (uninstall.md): the declaration is already gone, so
+    # replace the link with a regular file, re-declare the package with
+    # `apm install <package>`, then uninstall it again. Only the user's own
+    # entry survives.
+    config.unlink()
+    config.write_bytes(outside_before)
+    redeclared = runner.run(
+        ("install", str(package.root), "--parallel-downloads", "0"),
+        scenario_id="redeclare",
+        cwd=consumer.root,
+        env=environment,
+    )
+    assert redeclared.returncode == 0, _describe(redeclared)
+    assert _commands(config).count("echo pkg") == 1, config.read_text(encoding="utf-8")
+    repaired = runner.run(
+        ("uninstall", str(package.root)), scenario_id="repair", cwd=consumer.root, env=environment
+    )
+    assert repaired.returncode == 0, _describe(repaired)
+    commands = _commands(config)
+    assert "echo pkg" not in commands, config.read_text(encoding="utf-8")
+    assert "echo user" in commands, config.read_text(encoding="utf-8")
+    assert not config.is_symlink()
+    assert outside.read_bytes() == outside_before
