@@ -14,6 +14,7 @@ from typing import Any
 from apm_cli.core.invocation_memo import invocation_memo
 from apm_cli.core.remediation import (
     HOOK_PATH_ESCAPES_PACKAGE,
+    HOOK_PLUGIN_ROOT_UNRESOLVED,
     HOOK_SCRIPT_SHELL_EXPANSION,
     HOOK_SCRIPT_UNVERIFIABLE,
 )
@@ -28,7 +29,6 @@ from apm_cli.integration.hook_command_paths import (
     splice_references,
     unresolved_plugin_root_references,
 )
-from apm_cli.integration.hook_command_warnings import warn_unresolved_plugin_root
 from apm_cli.integration.hook_file_routing import (
     configured_hook_file_selection,
     hook_package_label,
@@ -356,12 +356,16 @@ def _announce_refusal(
         if notice in notices:
             return
         notices[notice] = True
-    if refusal.ambiguous and _warn_unresolved_roots(command, package_name, event):
-        return  # the cause-specific line names the refused entry
     if refusal.expands:
         message = (
             f"Hook script path in package '{label}' would be expanded by the shell: {detail} "
             f"({event} entry not deployed). {HOOK_SCRIPT_SHELL_EXPANSION.sentence()}"
+        )
+    elif refusal.ambiguous and (residual := _unresolved_root(command)):
+        message = (
+            f"Cannot verify the script path of package '{label}': {detail}. "
+            f"Unresolved plugin-root reference {printable_ascii_text(residual)} "
+            f"({event} entry not deployed). {HOOK_PLUGIN_ROOT_UNRESOLVED.sentence()}"
         )
     elif refusal.ambiguous:
         message = (
@@ -376,15 +380,12 @@ def _announce_refusal(
     _rich_warning(message, symbol="warning")
 
 
-def _warn_unresolved_roots(command: str, package_name: str, event: str) -> bool:
-    """Name a refused entry by its unreadable plugin-root token, when it has one."""
+def _unresolved_root(command: str) -> str | None:
+    """Return the first plugin-root token the parser could not read, if any."""
     normalized = normalize_quoted_plugin_root(command)
     matched = [(*match.span(), "") for match in iter_plugin_root_paths(normalized)]
     residuals = unresolved_plugin_root_references(splice_references(normalized, matched))
-    for residual in residuals[:1]:
-        outcome = f" ({event} entry not deployed)"
-        warn_unresolved_plugin_root(normalized, residual, package_name, outcome)
-    return bool(residuals)
+    return residuals[0] if residuals else None
 
 
 def deployable_hook_document(

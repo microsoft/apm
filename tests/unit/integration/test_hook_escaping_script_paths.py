@@ -524,6 +524,39 @@ def test_an_expanding_program_word_is_skipped_even_where_quoting_is_safe(
     }
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        'python3 \\"${CLAUDE_PLUGIN_ROOT}/hooks/ok.py\\"',
+        'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/ok.py',
+        "python3 '${CLAUDE_PLUGIN_ROOT}/hooks/ok.py",
+    ],
+    ids=["escaped-double-quotes", "unbalanced-double-quote", "unbalanced-single-quote"],
+)
+def test_an_unbalanced_quote_is_refused_with_one_named_line(
+    package: Path, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    data = {"hooks": {"Stop": [{"hooks": [{"command": command}]}]}}
+
+    assert deployable_hook_document(data, package, package / "hooks", "p", "claude") == {
+        "hooks": {}
+    }
+    out = " ".join(capsys.readouterr().out.split())
+    assert out.count("[!] Cannot verify the script path of package 'p'") == 1, out
+    assert out.count("(Stop entry not deployed)") == 1, out
+
+
+def test_a_balanced_quoted_plugin_root_deploys_silently(
+    package: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = {
+        "hooks": {"Stop": [{"hooks": [{"command": 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/ok.py"'}]}]}
+    }
+
+    assert deployable_hook_document(data, package, package / "hooks", "p", "claude") == data
+    assert capsys.readouterr().out == ""
+
+
 def test_a_contained_document_is_rendered_unchanged(
     package: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
