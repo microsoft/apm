@@ -934,7 +934,7 @@ def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: st
     ("path", "old", "new"),
     [
         pytest.param(
-            "src/apm_cli/integration/cleanup.py",
+            "src/apm_cli/integration/cleanup_support.py",
             "        write_seam.unlink(target)\n",
             "        target.unlink()\n",
             id="raw-path-unlink",
@@ -954,7 +954,7 @@ def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: st
             id="raw-write-text",
         ),
         pytest.param(
-            "src/apm_cli/integration/cleanup.py",
+            "src/apm_cli/integration/cleanup_support.py",
             "        write_seam.unlink(target)\n",
             '        target.open("w").close()\n',
             id="raw-path-open-for-write",
@@ -1016,7 +1016,7 @@ def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: st
             id="transaction-not-listening",
         ),
         pytest.param(
-            "src/apm_cli/integration/cleanup.py",
+            "src/apm_cli/integration/cleanup_support.py",
             "        write_seam.unlink(target)\n",
             "        with write_seam.private_scratch():\n            write_seam.unlink(target)\n",
             id="scratch-outside-the-locked-render",
