@@ -229,9 +229,9 @@ def user_link_logical_path(path: Path) -> Path | None:
 def escapes_through_user_link(path: Path, resolved: Path, resolved_base: Path) -> bool:
     """Whether *path* leaves *resolved_base* only through a link the user owns (#5578).
 
-    The chain of followed links on *path* must start inside the base (its
-    outermost link's directory resolves under *resolved_base*), and *resolved*
-    must stay inside the deepest link's own target. A path that leaves the base
+    Some followed link on *path* must have its directory resolve under
+    *resolved_base* (an outer link anchors a nested chain), and *resolved* must
+    stay inside the deepest followed link's own target. A path that leaves the base
     first (a package reference climbing into ``~/.claude``) is never admitted.
     Consulted only after a containment check fails, so the common path pays
     nothing.
@@ -247,7 +247,8 @@ def escapes_through_user_link(path: Path, resolved: Path, resolved_base: Path) -
         if target is None:
             target = _strip_extended_prefix(resolve_path(candidate))
         # A nested dotfiles chain (~/.claude -> dotfiles, an inner link below it) is
-        # anchored at its outermost followed link, which must sit inside the base.
+        # anchored at the deepest followed link whose directory sits inside the base;
+        # an inner link reached only through an outer one is checked at that outer one.
         if is_within(_strip_extended_prefix(resolve_path(candidate.parent)), base):
             return is_within(_strip_extended_prefix(resolved), target)
     return False

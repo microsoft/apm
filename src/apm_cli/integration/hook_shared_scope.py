@@ -309,5 +309,23 @@ def retire_user_scope_root_local(project_root: Path, targets):
     """
     from apm_cli.integration.hook_integrator import HookIntegrator
 
+    # The bare "_local" also names a nameless manifest's root content; the keep
+    # rule still spares the project's form and anything the project ships.
     markers = frozenset(_root_local_markers(Path.home()))
-    return HookIntegrator()._retire_source_markers(project_root, targets, markers)
+    recorded = [target for target in targets if _sidecar_names_local(project_root, target)]
+    return HookIntegrator()._retire_source_markers(project_root, recorded, markers)
+
+
+def _sidecar_names_local(project_root: Path, target) -> bool:
+    """Whether *target*'s ownership sidecar records any root-local entry (cheap pre-check)."""
+    from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
+
+    config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+    if config is None:
+        return False
+    sidecar = project_root / target.root_dir / config.config_filename
+    sidecar = sidecar.parent / _APM_HOOKS_SIDECAR
+    try:
+        return sidecar.is_file() and '"_local' in sidecar.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return True  # unreadable: let the owner refuse and name it

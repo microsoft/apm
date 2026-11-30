@@ -140,9 +140,10 @@ def _root_holds_only_hook_primitives(root) -> bool:
     file, so installing such a root records no self-entry (#4837). Every
     other primitive claims files; a lock with no self-entry for a root that
     carries them predates user-root recording (#3772), so audit replay
-    leaves that root out exactly as released audits did. A HOME project's
-    ``.apm/`` is never user-scope root content: install leaves it to project
-    scope, so its replay does too (#5646).
+    leaves that root out exactly as released audits did. Only the user-scope
+    replay asks (project scope uses :func:`_project_has_root_primitives`), and
+    a HOME project's ``.apm/`` is never user-scope root content: install
+    leaves it to project scope, so the user replay does too (#5646).
     """
     from pathlib import Path as _Path
 

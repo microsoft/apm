@@ -492,6 +492,7 @@ def test_upgrade_retires_the_user_scope_copy_of_a_home_root_local_hook(
     data["local_deployed_files"] = sorted({*data.get("local_deployed_files", []), *project_rows})
     dump_yaml(data, user_lock)
 
+    project_before = shared.scope_state(user=False)
     upgraded = shared.apm("install", "-g")
 
     output = " ".join((upgraded.stdout + upgraded.stderr).split())
@@ -500,8 +501,26 @@ def test_upgrade_retires_the_user_scope_copy_of_a_home_root_local_hook(
     assert marker not in user_lock.read_text(encoding="utf-8"), "the user lock still claims it"
     assert script.is_file(), "a script the project lock records was deleted"
     assert output.count(_HOME_NOTE) == 1, output
+    assert "Kept " not in output, output  # a clean retirement keeps nothing
+    assert shared.scope_state(user=False) == project_before  # I5
 
     restored = shared.apm("install")  # the [i] line's hint
 
     assert restored.returncode == 0, restored.stdout + restored.stderr
     assert shared.entries(marker) == [entry], shared.entries(marker)
+
+
+def test_home_project_audit_replays_its_hooks_only_root(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5646: the user-scope replay gate never hides a HOME project's own hooks-only
+    ~/.apm/ from the project's audit: install, then audit --ci, is clean."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    _home_root_local_hook(shared, "home-only")
+    installed = shared.apm("install")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert len(shared.entries("home-only")) == 1
+
+    audit = shared.world.apm("audit", "--ci", cwd=shared.home, expect=None)
+
+    assert audit.returncode == 0, audit.stdout + audit.stderr

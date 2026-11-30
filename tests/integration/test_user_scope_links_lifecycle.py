@@ -626,7 +626,8 @@ def test_user_scope_follows_a_nested_dotfiles_chain(
     lock = world.isolated.config_root / "apm.lock.yaml"
     if inner == "foreign":
         assert result.returncode == 1, text
-        assert "skills" in text, text
+        refusal = "Refusing deployment through a symlinked path component: .claude/skills."
+        assert text.count(refusal) == 1, text  # R81 / I9: the refused link, named once
         assert not any((dotfiles / "skills").iterdir()), "wrote through a foreign link"
         assert _home_state(home) == before, text
         return

@@ -195,6 +195,14 @@ def _retire_user_scope_root_local(ctx: InstallContext) -> None:
     if getattr(ctx, "dry_run", False) or not home_project_owns_root_local(ctx.scope):
         return
     stats = retire_user_scope_root_local(ctx.project_root, ctx.targets or ())
-    if stats["errors"] and ctx.logger:
-        for path in stats["failed_paths"]:
-            ctx.logger.warning(f"Kept an earlier -g copy of ~/.apm/ hooks in {path}")
+    configs = [path for path in stats["failed_paths"] if not path.endswith("apm-hooks.json")]
+    if configs and ctx.logger:
+        from apm_cli.core.remediation import kept_note
+
+        ctx.logger.warning(
+            kept_note(
+                f"an earlier -g copy of ~/.apm/ hooks in {', '.join(configs)}",
+                "the file could not be rewritten safely",
+                "Repair the file or its linked parent; the next user-scope install retries.",
+            )
+        )

@@ -171,7 +171,8 @@ def test_install_g_refuses_a_nested_skills_link_another_user_owns(
 
     assert result.returncode == 1, text
     assert "Traceback" not in text and "This is a bug" not in text, text
-    assert "skills/demo" in text, text
+    refusal = f"Refusing deployment through a symlinked path component: skills/demo. {_REMEDY}"
+    assert text.count(refusal) == 1, text  # R81 / I9: the refused link, named once
     assert inner.is_symlink() and os.readlink(inner) == pointer
     assert not any(foreign.iterdir()), "wrote through a foreign link"
     assert world.state() == before, text
