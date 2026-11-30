@@ -98,12 +98,15 @@ jobs:
           if [ "$SUITES" = repo ]; then
             # Run the target checkout's own test files (listed in rt-matrix/repo-tests.txt).
             [ "$OS_NAME" = macos-latest ] && { echo "repo lane: ubuntu only" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
-            paths=$(grep -v '^#' harness/rt-matrix/repo-tests.txt | xargs)
             cd "$RT_REPO"
             set +e
-            APM_E2E_TESTS=1 APM_BINARY_PATH="$RT_REPO/.venv/bin/apm" PATH="$RT_REPO/.venv/bin:$PATH" \
-              "$RT_REPO/.venv/bin/python" -m pytest $paths -n 4 -rA -q --junitxml="$rt/junit.xml" > "$rt/out.log" 2>&1
-            echo "pytest exit $?"
+            i=0
+            # One pytest invocation per line, so a line may carry its own -k "<expr>" selection.
+            grep -v -e '^#' -e '^[[:space:]]*$' "$GITHUB_WORKSPACE/harness/rt-matrix/repo-tests.txt" | while IFS= read -r line; do
+              i=$((i+1))
+              eval "APM_E2E_TESTS=1 APM_BINARY_PATH=\"$RT_REPO/.venv/bin/apm\" PATH=\"$RT_REPO/.venv/bin:$PATH\" \"$RT_REPO/.venv/bin/python\" -m pytest $line -n 4 -rA -q --junitxml=\"$rt/junit-$i.xml\"" >> "$rt/out.log" 2>&1
+              echo "pytest line $i exit $?" | tee -a "$rt/out.log"
+            done
             set -e
             grep -E "^(PASSED|FAILED|ERROR|SKIPPED) |passed|failed" "$rt/out.log" | tail -80
             tail -n 300 "$rt/out.log"
@@ -141,3 +144,4 @@ jobs:
           path: |
             ${{ runner.temp }}/rt/out.log
             ${{ runner.temp }}/rt/junit.xml
+            ${{ runner.temp }}/rt/junit-*.xml
