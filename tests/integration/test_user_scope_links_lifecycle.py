@@ -340,8 +340,14 @@ def test_user_scope_twin_writes_through_the_same_link(
     assert real.is_file() and "p.sh" not in real.read_text(encoding="utf-8")
 
 
-def test_user_scope_refuses_a_linked_user_manifest(tmp_path: Path, apm_binary_path: Path) -> None:
-    """APM's own ~/.apm/apm.yml is never written through a link (R105): exit 1, nothing changes."""
+def test_user_scope_writes_through_a_linked_user_manifest(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """apm.yml is user-authored: install -g PKG writes it in place through the link (R105 amended).
+
+    The v0.39.2 contract at every scope: the link stays the same link and its
+    target gains the dependency; the link is never replaced.
+    """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     home = world.isolated.home
     package = world.isolated.package_root / "p"
@@ -356,15 +362,13 @@ def test_user_scope_refuses_a_linked_user_manifest(tmp_path: Path, apm_binary_pa
     manifest = world.isolated.config_root / "apm.yml"
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.symlink_to(real)
-    pointer, before = os.readlink(manifest), _home_state(home)
+    pointer = os.readlink(manifest)
 
-    result = world.apm("install", "-g", str(package), cwd=home, expect=None)
+    world.apm("install", "-g", str(package), cwd=home)
+    _assert_logical_lock_rows(world)
 
-    text = " ".join((result.stdout + result.stderr).split())
-    assert result.returncode == 1, text
     assert manifest.is_symlink() and os.readlink(manifest) == pointer
-    assert "apm.yml" in text, text
-    assert _home_state(home) == before, f"state changed after a refused install: {text}"
+    assert str(package) in real.read_text(encoding="utf-8")
 
 
 def test_user_scope_refuses_a_linked_user_lockfile(tmp_path: Path, apm_binary_path: Path) -> None:
