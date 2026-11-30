@@ -525,6 +525,12 @@ class GitCache:
         variant = _variant_key(sparse_paths)
 
         checkout_dir = self._checkouts_root / shard_key / sha / variant
+        if os.path.lexists(checkout_dir) and (
+            checkout_dir.is_symlink() or not checkout_dir.is_dir()
+        ):
+            # Before any trust check reads it: a FIFO, file or link is discarded (#5652).
+            with shard_lock(checkout_dir):
+                self._evict_obstruction(checkout_dir)
 
         # Cache hit path (skip if refresh requested)
         if (

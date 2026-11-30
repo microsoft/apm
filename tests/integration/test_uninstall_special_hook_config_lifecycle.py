@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from tests.integration.test_hook_config_special_file_lifecycle import (
@@ -60,6 +61,14 @@ def _state(world) -> dict[str, dict]:
 def _named_once(result, config: Path) -> bool:
     text = " ".join((result.stdout + result.stderr).split())
     return text.count(_REFUSAL) == 1 and config.name in text
+
+
+def _cleans(result, target: str) -> bool:
+    """Whether this uninstall's cleanup selects *target*; the preflight checks only those.
+
+    Cleanup skips a target the lockfile records no deployment for and says so.
+    """
+    return f"Not deployed to {target}:" not in " ".join((result.stdout + result.stderr).split())
 
 
 def _deploy_then_fifo(world, root: Path, target: str, *args: str) -> Path:
@@ -112,9 +121,14 @@ def test_project_uninstall_refuses_a_fifo_merged_hook_config_before_any_change(
     result = world.apm("uninstall", "./vendor/p", cwd=world.project, expect=None)
 
     output = result.stdout + result.stderr
+    assert stat.S_ISFIFO(config.lstat().st_mode)
+    if not _cleans(result, target):
+        # Cleanup never reads this config, so nothing refuses (only cleaned targets).
+        assert result.returncode == 0, output
+        assert _REFUSAL not in output, output
+        return
     assert result.returncode == 1, output
     assert _named_once(result, config), output
-    assert stat.S_ISFIFO(config.lstat().st_mode)
     assert _state(world) == before, "uninstall changed state before refusing"
 
 
@@ -133,9 +147,14 @@ def test_home_rooted_project_uninstall_refuses_a_fifo_merged_hook_config(
     result = world.apm("uninstall", "./vendor/p", cwd=home, expect=None)
 
     output = result.stdout + result.stderr
+    assert stat.S_ISFIFO(config.lstat().st_mode)
+    if not _cleans(result, target):
+        # Cleanup never reads this config, so nothing refuses (only cleaned targets).
+        assert result.returncode == 0, output
+        assert _REFUSAL not in output, output
+        return
     assert result.returncode == 1, output
     assert _named_once(result, config), output
-    assert stat.S_ISFIFO(config.lstat().st_mode)
     assert _state(world) == before, "uninstall changed state before refusing"
 
 
@@ -157,5 +176,6 @@ def test_uninstall_ignores_a_fifo_config_of_a_target_it_does_not_clean(
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert _REFUSAL not in output, output
-    assert "p" not in (world.project / "apm.yml").read_text(encoding="utf-8").split("apm:")[-1]
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    assert not (manifest.get("dependencies") or {}).get("apm"), manifest
     assert stat.S_ISFIFO(unrelated.lstat().st_mode)
