@@ -474,3 +474,55 @@ def test_the_jetbrains_legacy_config_is_watched(pytester, tmp_path, monkeypatch)
     result.assert_outcomes(passed=1)
     assert result.ret == 1, _output(result)
     assert f"{shown} (changed)" in result.stdout.str(), _output(result)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs mkfifo")
+def test_a_fifo_at_a_watched_config_never_blocks_the_guard(tmp_path) -> None:
+    """A FIFO at ~/.claude.json is recorded as unreadable, never opened blocking."""
+    import threading
+
+    home = _fake_home(tmp_path)
+    fifo = home / ".claude.json"
+    fifo.unlink()
+    os.mkfifo(fifo)
+    taken: list = []
+    worker = threading.Thread(
+        target=lambda: taken.append(take_snapshot(home, (".claude",), (".claude.json",))),
+        daemon=True,
+    )
+    worker.start()
+    worker.join(10)
+    if worker.is_alive():  # release a blocked reader so the suite can go on
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(10)
+        pytest.fail("the guard blocked opening a FIFO at ~/.claude.json")
+    assert taken[0][".claude.json"][0] == "unreadable", taken[0][".claude.json"]
+
+
+@_POSIX_LINKS
+@pytest.mark.parametrize("kind", ["regular-file", "link-to-file"])
+def test_a_write_through_a_file_at_a_deploy_dir_name_fails_the_session(
+    pytester, tmp_path, kind
+) -> None:
+    """~/.claude/rules as a regular file, or a link to one, is recorded and watched."""
+    home = _fake_home(tmp_path)
+    rules = home / ".claude" / "rules"
+    if kind == "regular-file":
+        rules.write_text("rules-v1\n", encoding="ascii")
+    else:
+        target = tmp_path / "dotfiles-rules.md"
+        target.write_text("rules-v1\n", encoding="ascii")
+        rules.symlink_to(target)
+
+    result = _run_inner(
+        pytester,
+        home,
+        """
+        def test_leaks():
+            (HOME / ".claude" / "rules").write_text("rules-v2-longer\\n", encoding="ascii")
+        """,
+    )
+
+    result.assert_outcomes(passed=1)
+    assert result.ret == 1, _output(result)
+    assert "~/.claude/rules (changed)" in result.stdout.str(), _output(result)

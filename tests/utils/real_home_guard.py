@@ -181,11 +181,22 @@ def adapter_config_paths() -> tuple[str, ...]:
     return tuple(sorted(paths))
 
 
+def _read_regular(path: str):
+    """Open *path* read-only and non-blocking, only as a regular file (link followed).
+
+    A FIFO, socket or device at a watched path raises ``OSError`` instead of
+    blocking the session at startup.
+    """
+    from apm_cli.utils.path_security import open_regular_file
+
+    return open_regular_file(Path(path), follow_links=True)
+
+
 def _section_digest(path: str, section: str) -> str:
     import json
 
-    with open(path, encoding="utf-8") as handle:  # read-only
-        data = json.load(handle)
+    with _read_regular(path) as handle:  # read-only
+        data = json.loads(handle.read().decode("utf-8"))
     value = data.get(section) if isinstance(data, dict) else None
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
@@ -205,7 +216,7 @@ def _config_state(home: Path, relative: str) -> tuple | None:
 
 def _digest(path: str) -> str:
     sha = hashlib.sha256()
-    with open(path, "rb") as handle:  # read-only
+    with _read_regular(path) as handle:  # read-only
         for block in iter(lambda: handle.read(1 << 16), b""):
             sha.update(block)
     return sha.hexdigest()
@@ -234,6 +245,26 @@ def _linked_dir(path: str) -> str | None:
         return None
     real = os.path.realpath(path)
     return real if os.path.isdir(real) else None
+
+
+def _entry_state(path: str, info: os.stat_result) -> tuple[tuple, str | None]:
+    """An entry's lstat state; a link adds its text and its target's stat.
+
+    Returns the state and, for a link to a directory, the real path to walk,
+    so a write through any link (dotfiles-managed or not) shows.
+    """
+    state: tuple = ("entry", info.st_mode, info.st_size, info.st_mtime_ns)
+    if not stat.S_ISLNK(info.st_mode):
+        return state, None
+    try:
+        state += (os.readlink(path),)
+        real = os.path.realpath(path)
+        target = os.stat(real)
+    except OSError as exc:
+        return (*state, ("dangling", exc.errno)), None
+    if stat.S_ISDIR(target.st_mode):
+        return state, real
+    return (*state, (target.st_mode, target.st_size, target.st_mtime_ns)), None
 
 
 def _record_tree(snapshot: Snapshot, root: str, name: str) -> None:
@@ -269,19 +300,9 @@ def _record_tree(snapshot: Snapshot, root: str, name: str) -> None:
                 snapshot[child] = ("dir",)
                 pending.append((os.path.realpath(entry.path), child))
                 continue
-            state: tuple = ("entry", info.st_mode, info.st_size, info.st_mtime_ns)
-            if entry.is_symlink():
-                real = os.path.realpath(entry.path)
-                try:
-                    target = os.stat(real)
-                except OSError as exc:
-                    state += (("dangling", exc.errno),)
-                else:
-                    if stat.S_ISDIR(target.st_mode):
-                        pending.append((real, child))
-                    else:
-                        state += ((target.st_mode, target.st_size, target.st_mtime_ns),)
-            snapshot[child] = state
+            snapshot[child], real = _entry_state(entry.path, info)
+            if real is not None:
+                pending.append((real, child))
 
 
 def take_snapshot(home: Path, dirs: Iterable[str], config_paths: Iterable[str] = ()) -> Snapshot:
@@ -318,6 +339,13 @@ def take_snapshot(home: Path, dirs: Iterable[str], config_paths: Iterable[str] =
             elif entry.name in deploy_dirs and _linked_dir(entry.path) is not None:
                 snapshot[name] = ("link", os.readlink(entry.path))
                 _record_tree(snapshot, entry.path, name)
+            elif entry.name in deploy_dirs:
+                # A regular file, a link to a file or a dangling link where a
+                # deploy dir would be: recorded, so a write through it shows.
+                try:
+                    snapshot[name], _ = _entry_state(entry.path, entry.stat(follow_symlinks=False))
+                except OSError as exc:
+                    snapshot[name] = ("unreadable", exc.errno)
     return snapshot
 
 
