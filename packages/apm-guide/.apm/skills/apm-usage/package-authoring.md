@@ -328,11 +328,14 @@ quotes, add a relative path, or keep the path inside the package. Then run
 `apm install` again.
 
 A hook entry whose script resolves outside the package (`../`, a link out, or
-an absolute, drive-letter or `~/` script, in any `&&`, `||`, `;`, `|`, newline,
-`$(...)` or backtick segment) is not deployed to any target; install warns and deploys the
-package's other entries. Interpreter operands (`python3 /opt/x.py`) and script
-files run directly (`/opt/x.sh`) count; `/usr/bin/env` and other arguments do
-not.
+an absolute, drive-letter or `~/` script, in any `&&`, `||`, `;`, `|` or newline
+segment) is not deployed to any target; install warns and deploys the
+package's other entries. Interpreter operands (`python3 /opt/x.py`, also
+behind `env`, `sudo`, `timeout` or `uv run`) and script files run directly
+(`/opt/x.sh`) count; `/usr/bin/env`, data arguments and redirections do not.
+Entries APM cannot verify are refused too: `$(...)`, backticks,
+here-documents, `eval`, `source`, escaped or unbalanced quotes, subshells,
+background jobs, `env -S`, `npx`, `bunx`, `pnpm dlx` and unknown wrapper options.
 
 Root hook JSON descriptors, symlinks, and `.apm-pin` markers are not
 deployed. JavaScript and TypeScript hook bundles get a minimal
