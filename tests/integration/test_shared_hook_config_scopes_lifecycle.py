@@ -264,13 +264,12 @@ def _project_form(entries: list) -> list:
     return [entry for entry in entries if "CLAUDE_PROJECT_DIR" in json.dumps(entry)]
 
 
-def _retire(shared: SharedWorld, *, user: bool, phase: str, package: Path) -> None:
+def _retire(shared: SharedWorld, *, user: bool, phase: str, package: Path):
     """Retire *package* from one scope by uninstall, or by dropping it and reinstalling."""
     if phase == "uninstall":
-        shared.apm(*(("uninstall", "-g") if user else ("uninstall",)), str(package))
-        return
+        return shared.apm(*(("uninstall", "-g") if user else ("uninstall",)), str(package))
     shared.drop_from_manifest(user=user)
-    shared.apm(*(("install", "-g") if user else ("install",)))
+    return shared.apm(*(("install", "-g") if user else ("install",)))
 
 
 @pytest.mark.parametrize("phase", ["uninstall", "drop"])
@@ -344,8 +343,9 @@ def test_user_retirement_keeps_the_home_projects_own_hooks(
     assert entries and owned, "the HOME project's own hook was not deployed"
     project_before = shared.scope_state(user=False)
 
-    _retire(shared, user=True, phase=phase, package=shared.pkgb)
+    result = _retire(shared, user=True, phase=phase, package=shared.pkgb)
 
+    assert result.returncode == 0, result.stdout + result.stderr
     assert state() == (entries, owned), "the project's own hook entry or row changed"
     assert shared.entries("pkgb") == []
     assert shared.scope_state(user=False) == project_before
