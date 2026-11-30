@@ -433,6 +433,12 @@ UNINSTALL_REANCHOR_STALE_COPY = _entry(
     "recopy the edited local source into apm_modules",
     then="retry the uninstall",
 )
+HOOK_SHARED_LOCKFILE_UNREADABLE = _entry(
+    "hook-shared-lockfile-unreadable",
+    "apm install",
+    "rebuild that scope's lockfile",
+    before="fix or remove the unreadable lockfile",
+)
 # -- end W2 integration --
 # -- W2 marketplace --
 MARKETPLACE_DUPLICATE_ALIAS = _entry(
