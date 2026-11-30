@@ -576,3 +576,61 @@ def test_user_scope_install_refuses_a_target_chowned_to_nobody(
     assert link.is_symlink() and os.readlink(link) == pointer
     assert foreign.read_text(encoding="utf-8") == "{}\n" and foreign.stat().st_uid == owner, text
     assert f".claude/settings.json -> {pointer}" in text, text
+
+
+@pytest.mark.parametrize("inner", ["owned", "foreign"])
+def test_user_scope_follows_a_nested_dotfiles_chain(
+    tmp_path: Path, apm_binary_path: Path, inner: str
+) -> None:
+    """~/.claude -> dotfiles/claude with dotfiles/claude/skills -> dotfiles/skills (#5648).
+
+    -g writes the skill through both links the user owns and keeps them; the lock
+    names the configured path and is no link itself. An inner link another user
+    owns stays refused (R117): exit 1, named, nothing written.
+    """
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    package = world.isolated.package_root / "s"
+    write(package / "apm.yml", "name: s\nversion: 1.0.0\n")
+    write(
+        package / ".apm" / "skills" / "s-skill" / "SKILL.md",
+        "---\nname: s-skill\ndescription: S\n---\n# S\n",
+    )
+    dump_yaml(
+        {
+            "name": "user",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [str(package)]},
+        },
+        world.isolated.config_root / "apm.yml",
+    )
+    dotfiles = home / "dotfiles"
+    (dotfiles / "claude").mkdir(parents=True)
+    (dotfiles / "skills").mkdir()
+    outer, nested = home / ".claude", dotfiles / "claude" / "skills"
+    os.symlink(dotfiles / "claude", outer, target_is_directory=True)
+    os.symlink(dotfiles / "skills", nested, target_is_directory=True)
+    pointers = (os.readlink(outer), os.readlink(nested))
+    if inner == "foreign":
+        spelled = outer / "skills"
+        world.env["APM_TEST_FOREIGN_OWNED"] = os.pathsep.join(
+            sorted({str(spelled), str(nested), str(dotfiles / "skills")})
+        )
+    before = _home_state(home)
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert (os.readlink(outer), os.readlink(nested)) == pointers
+    lock = world.isolated.config_root / "apm.lock.yaml"
+    if inner == "foreign":
+        assert result.returncode == 1, text
+        assert "skills" in text, text
+        assert not any((dotfiles / "skills").iterdir()), "wrote through a foreign link"
+        assert _home_state(home) == before, text
+        return
+    assert result.returncode == 0, text
+    assert (dotfiles / "skills" / "s-skill" / "SKILL.md").is_file(), text
+    assert lock.is_file() and not lock.is_symlink()
+    _assert_logical_lock_rows(world)

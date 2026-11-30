@@ -4,7 +4,7 @@
   "summary": "In a project rooted at the home directory, ~/.apm/ is both the project's .apm/ and the user-scope root-local directory, so apm install -g deployed the project's root-local content again (v0.39.2 replaced the project's hook entry, the 0.39.3 train duplicated it). User scope now leaves a HOME project's ~/.apm/ primitives to project scope, says so once, and audit replay agrees.",
   "failure_modes": [
     "ownership",
-    "duplication"
+    "idempotency"
   ],
   "properties": [
     "ownership.preserve_unowned"

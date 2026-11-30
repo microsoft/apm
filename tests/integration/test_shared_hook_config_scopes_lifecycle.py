@@ -442,7 +442,8 @@ def test_home_root_local_hook_survives_the_other_scopes_uninstall(
     entries = shared.entries(marker)
     assert len(entries) == 1, entries
     package, kept = (shared.pkga, "pkgb") if retiring == "project" else (shared.pkgb, "pkga")
-    kept_entries = shared.entries(kept)
+    kept_entries, kept_rows = shared.entries(kept), shared.owned(kept)
+    other_before = shared.scope_state(user=retiring == "project")
 
     args = (
         ("uninstall", str(package)) if retiring == "project" else ("uninstall", "-g", str(package))
@@ -451,6 +452,8 @@ def test_home_root_local_hook_survives_the_other_scopes_uninstall(
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert shared.entries(kept) == kept_entries, "the other scope's package entry changed"
+    assert shared.owned(kept) == kept_rows, "the other scope's ownership rows changed"
+    assert shared.scope_state(user=retiring == "project") == other_before  # I5
     assert shared.entries(package.name) == []
     if retiring == "user":
         assert shared.entries(marker) == entries, "the project's root-local entry changed"
