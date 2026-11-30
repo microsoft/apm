@@ -8,6 +8,8 @@ before any removal: apm.yml, the lockfile, apm_modules, deployment receipts
 and every deployed file are byte-identical afterwards (GEN row ax-453e1853e9:
 uninstall -g removed the packages first, then failed hook cleanup unnamed).
 CELL: OP=uninstall SCOPE=user PRIM=hook(merged) FTYPE=fifo TGT=_USER_TARGETS
+CELL: OP=uninstall SCOPE={project,home-root} PRIM=hook(merged) FTYPE=fifo
+      TGT=_MERGE_HOOK_TARGETS
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from tests.integration.test_hook_config_special_file_lifecycle import (
     _USER_TARGETS,
     _config_rel,
@@ -46,8 +49,31 @@ _REFUSAL = "Refusing to clean hooks from a config that is not a regular file"
 
 
 def _state(world) -> dict[str, dict]:
-    roots = {"home": world.isolated.home, "apm-home": world.isolated.config_root}
+    roots = {
+        "project": world.project,
+        "home": world.isolated.home,
+        "apm-home": world.isolated.config_root,
+    }
     return {label: _full_state(root) for label, root in roots.items() if root.exists()}
+
+
+def _refused_before_any_change(world, result, config: Path, before: dict) -> None:
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert text.count(_REFUSAL) == 1 and config.name in text, text
+    assert stat.S_ISFIFO(config.lstat().st_mode)
+    assert _state(world) == before, "uninstall changed state before refusing"
+
+
+def _deploy_then_fifo(world, root: Path, target: str, *args: str) -> Path:
+    """Install the hook package under *root*, then turn its merged config into a FIFO."""
+    config = root / _config_rel(target)
+    config.parent.mkdir(parents=True, exist_ok=True)
+    world.apm("install", *args, cwd=root)
+    assert "p.sh" in config.read_text(encoding="utf-8"), "the hook did not deploy"
+    config.unlink()
+    os.mkfifo(config)
+    return config
 
 
 @pytest.mark.parametrize("target", _USER_TARGETS)
@@ -69,8 +95,36 @@ def test_user_uninstall_refuses_a_fifo_merged_hook_config_before_any_change(
 
     result = world.apm("uninstall", str(package), "-g", cwd=home, expect=None)
 
-    text = " ".join((result.stdout + result.stderr).split())
-    assert result.returncode == 1, text
-    assert text.count(_REFUSAL) == 1 and config.name in text, text
-    assert stat.S_ISFIFO(config.lstat().st_mode)
-    assert _state(world) == before, "uninstall changed state before refusing"
+    _refused_before_any_change(world, result, config, before)
+
+
+@pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))
+def test_project_uninstall_refuses_a_fifo_merged_hook_config_before_any_change(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    world = _world(tmp_path, apm_binary_path)
+    _hook_package(world.project / "vendor" / "p")
+    _manifest(world.project / "apm.yml", "./vendor/p", target)
+    config = _deploy_then_fifo(world, world.project, target)
+    before = _state(world)
+
+    result = world.apm("uninstall", "./vendor/p", cwd=world.project, expect=None)
+
+    _refused_before_any_change(world, result, config, before)
+
+
+@pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))
+def test_home_rooted_project_uninstall_refuses_a_fifo_merged_hook_config(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """A project rooted at HOME (not -g) is refused the same way, before any change."""
+    world = _world(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    _hook_package(home / "vendor" / "p")
+    _manifest(home / "apm.yml", "./vendor/p", target)
+    config = _deploy_then_fifo(world, home, target)
+    before = _state(world)
+
+    result = world.apm("uninstall", "./vendor/p", cwd=home, expect=None)
+
+    _refused_before_any_change(world, result, config, before)

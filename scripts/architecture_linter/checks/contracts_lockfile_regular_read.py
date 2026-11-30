@@ -106,13 +106,14 @@ def _single_opener(
     findings: list[Violation],
     *,
     follow_links: bool,
+    one_call: bool = True,
 ) -> None:
-    """*function* opens only through one ``open_regular_file`` call and never reads raw."""
+    """*function* opens only through ``open_regular_file`` (one call) and never reads raw."""
     scope = _scope(provider, path, function, findings)
     if scope is None:
         return
     opens = _calls(scope, "open_regular_file")
-    ok = len(opens) == 1 and not _reads_directly(scope)
+    ok = (len(opens) == 1 if one_call else bool(opens)) and not _reads_directly(scope)
     if ok and follow_links:
         ok = _follows_links(opens[0])
     if not ok:
@@ -171,7 +172,10 @@ def check_lockfile_regular_read(provider: FactsProvider) -> tuple[Violation, ...
         )
     # HOOK_GUARD: per-file hook targets.
     _single_opener(provider, _HOOK_OWNER, "read_per_file_hook", findings, follow_links=True)
-    _single_opener(provider, _HOOK_OWNER, "read_hook_object", findings, follow_links=False)
+    # R125 picks the opener's link mode per caller, so the shared config reader has two calls.
+    _single_opener(
+        provider, _HOOK_OWNER, "read_hook_object", findings, follow_links=False, one_call=False
+    )
     _routes(provider, _HOOK_ROUTES, "read_per_file_hook", findings)
     # ROOT_CONTEXT_GUARD: compiled root-context files.
     _single_opener(provider, _ROOT_CONTEXT, "read_compiled_root", findings, follow_links=False)
