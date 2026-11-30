@@ -5,10 +5,9 @@ import functools
 import json
 import logging
 import os
-import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 from apm_cli.core.remediation import HOOK_PATH_ESCAPES_PACKAGE
@@ -28,6 +27,7 @@ from apm_cli.integration.hook_file_routing import (
     raise_for_legacy_routing,
 )
 from apm_cli.integration.hook_native_formats import require_claude_native_events
+from apm_cli.integration.hook_script_operands import CONTAINED_REFERENCE, outside_script_path
 from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.diagnostics import printable_ascii_text
 from apm_cli.utils.path_security import PathTraversalError, ensure_path_within, is_anchored_path
@@ -160,94 +160,8 @@ def resolve_plugin_root_hook_script(
     return fallback if fallback.exists() or fallback.is_symlink() else candidate
 
 
-# Interpreters, versioned or not (python3.12, node22), whose first operand is
-# the script they run; ``source`` and ``.`` read their operand as a script.
-_SCRIPT_INTERPRETER = re.compile(
-    r"(?:bash|bun|deno|node|nodejs|perl|powershell|pwsh|python|ruby|sh|zsh)[0-9.]*|source|\."
-)
-# Wrappers that run the next word as the program (``uv run`` is handled with them).
-_COMMAND_WRAPPERS = frozenset(("command", "env", "exec", "nice", "nohup", "sudo", "time"))
-# A program word with one of these suffixes is a script run directly (``/opt/x.sh``).
-_SCRIPT_SUFFIXES = frozenset(
-    {
-        ".bash",
-        ".bat",
-        ".cjs",
-        ".cmd",
-        ".js",
-        ".mjs",
-        ".pl",
-        ".ps1",
-        ".py",
-        ".rb",
-        ".sh",
-        ".ts",
-        ".zsh",
-    }
-)
-# Shell list, pipeline and substitution boundaries: each segment runs its own program.
-_COMMAND_SEGMENT = re.compile(r"\|\||&&|\$\(|[;&|()`\r\n]")
-# A home-relative path lives outside every package (``~/x.py``, ``$HOME/x.py``).
-_HOME_RELATIVE = re.compile(r"(?:~|\$HOME|\$\{HOME\})(?:[\\/]|$)")
 # (package root, event, reference) already announced; installs render each entry per target.
 _REFUSED_NOTICES: set[tuple[str, str, str, str]] = set()
-
-
-def _program_name(word: str) -> str:
-    """Return a command word's lower-case program name without a Windows suffix."""
-    name = word.replace("\\", "/").rsplit("/", 1)[-1].lower()
-    return name[: -len(".exe")] if name.endswith(".exe") else name
-
-
-def _outside_path(word: str) -> bool:
-    """Return whether a script word names a path outside any package."""
-    return is_anchored_path(word) or _HOME_RELATIVE.match(word) is not None
-
-
-def _program_index(words: list[str]) -> int:
-    """Skip wrappers (``sudo``, ``nohup``, ``uv run``), their flags and env assignments."""
-    index = 0
-    while index < len(words):
-        name = _program_name(words[index])
-        if name == "uv" and words[index + 1 : index + 2] == ["run"]:
-            index += 2
-        elif name in _COMMAND_WRAPPERS:
-            index += 1
-        else:
-            return index
-        while index < len(words) and ("=" in words[index] or words[index].startswith("-")):
-            index += 1
-    return index
-
-
-def _segment_script_path(segment: str) -> str | None:
-    """Return the outside script one command segment runs, if any.
-
-    The script is an interpreter's first operand, or a program word that names
-    a script file. Other program words (``/usr/bin/env``) and later arguments
-    (``> /tmp/log``) are command text, never script paths.
-    """
-    words = [word.strip("\"'") for word in segment.split()]
-    index = _program_index(words)
-    if index >= len(words):
-        return None
-    program = words[index]
-    if not _SCRIPT_INTERPRETER.fullmatch(_program_name(program)):
-        suffix = PurePosixPath(program.replace("\\", "/")).suffix.lower()
-        return program if suffix in _SCRIPT_SUFFIXES and _outside_path(program) else None
-    for word in words[index + 1 :]:
-        if not word.startswith("-"):
-            return word if _outside_path(word) else None
-    return None
-
-
-def _anchored_script_path(command: str) -> str | None:
-    """Return the first anchored script any segment of *command* runs."""
-    for segment in _COMMAND_SEGMENT.split(command):
-        script = _segment_script_path(segment)
-        if script is not None:
-            return script
-    return None
 
 
 @functools.lru_cache(maxsize=4096)
@@ -273,12 +187,14 @@ def escaping_hook_reference(
             resolve_plugin_root_hook_script(package_path, plugin_root_relative_path(match.group(1)))
         except PathTraversalError:
             return match.group(0)
-    remainder = splice_references(command, [(*match.span(), "") for match in plugin_refs])
+    remainder = splice_references(
+        command, [(*match.span(), CONTAINED_REFERENCE) for match in plugin_refs]
+    )
     for match in iter_relative_script_paths(remainder):
         rel_path = match.group(1)[2:].replace("\\", "/")
         if resolve_relative_hook_script(package_path, hook_file_dir, rel_path) is None:
             return match.group(1)
-    return _anchored_script_path(remainder)
+    return outside_script_path(remainder)
 
 
 def _pointer_tokens(pointer: str) -> tuple[str, ...]:

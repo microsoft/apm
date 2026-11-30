@@ -226,7 +226,12 @@ def test_an_escaping_entry_an_earlier_release_deployed_is_retired_and_named(
 def test_a_script_linked_out_of_the_package_is_never_written_raw(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """A git package whose hook script is a link out of the package fails closed."""
+    """A git package whose hook script links out of the package fails closed at acquisition.
+
+    Git materialization refuses a link that escapes the commit tree before any
+    write (git_sparse.materialize_tracked_symlinks, strict), so install exits 1
+    naming the link and deploys nothing; the owner's link check is the second line.
+    """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     outside = write(tmp_path / "outside" / "linked.py", "print('outside')\n")
 
@@ -247,18 +252,15 @@ def test_a_script_linked_out_of_the_package_is_never_written_raw(
         world.project / "apm.yml",
     )
     (world.project / ".claude").mkdir()
+    before = sorted(
+        p.relative_to(world.project).as_posix() for p in (world.project / ".claude").rglob("*")
+    )
 
-    result = world.apm("install", expect=None)
+    result = world.apm("install", expect=1)
 
-    settings = world.project / ".claude" / "settings.json"
-    text = settings.read_text("utf-8") if settings.exists() else ""
-    assert "linked.py" not in text, text
-    copied = sorted(p.as_posix() for p in (world.project / ".claude").rglob("linked.py"))
-    assert copied == [], copied
     output = _output(result) + " " + " ".join(result.stderr.split())
-    if result.returncode == 0:
-        assert "ok.py" in text, text
-        assert output.count(_WARNING) == 1, output
-        assert "${CLAUDE_PLUGIN_ROOT}/hooks/linked.py (PreToolUse entry not deployed)" in output
-    else:
-        assert "linked.py" in output, output
+    assert "linked.py" in output, output
+    after = sorted(
+        p.relative_to(world.project).as_posix() for p in (world.project / ".claude").rglob("*")
+    )
+    assert after == before, after
