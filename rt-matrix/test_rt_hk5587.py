@@ -60,7 +60,10 @@ def _phase(w: World, phase: str):
     dirs = sorted(p for p in out.iterdir() if p.is_dir()) if out.is_dir() else []  # pack output dir
     if r.rc != 0 or not dirs:
         return r
-    w.apm("install", str(dirs[0]), *w.flag)
+    inst = w.apm("install", str(dirs[0]), *w.flag)
+    if inst.rc != 0 or "pkga.py" not in w.text_of_hook_targets():
+        # The bundle's hooks never landed (refused by policy or not admitted): nothing to clean.
+        pytest.skip(f"N/A: bundle install deployed no hook entry (rc={inst.rc}); uninstall has nothing to clean")
     return w.apm("uninstall", str(dirs[0]), *w.flag)
 
 

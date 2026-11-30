@@ -191,6 +191,17 @@ class World:
     def lock(self) -> Path:
         return self.mroot / "apm.lock.yaml"
 
+    def text_of_hook_targets(self) -> str:
+        """Bytes of every regular file under the consumer's harness roots, links followed (for oracles)."""
+        out = []
+        for root in {ROOT[t] for t in ROOT}:
+            for dp, _dn, fn in os.walk(self.base / root, followlinks=True):
+                for f in fn:
+                    b = read_bytes(Path(dp) / f)
+                    if b is not None:
+                        out.append(b.decode("utf-8", "replace"))
+        return "\n".join(out)
+
     def tree_has(self, target: str, needle: str) -> list[str]:
         """Files under the target root (links followed for regular files) whose bytes hold needle."""
         hits = []
