@@ -431,6 +431,98 @@ def test_antigravity_plugin_root_path_is_not_rescanned_as_authored(
     assert deployed.read_text(encoding="utf-8") == "# check\n"
 
 
+def _agy_local_bundle(base: Path, matcher: str) -> Path:
+    """A packed local plugin bundle with one PreToolUse hook (integrity-listed)."""
+    import hashlib
+
+    import yaml
+
+    bundle = base / "bundle"
+    files = {
+        "plugin.json": json.dumps(
+            {"name": "Agy Bundle", "id": "agy-bundle", "hooks": "./hooks.json"}
+        ),
+        "hooks.json": json.dumps(
+            {
+                "hooks": {
+                    "PreToolUse": [
+                        {
+                            "matcher": matcher,
+                            "hooks": [
+                                {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/hooks/x.sh"}
+                            ],
+                        }
+                    ]
+                }
+            }
+        ),
+        "hooks/x.sh": "#!/bin/sh\nexit 0\n",
+    }
+    for rel, content in files.items():
+        (bundle / rel).parent.mkdir(parents=True, exist_ok=True)
+        (bundle / rel).write_bytes(content.encode("utf-8"))
+    hashes = {rel: hashlib.sha256(c.encode("utf-8")).hexdigest() for rel, c in files.items()}
+    lock = {
+        "pack": {"format": "plugin", "target": "antigravity", "bundle_files": hashes},
+        "dependencies": [
+            {
+                "repo_url": "owner/agy-bundle",
+                "resolved_commit": "abc123",
+                "deployed_files": list(files),
+                "deployed_file_hashes": hashes,
+            }
+        ],
+    }
+    (bundle / "apm.lock.yaml").write_text(yaml.safe_dump(lock), encoding="utf-8")
+    return bundle
+
+
+def _approve_local_bundle(project: Path, bundle: Path) -> None:
+    import yaml
+
+    from apm_cli.bundle.local_bundle import detect_local_bundle
+    from apm_cli.security.executables import local_bundle_approval_key
+
+    info = detect_local_bundle(bundle)
+    key = local_bundle_approval_key(
+        info.package_id, str(info.plugin_json.get("version") or ""), info.source_dir, info.lockfile
+    )
+    manifest = yaml.safe_load((project / "apm.yml").read_text(encoding="utf-8"))
+    manifest.setdefault("executables", {}).setdefault("allow", {})[key] = {"hooks": True}
+    (project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+
+def test_antigravity_rejected_bundle_reinstall_keeps_installed_hooks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An approved local bundle whose new matcher is refused keeps its old hooks (#5551)."""
+    from click.testing import CliRunner
+
+    from apm_cli.cli import cli
+
+    project = tmp_path / "project"
+    (project / ".agents").mkdir(parents=True)
+    (project / "apm.yml").write_text("name: consumer\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(project)
+
+    def install(bundle: Path):
+        _approve_local_bundle(project, bundle)
+        return CliRunner().invoke(cli, ["install", str(bundle), "--target", "antigravity"])
+
+    first = install(_agy_local_bundle(tmp_path / "v1", "Bash"))
+    assert first.exit_code == 0, first.output
+    hooks_json = project / ".agents" / "hooks.json"
+    assert hooks_json.is_file(), first.output
+    before = hooks_json.read_bytes()
+    assert json.loads(before)["apm"]["PreToolUse"][0]["matcher"] == "run_command"
+
+    second = install(_agy_local_bundle(tmp_path / "v2", "run_.*"))
+
+    assert second.exit_code == 1, second.output
+    assert "Antigravity has no documented tool for hook matcher 'run_.*'" in second.output
+    assert hooks_json.read_bytes() == before
+
+
 def test_antigravity_hooks_preserve_sibling_user_hook_names(tmp_path: Path) -> None:
     (tmp_path / ".agents").mkdir()
     # A user-authored hook under its own top-level name must survive the merge.
