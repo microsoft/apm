@@ -16,6 +16,7 @@ target path or target name is written here; TGT comes from ``KNOWN_TARGETS``.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
@@ -24,8 +25,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import yaml
+
 from apm_cli.compilation import user_root_context as _user_root
 from apm_cli.integration.targets import KNOWN_TARGETS
+from apm_cli.utils.content_hash import compute_file_hash
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.lifecycle.generator.axes_exec import AxContext, Contribution, Expected, run_apm
 from tests.utils.durable_tree import durable_tree
@@ -136,6 +140,16 @@ _PROV_OUTCOMES: Mapping[tuple[str, str, bool], tuple[int, str, str]] = {
 }
 
 
+def _kept_file_update(cell: Mapping[str, str]) -> bool:
+    """R115: a local package UPDATED while its per-file hook file was user-edited."""
+    return (
+        cell["OP"] in ("install", "update")
+        and cell["PROV"] == "user-edited"
+        and cell["PHASE"] != "cleanup"
+        and not merged_config(cell["TGT"])
+    )
+
+
 def _prov_expect(cell: Mapping[str, str]) -> Expected:
     """The hook-state outcome when no obstacle refuses (R94/R94b/R94c/R106-3/R106-6)."""
     op, prov = cell["OP"], cell["PROV"]
@@ -143,6 +157,8 @@ def _prov_expect(cell: Mapping[str, str]) -> Expected:
         return Expected(None, 0, "user-scope-deploys-no-hooks", ruling="R106-4")
     if op == "compile":
         return Expected(None, 0, "compile-hook-state-unchanged", ruling="R106-6(v)")
+    if _kept_file_update(cell):
+        return Expected("integrate", 1, "update-keeps-edited-file", ruling="R115", partial=True)
     family = "uninstall" if op == "uninstall" else "write"
     klass = "unprovable" if prov in UNPROVABLE else "proven"
     if family == "uninstall" and prov == "none":
@@ -193,9 +209,20 @@ def _cache_expect(phase: str) -> Expected:
 
 def expect(cell: Mapping[str, str]) -> Expected:
     """The ruled outcome of one AX row's file part."""
+    base = _prov_expect(cell)
+    if not base.partial:
+        return _expect_over(cell, base)
+    # R115 kept-file update; an obstacle that refuses first is the alternative.
+    shadow = _expect_over(cell, Expected(None, 0, "r115-shadow", ruling="R115"))
+    refusals = tuple(
+        dataclasses.replace(option, alt=()) for option in (shadow, *shadow.alt) if option.exit != 0
+    )
+    return dataclasses.replace(base, alt=refusals)
+
+
+def _expect_over(cell: Mapping[str, str], base: Expected) -> Expected:
     ftype, scope, phase, op = cell["FTYPE"], cell["SCOPE"], cell["PHASE"], cell["OP"]
     kind = obstacle_kind(phase, op)
-    base = _prov_expect(cell)
     if base.ruling == "R106-4" and kind == "hook":
         return base
     if kind == "cache" and ftype != "regular":
@@ -794,6 +821,53 @@ def _check_hook_state(world: FileWorld, ctx: AxContext, result) -> list[str]:
     return problems + _check_merge(world, result, text)
 
 
+def _state_root(world: FileWorld, ctx: AxContext) -> tuple[str, str]:
+    """(snapshot root name, manifest-root prefix) of the row's scope in the executor trees."""
+    scope = world.cell["SCOPE"]
+    if scope == "project":
+        return "project", ""
+    return "home", ".apm/" if scope == "user" else ""
+
+
+def _lock_entry(raw: bytes | None, kept: str) -> Mapping | None:
+    """The lock entry that records a deployed file named *kept*."""
+    if raw is None:
+        return None
+    data = yaml.safe_load(raw) or {}
+    entries = data.get("dependencies") if isinstance(data, Mapping) else None
+    for entry in entries or ():
+        hashes = entry.get("deployed_file_hashes") if isinstance(entry, Mapping) else None
+        if isinstance(hashes, Mapping) and any(Path(k).name == kept for k in hashes):
+            return entry
+    return None
+
+
+def _check_r115(world: FileWorld, ctx: AxContext, before, after, result) -> list[str]:
+    """R115: an update with a kept user-edited file (only valid with a non-zero exit)."""
+    root, prefix = _state_root(world, ctx)
+    old, new = before[root], after[root]
+    kept = world.hook_file.name
+    if old == new and len(world.expected.alt) and _names_a_cause(world, result):
+        return []  # an obstacle refused first: nothing changed, R93 holds
+    problems = []
+    if len(_warn_lines(result, kept)) != 1:
+        problems.append(f"R115: {kept} is not named by exactly one [!]/[x] line")
+    if old.get(f"{prefix}apm.yml") != new.get(f"{prefix}apm.yml"):
+        problems.append("R115: apm.yml changed")
+    entry_old = _lock_entry(old.get(f"{prefix}{LOCK}"), kept)
+    entry_new = _lock_entry(new.get(f"{prefix}{LOCK}"), kept)
+    if entry_old is None or entry_new is None:
+        return [*problems, "R115: no lock entry records the kept file before and after"]
+    base = _scope_base(world.cell, ctx)
+    for rel, digest in entry_new["deployed_file_hashes"].items():
+        if Path(rel).name == kept:
+            if digest != entry_old["deployed_file_hashes"].get(rel):
+                problems.append(f"R115: the kept file's lock hash changed ({rel})")
+        elif digest != compute_file_hash(base / rel):
+            problems.append(f"R115: lock hash of {rel} is not its on-disk bytes")
+    return problems
+
+
 def _check_no_user_hooks(world: FileWorld, ctx: AxContext) -> list[str]:
     found = sorted(_marker_files(ctx.home, MARK))
     return [f"R106-4: a hook marker was written at user scope: {found}"] if found else []
@@ -817,7 +891,9 @@ def file_check(
     if world.hook_file is None:
         return problems + _check_no_user_hooks(world, ctx)
     problems += _check_squatter(world)
-    if not world.squatter:
+    if world.expected.partial and result.returncode != 0 and _is_mine(world, effective):
+        problems += _check_r115(world, ctx, before, after, result)
+    elif not world.squatter:
         problems += _check_hook_state(world, ctx, result)
     _evidence(world, result, problems)
     return problems
