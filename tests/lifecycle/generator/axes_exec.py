@@ -122,6 +122,9 @@ class Contribution:
     arm: Callable[[AxContext], None] | None = None  # fault on, right before the measured command
     disarm: Callable[[AxContext], None] | None = None
     na: str | None = None  # the world cannot build this row: the reason
+    # False only where a ruling makes the rerun move by design (update with an
+    # advanced ref picks up the new head); every other row asserts I2.
+    i2: bool = True
 
 
 @dataclass
@@ -256,6 +259,8 @@ def check_d1(ctx: AxContext) -> list[str]:
 
 
 WorldCheck = Callable[..., list[str]]
+# The only cell where a rerun may move state by design (G2, 20:50).
+I2_WAIVABLE = frozenset({("update", "advance-between-resolve-and-fetch")})
 
 
 def execute(
@@ -332,6 +337,12 @@ def execute(
     if result.returncode == 0:
         outcome.asserted.append("D1 resolved_commit on every remote lock entry")
         outcome.problems.extend(check_d1(ctx))
+    waived = [name for name, c in worlds if not c.i2]
+    if waived:
+        outcome.expected["i2_waived_by"] = waived
+        if (row.cell["OP"], row.cell["REFMOVE"]) not in I2_WAIVABLE:
+            outcome.problems.append(f"I2 waived by {waived} outside update + advanced ref")
+    if result.returncode == 0 and not waived:
         rerun = ("install", *ctx.scope_flags) if row.cell["OP"] == "uninstall" else argv
         settled = _trees(ctx, roots)
         again = run_apm(ctx, rerun)
@@ -345,7 +356,8 @@ def execute(
             outcome.problems.append("I2 rerun changed state: " + ", ".join(drift[:20]))
     for name, _, check in worlds:
         outcome.asserted.append(f"{name}_check")
-        outcome.problems.extend(f"{name}: {p}" for p in check(row, ctx, before, after, result))
+        problems = check(row, ctx, before, after, result, effective=matched)
+        outcome.problems.extend(f"{name}: {p}" for p in problems)
     outcome.status = "FAIL" if outcome.problems else "PASS"
     outcome.seconds = time.monotonic() - started
     return outcome

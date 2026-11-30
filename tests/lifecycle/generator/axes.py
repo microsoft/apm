@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from functools import cache
 from itertools import combinations, product
 
+from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle.generator.factors import AXES_FACTORS, AXES_ORDER, AXES_TRIPLES
 
 FAMILY = "AX"
@@ -37,6 +38,15 @@ PHASES_BY_OP: Mapping[str, tuple[str, ...]] = {
     "compile": ("integrate", "cleanup"),
 }
 SSH_RESPONSES = frozenset({"200-sha", "200-non-sha", "reset"})
+# Hosts whose host VARIABLE (GITHUB_HOST, GITLAB_HOST) ENV can spell (R107).
+ENV_HOSTS = frozenset({"github", "ghe.com", "ghes", "gitlab"})
+# A target without a shared hooks config writes one hook file per package: no
+# sidecar to lose or corrupt and no user file to adopt.
+PER_FILE_PROV = frozenset({"none", "created", "user-edited"})
+
+
+def shared_hooks_config(target: str) -> bool:
+    return KNOWN_TARGETS[target].hooks_config_display is not None
 
 
 @dataclass(frozen=True)
@@ -71,6 +81,19 @@ CONSTRAINTS: tuple[Constraint, ...] = (
         ("HOST", "RESP"),
         lambda c: c["HOST"] != "generic-ssh" or c["RESP"] in SSH_RESPONSES,
         "the ssh transport carries no HTTP status, header or redirect",
+    ),
+    Constraint(
+        "AXC5-per-file-hooks-have-no-shared-provenance",
+        ("TGT", "PROV"),
+        lambda c: shared_hooks_config(c["TGT"]) or c["PROV"] in PER_FILE_PROV,
+        "a target whose KNOWN_TARGETS profile has no hooks_config_display has no sidecar "
+        "and no adoptable user file",
+    ),
+    Constraint(
+        "AXC6-env-spells-a-host-variable",
+        ("ENV", "HOST"),
+        lambda c: c["ENV"] == "bare" or c["HOST"] in ENV_HOSTS,
+        "ENV spells the GITHUB_HOST/GITLAB_HOST variable (R107); ado, generic and ssh have none",
     ),
 )
 
