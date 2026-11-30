@@ -31,13 +31,12 @@ _ALLOWED = {
 _INLINE = re.compile(r"/api/v3|https://api\.$")
 
 
-def _inline_api_bases() -> list[tuple[Path, int, str]]:
+def _inline_api_bases(sources: dict[Path, str]) -> list[tuple[Path, int, str]]:
     found: list[tuple[Path, int, str]] = []
-    for path in sorted(_SRC.rglob("*.py")):
-        relative = path.relative_to(_SRC)
+    for relative, text in sorted(sources.items()):
         if relative == _OWNER:
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        tree = ast.parse(text)
         for node in ast.walk(tree):
             if not isinstance(node, ast.JoinedStr):
                 continue
@@ -51,7 +50,11 @@ def _inline_api_bases() -> list[tuple[Path, int, str]]:
 
 def test_no_inline_github_family_api_base_outside_the_owner() -> None:
     """Every REST base comes from ``github_api_base`` / the host provider (#5575)."""
-    assert _inline_api_bases() == []
+    sources = {
+        path.relative_to(_SRC): path.read_text(encoding="utf-8") for path in _SRC.rglob("*.py")
+    }
+    assert sources
+    assert _inline_api_bases(sources) == []
 
 
 def test_guard_detects_an_inline_ghe_cloud_base(tmp_path: Path) -> None:
