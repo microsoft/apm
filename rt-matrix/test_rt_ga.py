@@ -669,3 +669,48 @@ def test_GA_R86b_identity_memo(tmp_path, case):
         assert not (ev == ["token"] and res.rc == 0 and any(r.get("virtual_path") for r in rows)), \
             f"anonymous lookup answered from the token listing: {ev}"
     assert not res.leaked()
+
+
+# ---------------- QL 20:2x (AUD finding): SAME-HOST redirect on the listing during an API throttle (public)
+
+SAME_HOST = {
+    "gitlab": ("grp/rules", "gitlab.com/grp/rules", {"gitlab_hosts": ("gitlab.com",), "gitlab_mode": "429"}, {}),
+    "ghes": ("ghes-org/rules", "ghes.example.com/ghes-org/rules", {"default_mode": "429"}, {"GITHUB_HOST": "ghes.example.com"}),
+    "github_authfirst": ("rt-org/rules", "rt-org/rules", {"default_mode": "429"}, {"APM_GITHUB_AUTH_FIRST": "1"}),
+    "generic": ("gx/rules", None, {}, {}),
+    "ado": ("adoorg/proj/rules", "dev.azure.com/adoorg/proj/_git/rules", {"ado_mode": "429"}, {}),
+}
+
+
+@pytest.mark.parametrize("kind", ["file", "package"])
+@pytest.mark.parametrize("status", ["301", "302", "307"])
+@pytest.mark.parametrize("host_key", list(SAME_HOST))
+def test_GA_same_host_redirect_on_listing(tmp_path, host_key, status, kind):
+    """API throttled (or no API) and the git listing answers a SAME-HOST 3xx (a renamed repository).
+    D1: exit 0 with resolved_commit, or non-zero with no lock change; never a row without resolved_commit."""
+    repo, https, kw, env = SAME_HOST[host_key]
+    s = Scenario(tmp_path, [Repo(repo, FILES)])
+    if host_key == "generic":
+        url = "https://git.example.com/gx/rules.git"
+        dep = {"git": url, "path": "instructions/x.instructions.md"} if kind == "file" else {"git": url}
+    else:
+        dep = https + "/instructions/x.instructions.md" if kind == "file" else https
+    s.manifest([dep])
+    extra = dict(kw)
+    if host_key == "ado":
+        extra["remote_aliases"] = {"adoorg/proj/_git/rules": repo}
+    res = s.run(INSTALL, tokens=True, auth_ok=False, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, env_extra=env,
+                git_fault={repo: status + "same"}, **extra)
+    rows = [r for r in res.rows() if r.get("repo_url")]
+    hits = [h for h in getattr(res, "status_hits", [])]
+    print("EVIDENCE " + json.dumps({"cell": f"GAsamehost-{host_key}-{status}-{kind}", "exit": res.rc,
+          "redirects": len(hits), "proxied": len(getattr(res, "proxy_hits", [])),
+          "rows": [(r.get("virtual_path"), r.get("resolved_commit")) for r in rows]}))
+    if not hits:
+        pytest.skip("LIMITATION: no git request reached the redirecting endpoint on this path")
+    assert not res.remote_null_rows(), f"row without resolved_commit (exit {res.rc}): {[(r.get('virtual_path'), r.get('resolved_commit')) for r in rows]}"
+    if res.rc == 0:
+        assert rows and all(r.get("resolved_commit") == s.shas[repo]["v1"] for r in rows), res.out[-800:]
+    else:
+        assert not rows, f"lock rows written on a failed install: {rows}"
+    assert not res.leaked()

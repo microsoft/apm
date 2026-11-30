@@ -90,6 +90,15 @@ def _rt_send(self, request, **kwargs):
     resp.status_code = 404; resp._content = b'{"message":"Not Found"}'
     segs = [s for s in p.path.split("/") if s]
     mode = "n/a"
+    pr = cfg.get("probe_redirect")
+    if pr and "/info/refs" in p.path and pr["match"] in p.path and host != "evil.example.net":
+        # An in-process HTTP probe of the git endpoint sees the same 3xx the git transport sees.
+        resp.status_code = int(pr["status"]); resp._content = b""
+        resp.headers["Location"] = pr["location"] + (("?" + p.query) if p.query else "")
+        with open(_rtos.environ["APM_RT_HTTP_LOG"], "a", encoding="utf-8") as fh:
+            fh.write(_rtjson.dumps({"ts": __import__("time").time(), "host": host, "port": p.port, "path": p.path,
+                "status": resp.status_code, "mode": "probe-redirect", "auth": auth, "auth_kinds": _rtkinds}) + "\n")
+        return resp
     rd = cfg.get("redirect")
     if rd and host != "evil.example.net" and host in rd["hosts"] and any(k in request.url for k in rd["kinds"]):
         # The origin redirects to a DIFFERENT origin; follow like requests would, then log what reached it.
@@ -580,10 +589,10 @@ class _StatusServer:
                         self.send_header("Content-Type", ctype)
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers(); self.wfile.write(body); return
-                if head == "301same":
+                if head in ("301same", "302same", "307same"):
                     parts = self.path.strip("/").split("/", 2)
                     hits.append((__import__("time").time(), self.path))
-                    self.send_response(301)
+                    self.send_response(int(head[:3]))
                     self.send_header("Location", f"http://127.0.0.1:{outer.port}/proxy/{parts[1]}/" + (parts[2] if len(parts) > 2 else ""))
                     self.send_header("Content-Length", "0"); self.end_headers(); return
                 code = int(head or 503)
@@ -676,7 +685,7 @@ class Scenario:
             port_modes: dict | None = None, git_fault: dict | None = None, remote_aliases: dict | None = None,
             ssh: bool = False, ado_mode: str = "ok", art: tuple | None = None,
             server_password: str | None = None, tls: tuple | None = None, redirect: dict | None = None,
-            ssh_faults: dict | None = None) -> Result:
+            ssh_faults: dict | None = None, probe_redirect: dict | None = None) -> Result:
         mapped = {r.name: r for r in self.repos if r.mapped}
         private = tuple(self.objs[r.name] for r in self.repos if r.private)
         fac = LocalGitHttpServerFactory(self.iso.repository_root, real_git=Path(self.git), env=self.base_env)
@@ -684,7 +693,7 @@ class Scenario:
             self.http_log.unlink()
         shim_root = self.iso.root / f"shim{len(list(self.iso.root.glob('shim*')))}"
         status_hits = []
-        status_srv = (_StatusServer() if any(str(v).isdigit() or str(v) == "301same" for v in (git_fault or {}).values())
+        status_srv = (_StatusServer() if any(str(v).isdigit() or str(v).endswith("same") for v in (git_fault or {}).values())
                       else None)
         tls_kw = {"certfile": tls[0], "keyfile": tls[1]} if tls else {}
         with fac.start(tuple(self.objs.values()), private_repositories=private,
@@ -728,6 +737,7 @@ class Scenario:
                 "port_modes": port_modes or {},
                 "ado_mode": ado_mode, "art_host": art[0] if art else None, "art_repo": art[1] if art else None,
                 "redirect": redirect,
+                "probe_redirect": probe_redirect,
             }
             env = {
                 **shim.environment,
