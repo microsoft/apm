@@ -987,6 +987,23 @@ def test_artifactory_route_keeps_the_named_exclusion() -> None:
     ls_remote.assert_not_called()
 
 
+def test_transparent_artifactory_route_keeps_the_named_exclusion() -> None:
+    """A shorthand dependency the configured proxy serves has no Git origin to list either."""
+    resolver, _manager = _resolver()
+    proxy = {"PROXY_REGISTRY_URL": "https://art.example.com/artifactory/github"}
+    with (
+        patch.dict(os.environ, proxy, clear=True),
+        _patch_get(return_value=_response(429)) as get,
+        patch("apm_cli.utils.git_env.git_remote_refs") as ls_remote,
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        assert downloader._should_use_artifactory_proxy(_dep())
+        assert downloader._resolve_commit_sha_for_ref(_dep(), "main") is None
+        assert not downloader.unresolved_commit_repositories()
+    _assert_no_api_requests(get)
+    ls_remote.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "failure",
     (
@@ -1254,6 +1271,35 @@ def test_a_throttled_credentialed_attempt_never_reaches_the_secondary_chain(
         assert escalated == 0
     else:
         assert escalated == 1
+
+
+def _http_403(host: str, *, remaining_zero: bool) -> requests.HTTPError:
+    """An operation's raw ``HTTPError`` carrying a GitHub 403 rate-limit response."""
+    body = b"{}" if remaining_zero else b'{"message":"You have exceeded a secondary rate limit."}'
+    response = _real_response(f"https://api.{host}/repos/acme/widgets/commits/main", 403, body)
+    if remaining_zero:
+        response.headers["X-RateLimit-Remaining"] = "0"
+    return requests.HTTPError("403", response=response)
+
+
+@pytest.mark.parametrize("remaining_zero", (True, False), ids=("remaining-0", "secondary-body"))
+@pytest.mark.parametrize(
+    ("host", "env"),
+    (("acme.ghe.com", {}), ("github.com", {"APM_GITHUB_AUTH_FIRST": "1"})),
+    ids=("ghe-cloud-auth-only", "github-auth-first"),
+)
+def test_a_raw_github_403_rate_limit_never_reaches_the_secondary_chain(
+    host, env, remaining_zero
+) -> None:
+    """F2: the owner classifies with the host, so a GitHub 403 rate limit is a throttle."""
+    resolver, manager = _resolver()
+    operation = MagicMock(side_effect=_http_403(host, remaining_zero=remaining_zero))
+    with patch.dict(os.environ, env, clear=True), pytest.raises(requests.HTTPError):
+        resolver.try_with_fallback(host, operation, org="acme", path="acme/widgets")
+
+    assert operation.call_count == 1
+    assert manager.resolve_credential_from_gh_cli.call_count == 0
+    assert manager.resolve_credential_from_git.call_count == 0
 
 
 @pytest.mark.parametrize("throttle", _THROTTLES.values(), ids=_THROTTLES.keys())
