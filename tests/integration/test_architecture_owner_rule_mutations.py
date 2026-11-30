@@ -1074,7 +1074,7 @@ def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: st
             id="bundle-hook-retire-raw-unlink",
         ),
         pytest.param(
-            "src/apm_cli/install/local_bundle_hook_trust.py",
+            "src/apm_cli/install/local_bundle_hook_scripts.py",
             "                write_seam.unlink(path)\n                removed.setdefault(",
             "                path.unlink()\n                removed.setdefault(",
             id="bundle-script-retire-raw-unlink",
@@ -2944,8 +2944,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-local-bundle-hook-retirement",
         rule_id="install-deployment-local-bundle-hook-retirement",
         path="src/apm_cli/install/local_bundle_hooks.py",
-        old="        retire_merged_bundle_entries(project_root, targets, slug)\n",
-        new="        HookIntegrator().retire_local_bundle_hooks(slug, project_root, targets)\n",
+        old="            retire_merged_bundle_entries(project_root, targets, slug, keep=keep)\n",
+        new="            HookIntegrator().retire_local_bundle_hooks(slug, project_root, targets)\n",
         intent="A bundle reinstall retires merged hook entries outside the hook trust owner.",
     ),
     MutationCase(

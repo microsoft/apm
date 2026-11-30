@@ -98,10 +98,23 @@ def _describe(result: CommandResult) -> str:
     return f"exit={result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
 
 
+def _tree(project: Path) -> dict[str, bytes]:
+    """Every project file but the lock (the v2 bundle key is recorded) and apm_modules."""
+    return {
+        path.relative_to(project).as_posix(): path.read_bytes()
+        for path in sorted(project.rglob("*"))
+        if path.is_file()
+        and path.name != "apm.lock.yaml"
+        and "apm_modules" not in path.relative_to(project).parts
+    }
+
+
+@pytest.mark.parametrize("state", ["edited", "unprovable", "deleted"])
 @pytest.mark.parametrize("target", sorted(_CELLS))
 def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
-    tmp_path: Path, apm_binary_path: Path, target: str
+    tmp_path: Path, apm_binary_path: Path, target: str, state: str
 ) -> None:
+    """R94b S2 (edited), S4 (unprovable: no recorded bytes) and S3 (deleted by the user)."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
     env = isolated.subprocess_env()
     project = isolated.work_root / "project"
@@ -114,7 +127,7 @@ def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
     def install(bundle: Path) -> CommandResult:
         return runner.run(
             ("install", str(bundle), "--target", target),
-            scenario_id=f"install-{target}",
+            scenario_id=f"install-{target}-{state}",
             cwd=project,
             env=env,
         )
@@ -131,31 +144,48 @@ def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
     assert len(scripts) == 1, (scripts, _describe(first))
     rel = scripts[0]
     script = project / rel
-    script.write_text(_SCRIPT + "echo my-own-step\n", encoding="ascii")
-    edited = script.read_bytes()
+    if state == "edited":
+        script.write_text(_SCRIPT + "echo my-own-step\n", encoding="ascii")
+    elif state == "unprovable":
+        lock_path = project / "apm.lock.yaml"
+        lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+        assert lock["local_deployed_file_hashes"].pop(rel)
+        lock_path.write_text(yaml.safe_dump(lock), encoding="utf-8")
+    else:
+        script.unlink()
+    tree = _tree(project)
     before = LifecycleStateSnapshot.capture(project, targets=(target,))
 
     second = install(v2)
 
     after = LifecycleStateSnapshot.capture(project, targets=(target,))
-    assert script.read_bytes() == edited, _describe(second)
-    # R94b (QL amendment): the drop never half-retires. The edited script keeps its
-    # claim, its entries and configs stay, and one truthful line names it.
-    assert rel in _claimed(project), _describe(second)
+    assert second.returncode == 0, _describe(second)
+    assert after.manifest_bytes == before.manifest_bytes
     named = [
         line.strip()
         for line in (second.stdout + second.stderr).splitlines()
         if rel in line and line.strip().startswith("[!]")
     ]
+    for stream in (second.stdout, second.stderr):
+        assert stream.isascii(), _describe(second)
+    if state == "deleted":
+        # S3: nothing to keep; the retirement completes silently for the script.
+        assert named == [] and rel not in _claimed(project), _describe(second)
+        for path, data in _tree(project).items():
+            if path.endswith(("hooks.json", "settings.json")):
+                assert b"x.sh" not in data, (path, data)
+        return
+    # R94b (QL amendment): the drop never half-retires. The kept script keeps its
+    # claim, its entries and configs stay, and one truthful line names it.
+    assert rel in _claimed(project), _describe(second)
     assert len(named) == 1, _describe(second)
     assert "so APM did not remove it" in named[0] and "no longer managed" not in named[0], named
     assert "rerun install to finish cleanup" in named[0], named
-    assert second.returncode == 0, _describe(second)
-    assert after.manifest_bytes == before.manifest_bytes
+    reason = "edited since APM deployed it" if state == "edited" else "no record of the bytes"
+    assert reason in named[0], named
+    assert _tree(project) == tree  # full state: script, configs, sidecar, skills
     changed = {f.relative_path for f in set(before.files) ^ set(after.files)}
-    assert not changed, sorted(changed)  # full state: configs, sidecar, script, lock rows
-    for stream in (second.stdout, second.stderr):
-        assert stream.isascii(), _describe(second)
+    assert not changed - {"apm.lock.yaml"}, sorted(changed)
 
 
 def _key(bundle: Path) -> str:
