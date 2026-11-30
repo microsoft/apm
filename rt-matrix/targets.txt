@@ -1,3 +1,2 @@
 # label  commit-sha  suites
-pr5605 ebadec49379c7ddf9ebf0cd52aeb36899514c04f lc,ga
-pr5605-base 3a29349d5880f5554e823f98672992f41808730c lc,ga
+ar-credlane 812fe7a3bea9f46f8db81321f7f1d4eece389582 ar,sh
