@@ -52,8 +52,7 @@ _CELLS = [
     ),
     *((target, "user", "corrupt", "install") for target in _USER_TARGETS),
 ]
-_SUBJECT = "that runs p's former script"
-_UNATTRIBUTED = "Kept the unattributed hook entries in"
+_REMEDY = "Remove any hook entry you do not need from it."
 
 
 def _ship(root: Path, events: dict) -> None:
@@ -72,11 +71,16 @@ def _text(result) -> str:
     return " ".join((result.stdout + result.stderr).split())
 
 
-def _assert_kept_named_once(result, cell: _Scoped) -> str:
+def _assert_kept_named_once(result, cell: _Scoped, state: str) -> str:
+    """R133 class 3: exit 0, ONE file-level [!] naming the config, no package, a remedy."""
     text = _text(result)
     assert result.returncode == 0, text  # R132r: a housekeeping keep never changes the exit
-    assert text.count(f"Kept a hook entry in {cell.shown} {_SUBJECT}") == 1, text
-    assert _UNATTRIBUTED not in text, text
+    assert text.count(f"[!] Kept the hook entries in {cell.shown}: ") == 1, text
+    assert (
+        f"apm-hooks.json {state}, so APM cannot prove which hook entries APM wrote in "
+        f"{cell.shown}; all kept. {_REMEDY}"
+    ) in text, text
+    assert "p's former" not in text, text  # no per-package attribution
     assert "WARNING" not in text and "Failed to read sidecar" not in text, text
     return text
 
@@ -94,22 +98,22 @@ def _break_record(cell: _Scoped, prov: str) -> None:
 def test_kept_entry_without_proof_is_named_once(
     tmp_path: Path, apm_binary_path: Path, target: str, scope: str, prov: str, op: str
 ) -> None:
-    """R133 (3): an entry still running the package's script is named per entry (S4)."""
+    """An entry still running the package's script (S4 evidence): kept and named once."""
     cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
     _break_record(cell, prov)
     _ship(cell.package, {"PreToolUse": _bash("bash ./scripts/p.sh --v2")})
-
-    text = _assert_kept_named_once(_run(cell, op), cell)
-
     state = {"missing": "is missing", "corrupt": "is unreadable", "edited": "has no record of it"}
-    assert f"apm-hooks.json {state[prov]}" in text, text
+
+    _assert_kept_named_once(_run(cell, op), cell, state[prov])
+
     rendered = cell.config.read_text(encoding="utf-8")
     assert rendered.count("--v2") == 1, rendered
     assert rendered.count("p.sh") == 2, rendered  # the kept entry and the new one
     record = cell.sidecar.read_text(encoding="utf-8")
     assert record.count("p.sh") == 1 and "--v2" in record, record  # the kept entry gains no record
 
-    _assert_kept_named_once(_run(cell, op), cell)  # R106-3a I2: same bytes, named again
+    # R106-3a I2 + R134: same bytes; the retained script claim names it once again.
+    _assert_kept_named_once(_run(cell, op), cell, "has no record of it")
     assert cell.config.read_text(encoding="utf-8") == rendered
 
 
@@ -126,14 +130,10 @@ def test_unattributed_entries_are_named_once_per_config(
     _break_record(cell, prov)  # missing: this machine recorded APM writing the config
     _ship(cell.package, {"PreToolUse": _bash("echo p-v2")})
 
-    result = _run(cell, op)
+    state = "is missing" if prov == "missing" else "is unreadable"
 
-    text = _text(result)
-    assert result.returncode == 0, text  # R132r
-    assert text.count(f"[!] {_UNATTRIBUTED} {cell.shown}") == 1, text  # no package prefix
-    assert "cannot prove which hook entries it wrote there; all are kept" in text, text
-    assert "Kept a hook entry" not in text and "WARNING" not in text, text
-    assert "Remove any you no longer need" in text, text
+    _assert_kept_named_once(_run(cell, op), cell, state)
+
     rendered = cell.config.read_text(encoding="utf-8")
     assert rendered.count("echo p-v1") == 1 and rendered.count("echo p-v2") == 1, rendered
     record = cell.sidecar.read_text(encoding="utf-8")
@@ -199,7 +199,7 @@ def test_first_install_over_user_entries_names_nothing(
 
 
 def test_sibling_entry_is_not_named_as_this_package(tmp_path: Path, apm_binary_path: Path) -> None:
-    """With an unreadable record, a sibling's same-slot entry is never named as p's."""
+    """With an unreadable record, siblings' kept entries share ONE line, attributed to neither."""
     cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
     _hook_package(cell.world.project / "vendor" / "q", "q")
     cell.manifest([cell.spec, "./vendor/q"])
@@ -207,8 +207,6 @@ def test_sibling_entry_is_not_named_as_this_package(tmp_path: Path, apm_binary_p
     cell.sidecar.write_text("{not json", encoding="utf-8")
     _ship(cell.package, {"PreToolUse": _bash("bash ./scripts/p.sh --v2")})
 
-    text = _assert_kept_named_once(cell.apm("install"), cell)
+    text = _assert_kept_named_once(cell.apm("install"), cell, "is unreadable")
 
-    for notice in text.split("Kept a hook entry")[1:]:
-        if _SUBJECT in notice:
-            assert "q.sh" not in notice.split(")", 1)[0], text
+    assert "q's former" not in text, text
