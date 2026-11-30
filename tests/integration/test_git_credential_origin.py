@@ -321,3 +321,39 @@ def test_happy_path_git_requests_and_processes_are_unchanged(
         assert all(auth for _n, _p, auth in seen), seen
         counts[variant] = (len(seen), len(spawned))
     assert counts["after"] == counts["before"], counts
+
+
+def test_git_credential_follows_a_same_host_move_in_the_dependency_url_form(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dependency names ``https://github.com/acme/old.git``; git's transport reaches a
+    local server for it. A move to ``new.git`` on that server is retried once, as
+    ``https://github.com/acme/new.git``, with the credential (fails without the retry)."""
+    from tests.utils.git_credential_shim import GitCredentialShimFactory
+
+    _publish(tmp_path, "new.git")
+    seen: Seen = []
+    expected = _authorization("github")
+
+    def moved(handler):
+        if handler.headers.get("Authorization") != expected:
+            return 401, {"WWW-Authenticate": 'Basic realm="private"'}
+        if handler.path.startswith("/old.git"):
+            return 301, {"Location": handler.path.replace("/old.git", "/new.git", 1)}
+        return None
+
+    with _serve(_server(tmp_path, seen, "origin", moved)) as origin:
+        base = f"http://127.0.0.1:{origin.server_port}"
+        shim = GitCredentialShimFactory(tmp_path / "shim").create(
+            base_env=dict(os.environ),
+            real_git=Path(_GIT),
+            remote_map={"acme/old": f"{base}/old.git", "acme/new": f"{base}/new.git"},
+        )
+        for name, value in shim.environment.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setattr(git_env_module, "_git_executable", str(shim.root / "git"))
+        result = git_remote_refs("https://github.com/acme/old.git", env=_managed_env("github"))
+
+    assert result.returncode == 0, result.stderr
+    assert any(path.startswith("/new.git") and auth for _n, path, auth in seen), seen
+    assert [path for _n, path, auth in seen if path.startswith("/new.git") and not auth] == []

@@ -2,15 +2,17 @@
 
 A git process that carries an APM-managed credential runs with
 ``http.followRedirects=false`` (see ``git_env._materialize_git_config_snapshot``).
-When such a request answers with a redirect, this module reads the target once:
+When such a request answers with a redirect, git itself reads the target once
+(the same transport, proxy, CA and URL handling as the failed command):
 
 - the same origin (scheme, host and port), for example a renamed repository:
-  the command is retried once at the new location, with the same credential;
-- any other origin: the command fails, naming both hosts, and git is not run
-  against the other host.
+  the command is retried once at the new location, in the dependency's own URL
+  form, with the same credential;
+- any other origin: the command fails naming both hosts; git never contacts
+  the other host.
 
-Happy path cost: 0 (no extra request or process). A same-origin redirect costs
-one request (to read the target) and one more git process.
+Happy path cost: 0 (no extra request or process). A redirect costs one more
+git process (one request) to read the target, plus the retry on the same origin.
 """
 
 from __future__ import annotations
@@ -57,31 +59,89 @@ def managed_authorization(env: Mapping[str, str]) -> str | None:
     return header
 
 
-def _redirect_target(remote_url: str, authorization: str, timeout: float) -> str | None:
-    """Where the origin sends the git request, or ``None`` when it does not redirect."""
-    from apm_cli.utils.http_credentials import unfollowed_redirect_request
+_TRACE_LINE = re.compile(r"(=>|<=) (Send|Recv) header: (.*)$")
+_PROBE_PATTERN = "refs/heads/apm-redirect-probe"
 
-    name, _sep, value = authorization.partition(":")
-    probe = f"{remote_url.rstrip('/')}{_INFO_REFS}?service=git-upload-pack"
-    response = unfollowed_redirect_request(
-        "GET", probe, headers={name.strip(): value.strip()}, timeout=timeout
+
+def _trace_move(trace: str) -> tuple[str, str, str, str] | None:
+    """``(scheme, host, request path, location)`` of the first redirect in a curl trace."""
+    tls = False
+    host = path = None
+    for line in trace.splitlines():
+        if "== Info:" in line and ("SSL connection" in line or "TLS" in line):
+            tls = True
+        match = _TRACE_LINE.search(line)
+        if match is None:
+            continue
+        text = match.group(3).strip()
+        name, _sep, value = text.partition(":")
+        if match.group(2) == "Send":
+            if text.upper().startswith("GET "):
+                path = text.split()[1]
+            elif name.lower() == "host" and value.strip():
+                host = value.strip()
+            elif text.startswith(":path:"):
+                path = text[len(":path:") :].strip()
+            elif text.startswith(":authority:"):
+                host = text[len(":authority:") :].strip()
+        elif name.lower() == "location" and value.strip() and host and path:
+            return ("https" if tls else "http"), host, path, value.strip()
+    return None
+
+
+def _git_redirect_target(
+    remote_url: str, env: Mapping[str, str], timeout: float
+) -> tuple[str, str] | None:
+    """``(contacted URL, absolute target)`` of the move git sees for *remote_url*, else ``None``."""
+    import os
+    import tempfile
+    from pathlib import Path
+
+    from apm_cli.utils.git_env import get_git_executable, run_git_text
+
+    git = get_git_executable()
+    with tempfile.TemporaryDirectory(prefix="apm-move-") as tmp:
+        trace = Path(tmp) / "trace"
+        run_git_text(
+            [git, "ls-remote", "--heads", remote_url, _PROBE_PATTERN],
+            env={
+                **env,
+                "GIT_TRACE_CURL": str(trace),
+                "GIT_TRACE_CURL_NO_DATA": "1",
+                "GIT_TRACE_REDACT": "1",
+            },
+            capture_output=True,
+            cwd=str(Path(git).resolve().parent) if os.path.isabs(git) else None,
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+        )
+        text = trace.read_text(encoding="utf-8", errors="replace") if trace.exists() else ""
+    move = _trace_move(text)
+    if move is None:
+        return None
+    scheme, host, path, location = move
+    contacted = f"{scheme}://{host}{path}"
+    return contacted, urljoin(contacted, location)
+
+
+def _logical_move(remote_url: str, contacted: str, target: str) -> str | None:
+    """*target*'s repository in *remote_url*'s own URL form (scheme, host, path prefix)."""
+    logical = urlsplit(remote_url)
+    seen = urlsplit(contacted).path
+    moved = urlsplit(target).path
+    if not (seen.endswith(_INFO_REFS) and moved.endswith(_INFO_REFS)):
+        return None
+    seen, moved = seen[: -len(_INFO_REFS)], moved[: -len(_INFO_REFS)]
+    own = logical.path.rstrip("/")
+    common = 0
+    while common < min(len(seen), len(own)) and seen[-1 - common] == own[-1 - common]:
+        common += 1
+    seen_prefix, own_prefix = seen[: len(seen) - common], own[: len(own) - common]
+    if not moved.startswith(seen_prefix):
+        return None
+    return urlunsplit(
+        (logical.scheme, logical.netloc, own_prefix + moved[len(seen_prefix) :], "", "")
     )
-    try:
-        location = response.headers.get("Location")
-        if response.status_code not in (301, 302, 303, 307, 308) or not location:
-            return None
-        return urljoin(probe, location)
-    finally:
-        response.close()
-
-
-def _repository_url(target: str) -> str:
-    """The repository URL a redirected ``info/refs`` request names."""
-    parts = urlsplit(target)
-    path = parts.path
-    if path.endswith(_INFO_REFS):
-        path = path[: -len(_INFO_REFS)]
-    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
 
 
 class GitCredentialOriginError(RuntimeError):
@@ -90,10 +150,9 @@ class GitCredentialOriginError(RuntimeError):
 
 def _refusal(remote_url: str, target: str) -> str:
     return (
-        f"[x] {_host_label(remote_url)} moved this Git repository to another host "
-        f"({_host_label(target)}). APM sends Git credentials only to the dependency's "
-        "own host, so it did not follow. Update the dependency to the repository's "
-        "current URL."
+        f"[x] {_host_label(remote_url)} redirected to {_host_label(target)}; "
+        "credentials are not sent across hosts. Pin the dependency to the "
+        "repository's final URL."
     )
 
 
@@ -114,18 +173,19 @@ def moved_on_credential_origin(
     """
     if not _REDIRECT_ERROR_RE.search(str(stderr or "")):
         return None
-    authorization = managed_authorization(child_env(remote_url))
-    if authorization is None:
+    env = child_env(remote_url)
+    if managed_authorization(env) is None:
         return None
     try:
-        target = _redirect_target(remote_url, authorization, timeout)
+        move = _git_redirect_target(remote_url, env, timeout)
     except Exception:
         return None
-    if target is None:
+    if move is None:
         return None
-    if _origin(target) != _origin(remote_url) or urlsplit(target).username is not None:
+    contacted, target = move
+    if _origin(target) != _origin(contacted) or urlsplit(target).username is not None:
         raise GitCredentialOriginError(_refusal(remote_url, target))
-    return _repository_url(target)
+    return _logical_move(remote_url, contacted, target)
 
 
 def run_on_credential_origin(
