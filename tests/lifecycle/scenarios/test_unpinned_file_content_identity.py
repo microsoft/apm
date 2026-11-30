@@ -1,0 +1,134 @@
+"""An unpinned file installs the bytes of the commit its lock row records (#5583).
+
+PROMISE: P-LAW-source.ref_cache_coherent -- sharpened per PROMISE-GAPS-0393
+section 3 (content_matches_resolved_commit): the deployed bytes equal the blob
+at the lock row's ``resolved_commit``, even when the branch moves between the
+commit resolution and the content fetch.
+PROMISE: P-INV-I3 -- ``audit --ci`` and ``install --frozen`` agree on that lock.
+
+CELL: OP=install then audit --ci + install --frozen SRC=git(github.com,
+anonymous) REF=unpinned|pinned(control) PRIM=virtual-file
+RESOLVE=commits-API|ls-remote(commits API throttled) REFMOVE=advance-between-
+resolve-and-fetch. The world serves github.com, api.github.com and
+raw.githubusercontent.com from one local bare repository. The first raw request
+for the file advances the default branch (commit B) and then passes through,
+so a fetch by branch name returns B's bytes while the lock records A.
+"""
+
+from __future__ import annotations
+
+import subprocess
+
+import pytest
+import yaml
+
+from tests.lifecycle import driver
+from tests.lifecycle.scenarios._kit import serve_repository
+from tests.lifecycle.world.services import API_HOST, RAW_HOST
+from tests.utils.local_git_repository import LocalGitRepositoryFactory
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.promise("P-LAW-source.ref_cache_coherent", "P-INV-I3"),
+]
+
+SLUG = "moving5583/rules"
+FILE = "instructions/style.instructions.md"
+DEPLOYED = ".github/instructions/style.instructions.md"
+RULE = "---\napplyTo: '**'\ndescription: style\n---\n# Style rules {}\n"
+
+
+class _Repo:
+    def __init__(self, world) -> None:
+        self.factory = LocalGitRepositoryFactory(world.root / "moving-repos", env=world.env)
+        tree = world.root / "moving-src"
+        (tree / FILE).parent.mkdir(parents=True)
+        (tree / FILE).write_text(RULE.format("A"), encoding="ascii")
+        self.repository = self.factory.create("moving5583-rules", source_tree=tree)
+        self.first = self.factory.commit(self.repository, message="A").sha
+        self.head = self.first
+        serve_repository(world, SLUG, self.repository.origin)
+
+    def advance(self) -> str:
+        (self.repository.worktree / FILE).write_text(RULE.format("B"), encoding="ascii")
+        self.head = self.factory.commit(self.repository, message="B").sha
+        return self.head
+
+
+def _advance_on_first_fetch(world, repo: _Repo) -> None:
+    """Move the branch to B when the file is first fetched, then serve the request."""
+    moved: list[str] = []
+
+    def advance_then_pass(request) -> bool:
+        if not moved and FILE in request.path:
+            moved.append(repo.advance())
+        return False
+
+    world.services.script(RAW_HOST, f"/{SLUG}/", 200, when=advance_then_pass)
+
+
+def _project(world, dep: str) -> None:
+    manifest = {"name": "moving-consumer", "version": "1.0.0", "dependencies": {"apm": [dep]}}
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+
+def _row(world) -> dict:
+    data = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    rows = [r for r in data.get("dependencies") or () if r.get("repo_url") == SLUG]
+    assert len(rows) == 1, data
+    return rows[0]
+
+
+def _out(result) -> str:
+    return f"{result.stdout}\n{result.stderr}"
+
+
+def _assert_content_matches_lock(world, repo: _Repo) -> None:
+    row = _row(world)
+    locked = row.get("resolved_commit")
+    assert locked == repo.first, row
+    blob = subprocess.run(
+        ["git", "--git-dir", str(repo.repository.origin), "show", f"{locked}:{FILE}"],
+        capture_output=True,
+        check=True,
+    ).stdout
+    assert (world.project / DEPLOYED).read_bytes() == blob
+    audit = driver.run(world, "audit --ci")
+    assert audit.returncode == 0, _out(audit)
+    frozen = driver.run(world, "install --frozen --target copilot")
+    assert frozen.returncode == 0, _out(frozen)
+    assert _row(world).get("resolved_commit") == repo.first
+    assert (world.project / DEPLOYED).read_bytes() == blob
+
+
+@pytest.mark.parametrize("resolve", ["commits-api", "ls-remote"])
+def test_unpinned_file_bytes_match_the_locked_commit_when_the_branch_moves(
+    lifecycle_world, resolve
+) -> None:
+    world = lifecycle_world
+    repo = _Repo(world)
+    _project(world, f"{SLUG}/{FILE}")
+    if resolve == "ls-remote":
+        # A throttled commits API resolves through the ref listing (#5552).
+        world.services.script(API_HOST, f"/repos/{SLUG}/commits", 429)
+    _advance_on_first_fetch(world, repo)
+
+    result = driver.run(world, "install --target copilot")
+
+    assert result.returncode == 0, _out(result)
+    assert repo.head != repo.first, "the branch must have moved during the install"
+    _assert_content_matches_lock(world, repo)
+
+
+def test_pinned_file_control_installs_its_pinned_commit(lifecycle_world) -> None:
+    world = lifecycle_world
+    repo = _Repo(world)
+    _project(world, f"{SLUG}/{FILE}#{repo.first}")
+    _advance_on_first_fetch(world, repo)
+
+    result = driver.run(world, "install --target copilot")
+
+    assert result.returncode == 0, _out(result)
+    _assert_content_matches_lock(world, repo)

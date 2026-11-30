@@ -133,10 +133,53 @@ class TestSingleFileShaResolution:
         assert rr.resolved_commit == self.SHA
         assert rr.ref_type == GitReferenceType.COMMIT
 
-    def test_sparse_throttle_fallback_overrides_api_sha_with_fetch_head(
+    def test_sparse_throttle_fallback_fetches_the_resolved_commit(
         self, tmp_path: Path, downloader: GitHubPackageDownloader
     ) -> None:
-        """The sparse fallback's observed SHA is the lock provenance anchor."""
+        """#5583: the fallback fetches the resolved commit, which the lock records."""
+        dep = _make_virtual_file_dep(ref=None)
+        throttle = GitHubThrottleError(GitHubThrottle(429, "http-429"), "github.com")
+
+        with (
+            patch.object(downloader._refs, "resolve_commit_sha_for_ref", return_value=self.SHA),
+            patch.object(downloader._strategies, "download_github_file", side_effect=throttle),
+            patch.object(
+                downloader._strategies,
+                "download_github_file_via_throttle_fallback",
+                return_value=GitFileFetchResult(_file_content(), self.SHA),
+            ) as fallback,
+        ):
+            pkg_info = downloader.download_virtual_file_package(dep, tmp_path / "vpkg")
+
+        assert pkg_info.resolved_reference is not None
+        assert pkg_info.resolved_reference.resolved_commit == self.SHA
+        fallback.assert_called_once_with(dep, dep.virtual_path, self.SHA, throttle)
+
+    def test_sparse_throttle_fallback_on_another_commit_is_refused(
+        self, tmp_path: Path, downloader: GitHubPackageDownloader
+    ) -> None:
+        """#5583: a fallback that lands elsewhere never relabels the lock row."""
+        dep = _make_virtual_file_dep(ref=None)
+        throttle = GitHubThrottleError(GitHubThrottle(429, "http-429"), "github.com")
+
+        with (
+            patch.object(downloader._refs, "resolve_commit_sha_for_ref", return_value=self.SHA),
+            patch.object(downloader._strategies, "download_github_file", side_effect=throttle),
+            patch.object(
+                downloader._strategies,
+                "download_github_file_via_throttle_fallback",
+                return_value=GitFileFetchResult(_file_content(), "f" * 40),
+            ),
+            pytest.raises(RuntimeError, match="not the resolved commit"),
+        ):
+            downloader.download_virtual_file_package(dep, tmp_path / "vpkg")
+
+        assert not (tmp_path / "vpkg").exists()
+
+    def test_unresolved_default_branch_keeps_the_fallback_commit(
+        self, tmp_path: Path, downloader: GitHubPackageDownloader
+    ) -> None:
+        """Control: with no resolved commit the fetch is by name and records FETCH_HEAD."""
         dep = _make_virtual_file_dep(ref=None)
         throttle = GitHubThrottleError(GitHubThrottle(429, "http-429"), "github.com")
 
@@ -151,9 +194,29 @@ class TestSingleFileShaResolution:
         ):
             pkg_info = downloader.download_virtual_file_package(dep, tmp_path / "vpkg")
 
-        assert pkg_info.resolved_reference is not None
         assert pkg_info.resolved_reference.resolved_commit == self.SHA
         fallback.assert_called_once_with(dep, dep.virtual_path, "main", throttle)
+
+    def test_unpinned_file_is_fetched_at_its_resolved_commit(
+        self, tmp_path: Path, downloader: GitHubPackageDownloader
+    ) -> None:
+        """#5583: the branch moves after resolution; the bytes are the resolved commit's."""
+        dep = _make_virtual_file_dep(ref=None)
+
+        def serve(_dep, _path, ref="main", **_kwargs):
+            return _file_content("resolved" if ref == self.SHA else "moved")
+
+        with (
+            patch.object(downloader._strategies, "resilient_get") as mock_get,
+            patch.object(downloader._strategies, "download_github_file", side_effect=serve) as dl,
+        ):
+            mock_get.return_value = _fake_response(200, self.SHA)
+            pkg_info = downloader.download_virtual_file_package(dep, tmp_path / "vpkg")
+
+        assert [c.kwargs["ref"] for c in dl.call_args_list] == [self.SHA]
+        assert pkg_info.resolved_reference.resolved_commit == self.SHA
+        installed = next((tmp_path / "vpkg").rglob("*.prompt.md")).read_bytes()
+        assert b"resolved" in installed
 
     def test_throttle_fallback_fetches_the_admitted_commit(
         self, tmp_path: Path, downloader: GitHubPackageDownloader
@@ -279,6 +342,37 @@ class TestShaResolutionFallback:
 # ---------------------------------------------------------------------------
 # Declared refs: admitted exactly, fail closed
 # ---------------------------------------------------------------------------
+
+
+class TestAdoUnpinnedFileByCommit:
+    SHA = "0123456789abcdef0123456789abcdef01234567"
+
+    def test_unpinned_ado_file_is_fetched_as_a_commit_version(self, tmp_path: Path) -> None:
+        """#5583 on Azure DevOps: the items request names the commit, typed as a commit."""
+        from urllib.parse import parse_qs, urlsplit
+
+        auth = MagicMock()
+        auth.http_authorization_headers.return_value = {}
+        auth.try_with_fallback.side_effect = lambda _host, op, **_kw: op(None, {})
+        downloader = GitHubPackageDownloader(auth_resolver=auth)
+        dep = DependencyReference.parse("dev.azure.com/contoso/proj/repo/prompts/test.prompt.md")
+        assert dep.reference is None
+
+        with (
+            patch.object(downloader._refs, "resolve_commit_sha_for_ref", return_value=self.SHA),
+            patch.object(downloader, "_resilient_get") as get,
+        ):
+            get.return_value = MagicMock(status_code=200, content=_file_content())
+            pkg_info = downloader.download_virtual_file_package(dep, tmp_path / "vpkg")
+
+        query = parse_qs(urlsplit(get.call_args.args[0]).query)
+        assert query["versionDescriptor.version"] == [self.SHA]
+        assert query["versionDescriptor.versionType"] == ["commit"]
+        assert pkg_info.resolved_reference.resolved_commit == self.SHA
+        # The existing ADO chain only: no new credential source for the commit fetch.
+        assert auth.try_with_fallback.call_count == 1
+        auth.resolve_for_dep.assert_not_called()
+        auth.resolve.assert_not_called()
 
 
 class TestDeclaredRefAdmission:

@@ -762,9 +762,12 @@ def admit_ref_commit(downloader, dep_ref, ref: str) -> tuple[str, str | None]:
     by ``git ls-remote`` over the dependency's own transport. An abbreviated
     commit resolves through the commits API and is then admitted as a pin.
 
-    An undeclared ref (the default branch), an Azure DevOps branch name
-    (resolved exactly by the items API) and an Artifactory route (no Git
-    origin) keep fetching by name.
+    An undeclared ref (the default branch) is fetched by the commit it
+    resolves to, so a branch that moves before the fetch cannot install
+    other bytes than the recorded commit (#5583); it is fetched by name only
+    when it resolves to no commit. An Azure DevOps branch name (resolved
+    exactly by the items API) and an Artifactory route (no Git origin) keep
+    fetching by name.
 
     Raises:
         CommitNotReachableError: The ref names no origin branch or tag, its
@@ -774,16 +777,17 @@ def admit_ref_commit(downloader, dep_ref, ref: str) -> tuple[str, str | None]:
     from ..deps.tiered_ref_resolver import _ABBREVIATED_COMMIT_RE, _exact_ref_queries
 
     full = len(ref) in (40, 64) and bool(_COMMIT_RE.match(ref))
-    if (
-        not dep_ref.reference
-        or (dep_ref.is_azure_devops() and not full)
-        or dep_ref.is_artifactory()
-        or (
-            downloader._parse_artifactory_base_url()
-            and downloader._should_use_artifactory_proxy(dep_ref)
-        )
-    ):
+    by_name_route = dep_ref.is_artifactory() or bool(
+        downloader._parse_artifactory_base_url()
+        and downloader._should_use_artifactory_proxy(dep_ref)
+    )
+    if by_name_route or (dep_ref.reference and dep_ref.is_azure_devops() and not full):
         return ref, downloader._resolve_commit_sha_for_ref(dep_ref, ref)
+    if not dep_ref.reference:
+        sha = downloader._resolve_commit_sha_for_ref(dep_ref, ref)
+        if isinstance(sha, str) and len(sha) in (40, 64) and _COMMIT_RE.match(sha.lower()):
+            return sha.lower(), sha.lower()
+        return ref, sha
     if full:
         _require_at_origin(downloader, dep_ref, ref.lower())
         return ref.lower(), ref.lower()
@@ -806,6 +810,25 @@ def admit_ref_commit(downloader, dep_ref, ref: str) -> tuple[str, str | None]:
                 _require_at_origin(downloader, dep_ref, sha.lower())
                 return sha.lower(), sha.lower()
         raise
+
+
+def fetched_at_commit(dep_ref, fetch_ref: str, resolved: str | None, fetched: str | None):
+    """The commit a fallback fetch installed: the resolved one, or what it observed.
+
+    A file fetched by name records the commit the fetch observed. A file
+    fetched at its resolved commit must have landed on that commit (#5583).
+
+    Raises:
+        RuntimeError: The fetch landed on another commit than the resolved one.
+    """
+    if not resolved or fetch_ref != resolved:
+        return fetched
+    if (fetched or "").lower() != resolved.lower():
+        raise RuntimeError(
+            f"Failed to download virtual package {dep_ref}: the fetch returned commit "
+            f"{fetched or 'unknown'}, not the resolved commit {resolved}"
+        )
+    return resolved.lower()
 
 
 class _NoSuchRef(CommitNotReachableError):
