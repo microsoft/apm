@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -100,13 +101,20 @@ def _assert_refused(
 
 
 def _assert_kept_by_name(result, shown: str, position: str) -> None:
-    """Housekeeping refusal: exit 0, ONE named [!] line with the parse position (R132r)."""
+    """Housekeeping refusal (R132r class 3): exit 0 and exactly ONE [!] line that names
+    the file and carries both the parse position and the remedy."""
     text = _text(result)
     assert result.returncode == 0, text
-    line = f"Refusing to change {shown}: it is not valid JSON ("
-    assert text.count(line) == 1, text
-    assert position in text and "Traceback" not in text and text.isascii(), text
-    assert "APM left the file unchanged. Fix the file, then run the command again." in text, text
+    assert "Traceback" not in text and text.isascii(), text
+    assert text.count(f"Refusing to change {shown}: it is not valid JSON (") == 1, text
+    # One warning line ([!], optional [package] prefix), wrapped lines joined.
+    line = re.compile(
+        r"\[!\] (?:\[[^\]]*\] )?"
+        + re.escape(f"Refusing to change {shown}: it is not valid JSON ({position}:")
+        + r"[^)]*\)\. "
+        + re.escape("APM left the file unchanged. Fix the file, then run the command again.")
+    )
+    assert len(line.findall(text)) == 1, text
 
 
 @pytest.mark.parametrize(
@@ -499,13 +507,16 @@ def test_dropped_target_cleanup_refuses_an_unparseable_hook_config(
     settings = world.project / ".claude" / "settings.json"
     broken = settings.read_text(encoding="utf-8").rstrip().rstrip("}").rstrip() + ",\n}\n"
     settings.write_text(broken, encoding="utf-8")
+    sidecar = settings.with_name("apm-hooks.json")
+    sidecar_before = sidecar.read_bytes()
     (world.project / ".codex").mkdir()
     _hook_manifest(world, "codex", ["h"])
 
     result = world.apm("install", expect=None)
 
-    _assert_kept_by_name(result, ".claude/settings.json", "line ")
+    _assert_kept_by_name(result, ".claude/settings.json", f"line {broken.count(chr(10))} column 1")
     assert settings.read_text(encoding="utf-8") == broken
+    assert sidecar.read_bytes() == sidecar_before
 
 
 def _user_hook_world(tmp_path: Path, apm_binary_path: Path, target: str) -> ReplayWorld:
