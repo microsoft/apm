@@ -762,3 +762,30 @@ def test_GA_5605_thread_shapes(tmp_path, shape):
         if res.rc == 0:
             assert rows and all(r.get("resolved_commit") == sha for r in rows)
     assert not res.leaked()
+
+
+
+@pytest.mark.parametrize("status", ["301", "302", "307"])
+@pytest.mark.parametrize("host_key", ["gitlab", "ghes", "github_authfirst"])
+def test_GA_same_host_rename_installs(tmp_path, host_key, status):
+    """I2 (QL 21:xx): the git listing answers a SAME-host 3xx to <repo>-renamed.git (a renamed repository) under an
+    API throttle, private repo with its token. Install exits 0 with resolved_commit and the lock keeps the LOGICAL
+    dependency identity (the declared repo, never the renamed path)."""
+    repo, https, kw, env = SAME_HOST[host_key]
+    env = dict(env, GITLAB_APM_PAT=ENV_TOKEN)
+    s = Scenario(tmp_path, [Repo(repo, FILES, private=True)])
+    s.manifest([https + "/instructions/x.instructions.md"])
+    res = s.run(INSTALL, tokens=True, auth_ok=False, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, env_extra=env,
+                git_fault={repo: status + "rename"}, server_password=ENV_TOKEN,
+                server_username="oauth2" if host_key == "gitlab" else "x-access-token",
+                remote_aliases={repo + "-renamed": repo}, **kw)
+    rows = [r for r in res.rows() if r.get("repo_url")]
+    print("EVIDENCE " + json.dumps({"cell": f"GArename-{host_key}-{status}", "exit": res.rc,
+          "redirects": len(getattr(res, "status_hits", [])), "served_renamed": len(getattr(res, "proxy_hits", [])),
+          "rows": [(r.get("repo_url"), r.get("virtual_path"), r.get("resolved_commit")) for r in rows]}))
+    if not getattr(res, "status_hits", []):
+        pytest.skip("LIMITATION: no git request reached the origin on this path")
+    assert res.rc == 0, "renamed repository did not install\n" + res.out[-1200:]
+    assert rows and all(r.get("resolved_commit") == s.shas[repo]["v1"] for r in rows), rows
+    assert all("renamed" not in str(r.get("repo_url")) for r in rows), f"lock identity moved to the renamed path: {rows}"
+    assert not res.leaked()

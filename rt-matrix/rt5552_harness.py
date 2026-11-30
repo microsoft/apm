@@ -564,6 +564,7 @@ class _StatusServer:
         hits = self.hits = []
         self.redirect_map = {}
         self.proxy_hits = []
+        self.rename_map = {}
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -592,6 +593,32 @@ class _StatusServer:
                         self.send_header("Content-Type", ctype)
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers(); self.wfile.write(body); return
+                if head in outer.rename_map:  # the renamed repository path on the SAME origin: serve it
+                    import urllib.request
+                    rest = self.path.strip("/").split("/", 1)[1] if "/" in self.path.strip("/") else ""
+                    base = outer.redirect_map.get(outer.rename_map[head], "").replace("localhost", "127.0.0.1", 1)
+                    auth = self.headers.get("Authorization")
+                    outer.proxy_hits.append((__import__("time").time(), self.path, bool(auth)))
+                    req = urllib.request.Request(base + "/" + rest, headers={"Authorization": auth} if auth else {})
+                    try:
+                        with urllib.request.urlopen(req, timeout=30) as r:
+                            body, code, ctype = r.read(), r.status, r.headers.get("Content-Type")
+                    except urllib.error.HTTPError as e:
+                        body, code, ctype = e.read(), e.code, e.headers.get("Content-Type")
+                    self.send_response(code)
+                    if code == 401:
+                        self.send_header("WWW-Authenticate", 'Basic realm="rt"')
+                    if ctype:
+                        self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers(); self.wfile.write(body); return
+                if head in ("301rename", "302rename", "307rename"):
+                    parts = self.path.strip("/").split("/", 2)
+                    hits.append((__import__("time").time(), self.path))
+                    self.send_response(int(head[:3]))
+                    self.send_header("Location", f"http://127.0.0.1:{outer.port}/{parts[1].removesuffix('.git')}-renamed.git/"
+                                     + (parts[2] if len(parts) > 2 else ""))
+                    self.send_header("Content-Length", "0"); self.end_headers(); return
                 if head in ("301same", "302same", "307same"):
                     parts = self.path.strip("/").split("/", 2)
                     hits.append((__import__("time").time(), self.path))
@@ -697,7 +724,7 @@ class Scenario:
             self.http_log.unlink()
         shim_root = self.iso.root / f"shim{len(list(self.iso.root.glob('shim*')))}"
         status_hits = []
-        status_srv = (_StatusServer() if any(str(v).isdigit() or str(v).endswith("same") for v in (git_fault or {}).values())
+        status_srv = (_StatusServer() if any(str(v).isdigit() or str(v).endswith(("same", "rename")) for v in (git_fault or {}).values())
                       else None)
         tls_kw = {"certfile": tls[0], "keyfile": tls[1]} if tls else {}
         with fac.start(tuple(self.objs.values()), private_repositories=private,
@@ -709,12 +736,16 @@ class Scenario:
                 rhost = os.environ.get("RT_REDIRECT_HOST", "localhost")
                 status_srv.redirect_map = {self.objs[n].origin.name: server.remote_url(self.objs[n]).replace("127.0.0.1", rhost, 1)
                                            for n in self.objs}
+                status_srv.rename_map = {self.objs[n].origin.name.removesuffix(".git") + "-renamed.git": self.objs[n].origin.name
+                                         for n in self.objs}
             for n, fault in (git_fault or {}).items():
                 name = self.objs[n].origin.name
                 remote_map[n] = (f"http://127.0.0.1:9/{name}" if fault == "unreachable"
                                  else f"http://127.0.0.1:{status_srv.port}/{fault}/{name}")
             for alias, n in (remote_aliases or {}).items():
-                if n in remote_map:
+                if alias.endswith("-renamed"):  # the renamed path is served directly (no fault)
+                    remote_map[alias] = server.remote_url(self.objs[n])
+                elif n in remote_map:
                     remote_map[alias] = remote_map[n]
             shim = GitCredentialShimFactory(shim_root).create(
                 base_env=self.base_env,
