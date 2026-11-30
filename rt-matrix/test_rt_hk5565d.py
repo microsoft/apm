@@ -27,16 +27,18 @@ SHAPES = {  # id: (class, command template; {R} root, {t} token)
     "pwsh_EncodedCommand": ("ambiguous", f"pwsh -EncodedCommand {ENC}"),
     "pwsh_enc": ("ambiguous", f"pwsh -enc {ENC}"),
     "pwsh_e": ("ambiguous", f"pwsh -e {ENC}"),
-    "pwsh_Command_amp": ("ambiguous", "pwsh -Command \"& '{R}/hooks/scripts/{t}.ps1'\""),
+    "pwsh_Command_amp": ("either", "pwsh -Command \"& '{R}/hooks/scripts/{t}.ps1'\""),
     # R102g: the call operator + a PATH operand is confident; & + a non-path expression is ambiguous.
     "amp_path_contained": ("control", '& "{R}/hooks/scripts/{t}.ps1"'),
     "amp_path_escaping": ("escaping", '& "../../{t}.ps1"'),
     "amp_path_abs_escaping": ("escaping", "& '/opt/{t}.ps1'"),
     "amp_var": ("ambiguous", "& $env:HKCMD{t}"),
     "amp_paren": ("ambiguous", "& (Get-Command hk{t})"),
-    "amp_block": ("ambiguous", "& {{ ./hk{t}.ps1 }}"),
+    "amp_block": ("either", "& {{ ./hk{t}.ps1 }}"),
     "amp_block_escaping": ("escaping", "& {{ ../../hk{t}.ps1 }}"),
     "pwsh_Command_amp_escaping": ("escaping", "pwsh -Command \"& '../../{t}.ps1'\""),
+    "amp_block_abs_escaping": ("escaping", "& {{ /opt/hk{t}.ps1 }}"),
+    "pwsh_Command_amp_var": ("ambiguous", "pwsh -Command \"& $env:HK{t}\""),
     "pwsh_File_contained": ("control", "pwsh -File {R}/hooks/scripts/{t}.ps1"),
     "pwsh_File_escaping": ("escaping", "pwsh -File ../../{t}.ps1"),
     "node_r_attached_outside": ("escaping", "node -r/opt/{t}.js {R}/hooks/scripts/ok.js"),
@@ -122,3 +124,90 @@ def test_HK65D_dollar_names_claude_raise_first(tmp_path, cid):
     """req-tg-010: on Claude any $ / backtick path is refused and named (raise runs first)."""
     _cls, template, extra = NONCLAUDE_DOLLAR[cid]
     _cell(tmp_path, "claude", cid, "ambiguous", template, extra)
+
+
+# --- #5613 / R102e execution: the quoted $ / backtick name must RUN the contained file, unexpanded ------
+import json as _json  # noqa: E402
+import os as _os  # noqa: E402
+import subprocess as _sp  # noqa: E402
+
+QUOTING_TARGETS = ("copilot", "cursor", "gemini", "windsurf")
+SKIP_TARGETS = ("codex", "antigravity")
+NAMES = {"dollar": "a$b{t}.py", "backtick": "a`b`{t}.py"}
+
+
+def _deployed_commands(w: World, target: str, tok: str) -> list[str]:
+    from hk_harness import ROOT
+
+    found = []
+    for dp, _dn, fn in _os.walk(w.base / ROOT[target]):
+        for f in fn:
+            if not f.endswith(".json"):
+                continue
+            try:
+                doc = _json.loads((w.base / dp / f).read_text())
+            except (OSError, ValueError):
+                continue
+
+            def walk(o):
+                if isinstance(o, dict):
+                    for v in o.values():
+                        walk(v)
+                elif isinstance(o, list):
+                    for v in o:
+                        walk(v)
+                elif isinstance(o, str) and tok in o and f != "apm-hooks.json":
+                    found.append(o)
+
+            walk(doc)
+    return found
+
+
+@pytest.mark.parametrize("name", sorted(NAMES))
+@pytest.mark.parametrize("target", QUOTING_TARGETS)
+def test_HK65D_quoted_name_executes_unexpanded(tmp_path, target, name):
+    tok = _tok(f"exec-{target}-{name}")
+    fname = NAMES[name].format(t=tok)
+    w = World(tmp_path, "project", targets=(target,))
+    w.pkg([SIB, f'python3 "{R}/hooks/scripts/{fname}"'], scripts=("hooks/scripts/sib.py",))
+    (w.pkgdir / "hooks/scripts" / fname).write_text(f"print('RAN-{tok}')\n")
+    (w.pkgdir / "hooks/scripts" / f"a{tok}.py").write_text("print('DECOY-EXPANDED')\n")  # $b -> '' decoy
+    (w.pkgdir / "hooks/scripts" / "a.py").write_text("print('DECOY-EXPANDED')\n")  # $b<tok> -> '' decoy
+    w.manifest()
+    r = w.install()
+    cmds = _deployed_commands(w, target, tok)
+    named = [x for x in r.warns() if tok in x or fname in x]
+    ran = None
+    if cmds:
+        bindir = w.iso.root / "decoy-bin"
+        bindir.mkdir(exist_ok=True)
+        (bindir / "b").write_text("#!/bin/sh\necho DECOY-SUBST\n")
+        (bindir / "b").chmod(0o755)
+        env = dict(w.env, PATH=f"{bindir}:{_os.environ.get('PATH', '')}", b="DECOY")
+        proc = _sp.run(["bash", "-c", cmds[0]], cwd=w.base, env=env, capture_output=True, text=True, timeout=30)
+        ran = (proc.returncode, (proc.stdout + proc.stderr)[-300:])
+    evidence(f"5613/exec/{target}/{name}", "P-OWN-plugin-root-hook-command-vocabulary", "gate", rc=r.rc,
+             deployed_cmd=cmds[:1], ran=ran, named=named[:2])
+    assert not r.hang and r.rc == 0, r.tail()
+    assert cmds, f"{target}: the quoted {name} name was not deployed (expected quoting per vendor docs)\n" + r.tail()
+    assert ran and ran[0] == 0 and f"RAN-{tok}" in ran[1], f"deployed command did not run the contained file: {cmds[0]!r} -> {ran}"
+    assert "DECOY" not in ran[1], f"the deployed command was expanded by the shell: {cmds[0]!r} -> {ran}"
+
+
+@pytest.mark.parametrize("name", sorted(NAMES))
+@pytest.mark.parametrize("target", SKIP_TARGETS + ("claude",))
+def test_HK65D_quoted_name_skipped_or_rejected(tmp_path, target, name):
+    tok = _tok(f"skip-{target}-{name}")
+    fname = NAMES[name].format(t=tok)
+    w = World(tmp_path, "project", targets=(target,))
+    w.pkg([SIB, f'python3 "{R}/hooks/scripts/{fname}"'], scripts=("hooks/scripts/sib.py",))
+    (w.pkgdir / "hooks/scripts" / fname).write_text(f"print('RAN-{tok}')\n")
+    w.manifest()
+    r = w.install()
+    cmds = _deployed_commands(w, target, tok)
+    named = [x for x in r.warns() if tok in x or "pkga" in x and ("$" in x or "`" in x or "skip" in x.lower())]
+    evidence(f"5613/skip/{target}/{name}", "P-OWN-plugin-root-hook-command-vocabulary", "gate", rc=r.rc,
+             deployed_cmd=cmds[:1], named=named[:2])
+    assert not r.hang, r.tail()
+    assert not cmds, f"{target} deployed a $/backtick-named script (must skip or reject): {cmds[:1]}"
+    assert named or r.rc not in (0, None), f"{target} dropped the entry silently\n" + r.tail()
