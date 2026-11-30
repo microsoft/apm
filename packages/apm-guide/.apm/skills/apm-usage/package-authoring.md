@@ -335,7 +335,9 @@ behind `env`, `sudo`, `timeout` or `uv run`) and script files run directly
 (`/opt/x.sh`) count; `/usr/bin/env`, data arguments and redirections do not.
 Entries APM cannot verify are refused too: `$(...)`, backticks,
 here-documents, `eval`, `source`, escaped or unbalanced quotes, subshells,
-background jobs, `env -S`, `npx`, `bunx`, `pnpm dlx` and unknown wrapper options.
+background jobs, `env -S`, `ruby -e`/`perl -e` and unknown wrapper options.
+`npx`, `bunx`, `pnpm dlx` and `yarn dlx` running a registry package deploy; a
+path they run is checked like any script path.
 
 Root hook JSON descriptors, symlinks, and `.apm-pin` markers are not
 deployed. JavaScript and TypeScript hook bundles get a minimal
