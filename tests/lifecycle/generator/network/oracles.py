@@ -198,6 +198,7 @@ def check(row: Any, ctx: Any, result: Any, effective: Any = None) -> list[str]:
         "egress": sorted({o.host for o in world.observations}),
         "rows": [(r.get("repo_url"), r.get("resolved_commit")) for r in rows],
         "problems": len(problems),
+        "stderr_tail": result.stderr[-400:],
     }
     print("EVIDENCE " + json.dumps(evidence, sort_keys=True))
     return problems
