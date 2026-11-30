@@ -381,14 +381,16 @@ def special_hook_config_refusal(
     """The one refusal of a merged hook config install cannot read safely (#5561).
 
     *reason* completes "a config that ...". The path is shown as the user
-    spelled it: a user-scope link is named, not the FIFO or device it points
-    at. The next step is the ``hook-config-not-regular`` catalog entry.
+    spelled it; a link is named ``link -> target``. The next step is the
+    ``hook-config-not-regular`` catalog entry.
     """
     from apm_cli.core.remediation import HOOK_CONFIG_NOT_REGULAR
     from apm_cli.utils.diagnostics import printable_ascii_text
     from apm_cli.utils.paths import relative_posix
 
     shown = relative_posix(path, project_root) or path.as_posix()
+    # A link is named with where it points, as every link refusal is (#5587).
+    shown = named_link(path, shown) if path.is_symlink() else printable_ascii_text(shown)
     remedy = (
         HOOK_CONFIG_NOT_REGULAR.with_command("apm install -g")
         if user_scope
@@ -396,7 +398,7 @@ def special_hook_config_refusal(
     )
     return (
         f"Refusing to merge hooks into a config that {printable_ascii_text(reason)}: "
-        f"{printable_ascii_text(shown)}. {remedy.sentence()}"
+        f"{shown}. {remedy.sentence()}"
     )
 
 
@@ -502,8 +504,11 @@ def drop_source_entries(
     hooks: dict,
     markers: frozenset[str] | set[str],
     keep_events: frozenset[str] | set[str] = frozenset(),
+    keep: Callable[[Any], bool] = lambda _entry: False,
 ) -> None:
     """Remove entries owned by *markers* from every event outside *keep_events*.
+
+    An entry *keep* accepts (another scope's rendering, #5595) stays.
 
     An event this call empties is deleted; user and sibling entries are kept.
     Merged targets keep the events a source re-declared this run, so a hook
@@ -513,7 +518,11 @@ def drop_source_entries(
         entries = hooks[event_name]
         if event_name in keep_events or not isinstance(entries, list):
             continue
-        kept = [e for e in entries if not (isinstance(e, dict) and e.get("_apm_source") in markers)]
+        kept = [
+            e
+            for e in entries
+            if keep(e) or not (isinstance(e, dict) and e.get("_apm_source") in markers)
+        ]
         if len(kept) == len(entries):
             continue
         if kept:
@@ -556,10 +565,12 @@ def canonical_hook_order(hooks: dict) -> None:
         hooks.update(reordered)
 
 
-def drop_dependency_owned_entries(hooks: dict, keep: frozenset[str] = frozenset()) -> bool:
+def drop_dependency_owned_entries(
+    hooks: dict, keep: Callable[[Any], bool] = lambda _entry: False
+) -> bool:
     """Remove APM-owned entries except local-bundle ones and drop emptied events.
 
-    Entries whose marker is in *keep* (another scope's, #5595) also stay.
+    Entries *keep* accepts (another scope's, #5595) also stay.
     Return whether any entry was removed.
     """
     modified = False
@@ -574,7 +585,7 @@ def drop_dependency_owned_entries(hooks: dict, keep: frozenset[str] = frozenset(
                 isinstance(entry, dict)
                 and "_apm_source" in entry
                 and not is_local_bundle_hook_source(entry["_apm_source"])
-                and entry["_apm_source"] not in keep
+                and not keep(entry)
             )
         ]
         modified = modified or len(kept) != len(entries)
@@ -1355,12 +1366,18 @@ def clean_source_entries(
     defaults: dict[str, Any] | None = None,
     root: Path | None = None,
     user_scope: bool,
+    keep: Callable[[Any], bool] | None = None,
 ) -> None:
     """Remove one package owner while preserving user and sibling entries.
 
-    Cleanup applies merge's link policy for the declared scope (#5587).
+    Cleanup applies merge's link policy for the declared scope (#5587). An
+    entry *keep* accepts (the other scope's in a shared config, #5595) stays.
     """
     from apm_cli.integration import config_file_provenance as provenance
+
+    def retired(entry: Any) -> bool:
+        owned = isinstance(entry, dict) and entry.get("_apm_source") in source_markers
+        return owned and not (keep is not None and keep(entry))
 
     if not os.path.lexists(json_path) and not sidecar_path.exists():
         return
@@ -1379,11 +1396,7 @@ def clean_source_entries(
                 entries = hooks[event_name]
                 if not isinstance(entries, list):
                     continue
-                filtered = [
-                    entry
-                    for entry in entries
-                    if not (isinstance(entry, dict) and entry.get("_apm_source") in source_markers)
-                ]
+                filtered = [entry for entry in entries if not retired(entry)]
                 if len(filtered) == len(entries):
                     continue
                 native_modified = True
@@ -1395,7 +1408,7 @@ def clean_source_entries(
                 data.pop(container, None)
 
         sidecar_had_source = any(
-            isinstance(entry, dict) and entry.get("_apm_source") in source_markers
+            retired(entry)
             for entries in sidecar_data.values()
             if isinstance(entries, list)
             for entry in entries
@@ -1404,11 +1417,7 @@ def clean_source_entries(
             sidecar_out = extract_apm_source_sidecar(hooks)
         else:
             sidecar_out = {
-                event_name: [
-                    entry
-                    for entry in entries
-                    if not (isinstance(entry, dict) and entry.get("_apm_source") in source_markers)
-                ]
+                event_name: [entry for entry in entries if not retired(entry)]
                 for event_name, entries in sidecar_data.items()
                 if isinstance(entries, list)
             }

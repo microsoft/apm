@@ -526,3 +526,41 @@ def test_user_scope_never_writes_the_hook_sidecar_through_a_link(
     assert link.is_symlink() and os.readlink(link) == pointer
     assert _home_state(home) == before, text
     assert f"apm-hooks.json -> {pointer}" in text, text
+
+
+def _passwordless_sudo() -> bool:
+    if not sys.platform.startswith("linux") or shutil.which("sudo") is None:
+        return False
+    import subprocess
+
+    return subprocess.run(["sudo", "-n", "true"], capture_output=True, check=False).returncode == 0
+
+
+@pytest.mark.skipif(not _passwordless_sudo(), reason="needs Linux with passwordless sudo (CI)")
+def test_user_scope_install_refuses_a_target_chowned_to_nobody(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R117 on a REAL foreign owner (no seam): ~/.claude/settings.json -> a file owned by nobody."""
+    import subprocess
+
+    world, _ = _user_world(tmp_path, apm_binary_path, "claude")
+    home = world.isolated.home
+    foreign = home / "foreign" / "settings.json"
+    foreign.parent.mkdir()
+    foreign.write_text("{}\n", encoding="utf-8")
+    foreign.chmod(0o666)
+    subprocess.run(["sudo", "-n", "chown", "nobody", str(foreign)], check=True)
+    link = home / ".claude" / "settings.json"
+    link.parent.mkdir()
+    os.symlink(foreign, link)
+    pointer = os.readlink(link)
+    owner = foreign.stat().st_uid
+    assert owner != os.getuid()
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert foreign.read_text(encoding="utf-8") == "{}\n" and foreign.stat().st_uid == owner, text
+    assert f".claude/settings.json -> {pointer}" in text, text
