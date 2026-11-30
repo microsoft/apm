@@ -105,12 +105,38 @@ def render(records: list[dict], shards: int | None) -> str:
     return "\n".join(lines) + "\n"
 
 
+def compare(records: list[dict], baseline: list[dict]) -> str:
+    """Per-row outcome of the run against a baseline run (e.g. train vs main)."""
+    base = {record["id"]: record["status"] for record in baseline}
+    head = {record["id"]: record["status"] for record in records}
+    buckets: dict[str, list[str]] = {}
+    for row_id in sorted(set(base) | set(head)):
+        before, after = base.get(row_id, "-"), head.get(row_id, "-")
+        if before == "PASS" and after == "FAIL":
+            bucket = "REGRESSION (PASS on baseline, FAIL here)"
+        elif before == "FAIL" and after == "PASS":
+            bucket = "fixed here (FAIL on baseline, PASS here)"
+        else:
+            bucket = f"{before} -> {after}"
+        buckets.setdefault(bucket, []).append(row_id)
+    lines = ["### Baseline comparison", "", "| baseline -> this run | rows |", "|---|---|"]
+    lines += [f"| {bucket} | {len(ids)} |" for bucket, ids in sorted(buckets.items())]
+    for bucket, ids in sorted(buckets.items()):
+        if bucket.startswith(("REGRESSION", "fixed")):
+            lines += ["", f"{bucket}: " + ", ".join(f"`{row_id}`" for row_id in ids)]
+    return "\n".join(lines) + "\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tests.lifecycle.generator.axes_summary")
     parser.add_argument("results", type=Path)
     parser.add_argument("--shards", type=int)
+    parser.add_argument("--baseline", type=Path, help="results of a baseline run to compare")
     args = parser.parse_args(argv)
-    print(render(load(args.results), args.shards))
+    records = load(args.results)
+    print(render(records, args.shards))
+    if args.baseline:
+        print(compare(records, load(args.baseline)))
     return 0
 
 
