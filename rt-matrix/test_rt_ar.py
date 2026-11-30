@@ -27,7 +27,7 @@ def test_AR_mutation_fires(guard):
 
 
 def test_AR_rule_clean_at_head():
-    cp = subprocess.run([sys.executable, "scripts/lint_architecture_boundaries.py"], cwd=REPO,
+    cp = subprocess.run([sys.executable, "scripts/lint_architecture_boundaries.py", "--root", "."], cwd=REPO,
                         capture_output=True, text=True, timeout=900)
     print((cp.stdout + cp.stderr)[-2000:])
     if cp.returncode == 2 and "No such file" in cp.stderr:
