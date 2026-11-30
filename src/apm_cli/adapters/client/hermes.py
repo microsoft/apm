@@ -33,7 +33,7 @@ import yaml
 
 from ...core.command_logger import library_logger
 from ...utils.atomic_io import atomic_write_text
-from ...utils.yaml_io import load_yaml, yaml_to_str
+from ...utils.yaml_io import load_yaml, load_yaml_str, yaml_to_str
 from ._remote_shapes import remote_shape_row
 from .copilot import CopilotClientAdapter
 
@@ -184,6 +184,17 @@ class HermesClientAdapter(CopilotClientAdapter):
             data = self._load_document()
         except _MalformedHermesConfig:
             return {self.mcp_servers_key: {}}
+        return self._servers_view(data)
+
+    def config_from_text(self, text: str):
+        """The ``{"mcp_servers": {...}}`` view of ``config.yaml`` *text* (#5649)."""
+        try:
+            data = load_yaml_str(text)
+        except yaml.YAMLError:
+            data = None
+        return self._servers_view(data if isinstance(data, dict) else {})
+
+    def _servers_view(self, data: dict) -> dict:
         servers = data.get(self.mcp_servers_key)
         return {self.mcp_servers_key: dict(servers) if isinstance(servers, dict) else {}}
 

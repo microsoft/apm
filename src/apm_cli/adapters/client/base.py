@@ -597,6 +597,14 @@ class MCPClientAdapter(ABC):
         """Get the current MCP configuration."""
         pass
 
+    def config_from_text(self, text: str):
+        """The native view :meth:`get_current_config` returns, parsed from config *text*.
+
+        The adapter owns its config format: a recreated root's other profile is
+        read safely by the caller and parsed here (#5649). JSON by default.
+        """
+        return json.loads(text)
+
     def validate_config_for_install(self) -> bool:
         """Allow adapters to refuse unsafe configs before existing-server shortcuts."""
         return True

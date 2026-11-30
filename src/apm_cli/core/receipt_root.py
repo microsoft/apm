@@ -153,11 +153,9 @@ def profile_mcp_entries(client: Any, config: Path) -> dict[str, Any] | None:
     """The native MCP entries of another profile's *config* (#5633); None when unreadable.
 
     Read like a recorded file: one non-following, non-blocking open of a singly
-    linked regular file, then the adapter's own entry extraction.
+    linked regular file, then parsed and extracted by the harness's own adapter
+    (#5649).
     """
-    import json
-
-    import tomlkit
     from tomlkit.exceptions import TOMLKitError
 
     from apm_cli.core.conflict_detector import MCPConflictDetector
@@ -172,7 +170,7 @@ def profile_mcp_entries(client: Any, config: Path) -> dict[str, Any] | None:
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
                 return None
             text = handle.read().decode("utf-8")
-        data = tomlkit.parse(text) if config.suffix == ".toml" else json.loads(text)
+        data = client.config_from_text(text)  # the harness adapter owns its format
         if not isinstance(data, dict):
             return None
         return dict(MCPConflictDetector(_ProfileConfig(data, key)).get_existing_server_configs())

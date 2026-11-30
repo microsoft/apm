@@ -360,7 +360,7 @@ class CodexClientAdapter(MCPClientAdapter):
 
         try:
             with open(config_path, encoding="utf-8") as config_file:
-                return tomlkit.load(config_file)
+                return self.config_from_text(config_file.read())
         except (TOMLKitError, UnicodeDecodeError) as exc:
             _log.debug("Failed to parse Codex config at %s", config_path, exc_info=True)
             library_logger().warning(
@@ -373,6 +373,10 @@ class CodexClientAdapter(MCPClientAdapter):
         except OSError:
             _log.debug("Failed to read Codex config at %s", config_path, exc_info=True)
             return None
+
+    def config_from_text(self, text: str):
+        """Parse ``config.toml`` *text* round-trip preserving (raises ``TOMLKitError``)."""
+        return tomlkit.parse(text)
 
     def configure_mcp_server(
         self,

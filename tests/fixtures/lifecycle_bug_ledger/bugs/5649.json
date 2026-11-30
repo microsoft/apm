@@ -1,0 +1,18 @@
+{
+  "issue": 5649,
+  "summary": "After a recreated root, MCP entries recorded in another profile of a non-Copilot harness (Hermes config.yaml, OpenCode v2 mcp.servers, JetBrains JSONC) were read as plain JSON and refused; each profile's config is now parsed by its harness's own adapter and re-verified by hash.",
+  "failure_modes": [
+    "ownership",
+    "outcome",
+    "transaction"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/unit/install/test_mcp_write_receipts.py::test_a_recreated_root_reverifies_another_profile_through_its_harness_adapter",
+    "tests/unit/test_deployment_materialization_receipts.py::test_another_profiles_mcp_config_is_read_only_as_a_singly_linked_regular_file"
+  ]
+}

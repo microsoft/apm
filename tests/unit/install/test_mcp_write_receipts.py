@@ -963,3 +963,77 @@ def test_a_recreated_root_without_entry_proof_is_refused_not_set_aside(
     assert _config(project).read_bytes() == config
     assert path.read_bytes() == evidence
     assert not path.with_name(path.name + ".superseded").exists()
+
+
+# -- #5649: every MCP harness's profile re-verifies through its own adapter ------
+
+_STDIO = '{"type": "stdio", "command": "demo", "args": ["--stdio"]}'
+_MCP_SERVERS = '{"mcpServers": {"demo": {"command": "demo", "args": ["--stdio"]}}}\n'
+_HARNESS_CONFIGS = {
+    "antigravity": _MCP_SERVERS,
+    "claude": _MCP_SERVERS,
+    "codex": '[mcp_servers.demo]\ncommand = "demo"\nargs = ["--stdio"]\n',
+    "cursor": _MCP_SERVERS,
+    "gemini": _MCP_SERVERS,
+    "hermes": 'model: kept\nmcp_servers:\n  demo:\n    command: demo\n    args: ["--stdio"]\n',
+    "intellij": '// JetBrains Copilot\n{"servers": {"demo": ' + _STDIO + ",}}\n",
+    "kiro": _MCP_SERVERS,
+    "opencode": (
+        '{"mcp": {"servers": {"demo": '
+        '{"type": "local", "command": ["demo", "--stdio"], "enabled": true}}}}\n'
+    ),
+    "vscode": '{"servers": {"demo": ' + _STDIO + "}}\n",
+    "windsurf": _MCP_SERVERS,
+}
+
+
+@pytest.mark.parametrize("change", ["unchanged", "edited"])
+@pytest.mark.parametrize("runtime", sorted(_HARNESS_CONFIGS))
+def test_a_recreated_root_reverifies_another_profile_through_its_harness_adapter(
+    project: Path, monkeypatch: pytest.MonkeyPatch, runtime: str, change: str
+) -> None:
+    """#5649: an entry recorded in another profile's config, in that harness's own format.
+
+    The recorded hash is what the harness adapter fingerprints from its selected
+    config; the same bytes in another profile rebind, an edited entry is refused.
+    """
+    from apm_cli.core.conflict_detector import MCPConflictDetector
+    from apm_cli.factory import _MCP_CLIENT_REGISTRY, ClientFactory
+    from apm_cli.install.mcp.write_receipts import McpRecreatedRootError
+
+    assert set(_HARNESS_CONFIGS) == set(_MCP_CLIENT_REGISTRY) - {"copilot"}
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(project.parent / "xdg"))
+    for variable in ("HERMES_HOME", "CODEX_HOME", "COPILOT_HOME", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.delenv(variable, raising=False)
+    client = ClientFactory.create_client(runtime, project_root=project, user_scope=False)
+    text = _HARNESS_CONFIGS[runtime]
+    selected = Path(client.get_config_path())
+    selected.parent.mkdir(parents=True, exist_ok=True)
+    selected.write_text(text, encoding="utf-8")
+    native = MCPConflictDetector(client).get_existing_server_configs()["demo"]
+    recorded = mcp_native_hash(client.managed_server_config(native))
+    other = project / "other-profile" / selected.name
+    other.parent.mkdir()
+    edited = text.replace("--stdio", "--edited")
+    other.write_text(text if change == "unchanged" else edited, encoding="utf-8")
+    _install_write(project, _Logger())
+    path = McpWriteReceipts.open(project, user_scope=False).path
+    data = json.loads(path.read_text())
+    row = {"runtime": runtime, "name": "demo", "key": "demo", "hash": recorded}
+    data["writes"].append({**row, "config": other.absolute().as_posix(), "kept": False})
+    path.write_text(json.dumps(data))
+    evidence, config = path.read_bytes(), other.read_bytes()
+    _recreate_root(monkeypatch, project)
+
+    if change == "unchanged":
+        store = McpWriteReceipts.open_for_install(project, user_scope=False, logger=_Logger())
+        store.save()
+        rebound = json.loads(path.read_text())
+        assert rebound["root_identity"][1] == data["root_identity"][1] + 1
+        assert other.read_bytes() == config
+        return
+    with pytest.raises(McpRecreatedRootError) as refused:
+        McpWriteReceipts.open_for_install(project, user_scope=False, logger=_Logger())
+    assert f"remove {path}, then run 'apm install' to write new receipts" in str(refused.value)
+    assert path.read_bytes() == evidence
+    assert other.read_bytes() == config

@@ -229,7 +229,14 @@ class OpenCodeClientAdapter(CopilotClientAdapter):
         A server still in the v1 layout then counts as not installed, so a
         reinstall writes its native entry and retires the v1 one.
         """
-        config = self._read_config_file()
+        return self._native_view(self._read_config_file())
+
+    def config_from_text(self, text: str):
+        """The native view of ``opencode.json`` *text*: v2 lists ``mcp.servers`` (#5649)."""
+        config = json.loads(text)
+        return self._native_view(config if isinstance(config, dict) else {})
+
+    def _native_view(self, config: dict) -> dict:
         if not self.uses_native_v2(config):
             return config
         return {**config, "mcp": dict(config["mcp"][_V2_SERVERS_KEY])}
