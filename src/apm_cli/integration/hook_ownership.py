@@ -248,6 +248,21 @@ def read_cleanup_hook_configs(
     return read_hook_object(config, regular_only=True), sidecar
 
 
+def hook_cleanup_refusal(json_path: Path, sidecar_path: Path, root: Path | None) -> str | None:
+    """Why cleanup would keep a merged hook config unread, else ``None`` (#5593).
+
+    The same read cleanup makes (:func:`read_cleanup_hook_configs`) and nothing
+    else, so a command can refuse before its first write.
+    """
+    if not json_path.exists():
+        return None
+    try:
+        read_cleanup_hook_configs(json_path, sidecar_path, root)
+    except (OSError, ValueError, TypeError) as exc:
+        return getattr(exc, "strerror", None) or str(exc) or type(exc).__name__
+    return None
+
+
 def require_hook_event_lists(
     hooks: dict, events, path: Path, project_root: Path, user_scope: bool = False
 ) -> None:
