@@ -35,6 +35,8 @@ SHAPES = {  # id: (class, command template; {R} root, {t} token)
     "amp_var": ("ambiguous", "& $env:HKCMD{t}"),
     "amp_paren": ("ambiguous", "& (Get-Command hk{t})"),
     "amp_block": ("ambiguous", "& {{ ./hk{t}.ps1 }}"),
+    "amp_block_escaping": ("escaping", "& {{ ../../hk{t}.ps1 }}"),
+    "pwsh_Command_amp_escaping": ("escaping", "pwsh -Command \"& '../../{t}.ps1'\""),
     "pwsh_File_contained": ("control", "pwsh -File {R}/hooks/scripts/{t}.ps1"),
     "pwsh_File_escaping": ("escaping", "pwsh -File ../../{t}.ps1"),
     "node_r_attached_outside": ("escaping", "node -r/opt/{t}.js {R}/hooks/scripts/ok.js"),
