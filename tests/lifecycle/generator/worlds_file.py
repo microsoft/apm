@@ -42,6 +42,8 @@ PKG = "g3fw-pkg"
 MARK = "g3fw-hook"
 INSTR_MARK = "g3fw-instruction"
 USER_KEY = "g3fwUserKey"
+USER_CMD = "echo g3fw-user"
+USER_MATCHER = "g3fwUserMatcher"
 OUTSIDE_BYTES = b"g3fw outside target\n"
 
 _CACHE_PHASES = frozenset({"resolve", "download"})
@@ -249,7 +251,7 @@ class FileWorld:
     mode_before: int | None = None
     outside_before: dict[str, bytes] = field(default_factory=dict)
     hook_bytes_before: dict[str, bytes | None] = field(default_factory=dict)
-    seeded_user_key: bool = False
+    user_token: str | None = None
     # An unowned file planted where APM writes or cleans its per-package hook file.
     squatter: bool = False
 
@@ -341,12 +343,51 @@ def _drop_apm_entries(node: object) -> object:
     return node
 
 
-def _seed_user_key(path: Path) -> None:
-    if path.is_file():
-        _rewrite_json(path, lambda d: d.__setitem__(USER_KEY, 1))
-    else:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({USER_KEY: 1}, indent=2) + "\n", encoding="utf-8")
+def _matcher_holders(node: object, chain: tuple[dict, ...] = ()):
+    """(marked entry, nearest ancestor-or-self dict with a matcher, or None)."""
+    if isinstance(node, dict):
+        chain = (*chain, node)
+        if any(isinstance(v, str) and MARK in v for v in node.values()):
+            yield node, next((d for d in reversed(chain) if "matcher" in d), None)
+        for value in node.values():
+            yield from _matcher_holders(value, chain)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _matcher_holders(value, chain)
+
+
+def _user_variant(document: dict) -> dict | None:
+    """APM's entries turned into user-owned ones in the target's own format.
+
+    The user entry gets its own command and matcher, so it is no candidate of P
+    under R94c (marker, event+matcher or event+recorded command). A format with
+    no matcher cannot express such an entry on the same event: None.
+    """
+    copy = json.loads(json.dumps(document))
+    pairs = list(_matcher_holders(copy))
+    if not pairs or any(holder is None for _, holder in pairs):
+        return None
+    for entry, holder in pairs:
+        for key, value in list(entry.items()):
+            if isinstance(value, str) and MARK in value:
+                entry[key] = USER_CMD
+        entry.pop("_apm_source", None)
+        holder["matcher"] = USER_MATCHER
+    return copy
+
+
+def _seed_user_content(world: FileWorld, path: Path, deployed: dict | None) -> None:
+    """Write user-owned content APM must preserve: a user hook entry, else a user key."""
+    variant = None if deployed is None else _user_variant(deployed)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if variant is not None:
+        path.write_text(json.dumps(variant, indent=2) + "\n", encoding="utf-8")
+        world.user_token = USER_CMD
+        return
+    base = _drop_apm_entries(deployed) if deployed is not None else {}
+    base[USER_KEY] = 1
+    path.write_text(json.dumps(base, indent=2) + "\n", encoding="utf-8")
+    world.user_token = USER_KEY
 
 
 def _uninstall_keep_manifest(world: FileWorld, ctx: AxContext, step: str) -> None:
@@ -361,22 +402,19 @@ def _shape_provenance(world: FileWorld, ctx: AxContext, install: tuple[str, ...]
     cell, hook = world.cell, world.hook_file
     prov, op, merged = cell["PROV"], cell["OP"], merged_config(cell["TGT"])
     assert hook is not None
+    deployed = json.loads(hook.read_text(encoding="utf-8")) if merged else None
     if prov == "none" and op in ("install", "update"):
         _uninstall_keep_manifest(world, ctx, "probe-uninstall")
         if merged:
-            _seed_user_key(hook)
-            world.seeded_user_key = True
+            _seed_user_content(world, hook, deployed)
     elif prov == "none":
         if merged:
-            _rewrite_json(hook, lambda d: d.update(_drop_apm_entries(d)))
-            _seed_user_key(hook)
-            world.seeded_user_key = True
+            _seed_user_content(world, hook, deployed)
         else:
             hook.unlink()
     elif prov == "adopted":
         _uninstall_keep_manifest(world, ctx, "adopt-uninstall")
-        _seed_user_key(hook)
-        world.seeded_user_key = True
+        _seed_user_content(world, hook, deployed)
         _apm(ctx, *install, step="adopt-install")
     elif prov == "user-edited":
         _rewrite_json(hook, _edit_apm_entry)
@@ -534,6 +572,13 @@ def _arrange(world: FileWorld, ctx: AxContext) -> None:
     }
 
 
+def _when_args(cell: Mapping[str, str], package: LocalPackage) -> tuple[str, ...]:
+    if cell["OP"] == "uninstall":
+        return (str(package.root),)
+    # update asks for confirmation; a row is non-interactive.
+    return ("--yes",) if cell["OP"] == "update" else ()
+
+
 def file_prepare(row, ctx: AxContext) -> Contribution:
     """Author the hook carrier package and return this row's file contribution."""
     cell = row.cell
@@ -552,7 +597,7 @@ def file_prepare(row, ctx: AxContext) -> Contribution:
     return Contribution(
         expected=world.expected,
         deps=({"path": str(package.root)},),
-        when_args=(str(package.root),) if cell["OP"] == "uninstall" else (),
+        when_args=_when_args(cell, package),
         arrange=lambda c: _arrange(world, c),
     )
 
@@ -677,8 +722,8 @@ def _check_hook_state(world: FileWorld, ctx: AxContext, result) -> list[str]:
         return problems
     if text is None:
         return problems
-    if world.seeded_user_key and USER_KEY not in text:
-        problems.append("user key lost")
+    if world.user_token is not None and world.user_token not in text:
+        problems.append(f"user content lost ({world.user_token})")
     if cell["OP"] == "uninstall":
         if cell["PROV"] == "none" and any("edited" in w for w in _warn_lines(result, "")):
             problems.append("R94-S3: an edited warning for an entry the user deleted")
