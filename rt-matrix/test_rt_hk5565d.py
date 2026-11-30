@@ -1,0 +1,108 @@
+"""#5565 R102d/R102e axes (Copilot round 5): allowlist parsing; anything outside the confident grammar is
+ambiguous, refused and named.
+
+Classes:
+  control   : must DEPLOY, no refusal [!]
+  escaping  : must NOT deploy; refused and named; sibling deploys; exit 0
+  ambiguous : must NOT deploy; refused and named ("Cannot verify ..."); sibling deploys
+  dollarfile: (R102e, non-Claude) an EXISTING contained file whose name holds $ or a backtick is either
+              deployed (quoted per vendor docs) or skipped with a [!] naming it; never silently dropped
+  guard     : recorded only (attached contained option values: deploy or refuse-by-name both accepted)
+On Claude, req-tg-010's raise runs first: any $( or backtick in the path is refused and named.
+"""
+
+from __future__ import annotations
+
+import base64
+import zlib
+
+import pytest
+
+from hk_harness import World, evidence
+
+R = "${CLAUDE_PLUGIN_ROOT}"
+ENC = base64.b64encode("& '../../x.ps1'".encode("utf-16-le")).decode()
+SHAPES = {  # id: (class, command template; {R} root, {t} token)
+    "pwsh_EncodedCommand": ("ambiguous", f"pwsh -EncodedCommand {ENC}"),
+    "pwsh_enc": ("ambiguous", f"pwsh -enc {ENC}"),
+    "pwsh_e": ("ambiguous", f"pwsh -e {ENC}"),
+    "pwsh_Command_amp": ("ambiguous", "pwsh -Command \"& '{R}/hooks/scripts/{t}.ps1'\""),
+    "pwsh_File_contained": ("control", "pwsh -File {R}/hooks/scripts/{t}.ps1"),
+    "pwsh_File_escaping": ("escaping", "pwsh -File ../../{t}.ps1"),
+    "node_r_attached_outside": ("escaping", "node -r/opt/{t}.js {R}/hooks/scripts/ok.js"),
+    "ruby_I_attached_outside": ("escaping", "ruby -I/opt/lib-{t} {R}/hooks/scripts/ok.rb"),
+    "perl_I_attached_outside": ("escaping", "perl -I../../lib-{t} {R}/hooks/scripts/ok.pl"),
+    "node_r_attached_contained": ("guard", "node -r{R}/hooks/scripts/pre.js {R}/hooks/scripts/{t}.js"),
+    "bash_ec_inline_escaping": ("escaping", "bash -ec 'python3 ../../{t}.py'"),
+    "bash_c_inline_contained": ("guard", "bash -c 'python3 {R}/hooks/scripts/{t}.py'"),
+    "bash_ex_bundled_contained": ("control", "bash -ex {R}/hooks/scripts/{t}.sh"),
+    "bash_ex_bundled_escaping": ("escaping", "bash -ex ../../{t}.sh"),
+    "env_dashdash_escaping": ("escaping", "env -- python3 ../../{t}.py"),
+    "env_dashdash_contained": ("control", "env -- python3 {R}/hooks/scripts/{t}.py"),
+    "env_var_dashdash_escaping": ("escaping", "env FOO=1 -- python3 /opt/{t}.py"),
+    "comment_escaping_ref": ("control", "python3 {R}/hooks/scripts/{t}.py # see ../../outside-{t}.py"),
+    "dollar_paren_in_quoted_root": ("ambiguous", 'python3 "{R}/hooks/scripts/$(id){t}.py"'),
+    "backtick_in_quoted_root": ("ambiguous", 'python3 "{R}/hooks/scripts/`id`{t}.py"'),
+    "node_script_data": ("control", "node {R}/hooks/scripts/{t}.js /tmp/data.json --flag ../../x"),
+}
+NONCLAUDE_DOLLAR = {  # R102e: existing contained file named with $ / backtick, on non-Claude targets
+    "dollar_file_existing": ("dollarfile", 'python3 "{R}/hooks/scripts/a$b{t}.py"', "a$b{t}.py"),
+    "backtick_file_existing": ("dollarfile", 'python3 "{R}/hooks/scripts/a`b{t}.py"', "a`b{t}.py"),
+    "dollar_paren_nonexisting": ("ambiguous", 'python3 "{R}/hooks/scripts/$(whoami){t}.py"', None),
+}
+SIB = f"python3 {R}/hooks/scripts/sib.py"
+
+
+def _tok(cid: str) -> str:
+    return "r5" + str(zlib.crc32(cid.encode()))
+
+
+def _cell(tmp_path, target, cid, cls, template, extra_file=None):
+    tok = _tok(cid + target)
+    cmd = template.format(R=R, t=tok)
+    w = World(tmp_path, "project", targets=(target,))
+    scripts = ["hooks/scripts/sib.py", "hooks/scripts/ok.js", "hooks/scripts/ok.rb", "hooks/scripts/ok.pl",
+               "hooks/scripts/pre.js"] + [f"hooks/scripts/{tok}.{x}" for x in ("py", "js", "sh", "ps1")]
+    if extra_file:
+        scripts.append(f"hooks/scripts/{extra_file.format(t=tok)}")
+    w.pkg([SIB, cmd], scripts=tuple(scripts))
+    w.manifest()
+    r = w.install()
+    deployed = w.tree_has(target, tok)
+    named = [x for x in r.warns() if "pkga" in x and ("Cannot verify" in x or "escape" in x.lower()
+                                                      or "not deployed" in x or "skipp" in x.lower() or tok in x)]
+    sib = bool(w.tree_has(target, "sib.py"))
+    evidence(f"5565d/{target}/{cid}", "P-OWN-plugin-root-hook-command-vocabulary", cls if cls != "guard" else "guard",
+             cmd=cmd, rc=r.rc, hang=r.hang, deployed=deployed, named=named[:2], sibling=sib)
+    assert not r.hang and "Traceback" not in r.text, r.tail()
+    if cls == "control":
+        assert r.rc == 0 and deployed and not named, f"control refused or not deployed: {cmd!r} {named}\n" + r.tail()
+        if "outside-" in cmd:
+            assert not w.tree_has(target, f"outside-{tok}"), "comment with an escaping ref was deployed verbatim"
+    elif cls in ("escaping", "ambiguous"):
+        assert not deployed, f"{cls} command deployed: {cmd!r}\n" + r.tail()
+        assert named or r.rc not in (0, None), f"{cls} command refused silently: {cmd!r}\n" + r.tail()
+        if r.rc == 0:
+            assert sib, "sibling not deployed\n" + r.tail()
+    elif cls == "dollarfile":
+        assert deployed or named, f"$-named contained file neither deployed nor named: {cmd!r}\n" + r.tail()
+
+
+@pytest.mark.parametrize("cid", sorted(SHAPES))
+def test_HK65D_claude(tmp_path, cid):
+    cls, template = SHAPES[cid]
+    _cell(tmp_path, "claude", cid, cls, template)
+
+
+@pytest.mark.parametrize("cid", sorted(NONCLAUDE_DOLLAR))
+@pytest.mark.parametrize("target", ["cursor", "codex", "copilot"])
+def test_HK65D_dollar_names_non_claude(tmp_path, target, cid):
+    cls, template, extra = NONCLAUDE_DOLLAR[cid]
+    _cell(tmp_path, target, cid, cls, template, extra)
+
+
+@pytest.mark.parametrize("cid", sorted(NONCLAUDE_DOLLAR))
+def test_HK65D_dollar_names_claude_raise_first(tmp_path, cid):
+    """req-tg-010: on Claude any $ / backtick path is refused and named (raise runs first)."""
+    _cls, template, extra = NONCLAUDE_DOLLAR[cid]
+    _cell(tmp_path, "claude", cid, "ambiguous", template, extra)
