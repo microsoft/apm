@@ -7,7 +7,9 @@ control character, or has a dot or traversal segment (``..``, ``%2e%2e``) is
 refused: exit 1, a message naming the plugin, and nothing installed. It never
 installs the repository root and never surfaces an unnamed ``AttributeError``.
 Empty segments collapse (regent ruling, amended #5635 record): ``packages//tool``
-installs ``packages/tool`` with the same lock key as ``packages/tool``.
+installs ``packages/tool`` with the same lock key as ``packages/tool``. A blank
+or whitespace-only value is absent, as in v0.39.2: the root installs, with one
+``[!]`` line naming the field.
 PROMISE: P-LAW-transaction.failed_command_preserves_state -- the refused
 install leaves apm.yml, the lockfile and the deployed tree as they were.
 
@@ -55,8 +57,6 @@ REFUSED = {
     "packed-github-zero": {"source": "github", "repo": _PACKED_REPO, "path": 0},
     "packed-url-empty-list": {"source": "url", "url": remote_url("market"), "path": []},
     "packed-gitlab-false": {"source": "gitlab", "repo": _PACKED_REPO, "subdir": False},
-    "packed-url-blank": {"source": "url", "url": remote_url("market"), "path": "   "},
-    "legacy-gitlab-blank": {"source": "gitlab", "repo": _IN_MARKET, "subdir": " \t "},
     "legacy-github-false": {"source": "github", "repo": _IN_MARKET, "path": False},
     "legacy-git-subdir-empty-dict": {"source": "git-subdir", "repo": _IN_MARKET, "subdir": {}},
     "legacy-github-dot-dot": {"source": "github", "repo": _IN_MARKET, "path": "packages/../tool"},
@@ -77,6 +77,13 @@ COLLAPSED = {
     "github": {"source": "github", "repo": _IN_MARKET, "path": "packages//tool"},
     "git-subdir": {"source": "git-subdir", "repo": _IN_MARKET, "subdir": "packages//tool"},
     "gitlab": {"source": "gitlab", "repo": _IN_MARKET, "path": "packages//tool"},
+}
+
+# Blank and whitespace-only values are absent (regent ruling): the root, one [!].
+BLANK = {
+    "packed-url-spaces": {"source": "url", "url": remote_url("market"), "path": "   "},
+    "legacy-gitlab-tab": {"source": "gitlab", "repo": _IN_MARKET, "subdir": " \t "},
+    "legacy-github-blank": {"source": "github", "repo": _IN_MARKET, "path": ""},
 }
 
 
@@ -231,3 +238,34 @@ def test_a_v0392_root_lock_for_a_legacy_subdir_entry_moves_on_update(
     assert not any(rel.endswith("/root-skill/SKILL.md") for rel in skills), skills
     rows = [row for row in world.lock(project)["dependencies"] if row["repo_url"] == _IN_MARKET]
     assert [row.get("virtual_path") for row in rows] == [_SUBDIR], rows
+
+
+@pytest.mark.parametrize("source", BLANK.values(), ids=BLANK.keys())
+def test_blank_source_path_installs_the_root_with_one_warning(
+    tmp_path: Path, apm_binary_path: Path, source: dict
+) -> None:
+    """v0.39.2 installed the root for a blank path; it still does, warned once."""
+    field = "subdir" if "subdir" in source else "path"
+    absent = {key: value for key, value in source.items() if key != field}
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _market(world, source, absent=absent)
+    project = _consumer(world, "blank")
+    control = _consumer(world, "absent")
+
+    result = world.apm(project, "install", "tool@mk", expect=None)
+    world.apm(control, "install", "absent@mk")
+
+    text = result.stdout + result.stderr
+    assert result.returncode == 0, output(result)
+    warned = [line for line in text.splitlines() if "has a blank" in line]
+    assert len(warned) == 1 and "[!]" in warned[0], warned
+    assert f"'{field}'" in warned[0], warned
+    skills = _skills(project)
+    assert any(rel.endswith("/root-skill/SKILL.md") for rel in skills), skills
+    assert not any(rel.endswith("/tool-skill/SKILL.md") for rel in skills), skills
+    row = lock_dep(world.lock(project), _IN_MARKET)
+    absent_row = lock_dep(world.lock(control), _IN_MARKET)
+    assert (row.get("virtual_path"), row["resolved_commit"]) == (
+        absent_row.get("virtual_path"),
+        absent_row["resolved_commit"],
+    )

@@ -651,10 +651,12 @@ def _source_subdirectory(source: dict, source_type: str, plugin_name: str | None
     The one validator for every remote source type and route, packed and
     legacy (#5635). ``url`` sources carry the subdirectory in ``path``, as
     ``apm pack`` emits for the Copilot marketplace (#5582); the other types
-    read ``subdir`` first, then ``path``. An absent, null or empty value names
-    the repository root. A blank string, any other value that is not a
-    string (``0``, ``false``, ``[]``, ``{}``), a control character, or a dot or traversal
-    segment (also percent-encoded) is refused, so a malformed entry never
+    read ``subdir`` first, then ``path``. An absent, null, empty or blank
+    (whitespace-only) value is absent and names the repository root, as in
+    v0.39.2; :func:`_warn_blank_source_fields` names a blank field once. Any
+    value that is not a string (``0``, ``false``, ``[]``, ``{}``), a control
+    character, or a dot or traversal segment (also percent-encoded) is refused,
+    so a malformed entry never
     installs the repository root. Empty segments collapse (``a//b`` is
     ``a/b``), so one subdirectory has exactly one lock key and a path that
     installed before still installs.
@@ -676,10 +678,7 @@ def _source_subdirectory(source: dict, source_type: str, plugin_name: str | None
                 f"got {type(raw).__name__} {raw!r}"
             )
         if not raw.strip():
-            raise ValueError(
-                f"{owner} {source_type} source: '{key}' must be a non-empty string, "
-                f"got blank {raw!r}"
-            )
+            continue  # blank is absent, as in v0.39.2 (#5635 ruling); warned once
         if any(ord(char) < 0x20 or ord(char) == 0x7F for char in raw):
             raise ValueError(f"{owner} {source_type} source path {raw!r}: control character")
         path = "/".join(part for part in raw.replace("\\", "/").strip().split("/") if part)
@@ -692,6 +691,38 @@ def _source_subdirectory(source: dict, source_type: str, plugin_name: str | None
             raise ValueError(f"{owner} {detail}") from exc
         return path
     return ""
+
+
+# (marketplace, plugin, fields) already warned in this process: install
+# validation and dependency resolution both resolve a named plugin (#5635).
+_BLANK_FIELDS_WARNED: set[tuple[str, str, str]] = set()
+
+
+def _warn_blank_source_fields(
+    plugin: MarketplacePlugin, marketplace_name: str, emit: Callable[[str], None]
+) -> None:
+    """Warn once that a blank ``path``/``subdir`` is ignored (#5635 ruling).
+
+    v0.39.2 installed the repository root for a blank or whitespace-only value;
+    it still does, and the field is named so the author can remove or fill it.
+    """
+    source = plugin.source
+    if not isinstance(source, dict):
+        return
+    source_type = _coerce_dict_plugin_type(source)
+    keys = ("path",) if source_type == "url" else ("subdir", "path")
+    blank = [k for k in keys if isinstance(source.get(k), str) and not source[k].strip()]
+    if source_type not in {"github", "git-subdir", "gitlab", "url"} or not blank:
+        return
+    fields = " and ".join(f"'{key}'" for key in blank)
+    seen = (marketplace_name, plugin.name, fields)
+    if seen in _BLANK_FIELDS_WARNED:
+        return
+    _BLANK_FIELDS_WARNED.add(seen)
+    emit(
+        f"Plugin '{plugin.name}' has a blank {source_type} source {fields}; "
+        "ignored, so the repository root is installed"
+    )
 
 
 def _resolve_git_subdir_source(
@@ -1224,6 +1255,7 @@ def resolve_marketplace_plugin(
             marketplace_repo=source.repo,
             plugin_root=manifest.plugin_root,
         )
+    _warn_blank_source_fields(plugin, marketplace_name, _emit_warning)
 
     if dep_ref is None and _is_in_marketplace_source(plugin, source):
         in_repo_path, path_ref = _extract_in_repo_path_and_ref(

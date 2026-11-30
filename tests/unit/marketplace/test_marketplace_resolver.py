@@ -2600,7 +2600,7 @@ class TestOneRemoteSourcePathValidator:
     """#5635: one validator refuses malformed remote source paths on every route."""
 
     SHA = "0123456789abcdef0123456789abcdef01234567"
-    FALSY: ClassVar[list] = [0, False, [], {}, "   "]
+    FALSY: ClassVar[list] = [0, False, [], {}]
     LEGACY: ClassVar[dict] = {
         "github": {"source": "github", "repo": "acme/mono"},
         "git-subdir": {"source": "git-subdir", "repo": "acme/mono"},
@@ -2638,6 +2638,40 @@ class TestOneRemoteSourcePathValidator:
             resolve_plugin_source(plugin)
         with pytest.raises(ValueError, match="Plugin 'demo' has an invalid"):
             _extract_in_repo_path_and_ref(plugin)
+
+    @pytest.mark.parametrize("value", ["", "   ", " \t "], ids=["blank", "spaces", "tab"])
+    @pytest.mark.parametrize("kind", LEGACY.keys())
+    def test_blank_path_is_absent_like_v0392(self, kind, value):
+        """Regent ruling: v0.39.2 installed the root for a blank path; it still does."""
+        legacy = MarketplacePlugin(
+            name="demo", source={**self.LEGACY[kind], self._key(self.LEGACY[kind]): value}
+        )
+        assert resolve_plugin_source(legacy) == "acme/mono"
+        assert _extract_in_repo_path_and_ref(legacy) == (None, None)
+        packed = {**self.PACKED[kind], self._key(self.PACKED[kind]): value, "sha": self.SHA}
+        absent = {**self.PACKED[kind], "sha": self.SHA}
+        reference = _dependency_reference_from_packed_source(
+            MarketplacePlugin(name="demo", source=packed)
+        )
+        expected = _dependency_reference_from_packed_source(
+            MarketplacePlugin(name="demo", source=absent)
+        )
+        assert (reference.repo_url, reference.virtual_path) == (expected.repo_url, None)
+
+    def test_a_blank_field_is_named_once(self):
+        from apm_cli.marketplace import resolver
+
+        plugin = MarketplacePlugin(
+            name="demo", source={"source": "gitlab", "repo": "acme/mono", "subdir": " ", "path": ""}
+        )
+        warnings: list[str] = []
+        resolver._BLANK_FIELDS_WARNED.discard(("mk", "demo", "'subdir' and 'path'"))
+        resolver._warn_blank_source_fields(plugin, "mk", warnings.append)
+        resolver._warn_blank_source_fields(plugin, "mk", warnings.append)
+        assert warnings == [
+            "Plugin 'demo' has a blank gitlab source 'subdir' and 'path'; "
+            "ignored, so the repository root is installed"
+        ]
 
     @pytest.mark.parametrize("path", ["packages/%2e%2e/x", "packages/./tool", "packages/../../x"])
     @pytest.mark.parametrize("kind", LEGACY.keys())

@@ -25,7 +25,8 @@ _AGREEMENT = {
     "dot-dot": {"path": "packages/../../x"},
     "percent-dot": {"path": "packages/%2e%2e/x"},
     "nul": {"path": "packages/\x00tool"},
-    "blank": {"path": "   "},
+    "blank": {"path": ""},
+    "spaces": {"path": "   "},
     "zero": {"path": 0},
     "empty-list": {"subdir": []},
 }
