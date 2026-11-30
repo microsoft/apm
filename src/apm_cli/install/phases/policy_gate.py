@@ -26,7 +26,20 @@ if TYPE_CHECKING:
 # Re-export for backward compatibility: prior to #832 this class was
 # defined here, and external test/integration code imports it via
 # ``from apm_cli.install.phases.policy_gate import PolicyViolationError``.
-__all__ = ["PolicyViolationError", "run"]
+__all__ = ["PolicyViolationError", "direct_mcp_policy_inputs", "run"]
+
+
+def direct_mcp_policy_inputs(ctx: InstallContext) -> list:
+    """The root-manifest MCP servers this gate judges, for the install and its preview.
+
+    A named install (``apm install <pkg>``) writes only the servers the named
+    packages bring in, so it judges no root server here: the commit gate
+    judges that named set before the first write (#5555). An empty list still
+    runs the MCP checks; every other install judges the whole root manifest.
+    """
+    if getattr(ctx, "named_install", False):
+        return []
+    return list(ctx.apm_package.get_all_mcp_dependencies())
 
 
 def run(ctx: InstallContext) -> None:

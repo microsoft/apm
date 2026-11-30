@@ -210,7 +210,8 @@ def preview_install(ctx: Any, *, run_gates: bool) -> InstallResult:
 
     ctx.preview_errors.extend(message for _, message in ctx.transitive_failures)
     if run_gates:
-        ctx.direct_mcp_deps = ctx.apm_package.get_all_mcp_dependencies()
+        # The preview judges the same MCP set as the install (#5555).
+        ctx.direct_mcp_deps = _policy_gate_phase.direct_mcp_policy_inputs(ctx)
         _run_phase("policy_gate", _policy_gate_phase, ctx)
         check_before_deploy(ctx)
     graph = ctx.dependency_graph

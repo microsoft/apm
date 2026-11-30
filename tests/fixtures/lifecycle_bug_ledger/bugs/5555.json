@@ -10,6 +10,7 @@
     "filesystem.open_world_observation"
   ],
   "regression_tests": [
-    "tests/integration/test_mcp_dependency_targets_lifecycle.py::test_a_named_install_configures_only_the_named_package_servers"
+    "tests/integration/test_mcp_dependency_targets_lifecycle.py::test_a_named_install_configures_only_the_named_package_servers",
+    "tests/integration/test_mcp_dependency_targets_lifecycle.py::test_a_named_install_judges_only_the_named_servers_against_org_policy"
   ]
 }
