@@ -50,7 +50,9 @@ def test_RC_redirect_pin_survives_git_config(tmp_path, host_key, source):
     assert named, "no [x] line naming the other host\n" + res.out[-600:]
 
 
-PC_DEPS = {"package": "rt-org/rules", "subdir": "rt-org/rules/instructions"}
+PC_DEPS = {"package": "rt-org/rules", "subdir": "rt-org/rules/pkgs/sub"}
+PC_FILES = {**FILES, "pkgs/sub/apm.yml": b"name: sub\nversion: 1.0.0\n",
+            "pkgs/sub/.apm/instructions/sub.instructions.md": FILES["instructions/x.instructions.md"]}
 
 
 def _bares(s):
@@ -64,7 +66,7 @@ def test_RC_partial_cache_missing_commit_cross_host(tmp_path, kind, resolve, rec
     """QL 00:2x: a cached (partial) bare, a later run needing a missing commit, the original answers a cross-host
     3xx. No request at any other host; no git URL outside the pinned origin; a forged move record is ignored."""
     repo = "rt-org/rules"
-    s = Scenario(tmp_path, [Repo(repo, FILES, private=True)])
+    s = Scenario(tmp_path, [Repo(repo, PC_FILES, private=True)])
     s.manifest([PC_DEPS[kind]])
     base = dict(tokens=True, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, env_extra={"APM_GITHUB_AUTH_FIRST": "1"},
                 server_password=ENV_TOKEN)
@@ -79,7 +81,8 @@ def test_RC_partial_cache_missing_commit_cross_host(tmp_path, kind, resolve, rec
             evil = "https://evil.example.net/rt-org/rules.git"
             text = evil if record == "forged_legacy" else f"https://github.com/rt-org/rules.git\n{evil}"
             (b / "apm-moved-origin").write_text(text, encoding="utf-8")
-    s.advance(repo, {"instructions/x.instructions.md": FILES["instructions/x.instructions.md"] + b"v2\n"})
+    s.advance(repo, {"instructions/x.instructions.md": FILES["instructions/x.instructions.md"] + b"v2\n",
+                     "pkgs/sub/.apm/instructions/sub.instructions.md": FILES["instructions/x.instructions.md"] + b"v2\n"})
     kw = dict(base, git_fault={repo: "301"})
     if resolve == "rest":
         kw["auth_ok"] = True  # the commits API names v2; the cache must fetch it from the origin
