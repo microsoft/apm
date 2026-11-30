@@ -69,7 +69,7 @@ def _assert_refused(result, shown: str, position: str, before: dict[str, bytes],
     text = _text(result)
     assert result.returncode != 0, text
     assert "Traceback" not in text, text
-    assert f"Refusing to change {shown}: it is not valid" in text, text
+    assert text.count(f"Refusing to change {shown}: it is not valid") == 1, text
     assert position in text, text
     assert text.isascii(), text
     # Full-state oracle: apm.yml, lockfile, deployed tree and user file bytes.
@@ -123,13 +123,19 @@ def test_merge_keeps_a_bom_and_the_user_keys(tmp_path: Path, apm_binary_path: Pa
     assert tree_digest(world.project) == converged
 
 
-def _deploy_then_drop(tmp_path: Path, apm_binary_path: Path) -> tuple[ReplayWorld, Path, dict]:
+def _deploy_then_drop(
+    tmp_path: Path, apm_binary_path: Path, drop: str = "package"
+) -> tuple[ReplayWorld, Path, dict]:
+    """Deploy the hook, then drop the package (orphan) or only its hook file (unshipped)."""
     world = _hook_world(tmp_path, apm_binary_path, "claude")
     world.apm("install")
     settings = world.project / ".claude" / "settings.json"
     deployed = json.loads(settings.read_text(encoding="utf-8"))
     assert "echo h" in json.dumps(deployed)
-    _hook_manifest(world, "claude", [])
+    if drop == "package":
+        _hook_manifest(world, "claude", [])
+    else:
+        (world.project / "vendor" / "h" / ".apm" / "hooks" / "h.json").unlink()
     return world, settings, {**_USER_KEYS, **deployed}
 
 
@@ -147,11 +153,12 @@ def test_cleanup_keeps_a_bom_and_the_user_keys(tmp_path: Path, apm_binary_path: 
     assert {key: cleaned[key] for key in _USER_KEYS} == _USER_KEYS
 
 
+@pytest.mark.parametrize("drop", ["package", "hooks"], ids=["orphan", "unshipped"])
 def test_cleanup_refuses_an_unparseable_hook_config_by_name(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, drop: str
 ) -> None:
     """Stale-hook cleanup never treats a broken config as empty or rewrites it."""
-    world, settings, document = _deploy_then_drop(tmp_path, apm_binary_path)
+    world, settings, document = _deploy_then_drop(tmp_path, apm_binary_path, drop)
     broken = json.dumps(document, indent=2)[:-2] + ",\n}\n"
     settings.write_text(broken, encoding="utf-8")
     before = tree_digest(world.project)
