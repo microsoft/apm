@@ -66,7 +66,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "${{ matrix.target.sha }}"
           uv sync --frozen --extra dev
       - name: Checkout v0.39.2 reference
-        if: contains(matrix.target.suites, 'gc') && matrix.os == 'ubuntu-latest'
+        if: (contains(matrix.target.suites, 'gc') || contains(matrix.target.suites, 'hk5580')) && matrix.os == 'ubuntu-latest'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: microsoft/apm
@@ -74,7 +74,7 @@ jobs:
           path: ref
           persist-credentials: false
       - name: Install reference
-        if: contains(matrix.target.suites, 'gc') && matrix.os == 'ubuntu-latest'
+        if: (contains(matrix.target.suites, 'gc') || contains(matrix.target.suites, 'hk5580')) && matrix.os == 'ubuntu-latest'
         working-directory: ref
         run: uv sync --frozen --extra dev
       - name: Run cells
