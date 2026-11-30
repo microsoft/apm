@@ -345,7 +345,7 @@ def test_codex_plugin_is_refused_at_project_scope(lifecycle_world: World) -> Non
     state_before = _world_state(world)
     result = driver.run(world, ["install", world.packages["p-native-codex"].spec])
     assert result.returncode == 1
-    assert _world_state(world) == state_before, "the refused command changed state"
+    _assert_world_unchanged(world, state_before)
     assert "only at user scope" in " ".join((result.stdout + result.stderr).split())
     assert (world.project / "apm.yml").read_bytes() == before
 
@@ -408,7 +408,27 @@ def _tree_bytes(root: Path) -> dict[str, bytes]:
     }
 
 
-_HOME_VOLATILE = (".cache", ".apm/cache", ".apm/logs", "Library/Caches")
+# Caches, logs, and the hermetic az shim's own call log (a test stub, not APM state).
+_HOME_VOLATILE = (
+    ".cache",
+    ".apm/cache",
+    ".apm/logs",
+    "Library/Caches",
+    f".azure/{AZ_CALL_LOG}",
+)
+
+
+def _assert_world_unchanged(world: World, before: tuple[dict[str, bytes], ...]) -> None:
+    after = _world_state(world)
+    changed = [
+        f"{root}:{key}"
+        for root, (b, a) in zip(
+            ("project", "home", "apm_home"), zip(before, after, strict=True), strict=True
+        )
+        for key in sorted(set(b) | set(a))
+        if b.get(key) != a.get(key)
+    ]
+    assert after == before, f"the refused command changed state: {changed}"
 
 
 def _world_state(world: World) -> tuple[dict[str, bytes], ...]:
@@ -484,7 +504,7 @@ def test_apm_format_bundle_carries_the_hook_and_unpack_refuses_it(
     output = " ".join((result.stdout + result.stderr).split())
     # unpack cannot apply the executables gate, so it refuses the bundled hook.
     assert result.returncode == 1, output
-    assert _world_state(world) == state_before, "the refused command changed state"
+    _assert_world_unchanged(world, state_before)
     assert "Refusing to unpack 1 executable file(s)" in output, output
     assert ".github/hooks/p-exec-session.json (hook resource)" in output, output
     assert not dest.exists(), "a refused unpack wrote files"
@@ -542,7 +562,7 @@ def test_azure_cli_is_the_hermetic_world_stub(lifecycle_world: World) -> None:
     state_before = _world_state(world)
     result = _run_shim(world, "az", "account", "get-access-token", "-o", "json")
     assert result.returncode == 1 and "az login" in result.stderr, result
-    assert _world_state(world) == state_before, "the refused command changed state"
+    _assert_world_unchanged(world, state_before)
     calls = (config / AZ_CALL_LOG).read_text(encoding="utf-8").splitlines()
     assert json.loads(calls[-1])[:2] == ["account", "get-access-token"]
     assert world.services.egress_log() == []
@@ -591,7 +611,7 @@ def test_registry_refuses_a_request_without_its_token(lifecycle_world: World) ->
         replace(world, env=env), ["install", world.packages["p-skill:registry"].spec]
     )
     assert result.returncode != 0, result.stdout
-    assert _world_state(world) == state_before, "the refused command changed state"
+    _assert_world_unchanged(world, state_before)
     statuses = {e["status"] for e in world.services.egress_log() if e["host"] == registry.HOST}
     assert statuses == {401}, world.services.egress_log()
     assert not (world.project / ".agents/skills/p-skill").exists()
@@ -610,7 +630,7 @@ def test_ado_auth_required_refuses_an_anonymous_install(lifecycle_world: World) 
     state_before = _world_state(world)
     result = driver.run(world, ["install", f"{world.services.host_alias('ado')}/p-skill"])
     assert result.returncode != 0, result.stdout
-    assert _world_state(world) == state_before, "the refused command changed state"
+    _assert_world_unchanged(world, state_before)
     assert 401 in _ado_statuses(world), world.services.egress_log()
     assert not (world.project / ".agents/skills/p-skill").exists()
 
@@ -662,7 +682,7 @@ def test_ado_policy_is_read_through_the_items_api(lifecycle_world: World) -> Non
     result = driver.run(world, ["install", world.packages["p-exec"].spec])
     output = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 1, output
-    assert _world_state(world) == state_before, "the refused command changed state"
+    _assert_world_unchanged(world, state_before)
     assert "denied by pattern" in output, output
     items = [
         e
@@ -759,7 +779,7 @@ def test_ghe_cloud_policy_is_read_through_the_api_subdomain(lifecycle_world: Wor
     result = driver.run(world, ["install", world.packages["p-exec"].spec])
     output = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 1, output
-    assert _world_state(world) == state_before, "the refused command changed state"
+    _assert_world_unchanged(world, state_before)
     assert "denied by pattern" in output, output
     served = f"/repos/{policy_org('deny-pkg')}/.github/contents/apm-policy.yml"
     api_host = f"api.{HOST_ALIASES['ghe'][0]}"
@@ -787,7 +807,7 @@ def test_unserved_repository_is_gone_until_restored(lifecycle_world: World) -> N
     state_before = _world_state(world)
     result = driver.run(world, ["install", spec])
     assert result.returncode != 0, result.stdout
-    assert _world_state(world) == state_before, "the refused command changed state"
+    _assert_world_unchanged(world, state_before)
     assert not (world.project / ".agents/skills/p-skill").exists()
     refused = {e["status"] for e in world.services.egress_log() if "p-skill" in e["path"]}
     assert refused == {404}, world.services.egress_log()
@@ -838,7 +858,7 @@ def test_cross_origin_registry_redirect_is_refused(lifecycle_world: World) -> No
     state_before = _world_state(world)
     result = driver.run(world, ["install", world.packages["p-skill:registry"].spec])
     assert result.returncode != 0, result.stdout
-    assert _world_state(world) == state_before, "the refused command changed state"
+    _assert_world_unchanged(world, state_before)
     assert mirror not in _hosts(world), world.services.egress_log()
     assert not (world.project / ".agents/skills/p-skill").exists()
 
@@ -859,7 +879,7 @@ def test_forbid_direct_refuses_and_records_direct_content(lifecycle_world: World
     state_before = _world_state(world)
     result = driver.run(world, ["install", world.packages["p-skill:git"].spec])
     assert result.returncode != 0, result.stdout
-    assert _world_state(world) == state_before, "the refused command changed state"
+    _assert_world_unchanged(world, state_before)
     statuses = {e["status"] for e in world.services.egress_log() if e["host"] != PROXY_HOST}
     assert statuses == {403}, world.services.egress_log()
     # Operator-configured registries are sanctioned routes under PROXY_REGISTRY_ONLY.
@@ -1025,7 +1045,7 @@ def test_dependency_deny_variant_blocks_its_package(
     result = driver.run(world, ["install", world.packages[package].spec])
     output = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 1, output
-    assert _world_state(world) == state_before, "the refused command changed state"
+    _assert_world_unchanged(world, state_before)
     assert f"denied by pattern: **/{package}" in output, output
     assert (world.project / "apm.yml").read_bytes() == before
 
@@ -1077,7 +1097,7 @@ def test_proxy_refuses_and_records_unknown_hosts(lifecycle_world: World) -> None
     state_before = _world_state(world)
     result = driver.run(world, ["install", "https://unknown.lifecycle.invalid/acme/pkg"])
     assert result.returncode == 1
-    assert _world_state(world) == state_before, "the refused command changed state"
+    _assert_world_unchanged(world, state_before)
     refused = [entry for entry in world.services.egress_log() if entry["method"] == "CONNECT"]
     assert refused and all(entry["status"] == 502 for entry in refused), refused
 
