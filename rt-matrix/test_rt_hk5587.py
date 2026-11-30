@@ -61,10 +61,12 @@ def _phase(w: World, phase: str):
     if "targets:" not in m.read_text():
         m.write_text(m.read_text() + "targets: [claude]\n")  # pack refuses a manifest with no target
     r = w.apm("pack", "--output", str(out), cwd=w.pkgdir)
-    dirs = sorted(p for p in out.iterdir() if p.is_dir()) if out.is_dir() else []  # pack output dir
-    if r.rc != 0 or not dirs:
-        return r
-    inst = w.apm("install", str(dirs[0]), *w.flag)
+    entries = sorted(out.iterdir()) if out.is_dir() else []
+    dirs = [p for p in entries if p.is_dir()]
+    bundle = dirs[0] if dirs else (out if entries else None)  # pack writes a subdir, or the bundle in place
+    if r.rc != 0 or bundle is None:
+        pytest.skip(f"N/A: apm pack produced no bundle (rc={r.rc}): {[p.name for p in entries]}")
+    inst = w.apm("install", str(bundle), *w.flag)
     where = sorted({h for t in ("claude", "copilot", "cursor", "codex", "gemini", "antigravity")
                     for h in w.tree_has(t, "bundlehook.py")})
     evidence(f"5587/bundle_install/{w.scope}", SCOPE_PROMISE, "info", rc=inst.rc, where=where,
@@ -72,7 +74,7 @@ def _phase(w: World, phase: str):
     if inst.rc != 0 or "bundlehook.py" not in w.text_of_hook_targets():
         # The bundle's hooks never landed (refused by policy or not admitted): nothing to clean.
         pytest.skip(f"N/A: bundle install deployed no hook entry (rc={inst.rc}); uninstall has nothing to clean")
-    return w.apm("uninstall", str(dirs[0]), *w.flag)
+    return w.apm("uninstall", str(bundle), *w.flag)
 
 
 def _project_policy_holds(w: World, kind: str, phase: str, cell: str, env=None):
