@@ -709,6 +709,9 @@ class Scenario:
                 subprocess.run([self.git, "init", "-q", "-b", "main", str(self.consumer)], env=self.base_env,
                                check=True, capture_output=True)
                 gitdir = f"{self.consumer.resolve()}/.git"
+                # The product probes config from outside any repo; hasconfig:remote.*.url still matches when the
+                # user's global config itself declares a remote.
+                self.gitconfig('[remote "rt-hostile"]\n\turl = https://example.invalid/x/y.git\n')
                 self.gitconfig("".join(f'[includeIf "{c}"]\n\tpath = {inc}\n'
                                        for c in (f"gitdir:{gitdir}", "gitdir:**", "onbranch:main",
                                                  "hasconfig:remote.*.url:**")))
