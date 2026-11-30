@@ -1,0 +1,204 @@
+"""Which hook entries the source owner refuses to deploy (#5565).
+
+PROMISE: P-LAW-hooks.untranslatable_fail_closed -- a hook entry whose script
+path resolves outside the package root is never written raw for any target;
+the package's other entries are unchanged (source: #5565 apm-scope:v1 record).
+"""
+
+from __future__ import annotations
+
+import copy
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from apm_cli.integration.hook_source_selection import (
+    deployable_hook_document,
+    escaping_hook_reference,
+)
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-hooks.untranslatable_fail_closed")]
+
+
+@pytest.fixture
+def package(tmp_path: Path) -> Path:
+    root = tmp_path / "pkg"
+    (root / "hooks").mkdir(parents=True)
+    (root / "hooks" / "ok.py").write_text("print(1)\n", encoding="utf-8")
+    (tmp_path / "x.py").write_text("print(2)\n", encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize(
+    ("command", "escaping"),
+    [
+        ("python3 ${CLAUDE_PLUGIN_ROOT}/../x.py", "${CLAUDE_PLUGIN_ROOT}/../x.py"),
+        (
+            'python3 "${CURSOR_PLUGIN_ROOT}/hooks/../../x.py"',
+            "${CURSOR_PLUGIN_ROOT}/hooks/../../x.py",
+        ),
+        ("python3 ./../../x.py", "./../../x.py"),
+        ("python3 ${CLAUDE_PLUGIN_ROOT}/C:/x.py", "${CLAUDE_PLUGIN_ROOT}/C:/x.py"),
+        ("python3 ./C:/x.py", "./C:/x.py"),
+        ("python3 /opt/hooks/x.py", "/opt/hooks/x.py"),
+        ("/usr/bin/env FOO=1 python3 -u '/opt/hooks/x.py'", "/opt/hooks/x.py"),
+        ("pwsh.exe -File C:\\hooks\\x.ps1", "C:\\hooks\\x.ps1"),
+        ("bash \\\\server\\share\\x.sh", "\\\\server\\share\\x.sh"),
+        ("python3 ${CLAUDE_PLUGIN_ROOT}/hooks/ok.py", None),
+        ("python3 ./ok.py", None),
+        ("python3 ./../hooks/ok.py", None),
+        ("/usr/bin/env bash -c true", None),
+        ("/opt/bin/lint --fix", None),
+        ("jq . > /tmp/hook.log", None),
+        ("python3 -m tool /opt/data.json", None),
+        ("python3 ./ok.py && python3 /opt/x.py", "/opt/x.py"),
+        ("true; ${CLAUDE_PLUGIN_ROOT}/../x.sh", "${CLAUDE_PLUGIN_ROOT}/../x.sh"),
+        ("echo {} | /opt/hooks/x.sh", "/opt/hooks/x.sh"),
+        ("true || node C:/hooks/x.js", "C:/hooks/x.js"),
+        ("true\npython3 /opt/x.py", "/opt/x.py"),
+        ("/opt/hooks/x.sh --fast", "/opt/hooks/x.sh"),
+        ("C:\\hooks\\x.ps1", "C:\\hooks\\x.ps1"),
+        ("python3 ./ok.py && ${CLAUDE_PLUGIN_ROOT}/hooks/ok.py | jq . > /tmp/log", None),
+        ("python3 ~/x.py", "~/x.py"),
+        ("python3 $HOME/x.py", "$HOME/x.py"),
+        ("bash ${HOME}/x.sh", "${HOME}/x.sh"),
+        ("python3.12 /opt/x.py", "/opt/x.py"),
+        ("node22 /opt/x.js", "/opt/x.js"),
+        ("sudo python3 /opt/x.py", "/opt/x.py"),
+        ("nohup python3 /opt/x.py", "/opt/x.py"),
+        ("exec /opt/x.sh", "/opt/x.sh"),
+        ("uv run python /opt/x.py", "/opt/x.py"),
+        ("source /opt/env.sh", "/opt/env.sh"),
+        ("echo $(python3 /opt/x.py)", "/opt/x.py"),
+        ("echo `python3 /opt/x.py`", "/opt/x.py"),
+        ("uv run python ./ok.py", None),
+        ("echo $HOME", None),
+        ("python3 ../../outside.py", "../../outside.py"),
+        ("python3 hooks/ok.py", None),
+        ("python3.12 ./ok.py", None),
+        ("python3 -W ignore /opt/outside.py", "/opt/outside.py"),
+        ("python3 -W ignore ./ok.py", None),
+        ('echo "ok; /tmp/tool.sh"', None),
+        ("echo ok; /tmp/tool.sh", "/tmp/tool.sh"),
+        ("python3 ${CLAUDE_PLUGIN_ROOT}/hooks/ok.py /tmp/input.json", None),
+        ("python3 /opt/x.py ${CLAUDE_PLUGIN_ROOT}/hooks/ok.py", "/opt/x.py"),
+        ("bash -e /opt/x.sh", "/opt/x.sh"),
+        ('bash -c "python3 /opt/x.py"', "/opt/x.py"),
+        ('echo "$(python3 /opt/x.py)"', "/opt/x.py"),
+        ("echo '$(python3 /opt/x.py)'", None),
+        ("node -r /opt/hook.js ./ok.js", "/opt/hook.js"),
+        ("pwsh -ExecutionPolicy Bypass -File C:\\x.ps1", "C:\\x.ps1"),
+    ],
+    ids=[
+        "plugin-root-parent",
+        "quoted-nested-parent",
+        "relative-parent",
+        "plugin-root-drive",
+        "relative-drive",
+        "absolute-operand",
+        "env-absolute-operand",
+        "windows-drive-operand",
+        "unc-operand",
+        "contained-plugin-root",
+        "contained-relative",
+        "relative-parent-inside",
+        "absolute-program-word",
+        "absolute-program-no-interpreter",
+        "absolute-redirect",
+        "module-not-script",
+        "compound-and-second-segment",
+        "compound-semicolon-direct-exec",
+        "pipe-direct-exec",
+        "compound-or-drive",
+        "newline-second-command",
+        "direct-exec-absolute",
+        "direct-exec-drive",
+        "contained-compound",
+        "home-tilde",
+        "home-var",
+        "home-braced-var",
+        "versioned-python",
+        "versioned-node",
+        "sudo-wrapper",
+        "nohup-wrapper",
+        "exec-wrapper",
+        "uv-run-wrapper",
+        "source-builtin",
+        "command-substitution",
+        "backtick-substitution",
+        "contained-uv-run",
+        "home-as-argument",
+        "bare-parent-operand",
+        "contained-bare-operand",
+        "versioned-contained",
+        "option-value-escape",
+        "option-value-contained",
+        "quoted-separator-contained",
+        "unquoted-separator-escape",
+        "data-argument-contained",
+        "script-before-plugin-argument",
+        "shell-errexit-option",
+        "inline-shell-command",
+        "quoted-substitution",
+        "single-quoted-substitution",
+        "node-require-option",
+        "pwsh-policy-then-file",
+    ],
+)
+def test_escaping_reference_names_the_script_path_outside_the_package(
+    package: Path, command: str, escaping: str | None
+) -> None:
+    assert escaping_hook_reference(command, package, package / "hooks") == escaping
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize("command", ["python3 ${CLAUDE_PLUGIN_ROOT}/hooks/link.py", "./link.py"])
+def test_a_link_out_of_the_package_escapes(package: Path, command: str) -> None:
+    os.symlink(package.parent / "x.py", package / "hooks" / "link.py")
+
+    assert escaping_hook_reference(command, package, package / "hooks") is not None
+
+
+def test_refused_entries_leave_siblings_and_warn_once(
+    package: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ok = {"type": "command", "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/ok.py"}
+    data = {
+        "version": 1,
+        "hooks": {
+            "PreToolUse": [
+                {"matcher": "Bash", "hooks": [{"command": "python3 /opt/x.py"}, ok]},
+                {"matcher": "Edit", "hooks": [{"command": "python3 ./../../x.py"}]},
+            ],
+            "preToolUse": [{"bash": "python3 /opt/x.py"}, {"bash": "true"}],
+            "Stop": [{"hooks": [{"command": "${CLAUDE_PLUGIN_ROOT}/../x.py"}]}],
+        },
+    }
+    source = copy.deepcopy(data)
+
+    for _target in ("claude", "copilot"):
+        document = deployable_hook_document(data, package, package / "hooks", "p")
+
+    assert data == source
+    assert document == {
+        "version": 1,
+        "hooks": {
+            "PreToolUse": [{"matcher": "Bash", "hooks": [ok]}],
+            "preToolUse": [{"bash": "true"}],
+        },
+    }
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert len(lines) == len(set(lines)) == 4, lines
+    assert all(line.startswith("[!] Hook path escapes package 'p': ") for line in lines)
+    assert "${CLAUDE_PLUGIN_ROOT}/../x.py (Stop entry not deployed)." in "\n".join(lines)
+
+
+def test_a_contained_document_is_rendered_unchanged(
+    package: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = {"hooks": {"PreToolUse": [{"hooks": [{"command": "python3 ./ok.py"}]}]}}
+
+    assert deployable_hook_document(data, package, package / "hooks", "p") == data
+    assert capsys.readouterr().out == ""
