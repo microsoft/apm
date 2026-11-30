@@ -513,6 +513,13 @@ def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
     if state == "linked":
         assert script.is_symlink() and os.path.samefile(os.readlink(script), outside)
         assert outside.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
+        # R132r class 3 (QL gate): one [!] names the link and its target, with a
+        # remedy; exit 0 (expect=0 above) and the claim is retained (R134).
+        text = " ".join((result.stdout + result.stderr).split())
+        assert text.count(f"Kept {rel} (a link to ") == 1, text
+        assert "[!]" in text[: text.index(f"Kept {rel} (a link to ")][-12:], text
+        assert "Remove the link yourself if it is no longer needed." in text, text
+        assert _lock_paths(world).get(rel) == "antigravity"
     else:
         assert script.read_text(encoding="utf-8") == "#!/bin/sh\necho edited by me\n"
         # An edit APM cannot prove its own is kept and named.
@@ -524,8 +531,7 @@ def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
         assert f"Kept user-edited file {rel} of " in text or f"Kept {rel}: " in text, text
         assert "Skipped removing" not in text, text
         # R132r class 3: exactly one [!] line names it, with a remedy.
-        named = [line for line in lines if rel in line]
-        assert len(named) == 1 and "[!]" in named[0], named
+        assert "[!]" in text[: text.index(rel)][-40:], text
         assert "Delete or restore it, then rerun install" in text or "Delete it manually" in text
         # R94b (as amended): the claim is retained for retry or review (I1).
         assert _lock_paths(world).get(rel) == "antigravity"

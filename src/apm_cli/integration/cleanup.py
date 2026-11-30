@@ -67,6 +67,7 @@ from apm_cli.utils.file_ops import retry_on_sharing_violation
 from apm_cli.utils.paths import SpellingAliasIndex
 
 from .base_integrator import BaseIntegrator
+from .cleanup_kept_links import keep_rejected_path
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
@@ -1504,8 +1505,6 @@ def _keep_without_evidence(
         result.skipped_user_edit.append(stale_path)
         from apm_cli.core.remediation import kept_edited_file_note
 
-        # The one line for a kept edited file; the claim stays (R94b), so callers
-        # never echo skipped_user_edit again.
         message = kept_edited_file_note(stale_path, dep_key)
     diagnostics.warn(message, package=dep_key)
 
@@ -1944,7 +1943,8 @@ def _stale_path_outcome(
         stale_path, project_root, evidence, targets=targets, user_scope=user_scope
     ):
         return lambda: _keep_noncanonical(result, diagnostics, stale_path, dep_key)
-    return lambda: result.reject(stale_path, REJECTED_UNSAFE_PATH)
+    keep = (result, diagnostics, stale_path, dep_key, project_root, user_scope)
+    return lambda: keep_rejected_path(*keep)
 
 
 def _stale_content_outcome(
