@@ -135,7 +135,8 @@ def test_HK90_user_file_survives(tmp_path, target, prov, phase):
     after = {str(p): read_bytes(p) for p in protected}
     def named(p):  # the run names the exact file (relative or absolute), not just a basename
         rel = os.path.relpath(str(p), w.base)
-        return rel in r.text or str(p) in r.text or os.path.relpath(str(p), w.iso.root) in r.text
+        lines = r.warns() if r.rc in (0, None) else r.text.splitlines()  # exit 0: only a [!]/[x] line names it
+        return any(rel in ln or str(p) in ln for ln in lines)
     raw_changed = [os.path.relpath(p, w.iso.root) for p in before if after[p] != before[p]]
     merged_edit = prov == "edited_cfg"  # APM may remove its own entry from a merged config it shares
     changed = [p for p in before if after[p] != before[p] and not named(p) and not merged_edit]
