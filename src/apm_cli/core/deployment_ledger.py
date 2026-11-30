@@ -28,7 +28,7 @@ from apm_cli.core.deployment_state import (
     validate_deployment_rows,
 )
 from apm_cli.core.legacy_lock_evidence import RowProjection, legacy_bytes_owned, legacy_lock_hashes
-from apm_cli.core.receipt_history import ReceiptHistory
+from apm_cli.core.receipt_history import ReceiptHistory, canonical_bindings, owner_key
 from apm_cli.core.remediation import DEPLOYMENT_OWNERS_INVALID
 from apm_cli.utils.path_security import (
     PathTraversalError,
@@ -303,7 +303,7 @@ class DeploymentMaterializationSession:
             if len(ledger.records) != len(data["records"]):
                 raise ValueError("duplicate rendered-write records")
             destinations = data["destinations"]
-            bindings = data["bindings"]
+            bindings = canonical_bindings(data["bindings"])
             if not isinstance(destinations, dict) or set(destinations) != set(ledger.records):
                 raise ValueError("destination bindings do not match")
             if not isinstance(bindings, dict) or set(bindings) != set(ledger.records):
@@ -1829,8 +1829,6 @@ class DeploymentLedgerCodec(RowProjection):
     @staticmethod
     def from_rows(rows: Any) -> DeploymentLedger:
         """Parse additive rows, rejecting malformed entries."""
-        from apm_cli.models.dependency.identity import canonical_dependency_key as owner_key
-
         DeploymentLedgerCodec.validate_rows(rows)
         records: dict[str, DeploymentRecord] = {}
         for row in rows:

@@ -28,10 +28,31 @@ _VERSION_CHECK_AUTH_RESOLVER_LOCK = threading.RLock()
 
 
 def _get_air_gap_github_url() -> str:
-    """Return the normalised GITHUB_URL, or the public GitHub URL."""
-    from ..core.host_providers import configured_github_url
+    """Return the normalised GITHUB_URL, or the public GitHub URL.
 
-    return configured_github_url()
+    An invalid value is a release-metadata configuration error, raised before
+    any request (R119).
+    """
+    from ..core.host_providers import InvalidGitHubUrlError, configured_github_url
+
+    try:
+        return configured_github_url()
+    except InvalidGitHubUrlError as exc:
+        raise ReleaseMetadataError("configuration", str(exc)) from None
+
+
+def release_route_hosts(github_url: str | None) -> frozenset[str]:
+    """Every host the release and self-update routes contact for *github_url*.
+
+    The installer and release assets use the configured host; release
+    metadata uses :func:`_releases_api_root`. The no-direct gate classifies
+    exactly these hosts, so gate and route share one derivation.
+    """
+    from ..core.host_providers import bare_host, parse_github_url
+
+    url = parse_github_url(github_url)
+    hosts = (urlparse(url).hostname, urlparse(_releases_api_root(url)).hostname)
+    return frozenset(bare_host(host) for host in hosts if host)
 
 
 def _get_air_gap_repo() -> str:

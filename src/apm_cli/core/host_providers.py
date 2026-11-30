@@ -113,10 +113,49 @@ def url_authority(hostname: str, port: int | None = None) -> str:
     return f"{host}:{port}" if port else host
 
 
+GITHUB_URL_HINT = "GITHUB_URL takes an http(s) URL such as https://github.example.com"
+_URL_USERINFO = re.compile(r"(?<=//)[^/@]*@")
+
+
+class InvalidGitHubUrlError(ValueError):
+    """``GITHUB_URL`` names no http(s) authority (R119); refused before any request."""
+
+
+def parse_github_url(value: str | None) -> str:
+    """``GITHUB_URL`` normalised, or :class:`InvalidGitHubUrlError` without an http(s) host.
+
+    Schemeless, protocol-relative (``//host``) and backslash forms have no
+    http(s) authority and are refused; the message shows the value without
+    credentials.
+    """
+    text = (value or "").strip()
+    if not text:
+        return PUBLIC_GITHUB_URL
+    url = normalize_github_url(text)
+    try:
+        parts = urllib.parse.urlsplit(url)
+        _ = parts.port  # an out-of-range or non-numeric port raises ValueError
+        valid = parts.scheme in {"http", "https"} and bool(parts.hostname)
+    except ValueError:
+        valid = False
+    if not valid:
+        shown = _URL_USERINFO.sub("", text).encode("ascii", "backslashreplace").decode("ascii")
+        raise InvalidGitHubUrlError(f"{GITHUB_URL_HINT}; got '{shown}'")
+    return url
+
+
+def is_public_github_host(host: str) -> bool:
+    """Whether *host* is public GitHub: github.com, *.github.com or githubusercontent.com."""
+    host = bare_host(host)
+    return host in {"github.com", "githubusercontent.com"} or host.endswith(
+        (".github.com", ".githubusercontent.com")
+    )
+
+
 def configured_github_url(default: str = PUBLIC_GITHUB_URL) -> str:
-    """The single reader of ``GITHUB_URL``, normalised; *default* when unset or empty."""
+    """The single reader of ``GITHUB_URL``, validated and normalised; *default* when unset."""
     raw = os.environ.get("GITHUB_URL", "")
-    return normalize_github_url(raw) if raw.strip() else default
+    return parse_github_url(raw) if raw.strip() else default
 
 
 _GHE_CLOUD_HOST = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.ghe\.com$")

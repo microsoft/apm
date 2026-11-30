@@ -130,3 +130,32 @@ def test_version_runs_with_invalid_github_host(
     assert result.returncode == 0, result.stdout + result.stderr
     assert "version" in result.stdout
     assert ArtifactSnapshotSet.capture(roots) == before
+
+
+@pytest.mark.parametrize("github_url", ["//github.com", "///github.com", "\\\\github.com"])
+def test_self_update_refuses_a_github_url_without_an_http_authority(
+    tmp_path: Path, apm_engine_command: tuple[str, ...], github_url: str
+) -> None:
+    """R119: a GITHUB_URL with no http(s) authority is refused, named, before any request."""
+    isolated, env = _world(tmp_path, "github.com")
+    env["GITHUB_URL"] = github_url
+    roots = _roots(isolated)
+    before = ArtifactSnapshotSet.capture(roots)
+
+    result = ApmLifecycleRunner(apm_engine_command).run(
+        ("self-update", "--check"),
+        scenario_id="self-update-invalid-github-url",
+        cwd=isolated.work_root,
+        env=env,
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert (
+        "[x] GITHUB_URL takes an http(s) URL such as https://github.example.com; "
+        f"got '{github_url}'" in output
+    )
+    assert "Traceback" not in output
+    assert _read(isolated.root / "net.log") == ""
+    assert not [call for call in _read(isolated.root / "git.log").splitlines() if _url_hosts(call)]
+    assert ArtifactSnapshotSet.capture(roots) == before

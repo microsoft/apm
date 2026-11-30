@@ -154,8 +154,8 @@ def test_archive_member_reads_cannot_bypass_the_limits_owner(
         ),
         pytest.param(
             "src/apm_cli/commands/self_update.py",
-            '        _github_url = configured_github_url(default="")\n',
-            '        _github_url = os.environ.get("GITHUB_URL", "").rstrip("/")\n',
+            '        return configured_github_url(default="")\n',
+            '        return os.environ.get("GITHUB_URL", "").rstrip("/")\n',
             id="github-url-raw-read",
         ),
     ],

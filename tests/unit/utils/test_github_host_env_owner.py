@@ -359,13 +359,37 @@ def test_canonical_dependency_key_rewrites_only_the_host_segment(key: str, canon
     assert canonical_dependency_key(key) == canonical
 
 
+_ROUTE_SHAPES = [
+    "https://github.com",
+    "https://github.com:443",
+    "https://github.com/prefix",
+    "HTTPS://GitHub.com./",
+    "https://www.github.com",
+    "https://api.github.com",
+    "http://github.com",
+    "https://raw.githubusercontent.com",
+    "https://github.com.evil.test",
+    "https://notgithub.com",
+    "https://ghes.example.com",
+    "https://ghes.example.com:8443/prefix",
+    "https://[2001:db8::1]:8443",
+    "https://acme.ghe.com",
+]
+_NO_AUTHORITY = [
+    "github.com",
+    "//github.com",
+    "///github.com",
+    "\\\\github.com",
+    "ftp://github.com",
+]
+
+
 @pytest.mark.parametrize(
     ("github_url", "public"),
     [
         ("https://github.com:443", True),
         ("https://github.com/prefix", True),
         ("HTTPS://GitHub.com./", True),
-        ("github.com", True),
         ("https://www.github.com", True),
         ("https://api.github.com", True),
         ("https://github.com.evil.test", False),
@@ -380,6 +404,49 @@ def test_no_direct_mode_blocks_every_public_github_alias(github_url: str, public
         release_metadata_public_lookup_blocked,
     )
 
+    with patch.dict(os.environ, {"APM_NO_DIRECT_FALLBACK": "1"}, clear=True):
+        assert release_metadata_public_lookup_blocked(github_url) is public
+        assert installer_public_download_blocked(github_url) is public
+
+
+@pytest.mark.parametrize("github_url", _NO_AUTHORITY)
+def test_github_url_without_an_http_authority_is_refused_before_any_route(github_url: str) -> None:
+    """R119: schemeless, protocol-relative and backslash forms are refused with a named message."""
+    from apm_cli.bootstrap_mirror import release_metadata_public_lookup_blocked
+    from apm_cli.core.host_providers import InvalidGitHubUrlError, configured_github_url
+    from apm_cli.utils.version_checker import ReleaseMetadataError, _get_air_gap_github_url
+
+    env = {"GITHUB_URL": github_url, "APM_NO_DIRECT_FALLBACK": "1"}
+    with patch.dict(os.environ, env, clear=True):
+        with pytest.raises(InvalidGitHubUrlError, match="GITHUB_URL takes an http"):
+            configured_github_url()
+        with pytest.raises(ReleaseMetadataError):
+            _get_air_gap_github_url()
+        with pytest.raises(InvalidGitHubUrlError):
+            release_metadata_public_lookup_blocked(github_url)
+
+
+@pytest.mark.parametrize("github_url", _ROUTE_SHAPES)
+def test_no_direct_gate_classifies_the_hosts_the_routes_contact(github_url: str) -> None:
+    """Gate == route: the verdict is whether a host the release or installer route uses is public."""
+    from urllib.parse import urlsplit
+
+    from apm_cli.bootstrap_mirror import (
+        installer_public_download_blocked,
+        release_metadata_public_lookup_blocked,
+    )
+    from apm_cli.commands.self_update import _get_update_installer_url, _ResolvedSelfUpdateRelease
+    from apm_cli.core.host_providers import is_public_github_host
+    from apm_cli.utils.version_checker import _build_releases_api_url
+
+    release = _ResolvedSelfUpdateRelease(version="9.9.9", tag="v9.9.9")
+    env = {"GITHUB_URL": github_url, "APM_REPO": "acme/apm"}
+    with patch.dict(os.environ, env, clear=True):
+        routes = (
+            _build_releases_api_url(github_url, "acme/apm"),
+            _get_update_installer_url(release),
+        )
+    public = any(is_public_github_host(urlsplit(route).hostname or "") for route in routes)
     with patch.dict(os.environ, {"APM_NO_DIRECT_FALLBACK": "1"}, clear=True):
         assert release_metadata_public_lookup_blocked(github_url) is public
         assert installer_public_download_blocked(github_url) is public
@@ -437,3 +504,48 @@ def test_legacy_trailing_dot_lock_keeps_its_graph_edges_and_owners() -> None:
     assert parents["corp.ghe.com/org/rules"] == "corp.ghe.com/org/parent"
     assert parents["org/rules"] == "org/parent"
     assert DeploymentLedgerCodec.owner_reference_violations(old) == ()
+
+
+@pytest.mark.parametrize(
+    ("spelling", "legacy", "loaded"),
+    [("Corp.GHE.com", "Corp.GHE.com/", "corp.ghe.com/"), ("github.com.", "github.com./", "")],
+)
+def test_legacy_receipt_binding_matches_the_loaded_lock_claim(
+    spelling: str, legacy: str, loaded: str
+) -> None:
+    """Copilot review: a legacy receipt binding stays trusted after owners load canonical.
+
+    ``_trusted_hash`` trusts a receipt only when its binding equals
+    ``[active_owner, signature of the lockfile claim]``. The receipt here was
+    written with the older owner spelling; after the load migration it must
+    equal the binding derived from the same lock loaded canonical.
+    """
+    import json
+
+    from apm_cli.core.receipt_history import canonical_bindings
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+
+    deployed = ".agents/skills/rules/SKILL.md"
+    lock = LockFile()
+    lock.add_dependency(
+        LockedDependency(
+            repo_url="org/rules",
+            host=spelling,
+            resolved_commit="a" * 40,
+            deployed_files=[deployed],
+            deployed_file_hashes={deployed: "sha256:" + "b" * 64},
+        )
+    )
+    current = next(iter(LockFile.from_yaml(lock.to_yaml()).deployment_ledger.records.values()))
+
+    def binding(key: str, owner: str) -> list[str]:
+        claim = sorted([(key, (owner,), owner)])
+        return [owner, json.dumps(claim, separators=(",", ":"))]
+
+    receipt = binding(current.locator.key, f"{legacy}org/rules")
+    expected = binding(current.locator.key, f"{loaded}org/rules")
+
+    assert current.owners == (f"{loaded}org/rules",)
+    assert current.active_owner == f"{loaded}org/rules"
+    assert receipt != expected
+    assert canonical_bindings({"k": receipt}) == {"k": expected}

@@ -176,6 +176,17 @@ def _get_installer_run_command(script_path: str) -> list[str]:
     return [shell_path, script_path]
 
 
+def _configured_github_url_or_exit(logger: CommandLogger) -> str:
+    """The normalised GITHUB_URL ("" when unset); an invalid one exits 1 before any request (R119)."""
+    from ..core.host_providers import InvalidGitHubUrlError, configured_github_url
+
+    try:
+        return configured_github_url(default="")
+    except InvalidGitHubUrlError as exc:
+        logger.error(str(exc))
+        sys.exit(1)
+
+
 def _get_effective_self_update_channel() -> str:
     """Return the invocation-scoped or persisted self-update channel."""
     from ..config import get_self_update_channel, normalize_self_update_channel
@@ -210,9 +221,9 @@ def _build_self_update_installer_env(
     # APM authored the installer: what it calls resolves outside the project.
     env = git_env.trusted_path_environment(external_process_env())
     if env.get("GITHUB_URL", "").strip():
-        from ..core.host_providers import configured_github_url
+        from ..core.host_providers import parse_github_url
 
-        env["GITHUB_URL"] = configured_github_url()  # the URL APM itself resolved
+        env["GITHUB_URL"] = parse_github_url(env["GITHUB_URL"])  # the URL APM resolved
     install_dir = get_self_update_install_dir()
     if install_dir and _ENV_INSTALL_DIR not in env:
         env[_ENV_INSTALL_DIR] = install_dir
@@ -289,9 +300,7 @@ def self_update(check: bool) -> None:
         logger.progress(f"Current version: {current_version}")
         logger.start("Checking for updates...")
 
-        from ..core.host_providers import configured_github_url
-
-        _github_url = configured_github_url(default="")
+        _github_url = _configured_github_url_or_exit(logger)
         if _github_url and _github_url != _DEFAULT_GITHUB_URL:
             logger.progress(f"GITHUB_URL override active -- using host: {_github_url!r}")
         _release_metadata_url = get_release_metadata_url()
