@@ -42,7 +42,7 @@ from ..utils.atomic_io import atomic_write_text
 from ..utils.git_env import run_git_text
 from ..utils.git_sparse import apply_sparse_cone, materialize_tracked_symlinks
 from ..utils.path_security import ensure_path_within
-from .cached_repo import cached_repo_env, cached_repo_is_trusted
+from .cached_repo import NOT_REPAIRED, REFETCH, cached_repo_env, cached_repo_is_trusted
 from .integrity import verify_checkout_sha
 from .locking import atomic_land, cleanup_incomplete, shard_lock, stage_path
 from .paths import get_git_checkouts_path, get_git_db_path
@@ -1471,6 +1471,7 @@ class GitCache:
             bare=False,
             origin_ok=lambda url: names_shard(url) or any(_same_path(url, b) for b in bares),
             alternates_root=self._db_root,
+            outcome=NOT_REPAIRED if self._read_only else REFETCH,
         )
 
     def _discard_shard(self, checkout_dir: Path, url: str, *, partial: bool, healed) -> None:

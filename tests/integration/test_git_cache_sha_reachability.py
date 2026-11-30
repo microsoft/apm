@@ -19,6 +19,7 @@ import pytest
 
 from apm_cli.cache.git_cache import GitCache
 from apm_cli.cache.url_normalize import normalize_repo_url
+from apm_cli.utils.console import EMITTED
 from tests.utils.cached_repo_trust import trust_cached_repos
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
@@ -337,13 +338,14 @@ class TestCachedBareTrust:
         _rewrite(origin)
         cache = _cache(tmp_path)
 
+        emitted_from = len(EMITTED)
         with caplog.at_level("WARNING"):
             first = cache.get_checkout(_UPSTREAM, origin.f1)
             second = cache.get_checkout(_UPSTREAM, origin.m1)
 
         assert (first / "f1.txt").is_file()
         assert (second / "m1.txt").is_file()
-        assert "Discarding" not in caplog.text
+        assert "Discarding" not in "\n".join(EMITTED[emitted_from:])
 
     def test_a_bare_recording_the_effective_contact_url_is_kept(
         self, tmp_path: Path, origin: _Origin, caplog: pytest.LogCaptureFixture
@@ -355,11 +357,12 @@ class TestCachedBareTrust:
         # Some git transports record the rewritten URL they contacted.
         origin.git("--git-dir", str(bare), "config", "remote.origin.url", origin.url)
 
+        emitted_from = len(EMITTED)
         with caplog.at_level("WARNING"):
             checkout = cache.get_checkout(_UPSTREAM, origin.m2)
 
         assert (checkout / "m2.txt").is_file()
-        assert "Discarding" not in caplog.text
+        assert "Discarding" not in "\n".join(EMITTED[emitted_from:])
 
     def test_a_bare_recording_another_remote_is_discarded(
         self, tmp_path: Path, origin: _Origin, caplog: pytest.LogCaptureFixture
@@ -369,11 +372,12 @@ class TestCachedBareTrust:
         [bare] = [p for p in (tmp_path / "cache" / "git" / "db_v1").iterdir() if p.is_dir()]
         origin.git("--git-dir", str(bare), "config", "remote.origin.url", _UPSTREAM)
 
+        emitted_from = len(EMITTED)
         with caplog.at_level("WARNING"):
             checkout = cache.get_checkout(origin.url, origin.m1)
 
         assert (checkout / "m1.txt").is_file()
-        assert "Discarding cached git repository" in caplog.text
+        assert "Discarding cached git repository" in "\n".join(EMITTED[emitted_from:])
 
 
 class TestVerdictStorageSafety:
@@ -434,10 +438,15 @@ class TestVerdictStorageSafety:
         origin.git("checkout", "-q", "main")
         origin.git("push", "-q", str(origin.path), "side")
 
+        emitted_from = len(EMITTED)
         with caplog.at_level("WARNING"):
             require_reachable_commit(root, origin.url, shard, side)
 
-        assert "Discarding cached git repository refs.git" in caplog.text
+        [notice] = [m for m in EMITTED[emitted_from:] if "Discarding cached" in m]
+        assert (
+            f"Discarding cached git repository {root / 'reachability' / shard / 'refs.git'} ("
+            in notice
+        )
         assert "sshCommand" not in config.read_text(encoding="utf-8")
 
 

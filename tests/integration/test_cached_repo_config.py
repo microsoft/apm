@@ -23,6 +23,7 @@ import pytest
 
 from apm_cli.cache.git_cache import GitCache
 from apm_cli.cache.url_normalize import cache_shard_key
+from apm_cli.utils.console import EMITTED
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [
@@ -424,11 +425,12 @@ def test_a_refused_config_never_prints_a_credential(
     with (checkout / ".git" / "config").open("a", encoding="utf-8") as config:
         config.write('[http "https://user:s3cret-token@example.com/"]\n\tproxy = http://x\n')
 
+    emitted_from = len(EMITTED)
     with caplog.at_level("WARNING"):
         assert not cached_repo_is_trusted(checkout, bare=False, origin_ok=lambda _url: True)
 
-    assert "s3cret-token" not in caplog.text
-    assert "Discarding cached git repository" in caplog.text
+    assert "s3cret-token" not in "\n".join(EMITTED[emitted_from:])
+    assert "Discarding cached git repository" in "\n".join(EMITTED[emitted_from:])
 
 
 def test_alternates_chained_through_another_cache_entry_are_refused(tmp_path: Path) -> None:

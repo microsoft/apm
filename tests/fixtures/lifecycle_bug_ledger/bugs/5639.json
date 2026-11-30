@@ -1,0 +1,14 @@
+{
+  "issue": 5639,
+  "fixed_in": "Unreleased",
+  "summary": "When an install discarded an unreadable cached checkout and fetched it again, the notice reached stderr as a raw Python logging line (WARNING apm_cli.cache.cached_repo ...); it is now one [!] console line naming the cache path and the refetch.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_locked_source_cache_parity_lifecycle.py::test_an_unreadable_cached_checkout_is_refetched_with_one_console_notice"
+  ]
+}
