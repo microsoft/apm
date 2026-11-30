@@ -120,32 +120,31 @@ _SHIPPED_MEMO = "hook-shared-scope-shipped-commands"
 
 
 def _shipped_commands(root: Path) -> frozenset[str] | None:
-    """Every hook command an installed package (or ``.apm`` root) ships; ``None`` if unreadable.
+    """Every hook command an installed package (or ``.apm`` root) ships.
 
-    Hook files are parsed, so a command is compared by value whatever its JSON
-    escaping. Parsed once per command invocation (the memo).
+    ``None`` (unknown, so callers fail closed) when the root is missing or any
+    of its hook files cannot be read or parsed; an empty set for a readable
+    root that ships no hooks. Files are found by the hook owner
+    (``HookIntegrator.find_hook_files``) and parsed, so a command compares by
+    value whatever its JSON escaping. Computed once per command invocation.
     """
     from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.integration.hook_integrator import HookIntegrator
 
     memo = invocation_memo(_SHIPPED_MEMO)
     key = str(root)
     if memo is not None and key in memo:
         return memo[key]
-    commands: set[str] = set()
-    found = False
-    for hooks_dir in (root / ".apm" / "hooks", root / "hooks"):
-        try:
-            files = sorted(hooks_dir.glob("*.json")) if hooks_dir.is_dir() else []
-        except OSError:
-            continue
-        for path in files:
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeError, ValueError):
-                continue
-            found = True
-            commands.update(_commands(data))
-    result = frozenset(commands) if found else None
+    result: frozenset[str] | None
+    try:
+        if not root.is_dir():
+            raise OSError(f"{root} is missing")
+        commands: set[str] = set()
+        for path in HookIntegrator().find_hook_files(root):
+            commands.update(_commands(json.loads(path.read_text(encoding="utf-8"))))
+        result = frozenset(commands)
+    except (OSError, UnicodeError, ValueError):
+        result = None
     if memo is not None:
         memo[key] = result
     return result
@@ -389,9 +388,9 @@ def refuse_unreadable_shared_lockfile(project_root: Path, logger, *, user_scope:
 def report_unverified_entries(hooks: dict, shared: SharedScopeOwner, config: Path, stats) -> None:
     """Name each entry a cleanup kept only because the other scope's source is unreadable.
 
-    The entry may still be the other scope's, so it stays (fail closed), but
-    the cleanup is incomplete: it is named once and counted as an error, so
-    the command reports a partial outcome instead of success (#5641).
+    The entry may still be the other scope's, so it stays (fail closed). It is
+    named once (kept_note) and counted in ``stats["kept_unverified"]``, apart
+    from errors, so no caller reports it as an unreadable config (#5641).
     """
     from apm_cli.core.remediation import kept_note
     from apm_cli.utils.console import _rich_warning
@@ -414,4 +413,4 @@ def report_unverified_entries(hooks: dict, shared: SharedScopeOwner, config: Pat
                 ),
                 symbol="warning",
             )
-            stats["errors"] = stats.get("errors", 0) + 1
+            stats["kept_unverified"] = stats.get("kept_unverified", 0) + 1

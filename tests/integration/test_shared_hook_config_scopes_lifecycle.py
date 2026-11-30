@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -107,6 +108,13 @@ class SharedWorld:
             return []
         hooks = json.loads(self.config.read_text(encoding="utf-8")).get("hooks", {})
         return [e for e in hooks.get("PreToolUse", []) if f"{name}.sh" in json.dumps(e)]
+
+    def entries_matching(self, text: str) -> list[dict]:
+        """The PreToolUse entries in the shared config whose JSON contains *text*."""
+        if not self.config.exists():
+            return []
+        hooks = json.loads(self.config.read_text(encoding="utf-8")).get("hooks", {})
+        return [e for e in hooks.get("PreToolUse", []) if text in json.dumps(e)]
 
     def owned(self, name: str) -> list[dict]:
         """The sidecar ownership rows for *name*'s entries."""
@@ -455,10 +463,7 @@ def test_an_inline_copy_whose_other_source_is_unreadable_is_kept_and_named(
     shared.install("project-first")
     retiring_user = retiring == "user"
     other_dir = shared.home if retiring_user else shared.user_dir
-    installed = sorted((other_dir / "apm_modules").rglob("pkgc.json"))
-    assert installed, "the other scope's installed copy was not found"
-    for hook_file in installed:
-        hook_file.unlink()
+    _remove_installed_copy(other_dir)
     config_before = shared.config.read_bytes()
     owned_before = shared.owned("pkgc")
     other_before = shared.scope_state(user=not retiring_user)
@@ -482,3 +487,87 @@ def test_an_inline_copy_whose_other_source_is_unreadable_is_kept_and_named(
     lock_path = retiring_dir / "apm.lock.yaml"
     locked = (load_yaml(lock_path) or {}).get("dependencies", []) if lock_path.exists() else []
     assert not any("pkgc" in json.dumps(row) for row in locked or []), locked
+
+
+def _both_ship_inline_x(tmp_path: Path, apm_binary_path: Path) -> tuple[SharedWorld, Path]:
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    pkgc = shared.world.isolated.package_root / "pkgc"
+    _inline_package(pkgc, "echo pkgc-x")
+    shared._manifest(shared.home, "home", pkgc)
+    shared._manifest(shared.user_dir, "user", pkgc)
+    shared.install("project-first")
+    assert shared.entries_matching("pkgc-x")
+    return shared, pkgc
+
+
+def _remove_installed_copy(scope_dir: Path) -> None:
+    """Make the scope's installed pkgc copy unreadable (missing): its claims are unknown."""
+    installed = sorted((scope_dir / "apm_modules").rglob("pkgc.json"))
+    assert installed, "the scope's installed pkgc copy was not found"
+    shutil.rmtree(installed[0].parents[2])  # .../pkgc/.apm/hooks/pkgc.json
+
+
+@pytest.mark.parametrize("retiring", ["project", "user"])
+def test_an_inline_copy_the_other_scope_no_longer_ships_any_hook_for_is_removed(
+    tmp_path: Path, apm_binary_path: Path, retiring: str
+) -> None:
+    """AUD (A): the other scope updated pkgc to a hook-less version (readable, no hooks):
+    nothing claims X any more, so the retiring uninstall removes it and succeeds."""
+    shared, pkgc = _both_ship_inline_x(tmp_path, apm_binary_path)
+    retiring_user = retiring == "user"
+    hookless = shared.world.isolated.package_root / "hookless" / "pkgc"
+    write(hookless / "apm.yml", "name: pkgc\nversion: 2.0.0\n")
+    other_dir = shared.home if retiring_user else shared.user_dir
+    shared._manifest(other_dir, "home" if retiring_user else "user", hookless)
+    shared.apm(*(("install",) if retiring_user else ("install", "-g")))
+    assert shared.entries_matching("pkgc-x"), "X must survive while the retiring scope ships it"
+
+    shared.apm(*(("uninstall", "-g") if retiring_user else ("uninstall",)), str(pkgc))
+
+    assert shared.entries_matching("pkgc-x") == [], "X outlived every scope that ships it"
+
+
+@pytest.mark.parametrize("retiring", ["project", "user"])
+def test_a_corrupt_hook_file_in_the_other_scopes_copy_keeps_and_names_the_entry(
+    tmp_path: Path, apm_binary_path: Path, retiring: str
+) -> None:
+    """AUD (A): a corrupt hook file beside a good one makes the other scope's claims unknown:
+    the shared inline entry is kept and named once, and uninstall exits 1 (fail closed)."""
+    shared, pkgc = _both_ship_inline_x(tmp_path, apm_binary_path)
+    retiring_user = retiring == "user"
+    other_dir = shared.home if retiring_user else shared.user_dir
+    installed = sorted((other_dir / "apm_modules").rglob("pkgc.json"))
+    assert installed, "the other scope's installed copy was not found"
+    write(installed[0].parent / "broken.json", "{not json")
+    config_before = shared.config.read_bytes()
+
+    args = ("uninstall", "-g") if retiring_user else ("uninstall",)
+    result = shared.world.apm(*args, str(pkgc), cwd=shared.home, expect=None)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    named = [line for line in output.splitlines() if "echo pkgc-x" in line]
+    assert len(named) == 1 and named[0].lstrip().startswith("[!]"), output
+    assert shared.config.read_bytes() == config_before
+
+
+def test_a_dropped_target_keep_is_named_as_kept_not_as_an_unreadable_config(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """AUD (B): the project drops claude while the other scope's copy is unreadable: the
+    shared inline entry is kept and named once as kept, never as an unreadable config."""
+    shared, _pkgc = _both_ship_inline_x(tmp_path, apm_binary_path)
+    _remove_installed_copy(shared.user_dir)
+    manifest = load_yaml(shared.home / "apm.yml")
+    manifest["targets"] = ["codex"]
+    dump_yaml(manifest, shared.home / "apm.yml")
+    config_before = shared.config.read_bytes()
+
+    result = shared.world.apm("install", cwd=shared.home, expect=None)
+
+    output = result.stdout + result.stderr
+    named = [line for line in output.splitlines() if "echo pkgc-x" in line]
+    assert len(named) == 1 and "Kept" in named[0], output
+    assert "Reinstall the package" in output, output  # the remedy
+    assert "unreadable or malformed" not in output, output
+    assert shared.config.read_bytes() == config_before

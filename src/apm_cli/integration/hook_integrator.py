@@ -1882,7 +1882,8 @@ class HookIntegrator(BaseIntegrator):
                     user_scope=target_user_scope(t),
                     shared=other_scope_owner(t, json_path, user_scope=target_user_scope(t)),
                 )
-
+        # A kept entry whose owner is unknown leaves uninstall incomplete (R130, #5641).
+        stats["errors"] += stats.get("kept_unverified", 0)
         return stats
 
     def reconcile_after_removal(
