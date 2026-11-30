@@ -166,6 +166,14 @@ def _logical_move(remote_url: str, contacted: str, target: str) -> str | None:
     )
 
 
+def _physical_move(target: str) -> str | None:
+    """The repository URL of a same-origin ``info/refs`` *target*, without query."""
+    parts = urlsplit(target)
+    if not parts.path.endswith(_INFO_REFS):
+        return None
+    return urlunsplit((parts.scheme, parts.netloc, parts.path[: -len(_INFO_REFS)], "", ""))
+
+
 class GitCredentialOriginError(RuntimeError):
     """A credentialed git request was moved to another host; it was not followed."""
 
@@ -218,7 +226,9 @@ def moved_on_credential_origin(
     contacted, target = move
     if _origin(target) != _origin(contacted) or urlsplit(target).username is not None:
         raise GitCredentialOriginError(_refusal(remote_url, target))
-    return _logical_move(remote_url, contacted, target)
+    # The dependency's own URL form when the move maps onto it; otherwise the
+    # same-origin URL git was moved to (a rewrite prefix the move leaves).
+    return _logical_move(remote_url, contacted, target) or _physical_move(target)
 
 
 def run_on_credential_origin(

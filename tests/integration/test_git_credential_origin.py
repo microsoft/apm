@@ -357,3 +357,39 @@ def test_git_credential_follows_a_same_host_move_in_the_dependency_url_form(
     assert result.returncode == 0, result.stderr
     assert any(path.startswith("/new.git") and auth for _n, path, auth in seen), seen
     assert [path for _n, path, auth in seen if path.startswith("/new.git") and not auth] == []
+
+
+def test_git_credential_follows_a_same_host_move_outside_the_url_rewrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """git reaches ``https://github.com/acme/rules.git`` at ``<server>/mirror/rules.git``;
+    the server moves it to ``<server>/acme/rules-renamed.git``, outside that prefix. The
+    move is retried once at that same-host URL, with the credential."""
+    from tests.utils.git_credential_shim import GitCredentialShimFactory
+
+    _publish(tmp_path, "acme/rules-renamed.git")
+    seen: Seen = []
+    expected = _authorization("github")
+
+    def moved(handler):
+        if handler.headers.get("Authorization") != expected:
+            return 401, {"WWW-Authenticate": 'Basic realm="private"'}
+        if handler.path.startswith("/mirror/rules.git"):
+            location = handler.path.replace("/mirror/rules.git", "/acme/rules-renamed.git", 1)
+            return 301, {"Location": location}
+        return None
+
+    with _serve(_server(tmp_path, seen, "origin", moved)) as origin:
+        base = f"http://127.0.0.1:{origin.server_port}"
+        shim = GitCredentialShimFactory(tmp_path / "shim").create(
+            base_env=dict(os.environ),
+            real_git=Path(_GIT),
+            remote_map={"acme/rules": f"{base}/mirror/rules.git"},
+        )
+        for name, value in shim.environment.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setattr(git_env_module, "_git_executable", str(shim.root / "git"))
+        result = git_remote_refs("https://github.com/acme/rules.git", env=_managed_env("github"))
+
+    assert result.returncode == 0, result.stderr
+    assert any(p.startswith("/acme/rules-renamed.git") and auth for _n, p, auth in seen), seen
