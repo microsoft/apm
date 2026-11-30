@@ -82,8 +82,10 @@ def test_HK45_x_to_y_other_scope_retires(tmp_path, updater, phase):
     script = s.w.home / ".claude/hooks/pkga/hooks/scripts/pkga.py"
     script_entries = [c for c in after if "pkga.py" in c]
     evidence(f"5645/xy/{updater}/{phase}", PROMISE, "gate", rc=r.rc, hang=r.hang, mid=mid, after=after,
+             ru=ru.text[-1500:],
              script=script.is_file(), warns=r.warns()[:3])
     assert not r.hang and r.rc == 0, r.tail()
+    assert any(f"hkY-{tok}" in c for c in mid), f"setup: the updater's Y was never deployed: {mid}\n" + ru.tail()
     assert any(f"hkY-{tok}" in c for c in after), f"Y was removed: {after}\n" + r.tail()
     assert not any(f"hkX-{tok}" in c for c in after), f"X left behind: {after}\n" + r.tail()
     assert script.is_file(), "the shared script was deleted\n" + r.tail()
@@ -175,3 +177,97 @@ def test_HK45_noop_prune_linked_settings(tmp_path, scope, orphan):
     assert cfg.is_symlink() and os.readlink(cfg) == str(target), "the user's link was replaced\n" + r.tail()
     assert read_bytes(target) == before, "the link target changed\n" + r.tail()
     assert r.rc == 0, "a no-op prune refused a never-written linked config\n" + r.tail()
+
+
+# ---------------------------------------------------------------- data-loss cells (QL, after #5645)
+def _mkpkg(root: Path, name: str, commands: list[str]) -> Path:
+    d = root / "pk" / name
+    (d / "hooks/scripts").mkdir(parents=True, exist_ok=True)
+    (d / ".apm/skills" / name).mkdir(parents=True, exist_ok=True)
+    (d / "apm.yml").write_text(f"name: {name}\nversion: 1.0.0\n")
+    (d / ".apm/skills" / name / "SKILL.md").write_text(f"---\nname: {name}\ndescription: a\n---\nb\n")
+    (d / "hooks/scripts" / f"{name}.py").write_text("print('ok')\n")
+    doc = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": c}
+                                                                   for c in commands]}]}}
+    (d / "hooks/hooks.json").write_text(json.dumps(doc, indent=2))
+    return d
+
+
+def _sidecar(s: Shared) -> str:
+    return (read_bytes(s.w.home / ".claude/apm-hooks.json") or b"").decode("utf-8", "replace")
+
+
+GONLY = {"claude_project_dir": "echo $CLAUDE_PROJECT_DIR-{t}", "settings_text": "echo .claude/settings.json-{t}",
+         "braced_project_dir": "echo ${{CLAUDE_PROJECT_DIR}}-{t}"}
+
+
+@pytest.mark.parametrize("phase", ["uninstall", "drop"])
+@pytest.mark.parametrize("cmd", sorted(GONLY))
+def test_HK45_dl1_g_only_entry_survives_home_project_retirement(tmp_path, cmd, phase):
+    tok = _tok(f"dl1-{cmd}-{phase}")
+    s = Shared(tmp_path, "inline", tok)
+    gtext = GONLY[cmd].format(t=tok)
+    gpkg = _mkpkg(s.w.iso.root, "pkgg", [gtext])
+    hpkg = _mkpkg(s.w.iso.root, "pkgh", [f"echo pkgh-{tok}", "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pkgh.py"])
+    s.manifest("user", [str(gpkg)])
+    r1 = s.install("user")
+    s.manifest("project", [str(hpkg)])
+    r2 = s.install("project")
+    assert r1.rc == 0 and r2.rc == 0, r1.tail() + r2.tail()
+    g_before = [c for c in _commands(s) if tok in c and "pkgh" not in c]
+    side_before = gtext in _sidecar(s) or json.dumps(gtext)[1:-1] in _sidecar(s)
+    if phase == "uninstall":
+        r = s.w.apm("uninstall", str(hpkg), cwd=s.w.home)
+    else:
+        s.manifest("project", [])
+        r = s.install("project")
+    after = _commands(s)
+    side = _sidecar(s)
+    side_after = gtext in side or json.dumps(gtext)[1:-1] in side
+    evidence(f"5645/dl1/{cmd}/{phase}", PROMISE, "gate", rc=r.rc, hang=r.hang, g_before=g_before, after=after,
+             side_before=side_before, side_after=side_after, warns=r.warns()[:3])
+    assert g_before and side_before, "setup: the -g entry or sidecar row missing\n" + r1.tail()
+    assert not r.hang and r.rc == 0, r.tail()
+    assert all(c in after for c in g_before), f"the -g-only entry was deleted: {after}\n" + r.tail()
+    assert side_after, "the -g sidecar row was deleted\n" + r.tail()
+    assert not any(f"pkgh-{tok}" in c or "pkgh.py" in c for c in after), f"pkgh left behind: {after}\n" + r.tail()
+
+
+def _flip_codex(s: Shared, scope: str) -> None:
+    m = _root(s, scope) / "apm.yml"
+    m.write_text(m.read_text().replace("targets: [claude]", "targets: [codex]"))
+
+
+@pytest.mark.parametrize("action", ["uninstall", "cleanup"])
+@pytest.mark.parametrize("flipped", ["user", "project"])
+@pytest.mark.parametrize("pkgs", ["same", "distinct"])
+def test_HK45_dl2_target_flip_without_reinstall_keeps_recorded_entries(tmp_path, pkgs, flipped, action):
+    tok = _tok(f"dl2-{pkgs}-{flipped}-{action}")
+    s = Shared(tmp_path, "inline", tok)
+    other = "project" if flipped == "user" else "user"
+    a = _mkpkg(s.w.iso.root, "pkga2", [f"echo a2-{tok}", "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pkga2.py"])
+    b = a if pkgs == "same" else _mkpkg(s.w.iso.root, "pkgb2",
+                                        [f"echo b2-{tok}", "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pkgb2.py"])
+    s.manifest(flipped, [str(a)])
+    r1 = s.install(flipped)
+    a_only = _commands(s)
+    a_side = _sidecar(s)
+    s.manifest(other, [str(b)])
+    r2 = s.install(other)
+    assert r1.rc == 0 and r2.rc == 0, r1.tail() + r2.tail()
+    both = _commands(s)
+    _flip_codex(s, flipped)
+    if action == "uninstall":
+        r = s.run(other, "uninstall", str(b))
+    else:
+        s.manifest(other, [])
+        r = s.install(other)
+    after = _commands(s)
+    missing = [c for c in a_only if c not in after]
+    evidence(f"5645/dl2/{pkgs}/{flipped}/{action}", PROMISE, "gate", rc=r.rc, hang=r.hang, a_only=a_only,
+             both=both, after=after, missing=missing, a_side_rows=a_side.count("_apm_source"),
+             side_after_rows=_sidecar(s).count("_apm_source"), warns=r.warns()[:3])
+    assert a_only, "setup: the first scope deployed nothing\n" + r1.tail()
+    assert not r.hang, r.tail()
+    assert not missing, (f"{flipped}'s still-recorded claude entries were deleted by the {other} {action}: "
+                         f"{missing}\n" + r.tail())
