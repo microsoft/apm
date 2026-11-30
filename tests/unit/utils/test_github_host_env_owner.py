@@ -262,3 +262,52 @@ def test_host_port_credential_routing_matches_v0_39_2(strict: str) -> None:
         "github.com:None": not strict,
         "acme.ghe.com:None": not strict,
     }
+
+
+@pytest.mark.parametrize("spelling", ["Lifecycle.GHE.com", "lifecycle.ghe.com."])
+def test_lock_written_with_an_older_host_spelling_loads_canonical(spelling: str) -> None:
+    """#5608 upgrade: lock rows and deployment owners load under the parse-time host."""
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+
+    deployed = ".agents/skills/dot-alpha/SKILL.md"
+    lock = LockFile()
+    lock.add_dependency(
+        LockedDependency(
+            repo_url="acme/dotted-host-skills",
+            host="lifecycle.ghe.com",
+            resolved_commit="a" * 40,
+            resolved_ref="v1.0.0",
+            is_virtual=True,
+            virtual_path="skills/dot-alpha",
+            deployed_files=[deployed],
+            deployed_file_hashes={deployed: "sha256:" + "b" * 64},
+        )
+    )
+    canonical = "lifecycle.ghe.com/acme/dotted-host-skills/skills/dot-alpha"
+
+    old = LockFile.from_yaml(lock.to_yaml().replace("lifecycle.ghe.com", spelling))
+
+    rows = old.get_package_dependencies()
+    assert [(row.host, row.get_unique_key()) for row in rows] == [("lifecycle.ghe.com", canonical)]
+    owners = {owner for record in old.deployment_ledger.records.values() for owner in record.owners}
+    assert owners == {canonical}
+    assert DeploymentLedgerCodec.owner_reference_violations(old) == ()
+
+
+@pytest.mark.parametrize(
+    ("key", "canonical"),
+    [
+        ("Corp.GHE.com/org/repo", "corp.ghe.com/org/repo"),
+        ("ghes.example.com.:8443/org/repo/skills/x", "ghes.example.com:8443/org/repo/skills/x"),
+        ("org/repo", "org/repo"),
+        ("org/repo/skills/x", "org/repo/skills/x"),
+        ("./packages/My.Pkg", "./packages/My.Pkg"),
+        ("local:Packages/x", "local:Packages/x"),
+        (".", "."),
+    ],
+)
+def test_canonical_dependency_key_rewrites_only_the_host_segment(key: str, canonical: str) -> None:
+    from apm_cli.models.dependency.identity import canonical_dependency_key
+
+    assert canonical_dependency_key(key) == canonical

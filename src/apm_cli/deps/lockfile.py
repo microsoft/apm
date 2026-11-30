@@ -24,9 +24,11 @@ from ..core.host_providers import accepted_host_types
 from ..models.apm_package import DependencyReference
 from ..models.dependency.identity import (
     build_port_blind_dependency_key,
+    canonical_dependency_key,
     is_case_insensitive_package_identity,
     normalize_package_repo_url,
 )
+from ..models.dependency.manifest_host import dependency_host
 from ..models.dependency.object_fields import parse_alias_override
 from ..models.dependency.reference import (
     build_canonical_dependency_string,
@@ -782,7 +784,7 @@ class LockedDependency:
             repo_url=data["repo_url"],
             materialization_repo_url=data.get("materialization_repo_url"),
             alias=data.get("alias"),
-            host=data.get("host"),
+            host=dependency_host(data.get("host")),
             host_type=host_type,
             port=port,
             registry_prefix=data.get("registry_prefix"),
@@ -798,7 +800,9 @@ class LockedDependency:
             deployed_file_hashes=dict(data.get("deployed_file_hashes") or {}),
             source=data.get("source"),
             local_path=data.get("local_path"),
-            declaring_parent=data.get("declaring_parent"),
+            declaring_parent=canonical_dependency_key(data["declaring_parent"])
+            if data.get("declaring_parent")
+            else data.get("declaring_parent"),
             anchored_local_path=data.get("anchored_local_path"),
             content_hash=data.get("content_hash"),
             is_dev=data.get("is_dev", False),
