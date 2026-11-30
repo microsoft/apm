@@ -127,6 +127,9 @@ class Contribution:
     env: Mapping[str, str] = field(default_factory=dict)
     deps: tuple[str | Mapping[str, object], ...] = ()
     given: tuple[tuple[str, ...], ...] = ()  # argv after "apm", run with scope flags
+    # Env overrides for the given steps only (e.g. the host variable spelled
+    # bare): ENV applies to the measured command, not to the setup.
+    given_env: Mapping[str, str] = field(default_factory=dict)
     when_args: tuple[str, ...] = ()  # extra argv of the measured command (e.g. uninstall NAME)
     arrange: Callable[[AxContext], None] | None = None  # after given, before the snapshot
     arm: Callable[[AxContext], None] | None = None  # fault on, right before the measured command
@@ -355,9 +358,12 @@ def execute(
     for name in CI_MARKERS:
         ctx.env.pop(name, None)
     write_manifest(ctx, [dep for _, c in parts for dep in c.deps])
+    setup_env = dict(ctx.env)
+    for _, contribution in parts:
+        setup_env.update(contribution.given_env)
     for _, contribution in parts:
         for argv in contribution.given:
-            result = run_apm(ctx, (*argv, *ctx.scope_flags))
+            result = run_apm(ctx, (*argv, *ctx.scope_flags), setup_env)
             if result.returncode != 0:
                 outcome.status = "FAIL"
                 outcome.problems.append(
