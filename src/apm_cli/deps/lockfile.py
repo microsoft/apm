@@ -293,17 +293,28 @@ def ensure_lockfile_writable(path: Path) -> None:
     """Raise when this CLI must not write *path*.
 
     Single owner of lockfile writability: never write through a symlinked
-    lockfile (:class:`LockfileSymlinkError`), and never overwrite a lockfile
+    lockfile (:class:`LockfileSymlinkError`) except a ``-g`` link the user owns,
+    written at its regular-file target (#5578), and never overwrite a lockfile
     whose format this APM cannot read or verify
     (:class:`~apm_cli.deps.lockfile_generator.LockfileGeneratorError`, #5549).
     :meth:`LockFile.write` enforces it, and commands that will rewrite the
     lockfile call it before any other project write so a refusal is atomic.
     """
-    if path.is_symlink():
+    if path.is_symlink() and not _user_link_written_through(path):
         raise LockfileSymlinkError(path)
     from .lockfile_generator import assert_writable
 
     assert_writable(path, action="rewrite", before_mutation=False)
+
+
+def _user_link_written_through(path: Path) -> bool:
+    """Whether a -g write lands at this user-owned link's regular-file target (#5578)."""
+    from ..utils.atomic_io import publish_target
+
+    try:
+        return publish_target(path) != path
+    except OSError:
+        return False
 
 
 def refuse_lockfile_before_mutation(

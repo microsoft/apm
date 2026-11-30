@@ -75,9 +75,12 @@ def publish_target(path: Path) -> Path:
     """
     if not path.is_symlink():
         return path
-    from apm_cli.utils.path_security import user_link_policy_active
+    from apm_cli.utils.path_security import followed_user_link, user_link_policy_active
 
-    if not user_link_policy_active() or not _user_owned_home_link(path):
+    if not user_link_policy_active():
+        return path
+    # A relocated harness root (CLAUDE_CONFIG_DIR outside HOME) is followed too.
+    if not (followed_user_link(path) or _user_owned_home_link(path)):
         return path
     resolved = Path(os.path.realpath(path))
     if not resolved.is_file() or resolved.is_symlink():
