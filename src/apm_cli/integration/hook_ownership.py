@@ -38,7 +38,9 @@ def read_hook_object(path: Path, *, regular_only: bool = False) -> dict[str, Any
     """
     # Always through the safe opener: no exists-then-read window (#5328).
     try:
-        opened = open_regular_file(path) if regular_only else open_regular_file(path, follow_links=True)
+        opened = (
+            open_regular_file(path) if regular_only else open_regular_file(path, follow_links=True)
+        )
         with opened as handle:
             text = handle.read().decode("utf-8")
     except FileNotFoundError:
