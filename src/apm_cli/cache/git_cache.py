@@ -1326,8 +1326,10 @@ class GitCache:
         if not self._bare_trusted(bare_dir, url=url, env=env):
             return False
         git_exe = get_git_executable()
+        # Offline: a partial bare would otherwise fetch a missing commit from its
+        # promisor origin outside the credential fence; the caller fetches it.
         subprocess_env = git_subprocess_env(env)
-        subprocess_env = cached_repo_env(subprocess_env)
+        subprocess_env = cached_repo_env(subprocess_env, offline=True)
         try:
             result = run_git_text(
                 [git_exe, *_safe_git_args(), "--git-dir", str(bare_dir), "cat-file", "-t", sha],
@@ -1392,10 +1394,8 @@ class GitCache:
 
     def _recall_move(self, bare_dir: Path, url: str) -> None:
         """Remember a same-origin move an earlier run recorded in *bare_dir*."""
-        from ..utils.git_credential_origin import _origin
-
         moved = _recorded_move(bare_dir)
-        if moved and _origin(moved) == _origin(url):
+        if moved:
             self._moved.setdefault(url, moved)
 
     def _clone_moved_once(self, clone, url: str, staged: Path, env) -> None:
@@ -1412,7 +1412,7 @@ class GitCache:
         if cloned == url:
             return
         self._moved[url] = cloned
-        (staged / _MOVED_ORIGIN_FILE).write_text(cloned, encoding="utf-8")
+        (staged / _MOVED_ORIGIN_FILE).write_text(f"{url}\n{cloned}", encoding="utf-8")
         run_git_text(
             [
                 get_git_executable(),
@@ -1657,14 +1657,21 @@ class GitCache:
 
 
 def _recorded_move(bare_dir: Path) -> str | None:
-    """The same-origin URL recorded in *bare_dir* by a moved clone, if any."""
+    """The moved URL a clone recorded in *bare_dir*: on the same origin as an
+    original URL that keys to the bare's shard, else ``None``."""
+    from ..utils.git_credential_origin import _origin
+
     record = bare_dir / _MOVED_ORIGIN_FILE
     if record.is_symlink() or not record.is_file():
         return None
     try:
-        return record.read_text(encoding="utf-8").strip() or None
+        original, _sep, moved = record.read_text(encoding="utf-8").strip().partition("\n")
     except (OSError, UnicodeDecodeError):
         return None
+    shard = bare_dir.name.removesuffix(_PARTIAL_BARE_SUFFIX)
+    if moved and _names_shard(shard)(original) and _origin(moved) == _origin(original):
+        return moved
+    return None
 
 
 def _names_shard(shard: str):
