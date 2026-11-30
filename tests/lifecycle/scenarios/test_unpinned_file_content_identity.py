@@ -273,3 +273,37 @@ def test_branch_moving_after_ls_remote_resolution_installs_the_locked_commit(
     ).stdout
     assert (world.project / DEPLOYED).read_bytes() != blob_b
     _assert_content_matches_lock(world, repo)
+
+
+def test_unresolved_default_branch_exits_without_a_fetch_or_a_lock_row(lifecycle_world) -> None:
+    """D1: the commits API answers 403 (no throttle, no credential to escalate to), so the
+    default branch resolves to no commit. The file is never fetched by branch name: the
+    install exits non-zero naming the dependency and writes no lock row for it."""
+    world = lifecycle_world
+    _Repo(world)
+    _project(world, f"{SLUG}/{FILE}")
+    for name in ("GITHUB_APM_PAT", "GITHUB_TOKEN", "GH_TOKEN"):
+        world.env.pop(name, None)
+    world.services.script(
+        API_HOST,
+        f"/repos/{SLUG}/commits",
+        403,
+        {"Content-Type": "application/json"},
+        b'{"message": "Resource not accessible"}',
+    )
+
+    result = driver.run(world, "install --target copilot")
+
+    assert result.returncode != 0, _out(result)
+    assert FILE.rsplit("/", 1)[-1] in _out(result) or SLUG in _out(result), _out(result)
+    assert not (world.project / DEPLOYED).exists()
+    lock = world.project / "apm.lock.yaml"
+    data = yaml.safe_load(lock.read_text(encoding="utf-8")) if lock.exists() else {}
+    rows = (data or {}).get("dependencies") or []
+    assert not [r for r in rows if r.get("virtual_path") == FILE], rows
+    fetched = [
+        e
+        for e in world.services.egress_log()
+        if e["host"] == RAW_HOST and FILE.rsplit("/", 1)[-1] in unquote(e["path"])
+    ]
+    assert fetched == [], fetched

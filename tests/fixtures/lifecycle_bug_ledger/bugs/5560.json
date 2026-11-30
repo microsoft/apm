@@ -14,6 +14,8 @@
     "tests/unit/deps/test_github_downloader_single_file_sha.py::TestUnpinnedResolvesTheDefaultBranch::test_rest_path_resolves_head",
     "tests/unit/deps/test_github_downloader_single_file_sha.py::TestUnpinnedResolvesTheDefaultBranch::test_ls_remote_fallback_resolves_the_head_symref",
     "tests/unit/deps/test_github_downloader_single_file_sha.py::TestUnpinnedResolvesTheDefaultBranch::test_unpinned_validation_probes_the_default_branch",
-    "tests/integration/test_anonymous_ref_listing_head_parity.py::test_head_listing_is_byte_identical_to_git_ls_remote_symref"
+    "tests/integration/test_anonymous_ref_listing_head_parity.py::test_head_listing_is_byte_identical_to_git_ls_remote_symref",
+    "tests/unit/deps/test_github_downloader_single_file_sha.py::TestArtifactoryUnpinnedResolution::test_explicit_route_names_its_branch_assumption",
+    "tests/unit/deps/test_github_downloader_single_file_sha.py::TestArtifactoryUnpinnedResolution::test_proxy_route_fetches_the_resolved_default_branch_commit"
   ]
 }

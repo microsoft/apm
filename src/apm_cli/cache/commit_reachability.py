@@ -756,6 +756,53 @@ def admit_and_resolve(downloader, dep_ref):
 
 # The branch an unpinned Artifactory route serves: it has no Git HEAD to read (#5560).
 UNPINNED_ROUTE_BRANCH = "main"
+_ASSUMED_BRANCH_LOCK = threading.Lock()
+
+
+def _full_commit(sha) -> str | None:
+    if isinstance(sha, str) and len(sha) in (40, 64) and _COMMIT_RE.match(sha.lower()):
+        return sha.lower()
+    return None
+
+
+def unpinned_route_ref(downloader, dep_ref) -> tuple[str, str | None]:
+    """``(fetch_ref, commit)`` of an unpinned Artifactory route.
+
+    The default branch resolves through the same owner as every other host
+    (``HEAD``). Only when it cannot answer (an Artifactory route has no Git
+    origin; the named lockfile exclusion) is the route's branch assumed, and
+    the assumption is named with a warning, once per dependency.
+    """
+    commit = _full_commit(downloader._resolve_commit_sha_for_ref(dep_ref, "HEAD"))
+    if commit:
+        return commit, commit
+    key = str(dep_ref)
+    with _ASSUMED_BRANCH_LOCK:
+        # Once per dependency and run: validation and download share the downloader.
+        warned = downloader.__dict__.setdefault("_assumed_branch_warned", set())
+        first = key not in warned
+        warned.add(key)
+    if first:
+        from ..utils.console import _rich_warning
+
+        _rich_warning(
+            f"{key}: Artifactory does not report the default branch; assuming "
+            f"'{UNPINNED_ROUTE_BRANCH}'. Pin a ref (#<branch>) to choose it.",
+            symbol="warning",
+        )
+    return UNPINNED_ROUTE_BRANCH, None
+
+
+def _unresolved_commit(downloader, dep_ref, ref: str) -> CommitNotReachableError:
+    """D1: a ref that resolves to no commit is never fetched by name, nor locked."""
+    from ..deps.git_reference_resolver import throttle_repository_key
+
+    unresolved = getattr(downloader, "unresolved_commit_repositories", None)
+    remedy = (unresolved() if callable(unresolved) else {}).get(throttle_repository_key(dep_ref))
+    return CommitNotReachableError(
+        f"Could not resolve {ref!r} of {dep_ref} to a commit, so it cannot be locked: "
+        + (remedy or "check that the repository exists and is readable, or pin a commit")
+    )
 
 
 def by_name_route(downloader, dep_ref) -> bool:
@@ -777,8 +824,9 @@ def admit_ref_commit(downloader, dep_ref, ref: str) -> tuple[str, str | None]:
     An undeclared ref (the origin's default branch, ``HEAD``) and an Azure
     DevOps branch or tag name are fetched by the commit they resolve to, so a
     branch that moves before the fetch cannot install other bytes than the
-    recorded commit (#5583); they are fetched by name only when they resolve
-    to no commit. An Artifactory route (no Git origin) keeps fetching by name.
+    recorded commit (#5583); one that resolves to no commit is refused, never
+    fetched by name (D1). An unpinned Artifactory route resolves the same way
+    and names its branch assumption when it cannot (:func:`unpinned_route_ref`).
 
     Raises:
         CommitNotReachableError: The ref names no origin branch or tag, its
@@ -789,14 +837,14 @@ def admit_ref_commit(downloader, dep_ref, ref: str) -> tuple[str, str | None]:
 
     full = len(ref) in (40, 64) and bool(_COMMIT_RE.match(ref))
     if by_name_route(downloader, dep_ref):
-        # No Git origin to read HEAD from: the route's branch name, as before.
-        name = ref if dep_ref.reference else UNPINNED_ROUTE_BRANCH
-        return name, downloader._resolve_commit_sha_for_ref(dep_ref, name)
+        if not dep_ref.reference:
+            return unpinned_route_ref(downloader, dep_ref)
+        return ref, downloader._resolve_commit_sha_for_ref(dep_ref, ref)
     if not dep_ref.reference or (dep_ref.is_azure_devops() and not full):
-        sha = downloader._resolve_commit_sha_for_ref(dep_ref, ref)
-        if isinstance(sha, str) and len(sha) in (40, 64) and _COMMIT_RE.match(sha.lower()):
-            return sha.lower(), sha.lower()
-        return ref, sha
+        commit = _full_commit(downloader._resolve_commit_sha_for_ref(dep_ref, ref))
+        if commit is None:
+            raise _unresolved_commit(downloader, dep_ref, ref)
+        return commit, commit
     if full:
         _require_at_origin(downloader, dep_ref, ref.lower())
         return ref.lower(), ref.lower()

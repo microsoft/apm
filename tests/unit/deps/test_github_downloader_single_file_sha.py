@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from apm_cli.cache.commit_reachability import CommitNotReachableError
 from apm_cli.deps.git_file_transport import GitFileFetchResult
 from apm_cli.deps.github_downloader import GitHubPackageDownloader
 from apm_cli.deps.github_rate_limit import GitHubThrottle, GitHubThrottleError
@@ -184,27 +185,25 @@ class TestSingleFileShaResolution:
 
         assert not (tmp_path / "vpkg").exists()
 
-    def test_unresolved_default_branch_keeps_the_fallback_commit(
+    def test_unresolved_default_branch_is_refused_without_a_fetch(
         self, tmp_path: Path, downloader: GitHubPackageDownloader
     ) -> None:
-        """Control: with no resolved commit the fetch is by name and records FETCH_HEAD."""
+        """D1: a default branch that resolves to no commit is never fetched by name."""
         dep = _make_virtual_file_dep(ref=None)
-        throttle = GitHubThrottleError(GitHubThrottle(429, "http-429"), "github.com")
 
         with (
             patch.object(downloader._refs, "resolve_commit_sha_for_ref", return_value=None),
-            patch.object(downloader._strategies, "download_github_file", side_effect=throttle),
+            patch.object(downloader._strategies, "download_github_file") as fetch,
             patch.object(
-                downloader._strategies,
-                "download_github_file_via_throttle_fallback",
-                return_value=GitFileFetchResult(_file_content(), self.SHA),
+                downloader._strategies, "download_github_file_via_throttle_fallback"
             ) as fallback,
+            pytest.raises(CommitNotReachableError, match="cannot be locked"),
         ):
-            pkg_info = downloader.download_virtual_file_package(dep, tmp_path / "vpkg")
+            downloader.download_virtual_file_package(dep, tmp_path / "vpkg")
 
-        assert pkg_info.resolved_reference.resolved_commit == self.SHA
-        fallback.assert_called_once_with(dep, dep.virtual_path, "HEAD", throttle)
-        _assert_installed(tmp_path / "vpkg")
+        fetch.assert_not_called()
+        fallback.assert_not_called()
+        assert not (tmp_path / "vpkg").exists()
 
     def test_unpinned_file_is_fetched_at_its_resolved_commit(
         self, tmp_path: Path, downloader: GitHubPackageDownloader
@@ -257,39 +256,38 @@ class TestSingleFileShaResolution:
 
 
 class TestShaResolutionFallback:
-    def test_404_swallowed_resolved_commit_is_none(
-        self, tmp_path: Path, downloader: GitHubPackageDownloader
+    @pytest.mark.parametrize(
+        ("answer", "listing"),
+        [
+            (_fake_response(404, "Not Found"), 128),
+            (ConnectionError("boom"), 0),
+        ],
+        ids=["404-recorded", "unclassified-error-unrecorded"],
+    )
+    def test_no_commit_refuses_the_file_and_names_it(
+        self, tmp_path: Path, downloader: GitHubPackageDownloader, answer, listing
     ) -> None:
+        """D1: recorded or not, an unresolved default branch exits without a fetch or a row."""
         dep = _make_virtual_file_dep(ref=None)
 
         with (
             patch.object(downloader._strategies, "resilient_get") as mock_get,
             patch.object(downloader._strategies, "download_github_file") as mock_dl,
+            patch(
+                "apm_cli.utils.git_env.git_remote_refs",
+                return_value=_ls_remote("", returncode=listing or 128),
+            ),
+            pytest.raises(CommitNotReachableError) as refused,
         ):
-            mock_get.return_value = _fake_response(404, "Not Found")
-            mock_dl.return_value = _file_content()
-            pkg_info = downloader.download_virtual_file_package(dep, tmp_path / "vpkg")
+            if isinstance(answer, Exception):
+                mock_get.side_effect = answer
+            else:
+                mock_get.return_value = answer
+            downloader.download_virtual_file_package(dep, tmp_path / "vpkg")
 
-        rr = pkg_info.resolved_reference
-        assert rr is not None
-        assert rr.resolved_commit is None
-        assert rr.ref_name == "HEAD"
-
-    def test_network_exception_swallowed_resolved_commit_is_none(
-        self, tmp_path: Path, downloader: GitHubPackageDownloader
-    ) -> None:
-        dep = _make_virtual_file_dep(ref=None)
-
-        with (
-            patch.object(downloader._strategies, "resilient_get") as mock_get,
-            patch.object(downloader._strategies, "download_github_file") as mock_dl,
-        ):
-            mock_get.side_effect = ConnectionError("boom")
-            mock_dl.return_value = _file_content()
-            pkg_info = downloader.download_virtual_file_package(dep, tmp_path / "vpkg")
-
-        rr = pkg_info.resolved_reference
-        assert rr.resolved_commit is None
+        assert "owner/repo/prompts/test.prompt.md" in str(refused.value)
+        mock_dl.assert_not_called()
+        assert not (tmp_path / "vpkg").exists()
 
     def test_unexpected_body_shape_resolves_through_the_listing(
         self, tmp_path: Path, downloader: GitHubPackageDownloader
@@ -520,8 +518,72 @@ class TestUnpinnedResolvesTheDefaultBranch:
         _assert_verbose_names_head(lines)
 
 
+class TestArtifactoryUnpinnedResolution:
+    """Regent ruling (i): an unpinned Artifactory route resolves HEAD through the same
+    owner as every host, and names its branch assumption when it cannot answer."""
+
+    SHA = "1234567890abcdef1234567890abcdef12345678"
+
+    def test_explicit_route_names_its_branch_assumption(
+        self, tmp_path: Path, downloader: GitHubPackageDownloader
+    ) -> None:
+        dep = DependencyReference(
+            repo_url="owner/repo",
+            host="artifactory.example.com",
+            artifactory_prefix="api/vcs/git",
+            reference=None,
+            virtual_path="prompts/p.prompt.md",
+            is_virtual=True,
+        )
+
+        with (
+            patch.object(downloader._refs, "resolve_commit_sha_for_ref", return_value=None) as rc,
+            patch.object(
+                downloader, "_download_file_from_artifactory", return_value=_file_content()
+            ) as fetch,
+            patch("apm_cli.utils.console._rich_warning") as warn,
+        ):
+            pkg_info = downloader.download_virtual_file_package(dep, tmp_path / "vpkg")
+
+        assert rc.call_args.args[1] == "HEAD"
+        assert fetch.call_args.args[5] == "main"
+        assert pkg_info.resolved_reference.resolved_commit is None
+        warning = warn.call_args.args[0]
+        assert "does not report the default branch" in warning and "'main'" in warning
+        assert warn.call_args.kwargs["symbol"] == "warning"
+        _assert_installed(tmp_path / "vpkg")
+
+    def test_proxy_route_fetches_the_resolved_default_branch_commit(
+        self, tmp_path: Path, downloader: GitHubPackageDownloader
+    ) -> None:
+        dep = _make_virtual_file_dep(ref=None)
+
+        with (
+            patch.object(
+                downloader,
+                "_parse_artifactory_base_url",
+                return_value=("art.example.com", "api/vcs/github", "https"),
+            ),
+            patch.object(downloader, "_should_use_artifactory_proxy", return_value=True),
+            patch.object(
+                downloader._refs, "resolve_commit_sha_for_ref", return_value=self.SHA
+            ) as rc,
+            patch.object(
+                downloader, "_download_file_from_artifactory", return_value=_file_content()
+            ) as fetch,
+            patch("apm_cli.utils.console._rich_warning") as warn,
+        ):
+            pkg_info = downloader.download_virtual_file_package(dep, tmp_path / "vpkg")
+
+        assert rc.call_args.args[1] == "HEAD"
+        assert fetch.call_args.args[5] == self.SHA
+        assert pkg_info.resolved_reference.resolved_commit == self.SHA
+        warn.assert_not_called()
+        _assert_installed(tmp_path / "vpkg")
+
+
 class TestArtifactoryUnpinnedValidation:
-    """D-a(A): an unpinned Artifactory route validates the branch its download uses (main)."""
+    """An unpinned Artifactory route validates what its download fetches (the named main)."""
 
     @pytest.mark.parametrize("route", ["explicit", "proxy"])
     def test_main_only_artifactory_route_validates(
@@ -552,6 +614,8 @@ class TestArtifactoryUnpinnedValidation:
                 return_value=("art.example.com", "api/vcs/github", "https"),
             ),
             patch.object(downloader, "_should_use_artifactory_proxy", return_value=True),
+            patch.object(downloader._refs, "resolve_commit_sha_for_ref", return_value=None),
+            patch("apm_cli.utils.console._rich_warning"),
             patch.object(downloader, "download_raw_file", side_effect=serve),
         ):
             assert downloader.validate_virtual_package_exists(dep, verbose_callback=lines.append)
