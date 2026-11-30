@@ -55,7 +55,13 @@ from ..utils.github_host import (
     is_github_hostname,
 )
 from .git_lazy import git_command_error, loaded_git_module, new_git_command_error
-from .git_remote_ops import exact_branch_or_tag_sha, validate_ls_remote_tag_output
+from .git_remote_ops import (
+    HEAD_LISTING_PATTERNS,
+    RefListing,
+    default_branch_commit,
+    exact_branch_or_tag_sha,
+    validate_ls_remote_tag_output,
+)
 from .github_rate_limit import (
     CommitResolutionThrottledError,
     GitHubThrottleError,
@@ -139,17 +145,16 @@ def throttle_repository_key(dep_ref: DependencyReference) -> tuple[str, str]:
     return host, str(repo).removesuffix(".git")
 
 
-def _throttle_fallback_names(ref: str, *, declared: bool) -> tuple[str, ...]:
+def _throttle_fallback_names(ref: str) -> tuple[str, ...]:
     """Listing names that answer the commits-API query *ref* (``heads/x`` -> ``refs/heads/x``).
 
-    An undeclared ref is the default branch, which the file download reaches
-    as ``main`` then ``master``; the listing mirrors that order.
+    ``HEAD`` (an undeclared ref) is the origin's default branch (#5560).
     """
+    if ref == "HEAD":
+        return ("HEAD",)
     for namespace in ("heads", "tags"):
         if ref.startswith(f"{namespace}/"):
             return (f"refs/{ref}",)
-    if not declared and ref in ("main", "master"):
-        return (ref, "master" if ref == "main" else "main")
     return (ref,)
 
 
@@ -270,7 +275,12 @@ def _listed_commit(dep_ref: DependencyReference, ref: str, listed: list[RemoteRe
         for remote in listed
     ]
     known = {name for _sha, name in records}
-    names = _throttle_fallback_names(ref, declared=bool(dep_ref.reference))
+    names = _throttle_fallback_names(ref)
+    if names == ("HEAD",):
+        head = getattr(listed, "default_branch_commit", None)
+        if head and re.match(r"^(?:[a-f0-9]{40}|[a-f0-9]{64})$", head):
+            return head
+        raise RuntimeError("it names no default branch (HEAD)")
     for name in names:
         wanted = {name} if name.startswith("refs/") else {f"refs/heads/{name}", f"refs/tags/{name}"}
         if not wanted & known:
@@ -312,18 +322,26 @@ class GitReferenceResolver:
 
     # -- list_remote_refs ----------------------------------------------
 
-    def list_remote_refs(self, dep_ref: DependencyReference) -> list[RemoteRef]:
+    def list_remote_refs(
+        self, dep_ref: DependencyReference, *, include_head: bool = False
+    ) -> list[RemoteRef]:
         """Enumerate remote tags and branches without cloning.
 
         Uses ``git ls-remote --tags --heads`` for all git hosts (GitHub,
         Azure DevOps, GitLab, generic). Artifactory dependencies return
         an empty list (no git repo), as do all dependencies when
-        registry-only mode (``PROXY_REGISTRY_ONLY``) is active.
+        registry-only mode (``PROXY_REGISTRY_ONLY``) is active. With
+        *include_head* the same listing also reads the ``HEAD`` symref; the
+        result's ``default_branch_commit`` is the default branch tip (#5560).
         """
-        return self._list_remote_refs(dep_ref, include_heads=True)
+        return self._list_remote_refs(dep_ref, include_heads=True, include_head=include_head)
 
     def list_remote_refs_reusing(
-        self, dep_ref: DependencyReference, attempt: tuple[str | None, object]
+        self,
+        dep_ref: DependencyReference,
+        attempt: tuple[str | None, object],
+        *,
+        include_head: bool = False,
     ) -> list[RemoteRef]:
         """Enumerate branches and tags with a prior attempt's credential state, resolving none.
 
@@ -335,7 +353,9 @@ class GitReferenceResolver:
         after a classified Git auth challenge, #3185) and every other
         transport (an ``insteadOf`` SSH rewrite) runs credential-free.
         """
-        return self._list_remote_refs(dep_ref, include_heads=True, reuse_attempt=attempt)
+        return self._list_remote_refs(
+            dep_ref, include_heads=True, reuse_attempt=attempt, include_head=include_head
+        )
 
     def list_remote_tag_refs(self, dep_ref: DependencyReference) -> list[RemoteRef]:
         """Enumerate remote tags only, preserving annotated-tag metadata."""
@@ -394,8 +414,9 @@ class GitReferenceResolver:
         *,
         include_heads: bool,
         reuse_attempt: tuple[str | None, object] | None = None,
+        include_head: bool = False,
     ) -> list[RemoteRef]:
-        """Enumerate remote tags, optionally including branch heads."""
+        """Enumerate remote tags, optionally including branch heads and the HEAD symref."""
         host = self._host
 
         if dep_ref.is_artifactory():
@@ -495,13 +516,17 @@ class GitReferenceResolver:
         _git_cls = getattr(getattr(loaded_git_module(vars(_gd)), "cmd", None), "Git", None)
         g = _git_cls() if _git_cls is not None else None
         ls_args = ("--tags", "--heads") if include_heads else ("--tags",)
+        patterns: tuple[str, ...] = ()
+        if include_head:
+            # One listing names the branches, the tags and the default branch.
+            ls_args, patterns = ("--symref",), HEAD_LISTING_PATTERNS
 
         def _run_remote(url: str, env: dict[str, str]) -> str:
             if g is not None and type(g).__module__.startswith("unittest.mock"):
-                return g.ls_remote(*ls_args, url, env=env)
+                return g.ls_remote(*ls_args, url, *patterns, env=env)
             from ..utils.git_env import git_remote_refs
 
-            result = git_remote_refs(url, env=env, options=ls_args)
+            result = git_remote_refs(url, *patterns, env=env, options=ls_args)
             if result.returncode != 0:
                 # auth-delegated: try_with_fallback (or the caller's resolved
                 # context) selects this environment.
@@ -518,7 +543,7 @@ class GitReferenceResolver:
                     from .anonymous_ref_listing import list_refs_authenticated
 
                     listed = list_refs_authenticated(
-                        remote_url, include_heads=include_heads, env=ls_env
+                        remote_url, include_heads=include_heads, env=ls_env, head=include_head
                     )
                     if listed is not None:
                         return ("ok", listed)
@@ -548,7 +573,7 @@ class GitReferenceResolver:
                     from .anonymous_ref_listing import list_refs_anonymously
 
                     listed = list_refs_anonymously(
-                        public_url, include_heads=include_heads, env=git_env
+                        public_url, include_heads=include_heads, env=git_env, head=include_head
                     )
                     if listed is not None:
                         return ("ok", listed)
@@ -596,6 +621,8 @@ class GitReferenceResolver:
             if not include_heads:
                 validate_ls_remote_tag_output(outcome[1])
             refs = host._parse_ls_remote_output(outcome[1])
+            if include_head:
+                return RefListing(host._sort_remote_refs(refs), default_branch_commit(outcome[1]))
             return host._sort_remote_refs(refs)
         if reuse_attempt is not None:
             # No auth diagnostics: building them may resolve a credential.
@@ -922,9 +949,9 @@ class GitReferenceResolver:
             if cached is not None:
                 return cached
             listed = (
-                self.list_remote_refs(dep_ref)
+                self.list_remote_refs(dep_ref, include_head=True)
                 if attempt is None
-                else self.list_remote_refs_reusing(dep_ref, attempt)
+                else self.list_remote_refs_reusing(dep_ref, attempt, include_head=True)
             )
             listings[key] = listed
             return listed

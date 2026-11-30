@@ -375,6 +375,121 @@ class TestAdoUnpinnedFileByCommit:
         auth.resolve.assert_not_called()
 
 
+_HOST_SPECS = {
+    "github": "owner/repo/prompts/test.prompt.md",
+    "ghe-cloud": "acme.ghe.com/owner/repo/prompts/test.prompt.md",
+    "ghes": "git.corp.example/owner/repo/prompts/test.prompt.md",
+    "gitlab": "gitlab.com/owner/repo/prompts/test.prompt.md",
+    "generic": "git.example.org/owner/repo/prompts/test.prompt.md",
+    "ado": "dev.azure.com/contoso/proj/repo/prompts/test.prompt.md",
+    "ado-declared-branch": "dev.azure.com/contoso/proj/repo/prompts/test.prompt.md#dev",
+    "ssh": {"git": "git@github.com:owner/repo.git", "path": "prompts/test.prompt.md"},
+}
+
+
+class TestFetchAtResolvedCommitOnEveryHost:
+    """X3 (#5583): every host and transport fetches the file at the commit it records."""
+
+    SHA = "89abcdef0123456789abcdef0123456789abcdef"
+
+    @pytest.mark.parametrize("spec", _HOST_SPECS.values(), ids=_HOST_SPECS.keys())
+    def test_fetch_ref_is_the_locked_commit(
+        self, tmp_path: Path, downloader: GitHubPackageDownloader, spec
+    ) -> None:
+        dep = (
+            DependencyReference.parse_from_dict(spec)
+            if isinstance(spec, dict)
+            else DependencyReference.parse(spec)
+        )
+
+        with (
+            patch.object(downloader._refs, "resolve_commit_sha_for_ref", return_value=self.SHA),
+            patch.object(downloader, "download_raw_file", return_value=_file_content()) as fetch,
+        ):
+            pkg_info = downloader.download_virtual_file_package(dep, tmp_path / "vpkg")
+
+        assert fetch.call_args.args[2] == self.SHA
+        assert pkg_info.resolved_reference.resolved_commit == self.SHA
+
+
+class TestUnpinnedResolvesTheDefaultBranch:
+    """#5560: an unpinned file resolves the origin's default branch (HEAD), not ``main``."""
+
+    SHA = "fedcba9876543210fedcba9876543210fedcba98"
+
+    @staticmethod
+    def _listing(branch: str, sha: str) -> MagicMock:
+        return _ls_remote(
+            f"ref: refs/heads/{branch}\tHEAD\n{sha}\tHEAD\n{sha}\trefs/heads/{branch}\n"
+        )
+
+    def _serve(self, branch: str):
+        def serve(_dep, _path, ref="main", **_kwargs):
+            if ref in (self.SHA, branch, "HEAD"):
+                return _file_content(branch)
+            raise RuntimeError(f"File not found at ref {ref!r}")
+
+        return serve
+
+    @pytest.mark.parametrize("branch", ["trunk", "main", "master"])
+    def test_rest_path_resolves_head(
+        self, tmp_path: Path, downloader: GitHubPackageDownloader, branch: str
+    ) -> None:
+        def commits(url, **_kwargs):
+            if url.endswith("/commits/HEAD"):
+                return _fake_response(200, self.SHA)
+            return _fake_response(404, "Not Found")
+
+        with (
+            patch.object(downloader._strategies, "resilient_get", side_effect=commits) as api,
+            patch.object(downloader._strategies, "download_github_file") as dl,
+            patch(
+                "apm_cli.utils.git_env.git_remote_refs",
+                return_value=self._listing(branch, self.SHA),
+            ),
+        ):
+            dl.side_effect = self._serve(branch)
+            pkg_info = downloader.download_virtual_file_package(
+                _make_virtual_file_dep(ref=None), tmp_path / "vpkg"
+            )
+
+        assert api.call_count == 1  # the happy path keeps one REST call
+        assert pkg_info.resolved_reference.resolved_commit == self.SHA
+        assert [c.kwargs["ref"] for c in dl.call_args_list] == [self.SHA]
+
+    @pytest.mark.parametrize("branch", ["trunk", "main", "master"])
+    def test_ls_remote_fallback_resolves_the_head_symref(
+        self, tmp_path: Path, downloader: GitHubPackageDownloader, branch: str
+    ) -> None:
+        with (
+            patch.object(downloader._strategies, "resilient_get") as api,
+            patch.object(downloader._strategies, "download_github_file") as dl,
+            patch(
+                "apm_cli.utils.git_env.git_remote_refs",
+                return_value=self._listing(branch, self.SHA),
+            ) as listing,
+        ):
+            api.return_value = _fake_response(429, "")
+            api.return_value.headers = {"Retry-After": "60"}
+            dl.side_effect = self._serve(branch)
+            pkg_info = downloader.download_virtual_file_package(
+                _make_virtual_file_dep(ref=None), tmp_path / "vpkg"
+            )
+
+        assert pkg_info.resolved_reference.resolved_commit == self.SHA
+        assert [c.kwargs["ref"] for c in dl.call_args_list] == [self.SHA]
+        assert listing.call_count == 1
+        assert "--symref" in listing.call_args.kwargs["options"]
+
+    def test_unpinned_validation_probes_the_default_branch(
+        self, downloader: GitHubPackageDownloader
+    ) -> None:
+        dep = _make_virtual_file_dep(ref=None)
+
+        with patch.object(downloader, "download_raw_file", side_effect=self._serve("trunk")):
+            assert downloader.validate_virtual_package_exists(dep) is True
+
+
 class TestDeclaredRefAdmission:
     SHA = "0123456789abcdef0123456789abcdef01234567"
 

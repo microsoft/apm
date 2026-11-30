@@ -1070,8 +1070,8 @@ class GitHubPackageDownloader:
                 f"Must end with one of: {', '.join(DependencyReference.VIRTUAL_FILE_EXTENSIONS)}"
             )
 
-        # Determine the ref to use
-        ref = dep_ref.reference or "main"
+        # No declared ref: the origin's default branch (HEAD), never a guessed name (#5560).
+        ref = dep_ref.reference or "HEAD"
 
         # Resolve and admit the commit BEFORE the file download. A ref is
         # fetched by its resolved commit, never by name (#5583), and the commit

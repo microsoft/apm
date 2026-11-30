@@ -1,15 +1,18 @@
-"""An unpinned file installs the bytes of the commit its lock row records (#5583).
+"""An unpinned file installs its default branch at the commit its lock records (#5560, #5583).
 
 PROMISE: P-LAW-source.ref_cache_coherent -- sharpened per PROMISE-GAPS-0393
 section 3 (content_matches_resolved_commit): the deployed bytes equal the blob
 at the lock row's ``resolved_commit``, even when the branch moves between the
 commit resolution and the content fetch.
+PROMISE (proposed, PROMISE-GAPS-0393 section 3): P-LAW-reference.unpinned_uses_remote_default
+(#5560) -- an unpinned dependency resolves the origin's default
+branch (its HEAD), not a guessed ``main``.
 PROMISE: P-INV-I3 -- ``audit --ci`` and ``install --frozen`` agree on that lock.
 
 CELL: OP=install then audit --ci + install --frozen SRC=git(github.com,
 anonymous) REF=unpinned|pinned(control) PRIM=virtual-file
 RESOLVE=commits-API|ls-remote(commits API throttled) REFMOVE=advance-between-
-resolve-and-fetch. The world serves github.com, api.github.com and
+resolve-and-fetch | DEFAULT=trunk (no main, no master). The world serves github.com, api.github.com and
 raw.githubusercontent.com from one local bare repository. The first raw request
 for the file advances the default branch (commit B) and then passes through,
 so a fetch by branch name returns B's bytes while the lock records A.
@@ -50,6 +53,16 @@ class _Repo:
         self.first = self.factory.commit(self.repository, message="A").sha
         self.head = self.first
         serve_repository(world, SLUG, self.repository.origin)
+
+    def rename_default_branch(self, branch: str) -> None:
+        """Serve the history under *branch* only, with the origin's HEAD naming it."""
+        origin = str(self.repository.origin)
+        for args in (
+            ("update-ref", f"refs/heads/{branch}", self.first),
+            ("symbolic-ref", "HEAD", f"refs/heads/{branch}"),
+            ("update-ref", "-d", "refs/heads/main"),
+        ):
+            subprocess.run(["git", "--git-dir", origin, *args], check=True, capture_output=True)
 
     def advance(self) -> str:
         (self.repository.worktree / FILE).write_text(RULE.format("B"), encoding="ascii")
@@ -127,6 +140,21 @@ def test_pinned_file_control_installs_its_pinned_commit(lifecycle_world) -> None
     repo = _Repo(world)
     _project(world, f"{SLUG}/{FILE}#{repo.first}")
     _advance_on_first_fetch(world, repo)
+
+    result = driver.run(world, "install --target copilot")
+
+    assert result.returncode == 0, _out(result)
+    _assert_content_matches_lock(world, repo)
+
+
+@pytest.mark.parametrize("resolve", ["commits-api", "ls-remote"])
+def test_unpinned_file_resolves_a_trunk_default_branch(lifecycle_world, resolve) -> None:
+    world = lifecycle_world
+    repo = _Repo(world)
+    repo.rename_default_branch("trunk")
+    _project(world, f"{SLUG}/{FILE}")
+    if resolve == "ls-remote":
+        world.services.script(API_HOST, f"/repos/{SLUG}/commits", 429)
 
     result = driver.run(world, "install --target copilot")
 
