@@ -54,7 +54,9 @@ def project_hook_config(root: Path | None, json_path: Path) -> bool:
     """
     if root is None or json_path.parent == root or not json_path.is_relative_to(root):
         return False
-    return root.resolve() != Path.home().resolve()
+    # User scope deploys under Path.home() verbatim (scope.get_deploy_root): a
+    # lexical test keeps this off the install fast path's realpath budget.
+    return root != Path.home()
 
 
 def user_link_target(json_path: Path, root: Path | None) -> Path:
