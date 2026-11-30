@@ -2,5 +2,5 @@
   "id": "transaction.failed_command_preserves_state",
   "phase": 1,
   "oracle_tier": "open-world",
-  "law": "A command that fails before commit preserves all durable project and user state."
+  "law": "A command that fails or is refused at any phase, including lock build and uninstall cleanup, preserves apm.yml, the lockfile and deployed files, and all other durable project and user state."
 }

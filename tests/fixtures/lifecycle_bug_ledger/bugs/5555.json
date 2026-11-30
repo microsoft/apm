@@ -7,7 +7,8 @@
   ],
   "properties": [
     "routing.authorized_targets_only",
-    "filesystem.open_world_observation"
+    "filesystem.open_world_observation",
+    "selection.named_install_scoped"
   ],
   "regression_tests": [
     "tests/integration/test_mcp_dependency_targets_lifecycle.py::test_a_named_install_configures_only_the_named_package_servers"
