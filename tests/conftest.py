@@ -43,6 +43,10 @@ def valid_hook_package(tmp_path: Path) -> Path:
 
 
 _TMP_HOME = Path(tempfile.mkdtemp(prefix="apm-test-home-"))
+# Taken before HOME is repointed below: the real home the session must not change (#5594).
+from tests.utils.real_home_guard import RealHomeGuard, real_home  # noqa: E402
+
+_REAL_HOME = real_home()
 
 
 def _ensure_home_env(home: Path) -> None:
@@ -503,6 +507,7 @@ def pytest_testnodedown(node, error) -> None:
 
 
 _KNOWN_CELLS_PLUGIN = "apm-known-cells"
+_REAL_HOME_GUARD_PLUGIN = "apm-real-home-guard"
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -511,4 +516,6 @@ def pytest_configure(config: pytest.Config) -> None:
 
     if not config.pluginmanager.has_plugin(_KNOWN_CELLS_PLUGIN):
         config.pluginmanager.register(known, _KNOWN_CELLS_PLUGIN)
+    if not config.pluginmanager.has_plugin(_REAL_HOME_GUARD_PLUGIN):
+        config.pluginmanager.register(RealHomeGuard(_REAL_HOME), _REAL_HOME_GUARD_PLUGIN)
     _credential_helpers.register(config)
