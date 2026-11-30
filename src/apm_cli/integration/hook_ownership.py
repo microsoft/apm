@@ -77,6 +77,13 @@ def project_hook_config(root: Path | None, json_path: Path, *, user_scope: bool)
     return not user_scope and root is not None and json_path.is_relative_to(root)
 
 
+def _user_deploy_root() -> Path:
+    """The user-scope deploy root a refusal names a path from (core/scope.py owns it)."""
+    from apm_cli.core.scope import InstallScope, get_deploy_root
+
+    return get_deploy_root(InstallScope.USER)
+
+
 def user_link_target(json_path: Path, root: Path | None, *, user_scope: bool) -> Path:
     """At user scope, the file a linked merged hook config points at (#5541).
 
@@ -93,8 +100,10 @@ def user_link_target(json_path: Path, root: Path | None, *, user_scope: bool) ->
             if not os.path.isfile(json_path):
                 # The file-type verdict comes first (R125): a FIFO, socket,
                 # device or directory is refused for what it is (#5561).
+                # Named from the deploy root, as the user spells it (R81).
+                shown_from = root if root is not None else _user_deploy_root()
                 raise PathTraversalError(
-                    special_hook_config_refusal(json_path, json_path.parent.parent, user_scope=True)
+                    special_hook_config_refusal(json_path, shown_from, user_scope=True)
                 )
             raise foreign_link_refusal(json_path)
         return json_path
@@ -218,7 +227,9 @@ def merge_config_target(json_path: Path, *, user_scope: bool) -> Path:
         if os.path.lexists(json_path) and not json_path.is_file():
             raise PathTraversalError(
                 special_hook_config_refusal(
-                    json_path, json_path.parent.parent, user_scope=user_scope
+                    json_path,
+                    _user_deploy_root() if user_scope else json_path.parent.parent,
+                    user_scope=user_scope,
                 )
             )
         return json_path
