@@ -428,8 +428,13 @@ def test_home_root_local_hook_is_deployed_once_by_project_scope(
 def test_home_root_local_hook_survives_the_other_scopes_uninstall(
     tmp_path: Path, apm_binary_path: Path, retiring: str
 ) -> None:
-    """#5646: uninstall in one scope removes its own package only; the project's
-    root-local entry stays exactly one, in project form."""
+    """#5646: uninstall in one scope removes only that scope's entries.
+
+    A -g uninstall leaves the project's root-local entry byte-identical. A project
+    uninstall re-integrates its remaining dependencies, not its root-local content,
+    so the next `apm install` restores that entry; neither command ever leaves a
+    user-form copy of it, and the other scope's package entry stays.
+    """
     shared = SharedWorld(tmp_path, apm_binary_path)
     marker = "home-only"
     _home_root_local_hook(shared, marker)
@@ -445,6 +450,55 @@ def test_home_root_local_hook_survives_the_other_scopes_uninstall(
     result = shared.apm(*args)
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert shared.entries(marker) == entries, "the project's root-local entry changed"
     assert shared.entries(kept) == kept_entries, "the other scope's package entry changed"
     assert shared.entries(package.name) == []
+    if retiring == "user":
+        assert shared.entries(marker) == entries, "the project's root-local entry changed"
+        return
+    assert all(entry == entries[0] for entry in shared.entries(marker)), shared.entries(marker)
+    restored = shared.apm("install")
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    assert shared.entries(marker) == entries, "exactly the project's entry is restored"
+
+
+def test_upgrade_retires_the_user_scope_copy_of_a_home_root_local_hook(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5646 upgrade: v0.39.2 `-g` had replaced the HOME project's root-local entry with
+    its own user-form copy and recorded the script in the user lock. The upgraded `-g`
+    retires that copy and its lock row; the `apm install` its [i] line names restores
+    exactly one entry, in project form (I1)."""
+    from apm_cli.utils.yaml_io import load_yaml
+
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    marker = "home-only"
+    _home_root_local_hook(shared, marker)
+    shared.install("project-first")
+    (entry,) = shared.entries(marker)
+    script = next(shared.home.joinpath(".claude").rglob(f"{marker}.sh"))
+    # The v0.39.2 state: the shared config and sidecar hold -g's form; the user lock claims it.
+    for path in (shared.config, shared.sidecar):
+        path.write_text(
+            path.read_text(encoding="utf-8").replace("${CLAUDE_PROJECT_DIR}", "$HOME"),
+            encoding="utf-8",
+        )
+    assert "CLAUDE_PROJECT_DIR" not in json.dumps(shared.entries(marker)), shared.entries(marker)
+    user_lock = shared.user_dir / "apm.lock.yaml"
+    data = load_yaml(user_lock)
+    project_rows = load_yaml(shared.home / "apm.lock.yaml")["local_deployed_files"]
+    data["local_deployed_files"] = sorted({*data.get("local_deployed_files", []), *project_rows})
+    dump_yaml(data, user_lock)
+
+    upgraded = shared.apm("install", "-g")
+
+    output = " ".join((upgraded.stdout + upgraded.stderr).split())
+    assert upgraded.returncode == 0, output
+    assert shared.entries(marker) == [], "the -g copy of the project's hook was kept"
+    assert marker not in user_lock.read_text(encoding="utf-8"), "the user lock still claims it"
+    assert script.is_file(), "a script the project lock records was deleted"
+    assert output.count(_HOME_NOTE) == 1, output
+
+    restored = shared.apm("install")  # the [i] line's hint
+
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    assert shared.entries(marker) == [entry], shared.entries(marker)

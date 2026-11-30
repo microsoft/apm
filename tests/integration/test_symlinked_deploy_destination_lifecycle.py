@@ -147,3 +147,31 @@ def test_install_g_writes_through_a_skills_link_the_user_owns(
     assert link.is_symlink() and os.readlink(link) == target
     assert (outside / "demo" / "SKILL.md").is_file(), text
     assert "skills/demo/SKILL.md" in world.claims(), text
+
+
+@pytest.mark.lifecycle_smoke
+def test_install_g_refuses_a_nested_skills_link_another_user_owns(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R117 negative control for the nested-chain anchor (#5648): skills -> an owned
+    directory whose inner link another user owns is refused, named, nothing written."""
+    world, outside = _user(tmp_path, apm_binary_path, "outside")
+    foreign = world.root / "foreign-demo"
+    foreign.mkdir()
+    inner = outside / "demo"
+    inner.symlink_to(foreign, target_is_directory=True)
+    spelled = world.home / "skills" / "demo"
+    world.env["APM_TEST_FOREIGN_OWNED"] = os.pathsep.join(
+        sorted({str(spelled), str(inner), str(foreign), str(foreign.resolve())})
+    )
+    pointer, before = os.readlink(inner), world.state()
+
+    result = world.install()
+    text = _squeezed(result)
+
+    assert result.returncode == 1, text
+    assert "Traceback" not in text and "This is a bug" not in text, text
+    assert "skills/demo" in text, text
+    assert inner.is_symlink() and os.readlink(inner) == pointer
+    assert not any(foreign.iterdir()), "wrote through a foreign link"
+    assert world.state() == before, text

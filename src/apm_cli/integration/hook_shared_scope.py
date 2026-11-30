@@ -299,3 +299,15 @@ def refuse_unreadable_shared_lockfile(project_root: Path, logger, *, user_scope:
             f"cannot be told apart; nothing was changed. {remedy.sentence()}"
         )
     return bool(named)
+
+
+def retire_user_scope_root_local(project_root: Path, targets):
+    """Retire ``-g``'s own renderings of the HOME project's ``~/.apm/`` hooks (#5646).
+
+    The markers are the HOME project's root-local ones; :func:`retirement_keep`
+    keeps every entry in the project's form, so only the user-form copy goes.
+    """
+    from apm_cli.integration.hook_integrator import HookIntegrator
+
+    markers = frozenset(_root_local_markers(Path.home()))
+    return HookIntegrator()._retire_source_markers(project_root, targets, markers)

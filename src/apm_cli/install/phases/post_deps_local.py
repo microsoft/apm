@@ -44,6 +44,8 @@ def run(ctx: InstallContext) -> None:
 
     Mutates ``ctx.local_deployed_files`` (appends failed cleanup paths).
     """
+    # ~/.apm/ is a HOME project's .apm/: retire -g's own earlier copy (#5646).
+    _retire_user_scope_root_local(ctx)
     # Skip if there is no local content (current or previous). Root hooks that
     # only merge into shared configs still need a lockfile so that
     # `apm audit --ci` replays them (#4033).
@@ -178,3 +180,21 @@ def _dependency_claimed_paths(ctx: InstallContext) -> frozenset[str]:
     from apm_cli.core.deployment_state import DeploymentReconciler
 
     return DeploymentReconciler.current_claimed_paths(ctx.package_deployed_files)
+
+
+def _retire_user_scope_root_local(ctx: InstallContext) -> None:
+    """Remove the user-form root-local hook entries an earlier ``-g`` merged (#5646).
+
+    Before #5646 ``install -g`` deployed a HOME project's ``~/.apm/`` hooks as
+    user content. They are the project's now: the shared-scope owner keeps
+    the project's rendering and retires only ``-g``'s own form.
+    """
+    from apm_cli.core.scope import home_project_owns_root_local
+    from apm_cli.integration.hook_shared_scope import retire_user_scope_root_local
+
+    if getattr(ctx, "dry_run", False) or not home_project_owns_root_local(ctx.scope):
+        return
+    stats = retire_user_scope_root_local(ctx.project_root, ctx.targets or ())
+    if stats["errors"] and ctx.logger:
+        for path in stats["failed_paths"]:
+            ctx.logger.warning(f"Kept an earlier -g copy of ~/.apm/ hooks in {path}")
