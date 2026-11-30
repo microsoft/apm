@@ -666,9 +666,7 @@ class TestCopilotNativeOnlyUserRoot:
             "apm_cli.primitives.discovery.discover_primitives",
             return_value=primitives,
         ):
-            return compile_user_root_contexts(
-                targets, source_root, dry_run=dry_run, clean=clean
-            )
+            return compile_user_root_contexts(targets, source_root, dry_run=dry_run, clean=clean)
 
     def _legacy_copy(self, tmp_path) -> Path:
         from apm_cli.compilation.user_root_context import _generate_content
