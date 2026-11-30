@@ -131,7 +131,7 @@ def test_C51g_cross_origin_insteadof_never_carries_token(tmp_path, host_key):
     s.manifest([dep])
     res = s.run(INSTALL, default_mode="403rem0", tokens=True, auth_ok=False, api_v3_hosts=api,
                 git_hosts=(), insteadof_to_server=((prefix, repo),), env_extra=env)
-    auth_at_origin = [o for o in res.server if o.authorization_present]
+    auth_at_origin = [o for o in res.server if getattr(o, 'authorization_present', False)]
     print("EVIDENCE " + json.dumps({"cell": f"C51g-{host_key}", "exit": res.rc, "origin_requests": len(res.server),
                                     "origin_auth": len(auth_at_origin)}))
     if not res.server:

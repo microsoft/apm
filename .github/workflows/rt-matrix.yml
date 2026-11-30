@@ -65,9 +65,22 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "${{ matrix.target.sha }}"
           uv sync --frozen --extra dev
+      - name: Checkout v0.39.2 reference
+        if: contains(matrix.target.suites, 'gc') && matrix.os == 'ubuntu-latest'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: microsoft/apm
+          ref: 7c7f799310c4333c4584c18a09e2c974c465d9a4
+          path: ref
+          persist-credentials: false
+      - name: Install reference
+        if: contains(matrix.target.suites, 'gc') && matrix.os == 'ubuntu-latest'
+        working-directory: ref
+        run: uv sync --frozen --extra dev
       - name: Run cells
         env:
           RT_REPO: ${{ github.workspace }}/target
+          RT_REF_REPO: ${{ github.workspace }}/ref
           SUITES: ${{ matrix.target.suites }}
           OS_NAME: ${{ matrix.os }}
         run: |
@@ -79,7 +92,7 @@ jobs:
               # macOS lane: filesystem-sensitive cells only (case/normalization-insensitive FS, BSD chmod).
               case "$x" in 5541) files="$files test_rt5541.py"; sel="H20 or H23 or H28 or H30 or H31 or rt5544";; 5544) files="$files test_rt5544.py";; 5551) files="$files test_rt5551.py";; 5580) files="$files test_rt5580.py";; train) files="$files test_rt_train.py";; 5573) files="$files test_rt5573.py";; esac
             else
-              if [ "$x" = train ]; then files="$files test_rt_train.py"; else files="$files test_rt$x.py"; fi
+              case "$x" in [0-9]*) files="$files test_rt$x.py";; *) files="$files test_rt_$x.py";; esac
             fi
           done
           if [ -z "$files" ]; then echo "no cells for this lane" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
@@ -93,6 +106,9 @@ jobs:
           fi
           rc=$?
           set -e
+          if grep -qE "no tests ran|collected 0 items|ERROR: file or directory not found" out.log; then
+            echo "::error::no tests collected for $files"; tail -n 30 out.log; exit 1
+          fi
           {
             echo "### ${{ matrix.target.label }} @ ${{ matrix.target.sha }} (${OS_NAME})"
             echo '```'

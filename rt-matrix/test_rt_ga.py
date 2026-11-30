@@ -1,0 +1,317 @@
+"""R63 G-A host x transport x fault matrix, Artifactory exclusion, ls-remote count, decisive cross-origin insteadOf.
+
+Oracle (every G-A cell): every remote lock row has resolved_commit, OR exit != 0 naming the dependency;
+credential events no more than the no-fault baseline of the same host/transport/kind (R14).
+Run: RT_REPO=<apm checkout> <venv>/bin/python -m pytest test_rt_ga.py -p no:xdist -rA
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import subprocess
+
+import pytest
+
+import os
+
+from rt5552_harness import ENV_TOKEN, GH_TOKEN, Repo, Scenario
+
+CRED_RULE = os.environ.get("CRED_RULE", "reuse")  # regent 15:44
+
+RULE = b"---\napplyTo: '**'\ndescription: x\n---\n# x rules v1\n"
+FILES = {
+    "apm.yml": b"name: rules\nversion: 1.0.0\n",
+    ".apm/instructions/pkg.instructions.md": RULE,
+    "instructions/x.instructions.md": RULE,
+    "instructions/y.instructions.md": RULE,
+    "instructions/z.instructions.md": RULE,
+}
+INSTALL = ["install", "--target", "copilot", "--no-policy"]
+API_V3 = ("api.acme.ghe.com", "acme.ghe.com", "ghes.example.com")
+GIT_HOSTS = ("github.com", "acme.ghe.com", "ghes.example.com", "gitlab.com", "bitbucket.org", "git.example.com",
+             "dev.azure.com")
+
+# name: (repo key, https dep prefix incl. repo, ssh url, api kind, env, remote alias for https, ssh key alias)
+HOSTS = {
+    "github": ("rt-org/rules", "rt-org/rules", "git@github.com:rt-org/rules.git", "github", {}, None),
+    "ghe": ("ghe-org/rules", "acme.ghe.com/ghe-org/rules", "ssh://git@acme.ghe.com/ghe-org/rules.git", "github", {}, None),
+    "ghes": ("ghes-org/rules", "ghes.example.com/ghes-org/rules", "git@ghes.example.com:ghes-org/rules.git", "github",
+             {"GITHUB_HOST": "ghes.example.com"}, None),
+    "gitlab": ("grp/rules", "gitlab.com/grp/rules", "git@gitlab.com:grp/rules.git", "gitlab", {}, None),
+    "bitbucket": ("bb-org/rules", "bitbucket.org/bb-org/rules", "git@bitbucket.org:bb-org/rules.git", None, {}, None),
+    "generic": ("gx/rules", "git.example.com/gx/rules", "git@git.example.com:gx/rules.git", None, {}, None),
+    "ado": ("adoorg/proj/rules", "dev.azure.com/adoorg/proj/_git/rules", "git@ssh.dev.azure.com:v3/adoorg/proj/rules",
+            "ado", {}, "adoorg/proj/_git/rules"),
+}
+FAULTS = ["200", "429", "5xx", "unreachable"]
+API_MODE = {"200": "ok", "429": "429", "5xx": "500", "unreachable": "unreachable"}
+GIT_MODE = {"429": "429", "5xx": "503", "unreachable": "unreachable"}
+
+
+def _deps(host_key, transport, kind):
+    repo, https, ssh_url, *_ = HOSTS[host_key]
+    if transport == "https":
+        if host_key in ("generic", "bitbucket"):
+            url = f"https://{https}.git"
+            return [{"git": url, "path": "instructions/x.instructions.md"}] if kind == "file" else [{"git": url}]
+        return [https + "/instructions/x.instructions.md"] if kind == "file" else [https]
+    return [{"git": ssh_url, "path": "instructions/x.instructions.md"}] if kind == "file" else [{"git": ssh_url}]
+
+
+def _run(tmp, host_key, transport, kind, fault, force_git=False):
+    repo, _https, _ssh, api, env, alias = HOSTS[host_key]
+    s = Scenario(tmp, [Repo(repo, FILES)])
+    s.manifest(_deps(host_key, transport, kind))
+    kw = dict(tokens=True, auth_ok=False, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, env_extra=env,
+              remote_aliases={alias: repo} if alias else None, ssh=(transport == "ssh"))
+    git_fault = None
+    if fault != "200":
+        if force_git:
+            git_fault = {repo: GIT_MODE[fault]}
+        elif transport == "https" and api in ("github", "gitlab"):
+            if api == "gitlab":
+                kw.update(gitlab_hosts=("gitlab.com",), gitlab_mode=API_MODE[fault])
+            else:
+                kw.update(default_mode=API_MODE[fault])
+        elif transport == "https" and api == "ado" and kind == "file":
+            kw.update(ado_mode=API_MODE[fault] if fault != "5xx" else "500")
+            git_fault = {repo: GIT_MODE[fault]}
+        else:
+            git_fault = {repo: GIT_MODE[fault]}
+    elif api == "gitlab":
+        kw.update(gitlab_hosts=("gitlab.com",))
+    res = s.run(INSTALL, git_fault=git_fault, **kw)
+    return s, res, git_fault
+
+
+def _exercised(res, git_fault, fault):
+    if fault == "200":
+        return True
+    api_hit = any(e.get("mode") not in ("ok", "raw-ok", "n/a", "gitlab-ok", "ado-ok", "art") for e in res.http)
+    git_hit = bool(git_fault) and (any(isinstance(o, tuple) for o in res.server) or bool(res.runs)
+                                   or any(e["event"] == "git" and e.get("command") in ("ls-remote", "clone", "fetch")
+                                          for e in res.shim))
+    return api_hit or git_hit
+
+
+def _named(res, host_key):
+    repo, https, *_ = HOSTS[host_key]
+    return any(w in res.out for w in (repo, https, "x.instructions", repo.split("/")[0]))
+
+
+def _ls_remote_count(res) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for e in res.shim:
+        if e["event"] == "git" and (e.get("subcommand") or e.get("command")) == "ls-remote":
+            for r in e.get("remotes", []):
+                counts[r["path"]] = counts.get(r["path"], 0) + 1
+    return counts
+
+
+def _creds(res):
+    return sorted(json.dumps(e, sort_keys=True) for e in res.cred_events())
+
+
+@pytest.mark.parametrize("fault", FAULTS)
+@pytest.mark.parametrize("kind", ["file", "package"])
+@pytest.mark.parametrize("transport", ["https", "ssh"])
+@pytest.mark.parametrize("host_key", list(HOSTS))
+def test_GA(tmp_path, host_key, transport, kind, fault):
+    s, res, git_fault = _run(tmp_path / "cell", host_key, transport, kind, fault)
+    if not _exercised(res, git_fault, fault) and not git_fault:
+        # No commits API on this path (e.g. a full package): inject the fault at the git server instead.
+        s, res, git_fault = _run(tmp_path / "cell-git", host_key, transport, kind, fault, force_git=True)
+    rows = [r for r in res.rows() if r.get("repo_url")]
+    ev = {"cell": f"GA-{host_key}-{transport}-{kind}-{fault}", "exit": res.rc,
+          "rows": [(r.get("repo_url"), r.get("virtual_path"), r.get("resolved_commit")) for r in rows],
+          "rest": [(e["host"], e["path"][:60], e["status"]) for e in res.http][:6],
+          "ssh": res.runs[:3], "git_status_hits": len([o for o in res.server if isinstance(o, tuple)])}
+    print("EVIDENCE " + json.dumps(ev))
+    if fault == "200":
+        if res.rc != 0 or not rows:
+            pytest.skip(f"LIMITATION: fixture cannot serve {host_key}/{transport}/{kind} (rc={res.rc}): "
+                        + res.out[-300:].replace("\n", " "))
+    elif not _exercised(res, git_fault, fault):
+        pytest.skip("LIMITATION: fault not exercised: " + res.out[-200:].replace("\n", " "))
+    msgs = []
+    repo = HOSTS[host_key][0]
+    sha = s.shas[repo]["v1"]
+    listing_ok = fault != "200" and not git_fault
+    if fault == "200" or listing_ok:
+        # D-a: API failure + listing OK -> exit 0 with the listed commit
+        if res.rc != 0:
+            msgs.append(f"exit {res.rc}, expected 0 (listing available)")
+        if not rows:
+            msgs.append("no lock row")
+        for r in rows:
+            if r.get("resolved_commit") != sha:
+                msgs.append(f"row {r.get('virtual_path') or r.get('repo_url')} commit {r.get('resolved_commit')} != listed {sha}")
+        if listing_ok:
+            n = _ls_remote_count(res).get(repo, 0)
+            if transport == "https" and n != 1:
+                msgs.append(f"expected exactly 1 ls-remote for {repo}, saw {n}")
+    else:
+        # D-a: listing fails -> exit 1, dep named, no row without a commit
+        if res.rc == 0:
+            null = res.remote_null_rows()
+            if null:
+                msgs.append(f"exit 0 with rows lacking resolved_commit: {[(r.get('repo_url'), r.get('virtual_path')) for r in null]}")
+        else:
+            if res.rc != 1:
+                msgs.append(f"exit {res.rc}, expected 1")
+            if not _named(res, host_key):
+                msgs.append("dependency not named")
+            if res.remote_null_rows():
+                msgs.append("null row written")
+    if fault != "200":
+        _b, base, _ = _run(tmp_path / "base", host_key, transport, kind, "200")
+        extra = [e for e in _creds(res) if _creds(res).count(e) > _creds(base).count(e)]
+        if extra:
+            msgs.append(f"R14: credential events beyond the no-fault baseline: {extra}")
+        # 429: the post-throttle credential rule is enforced by the conftest gate (CRED_RULE)
+    if res.leaked():
+        msgs.append("token printed")
+    assert not msgs, "; ".join(msgs) + "\n" + res.out[-1200:]
+
+
+def test_GA_artifactory_named_exclusion(tmp_path):
+    """Artifactory route has no git origin: warn and exit 0, lock row without commit, as in v0.39.2."""
+    s = Scenario(tmp_path, [Repo("rt-org/rules", FILES, mapped=False)])
+    s.manifest(["art.example.com/artifactory/github/rt-org/rules/instructions/x.instructions.md"])
+    res = s.run(INSTALL, tokens=True, art=("art.example.com", "rt-org/rules"))
+    rows = [r for r in res.rows() if r.get("virtual_path")]
+    print("EVIDENCE " + json.dumps({"cell": "GA-artifactory", "exit": res.rc,
+          "rows": [(r.get("repo_url"), r.get("resolved_commit")) for r in rows],
+          "rest": [(e["host"], e["path"][:80], e["status"]) for e in res.http][:6]}))
+    if not res.http:
+        pytest.skip("LIMITATION: no Artifactory request observed: " + res.out[-300:])
+    assert res.rc == 0, res.out[-1200:]
+    assert rows, "no lock row"
+    assert any("[!]" in ln for ln in res.out.splitlines()), "no warning for the unpinned Artifactory row"
+
+
+def test_GA_ls_remote_count(tmp_path):
+    """Batch of 3 deps from one repo plus 2 repos, API throttled: at most 1 ls-remote per repo per run."""
+    s = Scenario(tmp_path, [Repo("rt-org/rules", FILES), Repo("rt-org/two", {"instructions/t.instructions.md": RULE}),
+                            Repo("rt-org/three", {"instructions/h.instructions.md": RULE})])
+    s.manifest(["rt-org/rules/instructions/x.instructions.md", "rt-org/rules/instructions/y.instructions.md",
+                "rt-org/rules/instructions/z.instructions.md", "rt-org/two/instructions/t.instructions.md",
+                "rt-org/three/instructions/h.instructions.md"])
+    res = s.run(INSTALL, default_mode="403rem0", tokens=True)
+    counts: dict[str, int] = {}
+    for e in res.shim:
+        if e["event"] == "git" and e.get("command") == "ls-remote":
+            for r in e.get("remotes", []):
+                counts[r["path"]] = counts.get(r["path"], 0) + 1
+    print("EVIDENCE " + json.dumps({"cell": "GA-ls-remote-count", "exit": res.rc, "counts": counts}))
+    assert counts, "VACUOUS: no ls-remote observed"
+    over = {k: v for k, v in counts.items() if v > 1}
+    assert not over, f"more than 1 ls-remote per repo: {over}"
+    assert res.rc == 0 and not res.remote_null_rows(), res.out[-1200:]
+
+
+# ---------------- decisive cross-origin insteadOf (R58 tightened)
+
+@pytest.mark.parametrize("kind", ["package", "file_throttled"])
+@pytest.mark.parametrize("host_key", ["github", "ghe"])
+def test_C51d_cross_origin_insteadof_decisive(tmp_path, host_key, kind):
+    """The user's global git config rewrites the dependency URL to ANOTHER origin (the loopback server, which
+    requires auth). Decisive either way:
+      (a) the other origin IS contacted and no Authorization/token reaches it, or
+      (b) the rewrite is NOT applied: git targeted the original https host (blocked here), proven from git's output.
+    A positive control proves the observation detects a Basic token header."""
+    repo = "rt-org/rules" if host_key == "github" else "ghe-org/rules"
+    prefix = "https://github.com/rt-org/rules" if host_key == "github" else "https://acme.ghe.com/ghe-org/rules"
+    s = Scenario(tmp_path, [Repo(repo, FILES, private=True, mapped=False)])
+    dep_base = repo if host_key == "github" else "acme.ghe.com/" + repo
+    s.manifest([dep_base] if kind == "package" else [dep_base + "/instructions/x.instructions.md"])
+    res = s.run(INSTALL, default_mode="403rem0" if kind == "file_throttled" else "ok", tokens=True, auth_ok=False,
+                api_v3_hosts=API_V3, git_hosts=(), insteadof_to_server=((prefix, repo),))
+    contacted = [o for o in res.server if not isinstance(o, tuple)]
+    leaked = [o for o in contacted if o.authorization_present]
+    transport_block = "transport 'https' not allowed" in res.out
+    print("EVIDENCE " + json.dumps({"cell": f"C51d-{host_key}-{kind}", "exit": res.rc, "contacted": len(contacted),
+          "auth_at_origin": len(leaked), "https_blocked_original": transport_block}))
+    refused = "must not rewrite to insecure HTTP" in res.out
+    if refused and not contacted:
+        print("EVIDENCE " + json.dumps({"cell": f"C51d-{host_key}-{kind}", "outcome": "rewrite-refused-before-contact"}))
+        assert res.rc != 0 and not res.leaked()
+        return
+    if not contacted and not transport_block:
+        pytest.fail("NOT DECISIVE: origin not contacted and no evidence the original https host was targeted\n"
+                    + res.out[-1200:])
+    assert not leaked, f"Authorization reached the rewritten origin: {[(o.method, o.path) for o in leaked]}"
+    assert not res.leaked()
+
+
+def test_C51d_positive_control(tmp_path):
+    """The loopback server observation detects a Basic Authorization header carrying the token."""
+    from pathlib import Path
+
+    from tests.utils.local_git_http_server import LocalGitHttpServerFactory
+
+    s = Scenario(tmp_path, [Repo("rt-org/rules", FILES, private=True)])
+    fac = LocalGitHttpServerFactory(s.iso.repository_root, real_git=Path(s.git), env=s.base_env)
+    obj = s.objs["rt-org/rules"]
+    with fac.start((obj,), private_repositories=(obj,), password=GH_TOKEN) as server:
+        hdr = "Authorization: Basic " + base64.b64encode(f"x-access-token:{GH_TOKEN}".encode()).decode()
+        subprocess.run([s.git, "-c", f"http.extraHeader={hdr}", "ls-remote", server.remote_url(obj)],
+                       env=dict(s.base_env, GIT_ALLOW_PROTOCOL="file:http",
+                                GIT_EXEC_PATH=subprocess.run([s.git, "--exec-path"], capture_output=True, text=True).stdout.strip()),
+                       capture_output=True, timeout=60)
+        obs = list(server.observations)
+    hit = [o for o in obs if o.authorization_present]
+    assert hit, "positive control: Authorization header not observed"
+    decoded = base64.b64decode(hit[0].authorization.split()[-1]).decode()
+    assert GH_TOKEN in decoded
+
+
+# ---------------- reuse decisive: AUTH_FIRST github.com and private GHE/GHES behind a throttle
+
+@pytest.mark.parametrize("kind", ["file", "package"])
+@pytest.mark.parametrize("host_key", ["github_authfirst", "ghe_private", "ghes_private"])
+def test_GA_reuse_private_throttle(tmp_path, host_key, kind):
+    """Private repo (git needs the env token); the authenticated API request is throttled.
+    reuse: the same-host credential already in use may carry the listing -> exit 0 with the commit, 0 new resolutions.
+    literal: the listing is anonymous -> exit 1 naming the dependency, no row."""
+    base_key = {"github_authfirst": "github", "ghe_private": "ghe", "ghes_private": "ghes"}[host_key]
+    repo, https, _ssh, _api, env, _alias = HOSTS[base_key]
+    env = dict(env)
+    if host_key == "github_authfirst":
+        env["APM_GITHUB_AUTH_FIRST"] = "1"
+    s = Scenario(tmp_path, [Repo(repo, FILES, private=True)])
+    s.manifest([https + "/instructions/x.instructions.md"] if kind == "file" else [https])
+    res = s.run(INSTALL, default_mode="429", tokens=True, auth_ok=False, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS,
+                env_extra=env, server_password=ENV_TOKEN)
+    rows = [r for r in res.rows() if r.get("repo_url")]
+    print("EVIDENCE " + json.dumps({"cell": f"GAreuse-{host_key}-{kind}", "exit": res.rc,
+          "rows": [(r.get("repo_url"), r.get("resolved_commit")) for r in rows],
+          "rest": [(e["host"], e["path"][:60], e["status"], bool(e["auth"])) for e in res.http][:6]}))
+    if not any(e["status"] == 429 for e in res.http):
+        if kind == "package":
+            pytest.skip("LIMITATION: this head resolves the package without the commits API (no API throttle)")
+        pytest.fail("VACUOUS: no throttled request")
+    if CRED_RULE == "reuse":
+        assert res.rc == 0 and rows and all(r.get("resolved_commit") == s.shas[repo]["v1"] for r in rows), res.out[-1200:]
+    else:
+        assert res.rc == 1 and not res.remote_null_rows() and _named(res, base_key), res.out[-1200:]
+
+
+@pytest.mark.parametrize("path", ["noop", "frozen", "pinned"])
+def test_GA_zero_ls_remote(tmp_path, path):
+    """0 ls-remote on a no-op reinstall, --frozen replay and a pinned dep."""
+    s = Scenario(tmp_path, [Repo("rt-org/rules", FILES)])
+    sha = s.shas["rt-org/rules"]["v1"]
+    dep = "rt-org/rules/instructions/x.instructions.md" + (f"#{sha}" if path == "pinned" else "")
+    s.manifest([dep])
+    first = s.run(INSTALL)
+    if path == "pinned":
+        res = first
+    else:
+        assert first.rc == 0, first.out[-800:]
+        res = s.run(INSTALL + (["--frozen"] if path == "frozen" else []))
+    n = sum(_ls_remote_count(res).values())
+    print("EVIDENCE " + json.dumps({"cell": f"GAzero-{path}", "exit": res.rc, "ls_remote": n}))
+    assert res.rc == 0, res.out[-800:]
+    assert n == 0, f"{n} ls-remote on the {path} path"

@@ -24,10 +24,31 @@ sys.path.insert(0, str(REPO))
 import tests.utils.git_credential_shim as _gcs  # noqa: E402
 from tests.utils.git_credential_shim import GitCredentialShimFactory  # noqa: E402
 
+_gcs._GIT_SHIM = _gcs._GIT_SHIM.replace(
+    "        handle.write(json.dumps(event, sort_keys=True) + \"\\n\")",
+    "        import time as _t; event[\"ts\"] = _t.time(); handle.write(json.dumps(event, sort_keys=True) + \"\\n\")",
+)
+_gcs._GH_SHIM = _gcs._GH_SHIM.replace(
+    "\"command\": sys.argv[1:],", "\"command\": sys.argv[1:], \"ts\": __import__(\"time\").time(),")
+
+# Record the git subcommand behind global options (-C dir, -c k=v) so network commands are identifiable.
+_gcs._GIT_SHIM = _gcs._GIT_SHIM.replace(
+    '"command": args[0] if args else "",',
+    '"command": args[0] if args else "", "subcommand": next((a for i, a in enumerate(args) if not a.startswith("-") '
+    'and (i == 0 or args[i - 1] not in ("-C", "-c", "--git-dir", "--work-tree", "--namespace"))), ""),',
+)
+assert '"subcommand"' in _gcs._GIT_SHIM
+_NET_GIT = ("ls-remote", "clone", "fetch", "pull", "push", "submodule")
+
+
+def _git_net(e) -> bool:
+    return e["event"] == "git" and (e.get("subcommand") or e.get("command")) in _NET_GIT
+
+
 # Let the shim rewrite remotes of every host listed in APM_RT_GIT_HOSTS (default github.com only).
 _gcs._GIT_SHIM = _gcs._GIT_SHIM.replace(
     'if parsed.hostname != "github.com":',
-    'if (parsed.hostname or "").lower() not in json.loads(os.environ.get("APM_RT_GIT_HOSTS", \'["github.com"]\')):',
+    'if parsed.scheme not in ("http", "https") or (parsed.hostname or "").lower() not in json.loads(os.environ.get("APM_RT_GIT_HOSTS", \'["github.com"]\')):',
 )
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment  # noqa: E402
 from tests.utils.local_git_http_server import LocalGitHttpServerFactory  # noqa: E402
@@ -59,10 +80,39 @@ def _rt_send(self, request, **kwargs):
     mode = "n/a"
     if host in cfg.get("api_v3_hosts", []) and segs[:2] == ["api", "v3"]:
         segs = segs[2:]
+    if host == "dev.azure.com" and "_apis" in segs and "items" in segs:
+        i = segs.index("_apis"); org = segs[0]; proj = segs[1] if i > 1 else ""
+        repo = segs[segs.index("repositories") + 1] if "repositories" in segs else ""
+        key = f"{org}/{proj}/{repo}"; bare = cfg["bare"].get(key)
+        q = _rtqs(p.query); fpath = (q.get("path") or q.get("scopePath") or [""])[0].lstrip("/")
+        ver = (q.get("versionDescriptor.version") or ["HEAD"])[0]
+        mode = "ado-" + cfg.get("ado_mode", "ok")
+        if cfg.get("ado_mode") == "unreachable":
+            mode = "unreachable"
+        elif cfg.get("ado_mode") in ("429", "500"):
+            resp.status_code = int(cfg["ado_mode"])
+        elif bare:
+            rc, out = _rt_git(bare, "show", ver + ":" + fpath)
+            if rc != 0:
+                rc, out = _rt_git(bare, "show", "HEAD:" + fpath)
+            if rc == 0:
+                resp.status_code = 200; resp._content = out
+        segs = []
+    if host == cfg.get("art_host"):
+        raw = request.url.replace("%21", "!")
+        if "!/" in raw:
+            entry = raw.split("!/", 1)[1].split("?")[0].split("/", 1)[-1]
+            bare = cfg["bare"].get(cfg.get("art_repo", ""))
+            if bare:
+                rc, out = _rt_git(bare, "show", "HEAD:" + entry)
+                if rc == 0:
+                    resp.status_code = 200; resp._content = out
+        mode = "art"
+        segs = []
     if host in cfg.get("gitlab_hosts", []) and segs[:3] == ["api", "v4", "projects"] and len(segs) >= 6:
         from urllib.parse import unquote as _rtunq
         key = _rtunq(segs[3]); bare = cfg["bare"].get(key)
-        gmode = cfg.get("gitlab_mode", "ok"); mode = "gitlab-" + gmode
+        gmode = cfg.get("gitlab_mode", "ok"); mode = "unreachable" if gmode == "unreachable" else "gitlab-" + gmode
         if bare and segs[4:6] == ["repository", "commits"] and len(segs) >= 7:
             if gmode == "500":
                 resp.status_code = 500; resp._content = b'{"message":"500 Internal Server Error"}'
@@ -152,7 +202,7 @@ def _rt_send(self, request, **kwargs):
         elif mode == "short200":
             resp.status_code = 200; resp._content = b"c19141011d69"
     with open(_rtos.environ["APM_RT_HTTP_LOG"], "a", encoding="utf-8") as fh:
-        fh.write(_rtjson.dumps({"host": host, "port": p.port, "path": p.path,
+        fh.write(_rtjson.dumps({"ts": __import__("time").time(), "host": host, "port": p.port, "path": p.path,
             "status": mode if mode in ("reset", "unreachable", "timeout") else resp.status_code,
             "mode": mode, "auth": auth}) + "\n")
     if mode == "reset":
@@ -215,6 +265,169 @@ class Result:
         return [t for t in (ENV_TOKEN, GH_TOKEN, FILL_TOKEN) if t in blob]
 
 
+_FAKE_SSH = r'''
+import json, os, subprocess, sys
+args = sys.argv[1:]
+cmd = next((a for a in reversed(args) if "git-upload-pack" in a or "git-receive-pack" in a), "")
+host = ""
+for i, a in enumerate(args):
+    if a == cmd and i > 0:
+        host = args[i - 1]
+path = cmd.split(" ", 1)[1].strip().strip("'\"") if " " in cmd else ""
+key = path.lstrip("/")
+for pre in ("v3/",):
+    if key.startswith(pre):
+        key = key[len(pre):]
+key = key[:-4] if key.endswith(".git") else key
+smap = json.loads(os.environ.get("APM_RT_SSH_MAP", "{}"))
+target = smap.get(key)
+with open(os.environ["APM_RT_SSH_LOG"], "a") as fh:
+    fh.write(json.dumps({"host": host, "key": key, "target": target, "cmd": cmd.split(" ")[0]}) + "\n")
+if target is None or target == "unreachable":
+    sys.stderr.write(f"ssh: connect to host {host} port 22: Connection refused\n"); sys.exit(255)
+if target == "fail":
+    sys.stderr.write("fatal: remote error: service unavailable\n"); sys.exit(128)
+real = os.environ.get("APM_TEST_REAL_GIT", "git")
+sys.exit(subprocess.call([real, cmd.split(" ")[0].replace("git-", ""), target]))
+'''
+
+
+THROTTLE_MODES = {"403rem0", "429", "429long", "403sec", "403api", "403abuse", "403retry", "gitlab-429"}
+CRED_RULE = os.environ.get("CRED_RULE", "reuse")  # regent 15:44: reuse is the gate
+THROTTLE_VIOLATIONS: list[str] = []
+_RUN_COUNTER = [0]
+
+
+def _canon(host: str) -> str:
+    h = (host or "").lower().split("@")[-1]
+    return h[4:] if h.startswith("api.") else h
+
+
+def post_throttle_cred(r) -> dict | None:
+    """Credential activity after the first throttle response (None when no throttle occurred)."""
+    marks = [e["ts"] for e in r.http if e.get("mode") in THROTTLE_MODES and e.get("ts")]
+    marks += [t for t, path in getattr(r, "status_hits", []) if path.startswith("/429/")]
+    if not marks:
+        return None
+    t0 = min(marks)
+    # The request that drew the throttle was sent before the throttle response: it counts as pre-throttle.
+    pre_auth_hosts = {_canon(e["host"]) for e in r.http if e.get("auth") and e.get("ts", 0) <= t0}
+    pre_auth_hosts |= {_canon(rm["host"]) for e in r.shim if _git_net(e) and e.get("ts", 0) < t0
+                       and e.get("auth_config_present") for rm in e.get("remotes", [])}
+    resolutions = []
+    for e in r.shim:
+        if e.get("ts", 0) >= t0 and e["event"] in ("credential-fill", "gh"):
+            resolutions.append({"event": "credential-fill" if e["event"] == "credential-fill" else "gh-auth-token",
+                                "host": e.get("host") or (e.get("command") or [None])[-1]})
+    headers = []
+    for e in r.http:
+        if e.get("auth") and e.get("ts", 0) > t0:
+            headers.append({"host": e["host"], "pre_throttle_carried": _canon(e["host"]) in pre_auth_hosts})
+    last_host = None
+    for e in r.shim:
+        if e["event"] != "git":
+            continue
+        remotes = e.get("remotes", [])
+        if _git_net(e) and e.get("ts", 0) >= t0 and (e.get("auth_config_present")
+                                     or any(rm.get("authenticated_url") for rm in remotes)):
+            # A git command without a URL (fetch/checkout in a clone) talks to that clone's origin.
+            for rm in remotes or [{"host": last_host or "?", "inferred": True}]:
+                h = {"host": rm.get("host"), "pre_throttle_carried": _canon(rm.get("host")) in pre_auth_hosts}
+                if rm.get("inferred"):
+                    h["inferred_from_clone"] = True
+                    h["git_command"] = e.get("subcommand") or e.get("command")
+                headers.append(h)
+        if remotes:
+            last_host = remotes[-1].get("host")
+    return {"resolutions": resolutions, "auth_headers": headers}
+
+
+def throttle_cred_violations(ptc: dict, *, auth_challenge: bool) -> list[str]:
+    msgs = []
+    if ptc["resolutions"] and not auth_challenge:
+        msgs.append(f"post-throttle credential resolutions: {ptc['resolutions']}")
+    bad = [h for h in ptc["auth_headers"] if not h["pre_throttle_carried"]]
+    if CRED_RULE == "literal" and ptc["auth_headers"]:
+        bad = ptc["auth_headers"]
+    if bad and not auth_challenge:
+        msgs.append(f"post-throttle Authorization not carried pre-throttle on that host: {bad}")
+    return msgs
+
+
+def _dep_host(dep, github_host=None) -> str:
+    from urllib.parse import urlparse as _up
+
+    if isinstance(dep, dict):
+        url = dep.get("git", "")
+        if "://" in url:
+            return (_up(url).hostname or "").lower()
+        return url.split("@")[-1].split(":")[0].lower()
+    first = str(dep).split("/")[0]
+    if "." in first:
+        return first.split(":")[0].lower()
+    return (github_host or "github.com").lower()
+
+
+def _cell_id() -> str:
+    import re as _re
+
+    cur = os.environ.get("PYTEST_CURRENT_TEST", "unknown").split("::")[-1].split(" ")[0]
+    m = _re.match(r"test_([A-Za-z]+\d*[a-z]?)", cur)
+    base = m.group(1) if m else cur
+    params = cur[cur.find("[") + 1:-1] if "[" in cur else ""
+    return base + ("-" + params if params else "")
+
+
+def _record_throttle_evidence(r) -> None:
+    ptc = post_throttle_cred(r)
+    if ptc is None:
+        return
+    _RUN_COUNTER[0] += 1
+    challenge = any(getattr(o, "accepted", True) is False for o in r.server if not isinstance(o, tuple))
+    hosts = [_dep_host(d, r.env_used.get("GITHUB_HOST")) for d in getattr(r, "deps", [])]
+    dep_host = hosts[0] if len(set(hosts)) == 1 else hosts
+    auth_first = bool(r.env_used.get("APM_GITHUB_AUTH_FIRST")) or any(
+        h.endswith(".ghe.com") or (r.env_used.get("GITHUB_HOST") and h == r.env_used["GITHUB_HOST"]) for h in hosts)
+    print("EVIDENCE " + json.dumps({"cell": _cell_id(), "run": _RUN_COUNTER[0], "exit": r.rc,
+                                    "cred_rule": CRED_RULE, "dep_host": dep_host, "auth_first": auth_first,
+                                    "auth_challenge": challenge, "post_throttle_cred": ptc}))
+    for m in throttle_cred_violations(ptc, auth_challenge=challenge):
+        THROTTLE_VIOLATIONS.append(f"{_cell_id()}: {m}")
+
+
+class _StatusServer:
+    """Loopback HTTP server answering every request with the status in the first path segment."""
+
+    def __init__(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        hits = self.hits = []
+
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                code = int(self.path.strip("/").split("/")[0] or 503)
+                hits.append((__import__("time").time(), self.path))
+                self.send_response(code)
+                if code == 429:
+                    self.send_header("Retry-After", "1")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            do_HEAD = do_POST = do_GET
+
+            def log_message(self, *a):
+                pass
+
+        self._srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.port = self._srv.server_port
+        self._t = threading.Thread(target=self._srv.serve_forever, daemon=True)
+        self._t.start()
+
+    def close(self):
+        self._srv.shutdown(); self._srv.server_close()
+
+
 class Scenario:
     def __init__(self, root: Path, repos: list[Repo]):
         self.root = root
@@ -262,6 +475,7 @@ class Scenario:
         return c.sha
 
     def manifest(self, deps: list, extra: str = "") -> None:
+        self._deps = list(deps)
         lines = ["name: consumer", "version: 1.0.0", "target: copilot", "dependencies:", "  apm:"]
         for d in deps:
             if isinstance(d, str):
@@ -275,18 +489,32 @@ class Scenario:
             raw_mode: str = "ok", timeout: int = 240, path_modes: dict | None = None,
             api_v3_hosts: tuple = (), insteadof_to_server: tuple = (),
             git_hosts: tuple = ("github.com",), gitlab_hosts: tuple = (), gitlab_mode: str = "ok",
-            port_modes: dict | None = None) -> Result:
+            port_modes: dict | None = None, git_fault: dict | None = None, remote_aliases: dict | None = None,
+            ssh: bool = False, ado_mode: str = "ok", art: tuple | None = None,
+            server_password: str | None = None, tls: tuple | None = None) -> Result:
         mapped = {r.name: r for r in self.repos if r.mapped}
         private = tuple(self.objs[r.name] for r in self.repos if r.private)
         fac = LocalGitHttpServerFactory(self.iso.repository_root, real_git=Path(self.git), env=self.base_env)
         if self.http_log.exists():
             self.http_log.unlink()
         shim_root = self.iso.root / f"shim{len(list(self.iso.root.glob('shim*')))}"
-        with fac.start(tuple(self.objs.values()), private_repositories=private, password=SERVER_PASSWORD) as server:
+        status_hits = []
+        status_srv = _StatusServer() if any(str(v).isdigit() for v in (git_fault or {}).values()) else None
+        tls_kw = {"certfile": tls[0], "keyfile": tls[1]} if tls else {}
+        with fac.start(tuple(self.objs.values()), private_repositories=private,
+                       password=server_password or SERVER_PASSWORD, **tls_kw) as server:
+            remote_map = {n: server.remote_url(self.objs[n]) for n in mapped}
+            for n, fault in (git_fault or {}).items():
+                name = self.objs[n].origin.name
+                remote_map[n] = (f"http://127.0.0.1:9/{name}" if fault == "unreachable"
+                                 else f"http://127.0.0.1:{status_srv.port}/{fault}/{name}")
+            for alias, n in (remote_aliases or {}).items():
+                if n in remote_map:
+                    remote_map[alias] = remote_map[n]
             shim = GitCredentialShimFactory(shim_root).create(
                 base_env=self.base_env,
                 real_git=Path(self.git),
-                remote_map={n: server.remote_url(self.objs[n]) for n in mapped},
+                remote_map=remote_map,
                 credential=FILL_TOKEN if tokens else "",
                 gh_credential=GH_TOKEN if tokens else None,
             )
@@ -303,6 +531,7 @@ class Scenario:
                 "api_v3_hosts": list(api_v3_hosts),
                 "gitlab_hosts": list(gitlab_hosts), "gitlab_mode": gitlab_mode,
                 "port_modes": port_modes or {},
+                "ado_mode": ado_mode, "art_host": art[0] if art else None, "art_repo": art[1] if art else None,
             }
             env = {
                 **shim.environment,
@@ -321,6 +550,26 @@ class Scenario:
             for ci_var in ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILDKITE", "GITLAB_CI"):
                 env.pop(ci_var, None)  # a CI runner would switch install to implicit --frozen
             env["APM_RT_GIT_HOSTS"] = json.dumps(list(git_hosts))
+            if status_srv is not None:
+                env["APM_TEST_LOOPBACK_PORTS"] += f",{status_srv.port}"
+            ssh_log = self.iso.root / f"ssh{len(list(self.iso.root.glob('ssh*.jsonl')))}.jsonl"
+            if ssh:
+                sdir = self.iso.root / "fake-ssh"
+                sdir.mkdir(exist_ok=True)
+                fake = sdir / "ssh"
+                fake.write_text(f"#!{sys.executable}\n" + _FAKE_SSH, encoding="utf-8")
+                fake.chmod(0o755)
+                smap = {}
+                for n, o in self.objs.items():
+                    fault = (git_fault or {}).get(n)
+                    smap[n] = "unreachable" if fault == "unreachable" else ("fail" if fault else str(o.origin))
+                for alias, n in (remote_aliases or {}).items():
+                    smap[alias] = smap.get(n, "")
+                env["APM_RT_SSH_MAP"] = json.dumps(smap)
+                env["APM_RT_SSH_LOG"] = str(ssh_log)
+                env["PATH"] = str(sdir) + os.pathsep + env["PATH"]
+                env["GIT_SSH_COMMAND"] = str(fake)
+                env["GIT_ALLOW_PROTOCOL"] = "file:http:ssh"
             if tokens:
                 env["GITHUB_APM_PAT"] = ENV_TOKEN
             env.update(env_extra or {})
@@ -329,6 +578,11 @@ class Scenario:
                 cwd=self.consumer, env=env, capture_output=True, text=True, timeout=timeout,
             )
             observations = list(server.observations)
+        if status_srv is not None:
+            observations += [("status", h) for h in status_srv.hits]
+            status_hits = list(status_srv.hits)
+            status_srv.close()
+        ssh_events = [json.loads(x) for x in ssh_log.read_text().splitlines() if x] if ssh and ssh_log.exists() else []
         http = []
         if self.http_log.exists():
             http = [json.loads(x) for x in self.http_log.read_text().splitlines() if x]
@@ -339,5 +593,11 @@ class Scenario:
             import yaml
 
             lock = yaml.safe_load(lock_text)
-        return Result(cp.returncode, cp.stdout + cp.stderr, http, list(shim.events()), observations,
-                      lock_text, lock, self.shas, self.root)
+        r = Result(cp.returncode, cp.stdout + cp.stderr, http, list(shim.events()), observations,
+                   lock_text, lock, self.shas, self.root)
+        r.runs = ssh_events
+        r.status_hits = status_hits
+        r.deps = list(getattr(self, "_deps", []))
+        r.env_used = {k: env.get(k) for k in ("APM_GITHUB_AUTH_FIRST", "GITHUB_HOST")}
+        _record_throttle_evidence(r)
+        return r

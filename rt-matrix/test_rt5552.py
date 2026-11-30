@@ -724,7 +724,7 @@ def test_C51_cross_origin_insteadof_never_carries_token(tmp_path):
     s.manifest([VDEP])
     res = s.run(INSTALL, default_mode="403rem0", tokens=True,
                 insteadof_to_server=(("https://github.com/rt-org/rules", "rt-org/rules"),))
-    auth_at_origin = [o for o in res.server if o.authorization_present]
+    auth_at_origin = [o for o in res.server if getattr(o, 'authorization_present', False)]
     msgs = []
     if auth_at_origin:
         msgs.append(f"Authorization reached the other origin: {[(o.method, o.path) for o in auth_at_origin]}")
