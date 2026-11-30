@@ -259,7 +259,9 @@ def test_home_rooted_project_refuses_a_linked_config(
     assert _home_state(home) == before, f"state changed after a refused {op}: {text}"
 
 
-@pytest.mark.parametrize("op", ["install-drop", "uninstall"])
+@pytest.mark.parametrize(
+    "op", ["install-drop", pytest.param("uninstall", marks=_DECLARATION_DROPPED.mark())]
+)
 @pytest.mark.parametrize("kind", ["regular", "dangling", "directory", "fifo", "loop"])
 def test_home_rooted_project_cleanup_refuses_every_link_kind(
     tmp_path: Path, apm_binary_path: Path, op: str, kind: str
@@ -280,13 +282,13 @@ def test_home_rooted_project_cleanup_refuses_every_link_kind(
         link.symlink_to(home / "pipe")
     else:
         link.symlink_to(link)
-    pointer = os.readlink(link)
     if op == "install-drop":
         shutil.rmtree(package / ".apm" / "hooks")
         write(package / ".apm" / "instructions" / "keep.instructions.md", "---\n---\nKeep.\n")
         argv: tuple[str, ...] = ("install",)
     else:
         argv = ("uninstall", str(package))
+    pointer, kept, before = os.readlink(link), real.read_bytes(), _home_state(home)
 
     result = world.apm(*argv, cwd=home, expect=None)
 
@@ -294,6 +296,8 @@ def test_home_rooted_project_cleanup_refuses_every_link_kind(
     assert result.returncode == 1, text
     assert link.is_symlink() and os.readlink(link) == pointer
     assert f".claude/settings.json -> {pointer}" in text, text
+    assert real.read_bytes() == kept
+    assert _home_state(home) == before, f"state changed after a refused {op}: {text}"
 
 
 def test_user_scope_twin_writes_through_the_same_link(
@@ -344,3 +348,30 @@ def test_user_scope_writes_through_a_linked_user_manifest(
 
     assert manifest.is_symlink() and os.readlink(manifest) == pointer
     assert str(package) in real.read_text(encoding="utf-8")
+
+
+def test_user_scope_writes_through_a_linked_user_lockfile(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A dotfiles-linked ~/.apm/apm.lock.yaml is rewritten in place by install -g; the link stays."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    packages = []
+    for name in ("a", "b"):
+        package = world.isolated.package_root / name
+        write(package / "apm.yml", f"name: {name}\nversion: 1.0.0\n")
+        write(package / ".apm" / "instructions" / f"{name}.instructions.md", "---\n---\nKeep.\n")
+        packages.append(package)
+    world.apm("install", "-g", str(packages[0]), cwd=home)
+    lock = world.isolated.config_root / "apm.lock.yaml"
+    real = home / "dotfiles" / "apm.lock.yaml"
+    real.parent.mkdir(parents=True)
+    lock.rename(real)
+    lock.symlink_to(real)
+    pointer = os.readlink(lock)
+
+    world.apm("install", "-g", str(packages[1]), cwd=home)
+
+    assert lock.is_symlink() and os.readlink(lock) == pointer
+    text = real.read_text(encoding="utf-8")
+    assert "_local/a" in text and "_local/b" in text, text

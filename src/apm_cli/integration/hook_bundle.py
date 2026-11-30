@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePath
 
 from apm_cli.install.cache_pin import MARKER_FILENAME
-from apm_cli.install.deployed_paths import deployed_path_entry
+from apm_cli.install.deployed_paths import deployed_path_entry, user_link_relpath
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator
 from apm_cli.integration.hook_native_formats import (
@@ -305,7 +305,7 @@ def copy_deployed_hook_bundle(
     def entry(path: Path) -> str:
         """The lock entry for *path*: an external target root uses its locator."""
         if containment == project_root:
-            return portable_relpath(path, project_root)
+            return user_link_relpath(path, project_root) or portable_relpath(path, project_root)
         return deployed_path_entry(path, project_root, [target])
 
     package_path = package_path.resolve()

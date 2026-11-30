@@ -11,6 +11,7 @@ from apm_cli.utils.path_security import (
     SymlinkedDeployError,
     ensure_path_within,
     resolve_for_containment,
+    resolved_relative_within,
     user_link_logical_path,
 )
 from apm_cli.utils.paths import portable_relpath
@@ -114,7 +115,8 @@ def deployed_path_entry(
                     pass
                 else:
                     resolved_target = ensure_path_within(target_path, deploy_root)
-                    return portable_relpath(resolved_target, project_root)
+                    logical = user_link_relpath(target_path, project_root)
+                    return logical or portable_relpath(resolved_target, project_root)
             try:
                 locator = DeploymentLedgerCodec.locator_for_path(
                     _resolved_candidate(),
@@ -135,8 +137,9 @@ def deployed_path_entry(
             return result
     try:
         project_path = ensure_path_within(target_path, project_root)
-        logical = user_link_logical_path(target_path)
-        return portable_relpath(project_path if logical is None else logical, project_root)
+        return user_link_relpath(target_path, project_root) or portable_relpath(
+            project_path, project_root
+        )
     except (OSError, RuntimeError):
         refuse_symlinked_deploy(target_path, project_root)
         raise
@@ -147,6 +150,18 @@ def deployed_path_entry(
             f"path is outside the project tree and no dynamic-root "
             f"target matched. This is a bug -- please report it."
         )
+
+
+def user_link_relpath(target_path: Path, project_root: Path) -> str | None:
+    """The row of a path through a followed -g user link, as the user spelled it (#5578).
+
+    :func:`portable_relpath` resolves its input, which would name the link's
+    target instead; ``None`` when no followed link lies on *target_path*.
+    """
+    logical = user_link_logical_path(target_path)
+    if logical is None:
+        return None
+    return resolved_relative_within(logical, resolve_for_containment(project_root))
 
 
 def refuse_symlinked_deploy(target_path: Path, project_root: Path) -> None:
