@@ -216,6 +216,14 @@ class FaultLayer:
             self.armed = False
         self.state_file.unlink(missing_ok=True)
 
+    def clear(self) -> None:
+        """Forget the previous row's fault counters (a given step may fail before arm)."""
+        self.disarm()
+        with self._lock:
+            self.hits = self.dependency_requests = 0
+            self.pending_advance = self.advanced_to = None
+            self.resp, self.refmove, self.channel = "200-sha", "static", "resolve"
+
     def wrap(self, host: str, handler: Handler) -> Handler:
         if host.lower() not in self.hosts:
             return handler

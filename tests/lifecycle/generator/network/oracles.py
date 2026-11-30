@@ -171,13 +171,15 @@ def check(row: Any, ctx: Any, result: Any, effective: Any = None) -> list[str]:
     world: NetWorld = ctx.net_world
     resp, op = cell["RESP"], cell["OP"]
     output = f"{result.stdout}\n{result.stderr}"
+    # A failed GIVEN step reaches here before arm: judge egress and credentials only.
+    measured = world.armed_head is not None
     rows = lock_rows(ctx.lockfile)
     problems = egress(world, resp)
     if resp != "3xx-cross-origin":
         problems += credential_origin(world, output)
         if resp in THROTTLES:
             problems += throttle_reuse(world)
-    if result.returncode == 0:
+    if measured and result.returncode == 0:
         if op in ("install", "update"):
             if not rows:
                 problems.append(f"exit 0 but no lock entry for {REPO}")
@@ -187,7 +189,8 @@ def check(row: Any, ctx: Any, result: Any, effective: Any = None) -> list[str]:
         if cell["ENV"] != "bare":
             problems += identity(world, rows)
     elif (
-        world.faults.hits
+        measured
+        and world.faults.hits
         and (effective is None or effective == world.expected)
         and REPO not in output
     ):
@@ -196,6 +199,7 @@ def check(row: Any, ctx: Any, result: Any, effective: Any = None) -> list[str]:
         problems.append(f"exit {result.returncode} does not name the dependency {REPO}")
     evidence = {
         "row": row.id,
+        "phase": "when" if measured else "given",
         "host": cell["HOST"],
         "op": op,
         "env": cell["ENV"],

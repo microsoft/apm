@@ -104,7 +104,7 @@ class NetWorld:
         return revisions.snapshot_refs(self.repository)["refs/heads/main"]
 
     def reset(self) -> None:
-        self.faults.disarm()
+        self.faults.clear()
         self.armed_head, self.when_requests, self.prior_commits = None, 0, ()
         self.services.reset()
         revisions.restore_refs(self.repository, self.built_refs)
