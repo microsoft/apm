@@ -383,6 +383,35 @@ def test_C38_body_only_throttle_no_credential_on_any_rest_caller(tmp_path, mode,
     assert not msgs, "; ".join(msgs) + f"\nrest={[(e['path'], e['status'], e['mode']) for e in res.http]}\n" + res.out[-1500:]
 
 
+CAUSE_WORDS = {
+    "500": ("500", "server error"),
+    "garbage200": ("unreadable", "invalid", "unexpected", "not a commit", "malformed", "could not read"),
+    "network": ("network", "connection", "timed out", "timeout", "reset", "unreachable", "refused"),
+}
+
+
+def _indeterminate(res, cause, *, seeded=None, dep_words=("csharp", "rt-org/rules")):
+    """R31/R37/R38: an attempted resolution that failed indeterminately exits 1 naming the dep,
+    writes no null row, preserves a seeded row, names the cause and never suggests APM_GITHUB_AUTH_FIRST."""
+    msgs = []
+    if res.rc != 1:
+        msgs.append(f"exit {res.rc}, expected 1")
+    if not any(w in res.out for w in dep_words):
+        msgs.append("dependency not named")
+    if res.remote_null_rows():
+        msgs.append("null resolved_commit row written")
+    if seeded is not None:
+        row = vrow(res)
+        if not row or row.get("resolved_commit") != seeded:
+            msgs.append(f"seeded row not preserved: {row and row.get('resolved_commit')}")
+    if "APM_GITHUB_AUTH_FIRST" in res.out:
+        msgs.append("R38: APM_GITHUB_AUTH_FIRST hint shown for a non-throttle cause")
+    low = res.out.lower()
+    if not any(w in low for w in CAUSE_WORDS[cause]):
+        msgs.append(f"R38: message does not name the cause ({cause})")
+    return msgs
+
+
 def _no_null_exit0(res):
     null_rows = res.remote_null_rows()
     assert not (res.rc == 0 and null_rows), (
@@ -399,6 +428,8 @@ def test_C39_non_throttle_commits_failure_never_null_row(tmp_path, cmd, fault):
     s.manifest([VDEP])
     res = s.run(INSTALL if cmd == "install" else ["lock"], path_modes={"commits": fault})
     _no_null_exit0(res)
+    msgs = _indeterminate(res, fault)
+    assert not msgs, "; ".join(msgs) + "\n" + res.out[-1500:]
 
 
 @pytest.mark.parametrize("fault", ["500", "403rem0"])
@@ -406,10 +437,14 @@ def test_C40_update_existing_row_commits_only_fault(tmp_path, fault):
     s = scen(tmp_path)
     _locked(s)
     s.advance("rt-org/rules", {"instructions/csharp.instructions.md": RULE + b"v2\n"})
+    seeded = s.shas["rt-org/rules"]["v1"]
     res = s.run(["update", "--yes"], path_modes={"commits": fault})
     _no_null_exit0(res)
     row = vrow(res)
     assert row and row.get("resolved_commit"), "existing row lost its commit\n" + res.out[-1200:]
+    if fault == "500":
+        msgs = _indeterminate(res, "500", seeded=seeded)
+        assert not msgs, "; ".join(msgs) + "\n" + res.out[-1500:]
 
 
 def test_C41_mixed_recorded_throttle_and_unrecorded_failure(tmp_path):
@@ -418,6 +453,7 @@ def test_C41_mixed_recorded_throttle_and_unrecorded_failure(tmp_path):
     s.manifest([VDEP, VDEP2])
     res = s.run(INSTALL, modes={"rt-org/rules": "403rem0", "rt-org/other": "500"})
     _no_null_exit0(res)
+    assert res.rc == 1 and ("go.instructions" in res.out or "rt-org/other" in res.out), res.out[-1500:]
 
 
 @pytest.mark.parametrize("fault", ["403rem0", "403sec"])
@@ -642,21 +678,18 @@ def _evidence(cell, res, extra=None):
           "rest": [(e["path"], e["status"]) for e in res.http], **(extra or {})}))
 
 
-@pytest.mark.parametrize("fault", ["reset", "unreachable"])
+@pytest.mark.parametrize("fault", ["reset", "unreachable", "timeout"])
 def test_C49_commits_network_error_install(tmp_path, fault):
     """R37 (a): github.com unpinned vfile; raw CDN served; ONLY the commits call fails at the network layer."""
     s = scen(tmp_path)
     s.manifest([VDEP])
     res = s.run(INSTALL, path_modes={"commits": fault})
     _evidence(f"C49-{fault}", res, {"expected_sha": s.shas["rt-org/rules"]["v1"]})
-    _no_null_exit0(res)
-    if res.rc == 0:
-        assert vrow(res) and vrow(res).get("resolved_commit") == s.shas["rt-org/rules"]["v1"], res.out[-1200:]
-    else:
-        assert "csharp" in res.out or "rt-org/rules" in res.out, "non-zero exit does not name the dependency"
+    msgs = _indeterminate(res, "network")
+    assert not msgs, "; ".join(msgs) + "\n" + res.out[-1500:]
 
 
-@pytest.mark.parametrize("fault", ["reset", "unreachable"])
+@pytest.mark.parametrize("fault", ["reset", "unreachable", "timeout"])
 def test_C49b_commits_network_error_update_seeded(tmp_path, fault):
     """R37 (b): seeded good lock, upstream advanced, `apm update --yes`; ONLY the commits call fails."""
     s = scen(tmp_path)
@@ -666,8 +699,8 @@ def test_C49b_commits_network_error_update_seeded(tmp_path, fault):
     res = s.run(["update", "--yes"], path_modes={"commits": fault})
     row = vrow(res)
     _evidence(f"C49b-{fault}", res, {"seeded": seeded, "row_nulled": bool(row) and not row.get("resolved_commit")})
-    _no_null_exit0(res)
-    assert row and row.get("resolved_commit"), "seeded good row lost its commit on a network error\n" + res.out[-1200:]
+    msgs = _indeterminate(res, "network", seeded=seeded)
+    assert not msgs, "; ".join(msgs) + "\n" + res.out[-1500:]
 
 
 def test_C50_no_commit_by_design_control_repo_test():

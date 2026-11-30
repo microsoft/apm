@@ -123,10 +123,12 @@ def _rt_send(self, request, **kwargs):
             resp.status_code = 200; resp._content = b"<html>maintenance</html>"
     with open(_rtos.environ["APM_RT_HTTP_LOG"], "a", encoding="utf-8") as fh:
         fh.write(_rtjson.dumps({"host": host, "path": p.path,
-            "status": mode if mode in ("reset", "unreachable") else resp.status_code,
+            "status": mode if mode in ("reset", "unreachable", "timeout") else resp.status_code,
             "mode": mode, "auth": auth}) + "\n")
     if mode == "reset":
         raise requests.exceptions.ConnectionError("('Connection aborted.', ConnectionResetError(54, 'Connection reset by peer'))")
+    if mode == "timeout":
+        raise requests.exceptions.ReadTimeout("HTTPSConnectionPool(host='api.github.com', port=443): Read timed out. (read timeout=10)")
     if mode == "unreachable":
         raise requests.exceptions.ConnectionError("HTTPSConnectionPool(host='api.github.com', port=443): Max retries exceeded (Caused by NewConnectionError('Failed to establish a new connection: [Errno 61] Connection refused'))")
     return resp

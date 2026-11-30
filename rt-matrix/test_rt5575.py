@@ -81,8 +81,8 @@ def test_G01_ghe_com_rest_goes_to_api_subdomain_only(tmp_path, journey):
     ("Acme.GHE.com", {"api.acme.ghe.com"}),
     ("acme.ghe.com.", {"api.acme.ghe.com"}),
     ("acme-x.ghe.com", {"api.acme-x.ghe.com"}),
-    ("acme.ghe.com.evil", set()),
-    ("api.acme.ghe.com.evil", set()),
+    ("acme.ghe.com.evil", {"acme.ghe.com.evil"}),
+    ("api.acme.ghe.com.evil", {"api.acme.ghe.com.evil"}),
 ])
 def test_G02_tenant_lookalikes_never_cross_tenant(tmp_path, dep_host, allowed):
     """Case variants and a trailing dot stay on the same tenant; another tenant gets only its own
@@ -90,8 +90,9 @@ def test_G02_tenant_lookalikes_never_cross_tenant(tmp_path, dep_host, allowed):
     s = scen(tmp_path)
     s.manifest([f"{dep_host}/ghe-org/rules/instructions/csharp.instructions.md"])
     res = s.run(INSTALL, tokens=True, api_v3_hosts=SERVE)
-    msgs = routing_msgs(res, allowed, require_any=bool(allowed))
-    if not allowed and any(e["auth"] for e in res.http):
+    lookalike = not dep_host.lower().rstrip(".").endswith(".ghe.com")
+    msgs = routing_msgs(res, allowed, require_any=not lookalike)
+    if lookalike and any(e["auth"] for e in res.http):
         msgs.append("credential sent to a non-GHE lookalike host")
     assert not msgs, "; ".join(msgs) + detail(res)
 
