@@ -2173,3 +2173,26 @@ def test_uninstall_bundle_refuses_an_edited_hook_before_any_change(
     assert "Removed hooks from local bundle 'hookpkg'" in text, text
     assert _bundle_hook_claims(world, consumer) == []
     assert _hook_entries(consumer) == {}
+
+
+def test_reinstalling_a_bundle_rewrites_no_hook_config_or_receipt(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I2 (G1 ax-7fdd852105, ax-b2b763c0ed): the same bundle install twice changes no bytes.
+
+    Retiring the bundle's entries under its current key, then merging them back,
+    rewrote .claude/settings.json twice, so its config-file receipt in APM_HOME
+    changed on every rerun. Entries under the current key are merged in place.
+    """
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _producer, bundle, key = _packed_bundle(world, tmp_path)
+    consumer = _approved_consumer(world, "rerun-consumer", key)
+    world.apm(consumer, "install", str(bundle))
+    receipts = world.isolated.config_root / "deployment-receipts"
+    project, recorded = tree_bytes(consumer), tree_bytes(receipts)
+    assert any("config-files" in path for path in recorded), sorted(recorded)
+
+    world.apm(consumer, "install", str(bundle))
+
+    assert tree_bytes(consumer) == project
+    assert tree_bytes(receipts) == recorded

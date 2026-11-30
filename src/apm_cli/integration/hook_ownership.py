@@ -828,6 +828,22 @@ class LocalBundleMarkers(frozenset):
         return parsed is not None and parsed[0] == self.bundle_id
 
 
+class EarlierBundleMarkers(LocalBundleMarkers):
+    """One bundle slug's markers except *current*, the key this install writes.
+
+    The merge replaces entries under *current* in place, so retiring them first
+    would rewrite the config twice and change its receipt on a rerun (I2).
+    """
+
+    def __new__(cls, bundle_id: str, current: str):
+        instance = super().__new__(cls, bundle_id)
+        instance.current = current
+        return instance
+
+    def __contains__(self, marker: object) -> bool:
+        return marker != self.current and super().__contains__(marker)
+
+
 def is_local_bundle_hook_source(marker: object) -> bool:
     """Return whether *marker* names a local bundle rather than a dependency."""
     return isinstance(marker, str) and marker.startswith(LOCAL_BUNDLE_HOOK_SOURCE_PREFIX)
