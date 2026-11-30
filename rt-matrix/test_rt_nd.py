@@ -98,3 +98,37 @@ def test_ND_schemeless_ghes(tmp_path, op):
     assert cp.returncode == 1, f"exit {cp.returncode}: {out[-400:]}"
     assert "GITHUB_URL takes" in out, f"no R119 parse refusal: {out[-400:]}"
     assert not hosts, f"schemeless GHES made lookups: {hosts}"
+
+
+SECRET_URLS = {
+    "userinfo_schemeless": ("user:secret@ghes.example.com", ["secret"]),
+    "userinfo_badport": ("https://user:secret@ghes.example.com:badport", ["secret"]),
+    "userinfo_at_in_pw": ("user:p@ss@ghes.example.com", ["p@ss"]),
+}
+SECRET_OPS = {"self_update": ["self-update"], "check": ["self-update", "--check"], "update": ["update"]}
+
+
+@pytest.mark.parametrize("op", list(SECRET_OPS))
+@pytest.mark.parametrize("key", list(SECRET_URLS))
+def test_ND_secret_not_echoed(tmp_path, key, op):
+    """An invalid GITHUB_URL carrying userinfo: exit 1, 0 lookups, the secret in no output and no file."""
+    url, needles = SECRET_URLS[key]
+    OPS.setdefault(f"_s_{op}", SECRET_OPS[op])
+    cp, hosts, out = _run(tmp_path, url, f"_s_{op}")
+    leaked_out = [n for n in needles if n in out]
+    leaked_files = []
+    for f in tmp_path.rglob("*"):
+        if f.is_file() and "hook" not in f.parts:
+            try:
+                data = f.read_bytes()
+            except OSError:
+                continue
+            leaked_files += [f"{f.relative_to(tmp_path)}:{n}" for n in needles if n.encode() in data]
+    print("EVIDENCE " + json.dumps({"cell": f"ND-secret-{key}-{op}", "exit": cp.returncode, "hosts": sorted(set(hosts)),
+                                    "leaked_out": leaked_out, "leaked_files": leaked_files,
+                                    "files_scanned": sum(1 for f in tmp_path.rglob("*") if f.is_file()),
+                                    "tail": "<redacted>" if leaked_out else (out.strip().splitlines()[-1][:200] if out.strip() else "")}))
+    assert not leaked_out, f"secret echoed on stdout/stderr ({leaked_out})"
+    assert not leaked_files, f"secret written to a file: {leaked_files}"
+    assert cp.returncode == 1, f"exit {cp.returncode}"
+    assert not hosts, f"lookups made: {hosts}"
