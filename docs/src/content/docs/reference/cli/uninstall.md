@@ -249,7 +249,9 @@ inside the project (for example `.claude/settings.json`) is a link, uninstall
 refuses before changing anything and exits 1: `apm.yml`, `apm.lock.yaml` and the
 deployed files stay as they were, and the link is left unchanged; `--dry-run`
 reports the same refusal. Replace the link with a regular file, then run
-`apm uninstall <package>` again.
+`apm uninstall <package>` again. A project MCP config that holds a server of
+the removed package (`.cursor/mcp.json`, `.codex/config.toml`, `.mcp.json`) is
+refused the same way when it is a link.
 
 Uninstall also refuses, the same way and before any change, when a hook entry or
 hook script of the package it removes is one APM cannot prove it wrote: you

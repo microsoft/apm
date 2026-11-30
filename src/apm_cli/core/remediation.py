@@ -993,6 +993,13 @@ UNINSTALL_HOOK_CONFIG_REFUSED = _entry(
     before="replace the linked hook config with a regular file or repair it",
 )
 
+UNINSTALL_MCP_CONFIG_REFUSED = _entry(
+    "uninstall-mcp-config-refused",
+    "apm uninstall {packages}",
+    "remove the packages and their MCP servers",
+    before="replace the linked MCP config with a regular file",
+)
+
 UNINSTALL_HOOK_ENTRY_UNPROVEN = _entry(
     "uninstall-hook-entry-unproven",
     "apm uninstall {packages}",

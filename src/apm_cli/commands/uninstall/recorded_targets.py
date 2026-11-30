@@ -87,14 +87,16 @@ class _SurvivingRows:
         return list(self._rows)
 
 
-def stop_refused_uninstall(logger: Any, lines: list[str], remedy: str) -> None:
-    """Name each refusal, say nothing changed, give the remedy, exit 1 (R42, R94b)."""
+def stop_refused_uninstall(
+    logger: Any, lines: list[str], remedy: str, *, cleanup: str = "managed hook"
+) -> None:
+    """Name each refusal, say nothing changed, give the remedy, exit 1 (R42, R94b, #5625)."""
     import sys
 
     for line in lines:
         logger.warning(line)
     logger.warning(
-        "Uninstall stopped: managed hook cleanup is incomplete; apm.yml, apm.lock.yaml "
+        f"Uninstall stopped: {cleanup} cleanup is incomplete; apm.yml, apm.lock.yaml "
         "and deployed files were not changed."
     )
     logger.progress(remedy)
@@ -151,3 +153,79 @@ def refuse_refused_hook_cleanup(
         stop_refused_uninstall(
             logger, unproven, UNINSTALL_HOOK_ENTRY_UNPROVEN.bind(packages=packages).sentence()
         )
+    if not user_scope and (
+        linked := refused_uninstall_mcp_configs(deploy_root, lockfile, removed_keys)
+    ):
+        from apm_cli.core.remediation import UNINSTALL_MCP_CONFIG_REFUSED
+
+        stop_refused_uninstall(
+            logger,
+            [f"Preserved MCP config: {shown}" for shown in linked],
+            UNINSTALL_MCP_CONFIG_REFUSED.bind(packages=packages).sentence(),
+            cleanup="MCP config",
+        )
+
+
+def _removed_mcp_servers(deploy_root: Path, lockfile: Any, removed_keys: Any) -> set[str] | None:
+    """MCP server names the removed packages declare; ``None`` when one cannot be read."""
+    from apm_cli.constants import APM_MODULES_DIR
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.integration.mcp_integrator import MCPIntegrator
+    from apm_cli.models.apm_package import APMPackage
+
+    names: set[str] = set()
+    for key in removed_keys:
+        row = lockfile.get_dependency(key)
+        if row is None:
+            continue
+        try:
+            root = row.to_dependency_ref().get_install_path(deploy_root / APM_MODULES_DIR)
+            manifest = manifest_file(root)
+            if manifest.is_file():
+                package = APMPackage.from_apm_yml(manifest)
+                names |= MCPIntegrator.get_server_names(package.get_mcp_dependencies())
+        except (OSError, ValueError):
+            return None
+    return names
+
+
+def _project_mcp_config(deploy_root: Path, runtime: str) -> Path | None:
+    """The project-scope MCP config *runtime*'s cleanup rewrites, or ``None``."""
+    from apm_cli.factory import ClientFactory
+
+    if runtime == "vscode":
+        return deploy_root / ".vscode" / "mcp.json"
+    try:
+        client = ClientFactory.create_client(runtime, project_root=deploy_root, user_scope=False)
+        return Path(client.peek_config_path())
+    except (ValueError, OSError):
+        return None
+
+
+def refused_uninstall_mcp_configs(deploy_root: Path, lockfile: Any, removed_keys: Any) -> list[str]:
+    """Linked project MCP configs uninstall would clean a removed package's servers from (#5625).
+
+    Only runtimes whose recorded servers include one a removed package
+    declares are judged (all recorded runtimes when a removed package cannot
+    be read); configs outside the project and user scope are out of scope.
+    Read-only: uninstall and its dry run refuse before any change.
+    """
+    import os
+
+    from apm_cli.integration.hook_ownership import named_link
+    from apm_cli.utils.path_security import has_symlink_component
+
+    recorded = getattr(lockfile, "mcp_target_servers", None) or {}
+    if not isinstance(recorded, dict) or not recorded:
+        return []
+    declared = _removed_mcp_servers(deploy_root, lockfile, removed_keys)
+    named: list[str] = []
+    for runtime, servers in sorted(recorded.items()):
+        if declared is not None and not declared & set(servers or ()):
+            continue
+        path = _project_mcp_config(deploy_root, runtime)
+        if path is None or not os.path.lexists(path) or not path.is_relative_to(deploy_root):
+            continue
+        if has_symlink_component(deploy_root, path):
+            named.append(named_link(path, path.relative_to(deploy_root).as_posix()))
+    return list(dict.fromkeys(named))
