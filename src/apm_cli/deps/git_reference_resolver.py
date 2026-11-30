@@ -145,12 +145,31 @@ def _throttle_fallback_names(ref: str, *, declared: bool) -> tuple[str, ...]:
     return (ref,)
 
 
+# Enterprise host kinds whose throttled commits API recovers through
+# ``git ls-remote`` on the dependency's own git host (#5567).
+_ENTERPRISE_THROTTLE_RECOVERY_KINDS = frozenset({"ghe_cloud", "ghes"})
+
+
 def _throttle_recovery_host(dep_ref: DependencyReference, throttle: GitHubThrottleError) -> bool:
     """Whether a throttled commits API on this host recovers through ``git ls-remote``.
 
-    Exact github.com only; other hosts fail closed (GHE Cloud / GHES: #5567).
+    Exact public github.com without a port (#5552), and GHE Cloud or GHES when
+    the throttle came from the dependency's own git host (#5567). APM calls
+    the commits API at ``https://api.<host>`` for GHE Cloud and
+    ``https://<host>/api/v3`` for GHES (``core/host_providers.github_api_base``)
+    and records the throttle under the git host, which the listing contacts.
+    Other hosts fail closed.
     """
-    return (throttle.host or "").lower() == "github.com" and not dep_ref.port
+    throttled = (throttle.host or "").lower()
+    if throttled == "github.com":
+        return not dep_ref.port
+    dep_host = (dep_ref.host or default_host() or "").lower()
+    if not throttled or throttled != dep_host:
+        return False
+    from ..core.auth import AuthResolver
+
+    kind = AuthResolver.classify_host(dep_host, port=dep_ref.port, host_type=dep_ref.host_type).kind
+    return kind in _ENTERPRISE_THROTTLE_RECOVERY_KINDS
 
 
 def _indeterminate_cause(exc: BaseException, host: str, *, github_family: bool) -> str | None:
@@ -739,9 +758,18 @@ class GitReferenceResolver:
             return None
 
         def unresolved(reason: str) -> CommitResolutionThrottledError:
-            self._record_unresolved(dep_ref, _THROTTLE_REMEDY if attempt[0] is None else _RETRY)
+            # APM_GITHUB_AUTH_FIRST only changes public github.com; GHE Cloud
+            # and GHES already authenticate up front.
+            auth_first_applies = (
+                attempt[0] is None and (throttle.host or "").lower() == "github.com"
+            )
+            self._record_unresolved(dep_ref, _THROTTLE_REMEDY if auth_first_applies else _RETRY)
             return CommitResolutionThrottledError(
-                str(dep_ref), ref, throttle, reason, anonymous=attempt[0] is None
+                str(dep_ref),
+                ref,
+                throttle,
+                reason,
+                anonymous=auth_first_applies,
             )
 
         if not _throttle_recovery_host(dep_ref, throttle):
