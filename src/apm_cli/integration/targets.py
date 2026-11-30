@@ -1584,7 +1584,18 @@ def user_scope_link_policy(user_scope: bool) -> AbstractContextManager[None]:
                 scoped = None
         if scoped is not None:
             roots.extend(_user_link_roots(home, scoped))
+    roots.extend(_user_mcp_configs_outside_roots())
     return following_user_links(roots)
+
+
+def _user_mcp_configs_outside_roots() -> list[Path]:
+    """User MCP configs no harness root holds (``~/.claude.json``); -g writes through them."""
+    from apm_cli.adapters.client.claude import ClaudeClientAdapter
+
+    try:
+        return [ClaudeClientAdapter.resolve_user_claude_unresolved_path()]
+    except PathTraversalError:
+        return []
 
 
 def _user_link_roots(home: Path, scoped: TargetProfile) -> list[Path]:

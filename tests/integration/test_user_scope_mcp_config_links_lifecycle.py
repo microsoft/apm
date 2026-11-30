@@ -7,14 +7,17 @@ written through: the link stays a link to the same file, the file gains the
 server and keeps the user's own keys. At project scope a linked MCP config stays
 refused: the link and its target are unchanged (source: AUD L6 / regent 18:42
 ruling on #5578; LINK POLICY R45/A2/S113; owner utils/atomic_io.publish_target).
-CELL: OP=install SRC=local PRIM=mcp SCOPE=user|project TGT=cursor|codex|copilot|claude
+CELL: OP=install|update|uninstall|install-orphan SRC=local PRIM=mcp SCOPE=user|project
+TGT=cursor|codex|copilot|claude (user), cursor|codex|vscode (project; vscode has no user scope)
 LINK=config-file
 """
 
 from __future__ import annotations
 
+import json
 import os
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -107,3 +110,125 @@ def test_project_scope_refuses_a_linked_mcp_config(tmp_path: Path, apm_binary_pa
     # A lockfile the failed install leaves records no server deployed through the link.
     assert lock is None or b"echo-srv" not in lock, lock
     assert f".cursor/mcp.json -> {pointer}" in output, output
+
+
+# -- cleanup: removing APM's servers goes through the same link (RT-HK 1) --------------
+
+_KEEP, _GONE = "keep-srv", "gone-srv"
+_JSON_SEED = {"personal": {"theme": "mine"}, "mcpServers": {"mine": {"command": "true"}}}
+_CODEX_SEED = 'model = "x"\n\n[mcp_servers.mine]\ncommand = "true"\n'
+_CLEANUP_OPS = ("update-drops-one", "uninstall-package", "manifest-drop")
+
+
+def _mcp_server(name: str) -> dict:
+    return {"name": name, "registry": False, "transport": "stdio", "command": "echo"}
+
+
+def _mcp_package(root: Path, servers: list[str]) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    dump_yaml(
+        {
+            "name": "mcp-pkg",
+            "version": "1.0.0",
+            "dependencies": {"mcp": [_mcp_server(name) for name in servers]},
+        },
+        root / "apm.yml",
+    )
+
+
+def _package_manifest(directory: Path, target: str, package: Path | None) -> None:
+    dump_yaml(
+        {
+            "name": "me",
+            "version": "1.0.0",
+            "targets": [target],
+            "dependencies": {"apm": [str(package)] if package else []},
+        },
+        directory / "apm.yml",
+    )
+
+
+def _servers(real: Path, target: str) -> dict:
+    """The server map of *real*, after checking the user's own content survived byte-equal."""
+    if target == "codex":
+        document = tomllib.loads(real.read_text(encoding="utf-8"))
+        assert document["model"] == "x", document
+        servers = document.get("mcp_servers", {})
+    else:
+        document = json.loads(real.read_text(encoding="utf-8"))
+        assert document["personal"] == _JSON_SEED["personal"], document
+        servers = document.get("mcpServers", {})
+    assert servers.get("mine") == {"command": "true"}, servers
+    return servers
+
+
+def _seed(target: str) -> str:
+    return _CODEX_SEED if target == "codex" else json.dumps(_JSON_SEED) + "\n"
+
+
+@pytest.mark.parametrize("op", _CLEANUP_OPS)
+@pytest.mark.parametrize("target", sorted(_USER_CONFIGS))
+def test_user_scope_mcp_cleanup_writes_through_a_linked_config(
+    tmp_path: Path, apm_binary_path: Path, target: str, op: str
+) -> None:
+    """-g removes only APM's servers through the link; the link and the user's servers stay."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home, user_dir = world.isolated.home, world.isolated.config_root
+    package = world.isolated.package_root / "mcp-pkg"
+    _mcp_package(package, [_KEEP, _GONE])
+    _package_manifest(user_dir, target, package)
+    link, real, pointer = _linked_config(home, _USER_CONFIGS[target][0], _seed(target))
+    world.apm("install", "-g", "--trust-transitive-mcp", cwd=home)
+    assert {_KEEP, _GONE} <= set(_servers(real, target)), real.read_text(encoding="utf-8")
+
+    if op == "update-drops-one":
+        _mcp_package(package, [_KEEP])
+        world.apm("update", "-g", "--yes", cwd=home)
+        expected = {"mine", _KEEP}
+    elif op == "uninstall-package":
+        world.apm("uninstall", "-g", str(package), cwd=home)
+        expected = {"mine"}
+    else:
+        _package_manifest(user_dir, target, None)
+        world.apm("install", "-g", "--trust-transitive-mcp", cwd=home)
+        expected = {"mine"}
+
+    assert link.is_symlink() and os.readlink(link) == pointer, "the link was replaced"
+    assert set(_servers(real, target)) == expected, real.read_text(encoding="utf-8")
+
+
+# Project configs: (target, config, harness dir the project opts in with).
+_PROJECT_CONFIGS = {
+    "codex": (".codex/config.toml", ".codex"),
+    "cursor": (".cursor/mcp.json", ".cursor"),
+    "vscode": (".vscode/mcp.json", ".vscode"),
+}
+
+
+@pytest.mark.parametrize("target", sorted(_PROJECT_CONFIGS))
+def test_project_scope_mcp_cleanup_refuses_a_linked_config(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """At project scope a config linked after install is never cleaned through (A2)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    package = world.isolated.package_root / "mcp-pkg"
+    _mcp_package(package, [_KEEP])
+    _package_manifest(world.project, target, package)
+    relative, harness = _PROJECT_CONFIGS[target]
+    (world.project / harness).mkdir()
+    world.apm("install", "--trust-transitive-mcp")
+    config = world.project / relative
+    assert _KEEP in config.read_text(encoding="utf-8")
+    real = world.isolated.work_root / "dotfiles" / config.name
+    real.parent.mkdir(parents=True)
+    real.write_bytes(config.read_bytes())
+    config.unlink()
+    os.symlink(real, config)
+    pointer, before = os.readlink(config), real.read_bytes()
+
+    result = world.apm("uninstall", str(package), expect=None)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert config.is_symlink() and os.readlink(config) == pointer, output
+    assert real.read_bytes() == before, "the linked project config was cleaned through"
+    assert "symlink" in output.lower(), output
