@@ -1513,11 +1513,11 @@ class HookIntegrator(BaseIntegrator):
             scripts_adopted += copy_result.files_adopted
 
         drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)
-        canonical_hook_order(json_config[container])
-        name_merge_kept_entries(  # an unproven kept entry is named once (#5642)
-            json_config[container], sidecar_data, sidecar_path, owned_markers, package_name,
-            config, root_dir, managed_files, diagnostics,
+        name_merge_kept_entries(  # adopt an exact twin, name the rest once (#5642)
+            json_config[container], source_marker, owned_markers, package_name, config,
+            target, project_root, managed_files, user_scope, diagnostics,
         )  # fmt: skip
+        canonical_hook_order(json_config[container])
         # Shared configs are cleaned by ownership, never file-level deletion.
         write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)
 

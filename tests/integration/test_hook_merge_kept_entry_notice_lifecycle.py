@@ -1,17 +1,17 @@
-"""A hook entry kept on install or update without proof is named once (#5642).
+"""An unrecorded hook entry on install or update: adopted if exact, else named once (#5642).
 
 PROMISE: P-LAW-ownership.preserve_unowned + P-LAW-outcome.status_matches_state --
-when ``apm-hooks.json`` is missing or unreadable, or the user edited the
-package's merged entry, a reinstall or update cannot prove the earlier entry
-is APM's. It keeps the entry, names it once with a ``[!]`` line naming the
-config file and the entry (never a raw logger WARNING) and commits the rest;
-the exit code is unchanged (R132r). Rerunning the same operation changes no bytes and names it
-once again (R106-3a I2). As on the drop path (R94 S4), only an entry running
-the package's former script is named: a user's own entry or a sibling
-package's in the same slot is not (source: #5642 apm-scope:v1 record).
+when ``apm-hooks.json`` is missing or unreadable, a reinstall or update cannot
+prove an earlier merged entry is APM's. R135 (amends R94c): an unmarked entry
+byte-identical to the one the package renders, running a script the package
+claims in the lock, in the same config, is adopted, never duplicated. Anything
+weaker is kept, and the config is named once by #5599's R133 file-level line
+(``unrecorded_entry_notices``) with a remedy and no package attribution, never
+a raw logger WARNING; the exit code is unchanged (R132r). A rerun changes no
+bytes (R106-3a I2) and is silent once the record is rewritten (QL). With no
+evidence (no record, no claim) the user's entries stay silently (R133 (2)).
 CELL: OP={install,update} PRIM=hook(merged) SCOPE={project,user} TGT=_MERGE_HOOK_TARGETS
-PROV={sidecar-missing,sidecar-corrupt,user-edited}, plus a recorded control,
-a first install over the user's own entries, and a sibling package's entry.
+PROV={sidecar-missing,sidecar-corrupt} x {exact twin, near match (args, one byte, unclaimed)}.
 Copilot hooks are one file per package, not merged: out of this record (PGM ruling).
 """
 
@@ -41,7 +41,7 @@ pytestmark = [
     ),
 ]
 
-_PROVS = ("missing", "corrupt", "edited")
+_PROVS = ("missing", "corrupt")
 _OPS = ("install", "update")
 _CELLS = [
     *(
@@ -88,21 +88,79 @@ def _assert_kept_named_once(result, cell: _Scoped, state: str) -> str:
 def _break_record(cell: _Scoped, prov: str) -> None:
     if prov == "missing":
         cell.sidecar.unlink()
-    elif prov == "corrupt":
-        cell.sidecar.write_text("{not json", encoding="utf-8")
     else:
-        cell.edit_entry()
+        cell.sidecar.write_text("{not json", encoding="utf-8")
+
+
+def _assert_silent_rerun(result, cell: _Scoped, rendered: str) -> None:
+    """I2: the first run rewrote the record; the rerun changes no byte and names nothing."""
+    assert result.returncode == 0, _text(result)
+    assert "Kept " not in _text(result), _text(result)
+    assert cell.config.read_text(encoding="utf-8") == rendered
+
+
+@pytest.mark.parametrize("op", _OPS)
+@pytest.mark.parametrize("prov", _PROVS)
+@pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))
+def test_same_version_reinstall_adopts_its_exact_twin(
+    tmp_path: Path, apm_binary_path: Path, target: str, prov: str, op: str
+) -> None:
+    """R135: the exact entry, its script claimed in the lock, is adopted: one entry, no notice."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, target, "project")
+    _break_record(cell, prov)  # missing: the lock still claims p's script
+
+    result = _run(cell, op)
+
+    assert result.returncode == 0, _text(result)
+    assert "Kept " not in _text(result), _text(result)
+    rendered = cell.config.read_text(encoding="utf-8")
+    assert rendered.count("p.sh") == 1, rendered  # adopted, not duplicated
+    record = cell.sidecar.read_text(encoding="utf-8")
+    assert record.count("p.sh") == 1, record  # re-recorded once
+    _assert_silent_rerun(_run(cell, op), cell, rendered)
+    assert cell.sidecar.read_text(encoding="utf-8") == record
+
+
+def test_one_byte_off_twin_is_not_adopted(tmp_path: Path, apm_binary_path: Path) -> None:
+    """R135 near match: one byte off (an edited arg) is kept separately and named once."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    cell.edit_entry()
+    cell.sidecar.write_text("{not json", encoding="utf-8")
+
+    _assert_kept_named_once(cell.apm("install"), cell, "is unreadable")
+
+    rendered = cell.config.read_text(encoding="utf-8")
+    assert rendered.count("p.sh") == 2 and rendered.count("--strict") == 1, rendered
+    _assert_silent_rerun(cell.apm("install"), cell, rendered)
+
+
+def test_exact_twin_with_unclaimed_script_is_not_adopted(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R135 near match: a byte-identical twin whose script the lock does not claim stays, named once."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    lock = cell.world.project / "apm.lock.yaml"
+    text = lock.read_text(encoding="utf-8")
+    kept = [line for line in text.splitlines(keepends=True) if ".claude/hooks/p/" not in line]
+    assert len(kept) < len(text.splitlines()), text
+    lock.write_text("".join(kept), encoding="utf-8")
+    cell.sidecar.write_text("{not json", encoding="utf-8")
+
+    _assert_kept_named_once(cell.apm("install"), cell, "is unreadable")
+
+    rendered = cell.config.read_text(encoding="utf-8")
+    assert rendered.count("p.sh") == 2, rendered  # kept beside the fresh entry, not adopted
 
 
 @pytest.mark.parametrize(("target", "scope", "prov", "op"), _CELLS)
 def test_kept_entry_without_proof_is_named_once(
     tmp_path: Path, apm_binary_path: Path, target: str, scope: str, prov: str, op: str
 ) -> None:
-    """An entry still running the package's script (S4 evidence): kept and named once."""
+    """A near match (new args): not adopted, kept and named once; a rerun is silent."""
     cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
     _break_record(cell, prov)
     _ship(cell.package, {"PreToolUse": _bash("bash ./scripts/p.sh --v2")})
-    state = {"missing": "is missing", "corrupt": "is unreadable", "edited": "has no record of it"}
+    state = {"missing": "is missing", "corrupt": "is unreadable"}
 
     _assert_kept_named_once(_run(cell, op), cell, state[prov])
 
@@ -112,9 +170,7 @@ def test_kept_entry_without_proof_is_named_once(
     record = cell.sidecar.read_text(encoding="utf-8")
     assert record.count("p.sh") == 1 and "--v2" in record, record  # the kept entry gains no record
 
-    # R106-3a I2 + R134: same bytes; the retained script claim names it once again.
-    _assert_kept_named_once(_run(cell, op), cell, "has no record of it")
-    assert cell.config.read_text(encoding="utf-8") == rendered
+    _assert_silent_rerun(_run(cell, op), cell, rendered)
 
 
 @pytest.mark.parametrize("op", _OPS)
@@ -139,11 +195,7 @@ def test_unattributed_entries_are_named_once_per_config(
     record = cell.sidecar.read_text(encoding="utf-8")
     assert "echo p-v2" in record and "echo p-v1" not in record, record  # no claim gained
 
-    rerun = _run(cell, op)  # I2: the record was rewritten; same bytes, nothing new kept
-
-    assert rerun.returncode == 0, _text(rerun)
-    assert "Kept " not in _text(rerun), _text(rerun)
-    assert cell.config.read_text(encoding="utf-8") == rendered
+    _assert_silent_rerun(_run(cell, op), cell, rendered)
 
 
 @pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))

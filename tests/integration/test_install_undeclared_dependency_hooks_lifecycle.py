@@ -109,6 +109,19 @@ def test_install_retires_the_hooks_of_an_undeclared_dependency(
     ) == settled
 
 
+def _assert_kept_once(text: str, command: str) -> None:
+    """Exactly one [!] line naming the kept entry and its current command, with the remedy."""
+    subject = "Kept a hook entry in .claude/settings.json that matches "
+    assert text.count(subject) == 1, text
+    start = text.index(subject)
+    assert "[!]" in text[max(0, start - 40) : start], text
+    assert (
+        f"(command: {command}): it differs from what APM deployed, so APM did not remove it. "
+        "Remove it yourself if it is no longer wanted, or restore the deployed entry so the "
+        "next install retires it."
+    ) in text, text
+
+
 def test_install_names_a_command_edited_entry_of_an_undeclared_dependency(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -130,8 +143,9 @@ def test_install_names_a_command_edited_entry_of_an_undeclared_dependency(
     assert _entries(world) == {"PreToolUse": ["Bash"]}
     assert settings.read_bytes() == before
     text = " ".join((result.stdout + result.stderr).split())
-    assert text.count("Kept a hook entry in .claude/settings.json that matches ") == 1, text
-    assert "(command: echo h --strict): APM no longer manages it" in text, text
+    _assert_kept_once(text, "echo h --strict")
+    # R134: the edited entry stays claimed, so the next install names it again.
+    assert "echo h" in (world.project / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
 
 
 def test_install_keeps_an_edited_entry_of_an_undeclared_dependency(
@@ -155,8 +169,9 @@ def test_install_keeps_an_edited_entry_of_an_undeclared_dependency(
     assert _entries(world) == {"PreToolUse": ["Edit"]}
     assert settings.read_bytes() == before
     text = " ".join((result.stdout + result.stderr).split())
-    assert text.count("Kept a hook entry in .claude/settings.json that matches ") == 1, text
-    assert "(command: echo h): APM no longer manages it" in text, text
+    _assert_kept_once(text, "echo h")
+    # R134: the edited entry stays claimed, so the next install names it again.
+    assert "echo h" in (world.project / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
 
 
 def test_install_retires_the_hooks_in_a_declared_target_it_skips(
