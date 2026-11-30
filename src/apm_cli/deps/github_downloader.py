@@ -48,6 +48,7 @@ from ..utils.git_sparse import (
     sparse_checkout_active,
 )
 from ..utils.github_host import (
+    InvalidGitHubHostError,
     default_host,
     is_github_hostname,
 )
@@ -1342,6 +1343,8 @@ class GitHubPackageDownloader:
                     return False
 
             return _repair(env)
+        except InvalidGitHubHostError:
+            raise
         except Exception as e:
             _debug(f"Sparse-checkout failed: {git_subprocess_error_text(e)}")
             return False

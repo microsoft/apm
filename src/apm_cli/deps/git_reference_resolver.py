@@ -48,6 +48,7 @@ from ..models.dependency.host_virtual import (
 )
 from ..utils.git_env import get_git_executable, git_subprocess_error_text
 from ..utils.github_host import (
+    InvalidGitHubHostError,
     default_host,
     is_github_hostname,
 )
@@ -448,6 +449,8 @@ class GitReferenceResolver:
             fallback = dep_ref.host or default_host()
             backend = backend_for(dep_ref, host.auth_resolver, fallback_host=fallback)
             return backend.build_commits_api_url(dep_ref, "HEAD") is not None
+        except InvalidGitHubHostError:
+            raise
         except Exception:
             return False
 

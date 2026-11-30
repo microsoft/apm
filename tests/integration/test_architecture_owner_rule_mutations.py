@@ -4462,6 +4462,42 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The GitHub token chain widens beyond github.com, *.ghe.com and GITHUB_HOST.",
     ),
     MutationCase(
+        guard_id="transport-platform-github-host-env-owner",
+        rule_id="transport-platform-github-host-env-owner",
+        path="src/apm_cli/policy/discovery.py",
+        old="    gh_host = configured_github_host()\n",
+        new='    gh_host = os.environ.get("GITHUB_HOST", "").lower()\n',
+        intent="A policy host check reads GITHUB_HOST raw via os.environ.get, bypassing the owner.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-github-host-env-owner",
+        rule_id="transport-platform-github-host-env-owner",
+        path="src/apm_cli/deps/download_strategies.py",
+        old="        configured = configured_github_host()\n",
+        new='        configured = os.getenv("GITHUB_HOST", "").lower()\n',
+        intent="A download route reads GITHUB_HOST raw via os.getenv, bypassing the owner.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-github-host-env-owner",
+        rule_id="transport-platform-github-host-env-owner",
+        path="src/apm_cli/deps/clone_engine.py",
+        old="            configured_github_host=configured_github_host(),\n",
+        new='            configured_github_host=os.environ["GITHUB_HOST"],\n',
+        intent="Clone routing indexes os.environ for GITHUB_HOST, bypassing the owner.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-github-host-env-owner",
+        rule_id="transport-platform-github-host-env-owner",
+        path="src/apm_cli/core/auth.py",
+        old='        return configured_github_host() or "github.com"\n',
+        new=(
+            '        if "GITHUB_HOST" in os.environ:\n'
+            "            return configured_github_host()\n"
+            '        return "github.com"\n'
+        ),
+        intent="Strict mode tests GITHUB_HOST membership in os.environ outside the owner.",
+    ),
+    MutationCase(
         guard_id="transport-platform-github-throttle",
         rule_id="transport-platform-github-throttle",
         path="src/apm_cli/deps/download_strategies.py",
