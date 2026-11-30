@@ -518,5 +518,9 @@ def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
         # An edit APM cannot prove its own is kept and named.
         text = " ".join((result.stdout + result.stderr).split())
         assert rel in text, text
+        # R94b: the stale-cleanup owner names it exactly once (I9). #5604 folds the
+        # logger's second line into this one and rebinds the text pin.
+        skip_lines = text.count(f"Skipped removing {rel}:") + text.count(f"Kept {rel}:")
+        assert skip_lines == 1, text
         # R94b (as amended): the claim is retained for retry or review (I1).
         assert _lock_paths(world).get(rel) == "antigravity"
