@@ -27,6 +27,12 @@ from apm_cli.utils.path_security import (
 _log = logging.getLogger(__name__)
 
 
+def _regular_bytes(path: Path) -> bytes:
+    """*path*'s bytes through the non-blocking owner: a FIFO raises instead of blocking."""
+    with open_regular_file(path, follow_links=True) as handle:
+        return handle.read()
+
+
 def read_hook_object(path: Path, *, regular_only: bool = False) -> dict[str, Any]:
     """Read an optional native hook document without changing its contents.
 
@@ -651,8 +657,8 @@ def apm_owned_hook_entries_remain(
 
     try:
         owned = project_apm_owned_hook_entries(
-            _normalize(config_path.read_bytes()),
-            _normalize(sidecar_path.read_bytes()) if sidecar_path.is_file() else b"{}",
+            _normalize(_regular_bytes(config_path)),
+            _normalize(_regular_bytes(sidecar_path)) if sidecar_path.is_file() else b"{}",
             event_container_key,
         )
     except (OSError, ValueError):

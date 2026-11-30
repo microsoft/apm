@@ -171,6 +171,7 @@ def check_lockfile_regular_read(provider: FactsProvider) -> tuple[Violation, ...
         )
     # HOOK_GUARD: per-file hook targets.
     _single_opener(provider, _HOOK_OWNER, "read_per_file_hook", findings, follow_links=True)
+    _single_opener(provider, _HOOK_OWNER, "read_hook_object", findings, follow_links=False)
     _routes(provider, _HOOK_ROUTES, "read_per_file_hook", findings)
     # ROOT_CONTEXT_GUARD: compiled root-context files.
     _single_opener(provider, _ROOT_CONTEXT, "read_compiled_root", findings, follow_links=False)
