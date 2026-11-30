@@ -1521,9 +1521,7 @@ class HookIntegrator(BaseIntegrator):
             scripts_copied += copy_result.scripts_copied
             scripts_adopted += copy_result.files_adopted
 
-        drop_source_entries(
-            json_config[container], owned_markers, keep_events=cleared_events, keep=keeps
-        )
+        drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)
         canonical_hook_order(json_config[container])
         # Shared configs are cleaned by ownership, never file-level deletion.
         write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)
