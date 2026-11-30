@@ -21,12 +21,14 @@ that received it.
 
 from __future__ import annotations
 
+from urllib.parse import unquote
+
 import pytest
 import yaml
 
 from tests.lifecycle import driver
 from tests.lifecycle.scenarios._kit import serve_repository
-from tests.lifecycle.world.services import API_HOST, GITHUB_HOST
+from tests.lifecycle.world.services import API_HOST, GITHUB_HOST, HOST_ALIASES
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
 pytestmark = [
@@ -261,3 +263,138 @@ def test_update_that_cannot_resolve_keeps_the_good_row(lifecycle_world, failure:
     assert (world.project / "apm.lock.yaml").read_bytes() == lock
     assert not _null_rows(world)
     assert world.services.proxy.hosts_receiving(TOKEN) == set()
+
+
+# -- R63: every host (regent 14:42) --------------------------------------------
+# alias -> (git host, commits API path prefix, or None for a host without one).
+# Scripted routes and this oracle match the URL-decoded path (routes.py unquote).
+_GITLAB_PROJECT = SLUG
+EVERY_HOST = {
+    "gitlab": (HOST_ALIASES["gitlab"][0], f"/api/v4/projects/{_GITLAB_PROJECT}/repository/commits"),
+    "generic": (HOST_ALIASES["generic"][0], None),
+}
+
+
+def _host_project(world, alias: str, *files: str) -> None:
+    git_host = EVERY_HOST[alias][0]
+    manifest = {
+        "name": "every-host-consumer",
+        "version": "1.0.0",
+        "dependencies": {"apm": [f"{git_host}/{SLUG}/{path}" for path in files or (FILE,)]},
+    }
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    world.env["GITHUB_APM_PAT"] = TOKEN
+    world.env.pop("APM_GITHUB_AUTH_FIRST", None)
+
+
+def _listings(world, alias: str) -> int:
+    git_host = EVERY_HOST[alias][0]
+    return sum(
+        1
+        for e in world.services.egress_log()
+        if e["host"] == git_host and e["path"].startswith(f"/{SLUG}") and "/info/refs" in e["path"]
+    )
+
+
+def _commits_hits(world, alias: str, status: int) -> int:
+    git_host, prefix = EVERY_HOST[alias]
+    return sum(
+        1
+        for e in world.services.egress_log()
+        if e["host"] == git_host and unquote(e["path"]).startswith(prefix) and e["status"] == status
+    )
+
+
+def test_gitlab_commits_api_id_locks_the_served_commit(lifecycle_world) -> None:
+    """R63 cell A: GitLab's commits API JSON ``id`` is the locked commit; no listing."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    _host_project(world, "gitlab")
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    assert _commits_hits(world, "gitlab", 200) >= 1
+    assert (_row(world) or {}).get("resolved_commit") == repo.head
+    assert not _null_rows(world)
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+
+
+@pytest.mark.parametrize("status", (429, 500))
+def test_gitlab_degraded_api_locks_the_commit_through_one_listing(lifecycle_world, status) -> None:
+    """R63 cells B and F: a degraded GitLab API recovers through ONE listing per repository."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    second = "instructions/go.instructions.md"
+    (repo.repository.worktree / second).write_text(RULE.format("go"), encoding="ascii")
+    repo.head = repo.factory.commit(repo.repository, message="go").sha
+    _host_project(world, "gitlab", FILE, second)
+    git_host, prefix = EVERY_HOST["gitlab"]
+    world.services.script(git_host, prefix, status)
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    assert _commits_hits(world, "gitlab", status) >= 1
+    rows = [
+        r for r in yaml.safe_load((world.project / "apm.lock.yaml").read_text())["dependencies"]
+    ]
+    assert {r.get("resolved_commit") for r in rows if r.get("repo_url") == SLUG} == {repo.head}
+    assert not _null_rows(world)
+    assert _listings(world, "gitlab") == 1
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+
+
+def test_gitlab_throttle_and_failed_listing_fail_naming_the_dependency(lifecycle_world) -> None:
+    """R63 cell C: no route names the commit -> exit 1, dep named, no auth-first hint."""
+    world = lifecycle_world
+    _Repo(world)
+    _host_project(world, "gitlab")
+    git_host, prefix = EVERY_HOST["gitlab"]
+    world.services.script(git_host, prefix, 429)
+    world.services.script(
+        git_host, f"/{SLUG}", 503, when=lambda request: "/info/refs" in request.path
+    )
+
+    result = _install(world)
+
+    assert result.returncode == 1, _out(result)
+    assert _commits_hits(world, "gitlab", 429) >= 1
+    assert SLUG in _out(result) or "csharp.instructions.md" in _out(result)
+    assert "APM_GITHUB_AUTH_FIRST" not in _out(result)
+    assert not (world.project / "apm.lock.yaml").exists()
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+
+
+def test_host_without_a_commits_api_locks_the_listed_commit(lifecycle_world) -> None:
+    """R63 cell D: a generic Git host resolves the unpinned ref with its own listing."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    _host_project(world, "generic")
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    assert (_row(world) or {}).get("resolved_commit") == repo.head
+    assert not _null_rows(world)
+    assert _listings(world, "generic") >= 1
+    lock = (world.project / "apm.lock.yaml").read_bytes()
+    again = _install(world)
+    assert again.returncode == 0, _out(again)
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock
+
+
+@pytest.mark.parametrize("throttle", THROTTLES.values(), ids=THROTTLES.keys())
+def test_auth_first_throttle_reuses_the_attempt_credential(lifecycle_world, throttle) -> None:
+    """R63 (regent 15:44): an authenticated throttle lists with the same credential, same host."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    _project(world, auth_first=True)
+    _throttle(world, *throttle)
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    assert (_row(world) or {}).get("resolved_commit") == repo.head
+    assert not _null_rows(world)
+    assert world.services.proxy.hosts_receiving(TOKEN) <= {API_HOST, GITHUB_HOST}

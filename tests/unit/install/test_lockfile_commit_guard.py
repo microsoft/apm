@@ -57,3 +57,12 @@ def test_unresolved_key_carries_the_port() -> None:
     ported = DependencyReference(repo_url="acme/widgets", host="ghes.example.com", port=8443)
     assert throttle_repository_key(plain) == ("ghes.example.com", "acme/widgets")
     assert throttle_repository_key(ported) == ("ghes.example.com:8443", "acme/widgets")
+
+
+def test_memo_never_shares_anonymous_and_authenticated_listings() -> None:
+    from apm_cli.deps.git_reference_resolver import _reuse_state
+
+    ctx = MagicMock(source="GITLAB_TOKEN")
+    assert _reuse_state((None, None)) == "reuse:anonymous"
+    assert _reuse_state(("t", ctx)) == "reuse:GITLAB_TOKEN"
+    assert "baseline" not in {_reuse_state((None, None)), _reuse_state(("t", ctx))}

@@ -282,9 +282,14 @@ credential for that lookup. If `git ls-remote` also fails, the command exits
 non-zero, names the dependency, and writes no lock entry without its commit.
 A server error, an unreadable answer, or an unreachable GitHub API (for
 example a proxy that blocks `api.github.com`) fails the same way.
-A dependency whose commit APM cannot learn by design (a host without a commits
-API, Artifactory, an Azure DevOps branch) is still locked without one, with a
-warning.
+Other hosts follow the same rule. GitLab's commits API answers the commit
+directly; a GitLab throttle, server error or unreachable API falls back to
+`git ls-remote` on the same host. Hosts without a commits API (generic Git,
+Bitbucket, Azure DevOps) and SSH remotes resolve an unpinned ref with one
+`git ls-remote` per repository. When no route names the commit, the command
+exits non-zero and names the dependency. Artifactory routes are the only
+exclusion: they have no Git origin to list, so they are still locked without a
+commit, with a warning.
 
 GitHub Enterprise Cloud (`*.ghe.com`) and GitHub Enterprise Server recover the
 same way: a throttled commits API falls back to `git ls-remote` on the same

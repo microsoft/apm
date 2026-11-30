@@ -131,7 +131,7 @@ class CommitResolutionThrottledError(RuntimeError):
         )
         super().__init__(
             f"Could not resolve {dependency} (ref {ref}) to a commit: the {kind}"
-            f"GitHub API rate limit for {throttle.host} is exhausted "
+            f"API rate limit for {throttle.host} is exhausted "
             f"(HTTP {throttle.throttle.status_code}) and git ls-remote also failed "
             f"({reason}). APM does not lock a dependency without its commit. {remedy}"
         )

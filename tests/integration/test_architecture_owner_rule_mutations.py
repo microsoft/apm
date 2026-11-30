@@ -371,6 +371,25 @@ def test_dependency_unique_key_cannot_drop_the_port(
     assert any(item.rule_id == rule for item in report.violations)
 
 
+def test_lock_commit_backstop_catches_a_lockfile_build_without_the_backstop() -> None:
+    """R63: the deletion mutant the single MutationCase no longer targets stays caught."""
+    path = "src/apm_cli/install/phases/lockfile.py"
+    original = "            refuse_throttle_unresolved_rows(self.ctx)\n"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "contracts-tooling-lock-commit-backstop"
+    clean = run_selected_rules(ROOT, (rule,))
+    assert not [item for item in clean.violations if item.rule_id == rule]
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, "")}
+    )
+    assert report.failures == ()
+    assert any(
+        item.rule_id == rule and "build_and_save must call the backstop" in item.message
+        for item in report.violations
+    )
+
+
 @pytest.mark.parametrize(
     ("original", "replacement"),
     [
@@ -2329,10 +2348,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="contracts-tooling-lock-commit-backstop",
         rule_id="contracts-tooling-lock-commit-backstop",
-        path="src/apm_cli/install/phases/lockfile.py",
-        old="            refuse_throttle_unresolved_rows(self.ctx)\n",
-        new="",
-        intent="The lockfile is built without refusing a row a throttle left without its commit.",
+        path="src/apm_cli/deps/git_reference_resolver.py",
+        old="        backend = backend_for(dep_ref, host.auth_resolver, fallback_host=target_host)\n",
+        new=(
+            "        backend = backend_for(dep_ref, host.auth_resolver, fallback_host=target_host)\n"
+            "        if not backend.is_github_family:\n"
+            "            return None\n"
+        ),
+        intent="A non-GitHub host's indeterminate commit is again locked without a commit (R63).",
     ),
     MutationCase(
         guard_id="contracts-tooling-lockfile-generator-gate",

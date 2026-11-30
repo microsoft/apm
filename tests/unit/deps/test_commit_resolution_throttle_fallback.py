@@ -122,6 +122,11 @@ def _assert_requests(
         assert all(flag is authorized for flag in sent), sent
 
 
+def _assert_no_api_requests(get: MagicMock) -> None:
+    """Egress oracle: no HTTP request reached any commits or contents API."""
+    assert get.call_args_list == [], [call.args[:1] for call in get.call_args_list]
+
+
 def _ls_remote(stdout: str = "", returncode: int = 0, stderr: str = "") -> MagicMock:
     return MagicMock(returncode=returncode, stdout=stdout, stderr=stderr)
 
@@ -578,6 +583,10 @@ def test_lock_write_guard_reads_a_real_downloader() -> None:
     with (
         patch.dict(os.environ, {}, clear=True),
         patch("requests.get", return_value=_response(500)),
+        patch(
+            "apm_cli.utils.git_env.git_remote_refs",
+            return_value=_ls_remote(returncode=128, stderr="fatal: unable to access"),
+        ),
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
         downloader._resolve_commit_sha_for_ref(_dep(), "main")
@@ -662,6 +671,10 @@ def test_unreachable_github_api_is_refused_at_lock_write(failure: Exception) -> 
     with (
         patch.dict(os.environ, {}, clear=True),
         patch("requests.get", side_effect=failure),
+        patch(
+            "apm_cli.utils.git_env.git_remote_refs",
+            return_value=_ls_remote(returncode=128, stderr="fatal: unable to access"),
+        ),
         _no_credential(resolver),
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
@@ -675,27 +688,6 @@ def test_unreachable_github_api_is_refused_at_lock_write(failure: Exception) -> 
     assert "APM_GITHUB_AUTH_FIRST" not in str(error.value)
 
 
-def test_unreachable_non_github_host_keeps_the_by_design_row() -> None:
-    """The #5525 split: a host without a GitHub commits API keeps warn-and-lock."""
-    resolver, _manager = _resolver()
-    dep = DependencyReference(
-        repo_url="acme/loose-prompts",
-        host="gitlab.com",
-        virtual_path="prompts/loose.prompt.md",
-        is_virtual=True,
-    )
-    with (
-        patch.dict(os.environ, {}, clear=True),
-        patch("requests.get", side_effect=requests.exceptions.ConnectionError("reset")) as get,
-    ):
-        downloader = GitHubPackageDownloader(auth_resolver=resolver)
-        assert downloader._resolve_commit_sha_for_ref(dep, "main") is None
-        assert not downloader.unresolved_commit_repositories()
-
-    # The stub token manager answers every host, so GitLab is asked with it.
-    _assert_requests(get, authorized=True, hosts=frozenset({"gitlab.com"}))
-
-
 def _gitlab_dep() -> DependencyReference:
     return DependencyReference(
         repo_url="acme/loose-prompts",
@@ -705,28 +697,242 @@ def _gitlab_dep() -> DependencyReference:
     )
 
 
+def _listing(sha: str = _SHA) -> MagicMock:
+    return _ls_remote(f"{sha}\trefs/heads/main\n")
+
+
 @pytest.mark.parametrize(
-    "response",
-    (
-        _response(200, body=b'{"id": "' + _SHA.encode() + b'", "short_id": "0123456"}'),
-        _response(500),
-        _response(429),
-    ),
-    ids=("json-commit", "500", "429"),
+    ("listing", "resolved"),
+    (("ok", _SHA), ("fails", None)),
 )
-def test_gitlab_unpinned_file_keeps_warn_and_lock(response) -> None:
-    """R49(a): only GitHub-class hosts get the strict backstop; GitLab keeps today's row."""
+def test_unreachable_gitlab_api_resolves_through_the_listing(listing: str, resolved) -> None:
+    # R63 (regent 14:42): every-host lockfile; supersedes the #5525 GitLab split.
+    resolver, _manager = _resolver()
+    listed = _listing() if listing == "ok" else _ls_remote(returncode=128, stderr="fatal: refused")
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("requests.get", side_effect=requests.exceptions.ConnectionError("reset")) as get,
+        patch("apm_cli.utils.git_env.git_remote_refs", return_value=listed) as ls_remote,
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        assert downloader._resolve_commit_sha_for_ref(_gitlab_dep(), "main") == resolved
+        unresolved = dict(downloader.unresolved_commit_repositories())
+
+    assert ls_remote.call_count == 1
+    if resolved is None:
+        assert unresolved == {
+            ("gitlab.com", "acme/loose-prompts"): unresolved[("gitlab.com", "acme/loose-prompts")]
+        }
+        assert "could not reach the gitlab.com API" in next(iter(unresolved.values()))
+    else:
+        assert not unresolved
+    _assert_requests(get, authorized=True, hosts=frozenset({"gitlab.com"}))
+
+
+@pytest.mark.parametrize(
+    ("response", "listed", "resolved"),
+    (
+        (
+            _response(200, body=b'{"id": "' + _SHA.encode() + b'", "short_id": "0123456"}'),
+            None,
+            _SHA,
+        ),
+        (_response(500), _SHA, _SHA),
+        (_response(429), _SHA, _SHA),
+        (_response(403, {"X-RateLimit-Remaining": "0"}), _SHA, _SHA),
+    ),
+    ids=("json-commit", "500", "429", "403-remaining-0"),
+)
+def test_gitlab_unpinned_file_locks_its_commit(response, listed, resolved) -> None:
+    # R63 (regent 14:42): GitLab parses its JSON id and recovers through one
+    # listing; supersedes R49(a) and R57 (GitLab warn-and-lock).
     resolver, _manager = _resolver()
     with (
         patch.dict(os.environ, {}, clear=True),
         patch("requests.get", return_value=response) as get,
+        patch(
+            "apm_cli.utils.git_env.git_remote_refs",
+            return_value=_listing(listed) if listed else _ls_remote(returncode=128),
+        ) as ls_remote,
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
-        assert downloader._resolve_commit_sha_for_ref(_gitlab_dep(), "main") is None
+        assert downloader._resolve_commit_sha_for_ref(_gitlab_dep(), "main") == resolved
         assert not downloader.unresolved_commit_repositories()
 
-    # The stub token manager answers every host, so GitLab is asked with it.
+    assert ls_remote.call_count == (0 if listed is None else 1)
     _assert_requests(get, authorized=True, hosts=frozenset({"gitlab.com"}))
+
+
+@pytest.mark.parametrize(
+    ("dep", "status", "headers"),
+    (
+        (_gitlab_dep(), 429, {}),
+        (_gitlab_dep(), 403, {"X-RateLimit-Remaining": "0"}),
+    ),
+    ids=("gitlab-429", "gitlab-403-remaining-0"),
+)
+@pytest.mark.parametrize("token", (None, _SECRET), ids=("anonymous", "token"))
+def test_non_github_throttle_listing_resolves_no_credential(dep, status, headers, token) -> None:
+    """B1: a throttle never reaches the baseline listing; the attempt's state is reused."""
+    from apm_cli.core.auth import AuthContext
+
+    manager = MagicMock(spec=GitHubTokenManager)
+    manager.setup_environment.return_value = {}
+    manager.get_token_for_purpose.return_value = token
+    manager.resolve_credential_from_gh_cli.return_value = None
+    manager.resolve_credential_from_git.return_value = None
+    resolver = AuthResolver(token_manager=manager)
+    envs: list[dict[str, str]] = []
+
+    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+        envs.append(dict(env))
+        assert urlparse(url).hostname == dep.host
+        return _listing()
+
+    real_resolve = resolver.resolve
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("requests.get", return_value=_response(status, headers)) as get,
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
+        patch.object(resolver, "resolve", wraps=real_resolve) as resolve,
+        patch.object(resolver, "resolve_for_dep", side_effect=AssertionError("for_dep")),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        with (
+            patch.object(downloader, "_resolve_dep_token", side_effect=AssertionError("token")),
+            patch.object(downloader, "_resolve_dep_auth_ctx", side_effect=AssertionError("ctx")),
+        ):
+            assert downloader._resolve_commit_sha_for_ref(dep, "main") == _SHA
+
+    # Only the pre-throttle REST attempt resolves; the listing resolves nothing.
+    assert resolve.call_count == 1, "only the REST attempt resolves"
+    rest_gh = manager.resolve_credential_from_gh_cli.call_count
+    rest_fill = manager.resolve_credential_from_git.call_count
+    ctx = real_resolve(dep.host, "acme")
+    assert isinstance(ctx, AuthContext)
+    assert rest_gh <= 1 and rest_fill <= 1
+    assert len(envs) == 1
+    env = envs[0]
+    if token is None:
+        assert "credential.helper" in env.values()
+        assert not any("Authorization" in value for value in env.values())
+    else:
+        expected = resolver.git_env_for_context(ctx, base_env=downloader.git_env)
+        assert env.items() >= expected.items()
+    _assert_requests(get, authorized=token is not None, hosts=frozenset({dep.host}))
+
+
+def test_baseline_listing_env_is_noninteractive_and_carries_no_token() -> None:
+    """B2: a no-API host lists with the owner's non-interactive env and no token."""
+    resolver, _manager = _resolver()
+    dep = DependencyReference(
+        repo_url="team/rules",
+        host="git.example.com",
+        virtual_path="rules/a.instructions.md",
+        is_virtual=True,
+    )
+    envs: list[dict[str, str]] = []
+
+    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+        envs.append(dict(env))
+        assert urlparse(url).username is None and urlparse(url).password is None
+        return _listing()
+
+    with (
+        patch.dict(os.environ, {"GITHUB_TOKEN": _SECRET}, clear=True),
+        patch("requests.get") as get,
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        assert downloader._resolve_commit_sha_for_ref(dep, "main") == _SHA
+
+    _assert_no_api_requests(get)
+    assert len(envs) == 1 and envs[0].get("GIT_TERMINAL_PROMPT") == "0"
+    assert _SECRET not in "".join(envs[0].values())
+    assert not any("Authorization" in value for value in envs[0].values())
+
+
+@pytest.mark.parametrize(
+    "dep",
+    (
+        DependencyReference(
+            repo_url="team/rules",
+            host="bitbucket.org",
+            virtual_path="rules/a.instructions.md",
+            is_virtual=True,
+        ),
+        DependencyReference.parse("dev.azure.com/org/project/_git/rules/rules/a.instructions.md"),
+    ),
+    ids=("generic", "ado"),
+)
+@pytest.mark.parametrize("listing", ("ok", "fails"))
+def test_no_api_host_resolves_through_one_listing(dep, listing: str) -> None:
+    resolver, _manager = _resolver()
+    listed = _listing() if listing == "ok" else _ls_remote(returncode=128, stderr="fatal: refused")
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("requests.get") as get,
+        patch("apm_cli.utils.git_env.git_remote_refs", return_value=listed) as ls_remote,
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        sha = downloader._resolve_commit_sha_for_ref(dep, "main")
+        unresolved = dict(downloader.unresolved_commit_repositories())
+
+    _assert_no_api_requests(get)
+    assert ls_remote.call_count >= 1
+    if listing == "ok":
+        assert sha == _SHA and not unresolved
+    else:
+        assert sha is None and len(unresolved) == 1
+        assert "git ls-remote" in next(iter(unresolved.values()))
+
+
+def test_listing_is_memoized_per_repository_and_credential_state() -> None:
+    """N dependencies of one repository list once; another repository lists again."""
+    resolver, _manager = _resolver()
+
+    def dep(repo: str, path: str) -> DependencyReference:
+        return DependencyReference(
+            repo_url=repo, host="git.example.com", virtual_path=path, is_virtual=True
+        )
+
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("requests.get") as get,
+        patch("apm_cli.utils.git_env.git_remote_refs", return_value=_listing()) as ls_remote,
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        for path in ("a/x.prompt.md", "b/y.prompt.md", "c/z.prompt.md"):
+            assert downloader._resolve_commit_sha_for_ref(dep("team/one", path), "main") == _SHA
+        assert ls_remote.call_count == 1
+        assert downloader._resolve_commit_sha_for_ref(dep("team/two", "a.prompt.md"), "main")
+        assert ls_remote.call_count == 2
+        fresh = GitHubPackageDownloader(auth_resolver=resolver)
+        assert fresh._resolve_commit_sha_for_ref(dep("team/one", "a/x.prompt.md"), "main")
+        assert ls_remote.call_count == 3
+    _assert_no_api_requests(get)
+
+
+def test_artifactory_route_keeps_the_named_exclusion() -> None:
+    """Artifactory has no Git origin to list: no request, no listing, no record."""
+    resolver, _manager = _resolver()
+    dep = DependencyReference(
+        repo_url="owner/repo",
+        host="artifactory.example.com",
+        artifactory_prefix="api/vcs/git",
+        virtual_path="prompts/p.prompt.md",
+        is_virtual=True,
+    )
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("requests.get") as get,
+        patch("apm_cli.utils.git_env.git_remote_refs") as ls_remote,
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        assert downloader._resolve_commit_sha_for_ref(dep, "main") is None
+        assert not downloader.unresolved_commit_repositories()
+    _assert_no_api_requests(get)
+    ls_remote.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -745,6 +951,10 @@ def test_broken_commits_body_is_refused_at_lock_write(failure: Exception) -> Non
     with (
         patch.dict(os.environ, {}, clear=True),
         patch("requests.get", side_effect=failure) as get,
+        patch(
+            "apm_cli.utils.git_env.git_remote_refs",
+            return_value=_ls_remote(returncode=128, stderr="fatal: unable to access"),
+        ),
         _no_credential(resolver),
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
