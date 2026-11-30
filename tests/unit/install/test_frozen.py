@@ -608,7 +608,7 @@ class TestEnforceFrozenNoRewrite:
         assert exc.value.reasons == [
             "  - .claude/skills/a/SKILL.md is recorded in apm.lock.yaml but missing"
         ]
-        assert "without --frozen" in exc.value.tip
+        assert "--no-frozen" in exc.value.tip
         assert "commit apm.lock.yaml" in exc.value.tip
 
     def test_unrecorded_deployed_file_fails_and_is_named(self, tmp_path: Path):
@@ -633,7 +633,7 @@ class TestEnforceFrozenNoRewrite:
         assert exc.value.reasons == [
             "  - .claude/skills/b is deployed by this install but not recorded in apm.lock.yaml"
         ]
-        assert "without --frozen" in exc.value.tip
+        assert "--no-frozen" in exc.value.tip
 
     def test_dropped_claims_alone_do_not_fail(self, tmp_path: Path):
         """A narrower install (target filter, --only, removed dep) is tolerated.
@@ -696,7 +696,7 @@ class TestEnforceFrozenDeployedHashes:
         assert exc.value.reasons == [
             f"  - {self._SKILL}: expected {_DEPLOYED_HASH}, observed {observed}"
         ]
-        assert "without --frozen" in exc.value.tip
+        assert "--no-frozen" in exc.value.tip
         assert "apm export-patch" in exc.value.tip
 
     def test_matching_deployed_file_passes(self, tmp_path: Path):

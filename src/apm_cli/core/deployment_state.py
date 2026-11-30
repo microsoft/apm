@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.receipt_history import is_canonical_bundle_hash
 
@@ -78,11 +78,26 @@ class DeploymentRecord:
     owners: tuple[str, ...]
     active_owner: str
     content_hash: str | None
+    # Row fields a newer APM wrote that this APM does not know (#5549). Opaque:
+    # never a path, never an ownership claim; kept only on rewrite.
+    extra: Mapping[str, Any] = field(default_factory=dict, compare=False)
 
     def __post_init__(self) -> None:
         """Reject records whose active owner has no ownership claim."""
         if self.active_owner not in self.owners:
             raise ValueError("active_owner must be present in owners")
+
+    @staticmethod
+    def row_extra(row: Mapping[str, Any]) -> dict[str, Any]:
+        """Return the keys of a persisted row the field registry does not know."""
+        from apm_cli.deps.lockfile_fields import DEPLOYMENT_FIELDS
+
+        return {key: value for key, value in row.items() if key not in DEPLOYMENT_FIELDS}
+
+    def with_extra(self, row: dict[str, Any]) -> dict[str, Any]:
+        """Return *row* with this record's unknown fields appended after its own."""
+        row.update((key, value) for key, value in self.extra.items() if key not in row)
+        return row
 
 
 @dataclass(frozen=True)
@@ -100,6 +115,9 @@ def require_local_bundle_hash(path: str, content_hash: str | None) -> None:
         )
 
 
+_LOCATOR_KINDS = frozenset(kind.value for kind in LocatorKind)
+
+
 def validate_deployment_rows(rows: object) -> None:
     """Reject any malformed deployment row before ledger construction."""
     if not isinstance(rows, list):
@@ -107,6 +125,16 @@ def validate_deployment_rows(rows: object) -> None:
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
             raise ValueError(f"Lockfile deployment row {index} must be a mapping")
+        kind = row.get("kind")
+        if isinstance(kind, str) and kind not in _LOCATOR_KINDS:
+            from apm_cli.deps.lockfile import UnsupportedLockfileValueError
+
+            raise UnsupportedLockfileValueError(
+                f"Lockfile deployment row {index} has invalid locator",
+                field="kind",
+                value=kind,
+                located=True,
+            )
         try:
             LocatorKind(str(row["kind"]))
             target = row["target"]  # architecture-authority-exempt: ledger-row

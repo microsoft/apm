@@ -533,9 +533,8 @@ MARKETPLACE_REF_SWAP_ACCEPT_INSTALL = _entry(
 )
 MARKETPLACE_PROJECT_ORIGIN_RELOCK = _entry(
     "marketplace-project-origin-relock",
-    "apm install",
+    "apm install --no-frozen",  # plain 'apm install' is frozen again under CI (#5549)
     "re-resolve it through the apm.yml marketplaces: map",
-    before="drop --frozen",
     then="commit apm.lock.yaml",
 )
 MARKETPLACE_ALLOW_READD = _entry(
@@ -661,13 +660,7 @@ LOCKFILE_UNREADABLE = _entry(
     "regenerate apm.lock.yaml",
     before="move {lockfile} aside",
 )
-# A lockfile written by a newer APM: regenerate it, or upgrade APM (req-lk-004).
-LOCKFILE_VERSION_UNSUPPORTED = _entry(
-    "lockfile-version-unsupported",
-    "apm lock",
-    "regenerate it from apm.yml at a supported version",
-    before="move {lockfile} aside",
-)
+# A lockfile format this APM cannot read: upgrade APM, never discard the file (#5549).
 LOCKFILE_VERSION_UPGRADE_APM = _entry(
     "lockfile-version-upgrade-apm",
     "apm self-update",
@@ -1033,7 +1026,7 @@ IMMUTABLE_REQUIREMENTS_CONFLICT_FROZEN = _entry(
 )
 FROZEN_LOCKFILE_STALE = _entry(
     "frozen-lockfile-stale",
-    "apm install",
+    "apm install --no-frozen",
     "regenerate apm.lock.yaml (--frozen never rewrites it)",
 )
 PROTOCOL_FALLBACK_DISALLOWED = _entry(
@@ -1184,7 +1177,7 @@ PLUGIN_MCP_OWNERSHIP_UNKNOWN = _entry(
 )
 FROZEN_MARKETPLACE_UNLOCKED = _entry(
     "frozen-marketplace-unlocked",
-    "apm install",
+    "apm install --no-frozen",
     "lock the marketplace dependency",
     then="commit apm.lock.yaml",
 )
@@ -1265,16 +1258,17 @@ GITHUB_GITLAB_HOST_CONFLICT = _entry(
 # -- W4 frozen-policy --
 # Advice printed by policy/ and install/{service,integrity,errors,local_edits}.py
 # and install/phases/content_hash_stream.py. Keep W4 frozen-policy additions here.
-_UNFROZEN = "without --frozen, keeping --root DIR or --global if specified"
+# With CI set, plain `apm install` is frozen again, so frozen remedies name --no-frozen (#5549).
+_KEEP_SCOPE = "keeping --root DIR or --global if specified"
 FROZEN_LOCK_STATE_DRIFT = _entry(
     "frozen-lock-state-drift",
-    "apm install",
-    f"create or repair {{lock_state}} ({_UNFROZEN})",
+    "apm install --no-frozen",
+    f"resolve and update apm.lock.yaml ({_KEEP_SCOPE})",
 )
 FROZEN_SELECTIONS_CHANGED = _entry(
     "frozen-selections-changed",
-    "apm install",
-    f"record the resolved dependency selections ({_UNFROZEN})",
+    "apm install --no-frozen",
+    f"record the resolved dependency selections ({_KEEP_SCOPE})",
     then="commit apm.lock.yaml",
 )
 DEPENDENCY_SELECTION_CHANGED = _entry(
@@ -1285,26 +1279,26 @@ DEPENDENCY_SELECTION_CHANGED = _entry(
 )
 FROZEN_OPERATION_REJECTED = _entry(
     "frozen-operation-rejected",
-    "apm install",
-    "refresh apm.lock.yaml (without --frozen)",
+    "apm install --no-frozen",
+    "refresh apm.lock.yaml",
     before="update apm.yml first",
     then="retry the frozen install",
 )
 FROZEN_LOCAL_CONTENT_CHANGED = _entry(
     "frozen-local-content-changed",
-    "apm install",
-    "accept and record the local content change (without --frozen)",
+    "apm install --no-frozen",
+    "accept and record the local content change",
 )
 FROZEN_TARGET_DROPPED = _entry(
     "frozen-target-dropped",
-    "apm install",
-    f"retire the dropped target and update apm.lock.yaml ({_UNFROZEN})",
+    "apm install --no-frozen",
+    f"retire the dropped target and update apm.lock.yaml ({_KEEP_SCOPE})",
     then="commit apm.lock.yaml",
 )
 FROZEN_LOCKFILE_WITHHELD = _entry(
     "frozen-lockfile-withheld",
-    "apm install",
-    f"record what this install deployed in apm.lock.yaml ({_UNFROZEN})",
+    "apm install --no-frozen",
+    f"record what this install deployed in apm.lock.yaml ({_KEEP_SCOPE})",
     then="commit the deployed files and apm.lock.yaml",
 )
 LOCAL_EDITS_EXPORT = _entry(
@@ -1367,8 +1361,8 @@ DEPENDENCY_NOT_ALLOWED = _entry(
 )
 FROZEN_HOOK_PINS_STALE = _entry(
     "frozen-hook-pins-stale",
-    "apm install",
-    "retire the hooks their approval no longer admits (without --frozen)",
+    "apm install --no-frozen",
+    "retire the hooks their approval no longer admits",
     then="commit apm.yml and apm.lock.yaml",
 )
 # The way out of an org-enforced fail-closed block; never advertise a bypass.
@@ -1455,8 +1449,8 @@ WITHHELD_HOOK_PATHS_UNCHECKED = _entry(
 )
 FROZEN_EXEC_DECISIONS_STALE = _entry(
     "frozen-exec-decisions-stale",
-    "apm install",
-    f"record the executables decisions the gate makes now ({_UNFROZEN})",
+    "apm install --no-frozen",
+    f"record the executables decisions the gate makes now ({_KEEP_SCOPE})",
     then="commit apm.lock.yaml",
 )
 # -- end W4 frozen-policy --

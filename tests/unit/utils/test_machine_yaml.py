@@ -290,7 +290,12 @@ def _pure_top_level(
         if isinstance(key_node, yaml.ScalarNode) and key_node.value == "apm_version":
             scalar = isinstance(value_node, yaml.ScalarNode)
             null = scalar and value_node.tag == "tag:yaml.org,2002:null"
-            values.append(value_node.value if scalar and not null else None)
+            if not scalar:
+                # A sequence or mapping is reported as its source text (#5549).
+                start, end = value_node.start_mark.index, value_node.end_mark.index
+                values.append(yaml_io.NonScalarValue(text[start:end]))
+            else:
+                values.append(None if null else value_node.value)
     return values
 
 
@@ -304,10 +309,12 @@ def test_the_generator_check_reads_what_the_pure_parser_or_the_reader_reads(text
 
     Tab text is judged by the pure scanner only, as before.
     """
-    got = yaml_io._top_level_scalar_values(text, "apm_version")
+    scalars = yaml_io._top_level_scalars(text)
+    got = None if scalars is None else scalars.get("apm_version", [])
     pure = _pure_top_level(text)
     if pure is not None or "\t" in text:
         assert got == pure
+        assert [type(value) for value in got or ()] == [type(value) for value in pure or ()]
     else:
         assert got == _pure_top_level(text, yaml_io._BoundedCSafeLoader)
 
@@ -321,6 +328,6 @@ def test_an_admitted_lockfile_is_composed_without_the_pure_scanner() -> None:
     text = _LOCKFILES[0].read_text(encoding="utf-8")
     scans = _count_calls(
         yaml.scanner.Scanner.fetch_more_tokens.__code__,
-        lambda: yaml_io._top_level_scalar_values(text, "apm_version"),
+        lambda: yaml_io._top_level_scalars(text),
     )
     assert scans == 0

@@ -105,7 +105,12 @@ updates:
 - SHA pins move to the newest annotated, non-prerelease release tag, with the
   tag added as a comment.
 - Branch pins change the lockfile, not `apm.yml`.
-- It runs `apm lock`, which writes the lockfile without deploying files.
+- It refreshes `apm.lock.yaml` with the APM release bundled in Dependabot.
+  Today that bundle is older than 0.37 and runs `apm lock`, which cannot read
+  `lockfile_version: "4"`, so its pull requests on such projects can fail
+  until [dependabot/dependabot-core#16792](https://github.com/dependabot/dependabot-core/pull/16792)
+  (APM 0.39.2 or later, `apm install --no-frozen`) ships. See
+  [Update bots](#update-bots).
 
 It skips object-form entries (`git:`, `path:`), entries without a ref, local
 paths, Azure DevOps and `http://` sources, and `mcp:` entries. Reference:
@@ -123,10 +128,45 @@ an exact `#ref`:
 ```
 
 With `pinDigests` (part of `config:best-practices`), it keeps a SHA pin and its
-tag comment current. When `apm.lock.yaml` exists, Renovate refreshes it by
-running `apm install`, so the `apm` CLI must be available to Renovate (for
-example `binarySource=global` on a self-hosted runner). Reference:
+tag comment current. When `apm.lock.yaml` exists, Renovate refreshes it with
+the `apm` CLI, so the CLI must be available to Renovate (for example
+`binarySource=global` on a self-hosted runner). Renovate sets `CI=true`, which
+makes a plain `apm install` frozen. Today Renovate runs plain `apm install`, so
+a bump that edits `apm.yml` can fail until its `apm` manager passes
+`--no-frozen`; see [Update bots](#update-bots). Reference:
 [Renovate apm manager](https://docs.renovatebot.com/modules/manager/apm/).
+
+## Update bots
+
+These are the recommended commands for bot maintainers. They describe what a
+bot should run, not what Dependabot and Renovate run today (see above).
+
+| Bot | Run | Commit |
+|---|---|---|
+| Dependabot (APM 0.39.2 or later) | `apm install --no-frozen`; `apm update --yes --target <t> <pkg>` for branch pins | `apm.yml`, `apm.lock.yaml` and every tracked deployed file the run changed |
+| Renovate | `apm install --no-frozen` for bumps; `apm install --update` for lock maintenance | every file `git status` reports |
+| Any bot | set `APM_NO_SCRIPTS=1`; never pass `--force`; never commit `apm_modules/` | |
+
+- **Bundle APM 0.39.2 or later.** APM 0.37 to 0.39.1 refuse a lockfile
+  written by any newer APM, so a bot pinned to them breaks within days. From
+  0.39.2 a newer writer only warns, so the bundle keeps working until the
+  lockfile format changes. See [Compatibility](../../reference/compatibility/).
+  A bot running an older APM records its own version in `apm_version`; that
+  line moving down in a bot PR is expected.
+- **Use `apm install --no-frozen`, not `apm lock`.** `apm lock` keeps the
+  previous deployed-file rows, so its output can fail a later
+  `apm install --frozen`.
+- **No targets needed.** On a clean checkout with gitignored harness
+  directories and no `targets:` in `apm.yml`, `apm install` uses the targets
+  `apm.lock.yaml` recorded. Passing `--target` still works. The fallback can
+  deploy to several recorded targets; a later install in the same checkout
+  then finds several harness directories and stops with the ambiguous-harness
+  error (exit 2), as it does today. Declare `targets:` in `apm.yml` to avoid
+  this; update bots start from a fresh clone and are not affected.
+- **Commit the deployed files.** In a repository that commits deployed files,
+  a pull request that changes only `apm.lock.yaml` fails `apm install --frozen`
+  and `apm audit --ci` on a fresh clone. Commit every deployed file the run
+  changed.
 
 ## Verify
 

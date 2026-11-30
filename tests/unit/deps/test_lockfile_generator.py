@@ -1,4 +1,4 @@
-"""Older-CLI lockfile generator gate (#2334)."""
+"""Lockfile format gate: the format decides, a newer writer only warns (#2334, #5549)."""
 
 from pathlib import Path
 
@@ -8,7 +8,24 @@ from apm_cli.deps import lockfile_generator
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.deps.lockfile_generator import LockfileGeneratorError, assert_writable
 
-pytestmark = pytest.mark.component
+pytestmark = [
+    pytest.mark.component,
+    pytest.mark.promise(
+        "P-COMPAT-format-decides",
+        "P-COMPAT-never-overwrite-unreadable",
+        "P-COMPAT-newer-writer-warns-once",
+        "P-COMPAT-noop-never-restamps",
+        "P-COMPAT-rewrite-stamps-running-version",
+        "P-COMPAT-unreadable-refused-unchanged",
+    ),
+]
+
+
+@pytest.fixture(autouse=True)
+def _fresh_warning_flag():
+    lockfile_generator.forget_warnings()
+    yield
+    lockfile_generator.forget_warnings()
 
 
 @pytest.fixture
@@ -36,47 +53,95 @@ def test_missing_lockfile_and_missing_version_are_writable(tmp_path, running):
     assert_writable(_lock(tmp_path, ""))
 
 
+@pytest.fixture
+def emitted():
+    """The warnings printed from here on (read, never patched)."""
+    from apm_cli.utils.console import EMITTED
+
+    start = len(EMITTED)
+    return lambda: [
+        message for message in EMITTED[start:] if "apm_version" in message or "APM" in message
+    ]
+
+
 @pytest.mark.parametrize(
     ("running_version", "recorded"),
     [("0.24.0", "0.25.0"), ("0.25.0rc1", "0.25.0"), ("0.25.0a9", "0.25.0a10")],
 )
-def test_older_cli_is_refused_with_both_versions(tmp_path, running, running_version, recorded):
+def test_newer_writer_in_a_supported_format_warns_once(
+    tmp_path, running, monkeypatch, emitted, running_version, recorded
+):
+    from apm_cli.deps.lockfile_generator import check_current_cli
+
     running(running_version)
-    with pytest.raises(LockfileGeneratorError) as exc:
-        assert_writable(_lock(tmp_path, f"apm_version: {recorded}\n"))
-    message = str(exc.value)
-    assert f"written by APM {recorded}, newer than this APM {running_version}" in message
-    assert "brew upgrade apm" in message
+    monkeypatch.chdir(tmp_path)
+    path = _lock(tmp_path, f"apm_version: {recorded}\n")
+    assert_writable(path)
+    check_current_cli(tmp_path, command="apm install")
+    check_current_cli(tmp_path, command="apm install")
+    LockFile.read(path)
+    assert emitted() == [
+        f"apm.lock.yaml was written by APM {recorded}, newer than this APM "
+        f"{running_version}. Its format (lockfile_version 1) is supported, so APM "
+        "continues and keeps fields it does not know. Upgrade when convenient: "
+        "apm self-update"
+    ]
 
 
 @pytest.mark.parametrize(
     "header",
     [
         "apm_version: 0.25.0\napm_version: 0.25.0\n",
-        "apm_version: 1.0\n",
-        "apm_version: banana\n",
-        "apm_version: null\n",
-        "apm_version:\n",
+        'lockfile_version: "1"\n',
     ],
-    ids=["duplicate", "float", "garbage", "null", "empty"],
+    ids=["apm_version", "lockfile_version"],
 )
-def test_unverifiable_metadata_fails_closed(tmp_path, running, header):
-    with pytest.raises(LockfileGeneratorError, match="Restore the lockfile"):
+def test_duplicated_format_key_fails_closed(tmp_path, running, header):
+    with pytest.raises(LockfileGeneratorError, match="more than once") as exc:
         assert_writable(_lock(tmp_path, header))
+    assert "Restore the lockfile" in str(exc.value)
 
 
-def test_unknown_running_version_cannot_vouch_for_a_versioned_lockfile(tmp_path, running):
+@pytest.mark.parametrize(
+    "header",
+    ["apm_version: 1.0\n", "apm_version: banana\n", "apm_version: null\n", "apm_version:\n"],
+    ids=["float", "garbage", "null", "empty"],
+)
+def test_unverifiable_writer_is_not_a_format_refusal(tmp_path, running, header):
+    path = _lock(tmp_path, header)
+    assert_writable(path)
+    assert_writable(path, before_mutation=False)
+
+
+def test_unknown_running_version_counts_as_older(tmp_path, running, emitted):
     running("unknown")
-    with pytest.raises(LockfileGeneratorError, match="cannot be compared"):
-        assert_writable(_lock(tmp_path, "apm_version: 0.25.0\n"))
+    path = _lock(tmp_path, "apm_version: 0.25.0\n")
+    assert_writable(path, before_mutation=False)
+    LockFile.read(path)
+    assert len(emitted()) == 1
+    assert "written by APM 0.25.0, newer than this APM unknown" in emitted()[0]
 
 
-def test_lockfile_write_backstop_leaves_newer_lockfile_bytes(tmp_path, running):
+def test_lockfile_write_rewrites_a_newer_writers_supported_format(tmp_path, running):
     path = _lock(tmp_path, "apm_version: 9.0.0\n")
+    LockFile(apm_version="0.25.0", mcp_servers=["s"]).write(path)
+    assert "mcp_servers" in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("version", ['"5"', "5", "null"])
+def test_write_backstop_refuses_an_unsupported_format(tmp_path, running, version):
+    path = tmp_path / "apm.lock.yaml"
+    path.write_text(f"lockfile_version: {version}\ndependencies: []\n", encoding="utf-8")
     before = path.read_bytes()
-    with pytest.raises(LockfileGeneratorError):
+    with pytest.raises(LockfileGeneratorError) as exc:
         LockFile(apm_version="0.25.0").write(path)
+    message = str(exc.value)
+    assert "Unsupported lockfile version" in message
+    assert "Run 'apm self-update' to install an APM release that reads lockfile version" in message
+    assert "aside" not in message
     assert path.read_bytes() == before
+    # The format check alone leaves an unsupported version to the parser's remedy.
+    assert_writable(path)
 
 
 @pytest.mark.parametrize(
@@ -87,11 +152,13 @@ def test_lockfile_write_backstop_leaves_newer_lockfile_bytes(tmp_path, running):
     ],
     ids=["flow", "quoted-key"],
 )
-def test_newer_generator_is_seen_in_any_yaml_style(tmp_path, running, text):
-    path = tmp_path / "apm.lock.yaml"
-    path.write_text(text, encoding="utf-8")
-    with pytest.raises(LockfileGeneratorError, match=r"written by APM 9\.0\.0"):
-        assert_writable(path)
+def test_newer_generator_is_seen_in_any_yaml_style(tmp_path, running, emitted, text):
+    from apm_cli.deps.lockfile_generator import check_current_cli
+
+    (tmp_path / "apm.lock.yaml").write_text(text, encoding="utf-8")
+    check_current_cli(tmp_path, command="apm install")
+    assert len(emitted()) == 1
+    assert "written by APM 9.0.0" in emitted()[0]
 
 
 def test_flow_style_duplicate_key_fails_closed(tmp_path, running):
@@ -105,7 +172,7 @@ def test_legacy_lockfile_is_checked_without_renaming(tmp_path, running):
     from apm_cli.deps.lockfile_generator import check_current_cli
 
     legacy = tmp_path / "apm.lock"
-    legacy.write_text('lockfile_version: "1"\napm_version: 9.0.0\ndependencies: []\n')
+    legacy.write_text('lockfile_version: "1"\nlockfile_version: "1"\ndependencies: []\n')
     with pytest.raises(LockfileGeneratorError, match=r"apm\.lock:"):
         check_current_cli(tmp_path, command="apm install")
     assert legacy.exists()
@@ -267,7 +334,7 @@ def test_every_command_renders_the_refusal_like_install(tmp_path, running, monke
 
     monkeypatch.chdir(tmp_path)
     (tmp_path / "apm.yml").write_text("name: p\nversion: 1.0.0\n", encoding="utf-8")
-    _lock(tmp_path, "apm_version: 99.0.0\n")
+    _lock(tmp_path, 'lockfile_version: "1"\n')
     result = CliRunner().invoke(cli, [command])
     assert result.exit_code == 1, result.output
     assert "[x] Refusing to run 'apm " in result.output
@@ -344,3 +411,158 @@ def test_noop_write_records_an_explicit_stamp(tmp_path, stamping):
     lock.apm_version = "0.40.0"
     lock.write(path, existing_lockfile=LockFile.read(path))
     _assert_stamp(path, "0.40.0")
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            'lockfile_version: "5"\ndependencies: []\n',
+            "Unsupported lockfile version '5'; supported versions: 1, 2, 3, 4. Run 'apm "
+            "self-update' to install an APM release that reads lockfile version '5'.",
+        ),
+        (
+            'lockfile_version: "1"\ndependencies:\n- repo_url: o/r\n  exec_status: future\n',
+            "Unsupported lockfile exec_status: future",
+        ),
+        (
+            'lockfile_version: "4"\n<<<<<<< HEAD\napm_version: 0.1.0\n=======\n'
+            "apm_version: 0.2.0\n>>>>>>> theirs\ndependencies: []\n",
+            "apm.lock.yaml contains unresolved git merge conflict markers.",
+        ),
+    ],
+    ids=["unsupported-version", "unknown-enum", "conflict-markers"],
+)
+def test_readable_entry_gate_refuses_before_any_write(
+    tmp_path, running, monkeypatch, body, expected
+):
+    """``apm install --mcp`` edits apm.yml first, so its gate proves the lockfile parses (#5549)."""
+    from apm_cli.deps.lockfile_generator import check_current_cli
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "apm.lock.yaml").write_text(body, encoding="utf-8")
+    check_current_cli(tmp_path, command="apm audit", readable=False)  # the parser's to report
+    with pytest.raises(LockfileGeneratorError) as exc:
+        check_current_cli(tmp_path, command="apm install", readable=True)
+    assert expected in str(exc.value)
+    assert "aside" not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "deployments:\n- {kind: future, target: claude, value: x, scope: project,"
+        " owners: [o/r], active_owner: o/r}\n",
+        "dependencies:\n- {repo_url: o/r, host_type: future}\n",
+    ],
+    ids=["unknown-kind", "unknown-host-type"],
+)
+def test_write_backstop_refuses_values_only_a_newer_apm_knows(tmp_path, running, body):
+    """A caller that skipped the read never overwrites newer data (#5549)."""
+    path = tmp_path / "apm.lock.yaml"
+    path.write_text(f'lockfile_version: "4"\n{body}', encoding="utf-8")
+    before = path.read_bytes()
+    with pytest.raises(LockfileGeneratorError, match="The lockfile was not rewritten"):
+        LockFile(apm_version="0.25.0").write(path)
+    assert path.read_bytes() == before
+
+
+_NEWER_VALUES = {
+    "kind": "deployments:\n- {kind: future, target: claude, value: x, scope: project,"
+    " owners: [o/r], active_owner: o/r}\n",
+    "exec_status": "dependencies:\n- {repo_url: o/r, exec_status: future}\n",
+    "host_type": "dependencies:\n- {repo_url: o/r, host_type: future}\n",
+    "exec_allowed_types": "dependencies:\n- {repo_url: o/r, exec_allowed_types: [future]}\n",
+}
+
+
+@pytest.mark.parametrize("field", sorted(_NEWER_VALUES))
+def test_gate_and_parser_refuse_the_same_values_with_one_class(tmp_path, running, field):
+    """Single owner: the gate refuses exactly what LockFile.read refuses, as the same type."""
+    from apm_cli.deps.lockfile import UnsupportedLockfileValueError
+
+    path = tmp_path / "apm.lock.yaml"
+    path.write_text(f'lockfile_version: "4"\n{_NEWER_VALUES[field]}', encoding="utf-8")
+    with pytest.raises(UnsupportedLockfileValueError) as parsed:
+        LockFile.read(path)
+    with pytest.raises(LockfileGeneratorError) as gated:
+        lockfile_generator.check_current_cli(tmp_path, command="apm install")
+    with pytest.raises(LockfileGeneratorError) as backstop:
+        assert_writable(path, before_mutation=False)
+    assert parsed.value.field == field
+    assert isinstance(gated.value.__cause__, UnsupportedLockfileValueError)
+    assert gated.value.__cause__.field == field
+    assert "Nothing was changed" in str(gated.value)
+    assert "not rewritten" in str(backstop.value)
+
+
+def test_entry_gate_and_backstop_name_the_same_version_remedy(tmp_path, running):
+    path = tmp_path / "apm.lock.yaml"
+    path.write_text('lockfile_version: "5"\ndependencies: []\n', encoding="utf-8")
+    remedy = "Run 'apm self-update' to install an APM release that reads lockfile version '5'."
+    with pytest.raises(LockfileGeneratorError) as gated:
+        lockfile_generator.check_current_cli(tmp_path, command="apm install")
+    with pytest.raises(LockfileGeneratorError) as backstop:
+        assert_writable(path, before_mutation=False)
+    assert str(gated.value).endswith(remedy)
+    assert str(backstop.value).endswith(remedy)
+
+
+@pytest.mark.parametrize(
+    ("key", "shown"),
+    [('"a\\n::add-mask::x"', "a?::add-mask::x"), ('"caf\\u00e9"', "caf?")],
+    ids=["newline", "non-ascii"],
+)
+def test_audit_ci_refusal_escapes_lockfile_keys(tmp_path, monkeypatch, key, shown):
+    """A lockfile key cannot inject a workflow command or a non-ASCII byte into stderr."""
+    import click
+
+    from apm_cli.deps.lockfile_generator import require_certifiable_fields
+
+    (tmp_path / "apm.lock.yaml").write_text(
+        f'lockfile_version: "1"\ndependencies: []\n{key}: 1\n', encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(click.ClickException) as exc:
+        require_certifiable_fields(tmp_path, command="apm audit --ci")
+    first = exc.value.message.split("\n", 1)[0]
+    assert shown in first
+    assert first.isascii() and first.isprintable()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'lockfile_version: "5\\u00e9\\n::x"\ndependencies: []\n',
+        'lockfile_version: "4"\ndependencies:\n- {repo_url: o/r, exec_status: "f\\u00e9\\n::x"}\n',
+    ],
+    ids=["version", "enum-value"],
+)
+def test_gate_refusals_escape_lockfile_values(tmp_path, running, body):
+    (tmp_path / "apm.lock.yaml").write_text(body, encoding="utf-8")
+    with pytest.raises(LockfileGeneratorError) as exc:
+        lockfile_generator.check_current_cli(tmp_path, command="apm install")
+    for line in str(exc.value).split("\n"):
+        assert line.isascii() and line.isprintable(), line
+    assert "::x" in str(exc.value)
+
+
+@pytest.mark.parametrize("key", ["apm_version", "lockfile_version"])
+@pytest.mark.parametrize("value", ["[0.40.0]", "{a: 1}"], ids=["list", "map"])
+def test_non_scalar_format_key_is_refused_naming_its_value(tmp_path, running, key, value):
+    """A sequence or mapping format key is format-invalid, like a duplicated one (#5549)."""
+    path = tmp_path / "apm.lock.yaml"
+    other = 'lockfile_version: "1"\n' if key == "apm_version" else ""
+    path.write_text(f"{other}{key}: {value}\ndependencies: []\n", encoding="utf-8")
+    before = path.read_bytes()
+    with pytest.raises(LockfileGeneratorError) as exc:
+        lockfile_generator.check_current_cli(tmp_path, command="apm audit", readable=False)
+    assert f"its {key} {value} is not a single value" in str(exc.value)
+    assert "Nothing was changed." in str(exc.value)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("stamp", ["0.4", "banana"])
+def test_scalar_but_unparseable_stamp_still_runs(tmp_path, running, stamp):
+    _lock(tmp_path, f"apm_version: {stamp}\n")
+    assert lockfile_generator.check_current_cli(tmp_path, command="apm install") == tmp_path

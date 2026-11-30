@@ -11,6 +11,8 @@ bodies:
 - ``acme/release-kit``: a package with annotated tags ``v1.0.0`` and
   ``v1.1.0`` on fixed commit dates, so its commit SHAs are stable (J07);
 - ``acme/live-kit``: a package tracked on ``#main`` (J07);
+- ``acme/bot-kit``: tags ``v1.0.0`` and ``v1.1.0`` whose bump only changes
+  content, so a receipt-less bot run removes nothing (J26, J27);
 - ``io.github.github/github-mcp-server`` in the world MCP registry (J06).
 
 ``publish_consumer_a_twins`` mirrors ``twins.publish_twins``.
@@ -154,6 +156,13 @@ RELEASE_KIT_VERSIONS = (
     ("v1.1.0", _kit("release-kit", "1.1.0", ("review", "triage"))),
 )
 RELEASE_KIT = Twin("acme/release-kit", "v1.1.0", dict(RELEASE_KIT_VERSIONS[-1][1]))
+# v1.1.0 only changes ``triage``: an update bot's bump with no stale file (#5549).
+BOT_KIT_VERSIONS = (
+    ("v1.0.0", _kit("bot-kit", "1.0.0", ("triage",))),
+    ("v1.1.0", _kit("bot-kit", "1.1.0", ("triage",))),
+)
+BOT_KIT = Twin("acme/bot-kit", "v1.1.0", dict(BOT_KIT_VERSIONS[-1][1]))
+_VERSIONED = {RELEASE_KIT.slug: RELEASE_KIT_VERSIONS, BOT_KIT.slug: BOT_KIT_VERSIONS}
 # live-kit also ships an instruction, so ``apm compile`` has input (J09).
 LIVE_KIT = Twin(
     "acme/live-kit",
@@ -182,6 +191,7 @@ TWINS_CONSUMER_A: Mapping[str, Twin] = {
         CLAUDE_CODE,
         CLAUDE_PLUGINS_OFFICIAL,
         RELEASE_KIT,
+        BOT_KIT,
         LIVE_KIT,
         RELEASE_MIRROR,
     )
@@ -248,8 +258,8 @@ def publish_consumer_a_twins(services, root: Path, env: Mapping[str, str]) -> di
     published: dict[str, Path] = {}
     for slug, twin in TWINS_CONSUMER_A.items():
         repository = factory.create(slug.replace("/", "__"))
-        if twin is RELEASE_KIT:
-            for (tag, files), date in zip(RELEASE_KIT_VERSIONS, _DATES, strict=True):
+        if slug in _VERSIONED:
+            for (tag, files), date in zip(_VERSIONED[slug], _DATES, strict=True):
                 shutil.rmtree(repository.worktree / ".apm", ignore_errors=True)
                 _author(Twin(slug, tag, files), repository.worktree)
                 factory._env.update(GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)

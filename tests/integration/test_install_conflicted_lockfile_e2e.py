@@ -159,6 +159,8 @@ _MUTATING_COMMANDS = [
     ["install", "--only", "mcp"],
     ["install", "--mcp", "foo", "--url", "http://127.0.0.1:1/mcp"],
     ["lock"],
+    # Every mutating entry point parses the lockfile before any write (#5549).
+    ["update"],
 ]
 
 
@@ -187,7 +189,7 @@ def test_commands_fail_closed_and_preserve_the_lockfile(
     assert lockfile_path.read_bytes() == original, "the conflicted bytes MUST be preserved"
 
 
-@pytest.mark.parametrize("args", [["update"], ["outdated"], ["lock", "export"]])
+@pytest.mark.parametrize("args", [["outdated"], ["lock", "export"]])
 def test_read_only_commands_name_the_conflict(
     runner: CliRunner, conflicted_project: Path, args: list[str]
 ) -> None:

@@ -1,4 +1,8 @@
-"""Name both remedies for a lockfile version this APM cannot read (#4233, req-lk-004)."""
+"""Name the remedy for a lockfile version this APM cannot read (#4233, #5549, req-lk-004).
+
+The only remedy is an APM that reads that format: moving the lockfile aside
+and regenerating it would discard what the newer APM recorded.
+"""
 
 from __future__ import annotations
 
@@ -10,14 +14,13 @@ _UNPARSEABLE = "Invalid lockfile YAML:"
 
 
 def with_version_remedy(exc: Exception, path: Path) -> Exception:
-    """Return *exc* naming both remedies for *path*: regenerate it, or upgrade APM.
+    """Return *exc* naming its remedy for *path*: upgrade APM.
 
     Any other lockfile error, or one that already names its remedies, is
     returned unchanged. The new error carries ``version`` and the structured
     ``remediations`` for machine-readable reports.
     """
     from ..core import remediation
-    from ..core.scope import is_user_scope_root
     from .lockfile import UnsupportedLockfileVersionError
 
     if str(exc).startswith(_UNPARSEABLE):
@@ -26,13 +29,10 @@ def with_version_remedy(exc: Exception, path: Path) -> Exception:
         return exc
     match = _VERSION.search(str(exc))
     version = match.group(1) if match else "'unknown'"
-    regen = remediation.LOCKFILE_VERSION_UNSUPPORTED.bind(lockfile=path.name)
-    if is_user_scope_root(path.parent):
-        regen = regen.with_command("apm lock -g")
     upgrade = remediation.LOCKFILE_VERSION_UPGRADE_APM.bind(version=version)
-    error = type(exc)(f"{exc}. {remediation.either_sentence(regen, upgrade)}")
+    error = type(exc)(f"{exc}. {upgrade.sentence()}")
     error.version = version.strip("'")
-    error.remediations = (regen, upgrade)
+    error.remediations = (upgrade,)
     error.__cause__ = exc
     return error
 
