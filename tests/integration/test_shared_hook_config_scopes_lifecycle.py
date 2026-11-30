@@ -594,3 +594,29 @@ def test_a_no_op_prune_ignores_a_link_apm_never_wrote(
     assert result.returncode == 0, result.stdout + result.stderr
     assert config.is_symlink() and os.readlink(config) == pointer
     assert real.read_bytes() == before
+
+
+def test_prune_of_an_orphan_with_a_corrupt_sidecar_keeps_it_and_names_it_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R132r G2(b): pkga is orphaned but its ownership sidecar is corrupt. Keeping its
+    entry is housekeeping (class 3): prune exits 0, names the sidecar in exactly one
+    [!] line with a remedy, and the entry and the sidecar bytes stay (R134)."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.apm("install")
+    entries = shared.entries("pkga")
+    assert entries, "pkga's entry was not deployed"
+    shared.sidecar.write_text("{not json", encoding="utf-8")
+    sidecar_bytes = shared.sidecar.read_bytes()
+    shared.drop_from_manifest(user=False)
+
+    result = shared.apm("prune")
+    text = " ".join((result.stdout + result.stderr).split())
+
+    assert result.returncode == 0, text
+    warned = [part for part in text.split("[!]")[1:] if "apm-hooks.json" in part]
+    assert len(warned) == 1, text
+    assert "manually" in warned[0] or "apm " in warned[0], f"no remedy: {warned[0]}"
+    assert "Traceback" not in text, text
+    assert shared.entries("pkga") == entries, "the unprovable entry was removed"
+    assert shared.sidecar.read_bytes() == sidecar_bytes

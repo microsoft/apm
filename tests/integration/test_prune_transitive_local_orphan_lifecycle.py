@@ -18,6 +18,7 @@ needed by ``a``.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 import unicodedata
@@ -184,17 +185,28 @@ def test_prune_removes_transitive_local_orphan_and_keeps_shared_dependency(
 def test_prune_keeps_an_edited_file_of_the_orphan_and_names_it(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Cell 2: a user-edited file of e is kept with a diagnostic; e's row still goes."""
+    """Cell 2: a user-edited file of e is kept with a diagnostic; e's row still goes.
+
+    R132r G2: keeping an edited orphan file is housekeeping (class 3), so prune
+    exits 0 and names the file exactly once, as one [!] line with a remedy.
+    """
     world = _world(tmp_path, apm_binary_path)
     edited = world.project / _E_SKILL / "SKILL.md"
     edited.write_text(edited.read_text(encoding="utf-8") + "\nmine\n", encoding="utf-8")
     edited_bytes = edited.read_bytes()
 
-    pruned = _output(world.apm("prune"))
+    result = world.apm("prune")
+    pruned = _output(result)
 
-    assert (
-        f"Skipped removing {_E_SKILL}/SKILL.md: file has been edited since APM deployed it"
-    ) in pruned, pruned
+    assert result.returncode == 0, pruned
+    named = re.findall(
+        r"\[!\] (?:\[[^\]]*\] )?Skipped removing "
+        + re.escape(f"{_E_SKILL}/SKILL.md")
+        + r": file has been edited since APM deployed it\. Delete it manually",
+        pruned,
+    )
+    assert len(named) == 1, pruned
+    assert pruned.count(f"{_E_SKILL}/SKILL.md") == 1, pruned
     assert edited.read_bytes() == edited_bytes
     assert "_local/e" not in _rows(world)
     assert (world.project / _F_SKILL / "SKILL.md").is_file()
