@@ -2,20 +2,28 @@
 
 The no-op verdict judges linked governed paths through the same owner as the
 engine's fast path (diff_apply._within), utils/path_security.py, so the two
-cannot diverge (#5438). Registered by ``transport_auth_platform`` under the same
-rule id.
+cannot diverge (#5438). The -g link owner check (#5578, R117) rides the same
+edge: path_security.user_owned_link decides every followed link, the hook
+config writers route through it, and no other module defines one. Registered
+by ``transport_auth_platform`` under the same rule id.
 """
 
 from __future__ import annotations
 
+import re
+
 from scripts.architecture_linter.checks.transport_platform_shared import (
     _count_checks,
+    _forbid_scan,
     _require_subs,
+    _src_python,
 )
 from scripts.architecture_linter.facts import FactsProvider
 from scripts.architecture_linter.models import Violation
 
 _VERDICT_INPUTS = "src/apm_cli/install/verdict_inputs.py"
+_PATH_SECURITY = "src/apm_cli/utils/path_security.py"
+_LINK_OWNER_DEF = re.compile(r"^\s*def \w*(?:owned|owner)_link\w*\(")
 
 
 def verdict_link_routing(
@@ -38,5 +46,33 @@ def verdict_link_routing(
             _VERDICT_INPUTS,
             (("sub", "S_ISLNK(", 0, "eq"), ("sub", "st_reparse_tag", 0, "eq")),
             "The no-op verdict must not re-implement the link predicate",
+        ),
+        *_count_checks(
+            provider,
+            inv,
+            rule_id,
+            _PATH_SECURITY,
+            (
+                ("re", r"^def user_owned_link\(", 1, "eq"),
+                ("sub", "return user_owned_link(Path(text))", 1, "eq"),
+            ),
+            "followed_user_link must decide ownership through utils/path_security.user_owned_link",
+        ),
+        *_count_checks(
+            provider,
+            inv,
+            rule_id,
+            "src/apm_cli/integration/hook_ownership.py",
+            (("sub", "if not user_owned_link(json_path):", 2, "eq"),),
+            "Hook config merge and cleanup must refuse a foreign link through user_owned_link",
+        ),
+        *_forbid_scan(
+            provider,
+            inv,
+            rule_id,
+            _src_python(provider, exclude={_PATH_SECURITY}),
+            _LINK_OWNER_DEF,
+            "Link ownership must be decided by utils/path_security.user_owned_link",
+            exempt=False,
         ),
     )
