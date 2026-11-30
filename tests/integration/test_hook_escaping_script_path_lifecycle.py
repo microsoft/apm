@@ -1,0 +1,220 @@
+"""Install never deploys a hook entry whose script escapes the package (#5565).
+
+PROMISE: P-LAW-hooks.untranslatable_fail_closed -- a hook entry whose script
+path resolves outside the package root (``..``, an absolute or drive path, or
+a link) is refused for every target with one warning naming the package, the
+event and the path; the package's other entries deploy and the install
+succeeds (source: #5565 apm-scope:v1 record). The law binds targets whose loaders
+reject such items (Claude, Antigravity; R77); Copilot's .github/hooks loader ignores
+unknown events, so its cell checks the refusal without claiming the law.
+CELL: OP=install SRC=local PRIM=hook SCOPE=project TGT=every hook target
+DEPLOYED=none|hooks UPDATE=package-content-changed
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from apm_cli.integration.targets import KNOWN_TARGETS
+from apm_cli.utils.yaml_io import dump_yaml
+from tests.integration._install_audit_replay_kit import ReplayWorld, lock_bytes, write
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.promise("P-LAW-hooks.untranslatable_fail_closed", "P-INV-I2", "P-INV-I9"),
+]
+
+_HOOK_TARGETS = sorted(name for name, t in KNOWN_TARGETS.items() if "hooks" in t.primitives)
+_PARENT = "${CLAUDE_PLUGIN_ROOT}/../escape.py"
+_OK = "${CLAUDE_PLUGIN_ROOT}/hooks/ok.py"
+
+
+def _hook(command: str) -> dict:
+    return {"type": "command", "command": f"python3 {command}"}
+
+
+def _package(root: Path, events: dict[str, list[dict]]) -> None:
+    write(root / "apm.yml", "name: p\nversion: 1.0.0\n")
+    write(root / "hooks" / "ok.py", "print('ok')\n")
+    hooks = {event: [{"matcher": "Bash", "hooks": entries}] for event, entries in events.items()}
+    write(root / "hooks" / "hooks.json", json.dumps({"hooks": hooks}, indent=2))
+
+
+def _manifest(world: ReplayWorld, targets: list[str]) -> None:
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": targets,
+            "dependencies": {"apm": ["./vendor/p"]},
+            "executables": {"allow": {"./vendor/p": {"hooks": True}}},
+        },
+        world.project / "apm.yml",
+    )
+
+
+_WARNING = "Hook path escapes package"
+
+
+def _output(result) -> str:
+    """Stdout with terminal wrapping undone, so a long line compares whole."""
+    return " ".join(result.stdout.split())
+
+
+def _deployed_text(world: ReplayWorld, target: str) -> str:
+    root = world.project / KNOWN_TARGETS[target].root_dir
+    return "\n".join(
+        path.read_text(encoding="utf-8", errors="replace")
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    )
+
+
+def test_install_refuses_an_entry_whose_script_escapes_the_package(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The escaping entries go, with one warning each; the contained sibling deploys."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    outside = write(tmp_path / "outside" / "escape-abs.py", "print('outside')\n")
+    _package(
+        world.project / "vendor" / "p",
+        {
+            "PreToolUse": [_hook(_PARENT), _hook(_OK)],
+            "PostToolUse": [_hook(outside.as_posix())],
+        },
+    )
+    (world.project / ".claude").mkdir()
+    _manifest(world, ["claude"])
+
+    result = world.apm("install")
+
+    text = _output(result)
+    remedy = "Keep the path inside the package, then run 'apm install' to redeploy the hook."
+    assert text.count(_WARNING) == 2, text
+    assert f"[!] {_WARNING} 'p': {_PARENT} (PreToolUse entry not deployed). {remedy}" in text
+    absolute = outside.as_posix()
+    assert f"[!] {_WARNING} 'p': {absolute} (PostToolUse entry not deployed). {remedy}" in text
+    settings = json.loads((world.project / ".claude" / "settings.json").read_text("utf-8"))
+    commands = [h["command"] for g in settings["hooks"]["PreToolUse"] for h in g["hooks"]]
+    assert set(settings["hooks"]) == {"PreToolUse"}
+    assert len(commands) == 1 and commands[0].endswith('.claude/hooks/p/hooks/ok.py"'), commands
+    assert text.count(": runs ") == 1 and "runs ${CLAUDE_PLUGIN_ROOT}/../" not in text, text
+    assert "escape" not in (world.project / ".claude" / "apm-hooks.json").read_text("utf-8")
+
+    before = ((world.project / ".claude" / "settings.json").read_bytes(), lock_bytes(world.project))
+    again = world.apm("install")
+    after = ((world.project / ".claude" / "settings.json").read_bytes(), lock_bytes(world.project))
+    assert after == before
+    assert _output(again).count(_WARNING) == 2
+
+
+# Cell -> command; "keep-*" cells are contained controls (QL gate cells, #5565).
+_SHAPES = {
+    "parent": f"python3 {_PARENT}",
+    "relative-parent": "python3 ./../../apm-escape.py",
+    "absolute": "python3 /opt/apm-escape/x.py",
+    "drive": "python3 C:\\apm-escape\\x.py",
+    "and": f"python3 {_OK} && python3 /opt/apm-escape/and.py",
+    "or": f"python3 {_OK} || python3 /opt/apm-escape/or.py",
+    "semicolon": f"python3 {_OK}; python3 /opt/apm-escape/semi.py",
+    "pipe": f"python3 {_OK} | python3 /opt/apm-escape/pipe.py",
+    "newline": f"python3 {_OK}\npython3 /opt/apm-escape/newline.py",
+    "direct-exec": "/opt/apm-escape/z.sh --fast",
+    "keep-plugin-root": f"python3 {_OK}",
+    "keep-compound": f"python3 {_OK} | jq . > /tmp/apm-hook.log",
+}
+
+
+@pytest.mark.parametrize("target", _HOOK_TARGETS)
+def test_install_refuses_every_escaping_script_shape(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """Every hook target refuses each escaping shape; the contained controls deploy."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    package = world.project / "vendor" / "p"
+    write(package / "apm.yml", "name: p\nversion: 1.0.0\n")
+    write(package / "hooks" / "ok.py", "print('ok')\n")
+    groups = [
+        {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+        for command in _SHAPES.values()
+    ]
+    write(package / "hooks" / "hooks.json", json.dumps({"hooks": {"PreToolUse": groups}}))
+    (world.project / KNOWN_TARGETS[target].root_dir).mkdir(parents=True, exist_ok=True)
+    _manifest(world, [target])
+
+    result = world.apm("install")
+
+    deployed = _deployed_text(world, target)
+    assert "ok.py" in deployed, f"{target}: the contained entries did not deploy"
+    assert "apm-hook.log" in deployed, f"{target}: the contained compound did not deploy"
+    for leaked in ("apm-escape", "escape.py"):
+        assert leaked not in deployed, f"{target}: an escaping entry was written raw"
+    text = _output(result)
+    assert text.count(_WARNING) == len(_SHAPES) - 2, text
+    assert text.count("(PreToolUse entry not deployed)") == len(_SHAPES) - 2, text
+    summary = [line for line in result.stdout.splitlines() if ": runs " in line]
+    assert summary and all("ok.py" in line for line in summary), summary
+    copied = sorted(p.as_posix() for p in world.project.rglob("*escape*") if ".git" not in p.parts)
+    assert copied == [], copied
+
+
+def test_a_release_whose_script_starts_escaping_retires_its_entry(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """An entry deployed while contained leaves once its next release points outside."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    package = world.project / "vendor" / "p"
+    write(package / "escape.py", "print('inside')\n")
+    _package(package, {"PreToolUse": [_hook("${CLAUDE_PLUGIN_ROOT}/escape.py"), _hook(_OK)]})
+    (world.project / ".claude").mkdir()
+    _manifest(world, ["claude"])
+    world.apm("install")
+    settings = world.project / ".claude" / "settings.json"
+    assert "escape.py" in settings.read_text("utf-8")
+
+    _package(package, {"PreToolUse": [_hook(_PARENT), _hook(_OK)]})
+    result = world.apm("install")
+
+    assert "escape.py" not in settings.read_text("utf-8")
+    assert "ok.py" in settings.read_text("utf-8")
+    assert _output(result).count(_WARNING) == 1, result.stdout
+
+
+def test_an_escaping_entry_an_earlier_release_deployed_is_retired_and_named(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """DEPLOYED=prior: a raw entry v0.39.2 wrote (config and sidecar) goes, and is named."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    package = world.project / "vendor" / "p"
+    write(package / "apm.yml", "name: p\nversion: 1.0.0\n")
+    write(package / "hooks" / "ok.py", "print('ok')\n")
+    groups = [{"matcher": matcher, "hooks": [_hook(_OK)]} for matcher in ("Bash", "Edit")]
+    write(package / "hooks" / "hooks.json", json.dumps({"hooks": {"PreToolUse": groups}}))
+    (world.project / ".claude").mkdir()
+    _manifest(world, ["claude"])
+    world.apm("install")
+    # Rewrite the Edit entry as v0.39.2 deployed it: raw text, recorded as APM's.
+    for name in ("settings.json", "apm-hooks.json"):
+        path = world.project / ".claude" / name
+        data = json.loads(path.read_text("utf-8"))
+        events = data["hooks"] if name == "settings.json" else data
+        for group in events["PreToolUse"]:
+            if group["matcher"] == "Edit":
+                group["hooks"][0]["command"] = f"python3 {_PARENT}"
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    groups[1]["hooks"] = [_hook(_PARENT)]
+    write(package / "hooks" / "hooks.json", json.dumps({"hooks": {"PreToolUse": groups}}))
+
+    result = world.apm("install")
+
+    for name in ("settings.json", "apm-hooks.json"):
+        text = (world.project / ".claude" / name).read_text("utf-8")
+        assert "escape.py" not in text, (name, text)
+        assert "ok.py" in text, (name, text)
+    assert f"{_WARNING} 'p': {_PARENT} (PreToolUse entry not deployed)" in _output(result)
