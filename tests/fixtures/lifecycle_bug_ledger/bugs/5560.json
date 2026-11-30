@@ -6,6 +6,7 @@
     "reference"
   ],
   "properties": [
+    "reference.unpinned_uses_remote_default",
     "source.ref_cache_coherent"
   ],
   "regression_tests": [

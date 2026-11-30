@@ -4,8 +4,7 @@ PROMISE: P-LAW-source.ref_cache_coherent -- sharpened per PROMISE-GAPS-0393
 section 3 (content_matches_resolved_commit): the deployed bytes equal the blob
 at the lock row's ``resolved_commit``, even when the branch moves between the
 commit resolution and the content fetch.
-PROMISE (proposed, PROMISE-GAPS-0393 section 3): P-LAW-reference.unpinned_uses_remote_default
-(#5560) -- an unpinned dependency resolves the origin's default
+PROMISE: P-LAW-reference.unpinned_uses_remote_default (#5560) -- an unpinned dependency resolves the origin's default
 branch (its HEAD), not a guessed ``main``.
 PROMISE: P-INV-I3 -- ``audit --ci`` and ``install --frozen`` agree on that lock.
 
@@ -177,6 +176,8 @@ def test_pinned_file_control_installs_its_pinned_commit(lifecycle_world) -> None
     _assert_content_matches_lock(world, repo)
 
 
+@pytest.mark.lifecycle_smoke
+@pytest.mark.promise("P-LAW-reference.unpinned_uses_remote_default")
 @pytest.mark.parametrize("resolve", ["commits-api", "ls-remote"])
 def test_unpinned_file_resolves_a_trunk_default_branch(lifecycle_world, resolve) -> None:
     world = lifecycle_world
