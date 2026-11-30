@@ -44,7 +44,7 @@ from .helpers.reconciliation_scope import (
 )
 from .presentation import surface_target_cleanup
 from .selected_cleanup import SelectedCleanupOutcome
-from .target_governance import install_governance, is_governed_by_install
+from .target_governance import install_governance, is_governed_by_install, reattribute_hook_script
 
 if TYPE_CHECKING:
     from apm_cli.core.command_logger import InstallLogger
@@ -220,10 +220,11 @@ def union_preserving(
 
     prior_values = set(prior_files or ())
     prior_records = {}
-    for key, record in prior_ledger.records.items() if prior_ledger is not None else ():
+    for record in prior_ledger.records.values() if prior_ledger is not None else ():
         if record.locator.value not in prior_values:
             continue
-        prior_records[key] = record
+        record = reattribute_hook_script(record, _target_for)
+        prior_records[record.locator.key] = record
     prior_record_values = {record.locator.value for record in prior_records.values()}
     for path in prior_files or ():
         if path in prior_record_values:
