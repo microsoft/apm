@@ -7,9 +7,12 @@ exits non-zero, and every byte of the project (apm.yml, lockfile, deployed
 tree and the user file) is unchanged. A leading UTF-8 byte order mark on a
 JSON config is valid input: the merge keeps the BOM and the user's keys
 (source: https://github.com/microsoft/apm/issues/5596#issuecomment-7285416422).
-CELLS: OP=install SRC=local PRIM=hook(merged) SCOPE=project TGT={claude,codex}
-DEPLOYED={none,owned} CONFIG={trailing-comma,truncated,bom};
-OP=install PRIM=mcp(self-defined) TGT={copilot,codex} CONFIG={trailing-comma,bom,toml-error}.
+PROMISES (refusals): P-LAW-transaction.failed_command_preserves_state and
+P-LAW-outcome.status_matches_state -- a refused command exits 1 and changes nothing.
+CELLS: OP={install,uninstall} SRC=local PRIM=hook(merged) SCOPE={project,user}
+TGT=every merge hook target DEPLOYED={none,owned} CONFIG={trailing-comma,truncated,bom};
+OP=install PRIM=mcp(self-defined) TGT={copilot,claude,cursor,codex}
+CONFIG={trailing-comma,bom,toml-error}.
 """
 
 from __future__ import annotations
@@ -19,8 +22,11 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, tree_digest, write
+from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -28,6 +34,8 @@ pytestmark = [
     pytest.mark.requires_apm_binary,
     pytest.mark.lifecycle_smoke,
     pytest.mark.promise("P-LAW-ownership.preserve_unowned"),
+    pytest.mark.promise("P-LAW-transaction.failed_command_preserves_state"),
+    pytest.mark.promise("P-LAW-outcome.status_matches_state"),
 ]
 
 BOM = "\ufeff"
@@ -35,7 +43,16 @@ _HOOK = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo h"}]}
 _USER_KEYS = {"permissions": {"allow": ["Bash(ls)"]}, "model": "opus"}
 _TRAILING_COMMA = '{\n  "permissions": {"allow": ["Bash(ls)"]},\n  "model": "opus",\n}\n'
 _TRUNCATED = '{\n  "permissions": {"allow": ["Bash(ls)"]},\n  "model": "op'
-_HOOK_CONFIGS = {"claude": ".claude/settings.json", "codex": ".codex/hooks.json"}
+# Derived, never hardcoded: every target whose hooks merge into a shared config.
+_HOOK_CONFIGS = {
+    name: f"{KNOWN_TARGETS[name].root_dir}/{config.config_filename}"
+    for name, config in _MERGE_HOOK_TARGETS.items()
+}
+_DECLARATION_DROPPED = KnownFailure(
+    "#5593",
+    "a refused uninstall still drops the package's declaration and lock row",
+    r"state changed after a refused uninstall",
+)
 
 
 def _text(result) -> str:
@@ -47,7 +64,7 @@ def _hook_world(tmp_path: Path, apm_binary_path: Path, target: str) -> ReplayWor
     package = world.project / "vendor" / "h"
     write(package / "apm.yml", "name: h\nversion: 1.0.0\n")
     write(package / ".apm" / "hooks" / "h.json", json.dumps({"hooks": {"PreToolUse": [_HOOK]}}))
-    (world.project / f".{target}").mkdir()
+    (world.project / KNOWN_TARGETS[target].root_dir).mkdir(parents=True, exist_ok=True)
     _hook_manifest(world, target, ["h"])
     return world
 
@@ -65,25 +82,27 @@ def _hook_manifest(world: ReplayWorld, target: str, names: list[str]) -> None:
     )
 
 
-def _assert_refused(result, shown: str, position: str, before: dict[str, bytes], world) -> None:
+def _assert_refused(
+    result, shown: str, position: str, before: dict[str, bytes], world, op: str = "install"
+) -> None:
     text = _text(result)
-    assert result.returncode != 0, text
+    # One exit for every refusal path: merge, cleanup and MCP alike (I8).
+    assert result.returncode == 1, text
     assert "Traceback" not in text, text
     assert text.count(f"Refusing to change {shown}: it is not valid") == 1, text
     assert position in text, text
     assert text.isascii(), text
     # Full-state oracle: apm.yml, lockfile, deployed tree and user file bytes.
-    assert tree_digest(world.project) == before
+    assert tree_digest(world.project) == before, f"state changed after a refused {op}: {text}"
 
 
 @pytest.mark.parametrize(
     ("target", "content", "position"),
     [
-        ("claude", _TRAILING_COMMA, "line 4 column 1"),
+        *[(name, _TRAILING_COMMA, "line 4 column 1") for name in sorted(_HOOK_CONFIGS)],
         ("claude", _TRUNCATED, "line 3 column 12"),
-        ("codex", _TRAILING_COMMA, "line 4 column 1"),
     ],
-    ids=["claude-trailing-comma", "claude-truncated", "codex-trailing-comma"],
+    ids=[*[f"{name}-trailing-comma" for name in sorted(_HOOK_CONFIGS)], "claude-truncated"],
 )
 def test_merge_refuses_an_unparseable_hook_config_by_name(
     tmp_path: Path, apm_binary_path: Path, target: str, content: str, position: str
@@ -174,6 +193,65 @@ def test_cleanup_refuses_an_unparseable_hook_config_by_name(
     assert {key: cleaned[key] for key in _USER_KEYS} == _USER_KEYS
 
 
+@_DECLARATION_DROPPED.mark()
+def test_uninstall_refuses_an_unparseable_hook_config_by_name(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The uninstall engine refuses a broken config like install cleanup does."""
+    world = _hook_world(tmp_path, apm_binary_path, "claude")
+    world.apm("install")
+    settings = world.project / ".claude" / "settings.json"
+    settings.write_text(_TRAILING_COMMA, encoding="utf-8")
+    before = tree_digest(world.project)
+
+    result = world.apm("uninstall", "./vendor/h", expect=None)
+
+    _assert_refused(result, ".claude/settings.json", "line 4 column 1", before, world, "uninstall")
+
+
+def _user_state(home: Path, config_root: Path) -> dict[str, bytes]:
+    """User manifest, user lockfile and the harness tree, byte for byte."""
+    state = {f"claude/{key}": value for key, value in tree_digest(home / ".claude").items()}
+    for name in ("apm.yml", "apm.lock.yaml"):
+        if (config_root / name).is_file():
+            state[name] = (config_root / name).read_bytes()
+    return state
+
+
+def test_user_scope_merge_refuses_an_unparseable_hook_config(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """-g refuses ~/.claude/settings.json by name; the user state stays byte-for-byte."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    package = world.isolated.package_root / "h"
+    write(package / "apm.yml", "name: h\nversion: 1.0.0\n")
+    write(package / ".apm" / "hooks" / "h.json", json.dumps({"hooks": {"PreToolUse": [_HOOK]}}))
+    home, config_root = world.isolated.home, world.isolated.config_root
+    dump_yaml(
+        {
+            "name": "user",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [str(package)]},
+            "executables": {"allow": {str(package): {"hooks": True}}},
+        },
+        config_root / "apm.yml",
+    )
+    (home / ".claude").mkdir(parents=True, exist_ok=True)
+    world.apm("install", "-g", cwd=home)
+    settings = home / ".claude" / "settings.json"
+    settings.write_text(_TRAILING_COMMA, encoding="utf-8")
+    before = _user_state(home, config_root)
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    text = _text(result)
+    assert result.returncode == 1, text
+    assert text.count("Refusing to change .claude/settings.json: it is not valid JSON") == 1, text
+    assert "line 4 column 1" in text and "Traceback" not in text, text
+    assert _user_state(home, config_root) == before, text
+
+
 def _mcp_world(tmp_path: Path, apm_binary_path: Path, target: str) -> ReplayWorld:
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     dump_yaml(
@@ -208,9 +286,11 @@ _CODEX_BROKEN = '# personal\nmodel = "gpt-5"\n[mcp_servers.personal\ncommand = "
     ("target", "relative", "content", "position"),
     [
         ("copilot", ".mcp.json", _MCP_TRAILING_COMMA, "line 4 column 3"),
+        ("claude", ".mcp.json", _MCP_TRAILING_COMMA, "line 4 column 3"),
+        ("cursor", ".cursor/mcp.json", _MCP_TRAILING_COMMA, "line 4 column 3"),
         ("codex", ".codex/config.toml", _CODEX_BROKEN, "line 3"),
     ],
-    ids=["copilot-json", "codex-toml"],
+    ids=["copilot-json", "claude-json", "cursor-json", "codex-toml"],
 )
 def test_mcp_merge_refuses_an_unparseable_config_by_name(
     tmp_path: Path,

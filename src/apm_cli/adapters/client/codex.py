@@ -375,8 +375,8 @@ class CodexClientAdapter(MCPClientAdapter):
             if not isinstance(exc, UnparseableUserConfigError):
                 exc = f"Could not read or parse {config_path}: {exc}."
             library_logger().warning(
-                f"{exc} Skipping the config write to avoid data loss; inspect the file "
-                "or delete it to reset Codex configuration",
+                f"{exc} Skipping the config write (could not read or parse it) to avoid data "
+                "loss; inspect the file or delete it to reset Codex configuration",
                 symbol="warning",
             )
             return None

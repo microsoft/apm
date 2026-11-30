@@ -16,6 +16,7 @@ writes it back, so the file keeps its encoding signature.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -58,7 +59,7 @@ def display_path(path: Path, root: Path | None = None) -> str:
             return portable_relpath(path, root)
         except ValueError:
             pass
-    return Path(path).as_posix()
+    return str(path)
 
 
 def parse_user_json(text: str, path: Path, *, shown: str | None = None) -> Any:
@@ -85,6 +86,18 @@ def parse_user_json(text: str, path: Path, *, shown: str | None = None) -> Any:
 
 
 REFUSED = object()
+_NAMED: set[str] = set()
+
+
+def warn_unparseable_once(exc: UnparseableUserConfigError, path: Path, next_step: str) -> None:
+    """Print one ``[!]`` naming an unparseable config, once per file per run."""
+    key = str(path)
+    if key in _NAMED:
+        return
+    _NAMED.add(key)
+    from apm_cli.core.command_logger import library_logger
+
+    library_logger().warning(f"{exc} {next_step}", symbol="warning")
 
 
 def parse_mcp_json_or_warn(text: str, path: Path, root: Path | None) -> Any:
@@ -97,14 +110,31 @@ def parse_mcp_json_or_warn(text: str, path: Path, root: Path | None) -> Any:
         # A leading BOM is valid input; the JSON config writer keeps it (#5596).
         return parse_user_json(text, path, shown=display_path(path, root))
     except UnparseableUserConfigError as exc:
-        from apm_cli.core.command_logger import library_logger
-
-        library_logger().warning(
-            f"{exc} Skipping the config write to avoid data loss; fix the file "
-            "or add this server manually",
-            symbol="warning",
-        )
+        next_step = "Skipping the config write to avoid data loss; fix the file or add this server manually."
+        warn_unparseable_once(exc, path, next_step)
         return REFUSED
+
+
+def read_user_json_view(
+    path: Path, root: Path | None, on_error: Callable[[Exception], None] | None = None
+) -> Any:
+    """A read-only view of a user-owned JSON config: ``{}`` when absent or unusable.
+
+    Callers only list or compare entries, so an unparseable file reads as
+    holding none, but it is named once per run instead of silently (#5596).
+    *on_error* also sees every read or parse error (an adapter's own log).
+    """
+    try:
+        return read_user_json(path, shown=display_path(path, root))
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnparseableUserConfigError) as exc:
+        if on_error is not None:
+            on_error(exc)
+        if isinstance(exc, UnparseableUserConfigError):
+            next_step = "APM reads it as holding no MCP servers until it is fixed."
+            warn_unparseable_once(exc, path, next_step)
+    return {}
 
 
 def decode_user_config(raw: bytes, path: Path, *, kind: str, shown: str | None = None) -> str:
