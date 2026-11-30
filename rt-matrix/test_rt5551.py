@@ -360,6 +360,10 @@ def test_A11_local_bundle_invalid_reinstall_fails_closed(tmp_path, target, event
     before = cfg.read_bytes()
     scripts = sorted(str(x) for x in consumer.rglob("x.sh") if "out-" not in str(x))
     r2 = world.apm(consumer, "install", str(b2), expect=None)
+    bundle_hooks = [str(x.relative_to(b2)) + ":" + x.read_text()[:300] for x in b2.rglob("*.json") if "hook" in x.name]
+    print("EVIDENCE " + json.dumps({"cell": f"A11-{target}", "exit": r2.returncode,
+          "before": json.loads(before or b"{}"), "after": json.loads(cfg.read_bytes() or b"{}") if cfg.exists() else None,
+          "bundle_hook_files": bundle_hooks}))
     msgs = []
     if r2.returncode != 1:
         msgs.append(f"exit {r2.returncode}, expected 1")
