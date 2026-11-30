@@ -8,6 +8,7 @@ stays refused.
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -101,3 +102,55 @@ def test_a_tree_removal_never_goes_through_a_user_link(home: Path) -> None:
         strict = strict_user_links(lambda: first_symlink_component(home, probe))
         assert strict() == home / ".claude"
         assert first_symlink_component(home, probe) is None
+
+
+def _guarded_retry():
+    """#5601's link-guarded rmtree callback, present once that PR is merged."""
+    import inspect
+
+    from apm_cli.utils import file_ops
+
+    if "root" not in inspect.signature(file_ops._on_readonly_retry).parameters:
+        pytest.skip("needs #5601's _reached_through_link guard (runs on the train tree)")
+    return file_ops
+
+
+@pytest.fixture
+def linked_tree(tmp_path: Path) -> tuple[Path, Path, dict[str, tuple[bytes, int]]]:
+    """root/sub is a user-owned link to an outside dir holding a read-only d/file."""
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    (outside / "d").mkdir(parents=True)
+    (outside / "d" / "file").write_bytes(b"keep")
+    os.chmod(outside / "d" / "file", 0o400)
+    os.chmod(outside / "d", 0o500)
+    root.mkdir()
+    (root / "sub").symlink_to(outside, target_is_directory=True)
+    state = {
+        str(p): (p.read_bytes() if p.is_file() else b"", p.stat().st_mode)
+        for p in (outside / "d", outside / "d" / "file")
+    }
+    yield root, outside, state
+    os.chmod(outside / "d", 0o700)
+
+
+def test_tree_removal_leaves_a_user_links_target_untouched(linked_tree) -> None:
+    file_ops = _guarded_retry()
+    root, outside, state = linked_tree
+    with following_user_links([root]):
+        file_ops.robust_rmtree(root, ignore_errors=True)
+    assert {
+        str(p): (p.read_bytes() if p.is_file() else b"", p.stat().st_mode)
+        for p in (outside / "d", outside / "d" / "file")
+    } == state
+
+
+def test_the_rmtree_callback_refuses_a_path_through_a_user_link(linked_tree) -> None:
+    import errno
+
+    file_ops = _guarded_retry()
+    root, _outside, _state = linked_tree
+    with following_user_links([root]), pytest.raises(OSError) as raised:
+        file_ops._on_readonly_retry(
+            os.unlink, str(root / "sub" / "d" / "file"), None, root=str(root)
+        )
+    assert raised.value.errno == errno.ELOOP
