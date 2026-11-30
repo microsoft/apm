@@ -15,6 +15,7 @@ Script path handling:
 
 import json
 import logging
+import os
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -1990,7 +1991,7 @@ class HookIntegrator(BaseIntegrator):
         Cleanup applies the same link policy as merge: a linked or special
         config or sidecar is never read or written; it is kept and counted.
         """
-        if not json_path.exists():
+        if not os.path.lexists(json_path):
             return
         if shared.unreadable is not None:  # its entries cannot be told apart (#5595)
             stats["errors"] += 1

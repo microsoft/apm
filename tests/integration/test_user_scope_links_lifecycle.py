@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -252,7 +253,47 @@ def test_home_rooted_project_refuses_a_linked_config(
     assert real.read_bytes() == kept
     if code:
         assert f".claude/settings.json -> {pointer}" in text, text
+    if op == "prune":
+        line = f"[!] Refusing to rewrite a linked hook config: .claude/settings.json -> {pointer}"
+        assert line in result.stdout + result.stderr, text
     assert _home_state(home) == before, f"state changed after a refused {op}: {text}"
+
+
+@pytest.mark.parametrize("op", ["install-drop", "uninstall"])
+@pytest.mark.parametrize("kind", ["regular", "dangling", "directory", "fifo", "loop"])
+def test_home_rooted_project_cleanup_refuses_every_link_kind(
+    tmp_path: Path, apm_binary_path: Path, op: str, kind: str
+) -> None:
+    """Cleanup at a HOME root refuses any linked config with exit 1, as merge does (#5587)."""
+    world, package, link, real = _home_project(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    link.unlink()
+    if kind == "regular":
+        link.symlink_to(real)
+    elif kind == "dangling":
+        link.symlink_to(home / "missing.json")
+    elif kind == "directory":
+        (home / "a-dir").mkdir()
+        link.symlink_to(home / "a-dir")
+    elif kind == "fifo":
+        os.mkfifo(home / "pipe")
+        link.symlink_to(home / "pipe")
+    else:
+        link.symlink_to(link)
+    pointer = os.readlink(link)
+    if op == "install-drop":
+        shutil.rmtree(package / ".apm" / "hooks")
+        write(package / ".apm" / "instructions" / "keep.instructions.md", "---\n---\nKeep.\n")
+        argv: tuple[str, ...] = ("install",)
+    else:
+        argv = ("uninstall", str(package))
+
+    result = world.apm(*argv, cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert f".claude/settings.json -> {pointer}" in text, text
 
 
 def test_user_scope_twin_writes_through_the_same_link(

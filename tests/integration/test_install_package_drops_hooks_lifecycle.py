@@ -274,10 +274,12 @@ def test_cleanup_applies_the_merge_link_policy(tmp_path: Path, apm_binary_path: 
     _drop_hooks(p)
     result = world.apm("install", expect=None)
 
+    # Cleanup refuses the link exactly as merge does (#5587): exit 1, named.
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
     assert settings.is_symlink()
     assert outside.read_bytes() == external
-    text = " ".join((result.stdout + result.stderr).split())
-    assert "Kept hook entries of p in .claude/settings.json" in text, text
+    assert f"symlinked config file: .claude/settings.json -> {outside}" in text, text
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")

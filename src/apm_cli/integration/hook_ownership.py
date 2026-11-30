@@ -94,6 +94,26 @@ def named_link(path: Path, shown: str) -> str:
         return printable_ascii_text(shown)
 
 
+def linked_config_refusal(root: Path, json_path: Path) -> PathTraversalError:
+    """The project-scope refusal of a linked hook config, naming ``link -> target`` (#5587).
+
+    Merge and cleanup raise the same refusal, so a HOME-rooted project fails
+    the same way whichever of them meets the link.
+    """
+    try:
+        link = first_symlink_component(root, json_path) or json_path
+    except (OSError, ValueError):
+        link = json_path
+    try:
+        shown = link.relative_to(root).as_posix()
+    except ValueError:
+        shown = link.name
+    return PathTraversalError(
+        f"Refusing to merge hooks through a symlinked config file: {named_link(link, shown)}. "
+        "Replace the symlink with a regular file or remove it, then retry."
+    )
+
+
 def refused_hook_config_links(project_root: Path, targets: Any) -> list[str]:
     """The merged hook configs a project-scope command must refuse, each ``link -> target``.
 
@@ -137,7 +157,17 @@ def merge_config_target(json_path: Path, *, user_scope: bool) -> Path:
     named; it is never replaced with a regular file. Project scope refuses
     every link in ``read_merged_hook_config``.
     """
-    if not user_scope or not json_path.is_symlink():
+    if not json_path.is_symlink():
+        if os.path.lexists(json_path) and not json_path.is_file():
+            from apm_cli.utils.diagnostics import printable_ascii_text
+
+            shown = printable_ascii_text(f"{json_path.parent.name}/{json_path.name}")
+            raise PathTraversalError(
+                f"Refusing to merge hooks into a config that is not a regular file: {shown}. "
+                "Replace it with a regular file or remove it, then retry."
+            )
+        return json_path
+    if not user_scope:
         return json_path
     try:
         target = json_path.resolve(strict=True)
@@ -263,15 +293,7 @@ def read_merged_hook_config(json_path: Path, project_root: Path, *, user_scope: 
     entries are never merged into (or read from) a file outside the project.
     """
     if not user_scope and has_symlink_component(project_root, json_path):
-        link = first_symlink_component(project_root, json_path) or json_path
-        try:
-            shown = link.relative_to(project_root).as_posix()
-        except ValueError:
-            shown = link.name
-        raise PathTraversalError(
-            f"Refusing to merge hooks through a symlinked config file: {named_link(link, shown)}. "
-            "Replace the symlink with a regular file or remove it, then retry."
-        )
+        raise linked_config_refusal(project_root, json_path)
     if not json_path.exists():
         return {}
     try:
@@ -1145,7 +1167,7 @@ def clean_source_entries(
     """
     from apm_cli.integration import config_file_provenance as provenance
 
-    if not json_path.exists() and not sidecar_path.exists():
+    if not os.path.lexists(json_path) and not sidecar_path.exists():
         return
     json_path, root = cleanup_config_target(json_path, root, user_scope=user_scope)
     try:
@@ -1249,6 +1271,8 @@ def retire_unshipped_hooks(integrator, package_info, project_root: Path, target,
         # No ownership record, or one APM cannot read safely: nothing is proven
         # APM's to remove; ``apm audit --ci`` reports an unreadable record.
         if project and has_symlink_component(root, json_path.parent):
+            if os.path.lexists(json_path.parent / "apm-hooks.json"):
+                raise linked_config_refusal(root, json_path)
             return empty
         sidecar, owners = _sidecar_owners(json_path.parent / "apm-hooks.json")
     except (OSError, ValueError, TypeError):
@@ -1258,6 +1282,9 @@ def retire_unshipped_hooks(integrator, package_info, project_root: Path, target,
     recorded = sum(owners[marker] for marker in markers)
     if not recorded:
         return empty
+    if project and json_path.is_symlink():
+        # Merge refuses this link at project scope; cleanup fails the same way.
+        raise linked_config_refusal(root, json_path)
     matched = recorded
     try:
         config_file = user_link_target(json_path, root, user_scope=user_scope)

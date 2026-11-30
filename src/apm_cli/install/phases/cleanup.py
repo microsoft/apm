@@ -472,6 +472,13 @@ def _unsafe_hook_config(target, project_root: Path) -> str | None:
     root = hook_cleanup_root(target, project_root)
     # User scope writes through a user's linked config, as merge does (#5578).
     project = project_hook_config(root, json_path, user_scope=target_user_scope(target))
+    if not project and json_path.is_symlink():
+        try:
+            regular = json_path.resolve(strict=True).is_file()
+        except (OSError, RuntimeError):
+            regular = False
+        if not regular:  # never read through a link to a FIFO, device or nothing
+            return portable_relpath(json_path, project_root)
     checked = json_path if project else json_path.parent
     for path in (checked, json_path.parent / _APM_HOOKS_SIDECAR):
         if root is None or not path.is_relative_to(root) or has_symlink_component(root, path):

@@ -29,7 +29,7 @@ import os
 import urllib.parse as _up
 from collections.abc import Iterable, Iterator
 from pathlib import Path
-from stat import S_ISLNK, S_ISREG
+from stat import S_ISDIR, S_ISLNK, S_ISREG
 from typing import BinaryIO
 
 from .file_ops import robust_rmtree
@@ -75,8 +75,8 @@ def followed_user_link(link: Path) -> bool:
     """Whether *link* is one a user-scope command writes through (#5578).
 
     It lies at or below an active harness root, the current user owns it,
-    and it resolves to something that exists: a dangling link or a loop is
-    never followed, so it stays refused and named.
+    and it resolves to a directory or a regular file: a dangling link, a loop
+    or a link to a FIFO or device is never followed, so it stays refused.
     """
     roots = _USER_LINK_ROOTS.get()
     if not roots:
@@ -87,10 +87,10 @@ def followed_user_link(link: Path) -> bool:
     try:
         if os.lstat(text).st_uid != os.getuid():
             return False
-        os.stat(text)
+        mode = os.stat(text).st_mode
     except OSError:
         return False
-    return True
+    return S_ISDIR(mode) or S_ISREG(mode)
 
 
 def user_link_logical_path(path: Path) -> Path | None:
