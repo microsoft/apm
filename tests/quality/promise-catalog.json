@@ -199,6 +199,7 @@
     "P-OWN-remediation-advice": "architecture owner (contracts-tooling.json): User-facing remediation advice: the command to run and the reported state it clears",
     "P-OWN-resolution-replacement-activation": "architecture owner (install-deployment.json): Resolution replacement activation",
     "P-OWN-revision-pin-update-outcome": "architecture owner (transport-auth-platform.json): Revision-pin update outcome (updates vs retained SHA pins)",
+    "P-OWN-rmtree-link-safety": "architecture owner (transport-auth-platform.json): Removing a tree never changes a mode through a link: a link root or failing link is removed itself",
     "P-OWN-runtime-descriptors": "architecture owner (core-runtime.json): Runtime descriptors",
     "P-OWN-self-update-release-resolution": "architecture owner (transport-auth-platform.json): Self-update release -> installer ref + VERSION",
     "P-OWN-single-file-package-materialization": "architecture owner (install-deployment.json): Single-file dependency package layout, local source admission and the local package image shared by install, uninstall refresh and audit replay",
