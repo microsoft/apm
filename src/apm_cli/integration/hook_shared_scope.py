@@ -259,3 +259,55 @@ def refuse_unreadable_shared_lockfile(project_root: Path, logger, *, user_scope:
             f"cannot be told apart; nothing was changed. {remedy.sentence()}"
         )
     return bool(named)
+
+
+def special_merged_hook_configs(project_root: Path, *, user_scope: bool) -> list[Path]:
+    """Each existing merged hook config that is not a regular file (a FIFO, socket, device).
+
+    Read through the one non-blocking owner, ``path_security.open_regular_file``,
+    so the probe itself never waits on a FIFO (#5561, R122). A link is followed,
+    as merge and cleanup do; a missing or dangling path is left to them.
+    """
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.integration.targets import KNOWN_TARGETS, scoped_profile_or_none
+    from apm_cli.utils.path_security import NotRegularFileError, open_regular_file
+
+    special = []
+    for name, config in _MERGE_HOOK_TARGETS.items():
+        profile = KNOWN_TARGETS.get(name)
+        target = (
+            scoped_profile_or_none(profile, user_scope=user_scope) if profile is not None else None
+        )
+        if target is None:
+            continue
+        json_path = project_root / target.root_dir / config.config_filename
+        if not os.path.lexists(json_path):
+            continue
+        try:
+            with open_regular_file(json_path, follow_links=True):
+                pass
+        except NotRegularFileError:
+            special.append(json_path)
+        except OSError:
+            continue
+    return special
+
+
+def refuse_special_merged_hook_configs(project_root: Path, logger, *, user_scope: bool) -> bool:
+    """Name each non-regular merged hook config before any change; return whether any.
+
+    Uninstall would otherwise remove packages, the manifest and lock rows and
+    only then fail to clean that config (R81/R101, R93).
+    """
+    from apm_cli.integration.hook_ownership import special_hook_config_refusal
+
+    special = special_merged_hook_configs(project_root, user_scope=user_scope)
+    for path in special:
+        logger.error(
+            special_hook_config_refusal(
+                path, project_root, user_scope=user_scope, subject="clean hooks from a config"
+            )
+        )
+    if special:
+        logger.progress("Nothing was changed.")
+    return bool(special)
