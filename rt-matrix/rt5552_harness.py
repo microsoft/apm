@@ -636,7 +636,10 @@ class Scenario:
             remote_map = {n: server.remote_url(self.objs[n]) for n in mapped}
             if status_srv is not None:
                 # A git-level 3xx sends the client to the loopback git server: a DIFFERENT origin (other port).
-                status_srv.redirect_map = {self.objs[n].origin.name: server.remote_url(self.objs[n]) for n in self.objs}
+                # Target differs by HOST NAME (localhost vs 127.0.0.1), not only by port.
+                rhost = os.environ.get("RT_REDIRECT_HOST", "localhost")
+                status_srv.redirect_map = {self.objs[n].origin.name: server.remote_url(self.objs[n]).replace("127.0.0.1", rhost, 1)
+                                           for n in self.objs}
             for n, fault in (git_fault or {}).items():
                 name = self.objs[n].origin.name
                 remote_map[n] = (f"http://127.0.0.1:9/{name}" if fault == "unreachable"
