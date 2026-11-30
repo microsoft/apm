@@ -579,6 +579,20 @@ def _is_mine(world: FileWorld, effective: Expected | None) -> bool:
     return effective == world.expected or effective in world.expected.alt
 
 
+def _names_a_cause(world: FileWorld, result) -> bool:
+    """A refusal names one of the row's refusal causes: the obstacle or the unprovable hook file.
+
+    When both apply (e.g. a linked lock and an unprovable entry on uninstall), the
+    first preflight that refuses names its own path; either is truthful.
+    """
+    out, names = _output(result), []
+    if world.obstacle is not None and world.cell["FTYPE"] != "regular":
+        names.append(world.obstacle.name)
+    if world.hook_file is not None and world.cell["PROV"] in UNPROVABLE:
+        names.append(world.hook_file.name)
+    return any(name in out for name in names)
+
+
 def _check_obstacle(world: FileWorld, result, effective: Expected | None) -> list[str]:
     path, problems, ftype = world.obstacle, [], world.cell["FTYPE"]
     if path is None or ftype == "regular":
@@ -597,7 +611,7 @@ def _check_obstacle(world: FileWorld, result, effective: Expected | None) -> lis
     refused_here = result.returncode != 0 and _is_mine(world, effective)
     if refused_here and world.expected.exit == 0 and not world.expected.alt:
         return problems
-    if refused_here and path.name not in _output(result):
+    if refused_here and not _names_a_cause(world, result):
         problems.append(f"refusal does not name {path.name}")
     if world.kind == "compile" and result.returncode == 0 and ftype != "read-only":
         if not _warn_lines(result, path.name):
@@ -658,7 +672,7 @@ def _check_hook_state(world: FileWorld, ctx: AxContext, result) -> list[str]:
     text = _hook_text(world)
     if result.returncode != 0:
         refused = cell["OP"] == "uninstall" and cell["PROV"] in UNPROVABLE
-        if refused and world.hook_file.name not in _output(result):
+        if refused and not _names_a_cause(world, result):
             problems.append(f"R94b: the refused uninstall does not name {world.hook_file.name}")
         return problems
     if text is None:
