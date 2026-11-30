@@ -385,9 +385,10 @@ def _inline_package(root: Path, command: str) -> None:
     write(root / ".apm" / "hooks" / "pkgc.json", json.dumps({"hooks": hooks}))
 
 
+@pytest.mark.parametrize("how", ["edit-in-place", "new-path"])
 @pytest.mark.parametrize("changing", ["project", "user"])
 def test_an_inline_copy_is_retired_only_when_no_scope_ships_it(
-    tmp_path: Path, apm_binary_path: Path, changing: str
+    tmp_path: Path, apm_binary_path: Path, changing: str, how: str
 ) -> None:
     """#5641: both scopes hold inline X; one scope updates to Y -> {X (other), Y (changer)};
     the other scope's uninstall then removes X and keeps Y."""
@@ -417,8 +418,15 @@ def test_an_inline_copy_is_retired_only_when_no_scope_ships_it(
     assert commands() == ["echo pkgc-x"], "both scopes render X alike: one entry"
 
     # The changing scope's installed copy moves to Y; the other scope keeps X installed.
-    _inline_package(pkgc, "echo pkgc-y")
+    # new-path: the same package name at a new local path (the same hook marker).
     changer_is_user = changing == "user"
+    if how == "edit-in-place":
+        _inline_package(pkgc, "echo pkgc-y")
+    else:
+        moved = shared.world.isolated.package_root / "packages-y" / "pkgc"
+        _inline_package(moved, "echo pkgc-y")
+        directory = shared.user_dir if changer_is_user else shared.home
+        shared._manifest(directory, "user" if changer_is_user else "home", moved)
     shared.apm(*(("install", "-g") if changer_is_user else ("install",)))
     assert commands() == ["echo pkgc-x", "echo pkgc-y"], "the other scope's X must stay"
     assert owned() == ["echo pkgc-x", "echo pkgc-y"]
