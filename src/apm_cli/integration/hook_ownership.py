@@ -288,9 +288,10 @@ def canonical_hook_order(hooks: dict) -> None:
         hooks.update(reordered)
 
 
-def drop_dependency_owned_entries(hooks: dict) -> bool:
+def drop_dependency_owned_entries(hooks: dict, keep: frozenset[str] = frozenset()) -> bool:
     """Remove APM-owned entries except local-bundle ones and drop emptied events.
 
+    Entries whose marker is in *keep* (another scope's, #5595) also stay.
     Return whether any entry was removed.
     """
     modified = False
@@ -305,6 +306,7 @@ def drop_dependency_owned_entries(hooks: dict) -> bool:
                 isinstance(entry, dict)
                 and "_apm_source" in entry
                 and not is_local_bundle_hook_source(entry["_apm_source"])
+                and entry["_apm_source"] not in keep
             )
         ]
         modified = modified or len(kept) != len(entries)

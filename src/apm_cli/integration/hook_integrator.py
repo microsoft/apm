@@ -74,15 +74,15 @@ from apm_cli.integration.hook_ownership import (
     dependency_hook_sources,
     drop_dependency_owned_entries,
     drop_source_entries,
-    merge_config_target,
     legacy_source_marker_is_unambiguous,
     local_bundle_hook_source_marker,
+    merge_config_target,
     read_cleanup_hook_configs,
-    target_user_scope,
     read_merged_hook_config,
     remove_emptied_hook_file,
     remove_hook_sidecar,
     retire_unshipped_hooks,
+    target_user_scope,
     write_hook_sidecar,
 )
 from apm_cli.integration.hook_ownership import (
@@ -92,6 +92,11 @@ from apm_cli.integration.hook_ownership import (
     reinject_apm_source_from_sidecar as _reinject_apm_source_from_sidecar,
 )
 from apm_cli.integration.hook_ownership import require_hook_event_lists as _hook_lists
+from apm_cli.integration.hook_shared_scope import (
+    NO_SHARED_OWNER,
+    SharedScopeOwner,
+    other_scope_owner,
+)
 from apm_cli.integration.hook_source_selection import (
     HookSourceSelection,
     _parse_hook_json,
@@ -1855,6 +1860,7 @@ class HookIntegrator(BaseIntegrator):
                     defaults=config.top_level_defaults,
                     root=hook_cleanup_root(t, project_root),
                     user_scope=target_user_scope(t),
+                    shared=other_scope_owner(t, json_path, user_scope=target_user_scope(t)),
                 )
 
         return stats
@@ -1974,6 +1980,7 @@ class HookIntegrator(BaseIntegrator):
         defaults: dict[str, Any] | None = None,
         root: Path | None = None,
         user_scope: bool = False,
+        shared: SharedScopeOwner = NO_SHARED_OWNER,
     ) -> None:
         """Remove externally-owned entries from a native hooks JSON file.
 
@@ -2002,12 +2009,14 @@ class HookIntegrator(BaseIntegrator):
                 _reinject_apm_source_from_sidecar(data[container], sidecar_data)
 
             # Local-bundle hooks are not dependency-owned; keep them (#3700).
-            modified = drop_dependency_owned_entries(data[container])
+            # Another scope's entries in a shared config stay, with the file (#5595).
+            modified = drop_dependency_owned_entries(data[container], shared.markers)
             kept = _extract_apm_source_sidecar(data[container]) if had_sidecar else {}
             if not data[container]:
                 del data[container]
 
-            if modified and remove_emptied_hook_file(json_path, data, defaults or {}, root, stats):
+            removable = modified and not shared.claims_file
+            if removable and remove_emptied_hook_file(json_path, data, defaults or {}, root, stats):
                 stats["files_removed"] += 1
             elif modified:
                 with provenance.recorded_config_write(json_path, skeleton=defaults or {}):
