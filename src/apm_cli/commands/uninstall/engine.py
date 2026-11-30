@@ -1730,8 +1730,13 @@ def _sync_integrations_after_uninstall(
 
 
 def _warn_emptied_hook_files_kept(logger, kept_paths) -> None:
-    """Name each emptied hook file kept without deletion evidence and still hook-free (#4962)."""
-    for kept_path in sorted(kept_paths):
+    """Name each emptied hook file kept without deletion evidence and still hook-free (#4962).
+
+    A single kept path can arrive more than once in one run (for example when
+    two profile triggers keep the same emptied hook settings file). Dedupe so
+    each kept path is named with exactly one warning line (#5477).
+    """
+    for kept_path in sorted(set(kept_paths)):
         try:
             data = json.loads(Path(kept_path).read_text(encoding="utf-8"))
         except (OSError, ValueError):
