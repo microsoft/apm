@@ -7,8 +7,12 @@ compares after it, on the xdist controller only (it starts before and ends
 after every worker).
 
 The guard only reads: ``lstat``, ``scandir`` and a read-only ``open`` to hash
-the config files APM writes. It never creates, writes or chmods anything, and
-its report names paths only, never file contents.
+the config files APM writes at each harness root. Below the subdirectories APM
+deploys into (skills, agents, ..., ~/.apm/apm_modules) every entry is stat-ed
+(mode, size, mtime_ns), so an in-place rewrite of a deployed file is caught;
+nothing there is read. A harness's own state (session logs, caches) is not
+walked. It never creates, writes or chmods anything, and its report names
+paths only, never file contents.
 """
 
 from __future__ import annotations
@@ -57,6 +61,14 @@ DEPLOY_DIRS = frozenset(
     }
 )
 
+# Files and deploy dirs watched under one root only: ~/.apm/config.json is APM's own
+# config (apm_cli.config CONFIG_FILE), while ~/.copilot/config.json is CLI state.
+_ROOT_CONFIG_FILES = {".apm": frozenset({"config.json"})}
+_ROOT_DEPLOY_DIRS = {".apm": frozenset({"apm_modules"})}
+
+# Bound on the entries recorded below one deploy dir; past it only the count is kept.
+_MAX_TREE_ENTRIES = 50_000
+
 Snapshot = dict[str, tuple]
 
 
@@ -98,6 +110,33 @@ def _entries(path: str) -> list[os.DirEntry] | None:
         return None
 
 
+def _record_tree(snapshot: Snapshot, root: str, name: str) -> None:
+    """Stat every entry below a deploy dir (never following a link); no reads."""
+    pending, recorded = [(root, name)], 0
+    while pending:
+        path, label = pending.pop()
+        entries = _entries(path)
+        if entries is None:
+            snapshot[label] = ("unreadable",)
+            continue
+        for entry in entries:
+            recorded += 1
+            if recorded > _MAX_TREE_ENTRIES:
+                snapshot[name] = ("truncated", _MAX_TREE_ENTRIES)
+                return
+            child = f"{label}/{entry.name}"
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError as exc:
+                snapshot[child] = ("unreadable", exc.errno)
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                snapshot[child] = ("dir",)
+                pending.append((entry.path, child))
+            else:
+                snapshot[child] = ("entry", info.st_mode, info.st_size, info.st_mtime_ns)
+
+
 def take_snapshot(home: Path, dirs: Iterable[str]) -> Snapshot:
     """Existence of each harness root, its config files and its deployed entry names."""
     snapshot: Snapshot = {}
@@ -110,14 +149,15 @@ def take_snapshot(home: Path, dirs: Iterable[str]) -> Snapshot:
         if entries is None:
             snapshot[relative] = ("unreadable",)
             continue
+        config_files = CONFIG_FILES | _ROOT_CONFIG_FILES.get(relative, frozenset())
+        deploy_dirs = DEPLOY_DIRS | _ROOT_DEPLOY_DIRS.get(relative, frozenset())
         for entry in entries:
             name = f"{relative}/{entry.name}"
-            if entry.name in CONFIG_FILES:
+            if entry.name in config_files:
                 snapshot[name] = _file_state(entry.path)
-            elif entry.name in DEPLOY_DIRS and entry.is_dir(follow_symlinks=False):
-                listed = _entries(entry.path)
-                names = None if listed is None else tuple(sorted(e.name for e in listed))
-                snapshot[name] = ("entries", names)
+            elif entry.name in deploy_dirs and entry.is_dir(follow_symlinks=False):
+                snapshot[name] = ("dir",)
+                _record_tree(snapshot, entry.path, name)
     return snapshot
 
 
