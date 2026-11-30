@@ -699,9 +699,12 @@ class GitReferenceResolver:
         host = self._host
 
         try:
-            # Named exclusion: an Artifactory route has no Git origin to list
-            # (#5552); it keeps the warn-and-lock row.
-            if dep_ref.is_artifactory():
+            # Named exclusion: an Artifactory route, explicit or transparent
+            # (the configured proxy serves the dependency), has no Git origin
+            # to list (#5552); it keeps the warn-and-lock row.
+            if dep_ref.is_artifactory() or (
+                host._parse_artifactory_base_url() and host._should_use_artifactory_proxy(dep_ref)
+            ):
                 return None
         except Exception:
             return None
