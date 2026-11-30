@@ -24,6 +24,7 @@ import pytest
 
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, tree_digest
+from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -89,6 +90,19 @@ def test_user_scope_mcp_writes_through_a_linked_config(
     assert real.read_bytes() == before
 
 
+_REFUSED_INSTALL_WRITES_LOCK = KnownFailure(
+    "#5579",
+    "a refused install still writes apm.lock.yaml",
+    r"state changed after a refused install",
+)
+_DECLARATION_DROPPED = KnownFailure(
+    "#5593",
+    "a refused uninstall still drops the package's declaration and lock row",
+    r"state changed after a refused uninstall",
+)
+
+
+@_REFUSED_INSTALL_WRITES_LOCK.mark()
 def test_project_scope_refuses_a_linked_mcp_config(tmp_path: Path, apm_binary_path: Path) -> None:
     """The project twin: a linked .cursor/mcp.json is refused; nothing in the project changes (A2)."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
@@ -104,12 +118,10 @@ def test_project_scope_refuses_a_linked_mcp_config(tmp_path: Path, apm_binary_pa
     assert result.returncode == 1, output
     assert link.is_symlink() and os.readlink(link) == pointer
     assert real.read_bytes() == real_before, "the linked project config was written through"
-    after = tree_digest(world.project)
-    lock = after.pop("apm.lock.yaml", None)
-    assert after == project_before, "the project changed beyond its lockfile"
-    # A lockfile the failed install leaves records no server deployed through the link.
-    assert lock is None or b"echo-srv" not in lock, lock
     assert f".cursor/mcp.json -> {pointer}" in output, output
+    assert tree_digest(world.project) == project_before, (
+        f"state changed after a refused install: {output}"
+    )
 
 
 # -- cleanup: removing APM's servers goes through the same link (RT-HK 1) --------------
@@ -206,6 +218,7 @@ _PROJECT_CONFIGS = {
 }
 
 
+@_DECLARATION_DROPPED.mark()
 @pytest.mark.parametrize("harness", sorted(_PROJECT_CONFIGS))
 def test_project_scope_mcp_cleanup_refuses_a_linked_config(
     tmp_path: Path, apm_binary_path: Path, harness: str
@@ -226,10 +239,15 @@ def test_project_scope_mcp_cleanup_refuses_a_linked_config(
     config.unlink()
     os.symlink(real, config)
     pointer, before = os.readlink(config), real.read_bytes()
+    project_before = tree_digest(world.project)
 
     result = world.apm("uninstall", str(package), expect=None)
 
     output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
     assert config.is_symlink() and os.readlink(config) == pointer, output
     assert real.read_bytes() == before, "the linked project config was cleaned through"
-    assert "symlink" in output.lower(), output
+    assert f"{relative} -> {pointer}" in output, output
+    assert tree_digest(world.project) == project_before, (
+        f"state changed after a refused uninstall: {output}"
+    )

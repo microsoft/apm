@@ -93,8 +93,11 @@ def _reject_symlink_config(
         has_symlink = True
     if not has_symlink:
         return False
+    from apm_cli.integration.hook_ownership import named_link
+
     message = (
-        f"Refusing to clean symlinked MCP config: {label} ({config_path}). "
+        f"Refusing to clean symlinked MCP config: {label} "
+        f"({named_link(config_path, str(config_path))}). "
         "Replace the symlink with a regular file or directory, then retry."
     )
     if fail_on_write_error:

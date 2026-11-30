@@ -377,7 +377,9 @@ def test_user_scope_writes_through_a_linked_user_lockfile(
     assert "_local/a" in text and "_local/b" in text, text
 
 
-@pytest.mark.parametrize("op", ["install-drop", "uninstall"])
+@pytest.mark.parametrize(
+    "op", ["install-drop", pytest.param("uninstall", marks=_DECLARATION_DROPPED.mark())]
+)
 def test_home_rooted_project_refuses_a_directory_settings_json(
     tmp_path: Path, apm_binary_path: Path, op: str
 ) -> None:
@@ -400,5 +402,4 @@ def test_home_rooted_project_refuses_a_directory_settings_json(
     assert result.returncode == 1, text
     assert link.is_dir() and not link.is_symlink()
     assert ".claude/settings.json" in text and "apm-atomic" not in text, text
-    if op == "install-drop":
-        assert _home_state(home) == before, f"state changed after a refused {op}: {text}"
+    assert _home_state(home) == before, f"state changed after a refused {op}: {text}"
