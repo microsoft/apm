@@ -11,6 +11,12 @@ from typing import Any
 
 import click
 
+from apm_cli.commands.uninstall.local_reanchor import (
+    _plan_reanchor_or_exit as _plan_reanchor_or_exit,
+)
+from apm_cli.commands.uninstall.local_reanchor import (
+    _refuse_unverifiable_local_survivors as _refuse_unverifiable_local_survivors,
+)
 from apm_cli.commands.uninstall.still_needed import (
     _NO_STILL_NEEDED_REPAIR,
     _split_removals,
@@ -28,6 +34,7 @@ from apm_cli.core.remediation import (
     MCP_ENTRY_STALE,
     PROJECT_MANIFEST_MISSING,
 )
+from apm_cli.deps.lockfile import lockfile_parent_identity as lockfile_parent_identity
 
 from ...codex_plugins.client import CodexNativeError
 from ...constants import APM_YML_FILENAME
