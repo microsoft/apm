@@ -657,9 +657,33 @@ def _resolve_url_source(source: dict) -> str:
     if dep.is_local:
         raise ValueError(f"URL source '{url}' resolves to a local path, not a Git coordinate.")
     pin = _source_pin({"sha": source.get("sha"), "ref": dep.reference or ""})
+    path = _source_subdirectory(source, "url")
+    base = f"{dep.repo_url}/{path}" if path else dep.repo_url
     if pin:
-        return f"{dep.repo_url}#{pin}"
-    return dep.repo_url
+        return f"{base}#{pin}"
+    return base
+
+
+def _source_subdirectory(source: dict, source_type: str) -> str:
+    """Return the validated repository subdirectory a remote source names, or "".
+
+    ``url`` sources carry it in ``path``, as ``apm pack`` emits for the Copilot
+    marketplace (#5582); ``git-subdir`` and ``gitlab`` also accept ``subdir``.
+    """
+    if source_type not in {"github", "git-subdir", "gitlab", "url"}:
+        return ""
+    keys = ("path",) if source_type in {"github", "url"} else ("subdir", "path")
+    raw = next((source.get(key) for key in keys if source.get(key)), "")
+    if not isinstance(raw, str):
+        raise ValueError(f"Invalid {source_type} source: 'path' must be a string")
+    path = raw.replace("\\", "/").strip().strip("/")
+    if path in ("", "."):
+        return ""
+    try:
+        validate_path_segments(path, context=f"{source_type} source path")
+    except PathTraversalError as exc:
+        raise ValueError(str(exc)) from exc
+    return path
 
 
 def _resolve_git_subdir_source(source: dict) -> str:
@@ -726,10 +750,9 @@ def _dependency_reference_from_packed_source(
         return None
 
     entry: dict[str, object] = {"git": remote.strip()}
-    if source_type in {"github", "git-subdir", "gitlab"}:
-        path = source.get("subdir", "") or source.get("path", "")
-        if path:
-            entry["path"] = path
+    path = _source_subdirectory(source, source_type)
+    if path:
+        entry["path"] = path
     declared_ref = _source_pin(source)
     if declared_ref:
         entry["ref"] = declared_ref

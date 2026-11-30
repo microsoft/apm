@@ -219,6 +219,43 @@ class TestResolveUrlSource:
             _resolve_url_source({"url": ":::invalid:::"})
 
 
+class TestUrlSourcePath:
+    """A ``url`` source keeps its ``path`` subdirectory (#5582); pack emits it for Copilot."""
+
+    SHA = "a" * 40
+
+    def _packed(self, **source):
+        plugin = MarketplacePlugin(name="demo", source={"source": "url", **source})
+        return _dependency_reference_from_packed_source(plugin)
+
+    def test_packed_url_source_keeps_its_path(self):
+        dependency = self._packed(
+            url="https://gitlab.example.com/acme/mono.git", path="packages/tool", sha=self.SHA
+        )
+        assert (dependency.repo_url, dependency.virtual_path) == ("acme/mono", "packages/tool")
+        assert dependency.reference == self.SHA
+
+    @pytest.mark.parametrize("path", [None, "", ".", "/"])
+    def test_packed_url_source_without_path_is_the_repository_root(self, path):
+        source = {"url": "https://gitlab.example.com/acme/mono.git"}
+        if path is not None:
+            source["path"] = path
+        dependency = self._packed(**source)
+        assert (dependency.repo_url, dependency.virtual_path) == ("acme/mono", None)
+
+    @pytest.mark.parametrize("path", ["../escape", "packages/../../escape"])
+    def test_url_source_path_traversal_is_refused(self, path):
+        url = "https://gitlab.example.com/acme/mono.git"
+        with pytest.raises(ValueError, match="url source path"):
+            self._packed(url=url, path=path)
+        with pytest.raises(ValueError, match="url source path"):
+            _resolve_url_source({"url": url, "path": path})
+
+    def test_legacy_url_projection_keeps_its_path(self):
+        source = {"url": "https://github.com/acme/mono", "path": "/packages/tool/", "sha": self.SHA}
+        assert _resolve_url_source(source) == f"acme/mono/packages/tool#{self.SHA}"
+
+
 class TestResolveGitSubdirSource:
     """Resolve git-subdir source type."""
 
