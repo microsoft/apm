@@ -31,7 +31,7 @@ import yaml
 from tests.lifecycle.generator.network.faults import (
     MIRROR,
     THROTTLES,
-    is_commits_request,
+    in_channel,
 )
 from tests.lifecycle.generator.network.hosts import HOSTS, MARKER_PREFIX, REPO, SENTINELS
 from tests.lifecycle.generator.network.world import NetWorld
@@ -133,7 +133,7 @@ def throttle_reuse(world: NetWorld) -> list[str]:
         (
             index
             for index, o in enumerate(observations)
-            if is_commits_request(o) and o.status in (403, 429)
+            if in_channel(world.faults.channel, o) and o.status in (403, 429)
         ),
         None,
     )

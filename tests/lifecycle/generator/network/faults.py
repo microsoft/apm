@@ -4,10 +4,13 @@ One ``FaultLayer`` wraps every handler of a HOST world. It is inert until
 ``arm``; the executor arms it after the GIVEN steps, so only the WHEN command
 meets the fault. While armed:
 
-- RESP answers the dependency's commits (resolve) channel on every origin of
-  the HOST: throttles, a 5xx, a non-sha 200 or a connection reset. ``3xx-cross-origin``
-  answers EVERY dependency request on the HOST with a 307 to a mirror host
-  that serves nothing, so no channel can succeed.
+- RESP answers one channel of the dependency on every origin of the HOST:
+  ``resolve`` (the commits endpoint) or ``download`` (contents, raw, files,
+  items: any dependency request that is neither git nor commits); the row's
+  PHASE picks it (download for PHASE=download, resolve otherwise). A
+  ``200-non-sha`` is a commits answer, so it always lands on resolve.
+  ``3xx-cross-origin`` answers EVERY dependency request on the HOST with a 307
+  to a mirror host that serves nothing, so no channel can succeed.
 - REFMOVE ``advance-between-resolve-and-fetch`` publishes a new commit on
   ``main`` right after the first dependency request is answered: the branch
   moves while the command runs.
@@ -106,6 +109,29 @@ def is_commits_request(request: ScriptedRequest) -> bool:
     return is_dependency_request(request) and "/commits" in unquote(request.path)
 
 
+_GIT_SERVICES = ("/info/refs", "/git-upload-pack", "/HEAD")
+
+
+def is_content_request(request: ScriptedRequest) -> bool:
+    """The download channel: a file read of the dependency over HTTP (not git, not commits)."""
+    path = unquote(request.path)
+    return (
+        is_dependency_request(request)
+        and not is_commits_request(request)
+        and not path.endswith(_GIT_SERVICES)
+    )
+
+
+def channel_for(resp: str, phase: str) -> str:
+    return "download" if phase == "download" and resp != "200-non-sha" else "resolve"
+
+
+def in_channel(channel: str, request: ScriptedRequest) -> bool:
+    if channel == "download":
+        return is_content_request(request)
+    return is_commits_request(request)
+
+
 def marker(revision: int) -> str:
     return f"{MARKER_PREFIX}{revision}"
 
@@ -145,6 +171,7 @@ class FaultLayer:
     state_file: Path
     resp: str = "200-sha"
     refmove: str = "static"
+    channel: str = "resolve"
     armed: bool = False
     hits: int = 0
     dependency_requests: int = 0
@@ -152,7 +179,7 @@ class FaultLayer:
     advanced_to: str | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def arm(self, resp: str, refmove: str, *, next_revision: int) -> None:
+    def arm(self, resp: str, refmove: str, *, next_revision: int, channel: str) -> None:
         """Arm *resp*; for REFMOVE=advance, pre-build the commit ``main`` will move to."""
         pending = None
         if refmove == "advance-between-resolve-and-fetch":
@@ -164,7 +191,7 @@ class FaultLayer:
             )
             _git(self.repository, "update-ref", "refs/heads/main", head, pending)
         with self._lock:
-            self.resp, self.refmove = resp, refmove
+            self.resp, self.refmove, self.channel = resp, refmove, channel
             self.hits = self.dependency_requests = 0
             self.pending_advance, self.advanced_to = pending, None
             self.armed = True
@@ -186,7 +213,7 @@ class FaultLayer:
             if not self.armed or not is_dependency_request(request):
                 return handler(request)
             scripted = None
-            if self.resp == "3xx-cross-origin" or is_commits_request(request):
+            if self.resp == "3xx-cross-origin" or in_channel(self.channel, request):
                 scripted = fault_response(self.resp, request)
             with self._lock:
                 self._advance_if_due()
@@ -207,6 +234,7 @@ class FaultLayer:
         return {
             "resp": self.resp,
             "refmove": self.refmove,
+            "channel": self.channel,
             "fault_hits": self.hits,
             "dependency_requests": self.dependency_requests,
             "advanced_to": self.advanced_to,

@@ -15,6 +15,10 @@ The executor (``tests/lifecycle/generator/axes_exec.py``) imports four names:
 
 Expectations (QL rulings, never observed output):
 
+- the RESP channel is the row's PHASE: download (contents/raw) for
+  PHASE=download, else resolve (commits);
+- R78: a content 5xx fails closed (exit 1, no row) on every host; a GitHub-family
+  content throttle takes the sparse git fallback (exit 0);
 - R63-D-a: on an API host (github, ghe.com, ghes, gitlab) a commits answer of
   429, 5xx or reset, and on a GitHub-family host a throttle 403, falls back to
   one same-host listing that locks the commit: exit 0;
@@ -39,7 +43,7 @@ from apm_cli.cache.url_normalize import cache_shard_key
 from apm_cli.models.dependency.reference import DependencyReference
 from tests.lifecycle.generator.axes_exec import Contribution, Expected
 from tests.lifecycle.generator.network import oracles
-from tests.lifecycle.generator.network.faults import THROTTLES
+from tests.lifecycle.generator.network.faults import THROTTLES, channel_for
 from tests.lifecycle.generator.network.hosts import HOSTS, HostSpec
 from tests.lifecycle.generator.network.world import NetWorld, build_world
 
@@ -57,6 +61,12 @@ def expected_for(spec: HostSpec, cell: dict[str, str]) -> Expected:
         return Expected(ruling="R107") if cell["ENV"] != "bare" else Expected()
     if resp == "3xx-cross-origin":
         return Expected(fails_at="resolve", exit=1, verdict="refused", ruling="R81")
+    if channel_for(resp, cell["PHASE"]) == "download":
+        if resp == "5xx":
+            return Expected(fails_at="download", exit=1, verdict="refused", ruling="R78")
+        if resp in THROTTLES and spec.github_family:
+            return Expected(verdict="recovered", ruling="R78")
+        return Expected(exit=None, verdict="law", ruling="R107-LAW")
     if (resp in _RECOVERED and spec.api_host) or (resp in _GITHUB_403 and spec.github_family):
         return Expected(verdict="recovered", ruling="R63-D-a")
     if resp in THROTTLES or resp in _RECOVERED or resp == "200-non-sha":
@@ -99,7 +109,12 @@ def net_prepare(row: Any, ctx: Any) -> Contribution:
             # Declared only now: no GIVEN or arrange install (either world's) may
             # resolve it before the fault is armed.
             _declare(arm_ctx.manifest, spec.dependency())
-        world.arm(cell["RESP"], cell["REFMOVE"], next_revision=2 if op == "update" else 1)
+        world.arm(
+            cell["RESP"],
+            cell["REFMOVE"],
+            next_revision=2 if op == "update" else 1,
+            channel=channel_for(cell["RESP"], cell["PHASE"]),
+        )
 
     def disarm(_ctx: Any) -> None:
         world.disarm()

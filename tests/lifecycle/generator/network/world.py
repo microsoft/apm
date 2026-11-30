@@ -103,11 +103,11 @@ class NetWorld:
             self.repository, {FILE: instruction_text(revision)}, message=f"revision {revision}"
         )
 
-    def arm(self, resp: str, refmove: str, *, next_revision: int) -> None:
+    def arm(self, resp: str, refmove: str, *, next_revision: int, channel: str) -> None:
         self.services.proxy.clear()
         self.ssh_log.unlink(missing_ok=True)
         self.armed_head = self.head()
-        self.faults.arm(resp, refmove, next_revision=next_revision)
+        self.faults.arm(resp, refmove, next_revision=next_revision, channel=channel)
 
     def disarm(self) -> None:
         self.faults.disarm()
