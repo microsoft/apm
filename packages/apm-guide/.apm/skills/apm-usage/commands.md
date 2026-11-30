@@ -616,7 +616,11 @@ Global Claude compilation omits only instructions whose expected native user
 rules match the install renderer's output. Missing, unrelated, changed, or
 unsafe rules retain the compiled fallback; project rules and other targets
 are unaffected. This also supports external absolute `CLAUDE_CONFIG_DIR`.
-An existing redundant generated user `CLAUDE.md` requires explicit cleanup:
+Global Copilot compilation writes no root file: Copilot reads
+`~/.copilot/instructions/`, never `~/.copilot/AGENTS.md` (unless
+`COPILOT_CUSTOM_INSTRUCTIONS_DIRS` lists that directory; then cleanup keeps it).
+An existing redundant generated user `CLAUDE.md` or `~/.copilot/AGENTS.md`
+requires explicit cleanup:
 preview with `apm compile -g --clean --dry-run`, then run
 `apm compile -g --clean`. Cleanup requires unchanged generated content matching
 the current instructions and complete native coverage. Hand-authored, edited,
