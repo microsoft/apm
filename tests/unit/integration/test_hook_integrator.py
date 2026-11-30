@@ -3227,13 +3227,14 @@ class TestGeminiHookIntegration:
         sidecar = temp_project / ".gemini" / "apm-hooks.json"
         sidecar.write_text(json.dumps({"SessionEnd": [{"_apm_source": "other", "hooks": []}]}))
         reads: list[Path] = []
-        real_read = hook_ownership.read_hook_object
+        real_open = hook_ownership.open_regular_file
 
-        def counting_read(path, **kwargs):
+        def counting_open(path):
             reads.append(Path(path))
-            return real_read(path, **kwargs)
+            return real_open(path)
 
-        monkeypatch.setattr(hook_ownership, "read_hook_object", counting_read)
+        # Count at the I/O seam the owner reads through; the owner itself runs unpatched.
+        monkeypatch.setattr(hook_ownership, "open_regular_file", counting_open)
         integrator = HookIntegrator()
         with invocation_scope():
             for name in ("a", "b", "c", "d"):
