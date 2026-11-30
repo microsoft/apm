@@ -32,6 +32,11 @@ removed from `apm.lock.yaml`, `apm_modules/` and its deployed files. A dependenc
 still reached through another declared package is kept. This applies at project
 and user (`-g`) scope.
 
+MCP servers follow the same rule. A named install configures only the servers
+the named packages and their dependencies declare. A server declared in the
+root `apm.yml` that is not yet configured waits for a plain `apm install`; one
+already recorded in `apm.lock.yaml` is neither removed nor reconfigured.
+
 `PACKAGE_REF` accepts: shorthand (`owner/repo`), HTTPS or SSH Git URLs, FQDN shorthand (`host/owner/repo`), local paths (`./path`, `/abs/path`, `~/path`), packed bundles (`./bundle.zip`, `./bundle.tar.gz`), and marketplace refs (`NAME@MARKETPLACE[#ref]`).
 
 Local paths may select a directory package or one `.agent.md`,
