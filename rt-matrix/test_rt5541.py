@@ -361,18 +361,32 @@ def test_H16_uninstall_after_hooks_dropped(tmp_path):
 # ------------------------------------------------------------ special files and input classes
 
 def test_H18_fifo_settings_no_hang(tmp_path):
+    """FIFO at .claude/settings.json: fail closed, no hang. On a hang, dump the blocking stack
+    (faulthandler) so the reader that blocked is named."""
+    import signal
+    import tempfile
+
     p = P(tmp_path)
     (p.proj / ".claude").mkdir()
     os.mkfifo(p.proj / ".claude/settings.json")
     p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
     p.manifest(["../../packages/pkga"])
-    try:
-        cp = p.apm("install", "--no-policy", timeout=60)
-    except subprocess.TimeoutExpired:
-        pytest.fail("install hangs on FIFO settings.json")
-    assert cp.returncode != 0 or (p.proj / ".claude/settings.json").is_fifo() is False, out(cp)
-
-
+    env = dict(p.env, PYTHONFAULTHANDLER="1")
+    with tempfile.TemporaryFile("w+") as o:
+        proc = subprocess.Popen([sys.executable, "-m", "apm_cli.cli", "install", "--no-policy"], cwd=p.proj,
+                                env=env, stdout=o, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True)
+        try:
+            rc = proc.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            proc.send_signal(signal.SIGABRT)
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill(); proc.wait()
+            o.seek(0)
+            frames = [ln.strip() for ln in o.read().splitlines() if "apm_cli" in ln and "File" in ln]
+            pytest.fail("install hangs on FIFO settings.json; blocking apm_cli frames (innermost first):\n" + "\n".join(frames[:12]))
+    assert rc != 0 or (p.proj / ".claude/settings.json").is_fifo() is False
 def test_H19_malformed_json_fail_closed(tmp_path):
     p = P(tmp_path)
     p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
@@ -516,3 +530,31 @@ def test_H27_entry_vs_script_after_drop(tmp_path, target, root, fname):
     scripts_left = [str(x.relative_to(p.proj)) for x in p.proj.rglob("guard.py")]
     assert entry_left == 0, f"ENTRY survives in {root}/{fname} (blocker); scripts_left={scripts_left}"
     assert not scripts_left, f"entry retired; ORPHAN script file(s) remain (residual): {scripts_left} (before: {len(scripts_before)})"
+
+
+@pytest.mark.parametrize("target,root,fname", [("claude", ".claude", "settings.json"), ("cursor", ".cursor", "hooks.json")])
+@pytest.mark.parametrize("layout", ["dir_link", "file_link"])
+def test_H28_global_stow_layout(tmp_path, target, root, fname, layout):
+    """R34: -g with ~/<root> a symlinked DIR, or ~/<root>/<fname> a symlinked FILE (dotfile managers).
+    Hooks merge through the user's own link and retire when the package drops them; exit 0; the link stays a link."""
+    p = P(tmp_path)
+    dot = p.iso.root / "dotfiles" / root.lstrip(".")
+    dot.mkdir(parents=True)
+    home_root = p.iso.home / root
+    if layout == "dir_link":
+        os.symlink(dot, home_root)
+    else:
+        home_root.mkdir()
+        (dot / fname).write_text("{}\n", encoding="utf-8")
+        os.symlink(dot / fname, home_root / fname)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]},
+          filename="hooks-claude.json" if target == "claude" else "hooks.json")
+    p.manifest([str(p.pk / "pkga")], targets=(target,), root=p.iso.config_root)
+    cp = p.install("-g", cwd=p.iso.home); assert cp.returncode == 0, out(cp)
+    real = dot / fname
+    assert refs(p.text(real), "guard.py") == 1, f"hook not merged through the user's link ({layout})\n" + p.text(real) + out(cp)
+    p.pkg("pkga", None, version="1.1.0", filename="hooks-claude.json" if target == "claude" else "hooks.json")
+    cp = p.install("-g", cwd=p.iso.home); assert cp.returncode == 0, out(cp)
+    assert refs(p.text(real), "guard.py") == 0, f"stale entry not retired through the user's link ({layout})\n" + p.text(real) + out(cp)
+    link = home_root if layout == "dir_link" else home_root / fname
+    assert link.is_symlink(), "the user's link was replaced"
