@@ -24,7 +24,6 @@ from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, write
-from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -51,17 +50,6 @@ _CELLS = [
     *((target, "user") for target in _USER_TARGETS),
 ]
 _MANAGED = "APM no longer manages it"
-# S4 evidence is the lockfile's record of the package's hook scripts; antigravity
-# hook scripts are not recorded yet, the tracked bug the retirement module marks too.
-_ANTIGRAVITY_SCRIPTS = KnownFailure(
-    "#5570",
-    "antigravity hook scripts are not recorded, so an unrecorded entry has no evidence",
-    r"that runs p's former script",
-)
-_S4_CELLS = [
-    pytest.param(*cell, marks=_ANTIGRAVITY_SCRIPTS.mark()) if cell[0] == "antigravity" else cell
-    for cell in _CELLS
-]
 
 
 def _hook_package(root: Path, name: str = "p") -> None:
@@ -195,7 +183,7 @@ def test_install_names_an_edited_entry_it_keeps(
     assert "--strict)" in _text(result), _text(result)
 
 
-@pytest.mark.parametrize(("target", "scope"), _S4_CELLS)
+@pytest.mark.parametrize(("target", "scope"), _CELLS)
 def test_install_names_an_entry_whose_ownership_record_is_deleted(
     tmp_path: Path, apm_binary_path: Path, target: str, scope: str
 ) -> None:
