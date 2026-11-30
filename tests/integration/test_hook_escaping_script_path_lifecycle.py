@@ -114,7 +114,7 @@ def test_install_refuses_an_entry_whose_script_escapes_the_package(
     assert _output(again).count(_WARNING) == 2
 
 
-# Matcher -> command; "keep-*" cells are contained controls (QL gate cells, #5565).
+# Cell -> command; "keep-*" cells are contained controls (QL gate cells, #5565).
 _SHAPES = {
     "parent": f"python3 {_PARENT}",
     "relative-parent": "python3 ./../../apm-escape.py",
@@ -141,8 +141,8 @@ def test_install_refuses_every_escaping_script_shape(
     write(package / "apm.yml", "name: p\nversion: 1.0.0\n")
     write(package / "hooks" / "ok.py", "print('ok')\n")
     groups = [
-        {"matcher": cell, "hooks": [{"type": "command", "command": command}]}
-        for cell, command in _SHAPES.items()
+        {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+        for command in _SHAPES.values()
     ]
     write(package / "hooks" / "hooks.json", json.dumps({"hooks": {"PreToolUse": groups}}))
     (world.project / KNOWN_TARGETS[target].root_dir).mkdir(parents=True, exist_ok=True)
@@ -184,3 +184,37 @@ def test_a_release_whose_script_starts_escaping_retires_its_entry(
     assert "escape.py" not in settings.read_text("utf-8")
     assert "ok.py" in settings.read_text("utf-8")
     assert _output(result).count(_WARNING) == 1, result.stdout
+
+
+def test_an_escaping_entry_an_earlier_release_deployed_is_retired_and_named(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """DEPLOYED=prior: a raw entry v0.39.2 wrote (config and sidecar) goes, and is named."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    package = world.project / "vendor" / "p"
+    write(package / "apm.yml", "name: p\nversion: 1.0.0\n")
+    write(package / "hooks" / "ok.py", "print('ok')\n")
+    groups = [{"matcher": matcher, "hooks": [_hook(_OK)]} for matcher in ("Bash", "Edit")]
+    write(package / "hooks" / "hooks.json", json.dumps({"hooks": {"PreToolUse": groups}}))
+    (world.project / ".claude").mkdir()
+    _manifest(world, ["claude"])
+    world.apm("install")
+    # Rewrite the Edit entry as v0.39.2 deployed it: raw text, recorded as APM's.
+    for name in ("settings.json", "apm-hooks.json"):
+        path = world.project / ".claude" / name
+        data = json.loads(path.read_text("utf-8"))
+        events = data["hooks"] if name == "settings.json" else data
+        for group in events["PreToolUse"]:
+            if group["matcher"] == "Edit":
+                group["hooks"][0]["command"] = f"python3 {_PARENT}"
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    groups[1]["hooks"] = [_hook(_PARENT)]
+    write(package / "hooks" / "hooks.json", json.dumps({"hooks": {"PreToolUse": groups}}))
+
+    result = world.apm("install")
+
+    for name in ("settings.json", "apm-hooks.json"):
+        text = (world.project / ".claude" / name).read_text("utf-8")
+        assert "escape.py" not in text, (name, text)
+        assert "ok.py" in text, (name, text)
+    assert f"{_WARNING} 'p': {_PARENT} (PreToolUse entry not deployed)" in _output(result)
