@@ -1,0 +1,689 @@
+"""File worlds of the AX family: FTYPE x PROV x SCOPE x PHASE x OP over hook targets.
+
+A row's world is a real prior install of one local-path package that ships a hook
+for TGT (and a skill and an instruction), shaped into the PROV state, then an
+obstacle of type FTYPE planted on the path PHASE names:
+
+* resolve, download -> the cache entry of the network dependency;
+* lock-build, lock-write -> ``apm.lock.yaml`` at the manifest root;
+* integrate, cleanup -> the deployed hook file of TGT (OP=compile: the root
+  context file compile generated).
+
+Every expectation cites a ruling (QL rulings R81-R106, the regent link matrix).
+Paths are found by scanning for the package's marker after a real command, so no
+target path or target name is written here; TGT comes from ``KNOWN_TARGETS``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from apm_cli.compilation.user_root_context import (
+    _NATIVE_ONLY_USER_ROOT_FAMILIES,
+    _ROOT_FILENAME,
+)
+from apm_cli.integration.targets import KNOWN_TARGETS
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.lifecycle.generator.axes_exec import AxContext, Contribution, Expected, run_apm
+from tests.utils.durable_tree import durable_tree
+from tests.utils.local_package import LocalPackage, LocalPackageFactory
+
+FTYPES = ("regular", "link-in", "link-out", "link-loop", "fifo", "dir", "read-only")
+PROVS = ("none", "created", "adopted", "user-edited", "sidecar-missing", "corrupt")
+LINKS = frozenset({"link-in", "link-out"})
+SPECIALS = frozenset({"link-loop", "fifo", "dir"})
+UNPROVABLE = frozenset({"user-edited", "sidecar-missing", "corrupt"})
+SIDECAR = "apm-hooks.json"
+LOCK = "apm.lock.yaml"
+PKG = "g3fw-pkg"
+MARK = "g3fw-hook"
+INSTR_MARK = "g3fw-instruction"
+USER_KEY = "g3fwUserKey"
+OUTSIDE_BYTES = b"g3fw outside target\n"
+
+_CACHE_PHASES = frozenset({"resolve", "download"})
+_LOCK_PHASES = frozenset({"lock-build", "lock-write"})
+# Directories that are never a deployed hook or compiled file.
+_SCAN_SKIP = frozenset({"apm_modules", ".git", ".apm", "cache", "g3fw-src", "g3fw-outside"})
+
+
+def _hook_command(version: int) -> str:
+    return f"echo {MARK}-v{version}"
+
+
+def _hook_document(version: int) -> dict[str, object]:
+    return {
+        "hooks": {
+            "PreToolUse": [
+                {
+                    "matcher": "Bash",
+                    "hooks": [{"type": "command", "command": _hook_command(version)}],
+                }
+            ]
+        }
+    }
+
+
+def user_scope_deploys_hooks(target: str) -> bool:
+    """True when TGT's user-scope profile keeps the hooks primitive."""
+    profile = KNOWN_TARGETS[target]
+    if profile.user_root_resolver is not None:
+        return False
+    scoped = profile.for_scope(user_scope=True)
+    return scoped is not None and "hooks" in scoped.primitives
+
+
+def merged_config(target: str) -> bool:
+    """True when TGT merges hooks into one shared config file (a sidecar sits beside it)."""
+    return KNOWN_TARGETS[target].hooks_config_display is not None
+
+
+def user_scope_compiles_root(target: str) -> bool:
+    """True when ``apm compile -g`` writes a root context file for TGT.
+
+    Derived from user_root_context: a user-scope profile, a root-file family that
+    is not native-only, and not the claude family (it omits instructions already
+    deployed as native rules, so the compiled root may legitimately stay empty).
+    """
+    profile = KNOWN_TARGETS[target]
+    if profile.user_root_resolver is not None:
+        return False
+    scoped = profile.for_scope(user_scope=True)
+    family = None if scoped is None else scoped.compile_family
+    return (
+        family in _ROOT_FILENAME
+        and family not in _NATIVE_ONLY_USER_ROOT_FAMILIES
+        and family != "claude"
+    )
+
+
+def obstacle_kind(phase: str, op: str) -> str:
+    if phase in _CACHE_PHASES:
+        return "cache"
+    if phase in _LOCK_PHASES:
+        return "lock"
+    return "compile" if op == "compile" else "hook"
+
+
+# ---------------------------------------------------------------- expectations
+
+
+def _refused(phase: str, verdict: str, ruling: str) -> Expected:
+    return Expected(fails_at=phase, exit=1, verdict=verdict, ruling=ruling)
+
+
+# (OP family, PROV class, drop?) -> the hook-state outcome when no obstacle refuses.
+_PROV_OUTCOMES: Mapping[tuple[str, str, bool], tuple[int, str, str]] = {
+    ("uninstall", "unprovable", False): (1, "uninstall-refused-edited-or-unprovable", "R94b"),
+    ("uninstall", "none", False): (0, "uninstall-entry-deleted-by-user-silent", "R94-S3"),
+    ("uninstall", "proven", False): (0, "uninstall-removes-proven-entry", "R94-S1"),
+    ("write", "unprovable", True): (0, "drop-keeps-unprovable-named-once", "R94b"),
+    ("write", "unprovable", False): (0, "merge-keeps-unprovable-named-once", "R106-3"),
+    ("write", "proven", True): (0, "drop-removes-proven-entry", "R94-S1"),
+    ("write", "proven", False): (0, "merge-writes-new-command", "R94-S1"),
+}
+
+
+def _prov_expect(cell: Mapping[str, str]) -> Expected:
+    """The hook-state outcome when no obstacle refuses (R94/R94b/R94c/R106-3/R106-6)."""
+    op, prov = cell["OP"], cell["PROV"]
+    if cell["SCOPE"] == "user" and not user_scope_deploys_hooks(cell["TGT"]):
+        return Expected(None, 0, "user-scope-deploys-no-hooks", ruling="R106-4")
+    if op == "compile":
+        return Expected(None, 0, "compile-hook-state-unchanged", ruling="R106-6(v)")
+    family = "uninstall" if op == "uninstall" else "write"
+    klass = "unprovable" if prov in UNPROVABLE else "proven"
+    if family == "uninstall" and prov == "none":
+        klass = "none"
+    drop = family == "write" and cell["PHASE"] == "cleanup"
+    code, verdict, ruling = _PROV_OUTCOMES[(family, klass, drop)]
+    if code:
+        return _refused("cleanup", verdict, ruling)
+    return Expected(None, 0, verdict, ruling=ruling)
+
+
+def _link_expect(kind: str, scope: str, phase: str, base: Expected) -> Expected:
+    if kind == "compile":
+        return Expected(None, 0, "compile-retains-link-named", ruling="R106-6(i)")
+    if kind == "cache":
+        return _cache_expect(phase)
+    if scope == "user":
+        ruling = "R106-5" if kind == "lock" else "R101/R104"
+        return Expected(base.fails_at, base.exit, f"{base.verdict}+write-through", ruling=ruling)
+    ruling = "R106-5" if kind == "lock" else "R83/R101"
+    return _refused(phase, f"{kind}-link-refused-by-name", ruling)
+
+
+def _special_expect(kind: str, phase: str) -> Expected:
+    if kind == "compile":
+        return Expected(
+            None,
+            0,
+            "compile-retains-special-named",
+            ruling="R106-6(iii)",
+            alt=(_refused(phase, "compile-refuses-special-named", "R106-6(iii)"),),
+        )
+    if kind == "cache":
+        return _cache_expect(phase)
+    return _refused(phase, f"{kind}-special-refused-by-name", "R81/R101")
+
+
+def _cache_expect(phase: str) -> Expected:
+    return Expected(
+        None,
+        0,
+        "cache-obstacle-refetched",
+        ruling="R106-2",
+        alt=(_refused(phase, "cache-obstacle-refused-by-name", "R106-2"),),
+    )
+
+
+def expect(cell: Mapping[str, str]) -> Expected:
+    """The ruled outcome of one AX row's file part."""
+    ftype, scope, phase, op = cell["FTYPE"], cell["SCOPE"], cell["PHASE"], cell["OP"]
+    kind = obstacle_kind(phase, op)
+    base = _prov_expect(cell)
+    if base.ruling == "R106-4" and kind == "hook":
+        return base
+    if kind == "cache" and ftype != "regular":
+        return _cache_expect(phase)
+    if ftype in LINKS:
+        if base.exit != 0 and kind in ("hook", "lock"):
+            return base
+        return _link_expect(kind, scope, phase, base)
+    if ftype in SPECIALS:
+        return _special_expect(kind, phase)
+    if ftype == "read-only":
+        if base.exit != 0:
+            return base
+        primary = Expected(base.fails_at, base.exit, f"{base.verdict}+mode-kept", ruling="R106-1")
+        return Expected(
+            primary.fails_at,
+            primary.exit,
+            primary.verdict,
+            ruling=primary.ruling,
+            alt=(_refused(phase, f"{kind}-read-only-refused-by-name", "R106-1"),),
+        )
+    return base
+
+
+def not_applicable(cell: Mapping[str, str]) -> str | None:
+    """Why a row's world cannot exist (reported N/A, never PASS)."""
+    target, prov, op = cell["TGT"], cell["PROV"], cell["OP"]
+    kind = obstacle_kind(cell["PHASE"], op)
+    if op == "compile" and cell["SCOPE"] == "user" and not user_scope_compiles_root(target):
+        return f"apm compile -g writes no root context file for {target}"
+    if cell["SCOPE"] == "user" and not user_scope_deploys_hooks(target):
+        return None
+    if merged_config(target):
+        return None
+    if prov in ("sidecar-missing", "corrupt"):
+        return f"{target} writes one hook file per package; it has no shared-config sidecar"
+    if prov == "adopted":
+        return f"{target} hook files are per package; no user file pre-exists at that path"
+    if prov == "none" and kind == "hook" and cell["FTYPE"] != "regular":
+        return f"{target} has no user file at a per-package hook path before APM writes it"
+    return None
+
+
+# ---------------------------------------------------------------- world
+
+
+@dataclass
+class FileWorld:
+    """Per-row state shared by arrange and check."""
+
+    row: object
+    cell: Mapping[str, str]
+    expected: Expected
+    package: LocalPackage
+    hook_source: Path
+    instruction_source: Path
+    hook_file: Path | None = None
+    compiled: Path | None = None
+    obstacle: Path | None = None
+    link_target: Path | None = None
+    outside: Path | None = None
+    before_lstat: tuple | None = None
+    mode_before: int | None = None
+    outside_before: dict[str, bytes] = field(default_factory=dict)
+    hook_bytes_before: dict[str, bytes | None] = field(default_factory=dict)
+    seeded_user_key: bool = False
+
+    @property
+    def kind(self) -> str:
+        return obstacle_kind(self.cell["PHASE"], self.cell["OP"])
+
+
+_WORLDS: dict[int, FileWorld] = {}
+
+
+def _scope_base(cell: Mapping[str, str], ctx: AxContext) -> Path:
+    return ctx.project if cell["SCOPE"] == "project" else ctx.home
+
+
+def _manifest_root(cell: Mapping[str, str], ctx: AxContext) -> Path:
+    return {"project": ctx.project, "user": ctx.home / ".apm", "home-root": ctx.home}[cell["SCOPE"]]
+
+
+def _apm(ctx: AxContext, *argv: str, step: str) -> None:
+    result = run_apm(ctx, (*argv, *ctx.scope_flags))
+    if result.returncode != 0:
+        raise AssertionError(
+            f"arrange step {step!r} failed: exit={result.returncode}\n"
+            f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
+        )
+
+
+def _marker_files(base: Path, needle: str) -> dict[Path, bytes]:
+    """Regular files under *base* holding *needle* (links not followed; sidecar, lock out)."""
+    hits: dict[Path, bytes] = {}
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = [d for d in dirnames if d not in _SCAN_SKIP]
+        for name in filenames:
+            path = Path(dirpath, name)
+            if name in (SIDECAR, LOCK) or path.is_symlink() or not path.is_file():
+                continue
+            data = path.read_bytes()
+            if needle.encode() in data:
+                hits[path] = data
+    return hits
+
+
+def _one(hits: list[Path], what: str) -> Path | None:
+    if len(hits) > 1:
+        raise AssertionError(f"arrange: {what} found in more than one file: {hits}")
+    return hits[0] if hits else None
+
+
+def _find_hook_file(base: Path, target: str) -> Path | None:
+    """The deployed hook file of TGT: the merged config when the profile names one."""
+    hits = list(_marker_files(base, MARK))
+    display = KNOWN_TARGETS[target].hooks_config_display
+    if display is not None:
+        hits = [p for p in hits if p.name == Path(display).name]
+    return _one(hits, "the hook marker")
+
+
+def _rewrite_json(path: Path, edit) -> None:
+    document = json.loads(path.read_text(encoding="utf-8"))
+    edit(document)
+    path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+
+def _marked_entries(node: object):
+    """Innermost dicts holding a string value with the hook marker (any target's key)."""
+    if isinstance(node, dict):
+        if any(isinstance(v, str) and MARK in v for v in node.values()):
+            yield node
+        for value in node.values():
+            yield from _marked_entries(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _marked_entries(value)
+
+
+def _edit_apm_entry(document: dict) -> None:
+    edited = list(_marked_entries(document))
+    assert edited, "no APM hook entry to edit"
+    edited[0]["timeout"] = 30
+
+
+def _drop_apm_entries(node: object) -> object:
+    """Remove every list item that carries the marker (the user deleted APM's entry)."""
+    if isinstance(node, list):
+        return [_drop_apm_entries(item) for item in node if MARK not in json.dumps(item)]
+    if isinstance(node, dict):
+        return {key: _drop_apm_entries(value) for key, value in node.items()}
+    return node
+
+
+def _seed_user_key(path: Path) -> None:
+    if path.is_file():
+        _rewrite_json(path, lambda d: d.__setitem__(USER_KEY, 1))
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({USER_KEY: 1}, indent=2) + "\n", encoding="utf-8")
+
+
+def _uninstall_keep_manifest(world: FileWorld, ctx: AxContext, step: str) -> None:
+    """Remove the package's deployed state but keep its declaration for the measured OP."""
+    manifest = _manifest_root(world.cell, ctx) / "apm.yml"
+    declared = manifest.read_bytes()
+    _apm(ctx, "uninstall", str(world.package.root), step=step)
+    manifest.write_bytes(declared)
+
+
+def _shape_provenance(world: FileWorld, ctx: AxContext, install: tuple[str, ...]) -> None:
+    cell, hook = world.cell, world.hook_file
+    prov, op, merged = cell["PROV"], cell["OP"], merged_config(cell["TGT"])
+    assert hook is not None
+    if prov == "none" and op in ("install", "update"):
+        _uninstall_keep_manifest(world, ctx, "probe-uninstall")
+        if merged:
+            _seed_user_key(hook)
+            world.seeded_user_key = True
+    elif prov == "none":
+        if merged:
+            _rewrite_json(hook, lambda d: d.update(_drop_apm_entries(d)))
+            _seed_user_key(hook)
+            world.seeded_user_key = True
+        else:
+            hook.unlink()
+    elif prov == "adopted":
+        _uninstall_keep_manifest(world, ctx, "adopt-uninstall")
+        _seed_user_key(hook)
+        world.seeded_user_key = True
+        _apm(ctx, *install, step="adopt-install")
+    elif prov == "user-edited":
+        _rewrite_json(hook, _edit_apm_entry)
+    elif prov == "sidecar-missing":
+        (hook.parent / SIDECAR).unlink()
+    elif prov == "corrupt":
+        (hook.parent / SIDECAR).write_text("{not json", encoding="utf-8")
+
+
+def _bump_package(world: FileWorld) -> None:
+    """Make the measured OP write: a new hook command, or (cleanup) no hook at all."""
+    cell = world.cell
+    manifest = world.package.manifest_path
+    data = load_yaml(manifest)
+    data["version"] = "0.2.0"
+    dump_yaml(data, manifest)
+    if cell["OP"] == "compile":
+        text = world.instruction_source.read_text(encoding="utf-8")
+        world.instruction_source.write_text(text + f"{INSTR_MARK}-v2\n", encoding="utf-8")
+    elif cell["OP"] in ("install", "update"):
+        if cell["PHASE"] == "cleanup":
+            world.hook_source.unlink()
+        else:
+            world.hook_source.write_text(
+                json.dumps(_hook_document(2), indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            )
+
+
+def _cache_entry(world: FileWorld, ctx: AxContext) -> Path:
+    try:
+        from tests.lifecycle.generator.network import net_cache_path
+    except ImportError:
+        return ctx.cache / "git"
+    found = net_cache_path(world.row, ctx)
+    return found if found is not None else ctx.cache / "git"
+
+
+def _obstacle_path(world: FileWorld, ctx: AxContext) -> Path | None:
+    kind = world.kind
+    if kind == "cache":
+        return _cache_entry(world, ctx)
+    if kind == "lock":
+        return _manifest_root(world.cell, ctx) / LOCK
+    if kind == "compile":
+        return world.compiled
+    return world.hook_file
+
+
+def _remove(path: Path) -> None:
+    if path.is_symlink() or path.is_file() or stat.S_ISFIFO(os.lstat(path).st_mode):
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
+def _plant(world: FileWorld, ctx: AxContext, path: Path) -> None:
+    ftype = world.cell["FTYPE"]
+    outside = ctx.tmp / "g3fw-outside"
+    outside.mkdir(exist_ok=True)
+    world.outside = outside
+    exists = os.path.lexists(path)
+    if ftype in LINKS:
+        inside_root = _scope_base(world.cell, ctx) / ".g3fw-real"
+        holder = outside if ftype == "link-out" else inside_root
+        holder.mkdir(parents=True, exist_ok=True)
+        real = holder / path.name
+        if exists:
+            os.replace(path, real)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            real.write_bytes(OUTSIDE_BYTES)
+        os.symlink(real, path)
+        world.link_target = real
+    elif ftype == "link-loop":
+        if exists:
+            _remove(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(outside / "loop-b", path)
+        os.symlink(path, outside / "loop-b")
+    elif ftype == "fifo":
+        if exists:
+            _remove(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        os.mkfifo(path)
+    elif ftype == "dir":
+        if exists:
+            _remove(path)
+        path.mkdir(parents=True)
+    elif ftype == "read-only":
+        if not exists:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(OUTSIDE_BYTES)
+        path.chmod(0o555 if path.is_dir() else 0o444)
+        world.mode_before = stat.S_IMODE(path.stat().st_mode)
+
+
+def _lstat_key(path: Path) -> tuple:
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return ("absent",)
+    link = os.readlink(path) if stat.S_ISLNK(info.st_mode) else None
+    return (stat.S_IFMT(info.st_mode), info.st_ino, link)
+
+
+def _hook_state_paths(world: FileWorld, ctx: AxContext) -> list[Path]:
+    paths = [_manifest_root(world.cell, ctx) / LOCK]
+    if world.hook_file is not None:
+        paths += [world.hook_file, world.hook_file.parent / SIDECAR]
+    return paths
+
+
+def _read_regular(path: Path) -> bytes | None:
+    try:
+        if stat.S_ISREG(os.stat(path).st_mode):
+            return path.read_bytes()
+    except OSError:
+        return None
+    return None
+
+
+def _arrange(world: FileWorld, ctx: AxContext) -> None:
+    cell = world.cell
+    install = ("install", "--parallel-downloads", "0")
+    _apm(ctx, *install, step="prior-install")
+    base = _scope_base(cell, ctx)
+    world.hook_file = _find_hook_file(base, cell["TGT"])
+    no_user_hooks = world.expected.ruling == "R106-4" or (
+        cell["SCOPE"] == "user" and not user_scope_deploys_hooks(cell["TGT"])
+    )
+    if world.hook_file is None and not no_user_hooks:
+        raise AssertionError("arrange: the prior install deployed no hook file for TGT")
+    if cell["OP"] == "compile":
+        deployed = _marker_files(base, INSTR_MARK)
+        _apm(ctx, "compile", step="prior-compile")
+        compiled = _marker_files(base, INSTR_MARK)
+        world.compiled = _one(
+            [p for p, data in compiled.items() if deployed.get(p) != data], "compiled output"
+        )
+        if world.compiled is None:
+            raise AssertionError("arrange: compile generated no file holding the instruction")
+    if world.hook_file is not None:
+        _shape_provenance(world, ctx, install)
+    _bump_package(world)
+    path = _obstacle_path(world, ctx)
+    if path is not None:
+        world.obstacle = path
+        _plant(world, ctx, path)
+        world.before_lstat = _lstat_key(path)
+    if world.outside is not None:
+        world.outside_before = durable_tree(world.outside)
+    world.hook_bytes_before = {
+        str(p): _read_regular(p) for p in _hook_state_paths(world, ctx) if p != path
+    }
+
+
+def file_prepare(row, ctx: AxContext) -> Contribution:
+    """Author the hook carrier package and return this row's file contribution."""
+    cell = row.cell
+    reason = not_applicable(cell)
+    if reason is not None:
+        return Contribution(expected=None, na=reason)
+    factory = LocalPackageFactory(ctx.tmp / "g3fw-src")
+    package = factory.create(PKG, targets=(cell["TGT"],))
+    hook_source = factory.add_hook(package, "gate", _hook_document(1))
+    factory.add_skill(package, "g3fw", "---\nname: g3fw\ndescription: g3fw skill\n---\n# g3fw\n")
+    instruction = factory.add_instruction(
+        package, "g3fw", f"---\ndescription: g3fw global instruction\n---\n{INSTR_MARK}-v1\n"
+    )
+    world = FileWorld(row, cell, expect(cell), package, hook_source, instruction)
+    _WORLDS[id(ctx)] = world
+    return Contribution(
+        expected=world.expected,
+        deps=({"path": str(package.root)},),
+        when_args=(str(package.root),) if cell["OP"] == "uninstall" else (),
+        arrange=lambda c: _arrange(world, c),
+    )
+
+
+# ---------------------------------------------------------------- checks
+
+
+def _output(result) -> str:
+    return f"{result.stdout}\n{result.stderr}"
+
+
+def _warn_lines(result, needle: str) -> list[str]:
+    return [
+        line
+        for line in _output(result).splitlines()
+        if ("[!]" in line or "[x]" in line) and needle in line
+    ]
+
+
+def _is_mine(world: FileWorld, effective: Expected | None) -> bool:
+    """True when the outcome that applied is this file part's own expectation."""
+    if effective is None:
+        return True
+    return effective == world.expected or effective in world.expected.alt
+
+
+def _check_obstacle(world: FileWorld, result, effective: Expected | None) -> list[str]:
+    path, problems, ftype = world.obstacle, [], world.cell["FTYPE"]
+    if path is None or ftype == "regular":
+        return problems
+    identity_promised = ftype in LINKS or ftype in SPECIALS
+    if identity_promised and world.kind != "cache" and _lstat_key(path) != world.before_lstat:
+        problems.append(f"obstacle object changed: {world.before_lstat} -> {_lstat_key(path)}")
+    if world.outside is not None and durable_tree(world.outside) != world.outside_before:
+        problems.append("bytes outside every APM root changed (link target or loop peer)")
+    if world.link_target is not None and not world.link_target.exists():
+        problems.append(f"link target deleted: {world.link_target}")
+    if world.mode_before is not None and path.exists():
+        mode = stat.S_IMODE(path.stat().st_mode)
+        if mode != world.mode_before:
+            problems.append(f"read-only mode changed {oct(world.mode_before)} -> {oct(mode)}")
+    refused_here = result.returncode != 0 and _is_mine(world, effective)
+    if refused_here and world.expected.exit == 0 and not world.expected.alt:
+        return problems
+    if refused_here and path.name not in _output(result):
+        problems.append(f"refusal does not name {path.name}")
+    if world.kind == "compile" and result.returncode == 0 and ftype != "read-only":
+        if not _warn_lines(result, path.name):
+            problems.append(f"compile retained {path.name} silently (R106-6)")
+    return problems
+
+
+def _hook_text(world: FileWorld) -> str | None:
+    if world.hook_file is None:
+        return None
+    data = _read_regular(world.hook_file)
+    return None if data is None else data.decode("utf-8", "replace")
+
+
+def _check_merge(world: FileWorld, result, text: str) -> list[str]:
+    prov, problems = world.cell["PROV"], []
+    if prov in UNPROVABLE:
+        if text.count(MARK) != 1:
+            problems.append(f"R106-3: expected exactly one entry kept, found {text.count(MARK)}")
+        if len(_warn_lines(result, world.hook_file.name)) != 1:
+            problems.append("R106-3: the kept entry is not named exactly once")
+    elif _hook_command(2) not in text or _hook_command(1) in text:
+        problems.append("merge did not replace the APM entry with the new command")
+    return problems
+
+
+def _check_drop(world: FileWorld, result, text: str) -> list[str]:
+    if world.cell["PROV"] in UNPROVABLE:
+        problems = []
+        if MARK not in text:
+            problems.append("R94b: the edited/unprovable entry was removed")
+        if len(_warn_lines(result, world.hook_file.name)) != 1:
+            problems.append("R94b: the kept entry is not named exactly once")
+        return problems
+    return ["R94-S1: the proven entry was not removed"] if MARK in text else []
+
+
+def _check_hook_state(world: FileWorld, ctx: AxContext, result) -> list[str]:
+    cell, problems = world.cell, []
+    if cell["OP"] == "compile":
+        after = {str(p): _read_regular(p) for p in _hook_state_paths(world, ctx)}
+        changed = [p for p, b in world.hook_bytes_before.items() if after.get(p) != b]
+        return [f"R106-6(v): compile changed hook state {changed}"] if changed else []
+    text = _hook_text(world)
+    if result.returncode != 0:
+        refused = cell["OP"] == "uninstall" and cell["PROV"] in UNPROVABLE
+        if refused and world.hook_file.name not in _output(result):
+            problems.append(f"R94b: the refused uninstall does not name {world.hook_file.name}")
+        return problems
+    if text is None:
+        return problems
+    if world.seeded_user_key and USER_KEY not in text:
+        problems.append("user key lost")
+    if cell["OP"] == "uninstall":
+        if cell["PROV"] == "none" and any("edited" in w for w in _warn_lines(result, "")):
+            problems.append("R94-S3: an edited warning for an entry the user deleted")
+        elif cell["PROV"] != "none" and MARK in text:
+            problems.append("R94-S1: uninstall left the proven entry")
+        return problems
+    if cell["PHASE"] == "cleanup":
+        return problems + _check_drop(world, result, text)
+    return problems + _check_merge(world, result, text)
+
+
+def _check_no_user_hooks(world: FileWorld, ctx: AxContext) -> list[str]:
+    found = sorted(_marker_files(ctx.home, MARK))
+    return [f"R106-4: a hook marker was written at user scope: {found}"] if found else []
+
+
+def file_check(
+    row, ctx: AxContext, before, after, result, effective: Expected | None = None
+) -> list[str]:
+    """Problems with the file part of one AX row (empty = pass).
+
+    *effective* is the merged expectation that applied (net or file); naming
+    checks run only when it is this file part's own refusal.
+    """
+    world = _WORLDS[id(ctx)]
+    problems = []
+    if "Traceback (most recent call last)" in _output(result):
+        problems.append("traceback in output")
+    if not _output(result).isascii():
+        problems.append("non-ASCII output")
+    problems += _check_obstacle(world, result, effective)
+    if world.hook_file is None:
+        return problems + _check_no_user_hooks(world, ctx)
+    return problems + _check_hook_state(world, ctx, result)
