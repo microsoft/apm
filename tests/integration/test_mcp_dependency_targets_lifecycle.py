@@ -4,6 +4,8 @@
 server. It is never written into a native MCP config, and a target-scoped
 install keeps servers that are still declared for the targets it skips: an
 install narrowed by ``--target`` changes only the targets it names (#4562).
+A named ``apm install <pkg>`` configures only the servers the named packages
+add: root-manifest servers wait for a plain install (#5555).
 """
 
 from __future__ import annotations
@@ -20,6 +22,13 @@ from apm_cli.deps.lockfile import LockFile
 from tests.integration._mcp_chain_kit import Chain, stdio_server
 
 pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.promise(
+        "P-LAW-routing.authorized_targets_only",
+        "P-LAW-filesystem.open_world_observation",
+        "P-OWN-mcp-declaration-scope",
+        "P-INV-I2",
+    ),
     pytest.mark.integration,
     pytest.mark.requires_apm_binary,
     pytest.mark.lifecycle_smoke,
@@ -257,3 +266,100 @@ def test_removing_the_last_mcp_server_is_reported_as_a_change(
     assert chain.servers("claude") == {}
     assert "Removed 1 stale MCP server" in text, text
     assert "No changes" not in text, text
+
+
+def _skill_package(root: Path, name: str, mcp: list[dict] | None = None) -> Path:
+    manifest: dict = {"name": name, "version": "1.0.0"}
+    if mcp:
+        manifest["dependencies"] = {"mcp": mcp}
+    skill = root / ".apm" / "skills" / name / "SKILL.md"
+    skill.parent.mkdir(parents=True, exist_ok=True)
+    (root / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    skill.write_text(f"---\nname: {name}\ndescription: {name} skill\n---\n\nTest.\n", "utf-8")
+    return root
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file() and not path.is_symlink()
+    }
+
+
+def _changed(before: dict[str, bytes], after: dict[str, bytes]) -> set[str]:
+    return {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
+
+
+@pytest.mark.parametrize("scope", ["user", "project"])
+def test_a_named_install_configures_only_the_named_package_servers(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """#5555: ``apm install <pkg>`` leaves unlocked root MCP servers to a plain install."""
+    chain = Chain(tmp_path / scope, apm_binary_path)
+    user = scope == "user"
+    home = chain.isolated.home
+    root = Path(chain.env["APM_HOME"]) if user else chain.project
+    deploy = home if user else chain.project
+    root.mkdir(parents=True, exist_ok=True)
+    codex = deploy / ".codex" / "config.toml"
+    codex.parent.mkdir(parents=True, exist_ok=True)
+    codex.write_text('[mcp_servers.codex-fixture]\ncommand = "/usr/bin/true"\n', "utf-8")
+    lock_path = root / "apm.lock.yaml"
+    flags = ("-g", "--target", "codex") if user else ("--target", "codex")
+    pkgs = chain.isolated.work_root / "pkgs"
+    plain = _skill_package(pkgs / "plain", "plain")
+    owned = _skill_package(pkgs / "owned", "owned", [stdio_server("pkg-srv", "pkg")])
+
+    def write_root(*args: str) -> None:
+        path = root / "apm.yml"
+        manifest = yaml.safe_load(path.read_text("utf-8")) if path.exists() else {}
+        manifest = manifest or {"name": scope, "version": "1.0.0"}
+        manifest.setdefault("dependencies", {})["mcp"] = [stdio_server("root-srv", *args)]
+        path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+    def lock() -> dict:
+        return (yaml.safe_load(lock_path.read_text("utf-8")) or {}) if lock_path.exists() else {}
+
+    def codex_names() -> set[str]:
+        return set(re.findall(r"^\[mcp_servers\.([^\].]+)\]$", codex.read_text("utf-8"), re.M))
+
+    write_root("root")
+    seeded = codex.read_bytes()
+    before = _tree(chain.isolated.root)
+
+    # A package with no MCP server adds none and leaves root-srv unconfigured.
+    result = chain.ok("install", str(plain), *flags)
+    output = result.stdout + result.stderr
+    assert codex.read_bytes() == seeded
+    assert "mcp_servers" not in lock()
+    assert "root-srv" not in output
+    assert "Configured" not in output
+    written = _changed(before, _tree(chain.isolated.root))
+    assert not {path for path in written if ".codex" in path or "mcp" in path}, written
+    assert any(path.endswith("skills/plain/SKILL.md") for path in written), written
+
+    # A named package that brings its own server gets exactly that server.
+    result = chain.ok("install", str(owned), *flags, "--trust-transitive-mcp")
+    assert "Configured 1 server" in result.stdout
+    assert codex_names() == {"codex-fixture", "pkg-srv"}
+    assert lock()["mcp_servers"] == ["pkg-srv"]
+
+    # The plain install converges the root manifest, then is byte-stable (I2).
+    chain.ok("install", *flags, "--trust-transitive-mcp")
+    assert codex_names() == {"codex-fixture", "pkg-srv", "root-srv"}
+    recorded = lock()
+    assert sorted(recorded["mcp_servers"]) == ["pkg-srv", "root-srv"]
+    converged = (codex.read_bytes(), lock_path.read_bytes())
+    chain.ok("install", *flags, "--trust-transitive-mcp")
+    assert (codex.read_bytes(), lock_path.read_bytes()) == converged
+    if not user:
+        chain.ok("audit", "--ci")
+
+    # A recorded root server is kept as recorded: a manifest edit waits too.
+    write_root("edited")
+    chain.ok("install", str(plain), *flags)
+    assert codex.read_bytes() == converged[0]
+    kept = lock()
+    for field in ("mcp_servers", "mcp_configs", "mcp_target_servers"):
+        assert kept[field] == recorded[field], field

@@ -247,6 +247,8 @@ def run_service_integrations(  # noqa: PLR0913
             # The one server apm install --mcp adds (install/mcp/entry_integration.py).
             mcp_entry=getattr(ctx, "mcp_entry", None),
             resolved_targets=resolved_mcp_targets,
+            # apm install <pkg> integrates only what the named packages add (#5555).
+            targeted=bool(getattr(ctx, "only_packages", None)),
         )
     lsp_count = run_lsp_integration(
         apm_package=apm_package,
