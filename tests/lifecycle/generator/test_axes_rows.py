@@ -1,0 +1,102 @@
+"""Run the AX covering rows through the real CLI, one shard per CI job.
+
+Selection comes from the environment, so ordinary test runs collect no row:
+``AX_SHARD=i/N`` (0-based) picks a contiguous slice of ``axes.rows()``,
+``AX_FILTER`` (a regex over the row key) narrows it, ``AX_MAX_ROWS`` caps it
+(sample shards). Each row composes the network world (``network``, G2) and
+the file world (``worlds_file``, G3); a missing world module fails the row,
+never skips it. A world that cannot build a row returns ``na``: the row is
+reported N/A (skipped with an ``N/A:`` reason), never PASS. Outcomes go to
+``$AX_RESULTS`` as JSON lines for ``axes_summary``.
+"""
+
+from __future__ import annotations
+
+import importlib
+import os
+import re
+from pathlib import Path
+
+import pytest
+
+from tests.lifecycle.generator import axes
+from tests.lifecycle.generator.axes_exec import AxContext, execute, write_result
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.promise(
+        "P-INV-I2",
+        "P-INV-I7",
+        "P-LAW-transaction.failed_command_preserves_state",
+        "P-LAW-auth.credentials_isolated",
+        "P-OWN-credential-origin-scope",
+        "P-LAW-links.scope_policy",
+    ),
+]
+
+
+def _selected() -> tuple[axes.AxRow, ...]:
+    spec = os.environ.get("AX_SHARD")
+    if not spec:
+        return ()
+    index, count = (int(part) for part in spec.split("/", 1))
+    chosen = axes.shard(index, count)
+    pattern = os.environ.get("AX_FILTER")
+    if pattern:
+        chosen = tuple(row for row in chosen if re.search(pattern, row.key))
+    limit = os.environ.get("AX_MAX_ROWS")
+    return chosen[: int(limit)] if limit else chosen
+
+
+ROWS = _selected()
+
+
+def _world(module: str):
+    return importlib.import_module(f"tests.lifecycle.generator.{module}")
+
+
+@pytest.fixture(scope="session")
+def net_worlds(tmp_path_factory: pytest.TempPathFactory):
+    """One shared network world per HOST (rows are sorted by HOST)."""
+    worlds: dict[str, object] = {}
+
+    def get(host: str) -> object:
+        if host not in worlds:
+            worlds[host] = _world("network").net_world(host, tmp_path_factory.mktemp(f"net-{host}"))
+        return worlds[host]
+
+    yield get
+    for world in worlds.values():
+        close = getattr(world, "close", None)
+        if close:
+            close()
+
+
+@pytest.mark.parametrize("row", ROWS, ids=[row.id for row in ROWS])
+def test_ax_row(row: axes.AxRow, tmp_path: Path, net_worlds, lifecycle_entry_point) -> None:
+    network, files = _world("network"), _world("worlds_file")
+    roots = {name: tmp_path / name for name in ("project", "home", "cache")}
+    for path in roots.values():
+        path.mkdir()
+    ctx = AxContext(
+        row=row,
+        tmp=tmp_path,
+        runner=ApmLifecycleRunner(lifecycle_entry_point),
+        net_world=net_worlds(row.cell["HOST"]),
+        **roots,
+    )
+    outcome = execute(
+        ctx,
+        (
+            ("net", network.net_prepare(row, ctx), network.net_check),
+            ("file", files.file_prepare(row, ctx), files.file_check),
+        ),
+    )
+    write_result(outcome)
+    detail = f"{row.key}\ncommand: {' '.join(outcome.command)}\nexpected: {outcome.expected}"
+    if outcome.status == "N/A":
+        pytest.skip(f"N/A: {outcome.reason}")
+    assert outcome.asserted, f"no oracle asserted\n{detail}"
+    assert outcome.status == "PASS", "\n".join([detail, *outcome.problems])
