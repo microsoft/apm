@@ -287,7 +287,7 @@ def test_recreated_checkout_cannot_reuse_old_receipt(
         identity = root / ".apm-local/installation"
         identity.parent.mkdir()
         identity.write_bytes((tmp_path / "old-consumer/.apm-local/installation").read_bytes())
-        with pytest.raises(ValueError, match="installation binding does not match"):
+        with pytest.raises(ValueError, match="appears to have been recreated"):
             _session(root, lock)
     else:
         assert _session(root, lock).baseline(path, [TARGET]) is None
@@ -997,9 +997,58 @@ def test_device_change_with_other_identity_drift_is_rejected(
             data["root"] = (tmp_path / "elsewhere").as_posix()
         session.state_path.write_text(json.dumps(data), encoding="utf-8")
     proof = session.state_path.read_bytes()
-    with pytest.raises(ValueError, match="installation binding does not match"):
+    expected = "appears to have been recreated" if change == "inode" else "binding does not match"
+    with pytest.raises(ValueError, match=expected):
         _session(root, lock)
     assert session.state_path.read_bytes() == proof
+
+
+@_PLATFORM_STYLES
+@pytest.mark.parametrize(
+    ("scope", "where", "command"),
+    [
+        (InstallScope.PROJECT, "project root", "apm install"),
+        (InstallScope.USER, "home directory", "apm install -g"),
+    ],
+    ids=["project", "user"],
+)
+def test_recreated_root_names_the_receipt_and_the_remedy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    simulated_root_stat: dict[str, SimpleNamespace],
+    birth_time: float | None,
+    scope: InstallScope,
+    where: str,
+    command: str,
+) -> None:
+    """#5611: same path, scope and installation, another root inode (a rebuilt container).
+
+    The receipt is still rejected; the error says the root appears recreated, names
+    the receipt and gives the remedy, and following it succeeds.
+    """
+    simulated_root_stat["stat"] = _root_stat(56, 257, birth_time)
+    root, path, lock, session = _recorded_session(tmp_path, monkeypatch, scope)
+    receipt = session.state_path
+    proof = receipt.read_bytes()
+    simulated_root_stat["stat"] = _root_stat(56, 9001, birth_time)
+
+    with pytest.raises(ValueError) as rejected:
+        DeploymentMaterializationSession(root, scope, lock)
+
+    message = str(rejected.value)
+    assert f"the {where} {root.as_posix()} appears to have been recreated" in message
+    assert "a container started from a rebuilt image" in message
+    assert (
+        f"Preserve local skill edits and remove {receipt}, then run '{command}' "
+        "to write new receipts for this root." in message
+    )
+    assert "remove the invalid receipt file" not in message
+    assert receipt.read_bytes() == proof
+    assert path.read_text(encoding="utf-8") == "rendered old\n"
+
+    receipt.unlink()
+    retried = DeploymentMaterializationSession(root, scope, lock)
+    assert retried.baseline(path, [TARGET]) is None
 
 
 def test_recorded_birth_time_is_required_when_the_platform_stops_reporting_it(
@@ -1034,7 +1083,8 @@ def test_recreated_checkout_with_copied_identity_and_new_device_is_rejected(
         _root_stat(30, 258, None) if birth_time is None else _root_stat(30, 257, birth_time + 60)
     )
     simulated_root_stat["stat"] = recreated
-    with pytest.raises(ValueError, match="installation binding does not match"):
+    expected = "appears to have been recreated" if birth_time is None else "binding does not match"
+    with pytest.raises(ValueError, match=expected):
         _session(root, lock)
 
 

@@ -29,6 +29,7 @@ from apm_cli.core.deployment_state import (
 )
 from apm_cli.core.legacy_lock_evidence import RowProjection, legacy_bytes_owned, legacy_lock_hashes
 from apm_cli.core.receipt_history import ReceiptHistory
+from apm_cli.core.receipt_root import receipt_remedy, unbound_receipt_error
 from apm_cli.core.remediation import DEPLOYMENT_OWNERS_INVALID
 from apm_cli.utils.path_security import (
     PathTraversalError,
@@ -296,7 +297,7 @@ class DeploymentMaterializationSession:
                 return
             data = json.loads(self.state_path.read_text(encoding="utf-8"))
             if not self.binds(data):
-                raise ValueError("installation binding does not match")
+                raise unbound_receipt_error(self, data)
             # A device-only change is rebound by the next writing session's flush.
             rebind = self._root_identity() != data["root_identity"]
             ledger = DeploymentLedgerCodec.from_rows(data["records"])
@@ -330,7 +331,7 @@ class DeploymentMaterializationSession:
         except (ValueError, KeyError, TypeError, UnicodeError) as exc:
             raise ValueError(
                 f"Invalid local materialization evidence at {self.state_path}: {exc}. "
-                "Preserve local skill edits, then remove the invalid receipt file and retry. "
+                f"{receipt_remedy(exc)} "
                 "Existing files without trustworthy evidence will not be overwritten."
             ) from exc
 

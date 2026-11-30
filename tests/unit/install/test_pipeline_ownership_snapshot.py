@@ -618,7 +618,7 @@ def test_install_after_device_only_root_change_succeeds_and_rebinds(
     assert data.get("root_birth_time") == birth_time
 
     current["stat"] = root_stat(31, 258)
-    with pytest.raises(RuntimeError, match="installation binding does not match"):
+    with pytest.raises(RuntimeError, match="appears to have been recreated"):
         _install(fixture)
     assert json.loads(receipt.read_text(encoding="utf-8")) == data
 

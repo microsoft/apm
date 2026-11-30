@@ -1162,6 +1162,14 @@ CLAUDE_PLUGIN_LAYOUT = _entry(
 )
 LOCKED_REFS_SATISFIED = _entry("locked-refs-satisfied", "apm update", "resolve the latest refs")
 DRY_RUN_INCOMPLETE = _entry("dry-run-incomplete", "apm install", "resolve the full dependency plan")
+# A deployment receipt whose root was recreated (same path, scope and
+# installation identity, another inode: for example a rebuilt container; #5611).
+RECEIPT_ROOT_RECREATED = _entry(
+    "receipt-root-recreated",
+    "apm install",
+    "write new receipts for this root",
+    before="preserve local skill edits and remove {receipt}",
+)
 DEPLOYMENT_OWNERS_INVALID = _entry(
     "deployment-owners-invalid",
     "apm prune",

@@ -321,6 +321,8 @@ still cleans up its managed files, subject to the usual user-edit protections.
   On Linux and macOS, a receipt stays valid when a reboot or remount changes
   only the root's device number; the inode, path, installation identity and
   recorded creation time must still match, so a recreated root is rejected.
+  In containers, persist the home directory together with `~/.apm` and
+  `~/.apm-local`, or remove the receipt the error names and rerun.
   Configured external skill roots use the same ownership and receipt checks.
   Switching targets that share a skill path refreshes valid same-writer evidence
   through a guarded copy, even when the source bytes are unchanged.
