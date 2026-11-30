@@ -88,26 +88,24 @@ class _Repo:
         return self.head
 
 
-def _advance_on_first_fetch(world, repo: _Repo, hosts=(RAW_HOST,)) -> None:
-    """Move the branch to B as the content fetch starts, then serve the request.
+def _advance_on_first_fetch(world, repo: _Repo, hosts=_CONTENT_HOSTS) -> None:
+    """Move the branch to B right after the commit is resolved, then serve the request.
 
-    The content fetch is the first request naming the file (raw, contents,
-    items or GitLab files API) or a Git fetch's second ref listing (a sparse
-    fetch lists refs again before it asks for objects; the first listing was
-    the commit resolution).
+    The resolution is the commits-API answer or the first ref listing
+    (``command=ls-refs``); the branch advances before the next request the
+    world sees, so every later fetch by branch name would get B.
     """
+    seen: list[str] = []
     moved: list[str] = []
-    listings: list[str] = []
-    name = FILE.rsplit("/", 1)[-1]
 
     def advance_then_pass(request) -> bool:
+        if seen and not moved:
+            moved.append(repo.advance())
         body = request.body or b""
         if (request.header("Content-Encoding") or "").lower() == "gzip":
             body = gzip.decompress(body)
-        if b"command=ls-refs" in body:
-            listings.append(request.host)
-        if not moved and (name in unquote(request.target) or len(listings) >= 2):
-            moved.append(repo.advance())
+        if "/commits" in unquote(request.path) or b"command=ls-refs" in body:
+            seen.append(request.host)
         return False
 
     for host in hosts:
