@@ -37,7 +37,7 @@ PHASES_BY_OP: Mapping[str, tuple[str, ...]] = {
     "update": AXES_FACTORS["PHASE"],
     "uninstall": ("lock-build", "lock-write", "cleanup"),
     "compile": ("integrate", "cleanup"),
-    "bundle-install": ("integrate", "cleanup"),
+    "bundle-install": ("integrate", "lock-build", "lock-write", "cleanup"),
 }
 SSH_RESPONSES = frozenset({"200-sha", "200-non-sha", "reset"})
 # Hosts whose host VARIABLE (GITHUB_HOST, GITLAB_HOST) ENV can spell (R107).
@@ -50,6 +50,11 @@ PER_FILE_PROV = frozenset({"none", "created", "user-edited"})
 def compiles_root_context(target: str) -> bool:
     """False for the claude compile family: it deploys instructions as native rules."""
     return KNOWN_TARGETS[target].compile_family != "claude"
+
+
+def compiles_user_root(target: str) -> bool:
+    """False for the native-only vscode family: ``compile -g`` writes no user root."""
+    return compiles_root_context(target) and KNOWN_TARGETS[target].compile_family != "vscode"
 
 
 def shared_hooks_config(target: str) -> bool:
@@ -70,7 +75,7 @@ CONSTRAINTS: tuple[Constraint, ...] = (
         ("PHASE", "OP"),
         lambda c: c["PHASE"] in PHASES_BY_OP[c["OP"]],
         "uninstall neither resolves nor downloads nor integrates; compile only renders and "
-        "cleans; a local bundle install only integrates and cleans",
+        "cleans; a local bundle install neither resolves nor downloads",
     ),
     Constraint(
         "AXC2-offline-op-no-fault",
@@ -111,6 +116,13 @@ CONSTRAINTS: tuple[Constraint, ...] = (
         lambda c: c["OP"] != "compile" or compiles_root_context(c["TGT"]),
         "a target of compile_family claude (KNOWN_TARGETS) deploys native rules; compile "
         "writes no root context to obstruct",
+    ),
+    Constraint(
+        "AXC8-native-only-family-compiles-no-user-root",
+        ("OP", "SCOPE", "TGT"),
+        lambda c: c["OP"] != "compile" or c["SCOPE"] != "user" or compiles_user_root(c["TGT"]),
+        "compile -g writes a user root only for a non-native compile family "
+        "(user_root_context); the vscode family has none",
     ),
 )
 
