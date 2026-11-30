@@ -29,6 +29,7 @@ from scripts.architecture_linter.groups.common import violation
 from scripts.architecture_linter.models import Rule, Violation
 
 _RULE_ID = "transport-platform-git-credential-origin"
+_ROUTING_GUARD = "transport-platform-git-credential-origin-routing"
 _OWNER = "src/apm_cli/utils/git_credential_origin.py"
 _GIT_ENV = "src/apm_cli/utils/git_env.py"
 
@@ -135,7 +136,7 @@ RULES: tuple[Rule, ...] = (
     Rule(
         id=_RULE_ID,
         group=GROUP,
-        guard_ids=(_RULE_ID,),
+        guard_ids=(_RULE_ID, _ROUTING_GUARD),
         description="Credentialed git network commands stay on the dependency's own host.",
         check=_check_git_credential_origin,
     ),

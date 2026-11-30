@@ -4302,6 +4302,18 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A git env with an APM-managed credential follows redirects to other hosts again.",
     ),
     MutationCase(
+        guard_id="transport-platform-git-credential-origin-routing",
+        rule_id="transport-platform-git-credential-origin",
+        path="src/apm_cli/marketplace/ref_resolver.py",
+        old=(
+            "            fetch = run_moved_once(\n"
+            "                _fetch, url, lambda moved: git_network_env(moved, env, git_dir=bare)\n"
+            "            )"
+        ),
+        new="            fetch = _fetch(url)",
+        intent="The marketplace commit probe runs git fetch directly, bypassing the owner.",
+    ),
+    MutationCase(
         guard_id="transport-platform-git-diagnostic-redaction",
         rule_id="transport-platform-git-child-environment",
         path="src/apm_cli/deps/git_file_transport.py",
