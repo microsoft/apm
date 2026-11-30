@@ -1,0 +1,382 @@
+"""#5552 acceptance cells. Run: RT_REPO=<apm checkout> <venv>/bin/python -m pytest test_rt5552.py -p no:xdist -rA"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from rt5552_harness import ENV_TOKEN, FILL_TOKEN, GH_TOKEN, REPO, Repo, Scenario
+
+RULE = b"---\napplyTo: '**'\ndescription: csharp\n---\n# C# rules v1\n"
+RULE2 = b"---\napplyTo: '**'\ndescription: go\n---\n# Go rules v1\n"
+PKG_YML = b"name: fullpkg\nversion: 1.0.0\n"
+FILES = {
+    "instructions/csharp.instructions.md": RULE,
+    "presets/common/apm.yml": b"name: common\nversion: 1.0.0\n",
+    "presets/common/.apm/instructions/common.instructions.md": b"---\napplyTo: '**'\n---\n# common\n",
+}
+VDEP = "rt-org/rules/instructions/csharp.instructions.md"
+VDEP2 = "rt-org/other/instructions/go.instructions.md"
+DEPNAME = "csharp.instructions.md"
+INSTALL = ["install", "--target", "copilot", "--no-policy"]
+
+
+def scen(tmp_path: Path, **kw) -> Scenario:
+    repos = kw.pop("repos", None) or [Repo("rt-org/rules", FILES, **kw)]
+    return Scenario(tmp_path, repos)
+
+
+def vrow(res, vpath="instructions/csharp.instructions.md"):
+    rows = [r for r in res.rows() if r.get("virtual_path") == vpath]
+    return rows[0] if rows else None
+
+
+def assert_d1(res, *, sha: str | None, dep: str = DEPNAME, creds_offered: bool = False):
+    """D1 contract. Either exit 0 with every row carrying resolved_commit (== sha when
+    given), or exit != 0 naming the dependency and APM_GITHUB_AUTH_FIRST. Never a null row
+    with exit 0. On a throttle alone no credential is resolved or sent."""
+    null_rows = [r for r in res.rows() if r.get("repo_url") and not r.get("resolved_commit")]
+    msgs = []
+    if res.rc == 0:
+        if null_rows:
+            msgs.append(f"exit 0 with null resolved_commit rows: {[r.get('virtual_path') or r.get('repo_url') for r in null_rows]}")
+        if sha is not None:
+            row = vrow(res)
+            if row is None or row.get("resolved_commit") != sha:
+                msgs.append(f"row commit {row and row.get('resolved_commit')} != {sha}")
+    else:
+        if dep not in res.out and "rt-org/rules" not in res.out:
+            msgs.append("non-zero exit does not name the dependency")
+        if "APM_GITHUB_AUTH_FIRST" not in res.out:
+            msgs.append("non-zero exit does not name APM_GITHUB_AUTH_FIRST")
+        if null_rows:
+            msgs.append("non-zero exit but lock carries null rows")
+    if res.api_auth():
+        msgs.append(f"credential sent on REST after throttle: {[(e['path'], e['mode']) for e in res.api_auth()]}")
+    if res.cred_events():
+        msgs.append(f"credential resolved: {[e.get('command') or e['event'] for e in res.cred_events()]}")
+    if res.git_auth():
+        msgs.append("credential sent on git")
+    if res.leaked():
+        msgs.append(f"token printed: {len(res.leaked())}")
+    assert not msgs, "; ".join(msgs) + "\n---\n" + res.out[-2500:]
+
+
+# ---------------- baseline / controls ----------------
+
+def test_C00_control_ok(tmp_path):
+    s = scen(tmp_path)
+    s.manifest([VDEP])
+    res = s.run(INSTALL)
+    assert res.rc == 0, res.out
+    assert vrow(res)["resolved_commit"] == s.shas["rt-org/rules"]["v1"], res.lock_text
+
+
+@pytest.mark.parametrize("mode", ["403rem0", "429", "403sec", "403retry"])
+def test_C01_04_throttle_unpinned_vfile_lsremote_ok(tmp_path, mode):
+    s = scen(tmp_path)
+    s.manifest([VDEP])
+    res = s.run(INSTALL, default_mode=mode)
+    assert_d1(res, sha=s.shas["rt-org/rules"]["v1"])
+
+
+def test_C05_throttle_with_tokens_present_never_sent(tmp_path):
+    s = scen(tmp_path)
+    s.manifest([VDEP])
+    res = s.run(INSTALL + ["--verbose"], default_mode="403rem0", tokens=True)
+    assert_d1(res, sha=s.shas["rt-org/rules"]["v1"], creds_offered=True)
+
+
+@pytest.mark.parametrize("mode", ["403sec", "403api", "403abuse"])
+def test_C05b_body_only_throttle_with_tokens_never_sent(tmp_path, mode):
+    """403 without rate-limit headers, throttle wording in the body; tokens in env, gh and git credential fill."""
+    s = scen(tmp_path)
+    s.manifest([VDEP])
+    res = s.run(INSTALL + ["--verbose"], default_mode=mode, tokens=True)
+    assert_d1(res, sha=s.shas["rt-org/rules"]["v1"], creds_offered=True)
+
+
+def test_C06_auth_first_sends_token_up_front(tmp_path):
+    s = scen(tmp_path)
+    s.manifest([VDEP])
+    res = s.run(INSTALL, default_mode="403rem0", tokens=True, env_extra={"APM_GITHUB_AUTH_FIRST": "1"})
+    assert res.rc == 0, res.out
+    assert vrow(res)["resolved_commit"] == s.shas["rt-org/rules"]["v1"]
+    assert res.api_auth(), "auth-first did not authenticate the REST call"
+    assert not res.leaked(), "token printed"
+
+
+def test_C07_throttle_and_lsremote_unreachable_fails_closed(tmp_path):
+    s = scen(tmp_path, mapped=False)
+    s.manifest([VDEP])
+    res = s.run(INSTALL, default_mode="403rem0")
+    assert res.rc != 0, "exit 0 although commit is unresolvable\n" + str(res.lock_text) + res.out[-1500:]
+    assert_d1(res, sha=None)
+
+
+def test_C08a_throttle_and_lsremote_auth_challenge_no_creds(tmp_path):
+    s = scen(tmp_path, private=True)
+    s.manifest([VDEP])
+    res = s.run(INSTALL, default_mode="403rem0")
+    assert res.rc != 0, "exit 0 although commit is unresolvable\n" + str(res.lock_text)
+    assert_d1(res, sha=None)
+
+
+def test_C08b_throttle_then_git_auth_challenge_with_creds(tmp_path):
+    """After a GENUINE git auth challenge (#3185) a credential may be used. Never exit0+null."""
+    s = scen(tmp_path, private=True)
+    s.manifest([VDEP])
+    res = s.run(INSTALL, default_mode="403rem0", tokens=True)
+    null_rows = [r for r in res.rows() if not r.get("resolved_commit")]
+    assert not (res.rc == 0 and null_rows), "exit 0 with null row\n" + res.out[-1500:]
+    assert not res.api_auth(), "token sent on REST after throttle"
+    assert not res.leaked()
+
+
+def test_C09_404_control_escalates_to_token(tmp_path):
+    s = scen(tmp_path)
+    s.manifest([VDEP])
+    res = s.run(INSTALL, default_mode="404", tokens=True)
+    assert res.rc == 0, res.out
+    assert vrow(res)["resolved_commit"] == s.shas["rt-org/rules"]["v1"], res.lock_text
+    assert res.api_auth(), "404 did not escalate to the token (control)"
+    assert not res.leaked()
+
+
+def test_C10_pinned_sha_unaffected(tmp_path):
+    s = scen(tmp_path)
+    sha = s.shas["rt-org/rules"]["v1"]
+    s.manifest([f"{VDEP}#{sha}"])
+    res = s.run(INSTALL, default_mode="403rem0", tokens=True)
+    assert_d1(res, sha=sha)
+
+
+def test_C11_named_tag_vfile_under_throttle(tmp_path):
+    s = scen(tmp_path)
+    s.manifest([f"{VDEP}#v1.0.0"])
+    res = s.run(INSTALL, default_mode="403rem0", tokens=True)
+    assert_d1(res, sha=s.shas["rt-org/rules"]["v1"])
+
+
+def test_C12_full_package_named_ref_under_throttle(tmp_path):
+    s = scen(tmp_path, repos=[Repo("rt-org/fullpkg", {"apm.yml": PKG_YML, ".apm/instructions/x.instructions.md": RULE})])
+    s.manifest(["rt-org/fullpkg#v1.0.0"])
+    res = s.run(INSTALL, default_mode="403rem0", tokens=True)
+    rows = res.rows()
+    assert res.rc == 0 and rows and rows[0].get("resolved_commit") == s.shas["rt-org/fullpkg"]["v1"], res.out[-1500:]
+    assert not res.api_auth() and not res.cred_events()
+
+
+def test_C13_unpinned_subdir_under_throttle(tmp_path):
+    s = scen(tmp_path)
+    s.manifest([{"git": "https://github.com/rt-org/rules.git", "path": "presets/common"}])
+    res = s.run(INSTALL, default_mode="403rem0", tokens=True)
+    null_rows = [r for r in res.rows() if not r.get("resolved_commit")]
+    assert res.rc == 0 and not null_rows, res.out[-1500:]
+    assert not res.api_auth() and not res.cred_events()
+
+
+def test_C14_mixed_batch_one_throttled_no_null_row(tmp_path):
+    s = scen(tmp_path, repos=[Repo("rt-org/rules", FILES), Repo("rt-org/other", {"instructions/go.instructions.md": RULE2})])
+    s.manifest([VDEP, VDEP2])
+    res = s.run(INSTALL, modes={"rt-org/rules": "403rem0"})
+    assert_d1(res, sha=s.shas["rt-org/rules"]["v1"])
+
+
+def test_C15_mixed_batch_throttled_and_unreachable_no_partial_lock(tmp_path):
+    s = scen(tmp_path, repos=[Repo("rt-org/rules", FILES, mapped=False), Repo("rt-org/other", {"instructions/go.instructions.md": RULE2})])
+    s.manifest([VDEP, VDEP2])
+    res = s.run(INSTALL, modes={"rt-org/rules": "403rem0"})
+    assert res.rc != 0, "exit 0 although one dep is unresolvable\n" + str(res.lock_text)
+    assert_d1(res, sha=None)
+
+
+def _locked(s):
+    s.manifest([VDEP])
+    first = s.run(INSTALL)
+    assert first.rc == 0 and vrow(first)["resolved_commit"], first.out
+    return first
+
+
+def test_C16_existing_row_preserved_on_reinstall(tmp_path):
+    s = scen(tmp_path)
+    first = _locked(s)
+    res = s.run(INSTALL, default_mode="403rem0")
+    assert res.rc == 0, res.out[-1500:]
+    assert res.lock_text == first.lock_text, "lock rewritten under throttle"
+
+
+def test_C17_update_under_throttle_never_nulls_row(tmp_path):
+    s = scen(tmp_path)
+    _locked(s)
+    v2 = s.advance("rt-org/rules", {"instructions/csharp.instructions.md": RULE + b"v2\n"})
+    res = s.run(["update", "--yes"], default_mode="403rem0")
+    row = vrow(res)
+    assert row and row.get("resolved_commit"), "update nulled the existing row\n" + res.out[-1500:]
+    if res.rc == 0:
+        assert row["resolved_commit"] in (v2, s.shas["rt-org/rules"]["v1"])
+    assert not res.api_auth(), "credential sent on REST after throttle"
+
+
+def _update_cred_events(tmp_path, mode):
+    s = scen(tmp_path)
+    _locked(s)
+    s.advance("rt-org/rules", {"instructions/csharp.instructions.md": RULE + b"v2\n"})
+    res = s.run(["update", "--yes"], default_mode=mode, tokens=True)
+    return res, sorted(json.dumps(e, sort_keys=True) for e in res.cred_events())
+
+
+def test_C17b_update_throttle_adds_no_credential_resolution(tmp_path):
+    """D1(a) for update: compared with a no-throttle control, a throttle resolves no extra credential
+    and sends none on REST. A lookup the update path makes without any throttle is out of scope."""
+    ctrl, ctrl_events = _update_cred_events(tmp_path / "ctrl", "ok")
+    res, events = _update_cred_events(tmp_path / "thr", "403rem0")
+    extra = [e for e in events if e not in ctrl_events or events.count(e) > ctrl_events.count(e)]
+    assert not extra, f"throttle-triggered credential resolution: {extra}"
+    assert not res.api_auth(), "credential sent on REST after throttle"
+    assert not res.leaked()
+
+
+def test_C18_lock_command_under_throttle(tmp_path):
+    s = scen(tmp_path)
+    s.manifest([VDEP])
+    res = s.run(["lock"], default_mode="403rem0")
+    assert_d1(res, sha=s.shas["rt-org/rules"]["v1"])
+
+
+def test_C19_frozen_with_good_lock_under_throttle(tmp_path):
+    s = scen(tmp_path)
+    first = _locked(s)
+    res = s.run(INSTALL + ["--frozen"], default_mode="403rem0")
+    assert res.rc == 0, res.out[-1500:]
+    assert res.lock_text == first.lock_text
+
+
+def test_C20_refresh_under_throttle(tmp_path):
+    s = scen(tmp_path)
+    _locked(s)
+    res = s.run(INSTALL + ["--refresh"], default_mode="403rem0")
+    assert_d1(res, sha=s.shas["rt-org/rules"]["v1"])
+
+
+def test_C21_failure_leaves_existing_lock_byte_equal(tmp_path):
+    s = scen(tmp_path)
+    first = _locked(s)
+    s.repos[0].mapped = False
+    s.manifest([VDEP, VDEP2])  # VDEP2 repo does not exist; and rules unreachable
+    res = s.run(INSTALL + ["--refresh"], default_mode="403rem0")
+    assert res.rc != 0
+    rows_null = [r for r in res.rows() if not r.get("resolved_commit")]
+    assert not rows_null, "failure wrote null rows\n" + str(res.lock_text)
+
+
+def test_C22_verbose_no_token_in_output(tmp_path):
+    s = scen(tmp_path, mapped=False)
+    s.manifest([VDEP])
+    res = s.run(INSTALL + ["--verbose"], default_mode="403rem0", tokens=True)
+    assert not res.leaked(), "token printed"
+    for t in (ENV_TOKEN, GH_TOKEN, FILL_TOKEN):
+        assert t[:12] not in res.out
+
+
+def test_C23_default_branch_not_main_unpinned(tmp_path):
+    """Adversarial class 2: unpinned ref falls back to a hard-coded 'main'."""
+    s = scen(tmp_path)
+    obj = s.objs["rt-org/rules"]
+    subprocess.run([s.git, "--git-dir", str(obj.origin), "branch", "-m", "main", "trunk"], check=False)
+    subprocess.run([s.git, "--git-dir", str(obj.origin), "symbolic-ref", "HEAD", "refs/heads/trunk"], check=False)
+    s.manifest([VDEP])
+    res = s.run(INSTALL, default_mode="403rem0")
+    assert_d1(res, sha=s.shas["rt-org/rules"]["v1"])
+
+
+def test_C24_lint_auth_signals():
+    cp = subprocess.run(["bash", "scripts/lint-auth-signals.sh"], cwd=REPO, capture_output=True, text=True)
+    assert cp.returncode == 0, cp.stdout + cp.stderr
+
+
+def test_C23c_default_branch_not_main_unpinned_control_no_throttle(tmp_path):
+    """Scope probe: same as C23 without throttle. If this also fails, C23 is pre-existing, outside D1."""
+    s = scen(tmp_path)
+    obj = s.objs["rt-org/rules"]
+    subprocess.run([s.git, "--git-dir", str(obj.origin), "branch", "-m", "main", "trunk"], check=False)
+    subprocess.run([s.git, "--git-dir", str(obj.origin), "symbolic-ref", "HEAD", "refs/heads/trunk"], check=False)
+    s.manifest([VDEP])
+    res = s.run(INSTALL)
+    assert res.rc == 0 and vrow(res) and vrow(res).get("resolved_commit") == s.shas["rt-org/rules"]["v1"], res.out[-800:]
+
+
+def test_C25_ghe_and_non_github_hosts_keep_auth_order():
+    """Unchanged host classes: only exact github.com is anonymous-first."""
+    from apm_cli.core.auth import AuthResolver
+
+    r = AuthResolver()
+    assert r.uses_public_github_anonymous_first("github.com") is True
+    for h in ("acme.ghe.com", "gitlab.com", "dev.azure.com", "github.example.com", "api.github.com.evil.test"):
+        assert r.uses_public_github_anonymous_first(h) is False, h
+
+
+def test_C27_positional_install_under_throttle(tmp_path):
+    s = scen(tmp_path)
+    s.manifest([])
+    (s.consumer / "apm.yml").write_text("name: consumer\nversion: 1.0.0\ntarget: copilot\n", encoding="utf-8")
+    res = s.run(["install", VDEP, "--target", "copilot", "--no-policy"], default_mode="403rem0")
+    assert_d1(res, sha=s.shas["rt-org/rules"]["v1"])
+
+
+def test_C29_long_retry_after_does_not_stall(tmp_path):
+    import time
+
+    s = scen(tmp_path)
+    s.manifest([VDEP])
+    t0 = time.monotonic()
+    res = s.run(INSTALL, default_mode="429long", timeout=120)
+    dt = time.monotonic() - t0
+    assert dt < 60, f"install stalled {dt:.0f}s on Retry-After: 3600"
+    assert_d1(res, sha=s.shas["rt-org/rules"]["v1"])
+
+
+BODY_ONLY = ["403sec", "403api", "403abuse"]
+JOURNEYS = ["vfile_unpinned", "vfile_raw404_contents_api", "vfile_tag", "fullpkg_tag", "subdir_unpinned", "lock", "install_positional"]
+
+
+@pytest.mark.parametrize("journey", JOURNEYS)
+@pytest.mark.parametrize("mode", BODY_ONLY)
+def test_C38_body_only_throttle_no_credential_on_any_rest_caller(tmp_path, mode, journey):
+    """Every api.github.com call (commits, contents, repo, tags) answers a body-only 403.
+    No REST caller reachable from the journey may resolve or send a credential."""
+    raw_mode = "ok"
+    if journey == "fullpkg_tag":
+        s = scen(tmp_path, repos=[Repo("rt-org/fullpkg", {"apm.yml": PKG_YML, ".apm/instructions/x.instructions.md": RULE})])
+        s.manifest(["rt-org/fullpkg#v1.0.0"])
+        args = INSTALL
+    else:
+        s = scen(tmp_path)
+        if journey == "vfile_tag":
+            s.manifest([f"{VDEP}#v1.0.0"])
+        elif journey == "subdir_unpinned":
+            s.manifest([{"git": "https://github.com/rt-org/rules.git", "path": "presets/common"}])
+        elif journey == "install_positional":
+            (s.consumer / "apm.yml").write_text("name: consumer\nversion: 1.0.0\ntarget: copilot\n", encoding="utf-8")
+        else:
+            s.manifest([VDEP])
+        if journey == "vfile_raw404_contents_api":
+            raw_mode = "404"
+        args = {"lock": ["lock"], "install_positional": ["install", VDEP, "--target", "copilot", "--no-policy"]}.get(journey, INSTALL)
+    res = s.run(args, default_mode=mode, tokens=True, raw_mode=raw_mode)
+    msgs = []
+    if res.api_auth():
+        msgs.append(f"credential sent on REST: {[(e['path'], e['status']) for e in res.api_auth()]}")
+    if res.cred_events():
+        msgs.append(f"credential resolved: {[e.get('command') or e['event'] for e in res.cred_events()]}")
+    if res.git_auth():
+        msgs.append("credential sent on git")
+    if res.leaked():
+        msgs.append("token printed")
+    null_rows = [r for r in res.rows() if r.get("repo_url") and not r.get("resolved_commit")]
+    if res.rc == 0 and null_rows:
+        msgs.append("exit 0 with a null resolved_commit row")
+    assert not msgs, "; ".join(msgs) + f"\nrest={[(e['path'], e['status'], e['mode']) for e in res.http]}\n" + res.out[-1500:]

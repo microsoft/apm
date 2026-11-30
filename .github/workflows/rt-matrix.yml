@@ -1,0 +1,106 @@
+name: rt-matrix
+on:
+  push:
+    branches: [ql-rt-matrix]
+    paths: ["rt-matrix/**", ".github/workflows/rt-matrix.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rt-matrix-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  PYTHON_VERSION: '3.12'
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.t.outputs.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: t
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, re
+          rows = []
+          for line in open("rt-matrix/targets.txt"):
+              line = line.split("#", 1)[0].split()
+              if not line:
+                  continue
+              label, sha, suites = (line + ["both"])[:3]
+              assert re.fullmatch(r"[0-9a-f]{40}", sha), sha
+              assert re.fullmatch(r"[A-Za-z0-9._-]+", label), label
+              rows.append({"label": label, "sha": sha, "suites": suites})
+          print("targets=" + json.dumps(rows))
+          PY
+  cells:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJson(needs.plan.outputs.targets) }}
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    name: ${{ matrix.target.label }} @ ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: microsoft/apm
+          ref: ${{ matrix.target.sha }}
+          path: target
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - name: Install target
+        working-directory: target
+        run: |
+          test "$(git rev-parse HEAD)" = "${{ matrix.target.sha }}"
+          uv sync --frozen --extra dev
+      - name: Run cells
+        env:
+          RT_REPO: ${{ github.workspace }}/target
+          SUITES: ${{ matrix.target.suites }}
+          OS_NAME: ${{ matrix.os }}
+        run: |
+          rt="$RUNNER_TEMP/rt"; mkdir -p "$rt"; cp harness/rt-matrix/*.py harness/rt-matrix/pytest.ini "$rt/"
+          files=""
+          case "$SUITES" in 5552) files="test_rt5552.py";; 5541) files="test_rt5541.py";; *) files="test_rt5552.py test_rt5541.py";; esac
+          sel=""
+          # macOS lane: only the cells that depend on a case- and normalization-insensitive filesystem.
+          if [ "$OS_NAME" = macos-latest ]; then
+            if [ "$SUITES" = 5552 ]; then echo "macOS lane: no filesystem-sensitive cells for 5552" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+            files="test_rt5541.py"; sel="-k H20 or H23"
+          fi
+          cd "$rt"
+          set +e
+          if [ -n "$sel" ]; then
+            "$RT_REPO/.venv/bin/python" -m pytest $files -p no:xdist -rA -q --junitxml=junit.xml -k "H20 or H23" > out.log 2>&1
+          else
+            "$RT_REPO/.venv/bin/python" -m pytest $files -p no:xdist -rA -q --junitxml=junit.xml > out.log 2>&1
+          fi
+          rc=$?
+          set -e
+          {
+            echo "### ${{ matrix.target.label }} @ ${{ matrix.target.sha }} (${OS_NAME})"
+            echo '```'
+            grep -E "^(PASSED|FAILED|ERROR|SKIPPED)|passed|failed" out.log | sed 's/ - .*//'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          tail -n 400 out.log
+          echo "pytest exit $rc (RED cells are expected on a baseline commit)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: rt-${{ matrix.target.label }}-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/rt/out.log
+            ${{ runner.temp }}/rt/junit.xml

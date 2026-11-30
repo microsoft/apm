@@ -1,0 +1,9 @@
+# rt-matrix (do not merge)
+
+Acceptance cells for #5552 (unpinned refs under GitHub API throttling) and #5541 (hook entries
+after a package stops shipping hooks). They run the real CLI against loopback fixtures only:
+REST responses are faulted in-process, git remotes are rewritten to a local server, and
+https remotes are blocked. No external network and no real credentials.
+
+`targets.txt` lists the commits to test. A push to this branch runs `.github/workflows/rt-matrix.yml`
+once per target and posts PASS/FAIL per cell in the job summary.

@@ -1,0 +1,485 @@
+"""#5541 red-team cells: a package manager owns what it wrote. Hermetic (local-path packages, isolated HOME).
+
+Run: RT_REPO=<apm checkout> <venv>/bin/python -m pytest test_rt5541.py -p no:xdist -rA
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import unicodedata
+from pathlib import Path
+
+import pytest
+
+REPO = Path(os.environ["RT_REPO"]).resolve()
+sys.path.insert(0, str(REPO))
+from tests.utils.isolated_apm_environment import IsolatedApmEnvironment  # noqa: E402
+
+GUARD = "#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n"
+
+
+def hook_doc(events: dict[str, list[tuple[str, str]]]) -> dict:
+    """events: {Event: [(matcher, script_rel), ...]} -> Claude-format hooks.json."""
+    out = {}
+    for ev, items in events.items():
+        out[ev] = [
+            {"matcher": m, "hooks": [{"type": "command", "command": f"python3 ${{CLAUDE_PLUGIN_ROOT}}/{s}"}]}
+            for m, s in items
+        ]
+    return {"hooks": out}
+
+
+class P:
+    def __init__(self, tmp: Path):
+        self.iso = IsolatedApmEnvironment.create(tmp / "s", base_env=dict(os.environ))
+        self.env = self.iso.subprocess_env(overrides={"NO_COLOR": "1", "COLUMNS": "200"})
+        self.pk = self.iso.package_root
+        self.proj = self.iso.work_root / "proj"
+        self.proj.mkdir()
+
+    def pkg(self, name: str, events: dict | None, *, version="1.0.0", filename="hooks-claude.json",
+            skill=True, raw: dict | None = None) -> Path:
+        d = self.pk / name
+        (d / ".apm/skills/s1").mkdir(parents=True, exist_ok=True)
+        (d / "apm.yml").write_text(f"name: {name}\nversion: {version}\n", encoding="utf-8")
+        if skill:
+            (d / ".apm/skills/s1/SKILL.md").write_text(f"---\nname: s1\ndescription: {name} skill\n---\nbody\n", encoding="utf-8")
+        hooks = d / "hooks"
+        if hooks.exists():
+            import shutil
+
+            shutil.rmtree(hooks)
+        if events is not None or raw is not None:
+            doc = raw if raw is not None else hook_doc(events)
+            (hooks / "scripts").mkdir(parents=True)
+            (hooks / filename).write_text(json.dumps(doc, indent=2), encoding="utf-8")
+            for ev in (events or {}).values():
+                for _, s in ev:
+                    sp = d / s
+                    sp.parent.mkdir(parents=True, exist_ok=True)
+                    sp.write_text(GUARD, encoding="utf-8")
+        return d
+
+    def manifest(self, deps: list[str], targets=("claude",), root: Path | None = None):
+        root = root or self.proj
+        lines = ["name: proj", "version: 1.0.0", "targets: [" + ", ".join(targets) + "]", "dependencies:"]
+        lines += ["  apm:"] + [f"    - {json.dumps(d)}" for d in deps] if deps else ["  apm: []"]
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "apm.yml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def apm(self, *args, cwd: Path | None = None, timeout=180) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-m", "apm_cli.cli", *args], cwd=cwd or self.proj,
+                              env=self.env, capture_output=True, text=True, timeout=timeout)
+
+    def install(self, *extra, cwd=None):
+        cp = self.apm("install", "--no-policy", *extra, cwd=cwd)
+        return cp
+
+    @staticmethod
+    def entries(path: Path) -> list[dict]:
+        """Flatten every hook entry (any container) in a JSON config."""
+        if not path.exists():
+            return []
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        out = []
+
+        def walk(o):
+            if isinstance(o, dict):
+                if "hooks" in o and isinstance(o["hooks"], list) and ("matcher" in o or "type" not in o):
+                    out.append(o)
+                elif "command" in o or "bash" in o:
+                    out.append(o)
+                else:
+                    for v in o.values():
+                        walk(v)
+            elif isinstance(o, list):
+                for v in o:
+                    walk(v)
+
+        walk(doc.get("hooks", doc.get("apm", doc)))
+        return out
+
+    @staticmethod
+    def text(path: Path) -> str:
+        return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+def refs(text: str, needle: str) -> int:
+    return text.count(needle)
+
+
+def out(cp):
+    return f"rc={cp.returncode}\n{(cp.stdout + cp.stderr)[-1800:]}"
+
+
+# ------------------------------------------------------------------ claude core
+
+def test_H01_hooks_dropped_entirely(tmp_path):
+    p = P(tmp_path)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
+    p.manifest(["../../packages/pkga"])
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    st = p.proj / ".claude/settings.json"; sc = p.proj / ".claude/apm-hooks.json"
+    assert refs(p.text(st), "guard.py") == 1, p.text(st)
+    p.pkg("pkga", None, version="1.1.0")
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    cp2 = p.install(); assert cp2.returncode == 0, out(cp2)
+    assert refs(p.text(st), "guard.py") == 0, "stale entry in settings.json\n" + p.text(st)
+    assert refs(p.text(sc), "pkga") == 0, "stale entry in apm-hooks.json\n" + p.text(sc)
+    assert (p.proj / ".claude/skills/s1/SKILL.md").exists(), "unrelated primitive removed"
+
+
+def test_H02_cleanup_is_idempotent(tmp_path):
+    p = P(tmp_path)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
+    p.manifest(["../../packages/pkga"])
+    assert p.install().returncode == 0
+    p.pkg("pkga", None, version="1.1.0")
+    p.install()
+    st = p.proj / ".claude/settings.json"
+    a = p.text(st)
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    assert p.text(st) == a, "second install changed settings.json"
+    assert refs(a, "guard.py") == 0, "stale entry survives (see H01)"
+
+
+def test_H03_one_event_dropped(tmp_path):
+    p = P(tmp_path)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/pre.py")], "PostToolUse": [("Bash", "hooks/scripts/post.py")]})
+    p.manifest(["../../packages/pkga"])
+    assert p.install().returncode == 0
+    st = p.proj / ".claude/settings.json"
+    assert refs(p.text(st), "pre.py") == 1 and refs(p.text(st), "post.py") == 1, p.text(st)
+    p.pkg("pkga", {"PostToolUse": [("Bash", "hooks/scripts/post.py")]}, version="1.1.0")
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    t = p.text(st)
+    assert refs(t, "post.py") == 1, "kept event lost\n" + t
+    assert refs(t, "pre.py") == 0, "dropped event leaks\n" + t
+    assert "PreToolUse" not in json.loads(t).get("hooks", {}) or not json.loads(t)["hooks"]["PreToolUse"], t
+
+
+def test_H04_matcher_changed(tmp_path):
+    p = P(tmp_path)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
+    p.manifest(["../../packages/pkga"])
+    assert p.install().returncode == 0
+    p.pkg("pkga", {"PreToolUse": [("Write|Edit", "hooks/scripts/guard.py")]}, version="1.1.0")
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    ents = P.entries(p.proj / ".claude/settings.json")
+    assert [e.get("matcher") for e in ents] == ["Write|Edit"], ents
+
+
+def test_H05_script_renamed(tmp_path):
+    p = P(tmp_path)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/old.py")]})
+    p.manifest(["../../packages/pkga"])
+    assert p.install().returncode == 0
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/new.py")]}, version="1.1.0")
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    t = p.text(p.proj / ".claude/settings.json")
+    assert refs(t, "old.py") == 0 and refs(t, "new.py") == 1, t
+
+
+def test_H06_package_removed_control(tmp_path):
+    p = P(tmp_path)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
+    p.manifest(["../../packages/pkga"])
+    assert p.install().returncode == 0
+    p.manifest([])
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    assert refs(p.text(p.proj / ".claude/settings.json"), "guard.py") == 0
+
+
+def test_H07_replaced_by_package_with_same_hook(tmp_path):
+    p = P(tmp_path)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
+    p.pkg("pkgb", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
+    p.manifest(["../../packages/pkga"])
+    assert p.install().returncode == 0
+    p.manifest(["../../packages/pkgb"])
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    t = p.text(p.proj / ".claude/settings.json"); sc = p.text(p.proj / ".claude/apm-hooks.json")
+    assert refs(t, "guard.py") == 1, t
+    assert "pkgb/hooks" in t and "pkga/hooks" not in t, t
+    assert "pkga" not in sc, sc
+
+
+def _seed_user_settings(p: P):
+    st = p.proj / ".claude/settings.json"
+    st.parent.mkdir(parents=True, exist_ok=True)
+    user = {
+        "permissions": {"allow": ["Bash(ls:*)"]},
+        "env": {"FOO": "bar"},
+        "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo user-own"}]}],
+                  "Stop": [{"hooks": [{"type": "command", "command": "echo user-stop"}]}]},
+    }
+    st.write_text(json.dumps(user, indent=2), encoding="utf-8")
+    return st, user
+
+
+def test_H08_user_entries_untouched(tmp_path):
+    p = P(tmp_path)
+    st, user = _seed_user_settings(p)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
+    p.manifest(["../../packages/pkga"])
+    assert p.install().returncode == 0
+    p.pkg("pkga", None, version="1.1.0")
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    doc = json.loads(p.text(st))
+    assert doc["permissions"] == user["permissions"] and doc["env"] == user["env"], doc
+    assert "user-own" in p.text(st) and "user-stop" in p.text(st), p.text(st)
+    assert refs(p.text(st), "guard.py") == 0, "stale APM entry\n" + p.text(st)
+
+
+def test_H09_user_entry_identical_to_apm_entry_survives(tmp_path):
+    """User later copies the APM command verbatim as their own. Never delete what APM did not write."""
+    p = P(tmp_path)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
+    p.manifest(["../../packages/pkga"])
+    assert p.install().returncode == 0
+    st = p.proj / ".claude/settings.json"
+    doc = json.loads(p.text(st))
+    apm_entry = doc["hooks"]["PreToolUse"][0]
+    user_copy = json.loads(json.dumps(apm_entry))
+    user_copy["hooks"][0]["command"] = user_copy["hooks"][0]["command"].replace("guard.py", "guard.py  ")
+    doc["hooks"]["PreToolUse"].append(user_copy)
+    st.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    p.pkg("pkga", None, version="1.1.0")
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    assert refs(p.text(st), "guard.py  ") == 1, "user-authored entry deleted\n" + p.text(st)
+
+
+def test_H10_hand_edited_apm_entry(tmp_path):
+    """User edits APM's entry (adds timeout). On drop: removed, or kept with a warning; never silent."""
+    p = P(tmp_path)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
+    p.manifest(["../../packages/pkga"])
+    assert p.install().returncode == 0
+    st = p.proj / ".claude/settings.json"
+    doc = json.loads(p.text(st))
+    doc["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 30
+    st.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    p.pkg("pkga", None, version="1.1.0")
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    t = p.text(st)
+    stale = refs(t, "guard.py")
+    assert stale == 0 or "settings.json" in (cp.stdout + cp.stderr), "edited APM entry kept silently\n" + t + out(cp)
+
+
+def test_H11_shared_event_other_package_kept(tmp_path):
+    p = P(tmp_path)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/a.py")]})
+    p.pkg("pkgb", {"PreToolUse": [("Bash", "hooks/scripts/b.py")]})
+    p.manifest(["../../packages/pkga", "../../packages/pkgb"])
+    assert p.install().returncode == 0
+    p.pkg("pkga", None, version="1.1.0")
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    t = p.text(p.proj / ".claude/settings.json")
+    assert refs(t, "b.py") == 1, "other package's entry lost\n" + t
+    assert refs(t, "/a.py") == 0, "stale entry\n" + t
+
+
+def test_H12_global_scope(tmp_path):
+    p = P(tmp_path)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
+    apm_home = p.iso.config_root
+    dep = str(p.pk / "pkga")
+    p.manifest([dep], root=apm_home)
+    cp = p.install("-g", cwd=p.iso.home); assert cp.returncode == 0, out(cp)
+    st = p.iso.home / ".claude/settings.json"
+    assert refs(p.text(st), "guard.py") == 1, p.text(st) + out(cp)
+    p.pkg("pkga", None, version="1.1.0")
+    cp = p.install("-g", cwd=p.iso.home); assert cp.returncode == 0, out(cp)
+    assert refs(p.text(st), "guard.py") == 0, "stale global entry\n" + p.text(st)
+    assert refs(p.text(p.iso.home / ".claude/apm-hooks.json"), "pkga") == 0
+
+
+@pytest.mark.parametrize("target,root,fname", [
+    ("cursor", ".cursor", "hooks.json"),
+    ("codex", ".codex", "hooks.json"),
+    ("gemini", ".gemini", "settings.json"),
+    ("antigravity", ".agents", "hooks.json"),
+    ("windsurf", ".windsurf", "hooks.json"),
+])
+def test_H13_other_merged_targets(tmp_path, target, root, fname):
+    p = P(tmp_path)
+    (p.proj / root).mkdir(parents=True)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]}, filename="hooks.json")
+    p.manifest(["../../packages/pkga"], targets=(target,))
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    cfg = p.proj / root / fname
+    if refs(p.text(cfg), "guard.py") == 0:
+        pytest.skip(f"LIMITATION: {target} did not deploy the fixture hook (format/event); first install: {out(cp)[-400:]}")
+    p.pkg("pkga", None, version="1.1.0", filename="hooks.json")
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    assert refs(p.text(cfg), "guard.py") == 0, f"stale {target} entry\n" + p.text(cfg)
+    assert refs(p.text(p.proj / root / "apm-hooks.json"), "pkga") == 0
+
+
+def test_H14_copilot_file_hooks_control(tmp_path):
+    p = P(tmp_path)
+    (p.proj / ".github").mkdir()
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]}, filename="hooks.json")
+    p.manifest(["../../packages/pkga"], targets=("copilot",))
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    before = [x for x in (p.proj / ".github").rglob("*") if x.is_file() and "guard" in x.read_text(errors="ignore")]
+    if not before:
+        pytest.skip("LIMITATION: copilot did not deploy fixture hook")
+    p.pkg("pkga", None, version="1.1.0", filename="hooks.json")
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    after = [x for x in (p.proj / ".github").rglob("*") if x.is_file() and "guard" in x.read_text(errors="ignore")]
+    assert not after, f"stale copilot hook files: {after}"
+
+
+def test_H15_uninstall_control(tmp_path):
+    p = P(tmp_path)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
+    p.manifest(["../../packages/pkga"])
+    assert p.install().returncode == 0
+    cp = p.apm("uninstall", "../../packages/pkga"); assert cp.returncode == 0, out(cp)
+    assert refs(p.text(p.proj / ".claude/settings.json"), "guard.py") == 0
+
+
+def test_H16_uninstall_after_hooks_dropped(tmp_path):
+    p = P(tmp_path)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
+    p.manifest(["../../packages/pkga"])
+    assert p.install().returncode == 0
+    p.pkg("pkga", None, version="1.1.0")
+    p.install()
+    cp = p.apm("uninstall", "../../packages/pkga"); assert cp.returncode == 0, out(cp)
+    assert refs(p.text(p.proj / ".claude/settings.json"), "guard.py") == 0, p.text(p.proj / ".claude/settings.json")
+    assert refs(p.text(p.proj / ".claude/apm-hooks.json"), "pkga") == 0
+
+
+# ------------------------------------------------------------ special files and input classes
+
+def test_H18_fifo_settings_no_hang(tmp_path):
+    p = P(tmp_path)
+    (p.proj / ".claude").mkdir()
+    os.mkfifo(p.proj / ".claude/settings.json")
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
+    p.manifest(["../../packages/pkga"])
+    try:
+        cp = p.apm("install", "--no-policy", timeout=60)
+    except subprocess.TimeoutExpired:
+        pytest.fail("install hangs on FIFO settings.json")
+    assert cp.returncode != 0 or (p.proj / ".claude/settings.json").is_fifo() is False, out(cp)
+
+
+def test_H19_malformed_json_fail_closed(tmp_path):
+    p = P(tmp_path)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
+    p.manifest(["../../packages/pkga"])
+    assert p.install().returncode == 0
+    st = p.proj / ".claude/settings.json"
+    bad = p.text(st).rstrip()[:-1] + ',"userKey": 1,}'  # trailing comma -> invalid JSON
+    st.write_text(bad, encoding="utf-8")
+    p.pkg("pkga", None, version="1.1.0")
+    cp = p.install()
+    assert p.text(st) == bad or cp.returncode != 0 and "userKey" in p.text(st), "malformed settings.json overwritten / data lost\n" + p.text(st)[:600] + out(cp)
+    assert "userKey" in p.text(st), "user data lost"
+
+
+def test_H20_case_folded_claude_dir(tmp_path):
+    p = P(tmp_path)
+    (p.proj / ".Claude").mkdir()
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
+    p.manifest(["../../packages/pkga"])
+    assert p.install().returncode == 0
+    p.pkg("pkga", None, version="1.1.0")
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    t = p.text(p.proj / ".claude/settings.json")
+    assert refs(t, "guard.py") == 0, "stale entry (case-folded dir)\n" + t
+
+
+def test_H21_sidecar_deleted_by_user(tmp_path):
+    p = P(tmp_path)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
+    p.manifest(["../../packages/pkga"])
+    assert p.install().returncode == 0
+    (p.proj / ".claude/apm-hooks.json").unlink()
+    p.pkg("pkga", None, version="1.1.0")
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    t = p.text(p.proj / ".claude/settings.json")
+    assert refs(t, "guard.py") == 0 or "apm-hooks" in (cp.stdout + cp.stderr), "silent stale entry after sidecar loss\n" + t
+
+
+def test_H22_whitespace_script_name(tmp_path):
+    p = P(tmp_path)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/my guard.py")]})
+    p.manifest(["../../packages/pkga"])
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    p.pkg("pkga", None, version="1.1.0")
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    assert refs(p.text(p.proj / ".claude/settings.json"), "guard.py") == 0, p.text(p.proj / ".claude/settings.json")
+
+
+def test_H23_nfd_package_dir_name(tmp_path):
+    p = P(tmp_path)
+    nfd = unicodedata.normalize("NFD", "caf\u00e9pkg")
+    p.pkg(nfd, {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
+    nfc = unicodedata.normalize("NFC", "caf\u00e9pkg")
+    p.manifest([f"../../packages/{nfc}"])
+    cp = p.install()
+    if cp.returncode != 0:
+        pytest.skip("LIMITATION: NFC path to NFD dir not installable: " + out(cp)[-300:])
+    p.pkg(nfd, None, version="1.1.0")
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    assert refs(p.text(p.proj / ".claude/settings.json"), "guard.py") == 0, p.text(p.proj / ".claude/settings.json")
+
+
+def test_H24_parent_dir_hooks_not_adopted(tmp_path):
+    """Class 2: package drops hooks/, a sibling hooks/ in the PARENT dir must not be picked up."""
+    p = P(tmp_path)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
+    p.manifest(["../../packages/pkga"])
+    assert p.install().returncode == 0
+    p.pkg("pkga", None, version="1.1.0")
+    (p.pk / "hooks/scripts").mkdir(parents=True)
+    (p.pk / "hooks/hooks-claude.json").write_text(json.dumps(hook_doc({"PreToolUse": [("Bash", "hooks/scripts/parent.py")]})))
+    (p.pk / "hooks/scripts/parent.py").write_text(GUARD)
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    t = p.text(p.proj / ".claude/settings.json")
+    assert "parent.py" not in t, "parent hooks adopted\n" + t
+    assert refs(t, "guard.py") == 0, "stale entry\n" + t
+
+
+def test_H26_frozen_after_drop(tmp_path):
+    p = P(tmp_path)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
+    p.manifest(["../../packages/pkga"])
+    assert p.install().returncode == 0
+    p.pkg("pkga", None, version="1.1.0")
+    assert p.install().returncode == 0
+    cp = p.install("--frozen")
+    t = p.text(p.proj / ".claude/settings.json")
+    assert refs(t, "guard.py") == 0, "stale entry after frozen replay\n" + t + out(cp)
+
+
+def test_H03b_one_event_dropped_shared_with_other_package(tmp_path):
+    p = P(tmp_path)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/pre.py")], "PostToolUse": [("Bash", "hooks/scripts/post.py")]})
+    p.pkg("pkgb", {"PreToolUse": [("Bash", "hooks/scripts/b.py")]})
+    p.manifest(["../../packages/pkga", "../../packages/pkgb"])
+    assert p.install().returncode == 0
+    p.pkg("pkga", {"PostToolUse": [("Bash", "hooks/scripts/post.py")]}, version="1.1.0")
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    t = p.text(p.proj / ".claude/settings.json")
+    assert refs(t, "post.py") == 1 and refs(t, "b.py") == 1, t
+    assert refs(t, "pre.py") == 0, "dropped event leaks\n" + t
+
+
+def test_H03c_one_event_dropped_cursor(tmp_path):
+    p = P(tmp_path)
+    (p.proj / ".cursor").mkdir(parents=True)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/pre.py")], "PostToolUse": [("Bash", "hooks/scripts/post.py")]}, filename="hooks.json")
+    p.manifest(["../../packages/pkga"], targets=("cursor",))
+    assert p.install().returncode == 0
+    p.pkg("pkga", {"PostToolUse": [("Bash", "hooks/scripts/post.py")]}, version="1.1.0", filename="hooks.json")
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    t = p.text(p.proj / ".cursor/hooks.json")
+    assert refs(t, "pre.py") == 0, "dropped event leaks\n" + t
