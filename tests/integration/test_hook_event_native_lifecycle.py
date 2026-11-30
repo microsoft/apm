@@ -214,6 +214,8 @@ def test_claude_install_handles_quoted_and_malformed_plugin_roots(
 
     output = malformed_result.stdout + malformed_result.stderr
     assert "Unresolved plugin-root reference" in output
+    # #5565: the refused entry is named once, by its cause-specific line.
+    assert " ".join(output.split()).count("(SessionStart entry not deployed)") == 1, output
     assert not (
         malformed_consumer.root / ".claude/hooks/malformed-plugin-root/hooks/missing.py"
     ).exists()

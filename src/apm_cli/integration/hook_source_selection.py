@@ -335,6 +335,8 @@ def _announce_refusal(
         if notice in notices:
             return
         notices[notice] = True
+    if refusal.ambiguous and _warn_unresolved_roots(command, package_name, event):
+        return  # the cause-specific line names the refused entry
     if refusal.expands:
         message = (
             f"Hook script path in package '{label}' would be expanded by the shell: {detail} "
@@ -351,16 +353,17 @@ def _announce_refusal(
             f"{HOOK_PATH_ESCAPES_PACKAGE.sentence()}"
         )
     _rich_warning(message, symbol="warning")
-    if refusal.ambiguous:
-        _warn_unresolved_roots(command, package_name)
 
 
-def _warn_unresolved_roots(command: str, package_name: str) -> None:
-    """Keep the cause-specific diagnosis for a plugin-root token the parser could not read."""
+def _warn_unresolved_roots(command: str, package_name: str, event: str) -> bool:
+    """Name a refused entry by its unreadable plugin-root token, when it has one."""
     normalized = normalize_quoted_plugin_root(command)
     matched = [(*match.span(), "") for match in iter_plugin_root_paths(normalized)]
-    for residual in unresolved_plugin_root_references(splice_references(normalized, matched)):
-        warn_unresolved_plugin_root(normalized, residual, package_name)
+    residuals = unresolved_plugin_root_references(splice_references(normalized, matched))
+    for residual in residuals[:1]:
+        outcome = f" ({event} entry not deployed)"
+        warn_unresolved_plugin_root(normalized, residual, package_name, outcome)
+    return bool(residuals)
 
 
 def deployable_hook_document(
