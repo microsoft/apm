@@ -21,6 +21,9 @@
     "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_gitlab_degraded_api_locks_the_commit_through_one_listing",
     "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_gitlab_throttle_and_failed_listing_fail_naming_the_dependency",
     "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_host_without_a_commits_api_locks_the_listed_commit",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_ssh_remote_on_an_api_host_locks_through_one_listing",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_azure_devops_unpinned_ref_locks_the_listed_commit",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_azure_devops_failed_listing_fails_naming_the_dependency",
     "tests/unit/deps/test_host_backends.py::test_commits_api_sha_reads_each_backends_answer"
   ]
 }

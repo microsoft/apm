@@ -28,7 +28,8 @@ import yaml
 
 from tests.lifecycle import driver
 from tests.lifecycle.scenarios._kit import serve_repository
-from tests.lifecycle.world.services import API_HOST, GITHUB_HOST, HOST_ALIASES
+from tests.lifecycle.world.scopes import use_ado_pat
+from tests.lifecycle.world.services import ADO_HOST, API_HOST, GITHUB_HOST, HOST_ALIASES
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
 pytestmark = [
@@ -288,13 +289,25 @@ def _host_project(world, alias: str, *files: str) -> None:
     world.env.pop("APM_GITHUB_AUTH_FIRST", None)
 
 
+def _git_listings(world, host: str) -> int:
+    """Git processes on *host* that listed refs without fetching (``git ls-remote``).
+
+    Every git process sends one ``ls-refs`` command; a content fetch then sends
+    ``command=fetch`` ending in ``done``. Counting bodies keeps the fetch that
+    downloads a file from reading as a second listing.
+    """
+    bodies = [
+        r.body
+        for r in world.services.proxy.observations
+        if r.host == host and r.method == "POST" and r.path.endswith("/git-upload-pack")
+    ]
+    ls_refs = sum(b"command=ls-refs" in body for body in bodies)
+    fetches = sum(b"command=fetch" in body and b"done\n" in body for body in bodies)
+    return ls_refs - fetches
+
+
 def _listings(world, alias: str) -> int:
-    git_host = EVERY_HOST[alias][0]
-    return sum(
-        1
-        for e in world.services.egress_log()
-        if e["host"] == git_host and e["path"].startswith(f"/{SLUG}") and "/info/refs" in e["path"]
-    )
+    return _git_listings(world, EVERY_HOST[alias][0])
 
 
 def _commits_hits(world, alias: str, status: int) -> int:
@@ -321,7 +334,7 @@ def test_gitlab_commits_api_id_locks_the_served_commit(lifecycle_world) -> None:
     assert world.services.proxy.hosts_receiving(TOKEN) == set()
 
 
-@pytest.mark.parametrize("status", (429, 500, "unreachable"))
+@pytest.mark.parametrize("status", (429, 500, 502), ids=("429", "500", "bad-gateway"))
 def test_gitlab_degraded_api_locks_the_commit_through_one_listing(lifecycle_world, status) -> None:
     """R63 cells B and F: a degraded GitLab API recovers through ONE listing per repository."""
     world = lifecycle_world
@@ -331,13 +344,12 @@ def test_gitlab_degraded_api_locks_the_commit_through_one_listing(lifecycle_worl
     repo.head = repo.factory.commit(repo.repository, message="go").sha
     _host_project(world, "gitlab", FILE, second)
     git_host, prefix = EVERY_HOST["gitlab"]
-    # "unreachable": the API answers no usable response (a gateway that drops it).
-    world.services.script(git_host, prefix, 502 if status == "unreachable" else status)
+    world.services.script(git_host, prefix, status)
 
     result = _install(world)
 
     assert result.returncode == 0, _out(result)
-    assert _commits_hits(world, "gitlab", 502 if status == "unreachable" else status) >= 1
+    assert _commits_hits(world, "gitlab", status) >= 1
     rows = [
         r for r in yaml.safe_load((world.project / "apm.lock.yaml").read_text())["dependencies"]
     ]
@@ -414,3 +426,105 @@ def test_auth_first_throttle_reuses_the_attempt_credential(lifecycle_world, thro
     assert (_row(world) or {}).get("resolved_commit") == repo.head
     assert not _null_rows(world)
     assert world.services.proxy.hosts_receiving(TOKEN) <= {API_HOST, GITHUB_HOST}
+
+
+# -- QL 2a: an SSH remote (any host) and Azure DevOps resolve through one listing --
+_SSH_HOST = EVERY_HOST["gitlab"][0]
+SSH_REMOTE = f"git@{_SSH_HOST}:{SLUG}.git"
+ADO_REMOTE = f"https://{ADO_HOST}/{SLUG.split('/')[0]}/lifecycle/_git/{SLUG.split('/')[1]}"
+
+
+def _declare(world, remote: str) -> None:
+    manifest = {
+        "name": "every-host-consumer",
+        "version": "1.0.0",
+        "dependencies": {"apm": [{"git": remote, "path": FILE}]},
+    }
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    world.env["GITHUB_APM_PAT"] = TOKEN
+    world.env.pop("APM_GITHUB_AUTH_FIRST", None)
+
+
+def _ssh_via_https(world) -> None:
+    """Rewrite the SSH remote to the world's HTTPS origin (git ``insteadOf``)."""
+    count = int(world.env.get("GIT_CONFIG_COUNT", "0") or "0")
+    world.env["GIT_CONFIG_COUNT"] = str(count + 1)
+    world.env[f"GIT_CONFIG_KEY_{count}"] = f"url.https://{_SSH_HOST}/{SLUG}.git.insteadOf"
+    world.env[f"GIT_CONFIG_VALUE_{count}"] = SSH_REMOTE
+
+
+def _rows(world) -> list[dict]:
+    path = world.project / "apm.lock.yaml"
+    if not path.exists():
+        return []
+    return list((yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("dependencies") or ())
+
+
+def _break_listing(world, host: str) -> None:
+    world.services.script(host, "/", 503, when=lambda request: "/info/refs" in request.path)
+
+
+def test_ssh_remote_on_an_api_host_locks_through_one_listing(lifecycle_world) -> None:
+    """R63 cell E: an SSH remote skips the commits API; its listing names the commit.
+
+    A failed listing on ``install --update`` exits 1 and keeps the good row.
+    """
+    world = lifecycle_world
+    repo = _Repo(world)
+    _declare(world, SSH_REMOTE)
+    _ssh_via_https(world)
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    assert [r.get("resolved_commit") for r in _rows(world)] == [repo.head]
+    assert _commits_hits(world, "gitlab", 200) == 0
+    assert _git_listings(world, _SSH_HOST) == 1
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+
+    lock = (world.project / "apm.lock.yaml").read_bytes()
+    repo.advance()
+    _break_listing(world, _SSH_HOST)
+    update = driver.run(world, "install --update --target copilot")
+
+    assert update.returncode == 1, _out(update)
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock
+    assert not _null_rows(world)
+
+
+def test_azure_devops_unpinned_ref_locks_the_listed_commit(lifecycle_world) -> None:
+    """R63 (D-d): an Azure DevOps branch ref resolves with one PAT-authenticated listing."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    _declare(world, ADO_REMOTE)
+    use_ado_pat(world)
+    world.services.require_ado_auth()
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    assert [r.get("resolved_commit") for r in _rows(world)] == [repo.head]
+    assert not _null_rows(world)
+    assert _git_listings(world, ADO_HOST) == 1
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+    lock = (world.project / "apm.lock.yaml").read_bytes()
+    again = _install(world)
+    assert again.returncode == 0, _out(again)
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock
+    # The rerun replays the locked commit: no new listing.
+    assert _git_listings(world, ADO_HOST) == 1
+
+
+def test_azure_devops_failed_listing_fails_naming_the_dependency(lifecycle_world) -> None:
+    """R63 (D-d): no listing for an Azure DevOps branch ref -> exit 1, no lockfile."""
+    world = lifecycle_world
+    _Repo(world)
+    _declare(world, ADO_REMOTE)
+    use_ado_pat(world)
+    _break_listing(world, ADO_HOST)
+
+    result = _install(world)
+
+    assert result.returncode == 1, _out(result)
+    assert SLUG.split("/")[1] in _out(result)
+    assert not (world.project / "apm.lock.yaml").exists()
