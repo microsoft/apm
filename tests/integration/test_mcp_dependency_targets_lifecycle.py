@@ -377,3 +377,30 @@ def test_a_named_install_configures_only_the_named_package_servers(
     kept = lock()
     for field in ("mcp_servers", "mcp_configs", "mcp_target_servers"):
         assert kept[field] == recorded[field], field
+
+    # Without a lockfile, receipt cleanup still counts the deferred root-srv as declared.
+    lock_path.unlink()
+    ok("install", str(plain), *flags)
+    assert "root-srv" in codex_names()
+
+
+def test_a_named_install_leaves_a_foreign_entry_named_like_a_root_server(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5555: the commit gate judges only the servers the named install writes."""
+    chain = Chain(tmp_path / "foreign", apm_binary_path, dirs=(".codex",))
+    codex = chain.project / ".codex" / "config.toml"
+    codex.write_text('[mcp_servers.root-srv]\ncommand = "/usr/bin/true"\n', "utf-8")
+    seeded = codex.read_bytes()
+    chain.write_manifest([stdio_server("root-srv", "root")])
+    plain = _skill_package(chain.isolated.work_root / "pkgs" / "plain", "plain")
+
+    chain.ok("install", str(plain), "--target", "codex")
+    assert codex.read_bytes() == seeded
+    assert (chain.project / ".agents" / "skills" / "plain" / "SKILL.md").is_file()
+    assert "mcp_servers" not in chain.lock()
+
+    # The plain install that would write root-srv still refuses the foreign entry.
+    refused = chain.run("install", "--target", "codex")
+    assert refused.returncode != 0, refused.stdout + refused.stderr
+    assert codex.read_bytes() == seeded

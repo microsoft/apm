@@ -105,6 +105,9 @@ class CurrentMcpConfigView:
     # Recorded root-only servers a targeted install keeps as the lockfile
     # records them, without reconfiguring them (#5555).
     kept_root_names: frozenset[str] = frozenset()
+    # Unrecorded root-only servers a targeted install leaves for a plain one:
+    # still declared, so cleanup must not treat their entries as abandoned.
+    deferred_root_configs: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     # Dependency servers the executables gate decides (self-defined).
     gated_names: frozenset[str] = frozenset()
     # Server name -> lock identity of the package to ``apm approve``.
@@ -288,6 +291,11 @@ class CurrentMcpConfigView:
             ),
             configs=configs,
             kept_root_names=kept,
+            deferred_root_configs={
+                name: config
+                for name, config in self.configs.items()
+                if name in self.root_only_names and name not in kept
+            },
         )
 
     def omission_evidence(self, lockfile: LockFile) -> dict[str, dict[str, str]]:
@@ -548,19 +556,20 @@ def select_integration(
     prepared: Any,
     targeted: bool,
     recorded: tuple[set[str], Mapping[str, Mapping[str, Any]]],
-) -> tuple[list[Any], CurrentMcpConfigView | None, frozenset[str]]:
-    """Return the servers a prepared install integrates, its view, and retained claims.
+) -> tuple[list[Any], CurrentMcpConfigView | None, frozenset[str], Mapping[str, Any]]:
+    """Return what a prepared install integrates: servers, view, retained and deferred.
 
     Recorded local-bundle servers stay owned by their bundle install (#3955).
-    A targeted install also retains the recorded root-only servers and leaves
-    unrecorded ones for a plain install (#5555).
+    A targeted install also retains the recorded root-only servers and defers
+    unrecorded ones (name -> config) to a plain install (#5555).
     """
     view = prepared.current_view
     if view is None:
-        return prepared.dependencies, None, frozenset()
+        return prepared.dependencies, None, frozenset(), {}
     if targeted:
         view = view.for_targeted_install(*recorded)
-    return list(view.dependencies), view, view.bundle_owned | view.kept_root_names
+    retained = view.bundle_owned | view.kept_root_names
+    return list(view.dependencies), view, retained, view.deferred_root_configs
 
 
 def trust_notices_shown() -> frozenset[str]:

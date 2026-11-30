@@ -555,7 +555,7 @@ def run_mcp_integration(  # noqa: PLR0913
         claude_native_keys=claude_native_keys,
     )
     recorded = (old_mcp_servers, old_mcp_configs)
-    mcp_deps, current_view, retained = select_integration(prepared, targeted, recorded)
+    mcp_deps, current_view, retained, deferred = select_integration(prepared, targeted, recorded)
     if frozen and current_view is not None:
         mcp_deps = current_view.replay_recorded_roots(mcp_deps, old_mcp_configs)
 
@@ -978,8 +978,8 @@ def run_mcp_integration(  # noqa: PLR0913
         # evidence retires the entries APM wrote and no longer deploys (#4737).
         # Otherwise the entries it kept are announced again.
         retire_undeclared_mcp_writes(
-            new_mcp_servers,
-            declared_configs=new_mcp_configs,
+            new_mcp_servers | builtins.set(deferred),
+            declared_configs={**new_mcp_configs, **deferred},
             project_root=project_root,
             user_scope=user_scope,
             exclude=exclude,

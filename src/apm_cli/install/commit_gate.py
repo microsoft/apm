@@ -209,7 +209,7 @@ def _prepare_merged_mcp(
     from apm_cli.install.mcp.integration import prepare_mcp_integration
     from apm_cli.install.template import effective_allow_map
 
-    return prepare_mcp_integration(
+    prepared = prepare_mcp_integration(
         apm_package=ctx.apm_package,
         mcp_deps=list(ctx.apm_package.get_all_mcp_dependencies()),
         apm_modules_path=ctx.apm_modules_dir,
@@ -226,6 +226,17 @@ def _prepare_merged_mcp(
         prospective_lock=prospective,
         dry_run=bool(ctx.dry_run),
     )
+    if not getattr(ctx, "only_packages", None):
+        return prepared
+    # apm install <pkg> judges only the servers the MCP stage will write (#5555).
+    from dataclasses import replace
+
+    from apm_cli.integration.mcp_config_view import select_integration
+
+    lock = ctx.existing_lockfile
+    recorded = (set(lock.mcp_servers), dict(lock.mcp_configs)) if lock is not None else (set(), {})
+    dependencies, view, _retained, _deferred = select_integration(prepared, True, recorded)
+    return replace(prepared, dependencies=dependencies, current_view=view)
 
 
 def _check_merged_mcp_policy(ctx: InstallContext, prospective: LockFile) -> None:
