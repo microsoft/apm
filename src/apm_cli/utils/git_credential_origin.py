@@ -12,11 +12,15 @@ When such a request answers with a redirect, git itself reads the target once
   the other host.
 
 Happy path cost: 0 (no extra request or process). A redirect costs one more
-git process (one request) to read the target, plus the retry on the same origin.
+git process (one request) to read the target, plus the retry on the same origin,
+and once per process a ``git --version`` check: the target is read only with a
+git that redacts credential headers in its trace (2.27 or later); an older git
+keeps the original failure.
 """
 
 from __future__ import annotations
 
+import functools
 import re
 import subprocess
 from collections.abc import Callable, Mapping
@@ -89,6 +93,22 @@ def _trace_move(trace: str) -> tuple[str, str, str, str] | None:
     return None
 
 
+_REDACTING_GIT = (2, 27)  # GIT_TRACE_REDACT: credential header values never reach the trace
+
+
+@functools.lru_cache(maxsize=4)
+def _git_redacts_traces(git: str) -> bool:
+    """Whether *git* writes redacted header values to a curl trace (git >= 2.27)."""
+    from apm_cli.utils.git_env import run_git_text
+
+    try:
+        out = run_git_text([git, "--version"], capture_output=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    match = re.search(r"(\d+)\.(\d+)", out or "")
+    return bool(match) and (int(match.group(1)), int(match.group(2))) >= _REDACTING_GIT
+
+
 def _git_redirect_target(
     remote_url: str, env: Mapping[str, str], timeout: float
 ) -> tuple[str, str] | None:
@@ -100,6 +120,8 @@ def _git_redirect_target(
     from apm_cli.utils.git_env import get_git_executable, run_git_text
 
     git = get_git_executable()
+    if not _git_redacts_traces(git):
+        return None
     with tempfile.TemporaryDirectory(prefix="apm-move-") as tmp:
         trace = Path(tmp) / "trace"
         run_git_text(
