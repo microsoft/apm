@@ -505,8 +505,9 @@ def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
         assert _lock_paths(world).get(rel) == "legacy"
 
     _drop_hooks(world.project / "vendor" / "p")
-    # R132: a kept script is named and exits 1; the rest of the install commits.
-    result = world.apm("install", expect=1)
+    # R132r: retiring a script the package no longer ships is housekeeping: a kept
+    # one is named once with a remedy and the install exits 0.
+    result = world.apm("install")
 
     lines = [line.strip() for line in (result.stdout + result.stderr).splitlines() if line.strip()]
     assert len(lines) == len(set(lines)), lines  # I9: no repeated line
@@ -522,6 +523,6 @@ def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
         # logger's second line into this one and rebinds the text pin.
         skip_lines = text.count(f"Skipped removing {rel}:") + text.count(f"Kept {rel}:")
         assert skip_lines == 1, text
-        assert "Delete it manually" in text, text  # R132: the line carries a remedy
-    # R132: the kept script's claim is unchanged, for retry or review (I1).
+        assert "Delete it manually" in text, text  # the line carries a remedy
+    # The kept script's claim is unchanged, for retry or review (I1).
     assert _lock_paths(world).get(rel) == "antigravity"
