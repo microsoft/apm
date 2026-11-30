@@ -357,3 +357,72 @@ def test_canonical_dependency_key_rewrites_only_the_host_segment(key: str, canon
     from apm_cli.models.dependency.identity import canonical_dependency_key
 
     assert canonical_dependency_key(key) == canonical
+
+
+@pytest.mark.parametrize(
+    "github_url", ["https://github.com:443", "https://github.com/prefix", "HTTPS://GitHub.com./"]
+)
+def test_no_direct_mode_blocks_every_public_github_alias(github_url: str) -> None:
+    """Copilot review: an alias that routes to api.github.com is public for the no-direct gate."""
+    from apm_cli.bootstrap_mirror import (
+        installer_public_download_blocked,
+        release_metadata_public_lookup_blocked,
+    )
+
+    with patch.dict(os.environ, {"APM_NO_DIRECT_FALLBACK": "1"}, clear=True):
+        assert release_metadata_public_lookup_blocked(github_url)
+        assert installer_public_download_blocked(github_url)
+
+
+def test_self_update_installer_receives_the_normalised_github_url() -> None:
+    """Copilot review: the installer subprocess sees the GITHUB_URL APM itself resolved."""
+    from apm_cli.commands.self_update import (
+        _build_self_update_installer_env,
+        _ResolvedSelfUpdateRelease,
+    )
+
+    release = _ResolvedSelfUpdateRelease(version="9.9.9", tag="v9.9.9")
+    env = {"GITHUB_URL": " HTTPS://GH.Corp.com./ ", "PATH": os.environ.get("PATH", "")}
+    with patch.dict(os.environ, env, clear=True):
+        handed = _build_self_update_installer_env(release)
+    assert handed["GITHUB_URL"] == "https://gh.corp.com"
+
+
+def test_legacy_trailing_dot_lock_keeps_its_graph_edges_and_owners() -> None:
+    """Copilot review: edges and owners written under a dotted host follow the loaded keys."""
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+
+    deployed = ".agents/skills/rules/SKILL.md"
+    lock = LockFile()
+    lock.replacements = []
+    for host in ("corp.ghe.com.", "github.com."):
+        parent = LockedDependency(repo_url="org/parent", host=host, resolved_commit="a" * 40)
+        lock.add_dependency(parent)
+        lock.add_dependency(
+            LockedDependency(
+                repo_url="org/rules",
+                host=host,
+                resolved_commit="b" * 40,
+                resolved_by=parent.get_unique_key(),
+                depth=2,
+                deployed_files=[deployed] if host == "github.com." else [],
+                deployed_file_hashes={deployed: "sha256:" + "c" * 64}
+                if host == "github.com."
+                else {},
+            )
+        )
+
+    old = LockFile.from_yaml(lock.to_yaml())
+
+    keys = sorted(old.dependencies)
+    assert keys == [
+        "corp.ghe.com/org/parent",
+        "corp.ghe.com/org/rules",
+        "org/parent",
+        "org/rules",
+    ]
+    parents = {dep.get_unique_key(): dep.resolved_by for dep in old.get_package_dependencies()}
+    assert parents["corp.ghe.com/org/rules"] == "corp.ghe.com/org/parent"
+    assert parents["org/rules"] == "org/parent"
+    assert DeploymentLedgerCodec.owner_reference_violations(old) == ()

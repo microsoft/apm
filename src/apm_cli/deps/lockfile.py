@@ -794,7 +794,9 @@ class LockedDependency:
             virtual_path=data.get("virtual_path"),
             is_virtual=data.get("is_virtual", False),
             depth=data.get("depth", 1),
-            resolved_by=data.get("resolved_by"),
+            resolved_by=canonical_dependency_key(data["resolved_by"])
+            if data.get("resolved_by")
+            else data.get("resolved_by"),
             package_type=data.get("package_type"),
             deployed_files=deployed_files,
             deployed_file_hashes=dict(data.get("deployed_file_hashes") or {}),

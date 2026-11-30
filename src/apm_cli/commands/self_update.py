@@ -209,6 +209,10 @@ def _build_self_update_installer_env(
 
     # APM authored the installer: what it calls resolves outside the project.
     env = git_env.trusted_path_environment(external_process_env())
+    if env.get("GITHUB_URL", "").strip():
+        from ..core.host_providers import configured_github_url
+
+        env["GITHUB_URL"] = configured_github_url()  # the URL APM itself resolved
     install_dir = get_self_update_install_dir()
     if install_dir and _ENV_INSTALL_DIR not in env:
         env[_ENV_INSTALL_DIR] = install_dir

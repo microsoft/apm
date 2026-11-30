@@ -324,7 +324,10 @@ def canonical_dependency_key(key: str) -> str:
     match = _KEY_HOST_SEGMENT_RE.fullmatch(first)
     if match is None:
         return key
-    return f"{bare_host(match['host'])}{match['port'] or ''}/{rest}"
+    host = bare_host(match["host"])
+    if host == "github.com" and not match["port"]:
+        return rest  # the key builder elides the implicit default host
+    return f"{host}{match['port'] or ''}/{rest}"
 
 
 def build_port_blind_dependency_key(dependency: Any) -> str:
