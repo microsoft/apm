@@ -134,7 +134,8 @@ def test_HK09_hook_config(tmp_path, scope, target, shape, phase):
     cfg = w.base / rel
     if phase != "install":
         cfg.parent.mkdir(parents=True, exist_ok=True)
-        cfg.write_text(json.dumps(USER, indent=2) + "\n")
+        doc = {"version": 1, "hooks": {}} if target == "cursor" else USER
+        cfg.write_text(json.dumps(doc, indent=2) + "\n")
         r0 = w.install()
         assert r0.rc == 0, r0.tail()
     _break(cfg, shape, toml=False)
