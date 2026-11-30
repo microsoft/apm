@@ -434,10 +434,14 @@ def test_home_rooted_project_cleanup_refuses_a_linked_config(
     link.unlink()
     link.symlink_to(target)
     kept = target.read_bytes()
+    user_lock = world.isolated.config_root / "apm.lock.yaml"
+    user_lock_before = user_lock.read_bytes() if user_lock.exists() else None
 
     result = world.apm("uninstall", str(p), cwd=home, expect=None)
 
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
     assert link.is_symlink() and os.path.samefile(os.readlink(link), target)
     assert target.read_bytes() == kept
-    text = " ".join((result.stdout + result.stderr).split())
+    assert (user_lock.read_bytes() if user_lock.exists() else None) == user_lock_before
     assert "Preserved managed hook path:" in text and ".claude/settings.json" in text, text
