@@ -1046,7 +1046,7 @@ def test_recreated_root_names_the_receipt_and_the_remedy(
     assert f"the {where} {root} appears to have been recreated" in message
     assert "a container started from a rebuilt image" in message
     assert (
-        f"Preserve local skill edits and remove {receipt}, then run '{command}' "
+        f"Move locally edited files aside and remove {receipt}, then run '{command}' "
         "to write new receipts for this root." in message
     )
     assert "remove the invalid receipt file" not in message

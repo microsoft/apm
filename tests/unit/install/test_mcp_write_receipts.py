@@ -853,3 +853,77 @@ def test_symlinked_evidence_is_reported_on_a_lockless_install(
 
     assert _config(project).read_bytes() == before, "unusable evidence must not remove anything"
     assert [w for w in logger.warnings if "Kept every MCP entry APM no longer deploys" in w]
+
+
+# -- #5611: a recreated root (same path, scope and identity, another inode) ----
+
+
+def _recreate_root(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
+    """Report *root* at another inode, as a container started from a rebuilt image does."""
+    import os
+    import sys
+
+    if sys.platform == "win32":
+        pytest.skip("Windows receipts are not rebound")
+    real_stat, resolved = Path.stat, root.resolve()
+
+    def stat(self: Path, *args, **kwargs) -> os.stat_result:
+        result = real_stat(self, *args, **kwargs)
+        if self != resolved:
+            return result
+        fields = list(result)
+        fields[1] += 1  # st_ino
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(Path, "stat", stat)
+
+
+def test_a_recreated_root_rebinds_evidence_its_entries_prove(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_write(project, _Logger())
+    path = McpWriteReceipts.open(project, user_scope=False).path
+    recorded = json.loads(path.read_text())
+    _recreate_root(monkeypatch, project)
+
+    store = McpWriteReceipts.open_for_install(project, user_scope=False, logger=_Logger())
+    assert [write.name for write in store.writes.values()] == [SERVER]
+    store.save()
+
+    rebound = json.loads(path.read_text())
+    assert rebound["root_identity"] == [
+        recorded["root_identity"][0],
+        recorded["root_identity"][1] + 1,
+    ]
+    assert rebound["writes"] == recorded["writes"]
+    assert _servers(project) == {SERVER: ENTRY}
+
+
+@pytest.mark.parametrize("change", ["edited", "removed", "no-writes"])
+def test_a_recreated_root_without_entry_proof_is_refused_not_set_aside(
+    project: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    from apm_cli.install.mcp.write_receipts import McpRecreatedRootError
+
+    _install_write(project, _Logger())
+    path = McpWriteReceipts.open(project, user_scope=False).path
+    if change == "edited":
+        _write_entries(project, {SERVER: {**ENTRY, "args": ["--edited"]}})
+    elif change == "removed":
+        _write_entries(project, {})
+    else:
+        data = json.loads(path.read_text())
+        data["writes"] = []
+        path.write_text(json.dumps(data))
+    config, evidence = _config(project).read_bytes(), path.read_bytes()
+    _recreate_root(monkeypatch, project)
+
+    with pytest.raises(McpRecreatedRootError) as refused:
+        McpWriteReceipts.open_for_install(project, user_scope=False, logger=_Logger())
+
+    message = str(refused.value)
+    assert "appears to have been recreated" in message
+    assert f"remove {path}, then run 'apm install' to write new receipts" in message
+    assert _config(project).read_bytes() == config
+    assert path.read_bytes() == evidence
+    assert not path.with_name(path.name + ".superseded").exists()

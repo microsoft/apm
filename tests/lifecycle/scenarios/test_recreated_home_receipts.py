@@ -25,6 +25,8 @@ import pytest
 
 from tests.lifecycle import driver
 from tests.lifecycle.world import use_policy
+from tests.lifecycle.world.services import ORG
+from tests.utils.local_package import LocalPackageFactory
 
 pytestmark = [
     pytest.mark.e2e,
@@ -71,7 +73,7 @@ def _recreate_home(world) -> None:
 
 def _installed(world) -> tuple[dict, Path]:
     use_policy(world, "allow")
-    first = _install(world, world.packages["p-skill"].spec)
+    first = _install(world, world.packages["p-skill:git"].spec)
     assert first.returncode == 0, first.stdout + first.stderr
     receipt = _receipt(world)
     data = json.loads(receipt.read_text(encoding="utf-8"))
@@ -100,6 +102,7 @@ def test_recreated_home_with_untouched_files_keeps_working(lifecycle_world) -> N
     updated = driver.run(world, ["update", "--target", "copilot"], scope="user")
     assert updated.returncode == 0, _out(updated)
     assert "appears to have been recreated" not in _out(updated)
+    assert {k: Path(p).read_bytes() for k, p in rebound["destinations"].items()} == deployed
 
 
 @pytest.mark.parametrize("change", ["edited-file", "altered-receipt", "other-installation"])
@@ -131,8 +134,98 @@ def test_recreated_home_without_proof_is_refused_and_untouched(lifecycle_world, 
     assert _tree(world.home) == state
 
     if change == "edited-file":
-        # The remedy: keep the edit, remove the named receipt, rerun.
+        # The remedy: move the edit aside, remove the named receipt, rerun.
+        kept = world.root / "kept-edit.md"
+        edited.rename(kept)
         receipt.unlink()
         recovered = _install(world)
         assert recovered.returncode == 0, _out(recovered)
-        assert edited.read_bytes().endswith(b"\nlocal edit\n")
+        assert kept.read_bytes().endswith(b"\nlocal edit\n")
+        assert edited.is_file()
+
+
+def test_recreated_home_update_with_an_edited_file_is_refused(lifecycle_world) -> None:
+    """update -g that must redeploy (the tag moved upstream) refuses an unproven root."""
+    world = lifecycle_world
+    data, receipt = _installed(world)
+    _recreate_home(world)
+    edited = Path(next(iter(data["destinations"].values())))
+    edited.write_bytes(edited.read_bytes() + b"\nlocal edit\n")
+    source = Path(world.packages["p-skill"].spec)
+    skill = next(source.rglob("SKILL.md")).relative_to(source).as_posix()
+    tag = world.packages["p-skill:git"].spec.rsplit("#", 1)[1]
+    body = "---\nname: p-skill\ndescription: lifecycle skill.\n---\n\nmoved upstream\n"
+    world.services.publish_revision(f"{ORG}/p-skill", {skill: body}, tag=tag)
+    state = _tree(world.home)
+
+    refused = driver.run(world, ["update", "--yes", "--target", "copilot"], scope="user")
+
+    assert refused.returncode == 1, _out(refused)
+    assert str(receipt) in _out(refused)
+    assert "appears to have been recreated" in _out(refused)
+    assert _tree(world.home) == state
+
+
+# -- MCP write evidence (~/.apm/deployment-receipts/mcp) -------------------------
+_SERVER = "o-mcp-mcp"
+_DECLARATION = {
+    "name": _SERVER,
+    "registry": False,
+    "transport": "stdio",
+    "command": "apm-lifecycle-inert-server",
+    "args": ["--stdio"],
+}
+
+
+def _mcp_installed(world) -> tuple[Path, Path]:
+    """Deploy an approved stdio server at user scope; return (evidence, its config)."""
+    use_policy(world, "allow")
+    package = LocalPackageFactory(world.root / "owned").create(
+        "o-mcp", version="1.0.0", mcp_dependencies=[_DECLARATION]
+    )
+    spec = str(package.root)
+    for args in (["install", spec, "--target", "copilot"], ["approve", spec]):
+        step = driver.run(world, args, scope="user")
+        assert step.returncode == 0, _out(step)
+    deployed = _install(world)
+    assert deployed.returncode == 0, _out(deployed)
+    (evidence,) = world.apm_home.glob("deployment-receipts/mcp/*.json")
+    (config,) = {Path(w["config"]) for w in json.loads(evidence.read_text("utf-8"))["writes"]}
+    assert _SERVER in json.loads(config.read_text("utf-8"))["mcpServers"]
+    return evidence, config
+
+
+def test_recreated_home_with_proven_mcp_entries_keeps_working(lifecycle_world) -> None:
+    """Every recorded MCP entry still exactly APM's: install -g and update -g succeed."""
+    world = lifecycle_world
+    evidence, config = _mcp_installed(world)
+    entries = config.read_bytes()
+    _recreate_home(world)
+
+    again = _install(world)
+    assert again.returncode == 0, _out(again)
+    assert "Set aside MCP write evidence" not in _out(again)
+    assert json.loads(evidence.read_text("utf-8"))["root_identity"][1] == (world.home.stat().st_ino)
+    assert config.read_bytes() == entries
+    updated = driver.run(world, ["update", "--target", "copilot"], scope="user")
+    assert updated.returncode == 0, _out(updated)
+
+
+def test_recreated_home_with_an_edited_mcp_entry_is_refused(lifecycle_world) -> None:
+    """One edited MCP entry: exit 1 naming the server, HOME unchanged."""
+    world = lifecycle_world
+    evidence, config = _mcp_installed(world)
+    _recreate_home(world)
+    servers = json.loads(config.read_text("utf-8"))
+    servers["mcpServers"][_SERVER]["args"] = ["--edited"]
+    config.write_text(json.dumps(servers, indent=2) + "\n", "utf-8")
+    state = _tree(world.home)
+
+    refused = _install(world)
+
+    # The edited entry conflicts with the lock's recorded entry before any
+    # evidence is read: the install refuses, naming the server.
+    assert refused.returncode == 1, _out(refused)
+    assert f"MCP installation incomplete: {_SERVER}" in _out(refused)
+    assert _tree(world.home) == state
+    assert evidence.is_file()

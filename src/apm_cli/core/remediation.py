@@ -1168,7 +1168,7 @@ RECEIPT_ROOT_RECREATED = _entry(
     "receipt-root-recreated",
     "apm install",
     "write new receipts for this root",
-    before="preserve local skill edits and remove {receipt}",
+    before="move locally edited files aside and remove {receipt}",
 )
 DEPLOYMENT_OWNERS_INVALID = _entry(
     "deployment-owners-invalid",

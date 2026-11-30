@@ -43,6 +43,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from apm_cli.core.receipt_root import RecreatedRootError
 from apm_cli.utils.paths import portable_relpath
 
 _log = logging.getLogger(__name__)
@@ -62,6 +63,13 @@ def _ident(write: McpWrite) -> tuple[str, str, str]:
 
 class McpWriteEvidenceError(ValueError):
     """The MCP write evidence file is unreadable or bound to another installation."""
+
+
+class McpRecreatedRootError(McpWriteEvidenceError):
+    """This installation's evidence after its root was recreated, not proven by its entries.
+
+    It is never set aside as another installation's: the remedy names it (#5611).
+    """
 
 
 @dataclass(frozen=True)
@@ -195,9 +203,15 @@ class McpWriteReceipts:
             try:
                 data = json.loads(store.path.read_text(encoding="utf-8"))
                 if not session.binds(data):
-                    raise ValueError("it belongs to another checkout or installation")
+                    if not store._recreated_root_proven(data):
+                        raise _unbound(session, data, store.path)
+                    store._dirty = True  # rebind to the recreated root on save
                 for write in _parse_writes(data):
                     store.writes[_ident(write)] = write
+            except RecreatedRootError as exc:
+                raise McpRecreatedRootError(
+                    f"Invalid MCP write evidence at {store.path}: {exc}. {exc.remedy}"
+                ) from exc
             except (KeyError, TypeError, UnicodeError, ValueError) as exc:
                 raise McpWriteEvidenceError(
                     f"Invalid MCP write evidence at {store.path}: {exc}. The entries it lists "
@@ -220,6 +234,8 @@ class McpWriteReceipts:
         """
         try:
             return cls.open(project_root, user_scope=user_scope)
+        except McpRecreatedRootError:
+            raise
         except McpWriteEvidenceError:
             aside = _supersede_other_installation(project_root, user_scope=user_scope)
             if aside is None:
@@ -339,6 +355,35 @@ class McpWriteReceipts:
             and write.config == self._config(write.runtime)
             and self._fingerprint(write.runtime, write.key or "") == write.content_hash
         )
+
+    def _recreated_root_proven(self, data: Any) -> bool:
+        """Whether every recorded entry proves this installation's recreated root (#5611).
+
+        Only an inode change of the same root path, scope and installation
+        identity (checked by ``binds`` first) qualifies. Every record must be
+        usable, its config a singly linked regular file under the root with no
+        linked component, and its entry still exactly what APM wrote. Nothing
+        recorded proves nothing. Later writes keep their per-entry checks.
+        """
+        from apm_cli.core import deployment_ledger
+        from apm_cli.core.receipt_root import memoized_proof, proof_file_ok
+
+        session = self._session
+        if not deployment_ledger._ROOT_DEVICE_REBIND_SUPPORTED or not _same_installation(
+            session, data
+        ):
+            return False
+
+        def prove() -> bool:
+            writes = _parse_writes(data)
+            return bool(writes) and all(
+                write.usable
+                and proof_file_ok(session.root, Path(write.config or ""))
+                and self.proven(write)
+                for write in writes
+            )
+
+        return memoized_proof(session, data, "mcp-entries", prove)
 
     def mark_kept(self, write: McpWrite, *, untargeted: bool = False) -> McpWrite:
         kept = replace(write, kept=True, untargeted=untargeted)
@@ -724,6 +769,26 @@ def _note_unusable(project_root: Path, *, user_scope: bool, reason: str) -> None
         atomic_write_text(path, reason + "\n", new_file_mode=0o600, create_only=True)
     except (OSError, ValueError):
         _log.debug("Could not note unusable MCP write evidence", exc_info=True)
+
+
+def _same_installation(session: Any, data: Any) -> bool:
+    """Whether evidence *data* names this root path, scope and installation identity."""
+    return [data.get("version"), data.get("root"), data.get("scope"), data.get("installation")] == [
+        1,
+        session.root.as_posix(),
+        session.scope.value,
+        session._installation,
+    ]
+
+
+def _unbound(session: Any, data: Any, path: Path) -> ValueError:
+    """The refusal for evidence that does not bind: recreated root, or another installation."""
+    from apm_cli.core.receipt_root import unbound_receipt_error
+
+    error = unbound_receipt_error(session, data, path)
+    if isinstance(error, RecreatedRootError):
+        return error
+    return ValueError("it belongs to another checkout or installation")
 
 
 def _parse_writes(data: Any) -> list[McpWrite]:

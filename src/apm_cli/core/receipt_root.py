@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -45,35 +45,45 @@ def rebinds(session: Any, data: Mapping[str, Any]) -> bool:
         return True
     from apm_cli.core import deployment_ledger
 
-    identity = data["root_identity"]
-    if (
-        not deployment_ledger._ROOT_DEVICE_REBIND_SUPPORTED
-        or not isinstance(identity, list)
-        or len(identity) != 2
-        or identity[1] == session._root_stat().st_ino
-    ):
+    if not deployment_ledger._ROOT_DEVICE_REBIND_SUPPORTED:
         return False
-    return _memoized_proof(session, data)
+    return memoized_proof(session, data, "files", lambda: _recorded_files_hold(session, data))
 
 
-def _memoized_proof(session: Any, data: Mapping[str, Any]) -> bool:
-    """The file proof once per command for the same receipt bytes and root inode.
+def inode_changed(session: Any, data: Mapping[str, Any]) -> bool:
+    """Whether the already-matched receipt *data* records another root inode."""
+    identity = data["root_identity"]
+    return (
+        isinstance(identity, list)
+        and len(identity) == 2
+        and identity[1] != session._root_stat().st_ino
+    )
+
+
+def memoized_proof(
+    session: Any, data: Mapping[str, Any], kind: str, prove: Callable[[], bool]
+) -> bool:
+    """*prove* (a *kind* of proof) once per command for the same receipt bytes and root inode.
+
+    It runs only on an inode change.
 
     Several sessions of one command bind the same receipt; outside a command
-    there is no memo and the proof runs each time.
+    there is no memo and the proof runs each time. Any error proves nothing.
     """
     import hashlib
     import json
 
     from apm_cli.core.invocation_memo import invocation_memo
 
+    if not inode_changed(session, data):
+        return False
     memo = invocation_memo("recreated-root-proofs")
     digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode("utf-8")).hexdigest()
-    key = (session.root.as_posix(), session.scope.value, digest, session._root_stat().st_ino)
+    key = (kind, session.root.as_posix(), session.scope.value, digest, session._root_stat().st_ino)
     if memo is not None and key in memo:
         return memo[key]
     try:
-        proven = _recorded_files_hold(session, data)
+        proven = prove()
     except (OSError, ValueError, KeyError, TypeError, UnicodeError):
         proven = False
     if memo is not None:
@@ -81,12 +91,24 @@ def _memoized_proof(session: Any, data: Mapping[str, Any]) -> bool:
     return proven
 
 
+def proof_file_ok(root: Path, path: Path) -> bool:
+    """Whether *path* is a regular, singly linked file under *root* with no linked component."""
+    from apm_cli.utils.path_security import ensure_path_within, has_symlink_component
+
+    if not path.is_absolute():
+        return False
+    ensure_path_within(path, root)
+    if has_symlink_component(root, path):
+        return False
+    metadata = os.lstat(path)
+    return stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1
+
+
 def _recorded_files_hold(session: Any, data: Mapping[str, Any]) -> bool:
     """Whether every file the receipt records holds its recorded bytes under the root."""
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.core.deployment_state import LocatorKind
     from apm_cli.core.receipt_history import is_canonical_bundle_hash
-    from apm_cli.utils.path_security import ensure_path_within, has_symlink_component
 
     records = DeploymentLedgerCodec.from_rows(data["records"]).records
     destinations = data["destinations"]
@@ -103,30 +125,63 @@ def _recorded_files_hold(session: Any, data: Mapping[str, Any]) -> bool:
             or not DeploymentLedgerCodec.locator_in_scope(record.locator, session.scope.value)
             or not is_canonical_bundle_hash(record.content_hash)
             or not isinstance(physical, str)
-            or not Path(physical).is_absolute()
+            or not proof_file_ok(root, Path(physical))
         ):
             return False
-        path = Path(physical)
-        ensure_path_within(path, root)
-        if has_symlink_component(root, path) or not stat.S_ISREG(os.lstat(path).st_mode):
-            return False
-        checked.append((path, record.content_hash))
+        checked.append((Path(physical), record.content_hash))
     return all(recorded_bytes_hash(path) == expected for path, expected in checked)
 
 
+_CHUNK = 1024 * 1024
+
+
 def recorded_bytes_hash(path: Path) -> str:
-    """The content hash of the regular file at *path*, read without following a link."""
-    from apm_cli.utils.content_hash import content_hash_of_bytes
+    """The content hash of the regular file at *path*, read without following a link.
+
+    Equal to :func:`apm_cli.utils.content_hash.compute_file_hash`, computed in
+    1 MiB chunks: text (valid UTF-8 without NUL) hashes with CRLF as LF,
+    anything else hashes raw.
+    """
+    import codecs
+    import hashlib
 
     descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     with os.fdopen(descriptor, "rb") as handle:
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-            raise ValueError("not a regular file")
-        return content_hash_of_bytes(handle.read())
+        metadata = os.fstat(handle.fileno())
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+            raise ValueError("not a singly linked regular file")
+        raw, text = hashlib.sha256(), hashlib.sha256()
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        is_text, carry = True, b""
+        while chunk := handle.read(_CHUNK):
+            raw.update(chunk)
+            if not is_text:
+                continue
+            if b"\x00" in chunk:
+                is_text = False
+                continue
+            try:
+                decoder.decode(chunk)
+            except UnicodeDecodeError:
+                is_text = False
+                continue
+            pending = carry + chunk
+            carry = b"\r" if pending.endswith(b"\r") else b""
+            text.update((pending[:-1] if carry else pending).replace(b"\r\n", b"\n"))
+        if is_text:
+            try:
+                decoder.decode(b"", final=True)
+            except UnicodeDecodeError:
+                is_text = False
+        if is_text:
+            text.update(carry)
+        return f"sha256:{(text if is_text else raw).hexdigest()}"
 
 
-def unbound_receipt_error(session: Any, data: Mapping[str, Any]) -> ValueError:
-    """The error for receipt *data* that :meth:`binds` rejected in *session*."""
+def unbound_receipt_error(
+    session: Any, data: Mapping[str, Any], receipt: Path | None = None
+) -> ValueError:
+    """The error for receipt *data* (at *receipt*, default the session's) that did not bind."""
     identity = data.get("root_identity")
     root, scope = session.root, session.scope.value
     recreated = (
@@ -139,7 +194,7 @@ def unbound_receipt_error(session: Any, data: Mapping[str, Any]) -> ValueError:
     if not recreated:
         return ValueError("installation binding does not match")
     where = "home directory" if scope == "user" else "project root"
-    remedy = RECEIPT_ROOT_RECREATED.bind(receipt=session.state_path)
+    remedy = RECEIPT_ROOT_RECREATED.bind(receipt=receipt or session.state_path)
     if scope == "user":
         remedy = remedy.with_command(f"{remedy.command} -g")
     return RecreatedRootError(
