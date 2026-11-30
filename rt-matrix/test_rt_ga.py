@@ -789,3 +789,55 @@ def test_GA_same_host_rename_installs(tmp_path, host_key, status):
     assert rows and all(r.get("resolved_commit") == s.shas[repo]["v1"] for r in rows), rows
     assert all("renamed" not in str(r.get("repo_url")) for r in rows), f"lock identity moved to the renamed path: {rows}"
     assert not res.leaked()
+
+
+# ---------------- QL 20:5x: #5606 host canonicalisation on lock load (mixed-case hosts), D1 + REUSE
+
+MC = {
+    "ghe_cloud": ("ghe-org/rules", "Acme.GHE.com/ghe-org/rules", {}),
+    "ghes": ("ghes-org/rules", "GHES.Example.com/ghes-org/rules", {"GITHUB_HOST": "ghes.example.com"}),
+    "gitlab": ("grp/rules", "GitLab.com/grp/rules", {}),
+}
+
+
+@pytest.mark.parametrize("op", ["install_locked", "update"])
+@pytest.mark.parametrize("kind", ["file", "package"])
+@pytest.mark.parametrize("host_key", list(MC))
+def test_GA_mixed_case_host_lock_under_throttle(tmp_path, host_key, kind, op):
+    """A dependency declared with a mixed-case host is locked, then resolved again under a 429.
+    D1: exit 0 with resolved_commit (same logical row, no duplicate row for the case variant) or non-zero with the
+    lock unchanged; never a null row. REUSE: paired no-throttle control of the same command."""
+    repo, dep_base, env = MC[host_key]
+    dep = dep_base + "/instructions/x.instructions.md" if kind == "file" else dep_base
+
+    def world(root):
+        w = Scenario(root, [Repo(repo, FILES)])
+        w.manifest([dep])
+        return w
+
+    base_kw = dict(tokens=True, auth_ok=False, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, env_extra=env)
+    if host_key == "gitlab":
+        base_kw["gitlab_hosts"] = ("gitlab.com",)
+    fault = dict(base_kw, **({"gitlab_mode": "429"} if host_key == "gitlab" else {"default_mode": "429"}))
+    args = ["update", "--yes"] if op == "update" else INSTALL
+    ctrl = world(tmp_path / "ctrl")
+    assert ctrl.run(INSTALL, **base_kw).rc == 0
+    ctrl.run(args, **base_kw)  # paired no-throttle control
+    s = world(tmp_path / "thr")
+    first = s.run(INSTALL, **base_kw)
+    if first.rc != 0:
+        pytest.skip("LIMITATION: could not seed the lock: " + first.out[-300:].replace("\n", " "))
+    before = first.lock_text
+    rows0 = [r for r in first.rows() if r.get("repo_url")]
+    res = s.run(args, **fault)
+    rows = [r for r in res.rows() if r.get("repo_url")]
+    print("EVIDENCE " + json.dumps({"cell": f"GAmc-{host_key}-{kind}-{op}", "exit": res.rc,
+          "seed_rows": [(r.get("repo_url"), r.get("host"), r.get("resolved_commit")) for r in rows0],
+          "rows": [(r.get("repo_url"), r.get("host"), r.get("resolved_commit")) for r in rows]}))
+    assert not res.remote_null_rows(), "row without resolved_commit"
+    if res.rc == 0:
+        assert len(rows) == len(rows0), f"row count changed {len(rows0)} -> {len(rows)} (case-variant duplicate?)"
+        assert all(r.get("resolved_commit") == s.shas[repo]["v1"] for r in rows)
+    else:
+        assert res.lock_text == before, "lock changed on a failed run"
+    assert not res.leaked()
