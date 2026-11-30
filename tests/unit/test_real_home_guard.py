@@ -369,3 +369,90 @@ def test_an_adapter_config_outside_home_is_watched(pytester, tmp_path, monkeypat
     result.assert_outcomes(passed=1)
     assert result.ret == 1, _output(result)
     assert f"{config} (changed)" in result.stdout.str(), _output(result)
+
+
+@pytest.mark.parametrize(
+    ("deploy_dir", "body", "named"),
+    [
+        (
+            ".kiro/steering",
+            """
+            def test_leaks():
+                (HOME / ".kiro" / "steering" / "leaked.md").write_text("x", encoding="ascii")
+            """,
+            "~/.kiro/steering/leaked.md (created)",
+        ),
+        (
+            ".codeium/windsurf/workflows",
+            """
+            def test_leaks():
+                flow = HOME / ".codeium" / "windsurf" / "workflows" / "mine.md"
+                flow.write_text("mine-v2-longer\\n", encoding="ascii")
+            """,
+            "~/.codeium/windsurf/workflows/mine.md (changed)",
+        ),
+    ],
+    ids=["kiro-steering-created", "windsurf-workflow-rewritten"],
+)
+def test_a_target_deploy_dir_from_known_targets_is_watched(
+    pytester, tmp_path, deploy_dir, body, named
+) -> None:
+    """Deploy dirs come from every target's primitive subdirs, not a hand list."""
+    home = _fake_home(tmp_path)
+    (home / deploy_dir).mkdir(parents=True)
+    (home / deploy_dir / "mine.md").write_text("mine-v1\n", encoding="ascii")
+
+    result = _run_inner(pytester, home, body)
+
+    result.assert_outcomes(passed=1)
+    assert result.ret == 1, _output(result)
+    assert named in result.stdout.str(), _output(result)
+
+
+def test_a_bad_registry_url_does_not_drop_adapter_configs(pytester, tmp_path, monkeypatch) -> None:
+    """MCP_REGISTRY_URL=not-a-url must not stop the guard watching ~/.kiro/settings/mcp.json."""
+    home = _fake_home(tmp_path)
+    monkeypatch.setenv("MCP_REGISTRY_URL", "not-a-url")
+
+    result = _run_inner(
+        pytester,
+        home,
+        """
+        def test_leaks():
+            path = HOME / ".kiro" / "settings" / "mcp.json"
+            path.write_text('{"mcpServers": {"x": {}}}', encoding="ascii")
+        """,
+    )
+
+    result.assert_outcomes(passed=1)
+    assert result.ret == 1, _output(result)
+    assert "~/.kiro/settings/mcp.json (changed)" in result.stdout.str(), _output(result)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="JetBrains has no legacy path on Windows")
+def test_the_jetbrains_legacy_config_is_watched(pytester, tmp_path, monkeypatch) -> None:
+    """Migration still rewrites the legacy JetBrains mcp.json, so it is watched too."""
+    home = _fake_home(tmp_path)
+    if sys.platform == "darwin":
+        legacy = home / "Library" / "Application Support"
+        shown = "~/Library/Application Support/github-copilot/intellij/mcp.json"
+    else:
+        legacy = tmp_path / "outside-home-data"
+        monkeypatch.setenv("XDG_DATA_HOME", str(legacy))
+        shown = str(legacy / "github-copilot" / "intellij" / "mcp.json")
+    config = legacy / "github-copilot" / "intellij" / "mcp.json"
+    config.parent.mkdir(parents=True)
+    config.write_text('{"servers": {}}\n', encoding="ascii")
+
+    result = _run_inner(
+        pytester,
+        home,
+        f"""
+        def test_leaks():
+            Path({str(config)!r}).write_text('{{"servers": {{"x": {{}}}}}}', encoding="ascii")
+        """,
+    )
+
+    result.assert_outcomes(passed=1)
+    assert result.ret == 1, _output(result)
+    assert f"{shown} (changed)" in result.stdout.str(), _output(result)

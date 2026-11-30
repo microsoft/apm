@@ -65,6 +65,24 @@ DEPLOY_DIRS = frozenset(
     }
 )
 
+
+def deploy_dir_names() -> frozenset[str]:
+    """DEPLOY_DIRS plus the first subdir of every target's primitive (one owner).
+
+    Kiro's ``steering`` and Windsurf's ``workflows`` come from
+    ``KNOWN_TARGETS``, so a new target's deploy dir is watched without an edit.
+    """
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    names = set(DEPLOY_DIRS)
+    for profile in KNOWN_TARGETS.values():
+        overrides = profile.user_primitive_overrides or {}
+        for mapping in (*profile.primitives.values(), *overrides.values()):
+            if mapping.subdir:
+                names.add(mapping.subdir.split("/")[0])
+    return frozenset(names)
+
+
 # Files and deploy dirs watched under one root only: ~/.apm/config.json is APM's own
 # config (apm_cli.config CONFIG_FILE), while ~/.copilot/config.json is CLI state.
 _ROOT_CONFIG_FILES = {".apm": frozenset({"config.json"})}
@@ -94,13 +112,27 @@ def harness_dirs() -> tuple[str, ...]:
 _STATE_FILE_SECTIONS = {".claude.json": "mcpServers"}
 
 
+def _watch_key(path: Path, scratch: Path) -> str | None:
+    """*path* home-relative when below the scratch HOME, absolute when outside it."""
+    if not path.is_absolute():
+        return None
+    for base in (scratch, scratch.resolve()):  # some adapters return a realpath
+        if path.is_relative_to(base):
+            relative = path.relative_to(base).as_posix()
+            return None if relative.startswith("project/") else relative  # project fallback
+    return str(path)
+
+
 def adapter_config_paths() -> tuple[str, ...]:
-    """User-scope MCP config path of every client adapter (one owner).
+    """User-scope MCP config paths of every client adapter (one owner).
 
     Resolved against a throwaway HOME, so nothing real is touched and the paths
-    follow each adapter's own ``peek_config_path``. A path below that HOME is
-    returned home-relative; one an adapter roots outside it (``$XDG_CONFIG_HOME``,
+    follow each adapter's own ``peek_config_path`` (and ``get_legacy_config_path``,
+    which migration still rewrites). A path below that HOME is returned
+    home-relative; one an adapter roots outside it (``$XDG_CONFIG_HOME``,
     ``%LOCALAPPDATA%``) is real wherever HOME points, so it is returned absolute.
+    ``MCP_REGISTRY_*`` is cleared meanwhile: a bad registry URL must not make an
+    adapter fail to construct and silently drop its paths from the watch.
     """
     import shutil
     import tempfile
@@ -108,7 +140,10 @@ def adapter_config_paths() -> tuple[str, ...]:
     from apm_cli.factory import ClientFactory
 
     scratch = Path(tempfile.mkdtemp(prefix="apm-guard-home-"))
-    saved = {key: os.environ.get(key) for key in ("HOME", "USERPROFILE")}
+    keys = ("HOME", "USERPROFILE", *(k for k in os.environ if k.startswith("MCP_REGISTRY")))
+    saved = {key: os.environ.get(key) for key in keys}
+    for key in keys:
+        os.environ.pop(key, None)
     os.environ["HOME"] = str(scratch)
     if os.name == "nt":
         os.environ["USERPROFILE"] = str(scratch)
@@ -119,19 +154,16 @@ def adapter_config_paths() -> tuple[str, ...]:
                 adapter = ClientFactory.create_client(
                     client, project_root=scratch / "project", user_scope=True
                 )
-                path = Path(adapter.peek_config_path() or "")
+                found = [adapter.peek_config_path()]
+                legacy = getattr(adapter, "get_legacy_config_path", None)
+                if callable(legacy):
+                    found.append(legacy())
             except Exception:  # an adapter that cannot resolve here has no user file
                 continue
-            if not path.is_absolute():
-                continue
-            for base in (scratch, scratch.resolve()):  # some adapters return a realpath
-                if path.is_relative_to(base):
-                    relative = path.relative_to(base).as_posix()
-                    if not relative.startswith("project/"):  # a project-scope fallback
-                        paths.add(relative)
-                    break
-            else:
-                paths.add(str(path))
+            for value in found:
+                key = _watch_key(Path(value), scratch) if value else None
+                if key is not None:
+                    paths.add(key)
     finally:
         for key, value in saved.items():
             if value is None:
@@ -266,7 +298,7 @@ def take_snapshot(home: Path, dirs: Iterable[str], config_paths: Iterable[str] =
             snapshot[relative] = ("unreadable",)
             continue
         config_files = CONFIG_FILES | _ROOT_CONFIG_FILES.get(relative, frozenset())
-        deploy_dirs = DEPLOY_DIRS | _ROOT_DEPLOY_DIRS.get(relative, frozenset())
+        deploy_dirs = deploy_dir_names() | _ROOT_DEPLOY_DIRS.get(relative, frozenset())
         for entry in entries:
             name = f"{relative}/{entry.name}"
             if name in snapshot:
