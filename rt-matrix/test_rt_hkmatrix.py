@@ -32,7 +32,7 @@ def _bundle_phase(w: World):
 
     bundle, steps = make_bundle(w)
     if bundle is None:
-        pytest.skip(f"N/A: bundle build failed: {[(s.rc, s.text[-160:]) for s in steps]}")
+        pytest.skip(f"N/A: bundle build failed: {[(s.rc, s.text[-400:]) for s in steps]}")
     return w.apm("install", str(bundle), *w.flag)
 
 

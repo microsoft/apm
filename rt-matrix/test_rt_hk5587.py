@@ -60,7 +60,7 @@ def _phase(w: World, phase: str):
           scripts=("hooks/scripts/bundlehook.py",))
     bundle, steps = make_bundle(w)
     if bundle is None:
-        pytest.skip(f"N/A: bundle build failed: {[(st.rc, st.text[-160:]) for st in steps]}")
+        pytest.skip(f"N/A: bundle build failed: {[(st.rc, st.text[-400:]) for st in steps]}")
     inst = w.apm("install", str(bundle), *w.flag)
     where = sorted({h for t in ("claude", "copilot", "cursor", "codex", "gemini", "antigravity")
                     for h in w.tree_has(t, "bundlehook.py")})

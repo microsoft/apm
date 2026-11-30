@@ -76,7 +76,7 @@ def _run_phase(w: World, phase: str):
 
         b, steps = make_bundle(w, targets=",".join(w.targets))
         if b is None:
-            pytest.skip(f"N/A: bundle build failed: {[(s.rc, s.text[-160:]) for s in steps]}")
+            pytest.skip(f"N/A: bundle build failed: {[(s.rc, s.text[-400:]) for s in steps]}")
         return w.apm("install", str(b))
     if phase == "reinstall":
         w.pkg(V1 + ["python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pkga.py --v2"], version="1.1.0")

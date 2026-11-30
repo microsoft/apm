@@ -282,20 +282,27 @@ def tree_bytes_home(w: "World") -> dict[str, bytes]:
 
 
 def make_bundle(w: "World", targets: str = "claude"):
-    """Build a real APM bundle of pkga: a producer PROJECT depends on pkga, installs it, then packs.
+    """Build a real APM bundle of pkga by packing the package itself.
 
-    `apm pack` bundles a project's installed dependencies (a bare package packs nothing). Returns
-    (bundle_path or None, [step results]) so a cell can log every step and mark N/A on a failed setup.
+    The packer refuses LOCAL dependencies ("development only"), but packs a project's own primitives
+    (root hooks/, .apm/). So pkga becomes the packed project: license + targets, then
+    `apm pack --format apm --archive`, falling back to the default format. Returns (bundle or None,
+    [step results]) so a cell can log every step and mark N/A on a failed setup.
     """
-    prod = w.iso.work_root / "producer"
-    prod.mkdir(exist_ok=True)
-    (prod / "apm.yml").write_text(
-        f"name: producer\nversion: 1.0.0\nlicense: MIT\ntargets: [{targets}]\n"
-        f"dependencies:\n  apm:\n    - {json.dumps(str(w.pkgdir))}\n")
-    steps = [w.apm("install", "--no-policy", cwd=prod)]
-    out = w.iso.work_root / "bundle-out"
-    if steps[-1].rc == 0:
-        steps.append(w.apm("pack", "--format", "apm", "--archive", "--output", str(out), cwd=prod))
-    found = sorted(p for p in out.rglob("*") if p.is_file() and p.suffix in (".zip", ".gz", ".tgz")) \
-        if out.is_dir() else []
-    return (found[0] if found else None), steps
+    m = w.pkgdir / "apm.yml"
+    text = m.read_text()
+    if "license:" not in text:
+        text += "license: MIT\n"
+    if "targets:" not in text:
+        text += f"targets: [{targets}]\n"
+    m.write_text(text)
+    steps = []
+    for n, args in enumerate((["--format", "apm", "--archive"], ["--archive"], [])):
+        out = w.iso.work_root / f"bundle-out-{n}"
+        steps.append(w.apm("pack", *args, "--output", str(out), cwd=w.pkgdir))
+        found = sorted(p for p in out.rglob("*") if p.is_file() and p.suffix in (".zip", ".gz", ".tgz")) \
+            if out.is_dir() else []
+        dirs = sorted(p for p in out.iterdir() if p.is_dir()) if out.is_dir() else []
+        if steps[-1].rc == 0 and (found or dirs):
+            return (found or dirs)[0], steps
+    return None, steps
