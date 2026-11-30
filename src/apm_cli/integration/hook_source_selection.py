@@ -33,6 +33,7 @@ from apm_cli.integration.hook_script_operands import (
     AmbiguousCommand,
     is_rooted_outside,
     outside_script_path,
+    strip_comments,
 )
 from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.diagnostics import printable_ascii_text
@@ -184,25 +185,29 @@ def _root_relative_escape(word: str) -> bool:
 
 def _refusal(command: str, package_path: Path, hook_file_dir: Path | None) -> ScriptRefusal | None:
     """Decide *command* without memoization (see :func:`refused_hook_script`)."""
-    command = normalize_quoted_plugin_root(command)
-    plugin_refs = list(iter_plugin_root_paths(command))
-    for match in plugin_refs:
+    command = strip_comments(normalize_quoted_plugin_root(command))
+    existing: list[tuple[int, int, str]] = []
+    for match in iter_plugin_root_paths(command):
         try:
-            resolve_plugin_root_hook_script(package_path, plugin_root_relative_path(match.group(1)))
+            source = resolve_plugin_root_hook_script(
+                package_path, plugin_root_relative_path(match.group(1))
+            )
         except PathTraversalError:
             return ScriptRefusal(match.group(0))
-    remainder = splice_references(
-        command, [(*match.span(), CONTAINED_REFERENCE) for match in plugin_refs]
-    )
-    relative_refs = list(iter_relative_script_paths(remainder))
-    for match in relative_refs:
+        if source.is_file():
+            existing.append((*match.span(), CONTAINED_REFERENCE))
+    for match in iter_relative_script_paths(command):
         rel_path = match.group(1)[2:].replace("\\", "/")
-        if resolve_relative_hook_script(package_path, hook_file_dir, rel_path) is None:
+        source = resolve_relative_hook_script(package_path, hook_file_dir, rel_path)
+        if source is None:
             return ScriptRefusal(match.group(1))
-    # Contained references are script paths each target renders under its own policy.
-    remainder = splice_references(
-        remainder, [(*match.span(1), CONTAINED_REFERENCE) for match in relative_refs]
-    )
+        if source.is_file() and not any(
+            start <= match.start(1) < end for start, end, _ in existing
+        ):
+            existing.append((*match.span(1), CONTAINED_REFERENCE))
+    # An existing contained file is a script path each target renders under its own
+    # policy; anything else stays in place for the fail-closed parser to read.
+    remainder = splice_references(command, existing)
 
     def outside(word: str) -> bool:
         if word == CONTAINED_REFERENCE:

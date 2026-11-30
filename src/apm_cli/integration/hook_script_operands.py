@@ -43,6 +43,7 @@ _INTERPRETER = re.compile(
     r"(?:bash|bun|deno|node|nodejs|perl|powershell|pwsh|python|ruby|sh|tsx|ts-node|zsh)[0-9.]*"
 )
 _VERSION_SUFFIX = re.compile(r"[0-9.]+$")
+_RUNNERS = frozenset(("deno", "bun"))  # interpreters with a ``run`` subcommand
 _SCRIPT_SUFFIXES = frozenset(
     (".bash", ".bat", ".cjs", ".cmd", ".js", ".mjs", ".pl", ".ps1", ".py", ".rb", ".sh", ".ts")
 )
@@ -65,7 +66,6 @@ class _Options:
     inline: frozenset[str] = frozenset()  # the value is a command to check
     no_script: frozenset[str] = frozenset()  # the program runs no script file
     unverifiable: frozenset[str] = frozenset()  # the value hides the command (env -S)
-    subcommands: frozenset[str] = frozenset()
     positional: int = 0  # wrappers: words before the program (timeout DURATION)
     caseless: bool = False
     assignments: bool = False
@@ -77,7 +77,8 @@ _INTERPRETERS = {
         values=_set("-executionpolicy", "-ep", "-ex", "-workingdirectory", "-wd", "-windowstyle")
         | _set("-version", "-configurationname", "-outputformat", "-inputformat"),
         script_operand=_set("-file", "-f"),
-        inline=_set("-command", "-c", "-encodedcommand", "-e", "-ec"),
+        inline=_set("-command", "-c"),
+        unverifiable=_set("-encodedcommand", "-enc", "-ec", "-e"),
         caseless=True,
     ),
     "python": _Options(
@@ -87,7 +88,6 @@ _INTERPRETERS = {
         values=_set("--input-type", "--title", "--inspect-port", "--conditions", "-C"),
         scripts=_set("-r", "--require", "--import", "--loader", "--experimental-loader"),
         no_script=_set("-e", "--eval", "-p", "--print"),
-        subcommands=_set("run"),
     ),
     "ruby": _Options(
         values=_set("-C", "-E"),
@@ -188,7 +188,7 @@ def _ampersand(command: str, index: int) -> str:
         return "list"
     before = command[index - 1] if index else ""
     after = command[index + 1 : index + 2]
-    if before in "<>" or after == ">":
+    if (before and before in "<>") or after == ">":
         return "redirect"
     if before == "|":
         return "pipe"
@@ -248,6 +248,32 @@ def _segments(command: str) -> list[str]:
     return segments
 
 
+def strip_comments(command: str) -> str:
+    """Drop unquoted ``#`` comments (a ``#`` starting a word, to the end of its line)."""
+    kept: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(command):
+        char = command[index]
+        if char == "\\" and quote != "'":
+            kept.append(command[index : index + 2])
+            index += 2
+            continue
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and (not kept or kept[-1][-1:].isspace()):
+            ends = [
+                end for end in (command.find("\n", index), command.find("\r", index)) if end >= 0
+            ]
+            index = min(ends, default=len(command))
+            continue
+        kept.append(char)
+        index += 1
+    return "".join(kept)
+
+
 def _words(segment: str) -> list[str]:
     """Return shell words with quotes removed and backslashes kept (Windows paths)."""
     lexer = shlex.shlex(segment, posix=True)
@@ -263,6 +289,33 @@ def _option_name(word: str, grammar: _Options) -> str:
     return option.lower() if grammar.caseless else option
 
 
+_KINDS = ("no_script", "unverifiable", "inline", "script_operand", "scripts", "values")
+_SHORT_CLUSTER = re.compile(r"-[A-Za-z]")
+
+
+def _kind(grammar: _Options, option: str) -> str | None:
+    """Return what *option* does in *grammar*, or ``None`` for a plain flag."""
+    return next((kind for kind in _KINDS if option in getattr(grammar, kind)), None)
+
+
+def _short_cluster(
+    grammar: _Options, word: str, wrapper: str
+) -> tuple[str, str | None, str | None]:
+    """Read ``-ec`` or ``-r/opt/x.js``: return (option, kind, attached value)."""
+    for position, letter in enumerate(word[1:], start=1):
+        option = "-" + letter
+        kind = _kind(grammar, option)
+        if kind is None:
+            if wrapper and option not in grammar.flags:
+                raise AmbiguousCommand(f"unknown {wrapper} option {word}")
+            continue
+        rest = word[position + 1 :]
+        if kind in ("no_script", "unverifiable", "inline"):
+            return option, kind, None
+        return option, kind, rest or None
+    return word, None, None
+
+
 def _scan(
     grammar: _Options, words: list[str], outside: OutsideCheck, *, wrapper: str = ""
 ) -> tuple[int, str | None, bool]:
@@ -270,41 +323,41 @@ def _scan(
     index = 0
     while index < len(words):
         word = words[index]
-        option = _option_name(word, grammar)
-        attached = word.startswith("--") and "=" in word
-        value = (
-            word.split("=", 1)[1]
-            if attached
-            else (words[index + 1] if index + 1 < len(words) else "")
-        )
-        step = 1 if attached else 2
-        if option in grammar.no_script:
-            return len(words), None, True
-        if option in grammar.unverifiable:
-            raise AmbiguousCommand(f"{wrapper or 'option'} {option}")
-        if word[:2] in grammar.scripts and len(word) > 2 and not word.startswith("--"):
-            if outside(word[2:]):
-                return len(words), word[2:], True
+        if grammar.assignments and "=" in word and not word.startswith("-"):
             index += 1
             continue
-        if option in grammar.inline:
-            return len(words), outside_script_path(value, outside) if value else None, True
-        if option in grammar.script_operand:
-            return len(words), value if value and outside(value) else None, True
-        if option in grammar.scripts:
-            if value and outside(value):
-                return len(words), value, True
-            index += step
-        elif option in grammar.values:
-            index += step
-        elif grammar.assignments and "=" in word and not word.startswith("-"):
+        if word == "--":
             index += 1
-        elif word.startswith(("-", "+")) and len(word) > 1:
-            if wrapper and option not in grammar.flags and not word[1:].isdigit():
-                raise AmbiguousCommand(f"unknown {wrapper} option {word}")
-            index += 1
-        else:
+            while grammar.assignments and index < len(words) and "=" in words[index]:
+                index += 1
             return index, None, False
+        if not word.startswith(("-", "+")) or len(word) == 1:
+            return index, None, False
+        option, attached = _option_name(word, grammar), None
+        if word.startswith("--") and "=" in word:
+            attached = word.split("=", 1)[1]
+        kind = _kind(grammar, option)
+        if kind is None and not grammar.caseless and _SHORT_CLUSTER.match(word) and len(word) > 2:
+            option, kind, attached = _short_cluster(grammar, word, wrapper)
+        value = attached if attached is not None else (words[index + 1 : index + 2] or [""])[0]
+        step = 1 if attached is not None else 2
+        if kind == "no_script":
+            return len(words), None, True
+        if kind == "unverifiable":
+            raise AmbiguousCommand(f"{wrapper or 'option'} {option}")
+        if kind == "inline":
+            return len(words), outside_script_path(value, outside) if value else None, True
+        if kind == "script_operand":
+            return len(words), value if value and outside(value) else None, True
+        if kind == "scripts" and value and outside(value):
+            return len(words), value, True
+        if kind in ("scripts", "values"):
+            index += step
+            continue
+        if wrapper and option not in grammar.flags and not word[1:].isdigit():
+            if not _SHORT_CLUSTER.match(word) or len(word) == 2:
+                raise AmbiguousCommand(f"unknown {wrapper} option {word}")
+        index += 1
     return index, None, False
 
 
@@ -352,7 +405,7 @@ def _segment_script(segment: str, outside: OutsideCheck) -> str | None:
         index, script, decided = _scan(grammar, rest, outside)
         if decided:
             return script
-        if index < len(rest) and rest[index] in grammar.subcommands:
+        if index < len(rest) and rest[index] == "run" and _VERSION_SUFFIX.sub("", name) in _RUNNERS:
             index += 1 + _scan(grammar, rest[index + 1 :], outside)[0]
         return rest[index] if index < len(rest) and outside(rest[index]) else None
     suffix = PurePosixPath(program.replace("\\", "/")).suffix.lower()
