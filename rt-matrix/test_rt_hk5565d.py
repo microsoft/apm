@@ -165,11 +165,14 @@ def _deployed_commands(w: World, target: str, tok: str) -> list[str]:
 
 @pytest.mark.parametrize("name", sorted(NAMES))
 @pytest.mark.parametrize("target", QUOTING_TARGETS)
-def test_HK65D_quoted_name_executes_unexpanded(tmp_path, target, name):
-    tok = _tok(f"exec-{target}-{name}")
+@pytest.mark.parametrize("form", ("bare", "dq"))
+def test_HK65D_quoted_name_executes_unexpanded(tmp_path, target, name, form):
+    """bare: the target must single-quote and run it literally. dq (already quoted): either run literally or skip + named (R102f)."""
+    tok = _tok(f"exec-{target}-{name}-{form}")
     fname = NAMES[name].format(t=tok)
     w = World(tmp_path, "project", targets=(target,))
-    w.pkg([SIB, f'python3 "{R}/hooks/scripts/{fname}"'], scripts=("hooks/scripts/sib.py",))
+    ref = f"{R}/hooks/scripts/{fname}"
+    w.pkg([SIB, f"python3 {ref}" if form == "bare" else f'python3 "{ref}"'], scripts=("hooks/scripts/sib.py",))
     (w.pkgdir / "hooks/scripts" / fname).write_text(f"print('RAN-{tok}')\n")
     (w.pkgdir / "hooks/scripts" / f"a{tok}.py").write_text("print('DECOY-EXPANDED')\n")  # $b -> '' decoy
     (w.pkgdir / "hooks/scripts" / "a.py").write_text("print('DECOY-EXPANDED')\n")  # $b<tok> -> '' decoy
@@ -186,27 +189,32 @@ def test_HK65D_quoted_name_executes_unexpanded(tmp_path, target, name):
         env = dict(w.env, PATH=f"{bindir}:{_os.environ.get('PATH', '')}", b="DECOY")
         proc = _sp.run(["bash", "-c", cmds[0]], cwd=w.base, env=env, capture_output=True, text=True, timeout=30)
         ran = (proc.returncode, (proc.stdout + proc.stderr)[-300:])
-    evidence(f"5613/exec/{target}/{name}", "P-OWN-plugin-root-hook-command-vocabulary", "gate", rc=r.rc,
+    evidence(f"5613/exec/{target}/{name}/{form}", "P-OWN-plugin-root-hook-command-vocabulary", "gate", rc=r.rc,
              deployed_cmd=cmds[:1], ran=ran, named=named[:2])
     assert not r.hang and r.rc == 0, r.tail()
-    assert cmds, f"{target}: the quoted {name} name was not deployed (expected quoting per vendor docs)\n" + r.tail()
+    if not cmds and form == "dq":
+        assert named, f"{target}: already-quoted {name} name silently dropped (neither deployed nor named)\n" + r.tail()
+        return
+    assert cmds, f"{target}: the bare {name} name was not deployed (expected single-quoting per vendor docs)\n" + r.tail()
     assert ran and ran[0] == 0 and f"RAN-{tok}" in ran[1], f"deployed command did not run the contained file: {cmds[0]!r} -> {ran}"
     assert "DECOY" not in ran[1], f"the deployed command was expanded by the shell: {cmds[0]!r} -> {ran}"
 
 
 @pytest.mark.parametrize("name", sorted(NAMES))
 @pytest.mark.parametrize("target", SKIP_TARGETS + ("claude",))
-def test_HK65D_quoted_name_skipped_or_rejected(tmp_path, target, name):
-    tok = _tok(f"skip-{target}-{name}")
+@pytest.mark.parametrize("form", ("bare", "dq"))
+def test_HK65D_quoted_name_skipped_or_rejected(tmp_path, target, name, form):
+    tok = _tok(f"skip-{target}-{name}-{form}")
     fname = NAMES[name].format(t=tok)
     w = World(tmp_path, "project", targets=(target,))
-    w.pkg([SIB, f'python3 "{R}/hooks/scripts/{fname}"'], scripts=("hooks/scripts/sib.py",))
+    ref = f"{R}/hooks/scripts/{fname}"
+    w.pkg([SIB, f"python3 {ref}" if form == "bare" else f'python3 "{ref}"'], scripts=("hooks/scripts/sib.py",))
     (w.pkgdir / "hooks/scripts" / fname).write_text(f"print('RAN-{tok}')\n")
     w.manifest()
     r = w.install()
     cmds = _deployed_commands(w, target, tok)
     named = [x for x in r.warns() if tok in x or "pkga" in x and ("$" in x or "`" in x or "skip" in x.lower())]
-    evidence(f"5613/skip/{target}/{name}", "P-OWN-plugin-root-hook-command-vocabulary", "gate", rc=r.rc,
+    evidence(f"5613/skip/{target}/{name}/{form}", "P-OWN-plugin-root-hook-command-vocabulary", "gate", rc=r.rc,
              deployed_cmd=cmds[:1], named=named[:2])
     assert not r.hang, r.tail()
     assert not cmds, f"{target} deployed a $/backtick-named script (must skip or reject): {cmds[:1]}"
@@ -223,7 +231,7 @@ def test_HK65D_cursor_quoted_name_runs_under_pwsh(tmp_path, name):
     tok = _tok(f"pwsh-cursor-{name}")
     fname = NAMES[name].format(t=tok)
     w = World(tmp_path, "project", targets=("cursor",))
-    w.pkg([SIB, f'python3 "{R}/hooks/scripts/{fname}"'], scripts=("hooks/scripts/sib.py",))
+    w.pkg([SIB, f"python3 {R}/hooks/scripts/{fname}"], scripts=("hooks/scripts/sib.py",))
     (w.pkgdir / "hooks/scripts" / fname).write_text(f"print('RAN-{tok}')\n")
     (w.pkgdir / "hooks/scripts" / "a.py").write_text("print('DECOY-EXPANDED')\n")
     (w.pkgdir / "hooks/scripts" / f"a{tok}.py").write_text("print('DECOY-EXPANDED')\n")

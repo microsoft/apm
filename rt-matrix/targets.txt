@@ -1,2 +1,2 @@
 # label  commit-sha  suites
-pr5600-65d 7e11a0154947022aa42ad45924ffdc67b913432e hk5565d
+pr5600-cb0 cb00eed64896b1c0e212028fefac325d088d2c20 hk5565d
