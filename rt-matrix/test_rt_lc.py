@@ -11,7 +11,12 @@ from pathlib import Path
 import pytest
 
 REPO = Path(os.environ["RT_REPO"]).resolve()
-NODES = ["tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_a_file_and_the_package_of_one_repo_share_one_listing"]
+_F = "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::"
+# VF's protocol-level R-d nodes (ls-refs minus fetches): one listing per origin per run.
+NODES = [_F + n for n in ("test_a_file_and_the_package_of_one_repo_share_one_listing",
+                          "test_package_and_file_of_one_repository_list_once_per_run",
+                          "test_gitlab_degraded_api_locks_the_commit_through_one_listing",
+                          "test_ssh_remote_on_an_api_host_locks_through_one_listing")]
 
 
 PLUGIN = r"""

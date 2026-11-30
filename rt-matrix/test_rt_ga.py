@@ -228,7 +228,7 @@ def _ls_remote_all(res) -> tuple[dict[str, int], int]:
     return counts, total
 
 
-@pytest.mark.parametrize("host", ["gitlab2f429", "gitlab2f500", "gitlab429", "bitbucket_ssh"])
+@pytest.mark.parametrize("host", ["gitlab2f429", "gitlab2f500", "gitlab429", "gitlab429tok", "bitbucket_ssh"])
 def test_GA_global_ls_remote_count(tmp_path, host):
     """Full apm install: repo X as a file, a package and a second file, plus 1 file of repo Y.
     At most 1 ls-remote per repo over the whole run; 0 on the no-op rerun."""
@@ -249,6 +249,9 @@ def test_GA_global_ls_remote_count(tmp_path, host):
         deps = ["gitlab.com/grp/rules/instructions/x.instructions.md", "gitlab.com/grp/rules",
                 "gitlab.com/grp/rules/instructions/y.instructions.md", "gitlab.com/grp/two/instructions/t.instructions.md"]
         kw = {"gitlab_hosts": ("gitlab.com",), "gitlab_mode": "429"}
+        if host == "gitlab429tok":  # a GitLab credential is present: memo identities differ (anonymous vs token)
+            deps = ["gitlab.com/grp/rules/instructions/x.instructions.md", "gitlab.com/grp/rules"]
+            kw["env_extra"] = {"GITLAB_APM_PAT": ENV_TOKEN}
     s = Scenario(tmp_path, [Repo(x, FILES), Repo(y, {"apm.yml": b"name: two\nversion: 1.0.0\n",
                                                      "instructions/t.instructions.md": RULE})])
     s.manifest(deps)
