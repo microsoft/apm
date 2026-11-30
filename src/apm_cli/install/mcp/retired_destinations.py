@@ -283,6 +283,7 @@ def preview_retired_mcp_moves(
     *,
     declared: Collection[Any] = (),
     target_runtimes: Collection[str] | None = None,
+    kept: Collection[str] = frozenset(),
 ) -> RetiredMcpPreview:
     """Preview what the next project install heals out of the retired files.
 
@@ -290,7 +291,8 @@ def preview_retired_mcp_moves(
     through :func:`split_mcp_claims`, applies the heal's own proof and splits
     the result with :func:`healable_names`, the install's own rule, given the
     *declared* MCP dependencies and the MCP *target_runtimes* the install
-    would select.
+    would select. *kept* names (root servers a named install retains, #5555)
+    never move, as in the install.
     """
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.integration.mcp_integrator import MCPIntegrator
@@ -331,6 +333,7 @@ def preview_retired_mcp_moves(
         provable,
         declared=set(MCPIntegrator.get_server_names(declared_deps)),
         copilot_claims=copilot_claims,
+        kept=kept,
     )
     preview = RetiredMcpPreview()
     for runtime, names in healable.items():

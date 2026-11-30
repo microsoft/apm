@@ -428,10 +428,8 @@ def test_a_named_update_refuses_a_root_collision_before_any_write(
     assert _changed(before, _tree(chain.project)) == set()
 
 
-def test_a_named_install_keeps_a_retained_root_server_in_a_legacy_destination(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """#5555: a 0.36 lock's root server keeps its .github/mcp.json entry on a codex named install."""
+def _legacy_copilot_world(tmp_path: Path, apm_binary_path: Path) -> tuple[Chain, Path, Path]:
+    """A 0.36 project: root ``echo`` claimed for copilot in .github/mcp.json, plus a package."""
     chain = Chain(tmp_path / "legacy", apm_binary_path, dirs=(".codex",))
     echo = {"name": "echo", "registry": False, "transport": "stdio", "command": "echo"}
     chain.write_manifest([echo])
@@ -448,15 +446,40 @@ def test_a_named_install_keeps_a_retained_root_server_in_a_legacy_destination(
         "mcp_target_servers": {"copilot": ["echo"]},
     }
     (chain.project / "apm.lock.yaml").write_text(yaml.safe_dump(lock), encoding="utf-8")
-    seeded = legacy.read_bytes()
     owned = _skill_package(
         chain.isolated.work_root / "pkgs" / "owned", "owned", [stdio_server("pkg-srv", "pkg")]
     )
+    return chain, legacy, owned
+
+
+def test_a_named_install_keeps_a_retained_root_server_in_a_legacy_destination(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5555: a 0.36 lock's root server keeps its .github/mcp.json entry on a codex named install."""
+    chain, legacy, owned = _legacy_copilot_world(tmp_path, apm_binary_path)
+    seeded = legacy.read_bytes()
 
     _checked(chain, "install", str(owned), "--target", "codex", "--trust-transitive-mcp")
     assert "pkg-srv" in chain.codex_servers()
     assert legacy.read_bytes() == seeded
     assert chain.lock()["mcp_target_servers"].get("copilot") == ["echo"]
+
+
+def test_a_named_dry_run_never_previews_removing_a_retained_legacy_root_server(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5555: the legacy-destination preview keeps what the named install keeps."""
+    chain, legacy, owned = _legacy_copilot_world(tmp_path, apm_binary_path)
+    seeded = legacy.read_bytes()
+    args = ("install", str(owned), "--target", "codex", "--trust-transitive-mcp")
+
+    preview = _checked(chain, *args, "--dry-run").stdout
+    assert "would be removed from .github/mcp.json" not in preview, preview
+    assert "would move from .github/mcp.json" not in preview, preview
+    assert legacy.read_bytes() == seeded
+
+    _checked(chain, *args)
+    assert legacy.read_bytes() == seeded
 
 
 def test_a_named_dry_run_previews_exactly_what_the_named_install_configures(

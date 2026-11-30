@@ -257,6 +257,7 @@ def _check_merged_mcp_policy(ctx: InstallContext, prospective: LockFile) -> None
                 "mcp.allow (mcp.trust_transitive: false)"
             )
     ctx.preview_mcp_dependencies = tuple(prepared.dependencies)
+    ctx.preview_mcp_kept_roots = frozenset(getattr(view, "kept_root_names", ()))
     enforce_mcp_policy(
         list(prepared.dependencies),
         brought_in_by=view.brought_in_by if view is not None else None,

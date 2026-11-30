@@ -84,6 +84,8 @@ class InstallContext:
     preview_errors: list[str] = field(default_factory=list)
     preview_declaration_errors: list[str] = field(default_factory=list)
     preview_mcp_dependencies: tuple[Any, ...] | None = None
+    # Recorded root servers a named install keeps as recorded (#5555).
+    preview_mcp_kept_roots: frozenset[str] = frozenset()
     transaction: Any = None  # InstallTransaction
     claude_native_plugins: dict[str, ClaudeNativePlugin] = field(default_factory=dict)
     # Dependency keys routed to native Claude this run, admitted or parked.

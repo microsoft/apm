@@ -31,6 +31,8 @@ class PipelinePreview:
     # The commit gate's merged direct + transitive MCP set; None when not collected.
     mcp_dependencies: tuple[Any, ...] | None
     errors: tuple[str, ...] = ()
+    # Recorded root servers the named install keeps as recorded (#5555).
+    mcp_kept_roots: frozenset[str] = frozenset()
     declaration_errors: tuple[str, ...] = ()
     # (marketplace, plugin) pairs the resolver resolved to a package (RA-036).
     resolved_marketplace_plugins: frozenset[tuple[str, str]] = frozenset()
@@ -223,6 +225,7 @@ def preview_install(ctx: Any, *, run_gates: bool) -> InstallResult:
                 else tuple(ctx.deps_to_install)
             ),
             mcp_dependencies=ctx.preview_mcp_dependencies,
+            mcp_kept_roots=ctx.preview_mcp_kept_roots,
             errors=tuple(ctx.preview_errors),
             declaration_errors=tuple(ctx.preview_declaration_errors),
             resolved_marketplace_plugins=frozenset(
