@@ -1,0 +1,90 @@
+name: QL fail-before
+
+# QL VF2 probe for #5622 at c02803fc (never merged): real unreadable-lock cells, Windows CRLF, lockfile rule.
+on:
+  push:
+    branches: ['ql-fb/**']
+permissions:
+  contents: read
+jobs:
+  real:
+    name: QL real unreadable lock (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - run: uv sync --frozen --extra dev
+      - name: Cells
+        run: |
+          set -u
+          APM="$GITHUB_WORKSPACE/.venv/bin/apm"
+          fail=0
+          setup() {
+            W=$(mktemp -d); export HOME="$W/home"; mkdir -p "$HOME"
+            P="$W/proj"; mkdir -p "$P/vendor/p/.apm/instructions" "$P/.claude"
+            printf 'name: p\nversion: 1.0.0\n' > "$P/vendor/p/apm.yml"
+            printf -- '---\napplyTo: "**"\n---\nKeep.\n' > "$P/vendor/p/.apm/instructions/k.instructions.md"
+            printf 'name: proj\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm: [./vendor/p]\n' > "$P/apm.yml"
+            (cd "$P" && "$APM" install >/dev/null 2>&1) || { echo "setup install failed"; exit 1; }
+            test -f "$P/apm.lock.yaml" || { echo "no lock after setup"; exit 1; }
+            cp "$P/apm.yml" "$W/yml.before"; cp "$P/apm.lock.yaml" "$W/lock.before"
+            (cd "$P" && find . -path ./apm_modules -prune -o -type f -print | sort | xargs sha256sum) > "$W/tree.before"
+            chmod 000 "$P/apm.lock.yaml"
+          }
+          check() {
+            name=$1; rc=$2; chmod 644 "$P/apm.lock.yaml"
+            (cd "$P" && find . -path ./apm_modules -prune -o -type f -print | sort | xargs sha256sum) > "$W/tree.after"
+            ok=1
+            [ "$rc" -ne 0 ] || { echo "[$name] FAIL: exit 0 (expected non-zero)"; ok=0; }
+            cmp -s "$P/apm.yml" "$W/yml.before" || { echo "[$name] FAIL: apm.yml changed"; diff "$W/yml.before" "$P/apm.yml"; ok=0; }
+            cmp -s "$P/apm.lock.yaml" "$W/lock.before" || { echo "[$name] FAIL: lock changed"; ok=0; }
+            diff -q "$W/tree.before" "$W/tree.after" >/dev/null || { echo "[$name] FAIL: project tree changed"; diff "$W/tree.before" "$W/tree.after"; ok=0; }
+            grep -q "apm.lock.yaml" "$W/out" || { echo "[$name] FAIL: lockfile not named"; ok=0; }
+            [ $ok = 1 ] && echo "[$name] PASS rc=$rc" || fail=1
+            sed -n '1,12p' "$W/out"
+          }
+          setup; (cd "$P" && "$APM" uninstall ./vendor/p) > "$W/out" 2>&1; check uninstall $?
+          setup; (cd "$P" && "$APM" install) > "$W/out" 2>&1; check install $?
+          setup; (cd "$P" && "$APM" update --yes) > "$W/out" 2>&1; check update $?
+          exit $fail
+  windows:
+    name: QL lockfile units (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - run: uv sync --frozen --extra dev
+      - run: uv run --frozen --no-sync python -m pytest -p no:cacheprovider -q -rfE -n0 tests/unit/deps/test_lockfile_write_authority.py tests/unit/deps/test_lockfile.py tests/unit/test_uninstall_local_reanchor_rollback.py
+  arch:
+    name: QL lockfile rule (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - run: uv sync --frozen --extra dev
+      - run: bash scripts/lint-architecture-boundaries.sh
+      - run: uv run --frozen --no-sync python -m pytest -p no:cacheprovider -q -rfE -n 4 tests/integration/test_architecture_owner_rule_mutations.py -k "lockfile" tests/unit/scripts/test_architecture_runner.py tests/integration/test_architecture_pack_lockfile_read.py tests/unit/test_uninstall_local_reanchor_rollback.py
