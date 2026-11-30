@@ -1,0 +1,32 @@
+name: QL fail-before
+
+# QL VF2 probe for LC2 (never merged): #5602 at 3544cb6b with two patched full-state oracles.
+on:
+  push:
+    branches: ['ql-fb/**']
+permissions:
+  contents: read
+jobs:
+  run:
+    name: QL probe (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - run: uv sync --frozen --extra dev
+      - name: Probe
+        env:
+          APM_E2E_TESTS: "1"
+        run: |
+          export APM_BINARY_PATH="$GITHUB_WORKSPACE/.venv/bin/apm"
+          uv run --frozen --no-sync python -m pytest -p no:cacheprovider -q -rfE -n0 \
+            "tests/integration/test_user_scope_mcp_config_links_lifecycle.py::test_project_scope_refuses_a_linked_mcp_config" \
+            "tests/integration/test_user_scope_links_lifecycle.py::test_home_rooted_project_refuses_a_directory_settings_json"

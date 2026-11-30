@@ -87,17 +87,22 @@ def test_user_scope_mcp_writes_through_a_linked_config(
 
 
 def test_project_scope_refuses_a_linked_mcp_config(tmp_path: Path, apm_binary_path: Path) -> None:
-    """The project twin: a linked .cursor/mcp.json is refused; link and target unchanged (A2)."""
+    """QL VF2 probe: full-state compare with apm.lock.yaml RESTORED (nothing popped)."""
+    from tests.integration._install_audit_replay_kit import tree_digest
+
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     _manifest(world.project, "cursor")
     link, real, pointer = _linked_config(
         world.project, ".cursor/mcp.json", _USER_CONFIGS["cursor"][1]
     )
-    before = real.read_bytes()
+    project_before, real_before = tree_digest(world.project), real.read_bytes()
 
     result = world.apm("install", expect=None)
 
-    assert link.is_symlink() and os.readlink(link) == pointer
-    assert real.read_bytes() == before, "the linked project config was written through"
     output = " ".join((result.stdout + result.stderr).split())
-    assert "mcp.json" in output, output
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert real.read_bytes() == real_before, "the linked project config was written through"
+    after = tree_digest(world.project)
+    changed = sorted(k for k in set(after) | set(project_before) if after.get(k) != project_before.get(k))
+    assert tree_digest(world.project) == project_before, f"changed: {changed} rc={result.returncode} :: {output}"
+    assert result.returncode == 1, output

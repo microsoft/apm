@@ -336,3 +336,31 @@ def test_user_scope_writes_through_a_linked_user_manifest(
 
     assert manifest.is_symlink() and os.readlink(manifest) == pointer
     assert str(package) in real.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("op", ["install-drop", "uninstall"])
+def test_home_rooted_project_refuses_a_directory_settings_json(
+    tmp_path: Path, apm_binary_path: Path, op: str
+) -> None:
+    """QL VF2 probe: ported from #5598 df56300e; full-state assert applied to BOTH ops."""
+    world, package, link, _real = _home_project(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    link.unlink()
+    link.mkdir()
+    if op == "install-drop":
+        shutil.rmtree(package / ".apm" / "hooks")
+        write(package / ".apm" / "instructions" / "keep.instructions.md", "---\n---\nKeep.\n")
+        argv: tuple[str, ...] = ("install",)
+    else:
+        argv = ("uninstall", str(package))
+    before = _home_state(home)
+
+    result = world.apm(*argv, cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert link.is_dir() and not link.is_symlink()
+    assert ".claude/settings.json" in text and "apm-atomic" not in text, text
+    after = _home_state(home)
+    changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+    assert after == before, f"state changed after a refused {op}: {changed} :: {text}"
