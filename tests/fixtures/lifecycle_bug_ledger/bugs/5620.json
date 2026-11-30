@@ -1,0 +1,18 @@
+{
+  "issue": 5620,
+  "fixed_in": "Unreleased",
+  "summary": "A Git host answering its ref listing with HTTP 200 and an HTML page made apm update and install fail with a raw CalledProcessError naming a scratch clone path; they now exit 1 with a named error (dependency, host, not a Git smart-HTTP endpoint) and leave state unchanged.",
+  "failure_modes": [
+    "reference"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_html_ref_listing.py::test_html_ref_listing_fails_by_name_and_keeps_state",
+    "tests/lifecycle/scenarios/test_html_ref_listing.py::test_fresh_install_against_an_html_ref_listing_fails_by_name",
+    "tests/integration/test_not_git_endpoint_errors.py::test_an_empty_clone_raises_the_named_error",
+    "tests/integration/test_not_git_endpoint_errors.py::test_a_dangling_head_still_resolves_a_declared_ref"
+  ]
+}

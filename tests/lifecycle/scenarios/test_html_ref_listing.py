@@ -79,6 +79,27 @@ def _out(result) -> str:
     return f"{result.stdout}\n{result.stderr}"
 
 
+def _serve_html_listing(world, host: str) -> None:
+    world.services.script(
+        host,
+        "/",
+        200,
+        {"Content-Type": "text/html; charset=utf-8"},
+        HTML,
+        when=lambda request: request.path.endswith("/info/refs") and _NAME in request.path,
+    )
+
+
+def _assert_named_failure(world, result, host: str) -> None:
+    out = _out(result)
+    assert result.returncode == 1, out  # I8: the documented error exit
+    assert "did not answer as a Git smart-HTTP endpoint" in out, out
+    assert re.search(rf"\b{re.escape(host)} returned no ", out), out
+    assert re.search(rf"\b{re.escape(_OWNER)}\b.*\b{re.escape(_NAME)}\b", out), out
+    assert "Traceback" not in out and "CalledProcessError" not in out, out
+    assert "rev-parse" not in out and str(world.root) not in out, out
+
+
 @pytest.mark.parametrize("alias", EVERY_HOST.keys())
 def test_html_ref_listing_fails_by_name_and_keeps_state(lifecycle_world, alias) -> None:
     world = lifecycle_world
@@ -89,21 +110,26 @@ def test_html_ref_listing_fails_by_name_and_keeps_state(lifecycle_world, alias) 
     assert installed.returncode == 0, _out(installed)
     before = ArtifactSnapshotSet.capture({"project": world.project})
 
-    world.services.script(
-        host,
-        "/",
-        200,
-        {"Content-Type": "text/html; charset=utf-8"},
-        HTML,
-        when=lambda request: request.path.endswith("/info/refs") and _NAME in request.path,
-    )
+    _serve_html_listing(world, host)
     result = driver.run(world, "update --target copilot")
 
-    out = _out(result)
-    assert result.returncode == 1, out  # I8: the documented error exit
-    assert "did not answer as a Git smart-HTTP endpoint" in out, out
-    assert re.search(rf"\b{re.escape(host)} returned no ", out), out
-    assert re.search(rf"\b{re.escape(_OWNER)}\b.*\b{re.escape(_NAME)}\b", out), out
-    assert "Traceback" not in out and "CalledProcessError" not in out, out
-    assert "rev-parse" not in out and str(world.root) not in out, out
+    _assert_named_failure(world, result, host)
+    assert_snapshot_set_unchanged(before, ArtifactSnapshotSet.capture({"project": world.project}))
+
+
+@pytest.mark.parametrize("alias", EVERY_HOST.keys())
+def test_fresh_install_against_an_html_ref_listing_fails_by_name(lifecycle_world, alias) -> None:
+    """INSTALL: the HTML listing is served before the first install. Exit 1, named, no lock
+    file and no other project change."""
+    world = lifecycle_world
+    host, dep = EVERY_HOST[alias]
+    _publish(world)
+    _project(world, alias, dep)
+    before = ArtifactSnapshotSet.capture({"project": world.project})
+    _serve_html_listing(world, host)
+
+    result = driver.run(world, "install --target copilot")
+
+    _assert_named_failure(world, result, host)
+    assert not (world.project / "apm.lock.yaml").exists()
     assert_snapshot_set_unchanged(before, ArtifactSnapshotSet.capture({"project": world.project}))
