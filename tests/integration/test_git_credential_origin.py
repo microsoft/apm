@@ -581,9 +581,11 @@ def test_a_move_found_by_a_later_fetch_is_kept_for_the_next_run(tmp_path: Path) 
 def test_a_same_host_move_under_a_partial_path_rewrite_is_retried_at_its_target(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``url.<server>/real.git.insteadOf=<server>/alias.git``; the server moves
-    ``real.git`` to ``real-new.git``. The one retry goes to ``real-new.git``, the move's
-    target, never to an ``alias-new.git`` the rewrite does not cover."""
+    """git reaches ``https://github.com/acme/alias.git`` at ``<server>/real.git``; the
+    server moves ``real.git`` to ``real-new.git``. The one retry goes to ``real-new.git``,
+    the move's target, never to ``acme/alias-new``, which reaches another repository."""
+    from tests.utils.git_credential_shim import GitCredentialShimFactory
+
     _publish(tmp_path, "real-new.git")
     seen: Seen = []
     expected = _authorization("github")
@@ -597,11 +599,16 @@ def test_a_same_host_move_under_a_partial_path_rewrite_is_retried_at_its_target(
 
     with _serve(_server(tmp_path, seen, "origin", moved)) as origin:
         base = f"http://127.0.0.1:{origin.server_port}"
-        config = tmp_path / "user.gitconfig"
-        config.write_text(f'[url "{base}/real.git"]\n\tinsteadOf = {base}/alias.git\n')
-        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
-        result = git_remote_refs(f"{base}/alias.git", env=_managed_env("github"), timeout=60)
+        shim = GitCredentialShimFactory(tmp_path / "shim").create(
+            base_env=dict(os.environ),
+            real_git=Path(_GIT),
+            remote_map={"acme/alias": f"{base}/real.git", "acme/alias-new": f"{base}/other.git"},
+        )
+        for name, value in shim.environment.items():
+            monkeypatch.setenv(name, value)
+        _at_process_boundary(monkeypatch, git=str(shim.root / "git"))
+        result = git_remote_refs("https://github.com/acme/alias.git", env=_managed_env("github"))
 
     assert result.returncode == 0, result.stderr
     assert any(p.startswith("/real-new.git") and auth for _n, p, auth in seen), seen
-    assert [path for _n, path, _a in seen if path.startswith("/alias")] == []
+    assert [path for _n, path, _a in seen if path.startswith("/other.git")] == []
