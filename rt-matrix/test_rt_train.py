@@ -106,3 +106,37 @@ def test_T04_global_antigravity(tmp_path):
     p.pkg("pkga", None, version="1.1.0", filename="hooks.json")
     cp = p.install("-g", cwd=p.iso.home); assert cp.returncode == 0, out(cp)
     assert not [x for x in deployed if x.exists()], "-g script survives"
+
+
+@pytest.mark.parametrize("when", ["before_install", "after_install_edit", "beside_apm_script"])
+def test_T05_user_script_survives_sweep(tmp_path, when):
+    """R70 (d): a user script NOT recorded by APM in .agents/hooks/<pkg>/ survives every sweep path.
+    before_install: the user's own guard.py sits at the exact path APM would deploy, before APM ever wrote it.
+    after_install_edit: APM deployed guard.py, the user edited it (drifted bytes).
+    beside_apm_script: a user file with another name next to APM's script."""
+    p = _setup(tmp_path)
+    target = p.proj / SCRIPT
+    user_bytes = b"#!/usr/bin/env python3\nprint('user-owned guard')\n"
+    if when == "before_install":
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(user_bytes)
+        p.install()  # may refuse or skip; never overwrite
+        check = target
+    elif when == "after_install_edit":
+        assert p.install().returncode == 0
+        target.write_bytes(user_bytes)
+        check = target
+    else:
+        assert p.install().returncode == 0
+        check = target.parent / "user-helper.py"
+        check.write_bytes(user_bytes)
+    assert check.exists() and check.read_bytes() == user_bytes, "user script changed by install"
+    p.pkg("pkga", None, version="1.1.0", filename="hooks.json")  # package drops hooks -> sweep
+    cp = p.install()
+    print("EVIDENCE " + json.dumps({"cell": f"T05-{when}", "exit_drop": cp.returncode,
+                                    "user_file_kept": check.exists() and check.read_bytes() == user_bytes}))
+    assert check.exists(), "user script deleted by the sweep\n" + out(cp)
+    assert check.read_bytes() == user_bytes, "user script modified by the sweep"
+    cp = p.uninstall("pkga") if hasattr(p, "uninstall") else None
+    if cp is not None:
+        assert check.exists() and check.read_bytes() == user_bytes, "user script deleted by uninstall\n" + out(cp)
