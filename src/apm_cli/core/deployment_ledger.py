@@ -36,7 +36,6 @@ from apm_cli.utils.path_security import (
     has_symlink_component,
     resolve_for_containment,
     resolved_relative_within,
-    user_link_logical_path,
 )
 from apm_cli.utils.realpath import resolve_path
 
@@ -591,7 +590,7 @@ class DeploymentMaterializationSession:
         prepared: list[tuple[DeploymentRecord, str, str]] = []
         roots = _deployment_queries.CallRoots()  # this call only: each root resolved once
         for path, content_hash in written.items():
-            candidate = user_link_logical_path(path) or resolve_for_containment(path)
+            candidate = _deployment_queries.locator_path(path)
             locator = self._write_locator(path, targets, roots, candidate)
             if locator is None or path.is_symlink() or not is_canonical_bundle_hash(content_hash):
                 raise ValueError(f"Cannot record unverified materialization: {path}")
@@ -1762,11 +1761,9 @@ class DeploymentLedgerCodec(RowProjection):
             )
 
         root = resolve_for_containment(project_root) if resolved_root is None else resolved_root
-        if candidate_resolved:
-            candidate = Path(path)
-        else:
-            # A followed user link keeps the path the user configured (#5578).
-            candidate = user_link_logical_path(Path(path)) or resolve_for_containment(Path(path))
+        candidate = (
+            Path(path) if candidate_resolved else _deployment_queries.locator_path(Path(path))
+        )
         relative = resolved_relative_within(candidate, root)
         if relative is not None:
             return DeploymentLocator(

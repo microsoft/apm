@@ -5625,8 +5625,8 @@ def test_owner_rules_report_nothing_before_mutation(
         pytest.param(
             "install-deployment-mcp-ownership-migration",
             "src/apm_cli/integration/hook_integrator.py",
-            "if modified and remove_emptied_hook_file(json_path, data, defaults or {}, root, stats):",
-            "if modified and not write_seam.unlink(json_path):",
+            "if removable and remove_emptied_hook_file(json_path, data, defaults or {}, root, stats):",
+            "if removable and not write_seam.unlink(json_path):",
             id="hook-reconcile-deletes-an-emptied-file-without-provenance-4867",
         ),
         pytest.param(
