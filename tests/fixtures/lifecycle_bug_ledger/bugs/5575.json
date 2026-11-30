@@ -12,7 +12,7 @@
   ],
   "regression_tests": [
     "tests/unit/core/test_github_api_base_owner.py::test_github_api_base_per_host_kind",
-    "tests/unit/core/test_github_api_base_owner.py::test_no_inline_github_family_api_base_outside_the_owner",
+    "tests/unit/core/test_github_api_base_guard.py::test_no_inline_github_family_api_base_outside_the_owner",
     "tests/unit/core/test_github_api_base_owner.py::test_ghe_cloud_requests_and_token_reach_only_the_tenant_hosts",
     "tests/unit/core/test_github_api_base_owner.py::test_non_tenant_ghe_host_fails_closed_without_sending_a_token",
     "tests/unit/core/test_github_api_base_owner.py::test_version_check_on_ghe_cloud_resolves_the_git_host_and_calls_its_api",

@@ -9,11 +9,8 @@ No network calls.
 
 from __future__ import annotations
 
-import ast
 import contextlib
 import os
-import re
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 from urllib.parse import urlparse
 
@@ -36,7 +33,6 @@ pytestmark = [
 
 _SHA = "0123456789abcdef0123456789abcdef01234567"
 _TOKEN = "ghp_" + "GheApiBase5575Sentinel".ljust(36, "0")
-_SRC = Path(__file__).resolve().parents[3] / "src" / "apm_cli"
 
 
 # -- the owner ---------------------------------------------------------------
@@ -89,56 +85,6 @@ def test_classify_host_reports_the_owner_base() -> None:
             == "https://ghes.example.com/api/v3"
         )
         assert AuthResolver.classify_host("github.com").api_base == "https://api.github.com"
-
-
-# -- closed-world guard: no inline GitHub-family API base ---------------------
-
-_OWNER = Path("core/host_providers.py")
-# Sites allowed to spell an API prefix themselves, with the reason.
-_ALLOWED = {
-    # Gitea/Gogs generic backend: /api/v1 with a legacy /api/v3 fallback.
-    (Path("deps/host_backends.py"), "/api/v3"),
-    # GHES release metadata keeps the configured GITHUB_URL (scheme, port, path).
-    (Path("utils/version_checker.py"), "/api/v3"),
-}
-_INLINE = re.compile(r"/api/v3|https://api\.$")
-
-
-def _inline_api_bases() -> list[tuple[Path, int, str]]:
-    found: list[tuple[Path, int, str]] = []
-    for path in sorted(_SRC.rglob("*.py")):
-        relative = path.relative_to(_SRC)
-        if relative == _OWNER:
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.JoinedStr):
-                continue
-            for part in node.values:
-                if isinstance(part, ast.Constant) and isinstance(part.value, str):
-                    match = _INLINE.search(part.value)
-                    if match and (relative, match.group(0)) not in _ALLOWED:
-                        found.append((relative, node.lineno, part.value))
-    return found
-
-
-def test_no_inline_github_family_api_base_outside_the_owner() -> None:
-    """Every REST base comes from ``github_api_base`` / the host provider (#5575)."""
-    assert _inline_api_bases() == []
-
-
-def test_guard_detects_an_inline_ghe_cloud_base(tmp_path: Path) -> None:
-    """Negative control: the scanner flags both inline spellings it guards."""
-    for source in ('url = f"https://{host}/api/v3/repos"', 'url = f"https://api.{host}/repos"'):
-        tree = ast.parse(source)
-        parts = [
-            part.value
-            for node in ast.walk(tree)
-            if isinstance(node, ast.JoinedStr)
-            for part in node.values
-            if isinstance(part, ast.Constant)
-        ]
-        assert any(_INLINE.search(value) for value in parts), source
 
 
 # -- request spy: a GHE.com token goes only to api.<sub> and <sub> ------------
