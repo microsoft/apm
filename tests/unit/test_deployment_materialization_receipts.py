@@ -287,8 +287,14 @@ def test_recreated_checkout_cannot_reuse_old_receipt(
         identity = root / ".apm-local/installation"
         identity.parent.mkdir()
         identity.write_bytes((tmp_path / "old-consumer/.apm-local/installation").read_bytes())
-        with pytest.raises(ValueError, match="appears to have been recreated"):
-            _session(root, lock)
+        from apm_cli.core import deployment_ledger
+
+        if deployment_ledger._ROOT_DEVICE_REBIND_SUPPORTED:
+            # #5611: every recorded file holds its bytes, so the recreated root rebinds.
+            assert _session(root, lock).baseline(path, [TARGET]) == compute_file_hash(path)
+        else:
+            with pytest.raises(ValueError, match="appears to have been recreated"):
+                _session(root, lock)
     else:
         assert _session(root, lock).baseline(path, [TARGET]) is None
 
@@ -974,7 +980,7 @@ def test_device_only_change_rebinds_receipt(
 
 
 @_PLATFORM_STYLES
-@pytest.mark.parametrize("change", ["inode", "installation", "path", "birth-time"])
+@pytest.mark.parametrize("change", ["installation", "path", "birth-time"])
 def test_device_change_with_other_identity_drift_is_rejected(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -986,9 +992,8 @@ def test_device_change_with_other_identity_drift_is_rejected(
         pytest.skip("Linux-style stat reports no birth time")
     simulated_root_stat["stat"] = _root_stat(56, 257, birth_time)
     root, _path, lock, session = _recorded_session(tmp_path, monkeypatch, InstallScope.PROJECT)
-    ino = 258 if change == "inode" else 257
     birth = birth_time + 1 if change == "birth-time" else birth_time
-    simulated_root_stat["stat"] = _root_stat(30, ino, birth)
+    simulated_root_stat["stat"] = _root_stat(30, 257, birth)
     if change in {"installation", "path"}:
         data = json.loads(session.state_path.read_text(encoding="utf-8"))
         if change == "installation":
@@ -997,8 +1002,7 @@ def test_device_change_with_other_identity_drift_is_rejected(
             data["root"] = (tmp_path / "elsewhere").as_posix()
         session.state_path.write_text(json.dumps(data), encoding="utf-8")
     proof = session.state_path.read_bytes()
-    expected = "appears to have been recreated" if change == "inode" else "binding does not match"
-    with pytest.raises(ValueError, match=expected):
+    with pytest.raises(ValueError, match="installation binding does not match"):
         _session(root, lock)
     assert session.state_path.read_bytes() == proof
 
@@ -1021,16 +1025,17 @@ def test_recreated_root_names_the_receipt_and_the_remedy(
     where: str,
     command: str,
 ) -> None:
-    """#5611: same path, scope and installation, another root inode (a rebuilt container).
+    """#5611: same path, scope and installation, another root inode, an edited file.
 
-    The receipt is still rejected; the error says the root appears recreated, names
-    the receipt and gives the remedy, and following it succeeds.
+    The receipt is rejected; the error says the root appears recreated, names the
+    receipt and gives the remedy, and following it succeeds.
     """
     simulated_root_stat["stat"] = _root_stat(56, 257, birth_time)
     root, path, lock, session = _recorded_session(tmp_path, monkeypatch, scope)
     receipt = session.state_path
     proof = receipt.read_bytes()
     simulated_root_stat["stat"] = _root_stat(56, 9001, birth_time)
+    path.write_text("rendered old\nlocal edit\n", encoding="utf-8")
 
     with pytest.raises(ValueError) as rejected:
         DeploymentMaterializationSession(root, scope, lock)
@@ -1044,11 +1049,120 @@ def test_recreated_root_names_the_receipt_and_the_remedy(
     )
     assert "remove the invalid receipt file" not in message
     assert receipt.read_bytes() == proof
-    assert path.read_text(encoding="utf-8") == "rendered old\n"
+    assert path.read_text(encoding="utf-8") == "rendered old\nlocal edit\n"
 
     receipt.unlink()
     retried = DeploymentMaterializationSession(root, scope, lock)
     assert retried.baseline(path, [TARGET]) is None
+
+
+@_PLATFORM_STYLES
+@pytest.mark.parametrize("scope", [InstallScope.PROJECT, InstallScope.USER])
+def test_recreated_root_rebinds_when_every_recorded_file_holds_its_bytes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    simulated_root_stat: dict[str, SimpleNamespace],
+    birth_time: float | None,
+    scope: InstallScope,
+) -> None:
+    """#5611 option B: another inode, same path, scope and installation, files intact."""
+    simulated_root_stat["stat"] = _root_stat(56, 257, birth_time)
+    root, path, lock, session = _recorded_session(tmp_path, monkeypatch, scope)
+    recorded = json.loads(session.state_path.read_text(encoding="utf-8"))
+    simulated_root_stat["stat"] = _root_stat(30, 9001, birth_time)
+
+    rebound = DeploymentMaterializationSession(root, scope, lock)
+    assert rebound.baseline(path, [TARGET]) == compute_file_hash(path)
+    rebound.flush()
+    data = json.loads(rebound.state_path.read_text(encoding="utf-8"))
+    assert data == {**recorded, "root_identity": [30, 9001]}
+    assert path.read_text(encoding="utf-8") == "rendered old\n"
+
+
+def _break(case: str, root: Path, path: Path, receipt: Path) -> None:
+    """Make one recorded file (or the receipt) fail the recreated-root proof."""
+    data = json.loads(receipt.read_text(encoding="utf-8"))
+    if case == "edited":
+        path.write_text("rendered old\nlocal edit\n", encoding="utf-8")
+    elif case == "missing":
+        path.unlink()
+    elif case == "symlink":
+        target = root.parent / "elsewhere.md"
+        target.write_bytes(path.read_bytes())
+        path.unlink()
+        path.symlink_to(target)
+    elif case == "outside-root":
+        outside = root.parent / "outside.md"
+        outside.write_bytes(path.read_bytes())
+        key = next(iter(data["destinations"]))
+        data["destinations"][key] = outside.as_posix()
+    elif case == "receipt-hash":
+        data["records"][0]["content_hash"] = "sha256:" + "0" * 64
+    elif case == "no-records":
+        data["records"], data["destinations"], data["bindings"] = [], {}, {}
+    if case in {"outside-root", "receipt-hash", "no-records"}:
+        receipt.write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "case", ["edited", "missing", "symlink", "outside-root", "receipt-hash", "no-records"]
+)
+def test_recreated_root_without_full_file_proof_is_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    simulated_root_stat: dict[str, SimpleNamespace],
+    case: str,
+) -> None:
+    """#5611: one edited, missing, linked or uncontained file, or an altered receipt, refuses."""
+    if case == "symlink" and sys.platform == "win32":
+        pytest.skip("symlink creation needs privileges on Windows")
+    simulated_root_stat["stat"] = _root_stat(56, 257, None)
+    root, path, lock, session = _recorded_session(tmp_path, monkeypatch, InstallScope.PROJECT)
+    _break(case, root, path, session.state_path)
+    proof = session.state_path.read_bytes()
+    simulated_root_stat["stat"] = _root_stat(56, 9001, None)
+
+    with pytest.raises(ValueError, match="appears to have been recreated"):
+        _session(root, lock)
+    assert session.state_path.read_bytes() == proof
+
+
+@pytest.mark.parametrize(
+    ("change", "hashed"),
+    [("none", 0), ("device-only", 0), ("other-installation", 0), ("inode", 1)],
+)
+def test_the_recreated_root_proof_reads_files_only_on_an_inode_change(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    simulated_root_stat: dict[str, SimpleNamespace],
+    change: str,
+    hashed: int,
+) -> None:
+    """Cost: bound, device-only and other-installation receipts hash nothing."""
+    simulated_root_stat["stat"] = _root_stat(56, 257, None)
+    root, path, lock, session = _recorded_session(tmp_path, monkeypatch, InstallScope.PROJECT)
+    if change == "other-installation":
+        data = json.loads(session.state_path.read_text(encoding="utf-8"))
+        data["installation"] = "0" * 32
+        session.state_path.write_text(json.dumps(data), encoding="utf-8")
+    dev, ino = {"none": (56, 257), "device-only": (30, 257)}.get(change, (56, 9001))
+    simulated_root_stat["stat"] = _root_stat(dev, ino, None)
+    reads: list[str] = []
+    real_open = os.open
+
+    def counting_open(file, flags, *args, **kwargs):
+        if Path(file) == path.resolve():
+            reads.append(str(file))
+        return real_open(file, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", counting_open)
+
+    if change == "other-installation":
+        with pytest.raises(ValueError, match="installation binding does not match"):
+            _session(root, lock)
+    else:
+        _session(root, lock)
+    assert len(reads) == hashed
 
 
 def test_recorded_birth_time_is_required_when_the_platform_stops_reporting_it(
@@ -1083,9 +1197,12 @@ def test_recreated_checkout_with_copied_identity_and_new_device_is_rejected(
         _root_stat(30, 258, None) if birth_time is None else _root_stat(30, 257, birth_time + 60)
     )
     simulated_root_stat["stat"] = recreated
-    expected = "appears to have been recreated" if birth_time is None else "binding does not match"
-    with pytest.raises(ValueError, match=expected):
-        _session(root, lock)
+    if birth_time is None:
+        # #5611: another inode, and every recorded file holds its bytes: rebound.
+        assert _session(root, lock).baseline(path, [TARGET]) == compute_file_hash(path)
+    else:
+        with pytest.raises(ValueError, match="installation binding does not match"):
+            _session(root, lock)
 
 
 def test_windows_root_identity_is_not_rebound(
