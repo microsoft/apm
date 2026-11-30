@@ -348,11 +348,29 @@ def test_a_linked_deploy_dir_left_alone_does_not_trip_the_guard(pytester, tmp_pa
     assert "changed the real home" not in result.stdout.str()
 
 
-def test_an_adapter_config_outside_home_is_watched(pytester, tmp_path, monkeypatch) -> None:
-    """$XDG_CONFIG_HOME (%LOCALAPPDATA% on Windows) stays real wherever HOME points."""
+@pytest.mark.parametrize(
+    "case",
+    [
+        "outside-home",
+        "inside-the-real-home",
+        pytest.param(
+            "relative-xdg-data-home",
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="no XDG on Windows"),
+        ),
+    ],
+)
+def test_an_adapter_config_outside_home_is_watched(pytester, tmp_path, monkeypatch, case) -> None:
+    """$XDG_CONFIG_HOME (%LOCALAPPDATA% on Windows) stays real wherever HOME points.
+
+    A root inside the real home is still outside the scratch HOME discovery uses,
+    so it is watched by its absolute path. A relative ``XDG_DATA_HOME`` breaks
+    only JetBrains' legacy lookup; the current config path stays watched.
+    """
     home = _fake_home(tmp_path)
-    root = tmp_path / "outside-home"
+    root = home / "custom-config" if case == "inside-the-real-home" else tmp_path / "outside"
     monkeypatch.setenv("LOCALAPPDATA" if sys.platform == "win32" else "XDG_CONFIG_HOME", str(root))
+    if case == "relative-xdg-data-home":
+        monkeypatch.setenv("XDG_DATA_HOME", "relative/data")
     config = root / "github-copilot" / "intellij" / "mcp.json"
     config.parent.mkdir(parents=True)
     config.write_text('{"servers": {}}\n', encoding="ascii")

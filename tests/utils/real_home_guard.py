@@ -154,13 +154,20 @@ def adapter_config_paths() -> tuple[str, ...]:
                 adapter = ClientFactory.create_client(
                     client, project_root=scratch / "project", user_scope=True
                 )
-                found = [adapter.peek_config_path()]
-                legacy = getattr(adapter, "get_legacy_config_path", None)
-                if callable(legacy):
-                    found.append(legacy())
             except Exception:  # an adapter that cannot resolve here has no user file
                 continue
-            for value in found:
+            lookups = [adapter.peek_config_path]
+            legacy = getattr(adapter, "get_legacy_config_path", None)
+            if callable(legacy):
+                lookups.append(legacy)
+            for lookup in lookups:
+                # Each path is resolved on its own: one that cannot resolve (a
+                # relative XDG_DATA_HOME breaks only the legacy one) never drops
+                # the others from the watch.
+                try:
+                    value = lookup()
+                except Exception:
+                    continue
                 key = _watch_key(Path(value), scratch) if value else None
                 if key is not None:
                     paths.add(key)
