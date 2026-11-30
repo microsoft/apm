@@ -12,8 +12,10 @@ project root being HOME alone.
 
 from __future__ import annotations
 
+import json
 import os
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 
@@ -26,9 +28,41 @@ class SharedScopeOwner:
     # The other scope's lockfile when it cannot be read: its entries cannot be
     # told apart, so the shared config is refused, never cleaned.
     unreadable: Path | None = None
+    # The retiring scope and the shared target root, to tell the two scopes'
+    # renderings of one package apart.
+    retiring_user_scope: bool = False
+    root_dir: str = ""
+
+    def keeps(self, entry: object) -> bool:
+        """Whether *entry* is the other scope's and stays when this scope retires (#5595).
+
+        One package installed in both scopes has one marker in both; its two
+        renderings differ only in how a script is referenced (project form
+        ``${CLAUDE_PROJECT_DIR}/...`` or a relative path; user form an absolute
+        or home-anchored path). The retiring scope removes its own form; an
+        inline entry both scopes render alike stays while the other owns it.
+        """
+        marker = entry.get("_apm_source") if isinstance(entry, dict) else None
+        if marker not in self.markers:
+            return False
+        form = entry_scope_form(entry, self.root_dir)
+        return form is None or form != ("user" if self.retiring_user_scope else "project")
 
 
 NO_SHARED_OWNER = SharedScopeOwner()
+
+
+def entry_scope_form(entry: dict, root_dir: str) -> str | None:
+    """``"project"``, ``"user"`` or ``None`` (scope-neutral) for one merged hook entry."""
+    text = json.dumps({key: value for key, value in entry.items() if key != "_apm_source"})
+    if "CLAUDE_PROJECT_DIR" in text:
+        return "project"
+    root = root_dir.strip("/") + "/"
+    if not root_dir or root not in text:
+        return None
+    # A project rendering references the target root relatively; a user one under a path.
+    relative = re.search(r"(?<![\w/.~$}-])" + re.escape(root), text)
+    return "project" if relative else "user"
 
 
 def _same_file(left: Path, right: Path) -> bool:
@@ -116,7 +150,9 @@ def _markers(lockfile, lock_root: Path) -> SharedScopeOwner:
     apm_modules = lock_root / "apm_modules"
     # The scope's own root-local hooks are its entries too (#5595).
     markers: set[str] = _root_local_markers(lock_root)
-    dependencies = lockfile.get_all_dependencies()
+    # The synthesized root-local self-entry has no dependency marker; the
+    # root-local markers above cover it (#5595).
+    dependencies = lockfile.get_package_dependencies()
     for locked in dependencies:
         dependency = locked.to_dependency_ref()
         markers.add(dependency_hook_source_marker(dependency))
@@ -174,7 +210,8 @@ def other_scope_owner(target, json_path: Path, *, user_scope: bool) -> SharedSco
     root = _other_scope_root(user_scope=user_scope)
     if not _declares_target(root, getattr(target, "name", "")):
         return NO_SHARED_OWNER  # the other scope deploys nothing to this target
-    return _lockfile_owner(root)
+    owner = _lockfile_owner(root)
+    return replace(owner, retiring_user_scope=user_scope, root_dir=getattr(target, "root_dir", ""))
 
 
 def _declares_target(manifest_root: Path, name: str) -> bool:
@@ -195,20 +232,19 @@ def _declares_target(manifest_root: Path, name: str) -> bool:
     return name in declared
 
 
-def retirable_markers(target, json_path: Path, markers: frozenset[str]) -> frozenset[str] | None:
-    """*markers* a package-scoped retirement may remove from *json_path* (#5595).
+def retirement_keep(target, json_path: Path, markers: frozenset[str]):
+    """The entries a package-scoped retirement in *json_path* must keep (#5595).
 
-    Markers the other scope sharing the config still owns stay. ``None`` when
-    that scope's lockfile is unreadable: the retirement refuses.
+    The other scope sharing the config keeps its own entries
+    (:meth:`SharedScopeOwner.keeps`). ``None`` when that scope's lockfile is
+    unreadable: the retirement refuses.
     """
     from apm_cli.integration.hook_ownership import LocalBundleMarkers, target_user_scope
 
+    if isinstance(markers, LocalBundleMarkers):
+        return NO_SHARED_OWNER.keeps  # a local bundle is never another scope's dependency
     shared = other_scope_owner(target, json_path, user_scope=target_user_scope(target))
-    if shared.unreadable is not None:
-        return None
-    if isinstance(markers, LocalBundleMarkers) or not shared.markers:
-        return markers  # a local bundle is never another scope's dependency
-    return frozenset(marker for marker in markers if marker not in shared.markers)
+    return None if shared.unreadable is not None else shared.keeps
 
 
 def unreadable_shared_lockfiles(project_root: Path, *, user_scope: bool) -> list[tuple[Path, Path]]:

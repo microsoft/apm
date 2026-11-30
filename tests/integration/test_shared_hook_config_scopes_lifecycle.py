@@ -116,6 +116,11 @@ class SharedWorld:
         return [row for row in rows if f"{name}.sh" in json.dumps(row)]
 
 
+def _user_form(entries: list) -> list:
+    """The -g renderings among *entries*: a project rendering names ${CLAUDE_PROJECT_DIR}."""
+    return [entry for entry in entries if "CLAUDE_PROJECT_DIR" not in json.dumps(entry)]
+
+
 def _assert_other_scope_kept(
     shared: SharedWorld, *, kept: str, before: dict, entries: list, owned: list, user: bool
 ) -> None:
@@ -266,6 +271,8 @@ def test_same_package_in_both_scopes_keeps_its_shared_script(
     assert scripts and shared.entries("pkga"), "pkga's script and entry were not deployed"
     script_bytes = {p: p.read_bytes() for p in scripts}
     entries, owned = shared.entries("pkga"), shared.owned("pkga")
+    user_entries = _user_form(entries)
+    assert user_entries and len(user_entries) < len(entries), entries  # both renderings
     user_before = shared.scope_state(user=True)
 
     shared.apm("uninstall", str(shared.pkga))
@@ -273,19 +280,32 @@ def test_same_package_in_both_scopes_keeps_its_shared_script(
     assert {p: p.read_bytes() for p in scripts if p.is_file()} == script_bytes, (
         "a script the -g scope still records was deleted"
     )
-    assert shared.entries("pkga") == entries and shared.owned("pkga") == owned
+    # Only the project's rendering leaves; the -g entry and its ownership row stay.
+    assert shared.entries("pkga") == user_entries, "the project's own entry leaked"
+    assert shared.owned("pkga") == _user_form(owned)
     assert shared.scope_state(user=True) == user_before
 
 
+@pytest.mark.parametrize("shape", ["inline", "script"])
 def test_user_uninstall_keeps_the_home_projects_own_hooks(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, shape: str
 ) -> None:
-    """-g uninstall keeps the HOME-rooted project's root-local (_local/<name>) hook entries."""
+    """-g uninstall keeps the HOME-rooted project's root-local (_local/<name>) hook entries.
+
+    A root-local script makes the HOME lockfile record local_deployed_files, so
+    it reads back a synthesized "." self-entry; that valid lockfile is never
+    taken for an unreadable one (no false refusal).
+    """
     shared = SharedWorld(tmp_path, apm_binary_path)
     marker = "home-root-local"
-    command = {"type": "command", "command": f"echo {marker}"}
+    hooks_dir = shared.home / ".apm" / "hooks"
+    if shape == "script":
+        write(hooks_dir / "scripts" / f"{marker}.sh", "#!/bin/bash\nexit 0\n")
+        command = {"type": "command", "command": f"bash ./scripts/{marker}.sh"}
+    else:
+        command = {"type": "command", "command": f"echo {marker}"}
     root_hooks = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [command]}]}}
-    write(shared.home / ".apm" / "hooks" / "home.json", json.dumps(root_hooks))
+    write(hooks_dir / "home.json", json.dumps(root_hooks))
     shared.install("project-first")
 
     def own(rows: list) -> list:
@@ -317,14 +337,15 @@ def test_dropping_a_package_both_scopes_declare_keeps_the_other_scopes_hook(
     shared.install("project-first")
     entries, owned = shared.entries("pkga"), shared.owned("pkga")
     scripts = sorted(p for p in shared.home.joinpath(".claude").rglob("pkga.sh") if p.is_file())
-    assert entries and owned and scripts
+    user_entries = _user_form(entries)
+    assert scripts and user_entries and len(user_entries) < len(entries), entries
     user_before = shared.scope_state(user=True)
 
     shared.drop_from_manifest(user=False)
     shared.apm("install")
 
-    assert shared.entries("pkga") == entries, "the -g scope's hook entry was retired"
-    assert shared.owned("pkga") == owned, "the -g scope's ownership row was retired"
+    assert shared.entries("pkga") == user_entries, "-g's entry was retired or the project's leaked"
+    assert shared.owned("pkga") == _user_form(owned), "the ownership rows do not match"
     assert all(p.is_file() for p in scripts), "a script the -g scope records was deleted"
     assert shared.scope_state(user=True) == user_before
 

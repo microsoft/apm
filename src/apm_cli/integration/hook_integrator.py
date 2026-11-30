@@ -98,7 +98,7 @@ from apm_cli.integration.hook_shared_scope import (
     SharedScopeOwner,
     drop_other_scope_files,
     other_scope_owner,
-    retirable_markers,
+    retirement_keep,
 )
 from apm_cli.integration.hook_source_selection import (
     HookSourceSelection,
@@ -1768,13 +1768,13 @@ class HookIntegrator(BaseIntegrator):
             json_path = target_dir / config.config_filename
             errors_before, existed = stats["errors"], json_path.exists()
             # The other scope sharing this config keeps what it owns (#5595).
-            markers = retirable_markers(target, json_path, source_markers)
-            if markers is None:
+            keep = retirement_keep(target, json_path, source_markers)
+            if keep is None:
                 stats["errors"] += 1
-            elif markers:
+            else:
                 self._clean_apm_source_from_json(
                     json_path,
-                    markers,
+                    source_markers,
                     stats,
                     container=config.event_container_key,
                     sidecar_path=json_path.parent / _APM_HOOKS_SIDECAR,
@@ -1782,6 +1782,7 @@ class HookIntegrator(BaseIntegrator):
                     defaults=config.top_level_defaults,
                     root=hook_cleanup_root(target, project_root),
                     user_scope=target_user_scope(target),
+                    keep=keep,
                 )
             if existed and not dry_run and not json_path.exists():
                 stats["deleted_paths"].append(portable_relpath(json_path, project_root))
@@ -2024,7 +2025,7 @@ class HookIntegrator(BaseIntegrator):
 
             # Local-bundle hooks are not dependency-owned; keep them (#3700).
             # Another scope's entries in a shared config stay, with the file (#5595).
-            modified = drop_dependency_owned_entries(data[container], shared.markers)
+            modified = drop_dependency_owned_entries(data[container], shared.keeps)
             kept = _extract_apm_source_sidecar(data[container]) if had_sidecar else {}
             if not data[container]:
                 del data[container]
