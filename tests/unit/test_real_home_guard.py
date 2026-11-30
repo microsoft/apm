@@ -26,6 +26,12 @@ pytestmark = [
 _SECRET = "SECRET-TOKEN-5594"
 
 
+@pytest.fixture(autouse=True)
+def _guard_armed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A caller's local opt-out must not disarm the inner sessions' guard."""
+    monkeypatch.delenv("APM_REAL_HOME_GUARD", raising=False)
+
+
 def _fake_home(tmp_path: Path) -> Path:
     home = tmp_path / "real-home"
     (home / ".copilot").mkdir(parents=True)
