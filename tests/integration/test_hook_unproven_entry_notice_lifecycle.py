@@ -49,7 +49,11 @@ _CELLS = [
     *((target, "project") for target in sorted(_MERGE_HOOK_TARGETS)),
     *((target, "user") for target in _USER_TARGETS),
 ]
-_MANAGED = "APM no longer manages it"
+_REMEDY = (
+    "Remove it yourself if it is no longer wanted, or restore the deployed entry so the next "
+    "install retires it."
+)
+_FILE_REMEDY = "Remove any hook entry you no longer want from it yourself."
 
 
 def _hook_package(root: Path, name: str = "p") -> None:
@@ -157,13 +161,23 @@ def _text(result) -> str:
     return " ".join((result.stdout + result.stderr).split())
 
 
-def _assert_named_once(result, subject: str) -> None:
+def _assert_named_once(result, subject: str, remedy: str = _REMEDY) -> str:
+    """Exit 0 and exactly one [!] line starting with *subject* that carries *remedy*."""
     text = _text(result)
     assert result.returncode == 0, text
     assert text.count(subject) == 1, text
-    tail = text[text.index(subject) :]
-    assert "p.sh" in tail.split(")", 1)[0], text
-    assert _MANAGED in tail, text
+    start = text.index(subject)
+    assert "[!]" in text[max(0, start - 40) : start], text
+    tail = text[start:]
+    assert remedy in tail.split(" Kept ", 1)[0], text
+    return tail
+
+
+def _file_line(cell: _Scoped, state: str) -> str:
+    return (
+        f"Kept the hook entries in {cell.shown}: {cell.root_dir}/apm-hooks.json {state}, so APM "
+        f"cannot prove which hook entries APM wrote in {cell.shown}; all kept."
+    )
 
 
 @pytest.mark.parametrize(("target", "scope"), _CELLS)
@@ -179,8 +193,13 @@ def test_install_names_an_edited_entry_it_keeps(
     result = cell.apm("install")
 
     assert cell.config.read_bytes() == before
-    _assert_named_once(result, f"Kept a hook entry in {cell.shown} that matches p's former ")
-    assert "--strict)" in _text(result), _text(result)
+    tail = _assert_named_once(result, f"Kept a hook entry in {cell.shown} that matches p's former ")
+    assert "--strict)" in tail.split(":", 1)[0] + tail, _text(result)
+    # R134: the claim stays, so the next install names it again until resolved.
+    assert "p.sh" in cell.sidecar.read_text(encoding="utf-8")
+    again = cell.apm("install")
+    _assert_named_once(again, f"Kept a hook entry in {cell.shown} that matches p's former ")
+    assert cell.config.read_bytes() == before
 
 
 @pytest.mark.parametrize(("target", "scope"), _CELLS)
@@ -196,8 +215,7 @@ def test_install_names_an_entry_whose_ownership_record_is_deleted(
     result = cell.apm("install")
 
     assert cell.config.read_bytes() == before
-    _assert_named_once(result, f"Kept a hook entry in {cell.shown} that runs p's former script")
-    assert f"{cell.root_dir}/apm-hooks.json is missing, so {_MANAGED}" in _text(result)
+    _assert_named_once(result, _file_line(cell, "is missing"), _FILE_REMEDY)
 
 
 def test_unedited_entry_is_retired_without_a_notice(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -280,9 +298,7 @@ def test_metadata_naming_a_script_is_not_attributed(tmp_path: Path, apm_binary_p
     _drop_hooks(cell.package)
     result = cell.apm("install")
 
-    _assert_named_once(
-        result, "Kept a hook entry in .claude/settings.json that runs p's former script"
-    )
+    _assert_named_once(result, _file_line(cell, "is missing"), _FILE_REMEDY)
     assert "(command: true)" not in _text(result), _text(result)
 
 
@@ -304,10 +320,7 @@ def test_a_sidecar_recreated_by_a_sibling_still_names_the_entry(
 
     assert "k.sh" in cell.sidecar.read_text(encoding="utf-8")
     assert "p.sh" in cell.config.read_text(encoding="utf-8")
-    _assert_named_once(
-        result, "Kept a hook entry in .claude/settings.json that runs p's former script"
-    )
-    assert ".claude/apm-hooks.json has no record of it" in _text(result), _text(result)
+    _assert_named_once(result, _file_line(cell, "has no record of it"), _FILE_REMEDY)
 
 
 def test_a_corrupt_sidecar_names_the_entry(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -320,7 +333,4 @@ def test_a_corrupt_sidecar_names_the_entry(tmp_path: Path, apm_binary_path: Path
     result = cell.apm("install")
 
     assert cell.config.read_bytes() == before
-    _assert_named_once(
-        result, "Kept a hook entry in .claude/settings.json that runs p's former script"
-    )
-    assert ".claude/apm-hooks.json is unreadable" in _text(result)
+    _assert_named_once(result, _file_line(cell, "is unreadable"), _FILE_REMEDY)
