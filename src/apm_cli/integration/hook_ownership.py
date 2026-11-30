@@ -38,7 +38,8 @@ def read_hook_object(path: Path, *, regular_only: bool = False) -> dict[str, Any
     """
     # Always through the safe opener: no exists-then-read window (#5328).
     try:
-        with open_regular_file(path, follow_links=not regular_only) as handle:
+        opened = open_regular_file(path) if regular_only else open_regular_file(path, follow_links=True)
+        with opened as handle:
             text = handle.read().decode("utf-8")
     except FileNotFoundError:
         return {}
@@ -81,6 +82,12 @@ def user_link_target(json_path: Path, root: Path | None, *, user_scope: bool) ->
     if not user_owned_link(json_path):
         # Another user's link or target is never rewritten or deleted (#5578).
         if user_link_policy_active() and os.path.exists(json_path):
+            if not os.path.isfile(json_path):
+                # The file-type verdict comes first (R125): a FIFO, socket,
+                # device or directory is refused for what it is (#5561).
+                raise PathTraversalError(
+                    special_hook_config_refusal(json_path, json_path.parent.parent, user_scope=True)
+                )
             raise foreign_link_refusal(json_path)
         return json_path
     try:
