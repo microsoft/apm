@@ -981,6 +981,7 @@ def write_hook_sidecar(
         if project_root is not None
         else provenance.recorded_config_write(path)
     )
+    _forget_sidecar(path)
     with record:
         write_seam.atomic_write_text(path, json.dumps(data, indent=2) + "\n")
 
@@ -989,6 +990,7 @@ def remove_hook_sidecar(path: Path) -> None:
     """Remove APM's hook ownership sidecar and forget the record of its writes (#5009)."""
     from apm_cli.integration.config_file_provenance import forget_config_file
 
+    _forget_sidecar(path)
     write_seam.unlink(path)
     forget_config_file(path)
 
@@ -1053,12 +1055,12 @@ def retire_unshipped_hooks(integrator, package_info, project_root: Path, target,
         # APM's to remove; ``apm audit --ci`` reports an unreadable record.
         if project and has_symlink_component(root, json_path.parent):
             return empty
-        sidecar = read_hook_object(json_path.parent / "apm-hooks.json", regular_only=True)
+        sidecar, owners = _sidecar_owners(json_path.parent / "apm-hooks.json")
     except (OSError, ValueError, TypeError):
         return empty
     name = integrator._get_package_name(package_info, project_root)
     markers = {name, integrator._get_hook_source_marker(package_info, project_root, name)}
-    recorded = _count_owned(sidecar, markers)
+    recorded = sum(owners[marker] for marker in markers)
     if not recorded:
         return empty
     matched = recorded
@@ -1094,6 +1096,50 @@ def retire_unshipped_hooks(integrator, package_info, project_root: Path, target,
             package=name,
         )
     return empty
+
+
+_SIDECAR_MEMO = "hook-ownership-sidecars"
+
+
+def _sidecar_owners(path: Path) -> tuple[dict[str, Any], Counter]:
+    """A sidecar and its per-owner entry counts, parsed once per command (#5541).
+
+    Every package without hooks probes each target's sidecar, so the parse
+    is shared through the invocation memo; the sidecar writers drop it.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_SIDECAR_MEMO)
+    key = str(path)
+    if memo is not None and key in memo:
+        cached = memo[key]
+        if isinstance(cached, Exception):
+            raise cached
+        return cached
+    try:
+        sidecar = read_hook_object(path, regular_only=True)
+        owners = Counter(
+            entry["_apm_source"]
+            for entries in sidecar.values()
+            if isinstance(entries, list)
+            for entry in entries
+            if _owned_entry(entry)
+        )
+    except (OSError, ValueError, TypeError) as exc:
+        if memo is not None:
+            memo[key] = exc
+        raise
+    if memo is not None:
+        memo[key] = (sidecar, owners)
+    return sidecar, owners
+
+
+def _forget_sidecar(path: Path) -> None:
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_SIDECAR_MEMO)
+    if memo is not None:
+        memo.pop(str(path), None)
 
 
 def _count_owned(events: dict, markers: set[str]) -> int:

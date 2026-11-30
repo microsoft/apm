@@ -3218,6 +3218,33 @@ class TestGeminiHookIntegration:
 
         assert result.files_integrated == 0
 
+    def test_hookless_packages_share_one_sidecar_parse(self, temp_project, monkeypatch):
+        """N packages without hooks read a target's sidecar once per command (#5541)."""
+        from apm_cli.core.invocation_memo import invocation_scope
+        from apm_cli.integration import hook_ownership
+        from apm_cli.integration.targets import KNOWN_TARGETS
+
+        sidecar = temp_project / ".gemini" / "apm-hooks.json"
+        sidecar.write_text(json.dumps({"SessionEnd": [{"_apm_source": "other", "hooks": []}]}))
+        reads: list[Path] = []
+        real_read = hook_ownership.read_hook_object
+
+        def counting_read(path, **kwargs):
+            reads.append(Path(path))
+            return real_read(path, **kwargs)
+
+        monkeypatch.setattr(hook_ownership, "read_hook_object", counting_read)
+        integrator = HookIntegrator()
+        with invocation_scope():
+            for name in ("a", "b", "c", "d"):
+                pkg_dir = temp_project / "apm_modules" / name
+                pkg_dir.mkdir(parents=True)
+                integrator.integrate_hooks_for_target(
+                    KNOWN_TARGETS["gemini"], _make_package_info(pkg_dir, name), temp_project
+                )
+
+        assert reads.count(sidecar) == 1
+
     def test_skips_when_no_gemini_dir(self, temp_project):
         """Gemini hooks are not deployed when .gemini/ does not exist."""
         shutil.rmtree(temp_project / ".gemini")
