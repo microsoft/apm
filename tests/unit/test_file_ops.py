@@ -561,6 +561,11 @@ class TestOnReadonlyRetry:
         _on_readonly_retry(os.unlink, str(tmp_path / "nonexistent"), None)
 
 
+_SYMLINKS = pytest.mark.skipif(
+    sys.platform == "win32", reason="symlink creation needs a privilege on Windows"
+)
+
+
 _POSIX_PERMISSIONS = pytest.mark.skipif(
     sys.platform == "win32" or os.geteuid() == 0,
     reason="POSIX directory permissions do not bind root or Windows",
@@ -641,6 +646,35 @@ class TestReadOnlyTreeRemoval:
         finally:
             _restore_writable(tree)
 
+    @_SYMLINKS
+    @pytest.mark.parametrize("func", [os.unlink, os.open], ids=lambda f: f.__name__)
+    def test_the_retry_never_follows_a_link_below_the_removal_root(self, tmp_path, func):
+        """A directory swapped for a link mid-walk: nothing outside the root changes."""
+        tree = tmp_path / "pkg"
+        tree.mkdir()
+        outside = tmp_path / "outside"
+        inner = outside / "inner"
+        inner.mkdir(parents=True)
+        kept = inner / "kept.txt"
+        kept.write_text("kept", encoding="ascii")
+        kept.chmod(stat.S_IRUSR)
+        inner.chmod(stat.S_IWUSR)  # unreadable: a descent would make it searchable
+        outside.chmod(stat.S_IRUSR | stat.S_IXUSR)
+        (tree / "sub").symlink_to(outside, target_is_directory=True)
+        entry = tree / "sub" / ("inner" if func is os.open else "inner/kept.txt")
+        before = {path: stat.S_IMODE(path.lstat().st_mode) for path in (outside, inner)}
+        try:
+            with pytest.raises(OSError, match="link below the removal root"):
+                _on_readonly_retry(func, str(entry), None, root=str(tree))
+
+            assert {path: stat.S_IMODE(path.lstat().st_mode) for path in before} == before
+            outside.chmod(stat.S_IRWXU)
+            inner.chmod(stat.S_IRWXU)
+            assert stat.S_IMODE(kept.lstat().st_mode) == stat.S_IRUSR
+            assert kept.read_text(encoding="ascii") == "kept"
+        finally:
+            _restore_writable(outside)
+
     def test_an_entry_it_cannot_remove_raises_an_oserror_naming_it(self, tmp_path):
         outside = tmp_path / "outside"
         tree = outside / "pkg"
@@ -659,11 +693,6 @@ class TestReadOnlyTreeRemoval:
             assert 0o200 not in modes.values(), modes
         finally:
             _restore_writable(outside)
-
-
-_SYMLINKS = pytest.mark.skipif(
-    sys.platform == "win32", reason="symlink creation needs a privilege on Windows"
-)
 
 
 def _read_only_dir(path: Path) -> int:

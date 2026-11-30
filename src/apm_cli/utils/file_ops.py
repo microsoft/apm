@@ -315,6 +315,26 @@ def _is_walk_lookup(func: Callable) -> bool:
     return func in (os.open, os.scandir, os.lstat, os.stat, os.close)
 
 
+def _reached_through_link(root: str, path: str) -> bool:
+    """Whether *path* lies outside *root* or is reached through a link below it.
+
+    The final component is not checked here: a link there is removed itself.
+    """
+    try:
+        relative = os.path.relpath(path, root)
+    except ValueError:  # another drive
+        return True
+    parts = [part for part in relative.split(os.sep) if part not in ("", ".")]
+    if parts[:1] == [os.pardir]:
+        return True
+    current = root
+    for part in parts[:-1]:
+        current = os.path.join(current, part)
+        if _is_link(current):
+            return True
+    return False
+
+
 def _on_readonly_retry(
     func: Callable,
     path: str,
@@ -330,12 +350,16 @@ def _on_readonly_retry(
     A directory the walk could not open or list (a copy of a read-only source,
     ``d-w-------`` left by an earlier APM) is made searchable and removed again
     with *onerror*. A link is removed itself, never made writable: changing
-    its mode would change its target's.
+    its mode would change its target's. The retry never follows links below
+    the removal root: an entry reached through one is refused.
     """
     try:
         if func is os.path.islink or _is_link(path):
             _remove_link(path)
             return
+        if root is not None and _reached_through_link(root, path):
+            # A directory replaced by a link mid-walk: never change a mode or remove through it.
+            raise OSError(errno.ELOOP, "refusing to follow a link below the removal root", path)
         if not _is_walk_lookup(func):
             parent = os.path.dirname(path)
             if root is not None and parent and os.path.normcase(path) != os.path.normcase(root):
