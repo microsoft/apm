@@ -394,14 +394,17 @@ def test_two_plugins_sharing_a_file_at_different_commits_install(tmp_path: Path)
     assert (world.project / DEPLOYED_PROMPT).read_text(encoding="ascii") == _prompt(label)
 
 
-def test_a_file_with_no_known_commit_still_warns(tmp_path: Path) -> None:
-    # Negative control: a file declared directly on a GitLab-shaped repository
-    # with no ref has no commit APM can learn offline, so it stays unpinned.
+def test_a_file_with_no_known_commit_locks_through_ls_remote(tmp_path: Path) -> None:
+    # R63 (regent 14:42): every-host lockfile; supersedes the #5525 negative
+    # control. A file declared directly on a GitLab-shaped repository with no
+    # ref, whose commits API is unreachable, locks the commit its origin's ref
+    # listing names, so it no longer warns cache-pin.
     world = _world(tmp_path, loose=True)
+    loose_head = _git("--git-dir", str(tmp_path / "loose.git"), "rev-parse", "refs/heads/main")
 
     result = world.run("apm install")
     assert result.returncode == 0, result.stdout + result.stderr
-    warnings = [line for line in (result.stdout + result.stderr).splitlines() if CACHE_PIN in line]
-    assert len(warnings) == 1 and "acme/loose-prompts" in warnings[0], warnings
+    _assert_no_cache_pin(result)
     _assert_pinned_to(world, world.head())
-    assert not world.rows()["acme/loose-prompts/prompts/loose.prompt.md"].get("resolved_commit")
+    loose = world.rows()["acme/loose-prompts/prompts/loose.prompt.md"]
+    assert loose.get("resolved_commit") == loose_head

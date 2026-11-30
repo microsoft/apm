@@ -538,3 +538,26 @@ def backend_for_host(
     info = auth_resolver.classify_host(host, port=port)
     cls = host_backend_factory(info.kind)
     return cls(host_info=info)
+
+
+_SHA_BODY = re.compile(r"^(?:[a-f0-9]{40}|[a-f0-9]{64})$")
+
+
+def commits_api_sha(backend: HostBackend, body: str | None) -> str | None:
+    """The commit a 200 commits-API *body* names, or ``None`` when it is unreadable.
+
+    GitHub-family hosts answer the bare SHA (``Accept: application/vnd.github.sha``).
+    GitLab answers a JSON commit object whose ``id`` is the full SHA (#5552).
+    """
+    text = (body or "").strip()
+    if backend.kind == "gitlab":
+        import json
+
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return None
+        commit = data.get("id") if isinstance(data, dict) else None
+        text = commit.strip() if isinstance(commit, str) else ""
+    text = text.lower()
+    return text if _SHA_BODY.match(text) else None
