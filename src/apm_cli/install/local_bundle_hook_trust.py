@@ -481,6 +481,8 @@ class BundleHookRetirement:
 
     deployed: bool
     failed_paths: tuple[str, ...] = ()
+    # Drop path only: edited or unprovable scripts that kept the whole retirement back.
+    held: tuple[str, ...] = ()
 
     def __bool__(self) -> bool:
         return self.deployed
@@ -748,7 +750,8 @@ def retire_bundle_hooks(
     """
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
     from apm_cli.install.local_bundle_hook_scripts import (
-        note_unmanaged_script,
+        held_scripts,
+        note_kept_script,
         remove_unedited_scripts,
     )
 
@@ -766,6 +769,13 @@ def retire_bundle_hooks(
     if unreadable := _unreadable_per_file_sidecars(project_root, targets):
         # Read before any retirement write: a corrupt record retires nothing (#5144).
         return BundleHookRetirement(True, tuple(unreadable))
+    recorded = dict(lockfile.local_deployed_file_hashes) if lockfile is not None else {}
+    if reason is None and (held := held_scripts(project_root, scripts, recorded, targets)):
+        # A drop never half-retires: the kept script's entries, configs and claims stay
+        # until the user deletes or restores it and reruns install (R94b).
+        for value, why in sorted(held.items()):
+            note_kept_script(_relative_value(value, project_root), slug, logger, diagnostics, why)
+        return BundleHookRetirement(True, held=tuple(sorted(held)))
     failed = retire_merged_bundle_entries(project_root, targets, slug)
     if failed:
         return BundleHookRetirement(True, tuple(failed))
@@ -783,15 +793,14 @@ def retire_bundle_hooks(
         # retained claim stay until the config itself can be removed.
         rows -= scripts
     else:
-        recorded = dict(lockfile.local_deployed_file_hashes) if lockfile is not None else {}
         undeleted = remove_unedited_scripts(project_root, scripts, recorded, targets, edited)
-        rows -= undeleted
+        rows -= undeleted | set(edited)  # a kept script keeps its claim (R94b)
     rows -= {value for value in rows if _relative_value(value, project_root) in kept}
     if rows and lock_dir is not None:
         _drop_lock_rows(lock_dir, rows)
     failed_paths = tuple(sorted(kept | unwritten | undeleted))
     for value, why in sorted(edited.items()):
-        note_unmanaged_script(_relative_value(value, project_root), slug, logger, diagnostics, why)
+        note_kept_script(_relative_value(value, project_root), slug, logger, diagnostics, why)
     if reason is not None and not failed_paths:
         message = (
             f"Retired hooks from local bundle '{slug}' ({reason}). "

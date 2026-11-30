@@ -1,9 +1,10 @@
-"""A user-edited hook script that a bundle reinstall stops claiming is never orphaned silently.
+"""A user-edited hook script a bundle reinstall would drop is kept, claimed and named once.
 
 PROMISE: P-LAW-ownership.preserve_unowned -- the edited script keeps its bytes.
 PROMISE: P-INV-I7 / P-LAW-outcome.status_matches_state -- nothing is skipped
-silently: when APM stops managing the kept file it says so once, naming the
-path and the remedy, and the lockfile no longer claims it.
+silently: the drop is held back (R94b), the lockfile still claims the script,
+its entries and configs stay, and one truthful line names the path and the
+remedy (delete or restore it, then rerun install).
 CELL: OP=install(reinstall) SRC=local-bundle PRIM=hook(script) PROV=user-edited
       TGT={antigravity (v2 all entries refused), copilot, claude (v2 ships no hooks)}
 Red at #5590 c406ff00 (and 54d0280c): the edited script survives, but no line
@@ -98,7 +99,7 @@ def _describe(result: CommandResult) -> str:
 
 
 @pytest.mark.parametrize("target", sorted(_CELLS))
-def test_a_kept_user_edited_hook_script_is_named_and_unclaimed(
+def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
     isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
@@ -138,50 +139,23 @@ def test_a_kept_user_edited_hook_script_is_named_and_unclaimed(
 
     after = LifecycleStateSnapshot.capture(project, targets=(target,))
     assert script.read_bytes() == edited, _describe(second)
-    assert rel not in _claimed(project), _describe(second)
+    # R94b (QL amendment): the drop never half-retires. The edited script keeps its
+    # claim, its entries and configs stay, and one truthful line names it.
+    assert rel in _claimed(project), _describe(second)
     named = [
         line.strip()
         for line in (second.stdout + second.stderr).splitlines()
         if rel in line and line.strip().startswith("[!]")
     ]
     assert len(named) == 1, _describe(second)
-    assert "no longer managed" in named[0], named
+    assert "so APM did not remove it" in named[0] and "no longer managed" not in named[0], named
+    assert "rerun install to finish cleanup" in named[0], named
     assert second.returncode == 0, _describe(second)
     assert after.manifest_bytes == before.manifest_bytes
-    claimed_before = _claimed_before(before)
-    changed = {
-        f.relative_path
-        for f in set(before.files) ^ set(after.files)
-        if f.relative_path != "apm.lock.yaml"
-    }
-    # The snapshot tracks lock-claimed paths only, so the now-unclaimed script leaves it;
-    # its bytes are pinned above (script.read_bytes() == edited) and on disk here.
-    assert rel in claimed_before and rel in {f.relative_path for f in before.files}
-    assert rel in changed and script.is_file()
-    # The target's shared hook config and sidecar may change only by losing this
-    # bundle's retired entries: afterwards they name neither the bundle nor its script.
-    configs = {p for p in changed - {rel} if p.endswith(("hooks.json", "settings.json"))}
-    for config in configs:
-        path = project / config
-        text = path.read_text(encoding="utf-8") if path.is_file() else ""
-        assert "agy-bundle" not in text and "x.sh" not in text, (config, text)
-    unowned = sorted(
-        p for p in changed - {rel} - configs if not any(c.endswith(p) for c in claimed_before)
-    )
-    assert not unowned, unowned
+    changed = {f.relative_path for f in set(before.files) ^ set(after.files)}
+    assert not changed, sorted(changed)  # full state: configs, sidecar, script, lock rows
     for stream in (second.stdout, second.stderr):
         assert stream.isascii(), _describe(second)
-
-
-def _claimed_before(snapshot: LifecycleStateSnapshot) -> set[str]:
-    """Copilot :158: local-bundle claims live in top-level local_deployed_files."""
-    data = yaml.safe_load(snapshot.lockfile_bytes or b"") or {}
-    claimed: set[str] = set()
-    for row in data.get("dependencies") or ():
-        claimed |= set(row.get("deployed_files") or ())
-    for row in data.get("local_deployed_files") or ():
-        claimed.add(row if isinstance(row, str) else str(row))
-    return claimed
 
 
 def _key(bundle: Path) -> str:

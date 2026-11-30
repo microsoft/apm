@@ -14,6 +14,28 @@ from typing import Any
 from apm_cli.install.local_bundle_hook_trust import _script_path
 
 
+def held_scripts(
+    project_root: Path, rows: Collection[str], recorded: dict[str, str], targets: Any
+) -> dict[str, str]:
+    """Bundle scripts a drop may not delete: row -> ``"edited"`` or ``"unprovable"`` (R94b).
+
+    A script the user already deleted (S3) is not held.
+    """
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    held: dict[str, str] = {}
+    for value in rows:
+        found = _script_path(project_root, value, targets)
+        if found is None or not found[0].is_file():
+            continue
+        digest = recorded.get(value)
+        if digest is None:
+            held[value] = "unprovable"
+        elif digest != compute_file_hash(found[0]):
+            held[value] = "edited"
+    return held
+
+
 def remove_unedited_scripts(
     project_root: Path,
     rows: Collection[str],
@@ -26,7 +48,7 @@ def remove_unedited_scripts(
     Returns the rows whose file could not be removed, including a present file
     whose path is refused; their claims must stay. A script that was edited
     (S2), or whose bytes APM never recorded (S4, unprovable), is kept and its row
-    is added to *kept* with that reason: its claim goes, so the caller names it.
+    is added to *kept* with that reason; its claim stays and the caller names it.
     A script the user already deleted (S3) is neither kept nor named.
     """
     from apm_cli.integration import write_seam
@@ -59,23 +81,15 @@ def remove_unedited_scripts(
     return failed
 
 
-def note_unmanaged_script(
+def note_kept_script(
     path: str, slug: str, logger: Any, diagnostics: Any, reason: str = "edited"
 ) -> None:
-    """Name one hook script a retirement kept and stopped claiming (R85, R94 S2/S4)."""
-    from apm_cli.core.remediation import kept_note
+    """Name one hook script a retirement kept; its claim stays (R85, R94b S2/S4)."""
+    from apm_cli.core.remediation import kept_edited_file_note
     from apm_cli.utils.diagnostics import printable_ascii_text
 
-    why = (
-        "it no longer matches what APM deployed"
-        if reason == "edited"
-        else "APM has no record of its bytes, so it cannot prove it unchanged"
-    )
-    message = kept_note(
-        f"an {reason} hook file of local bundle '{printable_ascii_text(slug)}': "
-        f"{printable_ascii_text(path)}",
-        f"{why}; it is no longer managed by APM",
-        "Remove it if it is no longer needed.",
+    message = kept_edited_file_note(
+        printable_ascii_text(path), f"local bundle '{printable_ascii_text(slug)}'", reason
     )
     if diagnostics is not None:
         diagnostics.warn(message=message, package=slug)

@@ -123,8 +123,6 @@ def run(ctx: InstallContext) -> None:
     def _surface_local_cleanup(cleanup: CleanupResult) -> None:
         if logger is None:
             return
-        for skipped in cleanup.skipped_user_edit:
-            logger.cleanup_skipped_user_edit(skipped, "<local .apm/>")
         logger.stale_cleanup("<local .apm/>", cleanup)
 
     _files, _hashes, _ledger = reconcile_deployed_block(

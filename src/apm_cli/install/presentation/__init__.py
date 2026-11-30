@@ -22,6 +22,4 @@ def surface_target_cleanup(
     """
     if logger is None:
         return
-    for skipped in cleanup.skipped_user_edit:
-        logger.cleanup_skipped_user_edit(skipped, dep_key)
     logger.stale_cleanup(dep_key, cleanup)

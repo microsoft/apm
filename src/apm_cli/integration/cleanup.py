@@ -1502,11 +1502,11 @@ def _keep_without_evidence(
         )
     else:
         result.skipped_user_edit.append(stale_path)
-        message = (
-            f"Skipped removing {stale_path}: file has been edited since APM "
-            "deployed it. Delete it manually if you no longer need it, or "
-            "ignore this warning to keep your changes."
-        )
+        from apm_cli.core.remediation import kept_edited_file_note
+
+        # The one line for a kept edited file; the claim stays (R94b), so callers
+        # never echo skipped_user_edit again.
+        message = kept_edited_file_note(stale_path, dep_key)
     diagnostics.warn(message, package=dep_key)
 
 
@@ -1572,8 +1572,6 @@ def remove_stale_deployed_files(
         new ``deployed_files`` list with ``failed`` so they are retried,
         invoking :meth:`BaseIntegrator.cleanup_empty_parents` on
         ``deleted_targets``, calling
-        :meth:`InstallLogger.cleanup_skipped_user_edit` for each entry
-        in ``skipped_user_edit`` so the inline yellow warning renders,
         and naming ``announced_paths`` to the user via
         :meth:`CommandLogger.stale_cleanup` /
         :meth:`InstallLogger.orphan_cleanup`).

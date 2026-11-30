@@ -500,12 +500,16 @@ def test_unknown_claude_event_never_retires_the_deployed_entries(lifecycle_world
     (root / ".apm" / "hooks" / "guard.json").write_text(
         json.dumps({"hooks": hooks}), encoding="ascii"
     )
+    scenario.source_moved()  # the package source changed: this install is not a no-op
     step = scenario.run("install")
     assert step.result.returncode == 0, step.output
     assert step.output.count(f"[!] {_ENTRY_NOTICE} Claude Code:") == 1, step.output
     assert "event 'PreToolUseX'" in step.output
     after = {name: (claude / name).read_bytes() for name in before}
     assert after == before
+    rerun = scenario.run("install")  # converged: I2 holds (no byte or receipt rewrite)
+    assert rerun.result.returncode == 0, rerun.output
+    assert rerun.output.count(f"[!] {_ENTRY_NOTICE} Claude Code:") == 1, rerun.output
     scenario.finish()
 
 

@@ -118,6 +118,25 @@ def kept_note(subject: str, reason: str, next_step: str | None = None) -> str:
     return f"{text} {next_step}" if next_step else text
 
 
+def kept_edited_file_note(path: str, owner: str, reason: str = "edited") -> str:
+    """Render the one line for a deployed file APM kept, and still claims, on cleanup.
+
+    *reason* is ``"edited"`` (its bytes changed since APM deployed it) or
+    ``"unprovable"`` (APM has no record of its bytes). Truthful for a retained
+    claim: the next install finishes the cleanup once the file is resolved.
+    """
+    why = (
+        "it was edited since APM deployed it"
+        if reason == "edited"
+        else "APM has no record of the bytes it deployed there"
+    )
+    return kept_note(
+        f"user-edited file {path} of {owner}",
+        f"{why}, so APM did not remove it",
+        "Delete or restore it, then rerun install to finish cleanup.",
+    )
+
+
 def kept_file_message(
     path: str, reason: str, remedy: Remediation, *alternatives: Remediation
 ) -> str:

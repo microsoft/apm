@@ -620,7 +620,7 @@ def test_bundle_script_retirement_keeps_and_names_edited_and_unprovable_files(
 ) -> None:
     """R94 S2/S3/S4 (files): only a provably unchanged script is deleted; an edited or
     unrecorded one is kept and reported for naming; a user-deleted one is silent."""
-    from apm_cli.install.local_bundle_hook_scripts import remove_unedited_scripts
+    from apm_cli.install.local_bundle_hook_scripts import held_scripts, remove_unedited_scripts
     from apm_cli.utils.content_hash import compute_file_hash
 
     base = tmp_path / ".claude" / "hooks" / "agy"
@@ -634,6 +634,9 @@ def test_bundle_script_retirement_keeps_and_names_edited_and_unprovable_files(
         ".claude/hooks/agy/gone.sh": "sha256:" + "1" * 64,  # S3: the user deleted it
     }
     kept: dict[str, str] = {}
+    every = [*rows.values(), ".claude/hooks/agy/gone.sh"]
+    held = held_scripts(tmp_path, every, recorded, [KNOWN_TARGETS["claude"]])
+    assert held == {rows["edited"]: "edited", rows["unproven"]: "unprovable"}
 
     failed = remove_unedited_scripts(
         tmp_path,
@@ -653,16 +656,17 @@ def test_bundle_script_retirement_keeps_and_names_edited_and_unprovable_files(
 def test_bundle_kept_script_note_names_path_owner_and_remedy(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from apm_cli.install.local_bundle_hook_scripts import note_unmanaged_script
+    from apm_cli.install.local_bundle_hook_scripts import note_kept_script
     from apm_cli.utils.console import _rich_warning
 
     class _Logger:
         def warning(self, message: str) -> None:
             _rich_warning(message, symbol="warning")
 
-    note_unmanaged_script(".claude/hooks/agy/x.sh", "agy", _Logger(), None, "unprovable")
+    note_kept_script(".claude/hooks/agy/x.sh", "agy", _Logger(), None, "unprovable")
 
     out = " ".join(capsys.readouterr().out.split())
     assert out.count("[!]") == 1 and ".claude/hooks/agy/x.sh" in out, out
-    assert "local bundle 'agy'" in out and "no longer managed by APM" in out, out
-    assert "Remove it if it is no longer needed." in out, out
+    assert "local bundle 'agy'" in out and "so APM did not remove it" in out, out
+    assert "no longer managed" not in out, out  # R94b: the claim is retained
+    assert "Delete or restore it, then rerun install to finish cleanup." in out, out
