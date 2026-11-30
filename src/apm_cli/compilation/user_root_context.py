@@ -5,20 +5,24 @@ writes each active target's user-scope root context file:
   claude  -> ~/.claude/CLAUDE.md  (or $CLAUDE_CONFIG_DIR/CLAUDE.md)
   codex   -> ~/.codex/AGENTS.md  (or $CODEX_HOME/AGENTS.md)
   gemini  -> ~/.gemini/GEMINI.md
-  copilot -> ~/.copilot/AGENTS.md
-  vscode  -> ~/.copilot/AGENTS.md (same deploy root at user scope)
   cursor  -> ~/.cursor/AGENTS.md
   opencode -> ~/.config/opencode/AGENTS.md
+
+Copilot (compile_family ``vscode``) writes no user root: global instructions
+deploy natively to ~/.copilot/instructions/ and no supported reader loads
+~/.copilot/AGENTS.md. Its filename stays mapped only so explicit cleanup can
+retire a legacy generated copy (#5553).
 
 Files are ONLY written when:
 1. The target supports user scope (for_scope returns non-None)
 2. The target has a recognised compile_family with a root-file mapping
-3. Global instructions exist in the module tree
-4. The existing file either does not exist OR carries the generated marker
+3. The family has a user-scope root-context reader
+4. Global instructions exist in the module tree
+5. The existing file either does not exist OR carries the generated marker
 
 Hand-authored files (no marker) are left untouched. Claude omits individually
 verified native rules and protects edited generated roots. Explicit cleanup
-removes only an unchanged, fully redundant generated Claude root.
+removes only an unchanged, fully redundant generated Claude or Copilot root.
 """
 
 from __future__ import annotations
@@ -43,6 +47,13 @@ _ROOT_FILENAME: dict[str, str] = {
     "vscode": "AGENTS.md",
     "gemini": "GEMINI.md",
 }
+
+# Families whose user-scope readers load global instructions only from native
+# files (Copilot CLI and VS Code read ~/.copilot/copilot-instructions.md and
+# ~/.copilot/instructions/**, never ~/.copilot/AGENTS.md). A compiled root is
+# always redundant there: compile never writes it, and --clean retires an
+# unchanged generated legacy copy under the Claude root-ownership rules.
+_NATIVE_ONLY_USER_ROOT_FAMILIES = frozenset({"vscode"})
 
 
 @dataclass(frozen=True)
@@ -176,7 +187,7 @@ def compile_user_root_contexts(
             e.g. ``Path.home() / ".apm"``.
         dry_run: When True, no files are written or directories created.
             The returned status values reflect what *would* happen.
-        clean: Remove a redundant, unchanged generated Claude user root.
+        clean: Remove a redundant, unchanged generated Claude or Copilot user root.
         logger: Optional logger.  Falls back to ``logging.getLogger(__name__)``.
 
     Returns:
@@ -258,13 +269,16 @@ def compile_user_root_contexts(
                 UserRootCompileResult(scoped.name, deploy_root / root_filename, f"error:{exc}")
             )
             continue
-        if family == "claude" and output_path.is_symlink():
+        native_only = family in _NATIVE_ONLY_USER_ROOT_FAMILIES
+        if (family == "claude" or native_only) and output_path.is_symlink():
             results.append(UserRootCompileResult(scoped.name, output_path, "skipped-symlink"))
             continue
         output_path = resolved_output_path
 
         unfiltered_instructions = target_instructions
-        if family == "claude":
+        if native_only:
+            target_instructions = []
+        elif family == "claude":
             try:
                 _, coverage_verdict = CompiledOutputWriter().prepare(
                     {output_path: _generate_content(unfiltered_instructions)}
