@@ -27,7 +27,7 @@ from apm_cli.deps.github_downloader import GitHubPackageDownloader
 from apm_cli.models.apm_package import DependencyReference
 
 pytestmark = [
-    pytest.mark.component,
+    pytest.mark.unit,
     pytest.mark.promise(
         "P-OWN-host-credential-resolution",
         "P-LAW-auth.credentials_isolated",
@@ -269,29 +269,33 @@ def test_ghes_requests_keep_api_v3() -> None:
 def test_version_check_on_ghe_cloud_resolves_the_git_host_and_calls_its_api() -> None:
     from apm_cli.utils import version_checker
 
-    resolver = _resolver()
     resolved_hosts: list[str] = []
-    real_resolve = resolver.resolve
-
-    def resolve(target_host, *args, **kwargs):
-        resolved_hosts.append(target_host)
-        return real_resolve(target_host, *args, **kwargs)
-
     calls: list[tuple[str, dict[str, str]]] = []
 
     def get(url, **kwargs):
         calls.append((url, dict(kwargs.get("headers") or {})))
         return _response(url, 200, b'{"tag_name": "v9.9.9"}', "application/json")
 
-    with (
-        patch.dict(
-            os.environ, {"GITHUB_URL": "https://acme.ghe.com", "APM_REPO": "acme/apm"}, clear=True
-        ),
-        patch.object(version_checker, "_get_version_check_auth_resolver", return_value=resolver),
-        patch.object(resolver, "resolve", side_effect=resolve),
-        patch("requests.get", side_effect=get),
-    ):
-        latest = version_checker.get_latest_version_from_github()
+    env = {
+        "GITHUB_URL": "https://acme.ghe.com",
+        "APM_REPO": "acme/apm",
+        "GITHUB_APM_PAT": _TOKEN,
+    }
+    with patch.dict(os.environ, env, clear=True):
+        version_checker._reset_version_check_auth_resolver_for_tests()
+        resolver = version_checker._get_version_check_auth_resolver()
+        real_resolve = resolver.resolve
+
+        def resolve(target_host, *args, **kwargs):
+            resolved_hosts.append(target_host)
+            return real_resolve(target_host, *args, **kwargs)
+
+        with (
+            patch.object(resolver, "resolve", side_effect=resolve),
+            patch("requests.get", side_effect=get),
+        ):
+            latest = version_checker.get_latest_version_from_github()
+        version_checker._reset_version_check_auth_resolver_for_tests()
 
     assert latest == "9.9.9"
     assert resolved_hosts == ["acme.ghe.com"]
