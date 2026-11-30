@@ -2,7 +2,9 @@
 
 Selection comes from the environment, so ordinary test runs collect no row:
 ``AX_SHARD=i/N`` (0-based) picks a contiguous slice of ``axes.rows()``,
-``AX_FILTER`` (a regex over the row key) narrows it, ``AX_MAX_ROWS`` caps it
+``AX_KEYS`` (whitespace-separated row keys) replaces the array with exactly
+those rows (re-running an old row id after the array moved), ``AX_FILTER``
+(a regex over the row key or id) narrows it, ``AX_MAX_ROWS`` caps it
 (sample shards). Each row composes the network world (``network``, G2) and
 the file world (``worlds_file``, G3); a missing world module fails the row,
 never skips it. A world that cannot build a row returns ``na``: the row is
@@ -42,10 +44,14 @@ def _selected() -> tuple[axes.AxRow, ...]:
     if not spec:
         return ()
     index, count = (int(part) for part in spec.split("/", 1))
-    chosen = axes.shard(index, count)
+    keys = os.environ.get("AX_KEYS", "").split()
+    pool = tuple(axes.row_from_key(key) for key in keys) if keys else None
+    chosen = axes.shard(index, count, pool)
     pattern = os.environ.get("AX_FILTER")
     if pattern:
-        chosen = tuple(row for row in chosen if re.search(pattern, row.key))
+        chosen = tuple(
+            row for row in chosen if re.search(pattern, row.key) or re.search(pattern, row.id)
+        )
     limit = os.environ.get("AX_MAX_ROWS")
     return chosen[: int(limit)] if limit else chosen
 

@@ -45,6 +45,11 @@ ENV_HOSTS = frozenset({"github", "ghe.com", "ghes", "gitlab"})
 PER_FILE_PROV = frozenset({"none", "created", "user-edited"})
 
 
+def compiles_root_context(target: str) -> bool:
+    """False for the claude compile family: it deploys instructions as native rules."""
+    return KNOWN_TARGETS[target].compile_family != "claude"
+
+
 def shared_hooks_config(target: str) -> bool:
     return KNOWN_TARGETS[target].hooks_config_display is not None
 
@@ -94,6 +99,13 @@ CONSTRAINTS: tuple[Constraint, ...] = (
         ("ENV", "HOST"),
         lambda c: c["ENV"] == "bare" or c["HOST"] in ENV_HOSTS,
         "ENV spells the GITHUB_HOST/GITLAB_HOST variable (R107); ado, generic and ssh have none",
+    ),
+    Constraint(
+        "AXC7-claude-family-compile-writes-no-root",
+        ("OP", "TGT"),
+        lambda c: c["OP"] != "compile" or compiles_root_context(c["TGT"]),
+        "a target of compile_family claude (KNOWN_TARGETS) deploys native rules; compile "
+        "writes no root context to obstruct",
     ),
 )
 
@@ -248,6 +260,20 @@ def build() -> Array:
 
 def _row_order(row: AxRow) -> tuple[int, str]:
     return AXES_FACTORS["HOST"].index(row.cell["HOST"]), row.id
+
+
+def row_from_key(key: str) -> AxRow:
+    """The row a key names, even if the current array no longer holds it (re-runs)."""
+    family, *parts = key.strip().split("|")
+    cell = dict(part.split("=", 1) for part in parts)
+    if family != FAMILY or tuple(cell) != AXES_ORDER:
+        raise ValueError(f"not a full AX key: {key!r}")
+    for name, value in cell.items():
+        if value not in AXES_FACTORS[name]:
+            raise ValueError(f"{name}={value} is not an AX value")
+    if violated(cell):
+        raise ValueError(f"{key!r} violates {violated(cell)}")
+    return AxRow(row_id(cell), cell)
 
 
 def rows() -> tuple[AxRow, ...]:

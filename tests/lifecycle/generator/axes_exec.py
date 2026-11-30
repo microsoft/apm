@@ -39,8 +39,10 @@ from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.durable_tree import durable_tree
 
 LOCK_NAME = "apm.lock.yaml"
-# Cache roots hold git metadata the runtime may refresh; module caches are not state.
-_TREE_EXCLUDE = (".git", "__pycache__")
+# Cache roots hold git metadata the runtime may refresh; module caches are not
+# state; ~/.azure is the Azure CLI's own cache, written by az when APM asks it
+# for an ADO token, not APM state (same class as the az shim call log, 53cb246d).
+_TREE_EXCLUDE = (".git", "__pycache__", ".azure")
 
 
 @dataclass(frozen=True)
