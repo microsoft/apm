@@ -60,7 +60,7 @@ from .bare_cache import (
 )
 from .carried_license import carry_licenses, checked_license
 from .download_strategies import DownloadDelegate
-from .git_lazy import bind_git_name, git_command_error
+from .git_lazy import bind_git_name, close_repo, git_command_error
 from .git_remote_ops import (
     parse_ls_remote_output,
     semver_sort_key,
@@ -92,6 +92,10 @@ def _debug(message: str) -> None:
     """Print debug message if APM_DEBUG environment variable is set."""
     if os.environ.get("APM_DEBUG"):
         print(f"[DEBUG] {redact_git_diagnostic(message)}", file=sys.stderr)
+
+
+# Moved to git_lazy.close_repo; the name stays for importers and patch targets.
+_close_repo = close_repo
 
 
 def _rmtree(path) -> None:
