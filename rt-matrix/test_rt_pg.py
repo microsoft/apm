@@ -73,19 +73,24 @@ def test_PG_named_install_policy(tmp_path, case):
     flags = ["--target", ",".join(TARGETS)]
     if case == "transitive_trusted":
         flags.append("--trust-transitive-mcp")
+    import subprocess
     dry_chain, named, denied = _world(tmp_path / "dry", case)
-    dry = dry_chain.run("install", str(named), "--dry-run", *flags)
+    # Raw subprocess: the dry-run's own duplicate-line output defect (I9) must not hide its verdict.
+    dry = subprocess.run([str(_binary()), "install", str(named), "--dry-run", *flags], cwd=dry_chain.project,
+                         env=dry_chain.env, capture_output=True, text=True, timeout=180)
     dry_state = _state(dry_chain)
     chain, named, denied = _world(tmp_path / "run", case)
     res = chain.run("install", str(named), *flags)
     servers, lock_text = _state(chain)
     out = res.stdout + res.stderr
     dout = dry.stdout + dry.stderr
-    blocked = "Policy violation" in out or "policy" in out.lower() and res.returncode != 0
-    dry_blocked = "Policy violation" in dout or "policy" in dout.lower() and dry.returncode != 0
+    blocked = res.returncode != 0 and ("blocked by org policy" in out or "Policy violation" in out)
+    dry_blocked = "would be blocked" in dout.lower() or (dry.returncode != 0 and "polic" in dout.lower())
+    dup = sorted({ln.strip() for ln in dout.splitlines() if ln.lstrip().startswith("[")
+                  and [x.strip() for x in dout.splitlines()].count(ln.strip()) > 1})
     print("EVIDENCE " + json.dumps({"cell": f"PG-{case}", "exit": res.rc if hasattr(res, "rc") else res.returncode,
           "dry_exit": dry.returncode, "blocked": blocked, "dry_blocked": dry_blocked, "servers": servers,
-          "denied_in_lock": denied in lock_text, "dry_servers": dry_state[0]}))
+          "denied_in_lock": denied in lock_text, "dry_servers": dry_state[0], "dry_duplicate_lines": dup}))
     msgs = []
     for t, names in servers.items():
         if denied in names:
@@ -95,8 +100,10 @@ def test_PG_named_install_policy(tmp_path, case):
     for t, names in dry_state[0].items():
         if names:
             msgs.append(f"dry-run wrote MCP config for {t}: {names}")
-    if (res.returncode == 0) != (dry.returncode == 0):
-        msgs.append(f"dry-run verdict (exit {dry.returncode}) != install verdict (exit {res.returncode})")
+    if blocked != dry_blocked:
+        msgs.append(f"dry-run verdict (would-block={dry_blocked}) != install verdict (blocked={blocked})")
+    if dup:
+        msgs.append(f"dry-run repeats status lines (I9): {dup}")
     if case == "root_only_denied":
         if res.returncode != 0:
             msgs.append(f"root-only denied server blocked a named install (exit {res.returncode})")
