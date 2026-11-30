@@ -585,8 +585,8 @@ class HookIntegrator(BaseIntegrator):
             if home_reference is None:
                 return str(path)
             return home_reference.anchor(path, source_key, quote=path_quote)
-        if target != "claude":
-            return target_rel
+        if target != "claude":  # Antigravity runs hooks from the .agents/hooks.json folder (#5551).
+            return f"./{target_rel.partition('/')[2]}" if target == "antigravity" else target_rel
 
         if "$" in target_rel or "`" in target_rel:
             raise ValueError("Claude project hook paths cannot contain shell expansion characters")
@@ -675,8 +675,8 @@ class HookIntegrator(BaseIntegrator):
                 continue
             warn_unresolved_plugin_root(new_command, residual, package_label)
 
-        edits = []
-        for match in iter_relative_script_paths(new_command):
+        plugin_root_edits, edits = edits, []
+        for match in iter_relative_script_paths(new_command, plugin_root_edits):
             rel_ref = match.group(1)
             # Normalize to forward slashes for path resolution
             rel_path = rel_ref[2:].replace("\\", "/")
