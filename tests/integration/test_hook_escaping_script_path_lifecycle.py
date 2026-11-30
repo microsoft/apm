@@ -363,8 +363,11 @@ def test_a_script_name_a_shell_would_expand_is_never_rendered(
     _manifest(world, [target])
 
     if target == "claude":
+        before = tree_digest(world.project)
         result = world.apm("install", expect=1)
         assert "shell expansion characters" in _output(result) + " " + result.stderr
+        assert tree_digest(world.project) == before
+        assert not (world.project / "apm.lock.yaml").exists()
         return
     result = world.apm("install")
 

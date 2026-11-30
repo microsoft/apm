@@ -182,10 +182,18 @@ def _program_name(word: str) -> str:
     return name.removesuffix(".exe")
 
 
-def _ampersand(command: str, index: int) -> str:
-    """Classify ``&`` at *index*: a list operator, a redirection, or a background job."""
+def _ampersand(command: str, index: int, *, segment_start: bool) -> str:
+    """Classify ``&`` at *index*: list operator, redirection, call operator or background job.
+
+    At the start of a segment ``&`` is PowerShell's call operator (``& "./run.ps1"``):
+    the program after it is read like any other, unless it is a variable.
+    """
     if command.startswith("&&", index):
         return "list"
+    if segment_start:
+        if command[index + 1 :].lstrip().startswith(("$", "(")):
+            raise AmbiguousCommand("call operator on an expression")
+        return "call"
     before = command[index - 1] if index else ""
     after = command[index + 1 : index + 2]
     if (before and before in "<>") or after == ">":
@@ -230,11 +238,19 @@ def _segments(command: str) -> list[str]:
             raise AmbiguousCommand("here-document")
         elif char in "()":
             raise AmbiguousCommand("subshell or process substitution")
-        elif char == "&" and _ampersand(command, index) == "list":
-            segments.append("".join(current))
-            current = []
-            index += 2
-            continue
+        elif char == "&":
+            kind = _ampersand(
+                command, index, segment_start="".join(current).isspace() or not current
+            )
+            if kind == "list":
+                segments.append("".join(current))
+                current = []
+                index += 2
+                continue
+            if kind == "call":
+                current.append(" ")
+                index += 1
+                continue
         elif char in ";|\r\n":
             segments.append("".join(current))
             current = []
