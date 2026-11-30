@@ -1,0 +1,15 @@
+{
+  "issue": 5593,
+  "fixed_in": "Unreleased",
+  "summary": "apm uninstall refused a linked project hook config only after it had removed the package from apm.yml and apm.lock.yaml, so the package's merged hook entry could no longer be cleaned; uninstall now refuses before any write, and a rerun after the link is replaced completes.",
+  "failure_modes": [
+    "transaction",
+    "ownership"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_hook_cleanup_linked_config_lifecycle.py::test_refused_uninstall_keeps_the_package_and_a_retry_removes_it"
+  ]
+}

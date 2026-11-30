@@ -974,6 +974,21 @@ BUNDLE_EXECUTABLES_ALLOW = _entry(
 LOCKFILE_UNMANAGED_PATHS = _entry(
     "lockfile-unmanaged-paths", "apm install", "repair it", then="retry"
 )
+SHARED_SCOPE_LOCKFILE_UNREADABLE = _entry(
+    "shared-scope-lockfile-unreadable",
+    "apm install",
+    "repair the other scope's lockfile",
+    before="in that install scope",
+    then="retry; nothing was changed",
+)
+
+UNINSTALL_HOOK_CONFIG_REFUSED = _entry(
+    "uninstall-hook-config-refused",
+    "apm uninstall {packages}",
+    "remove the packages and their hook entries",
+    before="replace the linked hook config with a regular file or repair it",
+)
+
 UNINSTALL_NEW_TARGET_UNDEPLOYED = _entry(
     "uninstall-new-target-undeployed",
     "apm install",

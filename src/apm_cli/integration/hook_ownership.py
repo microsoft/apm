@@ -118,6 +118,38 @@ def linked_config_refusal(root: Path, json_path: Path) -> PathTraversalError:
     )
 
 
+def _merged_hook_configs(project_root: Path, targets: Any):
+    """``(target, config, sidecar, cleanup root)`` for each target's merged hook config."""
+    from apm_cli.integration.hook_bundle import hook_cleanup_root
+    from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
+
+    for target in targets or ():
+        config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+        if config is None:
+            continue
+        json_path = project_root / target.root_dir / config.config_filename
+        yield (
+            target,
+            json_path,
+            json_path.parent / _APM_HOOKS_SIDECAR,
+            hook_cleanup_root(target, project_root),
+        )
+
+
+def _shown_link(project_root: Path, root: Path | None, json_path: Path) -> str:
+    """``link -> target`` for the link at or above *json_path*, below *project_root*."""
+    try:
+        link = first_symlink_component(root, json_path) if root is not None else None
+    except (OSError, ValueError):
+        link = json_path
+    link = link or json_path
+    try:
+        shown = link.relative_to(project_root).as_posix()
+    except ValueError:
+        shown = link.name
+    return named_link(link, shown)
+
+
 def refused_hook_config_links(project_root: Path, targets: Any) -> list[str]:
     """The merged hook configs a project-scope command must refuse, each ``link -> target``.
 
@@ -126,28 +158,64 @@ def refused_hook_config_links(project_root: Path, targets: Any) -> list[str]:
     command checks this before any change so a refusal changes nothing.
     Targets resolved at user scope yield nothing: ``-g`` writes through.
     """
-    from apm_cli.integration.hook_bundle import hook_cleanup_root
-    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
-
     named = []
-    for target in targets or ():
-        config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
-        if config is None:
-            continue
-        json_path = project_root / target.root_dir / config.config_filename
-        root = hook_cleanup_root(target, project_root)
+    for target, json_path, _sidecar, root in _merged_hook_configs(project_root, targets):
         if not project_hook_config(root, json_path, user_scope=target_user_scope(target)):
             continue
         try:
-            link = first_symlink_component(root, json_path)
+            linked = first_symlink_component(root, json_path) is not None
         except (OSError, ValueError):
-            link = json_path
-        if link is not None:
-            try:
-                shown = link.relative_to(project_root).as_posix()
-            except ValueError:
-                shown = link.name
-            named.append(named_link(link, shown))
+            linked = True
+        if linked:
+            named.append(_shown_link(project_root, root, json_path))
+    return named
+
+
+def lock_hook_markers(lockfile: Any, keys: Any) -> set[str]:
+    """The sidecar ``_apm_source`` markers of the lock rows *keys* (the rows' own keys too)."""
+    markers = set(keys)
+    for key in keys:
+        row = lockfile.get_dependency(key) if lockfile is not None else None
+        if row is None:
+            continue
+        try:
+            markers.add(dependency_hook_source_marker(row.to_dependency_ref()))
+        except (ValueError, AttributeError):
+            continue
+    return markers
+
+
+def refused_uninstall_hook_configs(
+    project_root: Path, targets: Any, markers: set[str]
+) -> list[str]:
+    """Merged hook configs whose cleanup of *markers*' entries would be refused (#5593).
+
+    Only a config whose sidecar records one of *markers* (a package being
+    removed), or whose sidecar cannot be read, is judged, by the read cleanup
+    itself makes. Read-only: uninstall and its dry run refuse before any change.
+    Each refusal is named lexically: ``~/`` only below HOME at user scope,
+    an external root's absolute path otherwise.
+    """
+    named = []
+    for target, json_path, sidecar, root in _merged_hook_configs(project_root, targets):
+        if not os.path.lexists(json_path):
+            continue
+        user_scope = target_user_scope(target)
+        try:
+            owners = set(_sidecar_owners(sidecar)[1])
+        except (OSError, ValueError):
+            owners = None
+        if owners is not None and not owners & markers:
+            continue
+        try:
+            read_cleanup_hook_configs(json_path, sidecar, root, user_scope=user_scope)
+        except (OSError, ValueError):
+            if not json_path.is_relative_to(project_root):
+                named.append(json_path.as_posix())
+            elif user_scope:
+                named.append(f"~/{json_path.relative_to(project_root).as_posix()}")
+            else:
+                named.append(_shown_link(project_root, root, json_path))
     return named
 
 
@@ -220,21 +288,6 @@ def read_cleanup_hook_configs(
     # a link, FIFO or device, so a special target raises instead of blocking.
     config = user_link_target(json_path, root, user_scope=user_scope)
     return read_hook_object(config, regular_only=True), sidecar
-
-
-def hook_cleanup_refusal(json_path: Path, sidecar_path: Path, root: Path | None) -> str | None:
-    """Why cleanup would keep a merged hook config unread, else ``None`` (#5593).
-
-    The same read cleanup makes (:func:`read_cleanup_hook_configs`) and nothing
-    else, so a command can refuse before its first write.
-    """
-    if not json_path.exists():
-        return None
-    try:
-        read_cleanup_hook_configs(json_path, sidecar_path, root)
-    except (OSError, ValueError, TypeError) as exc:
-        return getattr(exc, "strerror", None) or str(exc) or type(exc).__name__
-    return None
 
 
 def require_hook_event_lists(
