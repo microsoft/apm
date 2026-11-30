@@ -1,2 +1,4 @@
 # label  commit-sha  suites
-pr5600-cb0 cb00eed64896b1c0e212028fefac325d088d2c20 hk5565d
+q-5598 5ee58449b0c3f2fe72ea0c4bc1522717bcd3ce00 hkq
+q-main 45a49d9cf4badde0537f5f1e9a565b46025bb19e hkq
+q-v0392 7c7f799310c4333c4584c18a09e2c974c465d9a4 hkq
