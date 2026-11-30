@@ -550,13 +550,21 @@ def test_H28_global_stow_layout(tmp_path, target, root, fname, layout):
     p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]},
           filename="hooks-claude.json" if target == "claude" else "hooks.json")
     p.manifest([str(p.pk / "pkga")], targets=(target,), root=p.iso.config_root)
-    cp = p.install("-g", cwd=p.iso.home); assert cp.returncode == 0, out(cp)
+    cp = p.install("-g", cwd=p.iso.home)
     real = dot / fname
+    link = home_root if layout == "dir_link" else home_root / fname
+    home_cfg = home_root / fname
+    print("EVIDENCE " + json.dumps({"cell": f"H28-{layout}-{target}", "exit": cp.returncode,
+          "link_still_link": link.is_symlink(),
+          "hook_in_dotfiles_target": refs(p.text(real), "guard.py") == 1,
+          "home_cfg_is_regular_file": home_cfg.exists() and not home_cfg.is_symlink() and layout == "file_link",
+          "hook_in_home_cfg": refs(p.text(home_cfg), "guard.py") == 1,
+          "err": [ln for ln in (cp.stdout + cp.stderr).splitlines() if "[x]" in ln][:2]}))
+    assert cp.returncode == 0, out(cp)
     assert refs(p.text(real), "guard.py") == 1, f"hook not merged through the user's link ({layout})\n" + p.text(real) + out(cp)
     p.pkg("pkga", None, version="1.1.0", filename="hooks-claude.json" if target == "claude" else "hooks.json")
     cp = p.install("-g", cwd=p.iso.home); assert cp.returncode == 0, out(cp)
     assert refs(p.text(real), "guard.py") == 0, f"stale entry not retired through the user's link ({layout})\n" + p.text(real) + out(cp)
-    link = home_root if layout == "dir_link" else home_root / fname
     assert link.is_symlink(), "the user's link was replaced"
 
 
