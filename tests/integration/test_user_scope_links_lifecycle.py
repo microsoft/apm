@@ -388,9 +388,7 @@ def test_user_scope_refuses_a_linked_user_lockfile(tmp_path: Path, apm_binary_pa
     assert _home_state(home) == before, f"state changed after a refused install: {text}"
 
 
-@pytest.mark.parametrize(
-    "op", ["install-drop", pytest.param("uninstall", marks=_DECLARATION_DROPPED.mark())]
-)
+@pytest.mark.parametrize("op", ["install-drop", "uninstall"])
 def test_home_rooted_project_refuses_a_directory_settings_json(
     tmp_path: Path, apm_binary_path: Path, op: str
 ) -> None:

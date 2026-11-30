@@ -19,6 +19,8 @@ the integrators wrote it.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 import yaml
 
@@ -148,3 +150,70 @@ def test_a_refused_update_restores_the_earlier_file(lifecycle_world) -> None:
 
     _assert_refused_unchanged(world, result, before)
     assert "v1" in (world.project / DEPLOYED).read_text(encoding="ascii")
+
+
+def _hooked(command: str) -> dict:
+    return {
+        "hooks": {
+            "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}]
+        }
+    }
+
+
+def _lock_hashes(world) -> dict[str, str]:
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    hashes: dict[str, str] = {}
+    for row in lock.get("dependencies") or []:
+        hashes.update(row.get("deployed_file_hashes") or {})
+    return hashes
+
+
+def test_an_update_with_a_kept_edited_hook_records_only_what_it_wrote(lifecycle_world) -> None:
+    """R115: an update blocked by an edited hook file keeps that file and its lock entry.
+
+    The one exception to "a failed install changes nothing" (ax-a48e377dc0
+    shape): exit non-zero, one line names the kept file, its lock entry keeps
+    APM's previous hash, every other written file's entry matches its new
+    bytes, and apm.yml is unchanged.
+    """
+    from apm_cli.utils.content_hash import compute_file_hash
+    from tests.utils.local_package import LocalPackageFactory
+
+    world = lifecycle_world
+    factory = LocalPackageFactory(world.root / "kept-src")
+    package = factory.create("keptpkg", targets=("copilot",))
+    hook = factory.add_hook(package, "gate", _hooked("echo kept-v1"))
+    rule = factory.add_instruction(package, "kept", "---\napplyTo: '**'\n---\nkept-v1\n")
+    manifest = {"name": "kept-consumer", "version": "1.0.0"}
+    manifest["dependencies"] = {"apm": [str(package.root)]}
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    seeded = driver.run(world, "install --target copilot")
+    assert seeded.returncode == 0, _out(seeded)
+
+    kept = ".github/hooks/keptpkg-gate.json"
+    deployed = world.project / kept
+    assert deployed.is_file(), sorted(_tree(world.project))
+    document = json.loads(deployed.read_text(encoding="utf-8"))
+    document["hooks"]["preToolUse"][0]["timeout"] = 30
+    deployed.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    edited, previous = deployed.read_bytes(), _lock_hashes(world)
+    manifest_bytes = (world.project / "apm.yml").read_bytes()
+    hook.write_text(json.dumps(_hooked("echo kept-v2"), indent=2) + "\n", encoding="utf-8")
+    rule.write_text("---\napplyTo: '**'\n---\nkept-v2\n", encoding="utf-8")
+
+    result = driver.run(world, "install --target copilot")
+
+    out = _out(result)
+    assert result.returncode == 1, out  # I8
+    assert len([line for line in out.splitlines() if kept in line]) == 1, out
+    assert deployed.read_bytes() == edited
+    hashes = _lock_hashes(world)
+    assert hashes[kept] == previous[kept], "the kept file's lock entry changed"
+    others = {path: digest for path, digest in hashes.items() if path != kept}
+    assert others, hashes
+    for path, digest in others.items():
+        assert digest == compute_file_hash(world.project / path), path
+    assert "kept-v2" in (world.project / ".github/instructions/kept.instructions.md").read_text(
+        encoding="utf-8"
+    )
+    assert (world.project / "apm.yml").read_bytes() == manifest_bytes

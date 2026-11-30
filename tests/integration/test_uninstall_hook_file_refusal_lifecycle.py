@@ -101,7 +101,9 @@ def test_uninstall_refuses_an_edited_hook_script(
         result = world.apm(*argv, expect=None)
         text = _text(result)
         assert result.returncode == 1, text
-        assert text.count(f"Cannot remove hook file {shown}: it changed since APM deployed it") == 1, text
+        assert (
+            text.count(f"Cannot remove hook file {shown}: it changed since APM deployed it") == 1
+        ), text
         assert "restore or delete each hook entry or file named above" in text.lower(), text
         assert _tree(world.project) == before, text
         assert text.isascii(), text
