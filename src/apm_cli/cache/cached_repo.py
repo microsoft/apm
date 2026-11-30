@@ -297,9 +297,6 @@ def require_trusted_cached_repo(
 # Cache paths already announced as discarded in this process: one line each (#5639).
 _DISCARD_ANNOUNCED: set[str] = set()
 
-REFETCH = "fetching it again"
-NOT_REPAIRED = "a read-only command does not repair the cache"
-
 
 def cached_repo_is_trusted(
     repo: Path,
@@ -307,25 +304,25 @@ def cached_repo_is_trusted(
     bare: bool,
     origin_ok: OriginCheck,
     alternates_root: Path | None = None,
-    outcome: str = REFETCH,
 ) -> bool:
     """Whether :func:`require_trusted_cached_repo` accepts *repo*.
 
-    A refused repository is announced once per path through the console
-    helpers, as one ``[!]`` line naming the cache path and *outcome* (what
-    the caller does next); never as a raw logging line (#5639).
+    A refused repository is never used: every caller discards it and fetches
+    again (a read-only reader falls back to a fresh clone). It is announced
+    once per path through the console helpers, as one ``[!]`` line naming the
+    cache path; never as a raw logging line (#5639).
     """
     try:
         require_trusted_cached_repo(
             repo, bare=bare, origin_ok=origin_ok, alternates_root=alternates_root
         )
     except UntrustedCachedRepoError as error:
-        _announce_discard(repo, str(error), outcome)
+        _announce_discard(repo, str(error))
         return False
     return True
 
 
-def _announce_discard(repo: Path, reason: str, outcome: str) -> None:
+def _announce_discard(repo: Path, reason: str) -> None:
     from ..utils.console import _rich_warning
     from ..utils.diagnostics import printable_ascii_text
     from ..utils.git_env import redact_git_diagnostic
@@ -337,7 +334,8 @@ def _announce_discard(repo: Path, reason: str, outcome: str) -> None:
     shown = printable_ascii_text(key)
     detail = printable_ascii_text(redact_git_diagnostic(reason))
     _rich_warning(
-        f"Discarding cached git repository {shown} ({detail}); {outcome}.", symbol="warning"
+        f"Discarding cached git repository {shown} ({detail}); fetching it again.",
+        symbol="warning",
     )
 
 

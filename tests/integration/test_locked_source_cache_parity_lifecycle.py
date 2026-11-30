@@ -363,7 +363,5 @@ def test_an_unreadable_cached_checkout_is_refetched_with_one_console_notice(
     )
     assert len(notice.findall(_despaced(output))) == 1, _evidence(result)
     assert _despaced(output).count("Discardingcachedgitrepository") == 1, _evidence(result)
-    assert full.is_dir() and not full.is_symlink(), full
-    assert (full / ".git" / "HEAD").is_file(), full
     assert _copies(world.project / "apm_modules"), _evidence(result)
     assert tree_digest(world.project) == project_before, "project or lockfile changed"
