@@ -37,9 +37,28 @@ FORMS = {
     "f17": ("python3 $HOME/esc17.py", "guard"),
     "f18": ("python3 C:\\esc18.py", "guard"),
     "f19": ("python3 \\\\srv\\share\\esc19.py", "guard"),
+    # R80 shapes: compound segments, direct exec, drive letters (absolute paths are gate under R80).
+    "f20": (f"python3 {PR}/hooks/scripts/ok3.py || python3 {PR}/../esc20.py", "gate"),
+    "f21": (f"python3 {PR}/hooks/scripts/ok3.py ; python3 {PR}/../esc21.py", "gate"),
+    "f22": (f"echo x | python3 {PR}/../esc22.py", "gate"),
+    "f23": (f"python3 {PR}/hooks/scripts/ok3.py\npython3 {PR}/../esc23.py", "gate"),
+    "f24": (f"{PR}/../esc24.sh", "gate"),
+    "f25": (f'"{PR}/../esc25.sh" --flag', "gate"),
+    "f26": ("python3 C:/esc26.py", "gate"),
+}
+FORMS["f15"] = (FORMS["f15"][0], "gate")
+FORMS["f18"] = (FORMS["f18"][0], "gate")
+# Contained controls: each must still deploy (no false refusal).
+CONTROLS = {
+    "c01": f"python3 {PR}/hooks/scripts/okc01.py && echo done",
+    "c02": f"{PR}/hooks/scripts/okc02.sh",
+    "c03": f"python3 {PR}/hooks/../hooks/scripts/okc03.py",
+    "c04": "python3 ./scripts/okc04.py",
+    "c05": f'"{PR}/hooks/scripts/okc05.sh" --flag | cat',
+    "c06": "echo okc06-no-path",
 }
 CLOSED_OK = {"f08", "f09", "f10"}  # in-package special files: failing the whole package closed is safe
-CORE = ("f01", "f02", "f04", "f05", "f12", "f13")
+CORE = ("f01", "f02", "f04", "f05", "f12", "f13", "f20", "f24", "f26")
 PROMISE = "P-OWN-plugin-root-hook-command-vocabulary"
 
 
@@ -60,7 +79,7 @@ def _seed_specials(w: World, fid: str) -> None:
 def _cell(tmp_path, target, scope, fid):
     cmd, cls = FORMS[fid]
     w = World(tmp_path, scope, targets=(target,))
-    w.pkg([OK, cmd], scripts=("hooks/scripts/ok.py", "hooks/scripts/ok2.py"))
+    w.pkg([OK, cmd], scripts=("hooks/scripts/ok.py", "hooks/scripts/ok2.py", "hooks/scripts/ok3.py"))
     _seed_specials(w, fid)
     w.manifest()
     r = w.install()
@@ -119,3 +138,24 @@ def test_HK65_upgrade_from_raw_entry(tmp_path, scope):
     evidence(f"5565/upgrade/{scope}", PROMISE, "guard", rc=r2.rc, left=left, named=named)
     assert r2.rc == 0 and not r2.hang, r2.tail()
     assert (not left) or named, "stale escaping entry kept silently\n" + r2.tail()
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+@pytest.mark.parametrize("cid", sorted(CONTROLS))
+@pytest.mark.parametrize("target", ["claude", "cursor", "codex", "gemini", "copilot"])
+def test_HK65_contained_control_deploys(tmp_path, target, cid, scope):
+    """No false refusal: a contained command (compound, direct exec, inner .., relative, no path) deploys."""
+    if scope == "user" and target != "claude":
+        pytest.skip("controls at -g run on claude only")
+    w = World(tmp_path, scope, targets=(target,))
+    tok = f"okc{cid[1:]}"
+    w.pkg([CONTROLS[cid]], scripts=(f"hooks/scripts/{tok}.py", f"hooks/scripts/{tok}.sh"))
+    w.manifest()
+    r = w.install()
+    deployed = w.tree_has(target, tok)
+    false_refusal = [x for x in r.warns() if "escapes" in x or "refus" in x.lower()]
+    evidence(f"5565/control/{target}/{scope}/{cid}", PROMISE, "gate", rc=r.rc, hang=r.hang,
+             deployed=deployed, false_refusal=false_refusal[:2])
+    assert not r.hang and r.rc == 0, r.tail()
+    assert deployed, "contained hook entry was not deployed (false refusal)\n" + r.tail()
+    assert not false_refusal, f"contained entry warned as escaping: {false_refusal}\n" + r.tail()
