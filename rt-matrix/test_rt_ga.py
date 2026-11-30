@@ -625,3 +625,47 @@ def test_R14_negative_control_single_extra_fill(tmp_path):
     assert len(r14_excess(ev + [fill], ev)) == 1, "one injected extra fill must be RED"
     if ev:
         assert len(r14_excess(ev + [dict(ev[0], ts=123.0)], ev)) == 1, "a duplicated fill (ts differs) must be RED"
+
+
+# ---------------- R86b (QL 19:5x): the safe downgrade-read of the listing memo across credential identities
+
+def _ls_events(res, repo):
+    out = []
+    for e in res.shim:
+        if e["event"] == "git" and (e.get("subcommand") or e.get("command")) == "ls-remote" and \
+                any(r.get("path") == repo for r in e.get("remotes", [])):
+            out.append("token" if (e.get("auth_config_present") or any(r.get("authenticated_url") for r in e.get("remotes", [])))
+                       else "anon")
+    return out
+
+
+@pytest.mark.parametrize("case", ["anon_ok_then_token", "anon_failed_then_token", "token_then_anon"])
+def test_GA_R86b_identity_memo(tmp_path, case):
+    """GitLab 429, GITLAB_APM_PAT present.
+    anon_ok_then_token: the anonymous listing succeeds; the token lookup reads it (safe downgrade) -> 1 listing.
+    anon_failed_then_token: the repo is private, the anonymous listing fails; the token lists ONCE -> exit 0 commit.
+    token_then_anon: a token listing never answers a later anonymous lookup (no cross-identity read upward)."""
+    repo = "grp/rules"
+    private = case == "anon_failed_then_token"
+    s = Scenario(tmp_path, [Repo(repo, FILES, private=private)])
+    file_dep, pkg_dep = "gitlab.com/grp/rules/instructions/x.instructions.md", "gitlab.com/grp/rules"
+    s.manifest([pkg_dep, file_dep] if case == "token_then_anon" else [file_dep, pkg_dep])
+    res = s.run(INSTALL, tokens=True, auth_ok=False, gitlab_hosts=("gitlab.com",), gitlab_mode="429",
+                git_hosts=GIT_HOSTS, env_extra={"GITLAB_APM_PAT": ENV_TOKEN}, server_password=ENV_TOKEN)
+    ev = _ls_events(res, repo)
+    rows = [r for r in res.rows() if r.get("repo_url")]
+    print("EVIDENCE " + json.dumps({"cell": f"GAr86b-{case}", "exit": res.rc, "ls_remote": ev,
+          "rows": [(r.get("virtual_path"), r.get("resolved_commit")) for r in rows]}))
+    sha = s.shas[repo]["v1"]
+    assert not (res.rc == 0 and res.remote_null_rows()), "exit 0 with a null row"
+    if case == "anon_ok_then_token":
+        assert res.rc == 0 and len(ev) == 1, f"expected 1 listing, saw {ev}"
+    elif case == "anon_failed_then_token":
+        assert ev.count("token") == 1, f"the token must list exactly once, saw {ev}"
+        assert res.rc == 0 and rows and all(r.get("resolved_commit") == sha for r in rows), res.out[-800:]
+    else:
+        assert ev.count("token") <= 1 and ev.count("anon") <= 1, f"more than one listing per identity: {ev}"
+        # The file (anonymous-first on GitLab) resolved after a token-only listing = an upward cross-identity read.
+        assert not (ev == ["token"] and res.rc == 0 and any(r.get("virtual_path") for r in rows)), \
+            f"anonymous lookup answered from the token listing: {ev}"
+    assert not res.leaked()
