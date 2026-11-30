@@ -290,14 +290,16 @@ def special_hook_config_refusal(
     """The one refusal of a merged hook config install cannot read safely (#5561).
 
     *reason* completes "a config that ...". The path is shown as the user
-    spelled it: a user-scope link is named, not the FIFO or device it points
-    at. The next step is the ``hook-config-not-regular`` catalog entry.
+    spelled it; a link is named ``link -> target``. The next step is the
+    ``hook-config-not-regular`` catalog entry.
     """
     from apm_cli.core.remediation import HOOK_CONFIG_NOT_REGULAR
     from apm_cli.utils.diagnostics import printable_ascii_text
     from apm_cli.utils.paths import relative_posix
 
     shown = relative_posix(path, project_root) or path.as_posix()
+    # A link is named with where it points, as every link refusal is (#5587).
+    shown = named_link(path, shown) if path.is_symlink() else printable_ascii_text(shown)
     remedy = (
         HOOK_CONFIG_NOT_REGULAR.with_command("apm install -g")
         if user_scope
@@ -305,7 +307,7 @@ def special_hook_config_refusal(
     )
     return (
         f"Refusing to merge hooks into a config that {printable_ascii_text(reason)}: "
-        f"{printable_ascii_text(shown)}. {remedy.sentence()}"
+        f"{shown}. {remedy.sentence()}"
     )
 
 
