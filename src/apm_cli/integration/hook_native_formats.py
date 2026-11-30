@@ -551,8 +551,13 @@ def _to_gemini_hook_entries(entries: list) -> list:
     )
 
 
-def _legacy_hook_entries(entries: list, target: str) -> list:
+def _legacy_hook_entries(entries: list, target: str, event: str = "") -> list:
     """Render old native shapes for ownership matching, never for deployment."""
+    if target == "antigravity" and event in _ANTIGRAVITY_NESTED_EVENTS:
+        # v0.39.2 nested the entries with their untranslated Claude matchers (#5551).
+        return _render_nested_document(
+            _entries_to_ir(entries, event), timeout_milliseconds=False, default_matcher="*"
+        )
     if target == "claude":
         return _to_claude_hook_entries(entries, default_handler_type=False)
     if target == "codex":
@@ -615,7 +620,13 @@ def require_claude_native_events(
             continue
         for event in hooks:
             native = claude_map.get(event, event)
-            if not isinstance(native, str) or not native[:1].isupper():
+            # A malformed name (control bytes, punctuation) is refused here, before
+            # any retire or write; a well-formed unknown one is skipped (#5584).
+            if (
+                not isinstance(native, str)
+                or not native[:1].isupper()
+                or not _EVENT_NAME.fullmatch(native)
+            ):
                 invalid.setdefault(hook_file.name, set()).add(str(event))
     if not invalid:
         return
@@ -675,16 +686,6 @@ CLAUDE_HOOK_EVENTS: frozenset[str] = frozenset(
 CLAUDE_HOOKS_DOC = "https://code.claude.com/docs/en/hooks"
 # A well-formed event name; anything else (control bytes, punctuation) fails closed.
 _EVENT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]*")
-
-
-def require_wellformed_claude_event(event: str, entries: list) -> list:
-    """Return *entries*, or refuse a malformed Claude event name before any write (#5584)."""
-    if not _EVENT_NAME.fullmatch(event):
-        raise HookContractError(
-            f"hook event {printable_ascii_text(event)!r} is not a valid Claude Code event "
-            "name. Claude settings were not changed"
-        )
-    return entries
 
 
 # Hook targets whose documented formats hold only objects under an event (#5577).

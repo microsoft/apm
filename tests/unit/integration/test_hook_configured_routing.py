@@ -543,7 +543,9 @@ def test_malformed_claude_event_name_fails_closed_before_any_write(tmp_path: Pat
     settings.parent.mkdir(parents=True)
     settings.write_text('{"model": "keep"}', encoding="utf-8")
 
-    with pytest.raises(HookContractError, match=r"'X\?Evt' is not a valid Claude Code event"):
+    with pytest.raises(
+        HookContractError, match=r"no documented Claude Code name \(hooks.json: X\?Evt\)"
+    ):
         _install(package_info, project, ["claude"])
 
     assert settings.read_text(encoding="utf-8") == '{"model": "keep"}'
@@ -611,3 +613,56 @@ def test_local_bundle_retire_keeps_entries_of_a_refused_claude_event(tmp_path: P
     assert set(hooks) == {"PreToolUseX"}
     sidecar = json.loads((settings.parent / "apm-hooks.json").read_text(encoding="utf-8"))
     assert [entry["_apm_source"] for entry in sidecar["PreToolUseX"]] == [marker]
+
+
+def test_bundle_script_retirement_keeps_and_names_edited_and_unprovable_files(
+    tmp_path: Path,
+) -> None:
+    """R94 S2/S3/S4 (files): only a provably unchanged script is deleted; an edited or
+    unrecorded one is kept and reported for naming; a user-deleted one is silent."""
+    from apm_cli.install.local_bundle_hook_scripts import remove_unedited_scripts
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    base = tmp_path / ".claude" / "hooks" / "agy"
+    base.mkdir(parents=True)
+    rows = {name: f".claude/hooks/agy/{name}.sh" for name in ("same", "edited", "unproven")}
+    for name, row in rows.items():
+        (tmp_path / row).write_text(f"#!/bin/sh\necho {name}\n", encoding="ascii")
+    recorded = {
+        rows["same"]: compute_file_hash(tmp_path / rows["same"]),
+        rows["edited"]: "sha256:" + "0" * 64,
+        ".claude/hooks/agy/gone.sh": "sha256:" + "1" * 64,  # S3: the user deleted it
+    }
+    kept: dict[str, str] = {}
+
+    failed = remove_unedited_scripts(
+        tmp_path,
+        [*rows.values(), ".claude/hooks/agy/gone.sh"],
+        recorded,
+        [KNOWN_TARGETS["claude"]],
+        kept,
+    )
+
+    assert failed == set()
+    assert not (tmp_path / rows["same"]).exists()
+    assert (tmp_path / rows["edited"]).read_text(encoding="ascii") == "#!/bin/sh\necho edited\n"
+    assert (tmp_path / rows["unproven"]).read_text(encoding="ascii") == "#!/bin/sh\necho unproven\n"
+    assert kept == {rows["edited"]: "edited", rows["unproven"]: "unprovable"}
+
+
+def test_bundle_kept_script_note_names_path_owner_and_remedy(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from apm_cli.install.local_bundle_hook_scripts import note_unmanaged_script
+    from apm_cli.utils.console import _rich_warning
+
+    class _Logger:
+        def warning(self, message: str) -> None:
+            _rich_warning(message, symbol="warning")
+
+    note_unmanaged_script(".claude/hooks/agy/x.sh", "agy", _Logger(), None, "unprovable")
+
+    out = " ".join(capsys.readouterr().out.split())
+    assert out.count("[!]") == 1 and ".claude/hooks/agy/x.sh" in out, out
+    assert "local bundle 'agy'" in out and "no longer managed by APM" in out, out
+    assert "Remove it if it is no longer needed." in out, out

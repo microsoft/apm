@@ -66,7 +66,6 @@ from apm_cli.integration.hook_native_formats import (
     _to_gemini_hook_entries,
     representable_hooks,
     require_claude_native_events,
-    require_wellformed_claude_event,
     validate_copilot_payload,
 )
 from apm_cli.integration.hook_ownership import (
@@ -1326,13 +1325,11 @@ class HookIntegrator(BaseIntegrator):
                 _hook_lists(json_config[container], events, json_path, project_root, user_scope)
                 legacy_content_keys = {
                     self._hook_entry_content_key(entry)
-                    for entry in _legacy_hook_entries(entries, config.target_key)
+                    for entry in _legacy_hook_entries(entries, config.target_key, event_name)
                     if isinstance(entry, dict)
                 }
                 if config.target_key == "claude":
-                    entries = _to_claude_hook_entries(
-                        require_wellformed_claude_event(event_name, entries)
-                    )
+                    entries = _to_claude_hook_entries(entries)
                 elif config.target_key == "cursor":
                     entries = _to_cursor_hook_entries(
                         entries, event_name, foreign=raw_event_name in event_map

@@ -777,7 +777,7 @@ def retire_bundle_hooks(
     kept, unwritten = _retire_per_file(project_root, targets, item)
     kept = {_relative_value(value, project_root) for value in kept}
     undeleted: set[str] = set()
-    edited: set[str] = set()
+    edited: dict[str, str] = {}
     if kept or unwritten:
         # A retained hook config still points at the scripts: they and every
         # retained claim stay until the config itself can be removed.
@@ -790,8 +790,8 @@ def retire_bundle_hooks(
     if rows and lock_dir is not None:
         _drop_lock_rows(lock_dir, rows)
     failed_paths = tuple(sorted(kept | unwritten | undeleted))
-    for value in sorted(edited):
-        note_unmanaged_script(_relative_value(value, project_root), slug, logger, diagnostics)
+    for value, why in sorted(edited.items()):
+        note_unmanaged_script(_relative_value(value, project_root), slug, logger, diagnostics, why)
     if reason is not None and not failed_paths:
         message = (
             f"Retired hooks from local bundle '{slug}' ({reason}). "

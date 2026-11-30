@@ -19,13 +19,15 @@ def remove_unedited_scripts(
     rows: Collection[str],
     recorded: dict[str, str],
     targets: Any,
-    edited: set[str] | None = None,
+    kept: dict[str, str] | None = None,
 ) -> set[str]:
-    """Remove deployed hook scripts whose bytes still match the lock; edits are kept.
+    """Remove deployed hook scripts whose bytes provably match the lock; keep the rest.
 
     Returns the rows whose file could not be removed, including a present file
-    whose path is refused; their claims must stay. A kept edited script's row
-    is added to *edited*: its claim goes, so the caller must name it (R85).
+    whose path is refused; their claims must stay. A script that was edited
+    (S2), or whose bytes APM never recorded (S4, unprovable), is kept and its row
+    is added to *kept* with that reason: its claim goes, so the caller names it.
+    A script the user already deleted (S3) is neither kept nor named.
     """
     from apm_cli.integration import write_seam
     from apm_cli.integration.base_integrator import BaseIntegrator
@@ -45,11 +47,11 @@ def remove_unedited_scripts(
             continue
         try:
             digest = recorded.get(value)
-            if digest is None or digest == compute_file_hash(path):
+            if digest is not None and digest == compute_file_hash(path):
                 write_seam.unlink(path)
                 removed.setdefault(root, []).append(path)
-            elif edited is not None:
-                edited.add(value)
+            elif kept is not None:
+                kept[value] = "edited" if digest is not None else "unprovable"
         except OSError:
             failed.add(value)
     for root, paths in removed.items():
@@ -57,15 +59,23 @@ def remove_unedited_scripts(
     return failed
 
 
-def note_unmanaged_script(path: str, slug: str, logger: Any, diagnostics: Any) -> None:
-    """Name one edited hook script a retirement kept and stopped claiming (R85)."""
+def note_unmanaged_script(
+    path: str, slug: str, logger: Any, diagnostics: Any, reason: str = "edited"
+) -> None:
+    """Name one hook script a retirement kept and stopped claiming (R85, R94 S2/S4)."""
     from apm_cli.core.remediation import kept_note
     from apm_cli.utils.diagnostics import printable_ascii_text
 
+    why = (
+        "it no longer matches what APM deployed"
+        if reason == "edited"
+        else "APM has no record of its bytes, so it cannot prove it unchanged"
+    )
     message = kept_note(
-        printable_ascii_text(path),
-        f"you edited it, so it is no longer managed by APM (local bundle '{slug}')",
-        "Delete it by hand if you no longer need it.",
+        f"an {reason} hook file of local bundle '{printable_ascii_text(slug)}': "
+        f"{printable_ascii_text(path)}",
+        f"{why}; it is no longer managed by APM",
+        "Remove it if it is no longer needed.",
     )
     if diagnostics is not None:
         diagnostics.warn(message=message, package=slug)
