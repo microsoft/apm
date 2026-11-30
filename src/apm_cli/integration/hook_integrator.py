@@ -64,9 +64,7 @@ from apm_cli.integration.hook_native_formats import (
     _to_codex_hook_entries,
     _to_cursor_hook_entries,
     _to_gemini_hook_entries,
-    representable_hooks,
     require_claude_native_events,
-    validate_copilot_payload,
 )
 from apm_cli.integration.hook_ownership import (
     LocalBundleMarkers,
@@ -82,7 +80,6 @@ from apm_cli.integration.hook_ownership import (
     read_merged_hook_config,
     remove_emptied_hook_file,
     remove_hook_sidecar,
-    reserved_container_snapshot,
     retire_unshipped_hooks,
     settle_reserved_container,
     write_hook_sidecar,
@@ -315,6 +312,31 @@ def _emit_hook_event_diagnostics(
             target_key,
             ", ".join(safe_mismatched),
         )
+
+
+def _validate_copilot_payload(payload: dict) -> list[str]:
+    """Return native payload shape errors before any filesystem mutation."""
+    errors: list[str] = []
+    if payload.get("version") != 1:
+        errors.append("top-level version must equal 1")
+    hooks = payload.get("hooks")
+    if not isinstance(hooks, dict):
+        return [*errors, "top-level hooks must be an object"]
+    for event, entries in hooks.items():
+        if not isinstance(entries, list):
+            errors.append(f"hook event {event!r} must contain a list")
+            continue
+        for index, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                errors.append(f"hook event {event!r} entry {index} must be an object")
+                continue
+            handlers = entry.get("hooks")
+            if handlers is not None and (
+                not isinstance(handlers, list)
+                or not all(isinstance(handler, dict) for handler in handlers)
+            ):
+                errors.append(f"hook event {event!r} entry {index} handlers must be objects")
+    return errors
 
 
 _MERGE_HOOK_TARGETS: dict[str, _MergeHookConfig] = {
@@ -1043,7 +1065,7 @@ class HookIntegrator(BaseIntegrator):
             ):
                 continue
 
-            hooks, _ = representable_hooks(rewritten, "copilot", {}, (package_name, hook_file))
+            hooks = rewritten.get("hooks", {})
             event_map = _HOOK_EVENT_MAP.get("copilot", {})
             _emit_hook_event_diagnostics(list(hooks.keys()), "copilot", event_map)
             if isinstance(hooks, dict):
@@ -1058,7 +1080,7 @@ class HookIntegrator(BaseIntegrator):
                 rewritten["hooks"] = renamed_hooks
 
             rewritten.setdefault("version", 1)
-            errors = validate_copilot_payload(rewritten)
+            errors = _validate_copilot_payload(rewritten)
             validation = NativePayloadValidation(
                 valid=not errors,
                 contract="copilot-hooks-v1",
@@ -1239,9 +1261,10 @@ class HookIntegrator(BaseIntegrator):
         # Clear once so later files do not erase earlier contributions.
         cleared_events: set = set()
 
+        # Read existing JSON config
         json_path = target_dir / config.config_filename
         json_config = read_merged_hook_config(json_path, project_root, user_scope=user_scope)
-        disk_config = reserved_container_snapshot(config.target_key, json_config)
+        disk_config = json.loads(json.dumps(json_config))
 
         # Load external ownership metadata before reconciling native entries.
         sidecar_path = target_dir / _APM_HOOKS_SIDECAR
@@ -1294,6 +1317,7 @@ class HookIntegrator(BaseIntegrator):
             if data is None:
                 continue
 
+            # Rewrite script paths for the target
             rewritten, scripts = self._rewrite_hooks_data(
                 data,
                 package_info.install_path,
@@ -1305,17 +1329,17 @@ class HookIntegrator(BaseIntegrator):
                 home_reference=_home_reference,
             )
 
+            # Merge hooks into config (additive)
+            hooks = rewritten.get("hooks", {})
             event_map = _HOOK_EVENT_MAP.get(config.target_key, {})
-            hooks, refused = representable_hooks(
-                rewritten, config.target_key, event_map, (package_name, hook_file), cleared_events
-            )
 
             _emit_hook_event_diagnostics(list(hooks.keys()), config.target_key, event_map)
 
+            # Build reverse map: normalised name -> set of source aliases
             reverse_map: dict[str, set[str]] = {}
             for source_name, norm_name in event_map.items():
                 reverse_map.setdefault(norm_name, set()).add(source_name)
-            entries_appended_for_file = False
+            entries_appended_for_file = refused = False  # refused: Antigravity skips (R63)
             file_event_entries: dict = {}
             for raw_event_name, entries in hooks.items():
                 if not isinstance(entries, list) or not entries:
@@ -1325,7 +1349,7 @@ class HookIntegrator(BaseIntegrator):
                 _hook_lists(json_config[container], events, json_path, project_root, user_scope)
                 legacy_content_keys = {
                     self._hook_entry_content_key(entry)
-                    for entry in _legacy_hook_entries(entries, config.target_key, event_name)
+                    for entry in _legacy_hook_entries(entries, config.target_key)
                     if isinstance(entry, dict)
                 }
                 if config.target_key == "claude":
@@ -1449,10 +1473,10 @@ class HookIntegrator(BaseIntegrator):
                         file_event_entries,
                     )
                 )
-            elif not refused:
+            elif refused:
+                continue  # R63: nothing from this file deploys, so none of its scripts do
+            else:
                 _warn_empty(hook_file, config.target_key, _log)
-            elif refused != "events":  # a refused event's kept entries still run its scripts
-                continue  # R63, #5577: nothing from this file deploys, so none of its scripts do
 
             copy_result = copy_deployed_hook_bundle(
                 self,
@@ -1707,18 +1731,12 @@ class HookIntegrator(BaseIntegrator):
         markers = frozenset({source_marker, *legacy_source_markers})
         return self._retire_source_markers(project_root, excluded_targets, markers, dry_run)
 
-    def retire_local_bundle_hooks(self, bundle_id: str, project_root: Path, targets, keep=()):
-        """Remove one local bundle's merged hooks, except Claude events in *keep* (#3700)."""
-        markers = LocalBundleMarkers(bundle_id)
-        return self._retire_source_markers(project_root, targets, markers, keep_events=keep)
+    def retire_local_bundle_hooks(self, bundle_id: str, project_root: Path, targets):
+        """Remove one local bundle's merged hooks; its next install ships none (#3700)."""
+        return self._retire_source_markers(project_root, targets, LocalBundleMarkers(bundle_id))
 
     def _retire_source_markers(
-        self,
-        project_root: Path,
-        excluded_targets,
-        source_markers: frozenset[str],
-        dry_run=False,
-        keep_events=(),
+        self, project_root: Path, excluded_targets, source_markers: frozenset[str], dry_run=False
     ) -> HookTargetReconcileStats:
         stats: HookTargetReconcileStats = {
             "files_removed": 0,
@@ -1743,7 +1761,6 @@ class HookIntegrator(BaseIntegrator):
                 dry_run=dry_run,
                 defaults=config.top_level_defaults,
                 root=hook_cleanup_root(target, project_root),
-                keep_events=frozenset(keep_events if target.name == "claude" else ()),
             )
             if existed and not dry_run and not json_path.exists():
                 stats["deleted_paths"].append(portable_relpath(json_path, project_root))
@@ -1764,7 +1781,6 @@ class HookIntegrator(BaseIntegrator):
         dry_run: bool = False,
         defaults: dict[str, Any] | None = None,
         root: Path | None = None,
-        keep_events: frozenset[str] = frozenset(),
     ) -> None:
         """Remove one package owner while preserving user and sibling entries."""
         if not json_path.exists() and not sidecar_path.exists():
@@ -1780,8 +1796,8 @@ class HookIntegrator(BaseIntegrator):
                     _reinject_apm_source_from_sidecar(hooks, sidecar_data)
                 for event_name in list(hooks):
                     entries = hooks[event_name]
-                    if not isinstance(entries, list) or event_name in keep_events:
-                        continue  # a refused event's entries stay (#5584)
+                    if not isinstance(entries, list):
+                        continue
                     filtered = [
                         entry
                         for entry in entries

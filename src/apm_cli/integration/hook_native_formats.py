@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import json
 import math
-import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -103,12 +101,11 @@ def antigravity_refuses_every_entry(documents: list[object], event_map: dict[str
     seen = False
     for document in documents:
         hooks = document.get("hooks") if isinstance(document, dict) else None
-        kept, _ = representable_hooks(document, "antigravity", event_map)
         for event, entries in (hooks or {}).items() if isinstance(hooks, dict) else ():
             if not isinstance(entries, list) or not entries:
                 continue
             seen = True
-            if _to_antigravity_hook_entries(kept.get(event, []), event_map.get(event, event)):
+            if _to_antigravity_hook_entries(entries, event_map.get(event, event)):
                 return False
     return seen
 
@@ -551,13 +548,8 @@ def _to_gemini_hook_entries(entries: list) -> list:
     )
 
 
-def _legacy_hook_entries(entries: list, target: str, event: str = "") -> list:
+def _legacy_hook_entries(entries: list, target: str) -> list:
     """Render old native shapes for ownership matching, never for deployment."""
-    if target == "antigravity" and event in _ANTIGRAVITY_NESTED_EVENTS:
-        # v0.39.2 nested the entries with their untranslated Claude matchers (#5551).
-        return _render_nested_document(
-            _entries_to_ir(entries, event), timeout_milliseconds=False, default_matcher="*"
-        )
     if target == "claude":
         return _to_claude_hook_entries(entries, default_handler_type=False)
     if target == "codex":
@@ -620,13 +612,7 @@ def require_claude_native_events(
             continue
         for event in hooks:
             native = claude_map.get(event, event)
-            # A malformed name (control bytes, punctuation) is refused here, before
-            # any retire or write; a well-formed unknown one is skipped (#5584).
-            if (
-                not isinstance(native, str)
-                or not native[:1].isupper()
-                or not _EVENT_NAME.fullmatch(native)
-            ):
+            if not isinstance(native, str) or not native[:1].isupper():
                 invalid.setdefault(hook_file.name, set()).add(str(event))
     if not invalid:
         return
@@ -641,165 +627,6 @@ def require_claude_native_events(
         "PreToolUse, or limit this package to targets that support them with "
         "'target:' in its apm.yml or dependency 'targets:' in yours"
     )
-
-
-# https://code.claude.com/docs/en/hooks ("Hook lifecycle" event table). Update this
-# one list when the reference documents a new event (#5584).
-CLAUDE_HOOK_EVENTS: frozenset[str] = frozenset(
-    {
-        "SessionStart",
-        "Setup",
-        "UserPromptSubmit",
-        "UserPromptExpansion",
-        "PreSkillShellCommand",
-        "PreToolUse",
-        "PermissionRequest",
-        "PermissionDenied",
-        "PostToolUse",
-        "PostToolUseFailure",
-        "PostToolBatch",
-        "Notification",
-        "MessageDisplay",
-        "SubagentStart",
-        "SubagentStop",
-        "TaskCreated",
-        "TaskCompleted",
-        "Stop",
-        "StopFailure",
-        "TeammateIdle",
-        "InstructionsLoaded",
-        "ConfigChange",
-        "CwdChanged",
-        "DirectoryAdded",
-        "FileChanged",
-        "WorktreeCreate",
-        "WorktreeRemove",
-        "PreCompact",
-        "PostCompact",
-        "PreModelSwitch",
-        "PostModelSwitch",
-        "Elicitation",
-        "ElicitationResult",
-        "SessionEnd",
-    }
-)
-CLAUDE_HOOKS_DOC = "https://code.claude.com/docs/en/hooks"
-# A well-formed event name; anything else (control bytes, punctuation) fails closed.
-_EVENT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]*")
-
-
-# Hook targets whose documented formats hold only objects under an event (#5577).
-_OBJECT_ENTRY_TARGETS: dict[str, str] = {
-    "claude": "Claude Code",
-    "codex": "Codex",
-    "gemini": "Gemini CLI",
-    "antigravity": "Antigravity",
-    "windsurf": "Windsurf",
-    "cursor": "Cursor",
-    "copilot": "GitHub Copilot",
-    "kiro": "Kiro",
-}
-
-
-def _warn_unrepresentable(target: str, warn_for: tuple[str, Path], what: str) -> None:
-    from apm_cli.utils.console import _rich_warning
-
-    package, hook_file = printable_ascii_text(warn_for[0]), printable_ascii_text(warn_for[1].name)
-    _rich_warning(
-        f"Hook entry not supported by {_OBJECT_ENTRY_TARGETS[target]}: package '{package}' "
-        f"({hook_file}) {what}, so it was not added to the {_OBJECT_ENTRY_TARGETS[target]} "
-        "hook configuration. Other entries and targets are unaffected.",
-        symbol="warning",
-    )
-
-
-def representable_hooks(
-    document: object,
-    target: str,
-    event_map: dict[str, str],
-    warn_for: tuple[str, Path] | None = None,
-    keep_events: set[str] | None = None,
-) -> tuple[dict, str]:
-    """Return *document*'s hooks without entries *target* cannot represent, and whether any.
-
-    A non-object entry (#5577) and, for Claude, an event the Claude Code hooks
-    reference does not document (#5584) are skipped for this target only, with
-    one warning each when *warn_for* = (package, hook file path) is given. A refused
-    Claude event is added to *keep_events*, so entries the package already owns
-    under that name are never retired because of the refusal. The second value
-    is "" (nothing dropped), "entries" or "events": a refused event's earlier
-    entries may still run the file's scripts, so the caller keeps deploying them.
-    A malformed event name is left in place for the caller to refuse.
-    """
-    hooks = document.get("hooks", {}) if isinstance(document, dict) else {}
-    if not isinstance(hooks, dict) or target not in _OBJECT_ENTRY_TARGETS:
-        return (hooks if isinstance(hooks, dict) else {}), ""
-    result: dict = {}
-    dropped = ""
-    for raw_event, entries in hooks.items():
-        event = event_map.get(raw_event, raw_event)
-        safe_event = printable_ascii_text(str(raw_event))
-        if (
-            target == "claude"
-            and isinstance(event, str)
-            and event[:1].isupper()
-            and _EVENT_NAME.fullmatch(event)
-            and event not in CLAUDE_HOOK_EVENTS
-        ):
-            dropped = "events"
-            if keep_events is not None:
-                keep_events.add(event)
-            if warn_for is not None:
-                _warn_unrepresentable(
-                    target,
-                    warn_for,
-                    f"event '{safe_event}' is not a documented Claude Code hook event "
-                    f"(see {CLAUDE_HOOKS_DOC})",
-                )
-            continue
-        if not isinstance(entries, list):
-            result[raw_event] = entries
-            continue
-        kept = [entry for entry in entries if isinstance(entry, dict)]
-        if len(kept) != len(entries):
-            dropped = dropped or "entries"
-            if warn_for is not None:
-                for entry in entries:
-                    if not isinstance(entry, dict):
-                        shown = printable_ascii_text(json.dumps(entry))[:120]
-                        _warn_unrepresentable(
-                            target,
-                            warn_for,
-                            f"{safe_event} entry {shown} is not a hook object",
-                        )
-        if kept or not entries:
-            result[raw_event] = kept
-    return result, dropped
-
-
-def validate_copilot_payload(payload: dict) -> list[str]:
-    """Return native payload shape errors before any filesystem mutation."""
-    errors: list[str] = []
-    if payload.get("version") != 1:
-        errors.append("top-level version must equal 1")
-    hooks = payload.get("hooks")
-    if not isinstance(hooks, dict):
-        return [*errors, "top-level hooks must be an object"]
-    for event, entries in hooks.items():
-        if not isinstance(entries, list):
-            errors.append(f"hook event {event!r} must contain a list")
-            continue
-        for index, entry in enumerate(entries):
-            if not isinstance(entry, dict):
-                errors.append(f"hook event {event!r} entry {index} must be an object")
-                continue
-            handlers = entry.get("hooks")
-            if handlers is not None and (
-                not isinstance(handlers, list)
-                or not all(isinstance(handler, dict) for handler in handlers)
-            ):
-                errors.append(f"hook event {event!r} entry {index} handlers must be objects")
-    return errors
 
 
 def _to_codex_hook_entries(entries: list, *, default_handler_type: bool = True) -> list:
