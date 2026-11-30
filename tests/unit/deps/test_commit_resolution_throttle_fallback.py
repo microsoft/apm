@@ -1134,4 +1134,4 @@ def test_gitlab_commits_lookup_sends_the_gitlab_token_header() -> None:
     headers = get.call_args.kwargs["headers"]
     assert headers.get("PRIVATE-TOKEN") == _SECRET
     assert "Authorization" not in headers
-    assert urlparse(get.call_args.args[0]).hostname == "gitlab.com"
+    _assert_requests(get, authorized=True, hosts=frozenset({"gitlab.com"}))
