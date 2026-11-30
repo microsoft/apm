@@ -2,8 +2,9 @@
 
 Promises: P-OWN-install-command-scope-selection (A, B), P-LAW-ownership.preserve_unowned (C),
 P-LAW-transaction.failed_command_preserves_state (D, the #5593 shape).
-A: a project rooted at HOME takes PROJECT policy on every phase: a committed link is never written
-   through and never replaced (target bytes and link object unchanged).
+A: a project rooted at HOME takes PROJECT policy on every phase (REGENT 18:30, #5587 ruling (a)): a
+   linked or non-regular config is refused in merge AND cleanup, named, exit != 0; link and target
+   bytes unchanged. Only -g writes through (R45).
 B: the same holds whatever the spelling of HOME (trailing slash, /var alias, linked HOME, case).
 C: ~/apm.yml (project) and ~/.apm/apm.yml (-g) share ~/.claude/settings.json; each uninstall removes
    only its own entry.
@@ -79,6 +80,9 @@ def _project_policy_holds(w: World, kind: str, phase: str, cell: str, env=None):
     assert not r.hang, "HANG " + r.tail()
     assert after == before, f"link object changed {before} -> {after}\n" + r.tail()
     assert body2 == body, "wrote through a link at a HOME-rooted project (user-scope policy used)\n" + r.tail()
+    if phase != "audit":  # REGENT 18:30 (#5587 ruled (a)): refused in merge AND cleanup, named, exit != 0
+        assert r.rc not in (0, None) and link.name in r.text, \
+            "HOME-rooted project did not refuse the linked config by name with a non-zero exit\n" + r.tail()
 
 
 @pytest.mark.parametrize("phase", PHASES)
