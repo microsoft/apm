@@ -247,7 +247,12 @@ def check_d1(ctx: AxContext) -> list[str]:
     """D1: exit 0 never leaves a remote lock entry without ``resolved_commit``."""
     if not ctx.lockfile.is_file():
         return []
-    data = yaml.safe_load(ctx.lockfile.read_text(encoding="utf-8")) or {}
+    try:
+        data = yaml.safe_load(ctx.lockfile.read_text(encoding="utf-8")) or {}
+    except (yaml.YAMLError, UnicodeDecodeError) as error:
+        return [f"D1: exit 0 left an unparseable lockfile: {error}"[:300]]
+    if not isinstance(data, Mapping):
+        return [f"D1: exit 0 left a lockfile that is not a mapping: {str(data)[:120]!r}"]
     problems = []
     for entry in data.get("dependencies") or ():
         if not isinstance(entry, Mapping):
