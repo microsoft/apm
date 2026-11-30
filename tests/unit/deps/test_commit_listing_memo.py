@@ -21,7 +21,6 @@ from urllib.parse import urlparse
 
 import pytest
 
-from apm_cli.cache import commit_reachability as _admission
 from apm_cli.core.auth import AuthResolver
 from apm_cli.core.invocation_memo import invocation_scope
 from apm_cli.core.token_manager import GitHubTokenManager
@@ -38,8 +37,6 @@ pytestmark = [
 
 _SHA = "0123456789abcdef0123456789abcdef01234567"
 _SECRET = "glpat-" + "ListingMemoSentinel".ljust(20, "0")
-# The package conftest stubs admission; these cells count its real listing.
-_REAL_ADMISSION = _admission.require_reachable_commit
 
 
 @pytest.fixture(autouse=True)
@@ -48,7 +45,6 @@ def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from apm_cli.cache.commit_reachability import open_verdict_stage
 
     open_verdict_stage().discard()
-    monkeypatch.setattr(_admission, "require_reachable_commit", _REAL_ADMISSION)
     monkeypatch.setattr(
         "apm_cli.deps.anonymous_ref_listing.list_refs_anonymously", lambda *a, **k: None
     )
@@ -63,6 +59,7 @@ def _resolver(token: str | None = _SECRET) -> AuthResolver:
     manager.get_token_for_purpose.return_value = token
     manager.resolve_credential_from_gh_cli.return_value = None
     manager.resolve_credential_from_git.return_value = None
+    manager.resolve_git_helper_credential.return_value = None
     return AuthResolver(token_manager=manager)
 
 
@@ -349,8 +346,16 @@ def test_a_challenged_listing_never_answers_another_credential(second, expected)
     assert "A" not in later, seen
 
 
-def test_an_anonymous_entry_is_never_upgraded_by_a_token_listing() -> None:
-    """Anonymous, then token A, then anonymous: A lists under its own identity only."""
+def _refs(token: str | None):
+    return GitHubPackageDownloader(auth_resolver=_resolver(token))._refs
+
+
+def _commits(listed) -> set[str]:
+    return {r.commit_sha for r in listed}
+
+
+def test_a_token_lookup_reuses_a_successful_anonymous_listing() -> None:
+    """R86b cell 1: anonymous OK, then token A: one listing, A reads the anonymous refs."""
     ls_remote, seen = _private_origin(public=True)
     file = _github_file()
     with (
@@ -358,17 +363,44 @@ def test_an_anonymous_entry_is_never_upgraded_by_a_token_listing() -> None:
         patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
         invocation_scope(),
     ):
-        anonymous = GitHubPackageDownloader(auth_resolver=_resolver(None))._refs
-        assert {r.commit_sha for r in anonymous.memoized_remote_refs(file)} == {_SHA_PUBLIC}
-        holder = GitHubPackageDownloader(auth_resolver=_resolver(_TOKEN_A))._refs
-        listed = holder._memoized_listing(file, (_TOKEN_A, None))
-        assert {r.commit_sha for r in listed} == {_SHA_A}
-        again = GitHubPackageDownloader(auth_resolver=_resolver(None))._refs
-        assert {r.commit_sha for r in again.memoized_remote_refs(file)} == {_SHA_PUBLIC}
-        repeat = GitHubPackageDownloader(auth_resolver=_resolver(_TOKEN_A))._refs
-        assert {r.commit_sha for r in repeat._memoized_listing(file, (_TOKEN_A, None))} == {_SHA_A}
+        assert _commits(_refs(None).memoized_remote_refs(file)) == {_SHA_PUBLIC}
+        assert _commits(_refs(_TOKEN_A)._memoized_listing(file, (_TOKEN_A, None))) == {_SHA_PUBLIC}
 
-    assert seen == [None, "A"], seen
+    assert seen == [None], seen
+
+
+def test_a_failed_anonymous_listing_is_never_reused_and_never_upgraded() -> None:
+    """R86b cell 2: anonymous FAILED, then token A lists under A only; anonymous never reads it."""
+    ls_remote, seen = _private_origin()
+    file = _github_file()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
+        invocation_scope(),
+    ):
+        with pytest.raises(RuntimeError):
+            _refs(None).memoized_remote_refs(file)
+        assert _commits(_refs(_TOKEN_A)._memoized_listing(file, (_TOKEN_A, None))) == {_SHA_A}
+        with pytest.raises(RuntimeError):
+            _refs(None).memoized_remote_refs(file)
+
+    assert seen == [None, "A", None], seen
+
+
+def test_an_anonymous_lookup_never_reads_a_token_listing() -> None:
+    """R86b cell 3: token A first, then anonymous: anonymous lists its own refs."""
+    ls_remote, seen = _private_origin(public=True)
+    file = _github_file()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
+        invocation_scope(),
+    ):
+        assert _commits(_refs(_TOKEN_A)._memoized_listing(file, (_TOKEN_A, None))) == {_SHA_A}
+        assert _commits(_refs(None).memoized_remote_refs(file)) == {_SHA_PUBLIC}
+        assert _commits(_refs(_TOKEN_A)._memoized_listing(file, (_TOKEN_A, None))) == {_SHA_A}
+
+    assert seen == ["A", None], seen
 
 
 def test_an_anonymous_answer_is_shared_by_every_anonymous_first_chain() -> None:
@@ -384,3 +416,99 @@ def test_an_anonymous_answer_is_shared_by_every_anonymous_first_chain() -> None:
         assert _resolve_as(_TOKEN_A) == _SHA_PUBLIC
 
     assert seen == [None], seen
+
+
+# -- QL 20:10 budget threads: a chain reuses what it would present itself ---------
+
+
+def test_a_challenged_listing_is_reused_by_the_same_token() -> None:
+    """(a) Private github.com, A after a challenge, then the same A: 1 listing."""
+    ls_remote, seen = _private_origin()
+    resolver = _resolver(_TOKEN_A)
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
+        invocation_scope(),
+    ):
+        for _ in range(2):
+            refs = GitHubPackageDownloader(auth_resolver=resolver)._refs
+            assert _commits(refs.memoized_remote_refs(_github_file())) == {_SHA_A}
+
+    assert seen == [None, "A"], seen
+
+
+def test_two_files_of_a_private_repository_list_once_with_one_token() -> None:
+    """(c) Two files, one token, a challenged listing: 1 listing, both lock A's commit."""
+    ls_remote, seen = _private_origin()
+    resolver = _resolver(_TOKEN_A)
+    files = [
+        DependencyReference(repo_url="acme/private", virtual_path=path, is_virtual=True)
+        for path in ("prompts/a.prompt.md", "prompts/b.prompt.md")
+    ]
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        _http(return_value=_response(500)),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
+        invocation_scope(),
+    ):
+        for file in files:
+            downloader = GitHubPackageDownloader(auth_resolver=resolver)
+            assert downloader._resolve_commit_sha_for_ref(file, "main") == _SHA_A
+
+    assert seen == [None, "A"], seen
+
+
+def test_an_ssh_rewritten_origin_lists_once() -> None:
+    """(b) ``url.git@github.com:.insteadOf=https://github.com/``: 2 lookups, 1 SSH listing."""
+    urls: list[str] = []
+
+    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+        urls.append(url)
+        return _listing()
+
+    rewrite = {
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "url.git@github.com:.insteadOf",
+        "GIT_CONFIG_VALUE_0": "https://github.com/",
+    }
+    with (
+        patch.dict(os.environ, rewrite, clear=True),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
+        invocation_scope(),
+    ):
+        for _ in range(2):
+            refs = GitHubPackageDownloader(auth_resolver=_resolver(None))._refs
+            assert _commits(refs.memoized_remote_refs(_github_file())) == {_SHA}
+
+    assert len(urls) == 1, urls
+
+
+def test_an_azure_devops_chain_lists_once_from_one_starting_credential() -> None:
+    """(c) ADO: the PAT is refused, the bearer lists; a second lookup reuses it: 1 success."""
+    bearer = "eyJ" + "ListingMemoBearer".ljust(120, "x")
+    provider = MagicMock()
+    provider.is_available.return_value = True
+    provider.get_bearer_token.return_value = bearer
+    calls: list[bool] = []
+
+    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+        joined = "\n".join(f"{k}={v}" for k, v in env.items())
+        ok = bearer in joined or "Bearer" in joined
+        calls.append(ok)
+        if ok:
+            return _listing()
+        return MagicMock(returncode=128, stdout="", stderr="fatal: Authentication failed")
+
+    resolver = _resolver("stale-ado-pat")
+    dep = DependencyReference.parse("dev.azure.com/org/project/_git/rules/rules/a.instructions.md")
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("apm_cli.core.azure_cli.get_bearer_provider", return_value=provider),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
+        invocation_scope(),
+    ):
+        for _ in range(2):
+            refs = GitHubPackageDownloader(auth_resolver=resolver)._refs
+            assert _commits(refs.memoized_remote_refs(dep)) == {_SHA}
+
+    assert calls.count(True) == 1, calls

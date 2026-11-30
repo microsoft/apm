@@ -255,6 +255,37 @@ def listed_origin_commits(dep_ref: DependencyReference, protocol_pref) -> frozen
 _IDENTITY_KEY = os.urandom(32)
 
 
+def _note(presented: list | None, identity: str) -> None:
+    """Report the producing credential's identity to a listing memo that asked."""
+    if presented is not None:
+        presented.append(identity)
+
+
+def _primary_identity(transport_attempt, remote_url: str, dep_token: str | None) -> str:
+    """What a direct (unchained) listing presented: an SSH route, a token, or none."""
+    if transport_attempt.scheme == "ssh":
+        return _ssh_identity(transport_attempt.effective_url or remote_url)
+    if dep_token and transport_attempt.use_token:
+        return _token_identity(dep_token)
+    return _NO_CREDENTIAL
+
+
+def _presented_identity(token: object) -> str:
+    """Memo identity of what an attempt sent: the token's keyed digest, or none."""
+    return _token_identity(token) if token else _NO_CREDENTIAL
+
+
+def _ssh_identity(url: str) -> str:
+    """``ssh:<user>`` of an SSH remote (``user@host:path`` or ``ssh://user@host/path``)."""
+    from urllib.parse import urlsplit
+
+    if "://" in url:
+        user = urlsplit(url).username or ""
+    else:
+        user = url.split("@", 1)[0] if "@" in url.split(":", 1)[0] else ""
+    return f"ssh:{user}"
+
+
 def _token_identity(token: object) -> str:
     """A credential's memo identity: a keyed digest (HMAC-SHA256), never the token itself."""
     import hashlib
@@ -416,10 +447,11 @@ class GitReferenceResolver:
     ) -> list[RemoteRef]:
         """Enumerate remote tags, optionally including branch heads.
 
-        *presented*, when given, receives the token (or ``None``) the chained
-        attempt that answered actually sent (public github.com anonymous-first,
-        Azure DevOps PAT -> bearer -> helper), so the run's listing memo keys
-        the result by its producing credential.
+        *presented*, when given, receives the memo identity of the credential
+        the answering attempt actually presented, after any URL rewrite: an
+        SSH route (``ssh:<user>``), the keyed digest of the token, or the
+        credential-free identity, so the run's listing memo keys the result
+        by its producing credential.
         """
         host = self._host
 
@@ -576,12 +608,10 @@ class GitReferenceResolver:
                         public_url, include_heads=include_heads, env=git_env
                     )
                     if listed is not None:
-                        if presented is not None:
-                            presented.append(None)
+                        _note(presented, _NO_CREDENTIAL)
                         return ("ok", listed)
                 output = _run_remote(public_url, git_env)
-                if presented is not None:
-                    presented.append(token)
+                _note(presented, _presented_identity(token))
                 return ("ok", output)
 
             org = repository_owner(repo_url_base)
@@ -604,8 +634,7 @@ class GitReferenceResolver:
                 # auth-delegated: try_with_fallback walks PAT -> az bearer ->
                 # path-scoped helper and classifies each failure.
                 output = _run_remote(remote_url, git_env)
-                if presented is not None:
-                    presented.append(_token)
+                _note(presented, _presented_identity(_token))
                 return ("ok", output)
 
             try:
@@ -624,6 +653,8 @@ class GitReferenceResolver:
             ado_attempts = getattr(outcome[1], "attempts", None) if outcome[0] == "err" else None
         else:
             outcome = _primary_op()
+            if outcome[0] == "ok":
+                _note(presented, _primary_identity(transport_attempt, remote_url, dep_token))
 
         if outcome[0] == "ok":
             if not include_heads:
@@ -974,6 +1005,29 @@ class GitReferenceResolver:
         identity = _token_identity(token) if token else _NO_CREDENTIAL
         return identity, bool(dep_ref.is_azure_devops())
 
+    def _chain_token_identity(self, dep_ref: DependencyReference) -> str | None:
+        """Identity of the token the public anonymous-first chain escalates to, if already known.
+
+        Reads only the auth resolver's cache for the scope the chain resolves
+        (never a new resolution): ``None`` when nothing is cached or the
+        cached context carries no token.
+        """
+        auth = self._host.auth_resolver
+        scope = {
+            "port": dep_ref.port,
+            "host_type": dep_ref.host_type,
+            "path": dep_ref.repo_url,
+        }
+        host = dep_ref.host or default_host()
+        org = repository_owner(dep_ref.repo_url)
+        try:
+            if auth.has_cached_resolution(host, org, **scope) is not True:
+                return None
+            token = getattr(auth.resolve(host, org, **scope), "token", None)
+        except Exception:
+            return None
+        return _token_identity(token) if token else None
+
     def _memoized_listing(
         self,
         dep_ref: DependencyReference,
@@ -983,45 +1037,95 @@ class GitReferenceResolver:
 
         The memo is the command's invocation memo, shared by every downloader of
         the run (resolve, validation, install), or this resolver's own outside a
-        command. The key holds the repository, its effective origin
-        (:func:`_listing_origin`) and the credential APM actually presented
-        (:meth:`_credential_identity`, a keyed digest, or one credential-free
-        identity), so a listing never answers another credential. A chained
-        listing (anonymous-first, Azure DevOps) is stored under the credential
-        that produced it: an answer obtained after a challenge with token A
-        answers only token A. An entry is never upgraded or overwritten. A
-        failure is not kept, so a later genuine auth challenge can still
-        escalate.
+        command. Each listing is stored under the credential that PRODUCED it,
+        after any URL rewrite (:meth:`_list_remote_refs` reports it): an SSH
+        route, a token's keyed digest, or the credential-free identity. A
+        lookup reads, in chain order, only entries of credentials it would
+        present itself without any new resolution:
+
+        - the SSH route this origin's listings take (``insteadOf``), where APM
+          presents no credential;
+        - its own identity, and for a chain the credential it escalates to
+          (the auth cache's token for public github.com; the producer an
+          Azure DevOps chain from the same starting credential reached);
+        - for a credentialed lookup, a successful credential-free listing of
+          the same origin (a safe downgrade-read, regent R86b; never the
+          reverse).
+
+        An entry is never upgraded or overwritten. A failure is not kept, so
+        a later genuine auth challenge can still escalate.
         """
         from ..core.invocation_memo import invocation_memo
 
         origin = _listing_origin(dep_ref, self._host._protocol_pref)
         identity, chained = self._credential_identity(dep_ref, attempt)
         key = (*origin, identity)
+        free_key = (*origin, _NO_CREDENTIAL)
         memo = invocation_memo(_LISTING_MEMO)
         listings = self._listings if memo is None else memo
+
+        def candidates() -> list[tuple]:
+            found = []
+            route = listings.get(("route", *origin))
+            if route:
+                found.append((*origin, route))
+            found.append(key)
+            if chained:
+                if dep_ref.is_azure_devops():
+                    produced = listings.get(("chain", *origin, identity))
+                    if produced:
+                        found.append((*origin, produced))
+                elif attempt is None:
+                    escalated = self._chain_token_identity(dep_ref)
+                    if escalated:
+                        found.append((*origin, escalated))
+            return found
+
+        def cached_answer():
+            for candidate in candidates():
+                hit = listings.get(candidate)
+                if hit is not None:
+                    return hit
+            return None
+
         with self._listing_lock:
             # dict.setdefault is atomic, so resolvers sharing the run's memo
             # agree on one lock per key.
             key_lock = listings.setdefault(("lock", key), threading.Lock())
+            free_lock = listings.setdefault(("lock", free_key), threading.Lock())
+        cached = cached_answer()
+        if cached is not None:
+            return cached
+        if key != free_key:
+            # Safe downgrade-read (regent R86b): a credentialed lookup may reuse
+            # a successful credential-free listing of the same origin; waiting
+            # on its lock lets an in-flight one finish first. Never the reverse.
+            with free_lock:
+                cached = listings.get(free_key)
+            if cached is not None:
+                return cached
         with key_lock:
-            cached = listings.get(key)
+            cached = cached_answer()
             if cached is not None:
                 return cached
             presented: list = []
-            kwargs = {"presented": presented} if chained else {}
             listed = (
-                self.list_remote_refs(dep_ref, **kwargs)
+                self.list_remote_refs(dep_ref, presented=presented)
                 if attempt is None
-                else self.list_remote_refs_reusing(dep_ref, attempt, **kwargs)
+                else self.list_remote_refs_reusing(dep_ref, attempt, presented=presented)
             )
-            if chained:
-                if not presented:
-                    # The producing credential is unknown: keep nothing.
-                    return listed
-                producer = presented[-1]
-                key = (*origin, _token_identity(producer) if producer else _NO_CREDENTIAL)
-            listings.setdefault(key, listed)
+            if not presented:
+                # The producing credential is unknown (a replaced listing
+                # seam): a chain keeps nothing, any other lookup its own key.
+                if not chained:
+                    listings.setdefault(key, listed)
+                return listed
+            producer = presented[-1]
+            listings.setdefault((*origin, producer), listed)
+            if producer.startswith("ssh:"):
+                listings.setdefault(("route", *origin), producer)
+            if chained and dep_ref.is_azure_devops():
+                listings.setdefault(("chain", *origin, identity), producer)
             return listed
 
     # -- resolve (clone-and-introspect) --------------------------------
