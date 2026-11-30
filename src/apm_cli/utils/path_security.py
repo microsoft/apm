@@ -81,6 +81,35 @@ def _owner_uid(path: str, *, follow: bool) -> int:
     return (os.stat(path) if follow else os.lstat(path)).st_uid
 
 
+def _expansion_links_owned(path: str, uid: int, budget: list[int]) -> bool:
+    """Whether every link on *path*, a link target's directory, is the user's or root's.
+
+    Each link met is followed recursively, within the shared hop *budget*.
+    Root-owned links (``/var``, ``/tmp`` on macOS) are trusted system links.
+    """
+    parts = Path(path).parts
+    if not parts:
+        return True
+    current = parts[0]
+    for part in parts[1:]:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            current = os.path.dirname(os.path.realpath(current))
+            continue
+        current = os.path.join(current, part)
+        if not os.path.islink(current):
+            continue
+        budget[0] -= 1
+        if budget[0] < 0 or _owner_uid(current, follow=False) not in (uid, 0):
+            return False
+        target = os.path.join(os.path.dirname(current), os.readlink(current))
+        if not _expansion_links_owned(target, uid, budget):
+            return False
+        current = os.path.realpath(current)
+    return True
+
+
 def user_owned_link(link: Path) -> bool:
     """Whether the current user owns *link*, every link it chains through and its target.
 
@@ -92,6 +121,7 @@ def user_owned_link(link: Path) -> bool:
     getuid = getattr(os, "getuid", None)
     uid = getuid() if getuid else None
     current = os.path.abspath(link)
+    budget = [40]
     try:
         for _ in range(40):
             if uid is not None and _owner_uid(current, follow=False) != uid:
@@ -99,6 +129,11 @@ def user_owned_link(link: Path) -> bool:
             if not os.path.islink(current):
                 break
             current = os.path.join(os.path.dirname(current), os.readlink(current))
+            # A hop's target may route through further links (a "bridge" directory).
+            if uid is not None and not _expansion_links_owned(
+                os.path.dirname(current), uid, budget
+            ):
+                return False
         else:
             return False
         real = os.path.realpath(link)

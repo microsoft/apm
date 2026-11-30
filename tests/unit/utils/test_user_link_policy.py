@@ -138,3 +138,27 @@ def test_a_package_reference_never_escapes_into_a_linked_harness_root(
         with pytest.raises(PathTraversalError):
             ensure_path_within(escape, package)
         assert ensure_path_within(home / ".claude" / "x.sh", home)
+
+
+def test_a_foreign_intermediate_link_in_a_link_target_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """settings.json -> bridge/settings.json with bridge -> an owned dir: bridge is checked too."""
+    from apm_cli.utils import path_security
+
+    owned = tmp_path / "owned"
+    owned.mkdir()
+    (owned / "settings.json").write_text("{}\n", encoding="utf-8")
+    bridge = tmp_path / "bridge"
+    bridge.symlink_to(owned, target_is_directory=True)
+    link = tmp_path / "settings.json"
+    link.symlink_to(bridge / "settings.json")
+    assert path_security.user_owned_link(link)
+    real = path_security._owner_uid
+
+    def owner(path: str, *, follow: bool) -> int:
+        foreign = os.path.basename(path) == "bridge" and os.path.islink(path)
+        return 65534 if foreign else real(path, follow=follow)
+
+    monkeypatch.setattr(path_security, "_owner_uid", owner)
+    assert not path_security.user_owned_link(link)
