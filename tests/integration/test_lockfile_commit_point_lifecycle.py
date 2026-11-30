@@ -26,6 +26,7 @@ import pytest
 from apm_cli.deps.lockfile import LockFile
 from tests.integration._fault_injection_kit import FaultWorld, build_world, evidence
 from tests.utils.artifact_snapshot import ArtifactSnapshot, assert_unchanged
+from tests.utils.git_link_fixture import tree_bytes
 from tests.utils.lifecycle_evidence import expect_output_violation
 from tests.utils.lockfile_write_counter import INOTIFY_AVAILABLE, count_lockfile_writes
 
@@ -108,6 +109,21 @@ def test_interrupt_at_the_commit_point_restores_deploys_and_discards_the_lock(
 
 def _target_state(world: FaultWorld) -> list[ArtifactSnapshot]:
     return [world.snapshot(root) for root in _TARGET_ROOTS]
+
+
+def _durable_state(world: FaultWorld) -> tuple[list[ArtifactSnapshot], bytes | None, bytes]:
+    """The deployed target roots, apm.lock.yaml and apm.yml, exactly."""
+    return _target_state(world), world.lockfile_bytes(), (world.project / "apm.yml").read_bytes()
+
+
+def _assert_same_durable_state(
+    world: FaultWorld, before: tuple[list[ArtifactSnapshot], bytes | None, bytes]
+) -> None:
+    targets, lock, manifest = before
+    for snapshot, after in zip(targets, _target_state(world), strict=True):
+        assert_unchanged(snapshot, after)
+    assert world.lockfile_bytes() == lock
+    assert (world.project / "apm.yml").read_bytes() == manifest
 
 
 def _assert_pre_command_state(
@@ -308,6 +324,7 @@ def test_a_killed_install_is_reported_by_audit_and_converged_by_the_next_install
         assert enabled.returncode == 0, evidence(enabled)
         audit_args = ("--audit", "block")
     lock = world.lockfile_bytes()
+    pre_command = _durable_state(world)
     if change == "new-package":
         args: tuple[str, ...] = (world.write_package("delta"),)
         deployed = world.project / _DELTA_SKILL
@@ -329,8 +346,11 @@ def test_a_killed_install_is_reported_by_audit_and_converged_by_the_next_install
     if change == "changed-package":
         assert deployed.read_text(encoding="ascii").endswith("v2\n")
 
+    killed_state = _durable_state(world)
     audit = world.apm("audit", "--ci", "--no-policy")
     assert audit.returncode != 0, evidence(audit)
+    # The failing audit is read-only: it reports the killed install and changes nothing.
+    _assert_same_durable_state(world, killed_state)
     reported = audit.stdout + audit.stderr
     if change == "new-package":
         assert "./packages/delta: not found in lockfile" in reported, evidence(audit)
@@ -342,6 +362,8 @@ def test_a_killed_install_is_reported_by_audit_and_converged_by_the_next_install
         assert f"Run 'apm install {args[0]}' to add it again" in output, evidence(restored)
         assert world.lockfile_bytes() == lock
         assert not deployed.exists(), evidence(restored)
+        # The replay restores the whole pre-command state, not only the lock (#5454).
+        _assert_same_durable_state(world, pre_command)
         world.assert_converges()
         return
     assert "hash-drift: .github/agents/alpha.agent.md" in reported, evidence(audit)
@@ -357,6 +379,7 @@ def test_the_next_install_replays_a_killed_installs_deploy_snapshot(
     enabled = world.apm("experimental", "enable", "external_scanners")
     assert enabled.returncode == 0, evidence(enabled)
     delta = world.write_package("delta")
+    pre_command = _durable_state(world)
     with expect_output_violation("I8", reason="the process is killed at its commit point"):
         killed = world.runner.run(
             ("install", "--no-policy", "--audit", "block", delta),
@@ -367,6 +390,10 @@ def test_the_next_install_replays_a_killed_installs_deploy_snapshot(
     snapshots = world.isolated.config_root / "install-snapshots"
     assert any(snapshots.glob("deploy-*")), "the killed install left no snapshot to replay"
 
+    replayed = world.install()
+    assert replayed.returncode == 0, evidence(replayed)
+    # The replay restores the whole pre-command state: deploys, lock and apm.yml (#5454).
+    _assert_same_durable_state(world, pre_command)
     world.assert_converges()
     assert not any(snapshots.glob("deploy-*")), sorted(snapshots.iterdir())
 
@@ -393,6 +420,8 @@ def test_a_colliding_mcp_install_is_refused_before_any_file_is_written(
     """The install preflight finds the collision, so nothing reaches disk (#4268)."""
     world, foreign = _mcp_collision_world(tmp_path, apm_binary_path)
     original = foreign.read_bytes()
+    codex_home = Path(world.env["CODEX_HOME"])
+    before = (ArtifactSnapshot.capture(world.project), ArtifactSnapshot.capture(codex_home))
 
     result = world.install("--target", "claude,codex")
     output = " ".join((result.stdout + result.stderr).split())
@@ -406,6 +435,8 @@ def test_a_colliding_mcp_install_is_refused_before_any_file_is_written(
     assert not (world.project / ".claude/agents").exists(), evidence(result)
     assert not (world.project / ".codex/config.toml").exists(), evidence(result)
     assert not (Path(world.env["CODEX_HOME"]) / "config.toml").exists(), evidence(result)
+    assert_unchanged(before[0], ArtifactSnapshot.capture(world.project))
+    assert_unchanged(before[1], ArtifactSnapshot.capture(codex_home))
 
 
 @pytest.mark.parametrize("change", ["declaration", "user-edit"])
@@ -436,6 +467,8 @@ def test_a_recorded_mcp_server_collision_is_refused_before_any_write(
         mcp.write_text(json.dumps(data), encoding="utf-8")
     mcp_before = mcp.read_bytes()
     lock_before = world.lockfile_bytes()
+    codex_home = Path(world.env["CODEX_HOME"])
+    before = (ArtifactSnapshot.capture(world.project), ArtifactSnapshot.capture(codex_home))
 
     result = world.install("--target", "claude,codex")
     output = " ".join((result.stdout + result.stderr).split())
@@ -452,6 +485,8 @@ def test_a_recorded_mcp_server_collision_is_refused_before_any_write(
         assert not deployed.endswith("v2\n"), evidence(result)
         assert mcp.read_bytes() == mcp_before, evidence(result)
         assert world.lockfile_bytes() == lock_before, evidence(result)
+        assert_unchanged(before[0], ArtifactSnapshot.capture(world.project))
+        assert_unchanged(before[1], ArtifactSnapshot.capture(codex_home))
 
 
 def test_dry_run_waits_for_a_running_install(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -634,6 +669,7 @@ def test_a_recorded_native_plugin_mcp_collision_is_refused_and_converges(
         for path in world.isolated.home.rglob("*")
         if ".apm/cache" not in path.as_posix()
     )
+    bytes_before = tree_bytes(world.isolated.home, exclude=(".apm/cache",))
 
     failed = _user(world, "install", "-g", "--no-policy")
 
@@ -651,6 +687,9 @@ def test_a_recorded_native_plugin_mcp_collision_is_refused_and_converges(
         )
         == state_before
     ), evidence(failed)
+    assert tree_bytes(world.isolated.home, exclude=(".apm/cache",)) == bytes_before, evidence(
+        failed
+    )
 
     claude_json.write_text("{}", encoding="utf-8")
     converged = _user(world, "install", "-g", "--no-policy")
@@ -671,6 +710,7 @@ def test_a_failed_mcp_reconcile_after_native_registration_keeps_the_lock_equal_t
     world = _native_plugin_with_colliding_mcp(tmp_path, apm_binary_path)
     claude_json = world.isolated.home / ".claude.json"
     original = claude_json.read_bytes()
+    bytes_before = tree_bytes(world.isolated.home, exclude=(".apm/cache",))
 
     failed = _user(world, "install", "-g", "--no-policy")
 
@@ -680,6 +720,9 @@ def test_a_failed_mcp_reconcile_after_native_registration_keeps_the_lock_equal_t
     assert f"MCP installation incomplete: {_COLLIDING_SERVER} (claude)" in output, evidence(failed)
     assert not (world.isolated.config_root / "apm.lock.yaml").exists(), evidence(failed)
     assert claude_json.read_bytes() == original, evidence(failed)
+    assert tree_bytes(world.isolated.home, exclude=(".apm/cache",)) == bytes_before, evidence(
+        failed
+    )
 
     (world.isolated.home / ".claude.json").write_text("{}", encoding="utf-8")
     converged = _user(world, "install", "-g", "--no-policy")

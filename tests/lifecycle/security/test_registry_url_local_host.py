@@ -16,13 +16,12 @@ control converges without the network.
 
 from __future__ import annotations
 
-import hashlib
-
 import pytest
 import yaml
 
 from tests.lifecycle import driver
 from tests.lifecycle.world import World
+from tests.utils.git_link_fixture import tree_bytes
 
 pytestmark = [
     pytest.mark.e2e,
@@ -42,18 +41,12 @@ def _declare_registry(world: World, entry: dict[str, object]) -> None:
     manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
 
 
-def _state(world: World) -> dict[str, str]:
-    files: dict[str, str] = {}
-    for label, root, skip in (
-        ("project", world.project, (".git",)),
-        ("home", world.home, _HOME_CACHES),
-    ):
-        for path in sorted(root.rglob("*")):
-            rel = path.relative_to(root).as_posix()
-            if any(rel == s or rel.startswith(s + "/") for s in skip) or not path.is_file():
-                continue
-            files[f"{label}:{rel}"] = hashlib.sha256(path.read_bytes()).hexdigest()
-    return files
+def _state(world: World) -> dict[str, dict[str, bytes]]:
+    """Project (apm.yml, lockfile, deployed tree) and HOME outside its caches, byte for byte."""
+    return {
+        "project": tree_bytes(world.project),
+        "home": tree_bytes(world.home, exclude=_HOME_CACHES),
+    }
 
 
 def _said(result) -> str:

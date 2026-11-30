@@ -18,6 +18,7 @@ import pytest
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.integration._lockfile_compat_kit import assert_no_move_aside
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+from tests.utils.git_link_fixture import tree_bytes
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [
@@ -54,7 +55,7 @@ def test_unsupported_lockfile_version_names_the_upgrade_remedy(
     dump_yaml({"name": "consumer", "version": "0.1.0", "target": ["claude"]}, project / "apm.yml")
     lock = project / "apm.lock.yaml"
     dump_yaml({"lockfile_version": _FUTURE, "dependencies": []}, lock)
-    before = {path.name: path.read_bytes() for path in project.iterdir()}
+    before = tree_bytes(project)
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
 
     result = runner.run(args, cwd=project, env=env)
@@ -65,4 +66,4 @@ def test_unsupported_lockfile_version_names_the_upgrade_remedy(
     # The one remedy upgrades APM; it cannot run in a hermetic world, so its text is the proof.
     assert "apm self-update" in " ".join(output.split()), output
     assert_no_move_aside(result)
-    assert {path.name: path.read_bytes() for path in project.iterdir()} == before
+    assert tree_bytes(project) == before

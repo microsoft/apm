@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.git_link_fixture import tree_bytes
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_package import LocalPackageFactory
 
@@ -84,6 +85,7 @@ def test_install_refuses_a_symlinked_lockfile_before_deploying(
     lock.replace(shared)
     lock.symlink_to(shared)
     before = _tree(*roots, shared.parent)
+    state_before = tree_bytes(roots[0], exclude=("cache",))
 
     refused = run("install", *scope_args, str(second.root))
 
@@ -92,3 +94,4 @@ def test_install_refuses_a_symlinked_lockfile_before_deploying(
     assert "symbolic link" not in refused.stdout, _evidence(refused)
     assert lock.is_symlink() and os.readlink(lock) == str(shared)
     assert _tree(*roots, shared.parent) == before, _evidence(refused)
+    assert tree_bytes(roots[0], exclude=("cache",)) == state_before, _evidence(refused)
