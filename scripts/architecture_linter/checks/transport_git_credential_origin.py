@@ -111,6 +111,7 @@ def _check_git_credential_origin(provider: FactsProvider) -> tuple[Violation, ..
             _OWNER,
             (
                 ("sub", "def moved_on_credential_origin(", 1, "eq"),
+                ("sub", "def git_remote_refs(", 1, "eq"),
                 ("sub", "if _origin(target) != _origin(contacted)", 1, "eq"),
             ),
             "the credential-origin owner must refuse a move to another origin",

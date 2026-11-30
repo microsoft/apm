@@ -855,16 +855,9 @@ class GitCache:
             staged.mkdir(parents=True, exist_ok=True)
             os.chmod(str(staged), 0o700)
 
-            subprocess_env = cached_repo_env(git_clone_env(url, env, staged, bare=True))
-            clone_args = [
-                git_exe,
-                *_safe_git_args(),
-                "clone",
-                *git_no_templates_args(),
-                "--bare",
-                "--no-tags",
-                "--no-recurse-submodules",
-            ]
+            base_env = git_clone_env(url, env, staged, bare=True)
+            subprocess_env = cached_repo_env(base_env)
+            clone_args = ["--bare", "--no-tags", "--no-recurse-submodules"]
             if partial:
                 # Promisor partial clone: trees + commits only. Blobs
                 # arrive lazily via the remote when the consumer needs
@@ -881,13 +874,21 @@ class GitCache:
                 # relies on the consumer being configured as a promisor
                 # so missing blobs trigger an on-demand fetch.
                 def _clone(remote_url: str) -> None:
-                    clone_env = (
-                        subprocess_env
+                    clone_env = cached_repo_env(
+                        base_env
                         if remote_url == url
-                        else cached_repo_env(git_clone_env(remote_url, env, staged, bare=True))
+                        else git_clone_env(remote_url, env, staged, bare=True)
                     )
                     run_git_text(
-                        [*clone_args, remote_url, str(staged)],
+                        [
+                            git_exe,
+                            *_safe_git_args(),
+                            "clone",
+                            *git_no_templates_args(),
+                            *clone_args,
+                            remote_url,
+                            str(staged),
+                        ],
                         capture_output=True,
                         timeout=300,
                         env=clone_env,
@@ -1414,21 +1415,29 @@ class GitCache:
         from ..utils.git_env import get_git_executable, git_network_env
 
         git_exe = get_git_executable()
-        subprocess_env = cached_repo_env(git_network_env(url, env, git_dir=bare_dir))
+        base_env = git_network_env(url, env, git_dir=bare_dir)
+        subprocess_env = cached_repo_env(base_env)
         is_partial = partial
-        fetch_args = [git_exe, *_safe_git_args(), "--git-dir", str(bare_dir), "fetch"]
-        if is_partial:
-            fetch_args += ["--filter=blob:none"]
+        filter_args = ["--filter=blob:none"] if is_partial else []
 
         def _fetch(remote_url: str) -> tuple[str, dict[str, str]]:
             # A credentialed move on the same host is fetched once at its new URL.
-            fetch_env = (
-                subprocess_env
+            fetch_env = cached_repo_env(
+                base_env
                 if remote_url == url
-                else cached_repo_env(git_network_env(remote_url, env, git_dir=bare_dir))
+                else git_network_env(remote_url, env, git_dir=bare_dir)
             )
             run_git_text(
-                [*fetch_args, remote_url, sha],
+                [
+                    git_exe,
+                    *_safe_git_args(),
+                    "--git-dir",
+                    str(bare_dir),
+                    "fetch",
+                    *filter_args,
+                    remote_url,
+                    sha,
+                ],
                 capture_output=True,
                 timeout=120,
                 env=fetch_env,

@@ -912,7 +912,7 @@ def _check_git_child_environment(provider: FactsProvider) -> tuple[Violation, ..
                 "def init_git_remote_worktree(",
                 "def git_no_hooks_args(",
                 "def git_no_templates_args(",
-                "def git_remote_refs(",
+                "def _git_remote_refs_once(",
                 "def redact_git_diagnostic(",
                 "github_pat_",
                 "gl(?:agent|cbt|ft|pat|ptt|rt|soat)",
