@@ -194,3 +194,38 @@ def test_C55b_fresh_install_throttle_and_git_unavailable(tmp_path, host_key, mod
     if res.remote_null_rows():
         msgs.append("null row")
     assert not msgs, "; ".join(msgs) + "\n" + res.out[-1500:]
+
+
+def test_C57_oracle_fold_detects_base64_basic_authorization():
+    """Positive and negative controls for the PR's credential oracle (_carries_credential)."""
+    import base64
+    import subprocess
+    import sys
+
+    from rt5552_harness import REPO
+
+    mod = __import__("tests.unit.deps.test_enterprise_throttle_ls_remote_fallback", fromlist=["_carries_credential", "_SECRET"])
+    detect, secret = mod._carries_credential, mod._SECRET
+
+    def env(value):
+        return {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.https://acme.ghe.com/.extraheader",
+                "GIT_CONFIG_VALUE_0": value}
+
+    positives = {
+        "basic_user_token": env("Authorization: Basic " + base64.b64encode(f"x-access-token:{secret}".encode()).decode()),
+        "basic_token_only": env("Authorization: Basic " + base64.b64encode(secret.encode()).decode()),
+        "bearer_raw": env("Authorization: Bearer " + secret),
+        "raw_token_env": {"GIT_TOKEN": secret},
+    }
+    negatives = {
+        "benign": {"PATH": "/usr/bin", "GIT_TERMINAL_PROMPT": "0"},
+        "empty_header_reset": env(""),
+    }
+    missed = [k for k, e in positives.items() if not detect(e)]
+    false_pos = [k for k, e in negatives.items() if detect(e)]
+    print("EVIDENCE " + json.dumps({"cell": "C57", "missed": missed, "false_positive": false_pos}))
+    assert not missed, f"oracle misses: {missed}"
+    assert not false_pos, f"oracle false positives: {false_pos}"
+    cp = subprocess.run([sys.executable, "-m", "pytest", "tests/unit/deps/test_enterprise_throttle_ls_remote_fallback.py",
+                         "-p", "no:xdist", "-q", "-p", "no:cacheprovider"], cwd=REPO, capture_output=True, text=True, timeout=600)
+    assert cp.returncode == 0, cp.stdout[-1500:]
