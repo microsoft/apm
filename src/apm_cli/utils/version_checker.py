@@ -50,21 +50,37 @@ def _build_releases_api_url(
 
     ``APM_RELEASE_METADATA_URL`` wins when configured so enterprise mirrors can
     publish a static ``latest.json`` without emulating the GitHub API path. For
-    public GitHub, targets api.github.com directly. For GitHub Enterprise Server
-    (any other GITHUB_URL value), uses the /api/v3 prefix on the configured host.
+    public GitHub, targets api.github.com directly; for GHE.com, the
+    ``api.<subdomain>.ghe.com`` host. For GitHub Enterprise Server (any other
+    GITHUB_URL value), uses the /api/v3 prefix on the configured host.
     """
     if release_metadata_url is not None:
         return release_metadata_url
-    if github_url == _PUBLIC_GITHUB_URL:
-        return f"{_PUBLIC_API_BASE}/repos/{repo}/releases/latest"
-    return f"{github_url}/api/v3/repos/{repo}/releases/latest"
+    return f"{_releases_api_root(github_url)}/repos/{repo}/releases/latest"
 
 
 def _build_releases_list_api_url(github_url: str, repo: str) -> str:
     """Build the release-list metadata URL for prerelease channel lookup."""
+    return f"{_releases_api_root(github_url)}/repos/{repo}/releases?per_page=5"
+
+
+def _releases_api_root(github_url: str) -> str:
+    """API root for *github_url*: the host-provider owner decides GitHub.com and GHE.com."""
     if github_url == _PUBLIC_GITHUB_URL:
-        return f"{_PUBLIC_API_BASE}/repos/{repo}/releases?per_page=5"
-    return f"{github_url}/api/v3/repos/{repo}/releases?per_page=5"
+        return _PUBLIC_API_BASE
+    from ..core.host_providers import github_api_base
+
+    try:
+        host = (urlparse(github_url).hostname or "").lower()
+        if host.endswith(".ghe.com"):
+            return github_api_base(host)
+    except ValueError:
+        raise ReleaseMetadataError(
+            "configuration",
+            "Invalid release metadata host configuration. Check GITHUB_URL for a valid HTTPS URL.",
+        ) from None
+    # GHES keeps the configured URL (scheme, port and any path prefix).
+    return f"{github_url}/api/v3"
 
 
 def _get_version_check_auth_resolver() -> AuthResolver:

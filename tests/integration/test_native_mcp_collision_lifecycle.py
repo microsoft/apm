@@ -824,6 +824,8 @@ def test_registry_receipt_survives_package_lock_rebuild(
     with _registry(scenario) as registry:
         scenario.declare([{"name": "io.example/registered", "registry": registry.url}])
         _success(scenario.install(str(package.root), targets=target))
+        # A named install leaves root servers to the plain install (#5555).
+        _success(scenario.install(targets=target))
         assert scenario.lock().dependencies
         receipts = DeploymentLedgerCodec.mcp_native_hashes(scenario.lock())
         assert receipts[target]["io.example/registered"].startswith("sha256:")
