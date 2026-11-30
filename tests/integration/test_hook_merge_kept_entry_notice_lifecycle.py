@@ -130,7 +130,7 @@ def test_unattributed_entries_are_named_once_per_config(
 
     text = _text(result)
     assert result.returncode == 0, text  # R132r
-    assert text.count(f"{_UNATTRIBUTED} {cell.shown}") == 1, text
+    assert text.count(f"[!] {_UNATTRIBUTED} {cell.shown}") == 1, text  # no package prefix
     assert "cannot prove which hook entries it wrote there; all are kept" in text, text
     assert "Kept a hook entry" not in text and "WARNING" not in text, text
     assert "Remove any you no longer need" in text, text
