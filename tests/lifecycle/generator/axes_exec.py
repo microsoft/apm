@@ -336,6 +336,15 @@ def execute(
                 outcome.problems.append(
                     f"given {' '.join(argv)} exited {result.returncode}: {result.stderr[-400:]}"
                 )
+                # Still run the world oracles (egress, credential origin) on what
+                # the failed setup command did: a leak there is evidence too.
+                state = _trees(ctx, ("project", "home", "cache"))
+                for name, _, check in worlds:
+                    try:
+                        found = check(ctx.row, ctx, state, state, result, effective=None)
+                    except Exception as error:  # the world expects a measured command
+                        found = [f"check not applicable after a failed given: {error!r}"[:200]]
+                    outcome.problems.extend(f"{name} (given): {p}" for p in found)
                 outcome.seconds = time.monotonic() - started
                 return outcome
     for _, contribution in parts:
