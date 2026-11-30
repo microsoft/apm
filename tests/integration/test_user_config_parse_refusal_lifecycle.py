@@ -1,0 +1,242 @@
+"""APM never rewrites a user-owned hook or MCP config it cannot parse (#5596).
+
+PROMISE: P-LAW-ownership.preserve_unowned -- merge and cleanup change only
+APM-owned state: a user-owned config that exists but is not valid JSON (or
+TOML for Codex) is refused by name with the parse position, the command
+exits non-zero, and every byte of the project (apm.yml, lockfile, deployed
+tree and the user file) is unchanged. A leading UTF-8 byte order mark on a
+JSON config is valid input: the merge keeps the BOM and the user's keys
+(source: https://github.com/microsoft/apm/issues/5596#issuecomment-7285416422).
+CELLS: OP=install SRC=local PRIM=hook(merged) SCOPE=project TGT={claude,codex}
+DEPLOYED={none,owned} CONFIG={trailing-comma,truncated,bom};
+OP=install PRIM=mcp(self-defined) TGT={copilot,codex} CONFIG={trailing-comma,bom,toml-error}.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from apm_cli.utils.yaml_io import dump_yaml
+from tests.integration._install_audit_replay_kit import ReplayWorld, tree_digest, write
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.promise("P-LAW-ownership.preserve_unowned"),
+]
+
+BOM = "\ufeff"
+_HOOK = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo h"}]}
+_USER_KEYS = {"permissions": {"allow": ["Bash(ls)"]}, "model": "opus"}
+_TRAILING_COMMA = '{\n  "permissions": {"allow": ["Bash(ls)"]},\n  "model": "opus",\n}\n'
+_TRUNCATED = '{\n  "permissions": {"allow": ["Bash(ls)"]},\n  "model": "op'
+_HOOK_CONFIGS = {"claude": ".claude/settings.json", "codex": ".codex/hooks.json"}
+
+
+def _text(result) -> str:
+    return " ".join((result.stdout + result.stderr).split())
+
+
+def _hook_world(tmp_path: Path, apm_binary_path: Path, target: str) -> ReplayWorld:
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    package = world.project / "vendor" / "h"
+    write(package / "apm.yml", "name: h\nversion: 1.0.0\n")
+    write(package / ".apm" / "hooks" / "h.json", json.dumps({"hooks": {"PreToolUse": [_HOOK]}}))
+    (world.project / f".{target}").mkdir()
+    _hook_manifest(world, target, ["h"])
+    return world
+
+
+def _hook_manifest(world: ReplayWorld, target: str, names: list[str]) -> None:
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": [target],
+            "dependencies": {"apm": [f"./vendor/{name}" for name in names]},
+            "executables": {"allow": {f"./vendor/{name}": {"hooks": True} for name in names}},
+        },
+        world.project / "apm.yml",
+    )
+
+
+def _assert_refused(result, shown: str, position: str, before: dict[str, bytes], world) -> None:
+    text = _text(result)
+    assert result.returncode != 0, text
+    assert "Traceback" not in text, text
+    assert f"Refusing to change {shown}: it is not valid" in text, text
+    assert position in text, text
+    assert text.isascii(), text
+    # Full-state oracle: apm.yml, lockfile, deployed tree and user file bytes.
+    assert tree_digest(world.project) == before
+
+
+@pytest.mark.parametrize(
+    ("target", "content", "position"),
+    [
+        ("claude", _TRAILING_COMMA, "line 4 column 1"),
+        ("claude", _TRUNCATED, "line 3 column 12"),
+        ("codex", _TRAILING_COMMA, "line 4 column 1"),
+    ],
+    ids=["claude-trailing-comma", "claude-truncated", "codex-trailing-comma"],
+)
+def test_merge_refuses_an_unparseable_hook_config_by_name(
+    tmp_path: Path, apm_binary_path: Path, target: str, content: str, position: str
+) -> None:
+    """A deployed hook config the user broke is refused, never rewritten."""
+    world = _hook_world(tmp_path, apm_binary_path, target)
+    world.apm("install")
+    config = world.project / _HOOK_CONFIGS[target]
+    config.write_text(content, encoding="utf-8")
+    before = tree_digest(world.project)
+
+    result = world.apm("install", expect=None)
+
+    _assert_refused(result, _HOOK_CONFIGS[target], position, before, world)
+    # The printed remedy: fix the file, then run the command again.
+    config.write_text(json.dumps(_USER_KEYS) + "\n", encoding="utf-8")
+    world.apm("install")
+    merged = json.loads(config.read_text(encoding="utf-8"))
+    assert merged["model"] == "opus" and "echo h" in json.dumps(merged)
+
+
+def test_merge_keeps_a_bom_and_the_user_keys(tmp_path: Path, apm_binary_path: Path) -> None:
+    """A BOM-prefixed settings.json is valid input: the hook merges, BOM and keys stay."""
+    world = _hook_world(tmp_path, apm_binary_path, "claude")
+    settings = world.project / ".claude" / "settings.json"
+    settings.write_text(BOM + json.dumps(_USER_KEYS, indent=2) + "\n", encoding="utf-8")
+
+    world.apm("install")
+
+    text = settings.read_text(encoding="utf-8")
+    assert text.startswith(BOM), text[:20]
+    merged = json.loads(text[1:])
+    assert {key: merged[key] for key in _USER_KEYS} == _USER_KEYS
+    assert "echo h" in json.dumps(merged["hooks"])
+    converged = tree_digest(world.project)
+    world.apm("install")
+    assert tree_digest(world.project) == converged
+
+
+def _deploy_then_drop(tmp_path: Path, apm_binary_path: Path) -> tuple[ReplayWorld, Path, dict]:
+    world = _hook_world(tmp_path, apm_binary_path, "claude")
+    world.apm("install")
+    settings = world.project / ".claude" / "settings.json"
+    deployed = json.loads(settings.read_text(encoding="utf-8"))
+    assert "echo h" in json.dumps(deployed)
+    _hook_manifest(world, "claude", [])
+    return world, settings, {**_USER_KEYS, **deployed}
+
+
+def test_cleanup_keeps_a_bom_and_the_user_keys(tmp_path: Path, apm_binary_path: Path) -> None:
+    """Stale-hook cleanup reads a BOM-prefixed config and writes the BOM back."""
+    world, settings, document = _deploy_then_drop(tmp_path, apm_binary_path)
+    settings.write_text(BOM + json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+    world.apm("install")
+
+    text = settings.read_text(encoding="utf-8")
+    assert text.startswith(BOM), text[:20]
+    assert "echo h" not in text
+    cleaned = json.loads(text[1:])
+    assert {key: cleaned[key] for key in _USER_KEYS} == _USER_KEYS
+
+
+def test_cleanup_refuses_an_unparseable_hook_config_by_name(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Stale-hook cleanup never treats a broken config as empty or rewrites it."""
+    world, settings, document = _deploy_then_drop(tmp_path, apm_binary_path)
+    broken = json.dumps(document, indent=2)[:-2] + ",\n}\n"
+    settings.write_text(broken, encoding="utf-8")
+    before = tree_digest(world.project)
+
+    result = world.apm("install", expect=None)
+
+    position = f"line {broken.count(chr(10))} column 1"
+    _assert_refused(result, ".claude/settings.json", position, before, world)
+    settings.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    world.apm("install")
+    cleaned = json.loads(settings.read_text(encoding="utf-8"))
+    assert "echo h" not in json.dumps(cleaned)
+    assert {key: cleaned[key] for key in _USER_KEYS} == _USER_KEYS
+
+
+def _mcp_world(tmp_path: Path, apm_binary_path: Path, target: str) -> ReplayWorld:
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": [target],
+            "dependencies": {
+                "mcp": [
+                    {
+                        "name": "apm-srv",
+                        "registry": False,
+                        "transport": "stdio",
+                        "command": "echo",
+                        "args": ["hello"],
+                    }
+                ]
+            },
+        },
+        world.project / "apm.yml",
+    )
+    return world
+
+
+_MCP_TRAILING_COMMA = (
+    '{\n  "mcpServers": {\n    "user-srv": {"type": "stdio", "command": "mine"},\n  }\n}\n'
+)
+_CODEX_BROKEN = '# personal\nmodel = "gpt-5"\n[mcp_servers.personal\ncommand = "custom"\n'
+
+
+@pytest.mark.parametrize(
+    ("target", "relative", "content", "position"),
+    [
+        ("copilot", ".mcp.json", _MCP_TRAILING_COMMA, "line 4 column 3"),
+        ("codex", ".codex/config.toml", _CODEX_BROKEN, "line 3"),
+    ],
+    ids=["copilot-json", "codex-toml"],
+)
+def test_mcp_merge_refuses_an_unparseable_config_by_name(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    target: str,
+    relative: str,
+    content: str,
+    position: str,
+) -> None:
+    """An MCP config APM merges into is refused with its parse position, bytes unchanged."""
+    world = _mcp_world(tmp_path, apm_binary_path, target)
+    config = world.project / relative
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(content, encoding="utf-8")
+    before = tree_digest(world.project)
+
+    result = world.apm("install", expect=None)
+
+    _assert_refused(result, relative, position, before, world)
+
+
+def test_mcp_merge_keeps_a_bom_and_the_user_servers(tmp_path: Path, apm_binary_path: Path) -> None:
+    """A BOM-prefixed MCP JSON config merges and keeps the BOM and user servers."""
+    world = _mcp_world(tmp_path, apm_binary_path, "copilot")
+    config = world.project / ".mcp.json"
+    user = {"mcpServers": {"user-srv": {"type": "stdio", "command": "mine"}}, "x-user": 1}
+    config.write_text(BOM + json.dumps(user, indent=2) + "\n", encoding="utf-8")
+
+    world.apm("install")
+
+    text = config.read_text(encoding="utf-8")
+    assert text.startswith(BOM), text[:20]
+    merged = json.loads(text[1:])
+    assert merged["x-user"] == 1
+    assert merged["mcpServers"]["user-srv"] == user["mcpServers"]["user-srv"]
+    assert "apm-srv" in merged["mcpServers"]
