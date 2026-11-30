@@ -54,19 +54,33 @@ class SharedScopeOwner:
             return self.claims_inline(entry, marker)
         return form != ("user" if self.retiring_user_scope else "project")
 
+    def _shipped(self, marker: str) -> frozenset[str] | None:
+        """Every command the other scope's readable sources of *marker* ship, or ``None``."""
+        found = [
+            commands
+            for owner, root in self.sources
+            if owner == marker and (commands := _shipped_commands(root)) is not None
+        ]
+        return frozenset().union(*found) if found else None
+
     def claims_inline(self, entry: dict, marker: str) -> bool:
         """Whether the other scope's installed sources of *marker* still ship *entry*.
 
-        Every command of the entry must appear, JSON-escaped, in a hook file of
-        those sources. A marker with no readable source keeps the entry (fail
-        closed: an entry the other scope may still own is never removed).
+        Every command of the entry must equal (parsed, not by text) a command
+        in a hook file of those sources. A marker with no readable source keeps
+        the entry (fail closed: one the other scope may still own is never removed).
         """
-        roots = [root for owner, root in self.sources if owner == marker]
-        texts = [text for root in roots for text in _hook_texts(root)]
-        if not texts:
-            return True
-        commands = list(_commands(entry))
-        return all(any(json.dumps(command)[1:-1] in text for text in texts) for command in commands)
+        shipped = self._shipped(marker)
+        return shipped is None or all(command in shipped for command in _commands(entry))
+
+    def unverified(self, entry: object) -> bool:
+        """Whether *entry* is kept only because the other scope's source is unreadable (#5641)."""
+        marker = entry.get("_apm_source") if isinstance(entry, dict) else None
+        return (
+            marker in self.markers
+            and entry_scope_form(entry, self.root_dir) is None
+            and self._shipped(marker) is None
+        )
 
 
 NO_SHARED_OWNER = SharedScopeOwner()
@@ -102,16 +116,39 @@ def _commands(value: object):
             yield from _commands(item)
 
 
-def _hook_texts(root: Path) -> list[str]:
-    """The text of every hook JSON file an installed package (or ``.apm`` root) ships."""
-    texts = []
+_SHIPPED_MEMO = "hook-shared-scope-shipped-commands"
+
+
+def _shipped_commands(root: Path) -> frozenset[str] | None:
+    """Every hook command an installed package (or ``.apm`` root) ships; ``None`` if unreadable.
+
+    Hook files are parsed, so a command is compared by value whatever its JSON
+    escaping. Parsed once per command invocation (the memo).
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_SHIPPED_MEMO)
+    key = str(root)
+    if memo is not None and key in memo:
+        return memo[key]
+    commands: set[str] = set()
+    found = False
     for hooks_dir in (root / ".apm" / "hooks", root / "hooks"):
         try:
             files = sorted(hooks_dir.glob("*.json")) if hooks_dir.is_dir() else []
-            texts.extend(path.read_text(encoding="utf-8") for path in files if path.is_file())
-        except (OSError, UnicodeError):
+        except OSError:
             continue
-    return texts
+        for path in files:
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, ValueError):
+                continue
+            found = True
+            commands.update(_commands(data))
+    result = frozenset(commands) if found else None
+    if memo is not None:
+        memo[key] = result
+    return result
 
 
 def _same_file(left: Path, right: Path) -> bool:
@@ -347,3 +384,34 @@ def refuse_unreadable_shared_lockfile(project_root: Path, logger, *, user_scope:
             f"cannot be told apart; nothing was changed. {remedy.sentence()}"
         )
     return bool(named)
+
+
+def report_unverified_entries(hooks: dict, shared: SharedScopeOwner, config: Path, stats) -> None:
+    """Name each entry a cleanup kept only because the other scope's source is unreadable.
+
+    The entry may still be the other scope's, so it stays (fail closed), but
+    the cleanup is incomplete: it is named once and counted as an error, so
+    the command reports a partial outcome instead of success (#5641).
+    """
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.utils.console import _rich_warning
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    for entries in hooks.values():
+        for entry in entries if isinstance(entries, list) else ():
+            if not shared.unverified(entry):
+                continue
+            commands = ", ".join(sorted(set(_commands(entry)))) or "an inline hook"
+            subject = printable_ascii_text(
+                f"hook entry '{commands}' of {entry['_apm_source']} in {config}"
+            )
+            _rich_warning(
+                kept_note(
+                    subject,
+                    "the other install scope's copy of that package cannot be read, so APM "
+                    "cannot tell whether that scope still ships it",
+                    "Reinstall the package in the other scope (or remove it there), then retry.",
+                ),
+                symbol="warning",
+            )
+            stats["errors"] = stats.get("errors", 0) + 1

@@ -100,3 +100,25 @@ def test_an_inline_entry_with_no_readable_source_is_kept(tmp_path) -> None:
         markers=frozenset({"pkga"}), root_dir=".claude", sources=(("pkga", tmp_path / "gone"),)
     )
     assert owner.keeps(_entry("echo y")) is True
+
+
+@pytest.mark.parametrize(
+    "command", ["echo caf\u00e9-x", "bash -c 'cat a/b.txt'"], ids=["non-ascii", "slash"]
+)
+@pytest.mark.parametrize("ensure_ascii", [True, False], ids=["escaped", "raw"])
+def test_a_shipped_command_matches_whatever_its_json_escaping(
+    tmp_path, command: str, ensure_ascii: bool
+) -> None:
+    """AUD R2: commands compare parsed, so \\u or \\/ escaping never retires the other's copy."""
+    other = tmp_path / "other" / "pkga"
+    hooks = {
+        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}]
+    }
+    text = json.dumps({"hooks": hooks}, ensure_ascii=ensure_ascii).replace("/", "\\/")
+    (other / ".apm" / "hooks").mkdir(parents=True)
+    (other / ".apm" / "hooks" / "p.json").write_text(text, encoding="utf-8")
+    owner = SharedScopeOwner(
+        markers=frozenset({"pkga"}), root_dir=".claude", sources=(("pkga", other),)
+    )
+    assert owner.keeps(_entry(command)) is True
+    assert owner.unverified(_entry(command)) is False

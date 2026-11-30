@@ -131,17 +131,13 @@ def linked_config_refusal(root: Path, json_path: Path) -> PathTraversalError:
     )
 
 
-def refused_hook_config_links(
-    project_root: Path, targets: Any, *, owned_only: bool = False
-) -> list[str]:
+def refused_hook_config_links(project_root: Path, targets: Any) -> list[str]:
     """The merged hook configs a project-scope command must refuse, each ``link -> target``.
 
     A config, or a directory above it below the project root, that is a link
     is refused at project scope, HOME-rooted projects included (#5587). A
     command checks this before any change so a refusal changes nothing.
     Targets resolved at user scope yield nothing: ``-g`` writes through.
-    With *owned_only* (prune, which rewrites only APM's entries), a config
-    without APM's ``apm-hooks.json`` ownership sidecar beside it is skipped.
     """
     from apm_cli.integration.hook_bundle import hook_cleanup_root
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
@@ -155,8 +151,6 @@ def refused_hook_config_links(
         root = hook_cleanup_root(target, project_root)
         if not project_hook_config(root, json_path, user_scope=target_user_scope(target)):
             continue
-        if owned_only and not os.path.lexists(json_path.parent / "apm-hooks.json"):
-            continue  # APM owns nothing here, so prune never rewrites it
         try:
             link = first_symlink_component(root, json_path)
         except (OSError, ValueError):

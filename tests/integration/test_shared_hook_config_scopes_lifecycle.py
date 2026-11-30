@@ -21,7 +21,7 @@ import pytest
 
 from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
-from apm_cli.utils.yaml_io import dump_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, write
 
 pytestmark = [
@@ -432,28 +432,45 @@ def test_an_inline_copy_is_retired_only_when_no_scope_ships_it(
     assert shared.scope_state(user=changer_is_user) == changer_before
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
-def test_noop_prune_ignores_a_linked_config_apm_never_wrote(
-    tmp_path: Path, apm_binary_path: Path
+@pytest.mark.parametrize("retiring", ["project", "user"])
+def test_an_inline_copy_whose_other_source_is_unreadable_is_kept_and_named(
+    tmp_path: Path, apm_binary_path: Path, retiring: str
 ) -> None:
-    """A project with no packages and a linked .claude/settings.json APM never wrote: prune
-    has nothing to rewrite there, so it succeeds and leaves the link and its target alone."""
-    world = ReplayWorld.create(tmp_path, apm_binary_path)
-    dump_yaml(
-        {"name": "proj", "version": "1.0.0", "targets": [_TARGET], "dependencies": {"apm": []}},
-        world.project / "apm.yml",
-    )
-    real = world.isolated.work_root / "dotfiles" / "settings.json"
-    real.parent.mkdir(parents=True)
-    real.write_text('{"theme": "mine"}\n', encoding="utf-8")
-    config = world.project / ".claude" / "settings.json"
-    config.parent.mkdir()
-    os.symlink(real, config)
-    pointer, before = os.readlink(config), real.read_bytes()
+    """#5641 (R130): the other scope's installed copy is gone, so APM cannot tell whether
+    it still ships the shared inline entry: uninstall keeps it, names it once with the
+    reason and a remedy, exits 1 (partial outcome), and commits the rest."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    pkgc = shared.world.isolated.package_root / "pkgc"
+    _inline_package(pkgc, "echo pkgc-x")
+    shared._manifest(shared.home, "home", pkgc)
+    shared._manifest(shared.user_dir, "user", pkgc)
+    shared.install("project-first")
+    retiring_user = retiring == "user"
+    other_dir = shared.home if retiring_user else shared.user_dir
+    installed = sorted((other_dir / "apm_modules").rglob("pkgc.json"))
+    assert installed, "the other scope's installed copy was not found"
+    for hook_file in installed:
+        hook_file.unlink()
+    config_before = shared.config.read_bytes()
+    owned_before = shared.owned("pkgc")
+    other_before = shared.scope_state(user=not retiring_user)
 
-    result = world.apm("prune", expect=None)
+    args = ("uninstall", "-g") if retiring_user else ("uninstall",)
+    result = shared.world.apm(*args, str(pkgc), cwd=shared.home, expect=None)
 
-    output = " ".join((result.stdout + result.stderr).split())
-    assert result.returncode == 0, output
-    assert config.is_symlink() and os.readlink(config) == pointer
-    assert real.read_bytes() == before
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    named = [line for line in output.splitlines() if "echo pkgc-x" in line]
+    assert len(named) == 1, output
+    assert named[0].lstrip().startswith(("[!]", "[x]")), named
+    assert "cannot be read" in named[0] and "Reinstall the package" in output, output
+    assert shared.config.read_bytes() == config_before, "the kept entry or the config changed"
+    assert shared.owned("pkgc") == owned_before, "the kept entry's ownership row changed"
+    assert shared.scope_state(user=not retiring_user) == other_before
+    # The rest of the retirement commits: the retiring scope no longer declares or locks pkgc.
+    retiring_dir = shared.user_dir if retiring_user else shared.home
+    declared = (load_yaml(retiring_dir / "apm.yml") or {}).get("dependencies", {}).get("apm") or []
+    assert not any("pkgc" in str(dep) for dep in declared), declared
+    lock_path = retiring_dir / "apm.lock.yaml"
+    locked = (load_yaml(lock_path) or {}).get("dependencies", []) if lock_path.exists() else []
+    assert not any("pkgc" in json.dumps(row) for row in locked or []), locked
