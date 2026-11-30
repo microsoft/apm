@@ -717,12 +717,12 @@ class GitReferenceResolver:
                 # A body-only secondary limit is a throttle too: it must not
                 # read as an auth challenge that unlocks a credential (#5552).
                 raise_for_github_throttle(response, target_host, read_body=backend.is_github_family)
-                error = RuntimeError(f"GitHub commits API returned HTTP {response.status_code}")
+                error = RuntimeError(f"Commits API returned HTTP {response.status_code}")
                 error.status_code = response.status_code
                 raise error
             sha = commits_api_sha(backend, response.text)
             if sha is None:
-                raise _UnreadableCommitsAnswer(f"{target_host} returned an unreadable commit")
+                raise _UnreadableCommitsAnswer("the commits API answer names no commit")
             return sha
 
         try:

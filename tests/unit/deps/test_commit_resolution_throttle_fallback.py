@@ -965,3 +965,31 @@ def test_broken_commits_body_is_refused_at_lock_write(failure: Exception) -> Non
     with pytest.raises(RuntimeError, match=r"acme/widgets.*unreadable answer; retry later"):
         refuse_throttle_unresolved_rows(ctx)
     _assert_requests(get, authorized=False)
+
+
+@pytest.mark.parametrize(
+    "dep",
+    (
+        _dep(_SHA),
+        DependencyReference(
+            repo_url="team/rules",
+            host="git.example.com",
+            reference=_SHA,
+            virtual_path="rules/a.instructions.md",
+            is_virtual=True,
+        ),
+    ),
+    ids=("github", "generic"),
+)
+def test_pinned_commit_costs_no_request_and_no_listing(dep) -> None:
+    """Perf: a pinned or locked full SHA resolves with 0 HTTP requests and 0 ls-remote."""
+    resolver, _manager = _resolver()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("requests.get") as get,
+        patch("apm_cli.utils.git_env.git_remote_refs") as ls_remote,
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        assert downloader._resolve_commit_sha_for_ref(dep, _SHA) == _SHA
+    _assert_no_api_requests(get)
+    assert ls_remote.call_count == 0
