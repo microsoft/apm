@@ -27,6 +27,7 @@ from ..cache.url_normalize import normalize_repo_url
 from ..core.auth import AuthResolver, HostInfo
 from ..core.auth_chain import AdoAuthChainExhaustedError
 from ..core.auth_outcome import AuthAttemptFailed
+from ..core.host_providers import github_api_base
 from ..models.apm_package import DependencyReference
 from ..models.dependency.host_virtual import dependency_repository_owner, repository_owner_and_repo
 from ..utils.archive import ArchiveError, read_zip_member, safe_extract_zip
@@ -1174,7 +1175,7 @@ class DownloadDelegate:
                         response,
                         is_github_host=True,
                     )
-                throttle = github_throttle_error(response, host)
+                throttle = github_throttle_error(response, host, read_body=True)
                 if throttle is not None:
                     raise throttle
                 last_response = response
@@ -1390,7 +1391,7 @@ class DownloadDelegate:
         except requests.exceptions.HTTPError as e:
             status = e.response.status_code if e.response is not None else "unknown"
             if is_github_host and e.response is not None:
-                throttle = github_throttle_error(e.response, host)
+                throttle = github_throttle_error(e.response, host, read_body=True)
                 if throttle is not None:
                     raise throttle from e
             if status == 404:
@@ -1465,7 +1466,7 @@ class DownloadDelegate:
                         return self._extract_contents_api_payload(response, is_github_host)
                     except requests.exceptions.HTTPError as fe:
                         if is_github_host and fe.response is not None:
-                            throttle = github_throttle_error(fe.response, host)
+                            throttle = github_throttle_error(fe.response, host, read_body=True)
                             if throttle is not None:
                                 raise throttle from fe
                         status = fe.response.status_code if fe.response is not None else "unknown"
@@ -1623,12 +1624,13 @@ class DownloadDelegate:
                 )
             )
         elif host_lower.endswith(".ghe.com"):
+            # GHE.com serves its API at ``https://api.<subdomain>.ghe.com``.
             backend = GHECloudBackend(
                 host_info=HostInfo(
                     host=host,
                     kind="ghe_cloud",
                     has_public_repos=False,
-                    api_base=f"https://{host}/api/v3",
+                    api_base=github_api_base(host),
                 )
             )
         else:
@@ -1639,7 +1641,7 @@ class DownloadDelegate:
                     host=host,
                     kind="ghes",
                     has_public_repos=False,
-                    api_base=f"https://{host}/api/v3",
+                    api_base=github_api_base(host),
                 )
             )
         return backend.build_contents_api_urls(owner, repo, file_path, ref)

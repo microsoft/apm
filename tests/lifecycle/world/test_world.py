@@ -643,7 +643,7 @@ def test_ado_policy_is_read_through_the_items_api(lifecycle_world: World) -> Non
     assert items and items[0]["status"] == 200, world.services.egress_log()
 
 
-# -- GHE Cloud /api/v3 ------------------------------------------------------------
+# -- GHE Cloud API subdomain ---------------------------------------------------
 
 
 def _get(world: World, url: str, accept: str = "application/vnd.github+json"):
@@ -656,9 +656,17 @@ def _get(world: World, url: str, accept: str = "application/vnd.github+json"):
     )
 
 
-def test_ghe_cloud_serves_contents_and_commits_under_api_v3(lifecycle_world: World) -> None:
+def test_ghe_cloud_serves_contents_and_commits_on_the_api_subdomain(
+    lifecycle_world: World,
+) -> None:
     world = lifecycle_world
-    base = f"https://{HOST_ALIASES['ghe'][0]}/api/v3/repos/{ORG}/p-skill"
+    assert (
+        _get(
+            world, f"https://{HOST_ALIASES['ghe'][0]}/api/v3/repos/{ORG}/p-skill/commits/v1.0.0"
+        ).status_code
+        != 200
+    ), "GHE Cloud has no <host>/api/v3 API (#5575)"
+    base = f"https://api.{HOST_ALIASES['ghe'][0]}/repos/{ORG}/p-skill"
     contents = _get(world, f"{base}/contents/apm.yml?ref=v1.0.0")
     assert contents.status_code == 200, contents.text
     assert b"p-skill" in base64.b64decode(contents.json()["content"])
@@ -680,6 +688,9 @@ def _repo_api_urls(shape: str) -> tuple[str, str]:
         base = f"https://{host}/{ORG}/{ORG}/_apis/git/repositories/p-skill"
         items = f"{base}/items?path=apm.yml&versionDescriptor.version=v1.0.0&api-version=7.0"
         return items, f"{base}/commits?searchCriteria.itemVersion.version=v1.0.0"
+    if shape == "ghe":
+        base = f"https://api.{host}/repos/{ORG}/p-skill"
+        return f"{base}/contents/apm.yml?ref=v1.0.0", f"{base}/commits/v1.0.0"
     prefix = "/api/v1" if shape == "generic" else "/api/v3"
     base = f"https://{host}{prefix}/repos/{ORG}/p-skill"
     return f"{base}/contents/apm.yml?ref=v1.0.0", f"{base}/commits/v1.0.0"
@@ -711,20 +722,27 @@ def test_every_git_host_serves_repository_contents_and_commits(
     assert missing.status_code == 404
 
 
-def test_ghe_cloud_policy_is_read_through_api_v3(lifecycle_world: World) -> None:
+def test_ghe_cloud_policy_is_read_through_the_api_subdomain(lifecycle_world: World) -> None:
+    """GHE.com policy is read from ``api.<subdomain>.ghe.com``, never ``<host>/api/v3`` (#5575)."""
     world = lifecycle_world
     use_policy(world, "deny-pkg", host="ghe")
     result = driver.run(world, ["install", world.packages["p-exec"].spec])
     output = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 1, output
     assert "denied by pattern" in output, output
-    served = f"/api/v3/repos/{policy_org('deny-pkg')}/.github/contents/apm-policy.yml"
+    served = f"/repos/{policy_org('deny-pkg')}/.github/contents/apm-policy.yml"
+    api_host = f"api.{HOST_ALIASES['ghe'][0]}"
     statuses = [
         e["status"]
         for e in world.services.egress_log()
-        if e["host"] == HOST_ALIASES["ghe"][0] and e["path"] == served
+        if e["host"] == api_host and e["path"] == served
     ]
     assert 200 in statuses, world.services.egress_log()
+    assert not [
+        e
+        for e in world.services.egress_log()
+        if e["host"] == HOST_ALIASES["ghe"][0] and e["path"].startswith("/api/v3/")
+    ], world.services.egress_log()
 
 
 # -- unserve / restore ---------------------------------------------------------

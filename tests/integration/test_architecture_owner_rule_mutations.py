@@ -2327,6 +2327,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Local sources re-decide the user-scope anchor instead of calling the owner.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-lock-commit-backstop",
+        rule_id="contracts-tooling-lock-commit-backstop",
+        path="src/apm_cli/install/phases/lockfile.py",
+        old="            refuse_throttle_unresolved_rows(self.ctx)\n",
+        new="",
+        intent="The lockfile is built without refusing a row a throttle left without its commit.",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-lockfile-generator-gate",
         rule_id="contracts-tooling-lockfile-generator-gate",
         path="src/apm_cli/commands/pack.py",
@@ -4446,6 +4454,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="GitAuthEnvBuilder regains a parallel URL rewrite safety policy.",
     ),
     MutationCase(
+        guard_id="transport-platform-github-api-base-owner",
+        rule_id="transport-platform-github-api-base-owner",
+        path="src/apm_cli/policy/discovery.py",
+        old='api_url = f"{github_api_base(host)}/repos/{owner}/{repo}/contents/{file_path}"',
+        new='api_url = f"https://{host}/api/v3/repos/{owner}/{repo}/contents/{file_path}"',
+        intent="A call site regrows an inline GitHub-family API base outside host_providers.",
+    ),
+    MutationCase(
         guard_id="transport-platform-github-credential-class",
         rule_id="transport-platform-github-credential-class",
         path="src/apm_cli/core/host_providers.py",
@@ -4601,7 +4617,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-rmtree-callback-fallback-attempt",
         rule_id="transport-platform-rmtree-callback-no-follow-chmod",
         path="src/apm_cli/utils/file_ops.py",
-        old="os.chmod(path, stat.S_IWRITE, follow_symlinks=False)",
+        old="os.chmod(path, mode, follow_symlinks=False)",
         new="os.lstat(path)",
         intent="A plain chmod sits in a NotImplementedError handler with no no-follow attempt.",
     ),
@@ -4609,20 +4625,20 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-rmtree-callback-fallback-follow",
         rule_id="transport-platform-rmtree-callback-no-follow-chmod",
         path="src/apm_cli/utils/file_ops.py",
-        old="os.chmod(path, stat.S_IWRITE)\n",
-        new="os.chmod(path, stat.S_IWRITE, follow_symlinks=True)\n",
+        old="os.chmod(path, mode)\n",
+        new="os.chmod(path, mode, follow_symlinks=True)\n",
         intent="The no-follow fallback asks chmod to follow a link.",
     ),
     MutationCase(
         guard_id="transport-platform-rmtree-callback-fallback-nested",
         rule_id="transport-platform-rmtree-callback-no-follow-chmod",
         path="src/apm_cli/utils/file_ops.py",
-        old="            os.chmod(path, stat.S_IWRITE, follow_symlinks=False)\n",
+        old="        os.chmod(path, mode, follow_symlinks=False)\n",
         new=(
-            "            try:\n"
-            "                os.chmod(path, stat.S_IWRITE, follow_symlinks=False)\n"
-            "            except NotImplementedError:\n"
-            "                pass\n"
+            "        try:\n"
+            "            os.chmod(path, mode, follow_symlinks=False)\n"
+            "        except NotImplementedError:\n"
+            "            pass\n"
         ),
         intent="An inner handler consumes the no-follow attempt, so the outer fallback follows.",
     ),
@@ -4630,8 +4646,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-rmtree-callback-no-follow-chmod",
         rule_id="transport-platform-rmtree-callback-no-follow-chmod",
         path="src/apm_cli/utils/file_ops.py",
-        old="os.chmod(path, stat.S_IWRITE, follow_symlinks=False)",
-        new="os.chmod(path, stat.S_IWRITE)",
+        old="os.chmod(path, mode, follow_symlinks=False)",
+        new="os.chmod(path, mode)",
         intent="The rmtree read-only callback changes a mode through a link again.",
     ),
     MutationCase(
