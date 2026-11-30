@@ -95,6 +95,20 @@ jobs:
               case "$x" in hk5561u) files="$files test_rt_hk5561.py";; [0-9]*) files="$files test_rt$x.py";; *) files="$files test_rt_$x.py";; esac
             fi
           done
+          if [ "$SUITES" = repo ]; then
+            # Run the target checkout's own test files (listed in rt-matrix/repo-tests.txt).
+            [ "$OS_NAME" = macos-latest ] && { echo "repo lane: ubuntu only" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
+            paths=$(grep -v '^#' harness/rt-matrix/repo-tests.txt | xargs)
+            cd "$RT_REPO"
+            set +e
+            APM_E2E_TESTS=1 APM_BINARY_PATH="$RT_REPO/.venv/bin/apm" PATH="$RT_REPO/.venv/bin:$PATH" \
+              "$RT_REPO/.venv/bin/python" -m pytest $paths -n 4 -rA -q --junitxml="$rt/junit.xml" > "$rt/out.log" 2>&1
+            echo "pytest exit $?"
+            set -e
+            grep -E "^(PASSED|FAILED|ERROR|SKIPPED) |passed|failed" "$rt/out.log" | tail -80
+            tail -n 300 "$rt/out.log"
+            exit 0
+          fi
           if [ -z "$files" ]; then echo "no cells for this lane" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
           cd "$rt"
           set +e
