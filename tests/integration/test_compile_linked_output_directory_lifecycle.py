@@ -197,7 +197,9 @@ def _user_root_context_files(home: Path) -> dict[Path, list[str]]:
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO")
 @pytest.mark.parametrize(
-    "mode", ["compile", "dry-run", "regular-control"], ids=["compile", "dry-run", "control"]
+    "mode",
+    ["compile", "dry-run", "mixed", "regular-control"],
+    ids=["compile", "dry-run", "mixed", "control"],
 )
 def test_global_compile_refuses_a_fifo_user_root_context_without_blocking(
     tmp_path: Path, apm_binary_path: Path, mode: str
@@ -205,7 +207,9 @@ def test_global_compile_refuses_a_fifo_user_root_context_without_blocking(
     """``apm compile -g`` refuses a FIFO at every target's user root context file by
     name: exit 1, no hang, nothing read, written or removed (#5627, R106-6).
 
-    The control keeps regular files and still compiles every root.
+    The mixed cell puts a FIFO at windsurf's root only, every other root
+    missing: no healthy root is created before the refusal. The control keeps
+    regular files and still compiles every root.
     """
     import yaml
 
@@ -245,6 +249,8 @@ def test_global_compile_refuses_a_fifo_user_root_context_without_blocking(
         windsurf = next(path for path, names in roots.items() if "windsurf" in names)
         assert "Global body." in windsurf.read_text(encoding="utf-8")
         return
+    if mode == "mixed":
+        roots = {path: names for path, names in roots.items() if "windsurf" in names}
     for path in roots:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.unlink(missing_ok=True)

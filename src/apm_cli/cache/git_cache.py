@@ -33,6 +33,7 @@ import json
 import logging
 import os
 import re
+import stat
 import subprocess
 import time
 from collections.abc import Callable
@@ -630,6 +631,7 @@ class GitCache:
         final_dir = sha_parent / _variant_key(sparse_paths)
         lock = shard_lock(final_dir)
         with lock:
+            self._evict_obstruction(final_dir)
             if final_dir.exists():
                 return None
             staged = stage_path(final_dir)
@@ -1063,6 +1065,7 @@ class GitCache:
         # The lock winner clones; every other process re-probes after
         # the lock and short-circuits.
         with lock:
+            self._evict_obstruction(final_dir)
             # Write-dedup re-probe: another process may have populated
             # this shard while we were waiting. Verify integrity to
             # rule out a poisoned half-write (atomic_land guards
@@ -1497,13 +1500,32 @@ class GitCache:
         return False
 
     def _evict_checkout(self, checkout_dir: Path) -> None:
-        """Safely remove a corrupt checkout shard."""
+        """Safely remove a corrupt checkout shard, never through a link.
+
+        An entry that is not a directory (a FIFO, socket, device or file) is
+        unlinked itself, never opened (#5652); a link root is removed as a
+        link by ``robust_rmtree``, so its target is never touched.
+        """
         from ..utils.file_ops import robust_rmtree
 
         try:
+            info = os.lstat(checkout_dir)
+            if not (stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+                os.unlink(checkout_dir)
+                return
             robust_rmtree(checkout_dir, ignore_errors=True)
         except Exception as exc:
             _log.debug("Failed to evict checkout %s: %s", checkout_dir, exc)
+
+    def _evict_obstruction(self, final_dir: Path) -> None:
+        """Under the shard lock, discard a checkout entry that is not a real directory.
+
+        A FIFO, socket, device, file or link where a checkout belongs would
+        otherwise block every landing, so the cache never heals (#5652).
+        """
+        if os.path.lexists(final_dir) and (final_dir.is_symlink() or not final_dir.is_dir()):
+            _log.warning("[!] Discarding cached git repository %s: not a directory", final_dir.name)
+            self._evict_checkout(final_dir)
 
     def get_cache_stats(self) -> dict[str, int]:
         """Return cache statistics for ``apm cache info``.

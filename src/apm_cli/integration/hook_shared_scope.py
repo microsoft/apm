@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Collection
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -301,7 +302,9 @@ def refuse_unreadable_shared_lockfile(project_root: Path, logger, *, user_scope:
     return bool(named)
 
 
-def special_merged_hook_configs(project_root: Path, *, user_scope: bool) -> list[Path]:
+def special_merged_hook_configs(
+    project_root: Path, *, user_scope: bool, targets: Collection[str] | None = None
+) -> list[Path]:
     """Each existing merged hook config that is not a regular file (a FIFO, socket, device).
 
     Read through the one non-blocking owner, ``path_security.open_regular_file``,
@@ -314,6 +317,8 @@ def special_merged_hook_configs(project_root: Path, *, user_scope: bool) -> list
 
     special = []
     for name, config in _MERGE_HOOK_TARGETS.items():
+        if targets is not None and name not in targets:
+            continue  # cleanup never touches a target outside its selection
         profile = KNOWN_TARGETS.get(name)
         target = (
             scoped_profile_or_none(profile, user_scope=user_scope) if profile is not None else None
@@ -333,7 +338,9 @@ def special_merged_hook_configs(project_root: Path, *, user_scope: bool) -> list
     return special
 
 
-def refuse_special_merged_hook_configs(project_root: Path, logger, *, user_scope: bool) -> bool:
+def refuse_special_merged_hook_configs(
+    project_root: Path, logger, *, user_scope: bool, targets: Collection[str] | None = None
+) -> bool:
     """Name each non-regular merged hook config before any change; return whether any.
 
     Uninstall would otherwise remove packages, the manifest and lock rows and
@@ -341,7 +348,7 @@ def refuse_special_merged_hook_configs(project_root: Path, logger, *, user_scope
     """
     from apm_cli.integration.hook_ownership import special_hook_config_refusal
 
-    special = special_merged_hook_configs(project_root, user_scope=user_scope)
+    special = special_merged_hook_configs(project_root, user_scope=user_scope, targets=targets)
     for path in special:
         logger.error(
             special_hook_config_refusal(

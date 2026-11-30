@@ -57,12 +57,9 @@ def _state(world) -> dict[str, dict]:
     return {label: _full_state(root) for label, root in roots.items() if root.exists()}
 
 
-def _refused_before_any_change(world, result, config: Path, before: dict) -> None:
+def _named_once(result, config: Path) -> bool:
     text = " ".join((result.stdout + result.stderr).split())
-    assert result.returncode == 1, text
-    assert text.count(_REFUSAL) == 1 and config.name in text, text
-    assert stat.S_ISFIFO(config.lstat().st_mode)
-    assert _state(world) == before, "uninstall changed state before refusing"
+    return text.count(_REFUSAL) == 1 and config.name in text
 
 
 def _deploy_then_fifo(world, root: Path, target: str, *args: str) -> Path:
@@ -95,7 +92,11 @@ def test_user_uninstall_refuses_a_fifo_merged_hook_config_before_any_change(
 
     result = world.apm("uninstall", str(package), "-g", cwd=home, expect=None)
 
-    _refused_before_any_change(world, result, config, before)
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert _named_once(result, config), output
+    assert stat.S_ISFIFO(config.lstat().st_mode)
+    assert _state(world) == before, "uninstall changed state before refusing"
 
 
 @pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))
@@ -110,7 +111,11 @@ def test_project_uninstall_refuses_a_fifo_merged_hook_config_before_any_change(
 
     result = world.apm("uninstall", "./vendor/p", cwd=world.project, expect=None)
 
-    _refused_before_any_change(world, result, config, before)
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert _named_once(result, config), output
+    assert stat.S_ISFIFO(config.lstat().st_mode)
+    assert _state(world) == before, "uninstall changed state before refusing"
 
 
 @pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))
@@ -127,4 +132,30 @@ def test_home_rooted_project_uninstall_refuses_a_fifo_merged_hook_config(
 
     result = world.apm("uninstall", "./vendor/p", cwd=home, expect=None)
 
-    _refused_before_any_change(world, result, config, before)
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert _named_once(result, config), output
+    assert stat.S_ISFIFO(config.lstat().st_mode)
+    assert _state(world) == before, "uninstall changed state before refusing"
+
+
+def test_uninstall_ignores_a_fifo_config_of_a_target_it_does_not_clean(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The preflight checks only the targets cleanup touches: in a copilot-only project an
+    unrelated FIFO at .claude/settings.json never blocks uninstall, and is left alone."""
+    world = _world(tmp_path, apm_binary_path)
+    _hook_package(world.project / "vendor" / "p")
+    _manifest(world.project / "apm.yml", "./vendor/p", "copilot")
+    world.apm("install", cwd=world.project)
+    unrelated = world.project / ".claude" / "settings.json"
+    unrelated.parent.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(unrelated)
+
+    result = world.apm("uninstall", "./vendor/p", cwd=world.project, expect=None)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert _REFUSAL not in output, output
+    assert "p" not in (world.project / "apm.yml").read_text(encoding="utf-8").split("apm:")[-1]
+    assert stat.S_ISFIFO(unrelated.lstat().st_mode)

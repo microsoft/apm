@@ -193,6 +193,42 @@ def discover_global_instructions(
     )
 
 
+def _special_root_refusals(
+    targets: list[TargetProfile], all_instructions: list, global_instructions: list
+) -> list[UserRootCompileResult]:
+    """Each selected root context file that is not a regular file (#5627).
+
+    Checked before any root is written or cleaned: one FIFO, socket, device or
+    directory at any selected root stops the whole compile, so a healthy
+    sibling root is never changed by a command that exits 1 (fail closed).
+    """
+    import stat
+
+    from .output_writer import special_file_refusal
+    from .root_context_protection import _user_display
+
+    refused: list[UserRootCompileResult] = []
+    for target in targets:
+        scoped = target.for_scope(user_scope=True)
+        family = scoped.compile_family if scoped is not None else None
+        if scoped is None or family not in _ROOT_FILENAME:
+            continue
+        scoped_too = scoped.include_scoped_in_user_root_context
+        if not (all_instructions if scoped_too else global_instructions):
+            continue
+        path = _resolve_deploy_root(scoped) / _ROOT_FILENAME[family]
+        if (family == "claude" or family in _NATIVE_ONLY_USER_ROOT_FAMILIES) and path.is_symlink():
+            continue  # a linked root of these families is retained unread
+        try:
+            mode = path.stat().st_mode
+        except OSError:
+            continue
+        if not stat.S_ISREG(mode):
+            message = special_file_refusal(_user_display(path))
+            refused.append(UserRootCompileResult(scoped.name, path, f"error:{message}"))
+    return refused
+
+
 def compile_user_root_contexts(
     targets: Iterable[TargetProfile],
     source_root: Path,
@@ -265,6 +301,11 @@ def compile_user_root_contexts(
     all_instructions = discover_global_instructions(source_root, logger=log, include_scoped=True)
     global_instructions = [instr for instr in all_instructions if not instr.apply_to]
     integrator = InstructionIntegrator()
+
+    targets = list(targets)
+    refused = _special_root_refusals(targets, all_instructions, global_instructions)
+    if refused:
+        return refused
 
     for target in targets:
         # Resolve to user scope; None == target does not support user scope

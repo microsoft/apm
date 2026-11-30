@@ -9,7 +9,8 @@ descriptor). Closed world, one guard per seam:
   disk read go through ``read_lockfile_text`` and never read the path themselves;
 * lockfile writer -- ``ensure_lockfile_writable`` refuses a non-regular lockfile;
 * per-file hook targets -- ``read_per_file_hook`` opens only through it, and the
-  Kiro, Copilot and hook-bundle writers read targets only through it;
+  Kiro, Copilot and hook-bundle writers read targets only through it; the
+  integrators' byte-compare reader ``_read_bytes_no_follow`` opens only through it;
 * compiled root context -- ``read_compiled_root`` opens only through it, and the
   user-root compile and cleanup read only through it.
 """
@@ -35,6 +36,7 @@ GROUP = "contracts_tests"
 _READER = "src/apm_cli/deps/lockfile_regular.py"
 _LOCKFILE = "src/apm_cli/deps/lockfile.py"
 _HOOK_OWNER = "src/apm_cli/integration/hook_ownership.py"
+_BASE_INTEGRATOR = "src/apm_cli/integration/base_integrator.py"
 _ROOT_CONTEXT = "src/apm_cli/compilation/root_context_protection.py"
 # (file, function) pairs that read a lockfile's bytes from disk.
 _READ_ROUTES = (
@@ -177,6 +179,9 @@ def check_lockfile_regular_read(provider: FactsProvider) -> tuple[Violation, ...
         provider, _HOOK_OWNER, "read_hook_object", findings, follow_links=False, one_call=False
     )
     _routes(provider, _HOOK_ROUTES, "read_per_file_hook", findings)
+    _single_opener(
+        provider, _BASE_INTEGRATOR, "_read_bytes_no_follow", findings, follow_links=False
+    )
     # ROOT_CONTEXT_GUARD: compiled root-context files.
     _single_opener(provider, _ROOT_CONTEXT, "read_compiled_root", findings, follow_links=False)
     _routes(provider, _ROOT_CONTEXT_ROUTES, "read_compiled_root", findings)
