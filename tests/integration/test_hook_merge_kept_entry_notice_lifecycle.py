@@ -52,7 +52,7 @@ _CELLS = [
     ),
     *((target, "user", "corrupt", "install") for target in _USER_TARGETS),
 ]
-_REMEDY = "Remove any hook entry you do not need from it."
+_REMEDY = "Remove any hook entry you no longer want from it yourself."
 
 
 def _ship(root: Path, events: dict) -> None:
