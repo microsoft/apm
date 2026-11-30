@@ -191,7 +191,7 @@ def _ampersand(command: str, index: int, *, segment_start: bool) -> str:
     if command.startswith("&&", index):
         return "list"
     if segment_start:
-        if command[index + 1 :].lstrip().startswith(("$", "(")):
+        if command[index + 1 :].lstrip().startswith(("$", "(", "{")):
             raise AmbiguousCommand("call operator on an expression")
         return "call"
     before = command[index - 1] if index else ""
@@ -362,6 +362,8 @@ def _scan(
         if kind == "unverifiable":
             raise AmbiguousCommand(f"{wrapper or 'option'} {option}")
         if kind == "inline":
+            if grammar.caseless and "&" in value:
+                raise AmbiguousCommand(f"call operator inside {option}")
             return len(words), outside_script_path(value, outside) if value else None, True
         if kind == "script_operand":
             return len(words), value if value and outside(value) else None, True

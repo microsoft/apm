@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -38,6 +39,8 @@ pytestmark = [
 ]
 
 _HOOK_TARGETS = sorted(name for name, t in KNOWN_TARGETS.items() if "hooks" in t.primitives)
+# #5613: targets whose runners use only bash, POSIX sh or PowerShell (vendor evidence in #5600).
+_SINGLE_QUOTE_TARGETS = frozenset({"copilot", "cursor", "gemini", "windsurf"})
 _PARENT = "${CLAUDE_PLUGIN_ROOT}/../escape.py"
 _OK = "${CLAUDE_PLUGIN_ROOT}/hooks/ok.py"
 
@@ -352,7 +355,7 @@ def test_a_local_package_linked_out_of_the_package_fails_closed(
 def test_a_script_name_a_shell_would_expand_is_never_rendered(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
-    """#5613: outside Claude the entry is skipped and named; Claude keeps req-tg-010."""
+    """#5613: quoted where every runner shell keeps it literal, else skipped; Claude rejects."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     package = world.project / "vendor" / "p"
     entries = [_hook("./run$APM.sh"), _hook("./run`id`.sh"), _hook(_OK)]
@@ -373,8 +376,12 @@ def test_a_script_name_a_shell_would_expand_is_never_rendered(
 
     deployed = _deployed_text(world, target)
     assert "ok.py" in deployed, f"{target}: the sibling did not deploy"
-    assert "run$APM" not in deployed and "run`id`" not in deployed, deployed
     text = _output(result)
     for name in ("run$APM.sh", "run`id`.sh"):
         line = f"would be expanded by the shell: ./{name} (PreToolUse entry not deployed)"
-        assert text.count(line) == 1, text
+        if target in _SINGLE_QUOTE_TARGETS:  # bash, POSIX sh and PowerShell keep it literal
+            assert re.search(rf"'[^'\\s]*/{re.escape(name)}'", deployed), (target, deployed)
+            assert line not in text, text
+        else:  # Codex runs cmd.exe on Windows; Kiro and Antigravity document no shell
+            assert name not in deployed, (target, deployed)
+            assert text.count(line) == 1, text

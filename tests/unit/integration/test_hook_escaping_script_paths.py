@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.core.invocation_memo import invocation_scope
+from apm_cli.integration.hook_integrator import HookIntegrator
 from apm_cli.integration.hook_source_selection import (
     deployable_hook_document,
     refused_hook_script,
@@ -152,10 +153,15 @@ _MATRIX_IDS = [
         ('& "./ok.py"', None),
         ('& "C:/outside/run.ps1"', "C:/outside/run.ps1"),
         ("& $script", AMBIGUOUS),
+        ('& "../../x.ps1"', "../../x.ps1"),
+        ("& '../../x.ps1' -Verbose", "../../x.ps1"),
+        ("& ./ok.py -Verbose", None),
+        ("& { python3 ./ok.py }", AMBIGUOUS),
+        ('pwsh -Command "& ./ok.py"', AMBIGUOUS),
         ("python3 ./ok.py & python3 ./ok.py", AMBIGUOUS),
         ("pwsh -EncodedCommand cAB5AHQAaABvAG4A", AMBIGUOUS),
         ("pwsh -ec cAB5AA==", AMBIGUOUS),
-        ('pwsh -Command "& C:/outside/x.ps1"', "C:/outside/x.ps1"),
+        ('pwsh -Command "& C:/outside/x.ps1"', AMBIGUOUS),
         ('pwsh -Command "python3 ./ok.py"', None),
         ("node -r/opt/outside.js hooks/ok.js", "/opt/outside.js"),
         ("node -r./hooks/pre.js hooks/ok.js", None),
@@ -299,6 +305,11 @@ _MATRIX_IDS = [
         "pwsh-call-operator-contained",
         "pwsh-call-operator-outside",
         "pwsh-call-operator-variable",
+        "pwsh-call-operator-parent-double-quoted",
+        "pwsh-call-operator-parent-single-quoted",
+        "pwsh-call-operator-contained-unquoted",
+        "pwsh-call-operator-script-block",
+        "pwsh-command-payload-call-operator",
         "background-job-between-commands",
         "pwsh-encoded-command",
         "pwsh-encoded-short",
@@ -436,13 +447,39 @@ def test_a_script_name_a_shell_would_expand_is_skipped_outside_claude(
     ok = {"command": "python3 ./ok.py"}
     data = {"hooks": {"Stop": [{"hooks": [{"command": f"bash ./{name}"}, ok]}]}}
 
-    skipped = deployable_hook_document(data, package, package / "hooks", "p", "cursor")
+    skipped = deployable_hook_document(data, package, package / "hooks", "p", "codex")
     kept = deployable_hook_document(data, package, package / "hooks", "p", "claude")
+    quotable = deployable_hook_document(data, package, package / "hooks", "p", "cursor")
+    user_scope = deployable_hook_document(
+        data, package, package / "hooks", "p", "cursor", package / "home"
+    )
 
-    assert skipped == {"hooks": {"Stop": [{"hooks": [ok]}]}}
-    assert kept == data  # Claude's writer rejects it (req-tg-010)
+    assert skipped == user_scope == {"hooks": {"Stop": [{"hooks": [ok]}]}}
+    assert kept == quotable == data  # Claude's writer rejects it (req-tg-010)
     out = " ".join(capsys.readouterr().out.split())
     assert f"[!] Hook script path in package 'p' would be expanded by the shell: ./{name}" in out
+
+
+@pytest.mark.parametrize("target", ["vscode", "cursor", "gemini", "windsurf"])
+def test_a_single_quote_safe_target_renders_the_name_literal(package: Path, target: str) -> None:
+    """#5613: bash, POSIX sh and PowerShell all keep a single-quoted ``$`` or backtick literal."""
+    for name in ("run$APM.sh", "run`id`.sh"):
+        (package / "hooks" / name).write_text("exit 0\n", encoding="utf-8")
+    data = {
+        "hooks": {
+            "Stop": [
+                {"hooks": [{"command": "bash ./run$APM.sh"}, {"command": "bash ./run`id`.sh"}]}
+            ]
+        }
+    }
+
+    rendered, _ = HookIntegrator()._rewrite_hooks_data(
+        data, package, "p", target, hook_file_dir=package / "hooks"
+    )
+
+    commands = [hook["command"] for hook in rendered["hooks"]["Stop"][0]["hooks"]]
+    assert commands[0].startswith("bash '") and commands[0].endswith("/p/run$APM.sh'")
+    assert commands[1].startswith("bash '") and commands[1].endswith("/p/run`id`.sh'")
 
 
 def test_a_contained_document_is_rendered_unchanged(

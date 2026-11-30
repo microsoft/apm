@@ -19,11 +19,13 @@ from apm_cli.core.remediation import (
 from apm_cli.hook_contract import HOOK_COMMAND_KEYS, walk_hook_commands
 from apm_cli.integration.hook_bundle import _hook_source_root, hook_bundle_deploys_json
 from apm_cli.integration.hook_command_paths import (
+    SINGLE_QUOTE_SAFE_HOOK_TARGETS,
     iter_plugin_root_paths,
     iter_relative_script_paths,
     normalize_quoted_plugin_root,
     plugin_root_relative_path,
     splice_references,
+    wrapping_quote,
 )
 from apm_cli.integration.hook_file_routing import (
     configured_hook_file_selection,
@@ -234,26 +236,26 @@ def _refusal(command: str, package_path: Path, hook_file_dir: Path | None) -> Sc
 _SHELL_EXPANSION = ("$", "`")
 
 
-def _expanding_reference(command: str) -> str | None:
-    """Return a script reference whose path holds ``$`` or a backtick, which a shell expands.
+def _expanding_reference(command: str, *, quotable: bool) -> str | None:
+    """Return a script reference holding ``$`` or a backtick that cannot be rendered literal.
 
-    Claude rejects such a path itself (req-tg-010). Other targets run the command
-    in the OS shell: Copilot runs ``bash`` on Linux and macOS and ``powershell``
-    on Windows (https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/use-hooks),
-    and the other targets document no quoting rule, so no single quoting is safe
-    for every shell and the entry is skipped instead (#5613).
+    Claude rejects such a path itself (req-tg-010). On a target whose runner
+    uses only bash, POSIX sh or PowerShell (SINGLE_QUOTE_SAFE_HOOK_TARGETS) an
+    unquoted project-scope reference is rendered single-quoted, which every one
+    of those shells keeps literal. Elsewhere (Codex runs cmd.exe on Windows;
+    Kiro and Antigravity document no shell) or when the reference is already
+    quoted, the entry is skipped (#5613).
     """
     command = strip_comments(normalize_quoted_plugin_root(command))
-    references = [match.group(0) for match in iter_plugin_root_paths(command)]
-    references += [match.group(1) for match in iter_relative_script_paths(command)]
-    return next(
-        (
-            ref
-            for ref in references
-            if any(char in ref.split("}", 1)[-1] for char in _SHELL_EXPANSION)
-        ),
-        None,
-    )
+    matches = [(match, match.group(0)) for match in iter_plugin_root_paths(command)]
+    matches += [(match, match.group(1)) for match in iter_relative_script_paths(command)]
+    for match, ref in matches:
+        if not any(char in ref.split("}", 1)[-1] for char in _SHELL_EXPANSION):
+            continue
+        if quotable and not wrapping_quote(command, match) and "'" not in ref:
+            continue
+        return ref
+    return None
 
 
 def refused_hook_script(
@@ -344,14 +346,15 @@ def deployable_hook_document(
     hook_file_dir: Path | None,
     package_name: str,
     target: str | None = None,
+    deploy_root: Path | None = None,
 ) -> dict:
     """Return a copy of *data* without the entries whose script path escapes the package.
 
     Such an entry, or one whose script path cannot be verified, is never
     rendered for any target (#5565): it would run a file APM did not deploy.
     For every *target* but Claude (which rejects them itself, req-tg-010), an
-    entry whose contained script name holds ``$`` or a backtick is skipped too
-    (#5613). Each refusal is announced once per invocation, package, event and
+    entry whose contained script name holds ``$`` or a backtick is skipped
+    unless the target renders it single-quoted (#5613). Each refusal is announced once per invocation, package, event and
     path; the package's other entries are unchanged.
     """
     document = copy.deepcopy(data)
@@ -362,7 +365,8 @@ def deployable_hook_document(
     for declaration in walk_hook_commands(document):
         refusal = refused_hook_script(declaration.command, package_path, hook_file_dir)
         if refusal is None and target != "claude":
-            expanding = _expanding_reference(declaration.command)
+            quotable = target in SINGLE_QUOTE_SAFE_HOOK_TARGETS and deploy_root is None
+            expanding = _expanding_reference(declaration.command, quotable=quotable)
             refusal = ScriptRefusal(expanding, expands=True) if expanding else None
         if refusal is None:
             continue
