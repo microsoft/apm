@@ -463,7 +463,6 @@
     "src/apm_cli/integration/hook_integrator.py": {
       "HookIntegrator._integrate_merged_hooks": [
         "C901",
-        "PLR0912",
         "PLR0915"
       ]
     },
