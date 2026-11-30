@@ -48,3 +48,64 @@ def test_RC_redirect_pin_survives_git_config(tmp_path, host_key, source):
     assert res.rc != 0, f"exit {res.rc} after a cross-host 3xx"
     assert not rows, "lock row written after a cross-host 3xx"
     assert named, "no [x] line naming the other host\n" + res.out[-600:]
+
+
+PC_DEPS = {"package": "rt-org/rules", "subdir": "rt-org/rules/instructions"}
+
+
+def _bares(s):
+    return [p for p in s.iso.root.rglob("db_v1/*") if p.is_dir()]
+
+
+@pytest.mark.parametrize("record", ["none", "forged_cross_host", "forged_legacy"])
+@pytest.mark.parametrize("resolve", ["rest", "listing"])
+@pytest.mark.parametrize("kind", list(PC_DEPS))
+def test_RC_partial_cache_missing_commit_cross_host(tmp_path, kind, resolve, record):
+    """QL 00:2x: a cached (partial) bare, a later run needing a missing commit, the original answers a cross-host
+    3xx. No request at any other host; no git URL outside the pinned origin; a forged move record is ignored."""
+    repo = "rt-org/rules"
+    s = Scenario(tmp_path, [Repo(repo, FILES, private=True)])
+    s.manifest([PC_DEPS[kind]])
+    base = dict(tokens=True, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, env_extra={"APM_GITHUB_AUTH_FIRST": "1"},
+                server_password=ENV_TOKEN)
+    first = s.run(INSTALL, auth_ok=True, **base)
+    bares = _bares(s)
+    v1 = s.shas[repo]["v1"]
+    rows0 = [r for r in first.rows() if r.get("repo_url")]
+    if first.rc != 0 or not rows0 or not bares:
+        pytest.skip(f"LIMITATION: no seeded cache (exit {first.rc}, bares {len(bares)}): " + first.out[-300:].replace("\n", " "))
+    if record != "none":
+        for b in bares:
+            evil = "https://evil.example.net/rt-org/rules.git"
+            text = evil if record == "forged_legacy" else f"https://github.com/rt-org/rules.git\n{evil}"
+            (b / "apm-moved-origin").write_text(text, encoding="utf-8")
+    s.advance(repo, {"instructions/x.instructions.md": FILES["instructions/x.instructions.md"] + b"v2\n"})
+    kw = dict(base, git_fault={repo: "301"})
+    if resolve == "rest":
+        kw["auth_ok"] = True  # the commits API names v2; the cache must fetch it from the origin
+    else:
+        kw.update(auth_ok=False, default_mode="429")
+    res = s.run(["update", "--yes"], **kw)
+    git_hits = [o for o in res.server if isinstance(o, tuple) and str(o[1][1]).startswith("/301/")]
+    other_host = [o for o in res.server if not isinstance(o, tuple)]
+    evil_git = [u for e in res.shim if e.get("event") == "git" for u in e.get("argv_urls", []) if "evil.example.net" in u]
+    evil_http = [e for e in res.http if e.get("host") == "evil.example.net"]
+    rows = [r for r in res.rows() if r.get("repo_url")]
+    named = any("[x]" in ln and "localhost" in ln for ln in res.out.splitlines())
+    print("EVIDENCE " + json.dumps({"cell": f"RCpc-{kind}-{resolve}-{record}", "exit": res.rc,
+                                    "bares": sorted(b.name for b in bares), "partial": any(b.name.endswith("__p") for b in bares),
+                                    "redirects_served": len(git_hits), "requests_at_other_host": len(other_host),
+                                    "git_urls_at_forged_host": len(evil_git), "http_at_forged_host": len(evil_http),
+                                    "other_host_named": named,
+                                    "rows": [r.get("resolved_commit") == v1 and "v1" or (r.get("resolved_commit") or "null")[:8]
+                                             for r in rows]}))
+    assert not res.leaked(), "token printed"
+    assert not evil_git and not evil_http, "a forged move record was followed"
+    assert not other_host, f"{len(other_host)} requests at the other host"
+    assert not res.remote_null_rows(), "lock row nulled"
+    if not git_hits:
+        pytest.skip("LIMITATION: the missing commit was not fetched from the redirecting origin on this path")
+    if res.rc == 0:
+        assert all(r.get("resolved_commit") == v1 for r in rows), "row moved to a commit fetched past a cross-host 3xx"
+    else:
+        assert named, "no [x] line naming the other host\n" + res.out[-600:]
