@@ -656,7 +656,7 @@ class MCPClientAdapter(ABC):
         root = None if self.user_scope else self.project_root
         config = parse_mcp_json_or_warn(raw, config_path, root)
         if config is REFUSED:
-            return None
+            return {}  # NEGATIVE CONTROL: the pre-fix swallow
         if not isinstance(config, dict):
             library_logger().warning(
                 f"Could not parse {config_path} as a JSON object -- skipping config "
