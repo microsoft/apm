@@ -1,0 +1,22 @@
+{
+  "engine": "v0.39.2 (7c7f7993)",
+  "renders": {
+    "full": {
+      "exit": 1,
+      "files": {},
+      "manifest_restored": true,
+      "refusal": "Cannot install hooks for hookpkg: Cursor cannot preserve this Claude matcher; regex, Glob and server-qualified MCP translations are not supported."
+    },
+    "portable": {
+      "exit": 0,
+      "files": {
+        ".cursor/apm-hooks.json": "{\n  \"preToolUse\": [\n    {\n      \"type\": \"command\",\n      \"command\": \".cursor/hooks/hookpkg/a.sh\",\n      \"matcher\": \"Shell\",\n      \"_apm_source\": \"_local/hookpkg\"\n    },\n    {\n      \"type\": \"command\",\n      \"command\": \".cursor/hooks/hookpkg/scripts/b.sh\",\n      \"matcher\": \"Write\",\n      \"_apm_source\": \"_local/hookpkg\"\n    }\n  ]\n}\n",
+        ".cursor/hooks.json": "{\n  \"hooks\": {\n    \"preToolUse\": [\n      {\n        \"type\": \"command\",\n        \"command\": \".cursor/hooks/hookpkg/a.sh\",\n        \"matcher\": \"Shell\"\n      },\n      {\n        \"type\": \"command\",\n        \"command\": \".cursor/hooks/hookpkg/scripts/b.sh\",\n        \"matcher\": \"Write\"\n      }\n    ]\n  },\n  \"version\": 1\n}\n",
+        ".cursor/hooks/hookpkg/a.sh": "#!/bin/sh\necho a\n",
+        ".cursor/hooks/hookpkg/apm.yml": "name: hookpkg\nversion: 1.0.0\n",
+        ".cursor/hooks/hookpkg/scripts/b.sh": "#!/bin/sh\necho b\n"
+      }
+    }
+  },
+  "target": "cursor"
+}

@@ -1,0 +1,15 @@
+{
+  "engine": "v0.39.2 (7c7f7993)",
+  "renders": {
+    "full": {
+      "exit": 0,
+      "files": {
+        ".github/hooks/hookpkg-guard.json": "{\n  \"hooks\": {\n    \"preToolUse\": [\n      {\n        \"matcher\": \"Bash\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \".github/hooks/scripts/hookpkg/a.sh\"\n          }\n        ]\n      },\n      {\n        \"matcher\": \"Edit|Write\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \".github/hooks/scripts/hookpkg/scripts/b.sh\"\n          }\n        ]\n      },\n      {\n        \"matcher\": \"NotebookEdit\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \".github/hooks/scripts/hookpkg/scripts/b.sh\"\n          }\n        ]\n      }\n    ]\n  },\n  \"version\": 1\n}\n",
+        ".github/hooks/scripts/hookpkg/a.sh": "#!/bin/sh\necho a\n",
+        ".github/hooks/scripts/hookpkg/apm.yml": "name: hookpkg\nversion: 1.0.0\n",
+        ".github/hooks/scripts/hookpkg/scripts/b.sh": "#!/bin/sh\necho b\n"
+      }
+    }
+  },
+  "target": "copilot"
+}
