@@ -699,6 +699,8 @@ class Scenario:
         body = "[http]\n\tfollowRedirects = true\n" + scoped
         if source == "url_scoped":
             self.gitconfig(scoped)
+        elif source == "generic_only":
+            self.gitconfig("[http]\n\tfollowRedirects = true\n")
         elif source in ("include_if", "include_plain"):
             inc = self.iso.root / "hostile-include.gitconfig"
             inc.write_text(body, encoding="utf-8")

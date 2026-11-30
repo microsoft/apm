@@ -18,7 +18,7 @@ HOSTS = {
     "gitlab": ("grp/rules", "gitlab.com/grp/rules/instructions/x.instructions.md", {"GITLAB_APM_PAT": ENV_TOKEN},
                {"gitlab_hosts": ("gitlab.com",)}),
 }
-SOURCES = ["control", "url_scoped", "include_if", "include_plain", "env_count", "global", "system"]
+SOURCES = ["control", "url_scoped", "include_if", "include_plain", "env_count", "global", "system", "generic_only"]
 
 
 @pytest.mark.parametrize("source", SOURCES)
