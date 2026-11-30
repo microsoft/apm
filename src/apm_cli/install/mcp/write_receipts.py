@@ -773,7 +773,12 @@ def _note_unusable(project_root: Path, *, user_scope: bool, reason: str) -> None
 
 def _same_installation(session: Any, data: Any) -> bool:
     """Whether evidence *data* names this root path, scope and installation identity."""
-    return [data.get("version"), data.get("root"), data.get("scope"), data.get("installation")] == [
+    return session._installation is not None and [
+        data.get("version"),
+        data.get("root"),
+        data.get("scope"),
+        data.get("installation"),
+    ] == [
         1,
         session.root.as_posix(),
         session.scope.value,

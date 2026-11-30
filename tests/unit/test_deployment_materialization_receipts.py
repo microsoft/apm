@@ -1081,6 +1081,25 @@ def test_recreated_root_rebinds_when_every_recorded_file_holds_its_bytes(
     assert path.read_text(encoding="utf-8") == "rendered old\n"
 
 
+def test_a_receipt_path_with_braces_renders_the_recreated_root_remedy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    simulated_root_stat: dict[str, SimpleNamespace],
+) -> None:
+    """A user path is never a format template: APM_HOME=.../apm{backup} still renders."""
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "apm{backup}"))
+    simulated_root_stat["stat"] = _root_stat(56, 257, None)
+    root, path, lock, session = _recorded_session(tmp_path, monkeypatch, InstallScope.PROJECT)
+    receipt = session.state_path
+    assert "{backup}" in str(receipt)
+    path.write_text("rendered old\nlocal edit\n", encoding="utf-8")
+    simulated_root_stat["stat"] = _root_stat(56, 9001, None)
+
+    with pytest.raises(ValueError, match="appears to have been recreated") as rejected:
+        _session(root, lock)
+    assert f"remove {receipt}, then run 'apm install'" in str(rejected.value)
+
+
 def _break(case: str, root: Path, path: Path, receipt: Path) -> None:
     """Make one recorded file (or the receipt) fail the recreated-root proof."""
     data = json.loads(receipt.read_text(encoding="utf-8"))

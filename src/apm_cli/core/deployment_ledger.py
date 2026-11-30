@@ -298,8 +298,7 @@ class DeploymentMaterializationSession:
             data = json.loads(self.state_path.read_text(encoding="utf-8"))
             if not self.binds(data):
                 raise unbound_receipt_error(self, data)
-            # A device-only change, or a recreated root its files prove (#5611), is
-            # rebound by the next writing session's flush.
+            # A device-only change or a file-proven recreated root (#5611) rebinds on flush.
             rebind = self._root_identity() != data["root_identity"]
             ledger = DeploymentLedgerCodec.from_rows(data["records"])
             if len(ledger.records) != len(data["records"]):
@@ -338,8 +337,7 @@ class DeploymentMaterializationSession:
 
     def binds(self, data: Mapping[str, Any]) -> bool:
         """Whether receipt *data* is bound to this root, scope and installation identity."""
-        installation = self._installation
-        recorded = [data["version"], data["root"], data["scope"]]
+        installation, recorded = self._installation, [data["version"], data["root"], data["scope"]]
         return not (
             installation is None
             or recorded != [1, self.root.as_posix(), self.scope.value]

@@ -25,6 +25,9 @@ INVALID_RECEIPT_REMEDY = (
 )
 
 
+_RECEIPT_SLOT = "<receipt-file>"
+
+
 class RecreatedRootError(ValueError):
     """A receipt of this root path, scope and installation whose root inode changed."""
 
@@ -194,7 +197,8 @@ def unbound_receipt_error(
     if not recreated:
         return ValueError("installation binding does not match")
     where = "home directory" if scope == "user" else "project root"
-    remedy = RECEIPT_ROOT_RECREATED.bind(receipt=receipt or session.state_path)
+    # The path is spliced in after rendering: a path may hold "{" or "}".
+    remedy = RECEIPT_ROOT_RECREATED.bind(receipt=_RECEIPT_SLOT)
     if scope == "user":
         remedy = remedy.with_command(f"{remedy.command} -g")
     return RecreatedRootError(
@@ -202,7 +206,7 @@ def unbound_receipt_error(
         "started from a rebuilt image): its inode or creation time changed while its "
         "path, scope and installation identity still match, and not every file it "
         "records still holds the bytes APM wrote there, so this receipt no longer binds",
-        remedy.sentence(),
+        remedy.sentence().replace(_RECEIPT_SLOT, str(receipt or session.state_path)),
     )
 
 
