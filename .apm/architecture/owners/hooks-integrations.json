@@ -56,7 +56,7 @@
         "src/apm_cli/integration/hook_shared_scope.py",
         "src/apm_cli/install/local_bundle_hooks.py"
       ],
-      "guards": ["hooks-integrations-neutral-hook-contract"]
+      "guards": ["contracts-tooling-hook-target-regular-read", "hooks-integrations-neutral-hook-contract"]
     },
     {
       "id": "plugin-root-hook-command-vocabulary",

@@ -3,9 +3,11 @@
   "fixed_in": "Unreleased",
   "summary": "apm compile -g read an existing user-scope root context file with a plain read, so a FIFO at that path (for example the Windsurf root) blocked forever; it now opens it without blocking, refuses a non-regular file by name and exits 1 unchanged.",
   "failure_modes": [
-    "outcome"
+    "outcome",
+    "transaction"
   ],
   "properties": [
+    "filesystem.regular_files_only",
     "outcome.status_matches_state",
     "transaction.failed_command_preserves_state"
   ],

@@ -67,8 +67,10 @@ def _state(roots: dict[str, Path]) -> dict[str, tuple]:
                 path = Path(directory, name)
                 mode = path.lstat().st_mode
                 key = f"{label}:{path.relative_to(root).as_posix()}"
-                if stat.S_ISREG(mode):
+                if stat.S_ISREG(mode) and os.access(path, os.R_OK):
                     state[key] = ("file", path.read_bytes())
+                elif stat.S_ISREG(mode):
+                    state[key] = ("unreadable", stat.S_IMODE(mode), path.lstat().st_size)
                 else:
                     state[key] = ("special", stat.S_IFMT(mode))
     return state
@@ -147,3 +149,29 @@ def test_a_regular_lockfile_still_installs(lifecycle_world) -> None:
 
     assert again.returncode == 0, _evidence(again)
     assert _SAYS not in again.stdout + again.stderr
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="POSIX mode bits do not bind root, and Windows has no chmod 000",
+)
+def test_an_unreadable_lockfile_fails_a_non_frozen_install_closed(lifecycle_world) -> None:
+    """chmod 000 on apm.lock.yaml with CI unset (a non-frozen install): exit 1, the lock
+    named, nothing changed -- never treated as an absent lockfile (QL #5622)."""
+    world = lifecycle_world
+    skill = world.packages["p-skill"].spec
+    installed = driver.run(world, f"install {skill}")
+    assert installed.returncode == 0, _evidence(installed)
+    lock = world.project / "apm.lock.yaml"
+    roots = {"project": world.project, "home": world.home, "apm-home": world.apm_home}
+    lock.chmod(0)
+    try:
+        before = _state(roots)
+        world.env.pop("CI", None)  # CI would make the install frozen (req-lk-018)
+        result = _run_bounded(world, "install", "project")
+
+        assert result.returncode == 1, _evidence(result)
+        assert "apm.lock.yaml" in result.stdout + result.stderr, _evidence(result)
+        assert _state(roots) == before, "a refused install changed durable state"
+    finally:
+        lock.chmod(0o644)

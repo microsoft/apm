@@ -1,12 +1,17 @@
-"""A lockfile is read only as a regular file, never blocking (#5619).
+"""Config, lock, hook and context files are read only as regular files (#5619, #5626, #5627).
 
-Owner: ``read-only-lockfile-path`` (``.apm/architecture/owners/contracts-tooling.json``).
-Closed world: the three routes that read a lockfile's bytes from disk --
-``LockFile.read``, the entry gate ``lockfile_generator._read`` and the write
-authority's ``_disk_text`` -- each call ``read_lockfile_text`` and never read
-the path themselves; that reader opens through the shared non-blocking
-``open_regular_file(..., follow_links=True)``; and ``ensure_lockfile_writable``
-refuses a non-regular lockfile through ``refuse_non_regular``.
+The one owner of "never block on a non-regular file" is
+``utils/path_security.open_regular_file`` (non-blocking open, judged on the
+descriptor). Closed world, one guard per seam:
+
+* lockfile reader -- ``read_lockfile_text`` opens only through it, following links;
+* lockfile routes -- ``LockFile.read``, the entry gate and the write authority's
+  disk read go through ``read_lockfile_text`` and never read the path themselves;
+* lockfile writer -- ``ensure_lockfile_writable`` refuses a non-regular lockfile;
+* per-file hook targets -- ``read_per_file_hook`` opens only through it, and the
+  Kiro, Copilot and hook-bundle writers read targets only through it;
+* compiled root context -- ``read_compiled_root`` opens only through it, and the
+  user-root compile and cleanup read only through it.
 """
 
 from __future__ import annotations
@@ -19,15 +24,36 @@ from scripts.architecture_linter.groups.common import checked_facts, violation
 from scripts.architecture_linter.models import Rule, Violation
 
 RULE_ID = "contracts-tooling-lockfile-regular-read"
+# One guard per seam, each with exactly one mutation case.
+READER_GUARD = RULE_ID
+ROUTES_GUARD = "contracts-tooling-lockfile-regular-routes"
+WRITER_GUARD = "contracts-tooling-lockfile-regular-write"
+HOOK_GUARD = "contracts-tooling-hook-target-regular-read"
+ROOT_CONTEXT_GUARD = "contracts-tooling-root-context-regular-read"
 GROUP = "contracts_tests"
 
 _READER = "src/apm_cli/deps/lockfile_regular.py"
 _LOCKFILE = "src/apm_cli/deps/lockfile.py"
+_HOOK_OWNER = "src/apm_cli/integration/hook_ownership.py"
+_ROOT_CONTEXT = "src/apm_cli/compilation/root_context_protection.py"
 # (file, function) pairs that read a lockfile's bytes from disk.
 _READ_ROUTES = (
     (_LOCKFILE, "LockFile.read"),
     ("src/apm_cli/deps/lockfile_generator.py", "_read"),
     ("src/apm_cli/deps/lockfile_write_authority.py", "_disk_text"),
+)
+# Per-file hook targets (#5626): every reader of a target APM writes one per
+# package and event goes through read_per_file_hook. (file, function, raw reads
+# forbidden in the whole scope)
+_HOOK_ROUTES = (
+    ("src/apm_cli/integration/kiro_hook_integrator.py", "_write_kiro_hook_docs", True),
+    ("src/apm_cli/integration/hook_bundle.py", "_same_text", True),
+    ("src/apm_cli/integration/hook_integrator.py", "HookIntegrator.integrate_package_hooks", False),
+)
+# Compiled root-context files (#5627): every reader goes through read_compiled_root.
+_ROOT_CONTEXT_ROUTES = (
+    (_ROOT_CONTEXT, "clean_redundant_user_root", True),
+    ("src/apm_cli/compilation/user_root_context.py", "compile_user_root_contexts", False),
 )
 _DIRECT_READS = frozenset({"read_text", "read_bytes", "open"})
 
@@ -73,21 +99,54 @@ def _follows_links(call: ast.Call) -> bool:
     )
 
 
-def check_lockfile_regular_read(provider: FactsProvider) -> tuple[Violation, ...]:
-    """Every lockfile disk read goes through the one non-blocking regular-file reader."""
-    findings: list[Violation] = []
-    reader = _scope(provider, _READER, "read_lockfile_text", findings)
-    if reader is not None:
-        opens = _calls(reader, "open_regular_file")
-        if len(opens) != 1 or not _follows_links(opens[0]) or _reads_directly(reader):
-            findings.append(
-                violation(
-                    RULE_ID,
-                    _READER,
-                    "read_lockfile_text must open only through "
-                    "open_regular_file(path, follow_links=True), never block",
-                )
+def _single_opener(
+    provider: FactsProvider,
+    path: str,
+    function: str,
+    findings: list[Violation],
+    *,
+    follow_links: bool,
+) -> None:
+    """*function* opens only through one ``open_regular_file`` call and never reads raw."""
+    scope = _scope(provider, path, function, findings)
+    if scope is None:
+        return
+    opens = _calls(scope, "open_regular_file")
+    ok = len(opens) == 1 and not _reads_directly(scope)
+    if ok and follow_links:
+        ok = _follows_links(opens[0])
+    if not ok:
+        findings.append(
+            violation(
+                RULE_ID,
+                path,
+                f"{function} must open only through open_regular_file"
+                + ("(path, follow_links=True)" if follow_links else "")
+                + ", never block on a FIFO",
             )
+        )
+
+
+def _routes(
+    provider: FactsProvider,
+    routes: Sequence[tuple[str, str, bool]],
+    reader: str,
+    findings: list[Violation],
+) -> None:
+    for path, function, no_raw in routes:
+        scope = _scope(provider, path, function, findings)
+        if scope is None:
+            continue
+        if not _calls(scope, reader) or (no_raw and _reads_directly(scope)):
+            findings.append(violation(RULE_ID, path, f"{function} must read through {reader} only"))
+
+
+def check_lockfile_regular_read(provider: FactsProvider) -> tuple[Violation, ...]:
+    """Every lockfile, per-file hook target and compiled root-context read never blocks."""
+    findings: list[Violation] = []
+    # READER_GUARD: the lockfile reader is the shared non-blocking opener.
+    _single_opener(provider, _READER, "read_lockfile_text", findings, follow_links=True)
+    # ROUTES_GUARD: each lockfile disk read goes through that reader, exactly once.
     for path, function in _READ_ROUTES:
         scope = _scope(provider, path, function, findings)
         if scope is None:
@@ -100,6 +159,7 @@ def check_lockfile_regular_read(provider: FactsProvider) -> tuple[Violation, ...
                     f"{function} must read the lockfile through read_lockfile_text only",
                 )
             )
+    # WRITER_GUARD: the writer refuses a non-regular lockfile.
     writable = _scope(provider, _LOCKFILE, "ensure_lockfile_writable", findings)
     if writable is not None and len(_calls(writable, "refuse_non_regular")) != 1:
         findings.append(
@@ -109,6 +169,12 @@ def check_lockfile_regular_read(provider: FactsProvider) -> tuple[Violation, ...
                 "ensure_lockfile_writable must refuse a non-regular lockfile (refuse_non_regular)",
             )
         )
+    # HOOK_GUARD: per-file hook targets.
+    _single_opener(provider, _HOOK_OWNER, "read_per_file_hook", findings, follow_links=True)
+    _routes(provider, _HOOK_ROUTES, "read_per_file_hook", findings)
+    # ROOT_CONTEXT_GUARD: compiled root-context files.
+    _single_opener(provider, _ROOT_CONTEXT, "read_compiled_root", findings, follow_links=False)
+    _routes(provider, _ROOT_CONTEXT_ROUTES, "read_compiled_root", findings)
     return tuple(findings)
 
 
@@ -116,8 +182,11 @@ RULES = (
     Rule(
         id=RULE_ID,
         group=GROUP,
-        guard_ids=(RULE_ID,),
-        description="A lockfile is read only through the non-blocking regular-file reader.",
+        guard_ids=(READER_GUARD, ROUTES_GUARD, WRITER_GUARD, HOOK_GUARD, ROOT_CONTEXT_GUARD),
+        description=(
+            "Lockfiles, per-file hook targets and compiled root-context files are read "
+            "only through the non-blocking regular-file opener."
+        ),
         check=check_lockfile_regular_read,
     ),
 )
