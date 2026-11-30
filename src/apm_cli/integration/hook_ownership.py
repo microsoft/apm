@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from collections import Counter, deque
 from collections.abc import Callable
@@ -132,7 +133,17 @@ def read_merged_hook_config(json_path: Path, project_root: Path, *, user_scope: 
         return {}
 
 
-def settle_reserved_container(target: str, config: dict, container: str, original: dict) -> bool:
+def reserved_container_snapshot(target: str, config: dict) -> dict | None:
+    """Copy *config* for :func:`settle_reserved_container`; only Antigravity needs one.
+
+    Other targets never compare against the snapshot, so they pay no copy (REQ5).
+    """
+    return copy.deepcopy(config) if target == "antigravity" else None
+
+
+def settle_reserved_container(
+    target: str, config: dict, container: str, original: dict | None
+) -> bool:
     """Prune empty event lists and an empty APM-reserved *container* (#5551 R63).
 
     Antigravity only: return True when the result equals *original*, so the

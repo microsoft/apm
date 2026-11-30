@@ -64,6 +64,7 @@ from apm_cli.integration.hook_native_formats import (
     _to_codex_hook_entries,
     _to_cursor_hook_entries,
     _to_gemini_hook_entries,
+    representable_hooks,
     require_claude_native_events,
 )
 from apm_cli.integration.hook_ownership import (
@@ -79,6 +80,7 @@ from apm_cli.integration.hook_ownership import (
     read_merged_hook_config,
     remove_emptied_hook_file,
     remove_hook_sidecar,
+    reserved_container_snapshot,
     settle_reserved_container,
     write_hook_sidecar,
 )
@@ -1260,10 +1262,9 @@ class HookIntegrator(BaseIntegrator):
         # Clear once so later files do not erase earlier contributions.
         cleared_events: set = set()
 
-        # Read existing JSON config
         json_path = target_dir / config.config_filename
         json_config = read_merged_hook_config(json_path, project_root, user_scope=user_scope)
-        disk_config = json.loads(json.dumps(json_config))
+        disk_config = reserved_container_snapshot(config.target_key, json_config)
 
         # Load external ownership metadata before reconciling native entries.
         sidecar_path = target_dir / _APM_HOOKS_SIDECAR
@@ -1316,7 +1317,6 @@ class HookIntegrator(BaseIntegrator):
             if data is None:
                 continue
 
-            # Rewrite script paths for the target
             rewritten, scripts = self._rewrite_hooks_data(
                 data,
                 package_info.install_path,
@@ -1328,17 +1328,17 @@ class HookIntegrator(BaseIntegrator):
                 home_reference=_home_reference,
             )
 
-            # Merge hooks into config (additive)
-            hooks = rewritten.get("hooks", {})
             event_map = _HOOK_EVENT_MAP.get(config.target_key, {})
+            hooks, refused = representable_hooks(
+                rewritten, config.target_key, event_map, (package_name, hook_file), cleared_events
+            )
 
             _emit_hook_event_diagnostics(list(hooks.keys()), config.target_key, event_map)
 
-            # Build reverse map: normalised name -> set of source aliases
             reverse_map: dict[str, set[str]] = {}
             for source_name, norm_name in event_map.items():
                 reverse_map.setdefault(norm_name, set()).add(source_name)
-            entries_appended_for_file = refused = False  # refused: Antigravity skips (R63)
+            entries_appended_for_file = False
             file_event_entries: dict = {}
             for raw_event_name, entries in hooks.items():
                 if not isinstance(entries, list) or not entries:

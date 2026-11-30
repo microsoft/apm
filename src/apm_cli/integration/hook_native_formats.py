@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -101,11 +102,12 @@ def antigravity_refuses_every_entry(documents: list[object], event_map: dict[str
     seen = False
     for document in documents:
         hooks = document.get("hooks") if isinstance(document, dict) else None
+        kept, _ = representable_hooks(document, "antigravity", event_map)
         for event, entries in (hooks or {}).items() if isinstance(hooks, dict) else ():
             if not isinstance(entries, list) or not entries:
                 continue
             seen = True
-            if _to_antigravity_hook_entries(entries, event_map.get(event, event)):
+            if _to_antigravity_hook_entries(kept.get(event, []), event_map.get(event, event)):
                 return False
     return seen
 
@@ -627,6 +629,130 @@ def require_claude_native_events(
         "PreToolUse, or limit this package to targets that support them with "
         "'target:' in its apm.yml or dependency 'targets:' in yours"
     )
+
+
+# https://code.claude.com/docs/en/hooks ("Hook lifecycle" event table). Update this
+# one list when the reference documents a new event (#5584).
+CLAUDE_HOOK_EVENTS: frozenset[str] = frozenset(
+    {
+        "SessionStart",
+        "Setup",
+        "UserPromptSubmit",
+        "UserPromptExpansion",
+        "PreSkillShellCommand",
+        "PreToolUse",
+        "PermissionRequest",
+        "PermissionDenied",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "PostToolBatch",
+        "Notification",
+        "MessageDisplay",
+        "SubagentStart",
+        "SubagentStop",
+        "TaskCreated",
+        "TaskCompleted",
+        "Stop",
+        "StopFailure",
+        "TeammateIdle",
+        "InstructionsLoaded",
+        "ConfigChange",
+        "CwdChanged",
+        "DirectoryAdded",
+        "FileChanged",
+        "WorktreeCreate",
+        "WorktreeRemove",
+        "PreCompact",
+        "PostCompact",
+        "PreModelSwitch",
+        "PostModelSwitch",
+        "Elicitation",
+        "ElicitationResult",
+        "SessionEnd",
+    }
+)
+CLAUDE_HOOKS_DOC = "https://code.claude.com/docs/en/hooks"
+
+# Merged targets whose documented hook formats hold only objects under an event (#5577).
+_OBJECT_ENTRY_TARGETS: dict[str, str] = {
+    "claude": "Claude Code",
+    "codex": "Codex",
+    "gemini": "Gemini CLI",
+    "antigravity": "Antigravity",
+    "windsurf": "Windsurf",
+}
+
+
+def _warn_unrepresentable(target: str, warn_for: tuple[str, Path], what: str) -> None:
+    from apm_cli.utils.console import _rich_warning
+
+    package, hook_file = printable_ascii_text(warn_for[0]), printable_ascii_text(warn_for[1].name)
+    _rich_warning(
+        f"Hook entry not supported by {_OBJECT_ENTRY_TARGETS[target]}: package '{package}' "
+        f"({hook_file}) {what}, so it was not added to the {_OBJECT_ENTRY_TARGETS[target]} "
+        "hook configuration. Other entries and targets are unaffected.",
+        symbol="warning",
+    )
+
+
+def representable_hooks(
+    document: object,
+    target: str,
+    event_map: dict[str, str],
+    warn_for: tuple[str, Path] | None = None,
+    keep_events: set[str] | None = None,
+) -> tuple[dict, bool]:
+    """Return *document*'s hooks without entries *target* cannot represent, and whether any.
+
+    A non-object entry (#5577) and, for Claude, an event the Claude Code hooks
+    reference does not document (#5584) are skipped for this target only, with
+    one warning each when *warn_for* = (package, hook file path) is given. A refused
+    Claude event is added to *keep_events*, so entries the package already owns
+    under that name are never retired because of the refusal.
+    """
+    hooks = document.get("hooks", {}) if isinstance(document, dict) else {}
+    if not isinstance(hooks, dict) or target not in _OBJECT_ENTRY_TARGETS:
+        return (hooks if isinstance(hooks, dict) else {}), False
+    result: dict = {}
+    dropped = False
+    for raw_event, entries in hooks.items():
+        event = event_map.get(raw_event, raw_event)
+        safe_event = printable_ascii_text(str(raw_event))
+        if (
+            target == "claude"
+            and isinstance(event, str)
+            and event[:1].isupper()
+            and event not in CLAUDE_HOOK_EVENTS
+        ):
+            dropped = True
+            if keep_events is not None:
+                keep_events.add(event)
+            if warn_for is not None:
+                _warn_unrepresentable(
+                    target,
+                    warn_for,
+                    f"event '{safe_event}' is not a documented Claude Code hook event "
+                    f"(see {CLAUDE_HOOKS_DOC})",
+                )
+            continue
+        if not isinstance(entries, list):
+            result[raw_event] = entries
+            continue
+        kept = [entry for entry in entries if isinstance(entry, dict)]
+        if len(kept) != len(entries):
+            dropped = True
+            if warn_for is not None:
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        shown = printable_ascii_text(json.dumps(entry))[:120]
+                        _warn_unrepresentable(
+                            target,
+                            warn_for,
+                            f"{safe_event} entry {shown} is not a hook object",
+                        )
+        if kept or not entries:
+            result[raw_event] = kept
+    return result, dropped
 
 
 def _to_codex_hook_entries(entries: list, *, default_handler_type: bool = True) -> list:

@@ -8,6 +8,7 @@ contains events Claude Code accepts.
 
 from __future__ import annotations
 
+import contextlib
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -17,7 +18,7 @@ import pytest
 
 from apm_cli.hook_contract import HookContractError
 from apm_cli.install.services import IntegratorBundle, integrate_package_primitives
-from apm_cli.integration.hook_integrator import HookIntegrator
+from apm_cli.integration.hook_integrator import HookIntegrator, native_hook_config
 from apm_cli.integration.skill_support import SkillIntegrationResult
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.models.apm_package import APMPackage, PackageInfo
@@ -313,3 +314,220 @@ def test_copilot_only_event_still_installs_for_copilot(tmp_path: Path) -> None:
     )
     assert set(deployed["hooks"]) == {"errorOccurred"}
     assert not (project / ".claude").exists()
+
+
+# -- entries and events a target cannot represent (#5577, #5584) ---------------
+
+_SKIP_NOTICE = "Hook entry not supported by"
+_BARE = "${CLAUDE_PLUGIN_ROOT}/scripts/check.sh"
+_GUARD = {"matcher": "Bash", "hooks": [{"type": "command", "command": "guard"}]}
+
+# Quoted from the event table of https://code.claude.com/docs/en/hooks (2026-11-30).
+_DOCUMENTED_CLAUDE_EVENTS = [
+    "SessionStart",
+    "Setup",
+    "UserPromptSubmit",
+    "UserPromptExpansion",
+    "PreSkillShellCommand",
+    "PreToolUse",
+    "PermissionRequest",
+    "PermissionDenied",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PostToolBatch",
+    "Notification",
+    "MessageDisplay",
+    "SubagentStart",
+    "SubagentStop",
+    "TaskCreated",
+    "TaskCompleted",
+    "Stop",
+    "StopFailure",
+    "TeammateIdle",
+    "InstructionsLoaded",
+    "ConfigChange",
+    "CwdChanged",
+    "DirectoryAdded",
+    "FileChanged",
+    "WorktreeCreate",
+    "WorktreeRemove",
+    "PreCompact",
+    "PostCompact",
+    "PreModelSwitch",
+    "PostModelSwitch",
+    "Elicitation",
+    "ElicitationResult",
+    "SessionEnd",
+]
+
+
+def _native_hooks(project: Path, target: str) -> dict[str, Any]:
+    config = native_hook_config(target)
+    path = project / KNOWN_TARGETS[target].root_dir / config.config_filename
+    return json.loads(path.read_text(encoding="utf-8"))[config.event_container_key]
+
+
+@pytest.mark.parametrize("target", ["claude", "codex", "gemini", "antigravity", "windsurf"])
+def test_bare_string_hook_entry_is_skipped_only_for_that_entry(
+    tmp_path: Path, target: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#5577: a non-object entry is never written; its sibling still deploys."""
+    package_info = _package(tmp_path, {"hooks.json": {"hooks": {"PreToolUse": [_BARE, _GUARD]}}})
+    project = tmp_path / "project"
+    (project / KNOWN_TARGETS[target].root_dir).mkdir(parents=True)
+
+    result = _install(package_info, project, [target])
+
+    assert result["hooks"] == 1
+    hooks = _native_hooks(project, target)
+    entries = [entry for event in hooks.values() for entry in event]
+    assert entries and all(isinstance(entry, dict) for entry in entries)
+    assert "CLAUDE_PLUGIN_ROOT" not in json.dumps(hooks)
+    out = capsys.readouterr().out
+    assert out.count(_SKIP_NOTICE) == 1, out
+    notice = out[out.index(_SKIP_NOTICE) :]
+    assert "'pkg'" in notice and "hooks.json" in notice and "PreToolUse" in notice
+    assert "scripts/check.sh" in notice and "is not a hook object" in notice
+
+
+@pytest.mark.parametrize("target", ["claude", "antigravity"])
+def test_file_of_only_bare_strings_deploys_nothing_for_the_target(
+    tmp_path: Path, target: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    package_info = _package(tmp_path, {"hooks.json": {"hooks": {"PreToolUse": [_BARE]}}})
+    project = tmp_path / "project"
+    (project / KNOWN_TARGETS[target].root_dir).mkdir(parents=True)
+
+    result = _install(package_info, project, [target])
+
+    assert result["hooks"] == 0
+    config = project / KNOWN_TARGETS[target].root_dir / native_hook_config(target).config_filename
+    assert "CLAUDE_PLUGIN_ROOT" not in (
+        config.read_text(encoding="utf-8") if config.exists() else ""
+    )
+    out = capsys.readouterr().out
+    assert out.count(_SKIP_NOTICE) == 1 and "contributed no" not in out, out
+
+
+def test_cursor_bare_string_hook_entry_still_fails_closed(tmp_path: Path) -> None:
+    """Ruling 57 Q1: Cursor keeps refusing a non-object entry before any write."""
+    package_info = _package(tmp_path, {"hooks.json": {"hooks": {"preToolUse": [_BARE]}}})
+    project = tmp_path / "project"
+    (project / ".cursor").mkdir(parents=True)
+
+    with pytest.raises(HookContractError):
+        _install(package_info, project, ["cursor"])
+
+    assert not (project / ".cursor" / "hooks.json").exists()
+
+
+def test_every_documented_claude_event_is_written(tmp_path: Path) -> None:
+    """#5584 record: each event the Claude Code reference documents is accepted."""
+    hooks = {event: [_GUARD] for event in _DOCUMENTED_CLAUDE_EVENTS}
+    package_info = _package(tmp_path, {"hooks.json": {"hooks": hooks}})
+    project = tmp_path / "project"
+
+    _install(package_info, project, ["claude"])
+
+    assert set(_claude_hooks(project)) == set(_DOCUMENTED_CLAUDE_EVENTS)
+
+
+@pytest.mark.parametrize("event", ["PreToolUseX", "PreTaskExecution", "BeforeTool"])
+def test_unknown_claude_event_is_skipped_and_siblings_deploy(
+    tmp_path: Path, event: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#5584: an undocumented PascalCase event is never written to .claude/settings.json."""
+    hooks = {"PreToolUse": [_GUARD], event: [_GUARD]}
+    package_info = _package(tmp_path, {"hooks.json": {"hooks": hooks}})
+    project = tmp_path / "project"
+
+    result = _install(package_info, project, ["claude"])
+
+    assert result["hooks"] == 1
+    assert set(_claude_hooks(project)) == {"PreToolUse"}
+    out = capsys.readouterr().out
+    assert out.count(_SKIP_NOTICE) == 1, out
+    notice = out[out.index(_SKIP_NOTICE) :]
+    assert "'pkg'" in notice and f"event '{event}'" in notice
+    assert "code.claude.com/docs/en/hooks" in notice
+
+
+def test_refused_claude_event_never_retires_an_owned_entry(tmp_path: Path) -> None:
+    """#5584 record: the refusal itself retires nothing the package already owns."""
+    project = tmp_path / "project"
+    first = _package(tmp_path / "v1", {"hooks.json": {"hooks": {"PreToolUse": [_GUARD]}}})
+    _install(first, project, ["claude"])
+    settings = project / ".claude" / "settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    legacy = dict(data["hooks"]["PreToolUse"][0])  # as an older APM wrote PreToolUseX
+    data["hooks"]["PreToolUseX"] = [legacy]
+    settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    sidecar = project / ".claude" / "apm-hooks.json"
+    if sidecar.exists():
+        side = json.loads(sidecar.read_text(encoding="utf-8"))
+        side.setdefault("PreToolUseX", side.get("PreToolUse"))
+        sidecar.write_text(json.dumps(side, indent=2) + "\n", encoding="utf-8")
+    second = _package(
+        tmp_path / "v2",
+        {"hooks.json": {"hooks": {"PreToolUse": [_GUARD], "PreToolUseX": [_GUARD]}}},
+    )
+
+    _install(second, project, ["claude"])
+
+    hooks = _claude_hooks(project)
+    assert len(hooks["PreToolUse"]) == 1
+    assert len(hooks["PreToolUseX"]) == 1
+
+
+def _hook_targets() -> list[str]:
+    return sorted(name for name, target in KNOWN_TARGETS.items() if "hooks" in target.primitives)
+
+
+@pytest.mark.parametrize("target", _hook_targets())
+def test_no_target_config_holds_an_unexpanded_plugin_root(tmp_path: Path, target: str) -> None:
+    """#5577 record: a bare ${CLAUDE_PLUGIN_ROOT} entry is skipped or refused, never written."""
+    package_info = _package(tmp_path, {"hooks.json": {"hooks": {"PreToolUse": [_BARE, _GUARD]}}})
+    project = tmp_path / "project"
+    (project / KNOWN_TARGETS[target].root_dir).mkdir(parents=True)
+
+    # A target that refuses the whole file fails closed before any write.
+    with contextlib.suppress(HookContractError):
+        _install(package_info, project, [target])
+
+    written = [path for path in project.rglob("*") if path.is_file()]
+    assert all("CLAUDE_PLUGIN_ROOT" not in p.read_text(encoding="utf-8") for p in written)
+
+
+@pytest.mark.parametrize("target", sorted(t for t in _hook_targets() if native_hook_config(t)))
+def test_only_antigravity_snapshots_the_merged_config(
+    tmp_path: Path, target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """REQ5 (R82): the pre-merge config copy runs for Antigravity only; output is unchanged."""
+    from apm_cli.integration import hook_ownership
+
+    def install(project: Path) -> dict[str, bytes]:
+        package_info = _package(project.parent / "src", {"hooks.json": _command_hook("echo ok")})
+        (project / KNOWN_TARGETS[target].root_dir).mkdir(parents=True)
+        _install(package_info, project, [target])
+        return {
+            str(p.relative_to(project)): p.read_bytes() for p in project.rglob("*") if p.is_file()
+        }
+
+    copies: list[object] = []
+    real = hook_ownership.copy.deepcopy
+
+    def spy(value, *args, **kwargs):
+        copies.append(value)
+        return real(value, *args, **kwargs)
+
+    monkeypatch.setattr(hook_ownership.copy, "deepcopy", spy)
+    gated = install(tmp_path / "gated" / "project")
+    assert len(copies) == (1 if target == "antigravity" else 0)
+
+    monkeypatch.setattr(
+        hook_ownership, "reserved_container_snapshot", lambda _target, config: real(config)
+    )
+    monkeypatch.setattr(
+        "apm_cli.integration.hook_integrator.reserved_container_snapshot", lambda _t, c: real(c)
+    )
+    assert install(tmp_path / "forced" / "project") == gated

@@ -50,6 +50,7 @@ pytestmark = [
         "P-OWN-neutral-hook-contract",
         "P-LAW-routing.authorized_targets_only",
         "P-LAW-outcome.status_matches_state",
+        "P-LAW-hooks.untranslatable_fail_closed",
     ),
 ]
 
@@ -425,6 +426,93 @@ def test_antigravity_skips_an_untranslatable_hook_entry_and_keeps_claude(lifecyc
         assert [entry["matcher"] for entry in entries] == ["run_command"]
         assert settings.read_bytes() == _CLAUDE_V0392_GOLDEN.read_bytes()
         outputs.append((hooks_json.read_bytes(), settings.read_bytes()))
+    assert outputs[0] == outputs[1]
+    scenario.finish()
+
+
+def _hook_package(world, name: str, hooks: dict) -> Path:
+    """A skill package with one hook file and the script its entries name."""
+    root = skill_package(LocalPackageFactory(world.root / f"route-{name}"), name)
+    (root / ".apm" / "hooks").mkdir(parents=True)
+    (root / ".apm" / "hooks" / "guard.json").write_text(
+        json.dumps({"hooks": hooks}), encoding="ascii"
+    )
+    (root / "scripts").mkdir()
+    (root / "scripts" / "check.sh").write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
+    return root
+
+
+_ENTRY_NOTICE = "Hook entry not supported by"
+_GUARD = {"matcher": "Bash", "hooks": [{"type": "command", "command": "./scripts/check.sh"}]}
+
+
+def _approved_scenario(world, name: str, root: Path, targets: tuple[str, ...]) -> Scenario:
+    kinds = {"skill", "hook"}
+    scenario = Scenario(
+        world, {name: str(root)}, kinds={name: sorted(kinds)}, targets=targets, policy="allow"
+    )
+    scenario.run(f"install {name}")
+    scenario.run(("approve", str(root)), requested=scenario.model.approve(name, kinds))
+    return scenario
+
+
+def test_bare_string_hook_entry_is_never_written_to_any_target(lifecycle_world) -> None:
+    """#5577: a bare-string entry is skipped per target with one [!] each; the sibling
+    entry deploys and no config holds an unexpanded ${CLAUDE_PLUGIN_ROOT}."""
+    use_policy(lifecycle_world, "allow")
+    bare = "${CLAUDE_PLUGIN_ROOT}/scripts/check.sh"
+    root = _hook_package(lifecycle_world, "f-bare", {"PreToolUse": [bare, _GUARD]})
+    scenario = _approved_scenario(lifecycle_world, "f-bare", root, ("antigravity", "claude"))
+    project = lifecycle_world.project
+    configs = (project / ".agents" / "hooks.json", project / ".claude" / "settings.json")
+    outputs = []
+    for _ in range(2):  # the second run is the I2 rerun
+        step = scenario.run("install")
+        assert step.result.returncode == 0, step.output
+        assert step.output.count(f"[!] {_ENTRY_NOTICE}") == 2, step.output  # one per target
+        for label in ("Antigravity", "Claude Code"):
+            start = step.output.index(f"{_ENTRY_NOTICE} {label}:")
+            notice = step.output[start : step.output.index("unaffected", start)]
+            assert "'f-bare'" in notice and "PreToolUse" in notice and "check.sh" in notice
+        agy = json.loads(configs[0].read_text(encoding="utf-8"))["apm"]["PreToolUse"]
+        assert [entry["matcher"] for entry in agy] == ["run_command"]
+        claude = json.loads(configs[1].read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+        assert [entry["matcher"] for entry in claude] == ["Bash"]
+        for config in configs:
+            assert "CLAUDE_PLUGIN_ROOT" not in config.read_text(encoding="utf-8"), config
+        outputs.append(tuple(config.read_bytes() for config in configs))
+    assert outputs[0] == outputs[1]
+    scenario.finish()
+
+
+def test_unknown_claude_event_is_skipped_and_other_targets_keep_their_bytes(
+    lifecycle_world,
+) -> None:
+    """#5584: PreToolUseX never reaches .claude/settings.json, PreToolUse still deploys,
+    one [!] names the package and event, and adding claude leaves Antigravity's bytes."""
+    use_policy(lifecycle_world, "allow")
+    hooks = {"PreToolUse": [_GUARD], "PreToolUseX": [_GUARD]}
+    root = _hook_package(lifecycle_world, "f-event", hooks)
+    scenario = _approved_scenario(lifecycle_world, "f-event", root, ("antigravity",))
+    project = lifecycle_world.project
+    agy = project / ".agents" / "hooks.json"
+    settings = project / ".claude" / "settings.json"
+    assert scenario.run("install").result.returncode == 0
+    agy_only = agy.read_bytes()
+    scenario.set_targets("antigravity", "claude")
+    outputs = []
+    for _ in range(2):  # the second run is the I2 rerun
+        step = scenario.run("install")
+        assert step.result.returncode == 0, step.output
+        assert step.output.count(f"[!] {_ENTRY_NOTICE}") == 1, step.output
+        start = step.output.index(f"{_ENTRY_NOTICE} Claude Code:")
+        notice = step.output[start : step.output.index("unaffected", start)]
+        assert "'f-event'" in notice and "event 'PreToolUseX'" in notice, notice
+        claude = json.loads(settings.read_text(encoding="utf-8"))["hooks"]
+        assert set(claude) == {"PreToolUse"}
+        assert "PreToolUseX" not in settings.read_text(encoding="utf-8")
+        assert agy.read_bytes() == agy_only
+        outputs.append(settings.read_bytes())
     assert outputs[0] == outputs[1]
     scenario.finish()
 
