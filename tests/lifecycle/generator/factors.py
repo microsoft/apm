@@ -189,7 +189,7 @@ AXES_FACTORS: Mapping[str, tuple[str, ...]] = {
     "PROV": ("none", "created", "adopted", "user-edited", "sidecar-missing", "corrupt"),
     "SCOPE": ("project", "user", "home-root"),
     "PHASE": AX_PHASES,
-    "OP": ("install", "update", "uninstall", "compile"),
+    "OP": ("install", "update", "uninstall", "compile", "bundle-install"),
     "TGT": hook_targets(),
 }
 AXES_ORDER = tuple(AXES_FACTORS)

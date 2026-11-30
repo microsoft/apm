@@ -191,11 +191,39 @@ def _record(expected: Expected) -> dict[str, object]:
 CI_MARKERS = ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILDKITE", "GITLAB_CI")
 
 
+# The CLI verb of each OP; the worlds add its arguments through when_args.
+OP_VERBS: Mapping[str, str] = {"bundle-install": "install"}
+
+
 def base_env(ctx: AxContext) -> dict[str, str]:
+    """Process env of every row command: HOME is the row's home; tools APM spawns
+    (gh, az, git) keep their config and state under ``ctx.tmp/tools``, outside
+    the snapshotted roots (mirrors tests/utils/isolated_apm_environment.py)."""
     keep = ("PATH", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL")
     env = {name: os.environ[name] for name in keep if name in os.environ}
     env.update(HOME=str(ctx.home), USERPROFILE=str(ctx.home), APM_CACHE_DIR=str(ctx.cache))
     env.update(NO_COLOR="1", APM_NO_UPDATE_CHECK="1", PYTHONUTF8="1")
+    tools = ctx.tmp / "tools"
+    dirs = {
+        "XDG_CONFIG_HOME": "xdg-config",
+        "XDG_DATA_HOME": "xdg-data",
+        "XDG_CACHE_HOME": "xdg-cache",
+        "XDG_STATE_HOME": "xdg-state",
+        "GH_CONFIG_DIR": "gh",
+        "AZURE_CONFIG_DIR": "azure",
+    }
+    for name, sub in dirs.items():
+        (tools / sub).mkdir(parents=True, exist_ok=True)
+        env[name] = str(tools / sub)
+    gitconfig = tools / "gitconfig"
+    gitconfig.touch()
+    env.update(
+        GIT_CONFIG_GLOBAL=str(gitconfig),
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_TERMINAL_PROMPT="0",
+        GH_TELEMETRY="0",
+        DO_NOT_TRACK="1",
+    )
     return env
 
 
@@ -309,7 +337,8 @@ def execute(
             contribution.arm(ctx)
     roots = ("project", "home", "cache")
     before = _trees(ctx, roots)
-    argv = (row.cell["OP"], *(a for _, c in parts for a in c.when_args), *ctx.scope_flags)
+    verb = OP_VERBS.get(row.cell["OP"], row.cell["OP"])
+    argv = (verb, *(a for _, c in parts for a in c.when_args), *ctx.scope_flags)
     outcome.command = ("apm", *argv)
     try:
         result = run_apm(ctx, argv)

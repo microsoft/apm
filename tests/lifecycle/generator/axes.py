@@ -30,12 +30,14 @@ from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle.generator.factors import AXES_FACTORS, AXES_ORDER, AXES_TRIPLES
 
 FAMILY = "AX"
-OFFLINE_OPS = frozenset({"uninstall", "compile"})
+# A local bundle (``apm pack --archive``) installs without a network request.
+OFFLINE_OPS = frozenset({"uninstall", "compile", "bundle-install"})
 PHASES_BY_OP: Mapping[str, tuple[str, ...]] = {
     "install": AXES_FACTORS["PHASE"],
     "update": AXES_FACTORS["PHASE"],
     "uninstall": ("lock-build", "lock-write", "cleanup"),
     "compile": ("integrate", "cleanup"),
+    "bundle-install": ("integrate", "cleanup"),
 }
 SSH_RESPONSES = frozenset({"200-sha", "200-non-sha", "reset"})
 # Hosts whose host VARIABLE (GITHUB_HOST, GITLAB_HOST) ENV can spell (R107).
@@ -67,19 +69,22 @@ CONSTRAINTS: tuple[Constraint, ...] = (
         "AXC1-phase-of-op",
         ("PHASE", "OP"),
         lambda c: c["PHASE"] in PHASES_BY_OP[c["OP"]],
-        "uninstall neither resolves nor downloads nor integrates; compile only renders and cleans",
+        "uninstall neither resolves nor downloads nor integrates; compile only renders and "
+        "cleans; a local bundle install only integrates and cleans",
     ),
     Constraint(
         "AXC2-offline-op-no-fault",
         ("OP", "RESP"),
         lambda c: c["OP"] not in OFFLINE_OPS or c["RESP"] == "200-sha",
-        "uninstall and compile make no network request, so a response fault is unobservable",
+        "uninstall, compile and a local bundle install make no network request, so a "
+        "response fault is unobservable",
     ),
     Constraint(
         "AXC3-offline-op-static-ref",
         ("OP", "REFMOVE"),
         lambda c: c["OP"] not in OFFLINE_OPS or c["REFMOVE"] == "static",
-        "uninstall and compile never resolve a ref, so a moving ref is unobservable",
+        "uninstall, compile and a local bundle install never resolve a ref, so a moving ref "
+        "is unobservable",
     ),
     Constraint(
         "AXC4-ssh-has-no-http-status",
