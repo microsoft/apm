@@ -1,0 +1,55 @@
+name: QL fail-before
+
+# QL VF2 negative-control probe for #5598 at 4e06d056db9f (never merged): P-LAW-links.scope_policy mutants.
+on:
+  push:
+    branches: ['ql-fb/**']
+permissions:
+  contents: read
+jobs:
+  run:
+    name: QL ${{ matrix.v }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [head, m1-no-link-policy, m2-lexical-home]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - run: uv sync --frozen --extra dev
+      - name: Probe
+        env:
+          V: ${{ matrix.v }}
+          APM_E2E_TESTS: "1"
+        run: |
+          export APM_BINARY_PATH="$GITHUB_WORKSPACE/.venv/bin/apm"
+          case "$V" in
+            m1-no-link-policy) python - <<'PY'
+          import pathlib;p=pathlib.Path("src/apm_cli/utils/path_security.py");s=p.read_text()
+          a="    token = _USER_LINK_ROOTS.set(active)\n    try:\n        yield\n    finally:\n        _USER_LINK_ROOTS.reset(token)\n"
+          assert s.count(a)==1;p.write_text(s.replace(a,"    yield\n"))
+          PY
+              ;;
+            m2-lexical-home) python - <<'PY'
+          import pathlib;p=pathlib.Path("src/apm_cli/integration/hook_ownership.py");s=p.read_text()
+          a="    return not user_scope and root is not None and json_path.is_relative_to(root)\n"
+          b="    return root is not None and root != Path.home() and json_path.is_relative_to(root)\n"
+          assert s.count(a)==1;p.write_text(s.replace(a,b))
+          PY
+              ;;
+          esac
+          git diff --stat
+          set +e
+          uv run --frozen --no-sync python -m pytest -p no:cacheprovider -q -rfE -n 4 --dist loadgroup \
+            tests/integration/test_user_scope_links_lifecycle.py tests/unit/integration/test_hook_scope_policy.py 2>&1 | tee out.txt
+          echo "pytest exit ${PIPESTATUS[0]}"
+          exit 0
