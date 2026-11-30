@@ -471,10 +471,13 @@ def test_legacy_trailing_dot_lock_keeps_its_graph_edges_and_owners() -> None:
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.deps.lockfile import LockedDependency, LockFile
 
-    deployed = ".agents/skills/rules/SKILL.md"
+    deployed = {
+        "github.com.": ".agents/skills/rules/SKILL.md",
+        "ghes.": ".agents/skills/g/SKILL.md",
+    }
     lock = LockFile()
     lock.replacements = []
-    for host in ("corp.ghe.com.", "github.com."):
+    for host in ("corp.ghe.com.", "github.com.", "ghes."):
         parent = LockedDependency(repo_url="org/parent", host=host, resolved_commit="a" * 40)
         lock.add_dependency(parent)
         lock.add_dependency(
@@ -484,9 +487,9 @@ def test_legacy_trailing_dot_lock_keeps_its_graph_edges_and_owners() -> None:
                 resolved_commit="b" * 40,
                 resolved_by=parent.get_unique_key(),
                 depth=2,
-                deployed_files=[deployed] if host == "github.com." else [],
-                deployed_file_hashes={deployed: "sha256:" + "c" * 64}
-                if host == "github.com."
+                deployed_files=[deployed[host]] if host in deployed else [],
+                deployed_file_hashes={deployed[host]: "sha256:" + "c" * 64}
+                if host in deployed
                 else {},
             )
         )
@@ -497,18 +500,25 @@ def test_legacy_trailing_dot_lock_keeps_its_graph_edges_and_owners() -> None:
     assert keys == [
         "corp.ghe.com/org/parent",
         "corp.ghe.com/org/rules",
+        "ghes/org/parent",
+        "ghes/org/rules",
         "org/parent",
         "org/rules",
     ]
     parents = {dep.get_unique_key(): dep.resolved_by for dep in old.get_package_dependencies()}
     assert parents["corp.ghe.com/org/rules"] == "corp.ghe.com/org/parent"
     assert parents["org/rules"] == "org/parent"
+    assert parents["ghes/org/rules"] == "ghes/org/parent"
     assert DeploymentLedgerCodec.owner_reference_violations(old) == ()
 
 
 @pytest.mark.parametrize(
     ("spelling", "legacy", "loaded"),
-    [("Corp.GHE.com", "Corp.GHE.com/", "corp.ghe.com/"), ("github.com.", "github.com./", "")],
+    [
+        ("Corp.GHE.com", "Corp.GHE.com/", "corp.ghe.com/"),
+        ("github.com.", "github.com./", ""),
+        ("ghes.", "ghes./", "ghes/"),
+    ],
 )
 def test_legacy_receipt_binding_matches_the_loaded_lock_claim(
     spelling: str, legacy: str, loaded: str

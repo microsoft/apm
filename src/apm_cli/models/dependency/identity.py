@@ -36,8 +36,9 @@ _PERCENT_ENCODED_NON_ADO_PATH_SEGMENT_RE = r"^(?:[a-zA-Z0-9._~-]|%[0-9A-Fa-f]{2}
 _RANGE_PREFIX_RE = re.compile(r"^(>=|<=|>|<|\^|~|=)")
 _POLICY_HOST_PORT_RE = re.compile(r":[0-9]{1,5}$")
 # The host segment of a dependency key as an older lockfile or receipt spelled it.
+# A single-label host is recognised only by its trailing dot: an owner never ends in one.
 _KEY_HOST_SEGMENT_RE = re.compile(
-    r"(?P<host>[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)\.?(?P<port>:[0-9]{1,5})?"
+    r"(?P<host>[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+\.?|[A-Za-z0-9_-]+\.)(?P<port>:[0-9]{1,5})?"
 )
 _DEFAULT_SCHEME_PORTS: dict[str, int] = {"https": 443, "http": 80, "ssh": 22}
 _ASCII_LOWER_TRANSLATION = str.maketrans(
