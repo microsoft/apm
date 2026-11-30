@@ -23,7 +23,9 @@ pytestmark = [
     pytest.mark.requires_apm_binary,
     pytest.mark.requires_e2e_mode,
     pytest.mark.skipif(os.name == "nt", reason="symlink creation needs privileges on Windows"),
-    pytest.mark.promise("P-LAW-transaction.failed_command_preserves_state"),
+    pytest.mark.promise(
+        "P-LAW-transaction.failed_command_preserves_state", "P-LAW-links.scope_policy"
+    ),
 ]
 
 _SKILL = "---\nname: {name}\ndescription: {name} skill\n---\n# {name}\n"
@@ -87,6 +89,16 @@ def test_install_refuses_a_symlinked_lockfile_before_deploying(
 
     refused = run("install", *scope_args, str(second.root))
 
+    if scope == "user":
+        # R76/R99 (regent): -g writes through a lockfile link the user owns
+        # (P-LAW-links.scope_policy, #5578): exit 0, the link stays the same
+        # link, and its target now records both packages. Project scope below
+        # keeps the refusal.
+        assert refused.returncode == 0, _evidence(refused)
+        assert lock.is_symlink() and os.readlink(lock) == str(shared)
+        text = shared.read_text(encoding="utf-8")
+        assert "first-skill" in text and "second-skill" in text, text
+        return
     assert refused.returncode == 1, _evidence(refused)
     assert "symbolic link" in " ".join(refused.stderr.split()), _evidence(refused)
     assert "symbolic link" not in refused.stdout, _evidence(refused)

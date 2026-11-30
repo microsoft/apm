@@ -90,11 +90,6 @@ def test_user_scope_mcp_writes_through_a_linked_config(
     assert real.read_bytes() == before
 
 
-_REFUSED_INSTALL_WRITES_LOCK = KnownFailure(
-    "#5579",
-    "a refused install still writes apm.lock.yaml",
-    r"state changed after a refused install",
-)
 _DECLARATION_DROPPED = KnownFailure(
     "#5593",
     "a refused uninstall still drops the package's declaration and lock row",
@@ -102,7 +97,6 @@ _DECLARATION_DROPPED = KnownFailure(
 )
 
 
-@_REFUSED_INSTALL_WRITES_LOCK.mark()
 def test_project_scope_refuses_a_linked_mcp_config(tmp_path: Path, apm_binary_path: Path) -> None:
     """The project twin: a linked .cursor/mcp.json is refused; nothing in the project changes (A2)."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)

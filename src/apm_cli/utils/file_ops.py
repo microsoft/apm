@@ -308,7 +308,6 @@ def _on_readonly_retry(func: Callable, path: str, _exc_info: Any) -> None:
 # ---------------------------------------------------------------------------
 
 
-@strict_user_links
 def robust_rmtree(
     path: Path | str,
     *,
