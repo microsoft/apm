@@ -56,6 +56,12 @@ os.execv(GIT, [GIT, "upload-pack", REPOSITORY])
 """
 
 
+_INERT_CLIS = {
+    "gh": "You are not logged into any GitHub hosts. To log in, run: gh auth login",
+    "az": "ERROR: Please run 'az login' to setup account.",
+}
+
+
 class _FaultedServices(WorldServices):
     """World services whose every handler passes through the HOST's fault layer."""
 
@@ -79,12 +85,16 @@ class NetWorld:
     built_refs: dict[str, str]
     ssh_dir: Path
     ssh_log: Path
+    # Inert gh/az stand-ins: the runner's real CLIs must never mint a credential
+    # or write state under HOME (R93) or leave the world (egress).
+    bin_dir: Path
     # The head of main when the fault was armed, and the requests the measured
     # command made (set at disarm; the executor's I2 rerun comes after).
     armed_head: str | None = None
     when_requests: int = 0
     # Commits the lock held for the dependency when the fault was armed.
     prior_commits: tuple[str, ...] = ()
+    expected: object | None = None
 
     @property
     def observations(self) -> tuple[ScriptedRequest, ...]:
@@ -152,11 +162,13 @@ class NetWorld:
         env.update(SENTINELS)
         env.update(self.spec.environment(env_shape))
         env.update(GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+        path = [str(self.bin_dir), os.environ.get("PATH", "")]
         if self.spec.transport == "ssh":
             env.pop("APM_GIT_PROTOCOL", None)
             env["GIT_ALLOW_PROTOCOL"] = "file:https:ssh"
             env["GIT_SSH_COMMAND"] = str(self.ssh_dir / "ssh")
-            env["PATH"] = f"{self.ssh_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+            path.insert(0, str(self.ssh_dir))
+        env["PATH"] = os.pathsep.join(path)
         return env
 
     def close(self) -> None:
@@ -188,6 +200,12 @@ def build_world(host: str, root: Path) -> NetWorld:
     fake = ssh_dir / "ssh"
     fake.write_text(f"#!{sys.executable}\n{script}", encoding="utf-8")
     fake.chmod(0o755)
+    bin_dir = root / "bin"
+    bin_dir.mkdir()
+    for name, message in _INERT_CLIS.items():
+        stub = bin_dir / name
+        stub.write_text(f"#!/bin/sh\necho {message!r} >&2\nexit 1\n", encoding="utf-8")
+        stub.chmod(0o755)
     return NetWorld(
         spec,
         root,
@@ -197,4 +215,5 @@ def build_world(host: str, root: Path) -> NetWorld:
         revisions.snapshot_refs(repository),
         ssh_dir,
         ssh_log,
+        bin_dir,
     )

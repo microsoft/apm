@@ -159,7 +159,7 @@ def identity(world: NetWorld, rows: list[Mapping[str, Any]]) -> list[str]:
     return problems
 
 
-def check(row: Any, ctx: Any, result: Any) -> list[str]:
+def check(row: Any, ctx: Any, result: Any, effective: Any = None) -> list[str]:
     cell = row.cell
     world: NetWorld = ctx.net_world
     resp, op = cell["RESP"], cell["OP"]
@@ -179,8 +179,13 @@ def check(row: Any, ctx: Any, result: Any) -> list[str]:
             problems.append(f"uninstall exit 0 left {REPO} in the lock")
         if cell["ENV"] != "bare":
             problems += identity(world, rows)
-    elif world.faults.hits and REPO not in output:
-        # Only a failure the network fault caused must name the dependency.
+    elif (
+        world.faults.hits
+        and (effective is None or effective == world.expected)
+        and REPO not in output
+    ):
+        # Only a failure the network fault caused (the network's expectation
+        # decided the row) must name the dependency.
         problems.append(f"exit {result.returncode} does not name the dependency {REPO}")
     evidence = {
         "row": row.id,

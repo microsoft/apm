@@ -106,6 +106,8 @@ def net_prepare(row: Any, ctx: Any) -> Contribution:
     world: NetWorld = ctx.net_world
     world.reset()
     op = cell["OP"]
+    expected = expected_for(spec, cell)
+    world.expected = expected
 
     def arrange(_ctx: Any) -> None:
         if op == "update":
@@ -128,7 +130,7 @@ def net_prepare(row: Any, ctx: Any) -> Contribution:
         world.disarm()
 
     return Contribution(
-        expected=expected_for(spec, cell),
+        expected=expected,
         env=world.environment(cell["ENV"]),
         deps=() if op == "install" else (spec.dependency(),),
         given=() if op == "install" else (("install",),),
@@ -144,8 +146,8 @@ def net_prepare(row: Any, ctx: Any) -> Contribution:
 def net_check(
     row: Any, ctx: Any, before: Any, after: Any, result: Any, effective: Any = None
 ) -> list[str]:
-    del before, after, effective  # the executor's R93/I2 oracles own the full-state diff
-    return oracles.check(row, ctx, result)
+    del before, after  # the executor's R93/I2 oracles own the full-state diff
+    return oracles.check(row, ctx, result, effective)
 
 
 def net_cache_path(row: Any, ctx: Any) -> Path | None:
