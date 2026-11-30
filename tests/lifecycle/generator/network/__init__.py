@@ -43,7 +43,7 @@ import yaml
 from apm_cli.cache.paths import get_git_db_path
 from apm_cli.cache.url_normalize import cache_shard_key
 from apm_cli.models.dependency.reference import DependencyReference
-from tests.lifecycle.generator.axes_exec import Contribution, Expected
+from tests.lifecycle.generator.axes_exec import Contribution, Expected, run_apm
 from tests.lifecycle.generator.network import oracles
 from tests.lifecycle.generator.network.faults import THROTTLES, channel_for
 from tests.lifecycle.generator.network.hosts import HOSTS, HostSpec
@@ -109,7 +109,18 @@ def net_prepare(row: Any, ctx: Any) -> Contribution:
     expected = expected_for(spec, cell)
     world.expected = expected
 
-    def arrange(_ctx: Any) -> None:
+    def arrange(arrange_ctx: Any) -> None:
+        if op != "install":
+            # The prior install is setup: it runs with the canonical host so only
+            # the measured command carries the ENV spelling (G3/QL 23:55).
+            env = {**arrange_ctx.env, **world.environment("bare")}
+            prior = run_apm(arrange_ctx, ("install", *arrange_ctx.scope_flags), env)
+            if prior.returncode != 0:
+                egress = sorted({o.host for o in world.observations})
+                raise AssertionError(
+                    f"given install (canonical host) exited {prior.returncode}; "
+                    f"egress {egress}: {prior.stderr[-400:]}"
+                )
         if op == "update":
             world.publish(1)
 
@@ -133,7 +144,6 @@ def net_prepare(row: Any, ctx: Any) -> Contribution:
         expected=expected,
         env=world.environment(cell["ENV"]),
         deps=() if op == "install" else (spec.dependency(),),
-        given=() if op == "install" else (("install",),),
         when_args=(_uninstall_name(spec),) if op == "uninstall" else (),
         arrange=arrange,
         arm=arm,
