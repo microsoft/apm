@@ -65,6 +65,9 @@ class InstallRequest:
     # InstallResult before native Claude registration commits the lockfile,
     # so the install writes it once (install/phases/services.py, #4329).
     reconcile_services: Callable[[Any], object] | None = None
+    # apm install <pkg>: the pipeline's MCP preflight and preview judge only
+    # the named packages' servers (service_integration.named_install, #5555).
+    named_install: bool = False
     dry_run: bool = False
     trust_bin: bool | None = None
     # Set when the caller integrates LSP after the pipeline: declared LSP

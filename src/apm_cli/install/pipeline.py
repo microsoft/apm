@@ -400,6 +400,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     mcp_runtime: str | None = None,
     dry_run: bool = False,
     reconcile_services=None,
+    named_install: bool = False,
 ):
     """Install APM package dependencies.
 
@@ -588,6 +589,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         transaction=transaction,
         lsp_preflight=lsp_preflight,
         reconcile_services=reconcile_services,
+        named_install=named_install,
     )
     transaction.track_created_target_roots(ctx.created_target_roots)
 

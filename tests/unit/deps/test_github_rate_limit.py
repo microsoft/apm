@@ -87,3 +87,41 @@ def test_bootstrap_can_opt_into_body_throttle_signals(message: str) -> None:
     assert throttle.signal == "message"
     assert classify_github_throttle(403, {}) is None
     assert classify_github_throttle(401, {}, message=message) is None
+
+
+# Non-throttle 403 bodies GitHub sends (verbatim where docs.github.com quotes them:
+# troubleshooting-the-rest-api "Resource not accessible"). The last row is a
+# near-miss: a real error body whose documentation_url contains "rate" and
+# "limit" but none of the throttle phrases, so widening the phrase set to a bare
+# "rate" or "limit" substring fails here (R27 mutation partner, #5552).
+_NON_THROTTLE_403_BODIES = (
+    "Bad credentials",
+    "Resource not accessible by integration",
+    "Resource not accessible by personal access token",
+    "Resource protected by organization SAML enforcement. You must grant your "
+    "Personal Access token access to this organization.",
+    '{"message": "Resource not accessible by integration", "documentation_url": '
+    '"https://docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api"}',
+    # Synthetic over-match sentinel: names a rate limit without any documented
+    # throttle phrase, so a bare "rate limit" signal also fails here.
+    "Resource not accessible by integration; this is not a rate limit response.",
+)
+
+
+@pytest.mark.parametrize(
+    "message",
+    _NON_THROTTLE_403_BODIES,
+    ids=(
+        "bad-credentials",
+        "integration",
+        "fine-grained-pat",
+        "saml",
+        "rate-near-miss",
+        "rate-limit-sentinel",
+    ),
+)
+def test_body_signals_never_classify_an_auth_or_permission_403(message: str) -> None:
+    """Only the throttle phrases classify a body; auth and permission 403s stay challenges."""
+    assert classify_github_throttle(403, {}, message=message) is None
+    response = SimpleNamespace(status_code=403, headers={}, text=message)
+    assert github_throttle_error(response, "github.com", read_body=True) is None
