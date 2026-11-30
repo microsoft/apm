@@ -434,8 +434,11 @@ class AgentsCompiler:
 
             agents_failed = False
             # A non-regular root context file refuses the compile before its
-            # first write, so no sibling output changes (#5627).
+            # first write, so no sibling output changes (#5627): not even the
+            # copilot-instructions.md the AGENTS.md family emits after its batch.
+            single = config.strategy != "distributed" or config.single_agents
             for family, root_file, wanted in (
+                ("agents", config.output_path if single else "AGENTS.md", should_compile_agents_md),
                 ("claude", "CLAUDE.md", should_compile_claude_md),
                 ("gemini", "GEMINI.md", should_compile_gemini_md),
             ):
