@@ -368,7 +368,18 @@ def execute(
     outcome.exit = result.returncode
 
     options = (expected, *expected.alt)
-    matched = next((option for option in options if option.exit in (None, result.returncode)), None)
+    candidates = [option for option in options if option.exit in (None, result.returncode)]
+    matched = candidates[0] if candidates else None
+    if matched is not None and matched.partial:
+        # A partial (R115) primary and a strict alternative can share an exit
+        # code; when project and home are untouched the strict one is what
+        # happened, so R93 is asserted here rather than by the world.
+        untouched = not _tree_diff(
+            {k: before[k] for k in ("project", "home")}, {k: after[k] for k in ("project", "home")}
+        )
+        strict = next((option for option in candidates if not option.partial), None)
+        if untouched and strict is not None:
+            matched = strict
     outcome.asserted.append(
         "exit in "
         + ", ".join(
