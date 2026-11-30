@@ -23,6 +23,9 @@ class SharedScopeOwner:
 
     markers: frozenset[str] = frozenset()
     claims_file: bool = False
+    # The other scope's lockfile when it cannot be read: its entries cannot be
+    # told apart, so the shared config is refused, never cleaned.
+    unreadable: Path | None = None
 
 
 NO_SHARED_OWNER = SharedScopeOwner()
@@ -49,14 +52,22 @@ def _lockfile_owner(lock_root: Path) -> SharedScopeOwner:
     """Hook markers of every dependency the lockfile at *lock_root* records."""
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
     from apm_cli.deps.lockfile_write_authority import lockfile_exists
-    from apm_cli.integration.hook_ownership import dependency_hook_source_marker
 
     lockfile_path = get_lockfile_path(lock_root)
     if not lockfile_exists(lockfile_path):
         return NO_SHARED_OWNER
-    lockfile = LockFile.read(lockfile_path)
-    if lockfile is None:
-        return NO_SHARED_OWNER
+    try:
+        lockfile = LockFile.read(lockfile_path)
+        if lockfile is None:
+            raise ValueError("unreadable lockfile")
+        return _markers(lockfile, lock_root)
+    except Exception:
+        return SharedScopeOwner(claims_file=True, unreadable=lockfile_path)
+
+
+def _markers(lockfile, lock_root: Path) -> SharedScopeOwner:
+    from apm_cli.integration.hook_ownership import dependency_hook_source_marker
+
     apm_modules = lock_root / "apm_modules"
     markers: set[str] = set()
     dependencies = lockfile.get_all_dependencies()
@@ -72,17 +83,50 @@ def other_scope_owner(target, json_path: Path, *, user_scope: bool) -> SharedSco
     """What the other install scope owns in *json_path* when both scopes share it.
 
     ``NO_SHARED_OWNER`` when the other scope's config for *target* is a
-    different file. An unreadable lockfile of the other scope claims the file
-    with no known markers: its entries cannot be told apart, so the file is
-    kept rather than deleted.
+    different file. An unreadable lockfile of the other scope makes the file
+    refused: ``unreadable`` names that lockfile.
     """
     from apm_cli.core.scope import get_apm_home
 
     other_config = _other_scope_config(target, json_path, user_scope=user_scope)
     if other_config is None or not _same_file(json_path, other_config):
         return NO_SHARED_OWNER
-    lock_root = Path.home() if user_scope else get_apm_home()
-    try:
-        return _lockfile_owner(lock_root)
-    except (AttributeError, OSError, TypeError, ValueError, KeyError):
-        return SharedScopeOwner(frozenset(), True)
+    return _lockfile_owner(Path.home() if user_scope else get_apm_home())
+
+
+def unreadable_shared_lockfiles(project_root: Path, *, user_scope: bool) -> list[str]:
+    """Each existing merged hook config shared with a scope whose lockfile is unreadable.
+
+    A command that would clean such a config refuses before any change: the
+    other scope's entries cannot be told from its own (#5595).
+    """
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    named = []
+    for name, config in _MERGE_HOOK_TARGETS.items():
+        profile = KNOWN_TARGETS.get(name)
+        target = profile.for_scope(user_scope=user_scope) if profile is not None else None
+        if target is None:
+            continue
+        json_path = project_root / target.root_dir / config.config_filename
+        if not json_path.exists():
+            continue
+        owner = other_scope_owner(target, json_path, user_scope=user_scope)
+        if owner.unreadable is not None:
+            named.append(f"{json_path} (shared with the lockfile {owner.unreadable})")
+    return named
+
+
+def refuse_unreadable_shared_lockfile(project_root: Path, logger, *, user_scope: bool) -> bool:
+    """Name every shared config :func:`unreadable_shared_lockfiles` finds; return whether any."""
+    named = unreadable_shared_lockfiles(project_root, user_scope=user_scope)
+    for shown in named:
+        logger.warning(f"Refusing to clean a hook config another scope shares: {shown}")
+    if named:
+        logger.error(
+            "Stopped: another install scope's lockfile is unreadable, so its hook entries "
+            "cannot be told apart. Repair that lockfile (run 'apm install' in that scope), "
+            "then retry; nothing was changed."
+        )
+    return bool(named)

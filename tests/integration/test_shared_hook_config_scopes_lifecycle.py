@@ -211,3 +211,30 @@ def test_home_project_refuses_a_linked_shared_config(tmp_path: Path, apm_binary_
     assert real.read_bytes() == before, "the linked shared config changed"
     assert shared.scope_state(user=True) == user_before
     assert shared.config.name in " ".join((result.stdout + result.stderr).split())
+
+
+@pytest.mark.parametrize("user", [False, True], ids=["project-uninstall", "user-uninstall"])
+def test_unreadable_other_scope_lockfile_refuses_and_changes_nothing(
+    tmp_path: Path, apm_binary_path: Path, user: bool
+) -> None:
+    """When the other scope's lockfile is unreadable, uninstall refuses with nothing changed."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.install("project-first")
+    other_lock = (shared.home if user else shared.user_dir) / "apm.lock.yaml"
+    other_lock.write_text("lockfile_version: [unterminated\n", encoding="utf-8")
+    hooks_dir = shared.config.parent / "hooks"
+    watched = [
+        shared.config,
+        shared.sidecar,
+        *(p for p in sorted(hooks_dir.rglob("*")) if p.is_file()),
+        *(d / n for d in (shared.home, shared.user_dir) for n in ("apm.yml", "apm.lock.yaml")),
+    ]
+    before = {p: p.read_bytes() for p in watched}
+
+    args = ("uninstall", "-g", str(shared.pkgb)) if user else ("uninstall", str(shared.pkga))
+    result = shared.world.apm(*args, cwd=shared.home, expect=None)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode != 0, output
+    assert {p: p.read_bytes() if p.exists() else None for p in watched} == before
+    assert str(other_lock) in output and "nothing was changed" in output, output

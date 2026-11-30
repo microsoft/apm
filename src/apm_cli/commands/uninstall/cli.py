@@ -599,6 +599,12 @@ def _preflight_uninstall_writes(
     if dry_run:
         return (None, False)
     _refuse_unvalidated_paths(lockfile, removed_keys, deploy_root, scope, logger, kept_paths)
+    from ...integration.hook_shared_scope import refuse_unreadable_shared_lockfile
+
+    if refuse_unreadable_shared_lockfile(
+        deploy_root, logger, user_scope=scope is InstallScope.USER
+    ):
+        sys.exit(1)
     if not surviving_deps:
         return (None, False)
     try:

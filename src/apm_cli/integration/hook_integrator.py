@@ -1992,6 +1992,10 @@ class HookIntegrator(BaseIntegrator):
         """
         if not json_path.exists():
             return
+        if shared.unreadable is not None:  # its entries cannot be told apart (#5595)
+            stats["errors"] += 1
+            stats.setdefault("failed_paths", []).append(json_path.as_posix())
+            return
         json_path, root = cleanup_config_target(json_path, root, user_scope=user_scope)
         try:
             data, sidecar_data = read_cleanup_hook_configs(
