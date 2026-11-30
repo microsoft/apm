@@ -357,3 +357,20 @@ def test_R17_wrapped_rmdir_path_through_linked_parent(area):
     os.symlink(o, t / "swapped")
     res = retry("rmdir", t / "swapped" / "sub", t)
     assert snap(o) == before, f"chmod or rmdir reached outside through a linked parent: {res}"
+
+
+def test_R18b_link_leaf_under_swapped_parent(area):
+    """root/sub is a link to an outside dir whose leaf is ITSELF a link to a second outside file.
+    Neither the removal walk nor the retry may delete or chmod anything outside."""
+    o, before_o = outside_dir(area)
+    o2 = area / "outside2"; o2.mkdir(); (o2 / "target.txt").write_text("t2"); os.chmod(o2 / "target.txt", 0o444)
+    os.chmod(o, 0o755)
+    os.symlink(o2 / "target.txt", o / "leaflink")
+    os.chmod(o, 0o555)
+    before_o = snap(o); before_o2 = snap(o2)
+    t = area / "tree"; t.mkdir()
+    os.symlink(o, t / "sub")
+    r1 = retry("unlink", t / "sub" / "leaflink", t)
+    r2 = rmtree(t)
+    assert snap(o) == before_o, f"outside dir changed: {r1} | {r2}"
+    assert snap(o2) == before_o2, f"second outside target changed: {r1} | {r2}"

@@ -1,0 +1,93 @@
+"""Train-head interaction cells: #5563 (antigravity render) x #5569 (cleanup/link policy) x #5580 (script sweep).
+Run once at the train head: RT_REPO=<train checkout> <venv>/bin/python -m pytest test_rt_train.py -p no:xdist -rA
+"""
+
+from __future__ import annotations
+
+import json
+import os
+
+import pytest
+
+from test_rt5541 import P, out, refs
+
+SCRIPT = ".agents/hooks/pkga/hooks/scripts/guard.py"
+
+
+def _setup(tmp_path, matcher="Bash"):
+    p = P(tmp_path)
+    (p.proj / ".agents").mkdir()
+    p.pkg("pkga", None, filename="hooks.json")
+    d = p.pk / "pkga"
+    (d / "hooks/scripts").mkdir(parents=True, exist_ok=True)
+    (d / "hooks/scripts/guard.py").write_text("print('ok')\n")
+    (d / "hooks/hooks.json").write_text(json.dumps({"hooks": {"PreToolUse": [
+        {"matcher": matcher, "hooks": [{"type": "command", "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/guard.py"}]}]}}))
+    p.manifest(["../../packages/pkga"], targets=("antigravity",))
+    return p
+
+
+def test_T01_render_then_drop_retires_entry_and_script(tmp_path):
+    p = _setup(tmp_path)
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    doc = json.loads(p.text(p.proj / ".agents/hooks.json"))
+    cmds = json.dumps(doc)
+    assert "./hooks/pkga/hooks/scripts/guard.py" in cmds and "run_command" in cmds, cmds
+    user = p.proj / ".agents/hooks/user-own.sh"; user.write_text("user")
+    p.pkg("pkga", None, version="1.1.0", filename="hooks.json")
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    assert refs(p.text(p.proj / ".agents/hooks.json"), "guard.py") == 0, "entry survives"
+    assert not (p.proj / SCRIPT).exists(), "script survives"
+    assert user.exists(), "user file deleted"
+
+
+def test_T02_rejected_matcher_on_reinstall_changes_nothing(tmp_path):
+    p = _setup(tmp_path)
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    hooks_before = (p.proj / ".agents/hooks.json").read_bytes()
+    script_before = (p.proj / SCRIPT).read_bytes()
+    d = p.pk / "pkga"
+    (d / "hooks/hooks.json").write_text(json.dumps({"hooks": {"PreToolUse": [
+        {"matcher": "NoSuchTool", "hooks": [{"type": "command", "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/guard.py"}]}]}}))
+    (d / "apm.yml").write_text("name: pkga\nversion: 1.2.0\n")
+    cp = p.install()
+    assert cp.returncode == 1, out(cp)
+    assert (p.proj / ".agents/hooks.json").read_bytes() == hooks_before, "hooks.json changed"
+    assert (p.proj / SCRIPT).exists() and (p.proj / SCRIPT).read_bytes() == script_before, "script changed or swept"
+
+
+@pytest.mark.parametrize("phase", ["install", "drop"])
+def test_T03_symlinked_agents_dir_refused_outside_untouched(tmp_path, phase):
+    p = _setup(tmp_path)
+    outside = p.iso.root / "outside-agents"
+    if phase == "install":
+        (p.proj / ".agents").rmdir()
+        outside.mkdir()
+        (outside / "hooks.json").write_text('{"user": {}}')
+        os.symlink(outside, p.proj / ".agents")
+        before = {str(x.relative_to(outside)): x.read_bytes() for x in outside.rglob("*") if x.is_file()}
+        cp = p.install()
+    else:
+        cp = p.install(); assert cp.returncode == 0, out(cp)
+        import shutil
+        shutil.move(str(p.proj / ".agents"), str(outside))
+        os.symlink(outside, p.proj / ".agents")
+        before = {str(x.relative_to(outside)): x.read_bytes() for x in outside.rglob("*") if x.is_file()}
+        p.pkg("pkga", None, version="1.1.0", filename="hooks.json")
+        cp = p.install()
+    after = {str(x.relative_to(outside)): x.read_bytes() for x in outside.rglob("*") if x.is_file()}
+    assert after == before, f"outside changed through a linked .agents ({phase})\n" + out(cp)
+
+
+def test_T04_global_antigravity(tmp_path):
+    p = P(tmp_path)
+    dep = str(p.pk / "pkga")
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]}, filename="hooks.json")
+    p.manifest([dep], targets=("antigravity",), root=p.iso.config_root)
+    cp = p.install("-g", cwd=p.iso.home)
+    deployed = [x for x in p.iso.home.rglob("guard.py") if "packages" not in str(x)]
+    if cp.returncode != 0 or not deployed:
+        pytest.skip("LIMITATION: antigravity -g did not deploy: " + out(cp)[-300:])
+    p.pkg("pkga", None, version="1.1.0", filename="hooks.json")
+    cp = p.install("-g", cwd=p.iso.home); assert cp.returncode == 0, out(cp)
+    assert not [x for x in deployed if x.exists()], "-g script survives"

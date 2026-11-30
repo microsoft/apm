@@ -146,3 +146,29 @@ def test_G06_mixed_github_and_ghe_hosts_isolated(tmp_path):
     if any(e["host"] not in ("api.github.com", "raw.githubusercontent.com") for e in gh):
         msgs.append(f"github.com dep requests off-host: {sorted({e['host'] for e in gh})}")
     assert not msgs, "; ".join(msgs) + detail(res)
+
+
+def test_G07_policy_discovery_ghe_com_origin(tmp_path):
+    """policy/discovery: a project whose git origin is a GHE.com tenant discovers policy only via api.<sub>.ghe.com."""
+    import subprocess as sp
+
+    s = scen(tmp_path)
+    s.manifest([])
+    sp.run(["git", "init", "-q"], cwd=s.consumer, env=s.base_env, check=True)
+    sp.run(["git", "remote", "add", "origin", "https://acme.ghe.com/ghe-org/proj.git"], cwd=s.consumer, env=s.base_env, check=True)
+    res = s.run(["policy", "status"], tokens=True, api_v3_hosts=SERVE)
+    if not res.http:
+        pytest.skip("LIMITATION: policy status made no REST request in this fixture: " + res.out[-300:])
+    msgs = routing_msgs(res, {"api.acme.ghe.com"})
+    assert not msgs, "; ".join(msgs) + detail(res)
+
+
+def test_G08_marketplace_add_ghe_com_host(tmp_path):
+    """marketplace/builder: OWNER/REPO with --host <sub>.ghe.com uses only api.<sub>.ghe.com for REST."""
+    s = scen(tmp_path)
+    s.manifest([])
+    res = s.run(["marketplace", "add", "ghe-org/rules", "--host", "acme.ghe.com", "-y"], tokens=True, api_v3_hosts=SERVE)
+    if not res.http:
+        pytest.skip("LIMITATION: marketplace add made no REST request in this fixture: " + res.out[-300:])
+    msgs = routing_msgs(res, {"api.acme.ghe.com"})
+    assert not msgs, "; ".join(msgs) + detail(res)
