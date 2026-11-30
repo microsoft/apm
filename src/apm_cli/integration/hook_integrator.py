@@ -78,6 +78,7 @@ from apm_cli.integration.hook_ownership import (
     legacy_source_marker_is_unambiguous,
     local_bundle_hook_source_marker,
     merge_config_target,
+    name_merge_kept_entries,
     read_cleanup_hook_configs,
     read_merge_sidecar,
     read_merged_hook_config,
@@ -319,7 +320,7 @@ def _emit_hook_event_diagnostics(
             f"Target expects {expected_casing} (e.g. {example}). "
             f"Rename events to match the {expected_casing} convention, then reinstall."
         )
-        _log.warning(
+        _log.debug(  # named above by _rich_warning (#5642)
             "target %s: hook event casing mismatch (no mapping): %s",
             target_key,
             ", ".join(safe_mismatched),
@@ -1486,7 +1487,7 @@ class HookIntegrator(BaseIntegrator):
                     f"Hook file {rel_hook} contributed no entries to "
                     f"{config.target_key} settings; skipped."
                 )
-                _log.warning(
+                _log.debug(  # named above by _rich_warning (#5642)
                     "Hook file %s contributed no entries to %s settings "
                     "(all events empty or non-list); skipping.",
                     hook_file,
@@ -1513,6 +1514,10 @@ class HookIntegrator(BaseIntegrator):
 
         drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)
         canonical_hook_order(json_config[container])
+        name_merge_kept_entries(  # an unproven kept entry is named once (#5642)
+            json_config[container], sidecar_data, sidecar_path, source_marker, package_name,
+            f"{root_dir}/{config.config_filename}", diagnostics,
+        )  # fmt: skip
         # Shared configs are cleaned by ownership, never file-level deletion.
         write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)
 

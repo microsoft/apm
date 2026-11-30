@@ -1,0 +1,16 @@
+{
+  "issue": 5642,
+  "fixed_in": "Unreleased",
+  "summary": "A reinstall or update over a merged hook config whose apm-hooks.json was missing or unreadable kept the package's earlier entry with only a raw logger WARNING; it now names each kept entry once with a [!] line naming the config file and the entry.",
+  "failure_modes": [
+    "reference"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_kept_entry_without_a_record_is_named_once",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_recorded_reinstall_names_nothing"
+  ]
+}
