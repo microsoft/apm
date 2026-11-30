@@ -566,8 +566,10 @@ def test_a_dropped_target_keep_is_named_as_kept_not_as_an_unreadable_config(
     result = shared.world.apm("install", cwd=shared.home, expect=None)
 
     output = result.stdout + result.stderr
+    assert result.returncode == 0, output  # R132r class 3: housekeeping keep, exit 0
     named = [line for line in output.splitlines() if "echo pkgc-x" in line]
-    assert len(named) == 1 and "Kept" in named[0], output
+    assert len(named) == 1, output
+    assert named[0].lstrip().startswith("[!]") and "Kept" in named[0], named
     assert "Reinstall the package" in output, output  # the remedy
     assert "unreadable or malformed" not in output, output
     assert shared.config.read_bytes() == config_before
