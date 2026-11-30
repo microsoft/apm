@@ -358,13 +358,18 @@ class CodexClientAdapter(MCPClientAdapter):
         if not os.path.exists(config_path):
             return {}
 
-        from ...integration.user_config_reader import UnparseableUserConfigError, parse_user_toml
+        from ...integration.user_config_reader import (
+            UnparseableUserConfigError,
+            display_path,
+            parse_user_toml,
+        )
 
+        path = Path(config_path)
         try:
-            with open(config_path, encoding="utf-8") as config_file:
+            with open(path, encoding="utf-8") as config_file:
                 text = config_file.read()
-            shown = self._shown_config_path(Path(config_path))
-            return parse_user_toml(text, Path(config_path), shown=shown)
+            shown = display_path(path, None if self.user_scope else self.project_root)
+            return parse_user_toml(text, path, shown=shown)
         except (UnparseableUserConfigError, TOMLKitError, UnicodeDecodeError) as exc:
             _log.debug("Failed to parse Codex config at %s", config_path, exc_info=True)
             if not isinstance(exc, UnparseableUserConfigError):

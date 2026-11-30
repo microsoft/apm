@@ -84,6 +84,29 @@ def parse_user_json(text: str, path: Path, *, shown: str | None = None) -> Any:
     return data
 
 
+REFUSED = object()
+
+
+def parse_mcp_json_or_warn(text: str, path: Path, root: Path | None) -> Any:
+    """Parse an MCP JSON config for a merge, or warn by name and return :data:`REFUSED`.
+
+    The adapter then skips the write, so the file keeps its bytes and the
+    install reports the server as failed (non-zero exit).
+    """
+    try:
+        # A leading BOM is valid input; the JSON config writer keeps it (#5596).
+        return parse_user_json(text, path, shown=display_path(path, root))
+    except UnparseableUserConfigError as exc:
+        from apm_cli.core.command_logger import library_logger
+
+        library_logger().warning(
+            f"{exc} Skipping the config write to avoid data loss; fix the file "
+            "or add this server manually",
+            symbol="warning",
+        )
+        return REFUSED
+
+
 def decode_user_config(raw: bytes, path: Path, *, kind: str, shown: str | None = None) -> str:
     """Decode a user-owned config as UTF-8, refusing undecodable bytes by name."""
     try:
