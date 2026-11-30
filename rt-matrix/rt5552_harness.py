@@ -21,7 +21,14 @@ from urllib.parse import urlparse
 REPO = Path(os.environ["RT_REPO"]).resolve()
 sys.path.insert(0, str(REPO))
 
+import tests.utils.git_credential_shim as _gcs  # noqa: E402
 from tests.utils.git_credential_shim import GitCredentialShimFactory  # noqa: E402
+
+# Let the shim rewrite remotes of every host listed in APM_RT_GIT_HOSTS (default github.com only).
+_gcs._GIT_SHIM = _gcs._GIT_SHIM.replace(
+    'if parsed.hostname != "github.com":',
+    'if (parsed.hostname or "").lower() not in json.loads(os.environ.get("APM_RT_GIT_HOSTS", \'["github.com"]\')):',
+)
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment  # noqa: E402
 from tests.utils.local_git_http_server import LocalGitHttpServerFactory  # noqa: E402
 from tests.utils.local_git_repository import LocalGitRepositoryFactory  # noqa: E402
@@ -59,6 +66,8 @@ def _rt_send(self, request, **kwargs):
         if bare and segs[4:6] == ["repository", "commits"] and len(segs) >= 7:
             if gmode == "500":
                 resp.status_code = 500; resp._content = b'{"message":"500 Internal Server Error"}'
+            elif gmode == "429":
+                resp.status_code = 429; resp.headers["Retry-After"] = "1"; resp._content = b'{"message":"429 Too Many Requests"}'
             else:
                 rc, out = _rt_git(bare, "rev-parse", _rtunq(segs[6]) + "^{commit}")
                 if rc == 0:
@@ -140,6 +149,8 @@ def _rt_send(self, request, **kwargs):
             resp.status_code = 500; resp._content = b'{"message":"Server Error"}'
         elif mode == "garbage200":
             resp.status_code = 200; resp._content = b"<html>maintenance</html>"
+        elif mode == "short200":
+            resp.status_code = 200; resp._content = b"c19141011d69"
     with open(_rtos.environ["APM_RT_HTTP_LOG"], "a", encoding="utf-8") as fh:
         fh.write(_rtjson.dumps({"host": host, "port": p.port, "path": p.path,
             "status": mode if mode in ("reset", "unreachable", "timeout") else resp.status_code,
@@ -309,6 +320,7 @@ class Scenario:
             }
             for ci_var in ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILDKITE", "GITLAB_CI"):
                 env.pop(ci_var, None)  # a CI runner would switch install to implicit --frozen
+            env["APM_RT_GIT_HOSTS"] = json.dumps(list(git_hosts))
             if tokens:
                 env["GITHUB_APM_PAT"] = ENV_TOKEN
             env.update(env_extra or {})

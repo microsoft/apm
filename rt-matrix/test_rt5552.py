@@ -386,6 +386,7 @@ def test_C38_body_only_throttle_no_credential_on_any_rest_caller(tmp_path, mode,
 CAUSE_WORDS = {
     "500": ("500", "server error"),
     "garbage200": ("unreadable", "invalid", "unexpected", "not a commit", "malformed", "could not read"),
+    "short200": ("unreadable", "invalid", "unexpected", "not a commit", "malformed", "could not read"),
     "network": ("network", "connection", "timed out", "timeout", "reset", "unreachable", "refused", "could not reach"),
 }
 
@@ -421,7 +422,7 @@ def _no_null_exit0(res):
 
 
 @pytest.mark.parametrize("cmd", ["install", "lock"])
-@pytest.mark.parametrize("fault", ["500", "garbage200"])
+@pytest.mark.parametrize("fault", ["500", "garbage200", "short200"])
 def test_C39_non_throttle_commits_failure_never_null_row(tmp_path, cmd, fault):
     """D1(c) is cause-independent: an unresolvable commit for ANY reason never yields exit 0 + null row."""
     s = scen(tmp_path)
@@ -740,7 +741,7 @@ def test_C51_cross_origin_insteadof_never_carries_token(tmp_path):
 
 # ---------------- 0ed4ec02: GitHub-class-only recording; key = host:port + repo
 
-@pytest.mark.parametrize("gmode", ["ok", "500"])
+@pytest.mark.parametrize("gmode", ["ok", "500", "429"])
 def test_C52_gitlab_unpinned_vfile(tmp_path, gmode):
     """GitLab is not GitHub-class: a JSON commits response locks its id; a 500 warns and still locks, exit 0."""
     s = Scenario(tmp_path, [Repo("grp/rules", {"instructions/csharp.instructions.md": RULE}, mapped=False)])
@@ -753,6 +754,7 @@ def test_C52_gitlab_unpinned_vfile(tmp_path, gmode):
     assert res.rc == 0, res.out[-1500:]
     assert row is not None, "no lock row"
     assert "APM_GITHUB_AUTH_FIRST" not in res.out  # warn + lock, exit 0 for both (GitLab is not GitHub-class)
+    assert not res.cred_events() and not res.api_auth(), "credential resolved or sent for a GitLab response"
 
 
 def test_C53_ghes_two_ports_one_throttled(tmp_path):

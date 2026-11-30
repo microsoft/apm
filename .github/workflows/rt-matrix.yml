@@ -77,7 +77,7 @@ jobs:
           for x in $suites; do
             if [ "$OS_NAME" = macos-latest ]; then
               # macOS lane: filesystem-sensitive cells only (case/normalization-insensitive FS, BSD chmod).
-              case "$x" in 5541) files="$files test_rt5541.py"; sel="H20 or H23 or H28 or H30 or H31 or rt5544";; 5544) files="$files test_rt5544.py";; 5551) files="$files test_rt5551.py";; 5580) files="$files test_rt5580.py";; train) files="$files test_rt_train.py";; esac
+              case "$x" in 5541) files="$files test_rt5541.py"; sel="H20 or H23 or H28 or H30 or H31 or rt5544";; 5544) files="$files test_rt5544.py";; 5551) files="$files test_rt5551.py";; 5580) files="$files test_rt5580.py";; train) files="$files test_rt_train.py";; 5573) files="$files test_rt5573.py";; esac
             else
               files="$files test_rt$x.py"
             fi
