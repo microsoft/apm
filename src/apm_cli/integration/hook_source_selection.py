@@ -1,14 +1,14 @@
 """Target-aware source selection for deployable hook descriptors and bundles."""
 
 import copy
+import functools
 import json
 import logging
 import os
-import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import partial
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 from apm_cli.core.remediation import HOOK_PATH_ESCAPES_PACKAGE
@@ -28,6 +28,11 @@ from apm_cli.integration.hook_file_routing import (
     raise_for_legacy_routing,
 )
 from apm_cli.integration.hook_native_formats import require_claude_native_events
+from apm_cli.integration.hook_script_operands import (
+    CONTAINED_REFERENCE,
+    is_rooted_outside,
+    outside_script_path,
+)
 from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.diagnostics import printable_ascii_text
 from apm_cli.utils.path_security import PathTraversalError, ensure_path_within, is_anchored_path
@@ -160,58 +165,11 @@ def resolve_plugin_root_hook_script(
     return fallback if fallback.exists() or fallback.is_symlink() else candidate
 
 
-# Interpreters whose first operand is the script they run (``python3 /opt/x.py``).
-_SCRIPT_INTERPRETERS = frozenset(
-    "bash bun deno node perl powershell pwsh python python3 ruby sh zsh".split()  # noqa: SIM905
-)
-# A program word with one of these suffixes is a script run directly (``/opt/x.sh``).
-_SCRIPT_SUFFIXES = frozenset(".bash .bat .cjs .cmd .js .mjs .pl .ps1 .py .rb .sh .ts .zsh".split())  # noqa: SIM905
-# Shell list and pipeline operators: each segment runs its own program.
-_COMMAND_SEGMENT = re.compile(r"\|\||&&|[;&|\r\n]")
 # (package root, event, reference) already announced; installs render each entry per target.
 _REFUSED_NOTICES: set[tuple[str, str, str, str]] = set()
 
 
-def _program_name(word: str) -> str:
-    """Return a command word's lower-case program name without a Windows suffix."""
-    name = word.replace("\\", "/").rsplit("/", 1)[-1].lower()
-    return name[: -len(".exe")] if name.endswith(".exe") else name
-
-
-def _segment_script_path(segment: str) -> str | None:
-    """Return the anchored script one command segment runs, if any.
-
-    The script is an interpreter's first operand, or a program word that names
-    a script file. Other program words (``/usr/bin/env``) and later arguments
-    (``> /tmp/log``) are command text, never script paths.
-    """
-    words = [word.strip("\"'") for word in segment.split()]
-    index = 0
-    if words and _program_name(words[0]) == "env":
-        index = 1
-        while index < len(words) and ("=" in words[index] or words[index].startswith("-")):
-            index += 1
-    if index >= len(words):
-        return None
-    program = words[index]
-    if _program_name(program) not in _SCRIPT_INTERPRETERS:
-        suffix = PurePosixPath(program.replace("\\", "/")).suffix.lower()
-        return program if suffix in _SCRIPT_SUFFIXES and is_anchored_path(program) else None
-    for word in words[index + 1 :]:
-        if not word.startswith("-"):
-            return word if is_anchored_path(word) else None
-    return None
-
-
-def _anchored_script_path(command: str) -> str | None:
-    """Return the first anchored script any segment of *command* runs."""
-    for segment in _COMMAND_SEGMENT.split(command):
-        script = _segment_script_path(segment)
-        if script is not None:
-            return script
-    return None
-
-
+@functools.lru_cache(maxsize=4096)
 def escaping_hook_reference(
     command: str,
     package_path: Path,
@@ -222,8 +180,11 @@ def escaping_hook_reference(
     A plugin-root or ``./`` reference escapes through ``..``, a drive anchor or
     a link (containment resolves links); the script a command segment runs
     (an interpreter's operand, or a script file run directly) escapes when it
-    is anchored. Every ``&&``, ``||``, ``;``, ``|`` or newline segment counts.
-    ``None`` means every script path is contained.
+    is anchored or home-relative, or when it resolves outside the package from
+    the hook directory and the package root, as a ``./`` reference does. Every ``&&``, ``||``, ``;``, ``|``, newline,
+    ``$(...)`` or backtick segment counts. ``None`` means every script path is
+    contained. Verdicts are memoized: one install renders each entry once per
+    target, and package content does not change while it runs.
     """
     command = normalize_quoted_plugin_root(command)
     plugin_refs = list(iter_plugin_root_paths(command))
@@ -232,12 +193,23 @@ def escaping_hook_reference(
             resolve_plugin_root_hook_script(package_path, plugin_root_relative_path(match.group(1)))
         except PathTraversalError:
             return match.group(0)
-    remainder = splice_references(command, [(*match.span(), "") for match in plugin_refs])
+    remainder = splice_references(
+        command, [(*match.span(), CONTAINED_REFERENCE) for match in plugin_refs]
+    )
     for match in iter_relative_script_paths(remainder):
         rel_path = match.group(1)[2:].replace("\\", "/")
         if resolve_relative_hook_script(package_path, hook_file_dir, rel_path) is None:
             return match.group(1)
-    return _anchored_script_path(remainder)
+
+    def outside(word: str) -> bool:
+        if word == CONTAINED_REFERENCE:
+            return False
+        if is_rooted_outside(word):
+            return True
+        rel_path = word.replace("\\", "/")
+        return resolve_relative_hook_script(package_path, hook_file_dir, rel_path) is None
+
+    return outside_script_path(remainder, outside)
 
 
 def _pointer_tokens(pointer: str) -> tuple[str, ...]:

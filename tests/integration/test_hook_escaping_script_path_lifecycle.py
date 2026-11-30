@@ -14,13 +14,20 @@ DEPLOYED=none|hooks UPDATE=package-content-changed
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path
 
 import pytest
 
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.yaml_io import dump_yaml
-from tests.integration._install_audit_replay_kit import ReplayWorld, lock_bytes, write
+from tests.integration._install_audit_replay_kit import (
+    ReplayWorld,
+    lock_bytes,
+    tree_digest,
+    write,
+)
 
 pytestmark = [
     pytest.mark.integration,
@@ -126,9 +133,23 @@ _SHAPES = {
     "pipe": f"python3 {_OK} | python3 /opt/apm-escape/pipe.py",
     "newline": f"python3 {_OK}\npython3 /opt/apm-escape/newline.py",
     "direct-exec": "/opt/apm-escape/z.sh --fast",
+    "bare-parent": "python3 ../../apm-escape/bare.py",
+    "versioned": "python3.12 /opt/apm-escape/v.py",
+    "option-value": "python3 -W ignore /opt/apm-escape/w.py",
+    "quoted-path": 'python3 "/opt/apm-escape/quoted dir/q.py"',
+    "home": "python3 ~/apm-escape/h.py",
+    "wrapper": "sudo nohup python3 /opt/apm-escape/s.py",
+    "substitution": 'echo "$(python3 /opt/apm-escape/sub.py)"',
+    "mid-path-parent": "python3 hooks/../../../apm-escape/m.py",
+    "wrapper-value": "sudo -u root python3 /opt/apm-escape/u.py",
+    "escaped-quote": 'echo \\" && python3 /opt/apm-escape/eq.py',
     "keep-plugin-root": f"python3 {_OK}",
     "keep-compound": f"python3 {_OK} | jq . > /tmp/apm-hook.log",
+    "keep-data-argument": f"python3 {_OK} /tmp/apm-input.json",
+    "keep-quoted-separator": 'echo "ok; /opt/apm-quoted/tool.sh"',
+    "keep-comment": "true # ; /opt/apm-quoted/comment.sh",
 }
+_REFUSED = sum(not cell.startswith("keep-") for cell in _SHAPES)
 
 
 @pytest.mark.parametrize("target", _HOOK_TARGETS)
@@ -153,13 +174,15 @@ def test_install_refuses_every_escaping_script_shape(
     deployed = _deployed_text(world, target)
     assert "ok.py" in deployed, f"{target}: the contained entries did not deploy"
     assert "apm-hook.log" in deployed, f"{target}: the contained compound did not deploy"
+    assert "apm-input.json" in deployed, f"{target}: a data argument was taken for the script"
+    assert "apm-quoted/tool.sh" in deployed, f"{target}: a quoted separator split the command"
     for leaked in ("apm-escape", "escape.py"):
         assert leaked not in deployed, f"{target}: an escaping entry was written raw"
     text = _output(result)
-    assert text.count(_WARNING) == len(_SHAPES) - 2, text
-    assert text.count("(PreToolUse entry not deployed)") == len(_SHAPES) - 2, text
+    assert text.count(_WARNING) == _REFUSED, text
+    assert text.count("(PreToolUse entry not deployed)") == _REFUSED, text
     summary = [line for line in result.stdout.splitlines() if ": runs " in line]
-    assert summary and all("ok.py" in line for line in summary), summary
+    assert summary and not any("escape" in line for line in summary), summary
     copied = sorted(p.as_posix() for p in world.project.rglob("*escape*") if ".git" not in p.parts)
     assert copied == [], copied
 
@@ -218,3 +241,45 @@ def test_an_escaping_entry_an_earlier_release_deployed_is_retired_and_named(
         assert "escape.py" not in text, (name, text)
         assert "ok.py" in text, (name, text)
     assert f"{_WARNING} 'p': {_PARENT} (PreToolUse entry not deployed)" in _output(result)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_a_script_linked_out_of_the_package_is_never_written_raw(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A git package whose hook script links out of the package fails closed at acquisition.
+
+    Git materialization refuses a link that escapes the commit tree before any
+    write (git_sparse.materialize_tracked_symlinks, strict), so install exits 1
+    naming the link and deploys nothing; the owner's link check is the second line.
+    """
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    outside = write(tmp_path / "outside" / "linked.py", "print('outside')\n")
+
+    def author(root: Path, name: str) -> None:
+        link = "${CLAUDE_PLUGIN_ROOT}/hooks/linked.py"
+        _package(root, {"PreToolUse": [_hook(link), _hook(_OK)]})
+        os.symlink(outside, root / "hooks" / "linked.py")
+
+    spec = world.publish("p", author)
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [spec]},
+            "executables": {"allow": {spec: {"hooks": True}}},
+        },
+        world.project / "apm.yml",
+    )
+    (world.project / ".claude").mkdir()
+    before = tree_digest(world.project)
+
+    result = world.apm("install", expect=1)
+
+    output = _output(result) + " " + " ".join(result.stderr.split())
+    assert "Symlink 'hooks/linked.py' targets" in output, output
+    assert "which resolves outside the repository's checked-out commit" in output, output
+    assert tree_digest(world.project) == before
+    assert not (world.project / "apm.lock.yaml").exists()
+    assert not (world.project / "apm_modules" / "test" / "p").exists()
