@@ -216,6 +216,8 @@ def expect(cell: Mapping[str, str]) -> Expected:
 def not_applicable(cell: Mapping[str, str]) -> str | None:
     """Why a row's world cannot exist (reported N/A, never PASS)."""
     target, prov, op = cell["TGT"], cell["PROV"], cell["OP"]
+    if op == "compile" and KNOWN_TARGETS[target].compile_family == "claude":
+        return f"{target} deploys instructions as native rules; compile writes no root context"
     if op == "compile" and cell["SCOPE"] == "user" and not user_scope_compiles_root(target):
         return f"apm compile -g writes no root context file for {target}"
     if cell["SCOPE"] == "user" and not user_scope_deploys_hooks(target):
@@ -252,6 +254,7 @@ class FileWorld:
     outside_before: dict[str, bytes] = field(default_factory=dict)
     hook_bytes_before: dict[str, bytes | None] = field(default_factory=dict)
     user_token: str | None = None
+    lock_seed: bytes | None = None
     # An unowned file planted where APM writes or cleans its per-package hook file.
     squatter: bool = False
 
@@ -470,6 +473,11 @@ def _remove(path: Path) -> None:
         shutil.rmtree(path)
 
 
+def _absent_content(world: FileWorld) -> bytes:
+    """Bytes for an obstacle whose path is absent: a real lock for a lock, else a user file."""
+    return world.lock_seed if world.kind == "lock" and world.lock_seed else OUTSIDE_BYTES
+
+
 def _plant(world: FileWorld, ctx: AxContext, path: Path) -> None:
     ftype = world.cell["FTYPE"]
     outside = ctx.tmp / "g3fw-outside"
@@ -486,7 +494,7 @@ def _plant(world: FileWorld, ctx: AxContext, path: Path) -> None:
             os.replace(path, real)
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
-            real.write_bytes(OUTSIDE_BYTES)
+            real.write_bytes(_absent_content(world))
         os.symlink(real, path)
         world.link_target = real
     elif ftype == "link-loop":
@@ -507,7 +515,7 @@ def _plant(world: FileWorld, ctx: AxContext, path: Path) -> None:
     elif ftype == "read-only":
         if not exists:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(OUTSIDE_BYTES)
+            path.write_bytes(_absent_content(world))
         path.chmod(0o555 if path.is_dir() else 0o444)
         world.mode_before = stat.S_IMODE(path.stat().st_mode)
 
@@ -541,6 +549,8 @@ def _arrange(world: FileWorld, ctx: AxContext) -> None:
     cell = world.cell
     install = ("install", "--parallel-downloads", "0")
     _apm(ctx, *install, step="prior-install")
+    lock = _manifest_root(cell, ctx) / LOCK
+    world.lock_seed = lock.read_bytes() if lock.is_file() else None
     base = _scope_base(cell, ctx)
     world.hook_file = _find_hook_file(base, cell["TGT"])
     no_user_hooks = world.expected.ruling == "R106-4" or (
@@ -556,7 +566,10 @@ def _arrange(world: FileWorld, ctx: AxContext) -> None:
             [p for p, data in compiled.items() if deployed.get(p) != data], "compiled output"
         )
         if world.compiled is None:
-            raise AssertionError("arrange: compile generated no file holding the instruction")
+            raise AssertionError(
+                "arrange: compile generated no file holding the instruction; "
+                f"files with it: {sorted(map(str, compiled))}"
+            )
     if world.hook_file is not None:
         _shape_provenance(world, ctx, install)
     _bump_package(world)
