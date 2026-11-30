@@ -48,7 +48,20 @@ _SCRIPT_SUFFIXES = frozenset(
     (".bash", ".bat", ".cjs", ".cmd", ".js", ".mjs", ".pl", ".ps1", ".py", ".rb", ".sh", ".ts")
 )
 _HOME_RELATIVE = re.compile(r"(?:~|\$HOME|\$\{HOME\})(?:[\\/]|$)")
-_UNVERIFIABLE_PROGRAMS = {"eval": "eval", "source": "source", ".": "source"}
+_UNVERIFIABLE_PROGRAMS = {
+    "eval": "eval",
+    "source": "source",
+    ".": "source",
+    "iex": "Invoke-Expression",
+    "invoke-expression": "Invoke-Expression",
+    **dict.fromkeys(
+        ("if", "then", "elif", "else", "fi", "for", "foreach", "while", "until", "do"),
+        "shell control structure",
+    ),
+    **dict.fromkeys(
+        ("done", "case", "esac", "select", "function", "[[", "!"), "shell control structure"
+    ),
+}
 
 
 def _set(*words: str) -> frozenset[str]:
@@ -427,7 +440,10 @@ def _segment_script(segment: str, outside: OutsideCheck) -> str | None:
         if decided:
             return script
         if index < len(rest) and rest[index] == "run" and _VERSION_SUFFIX.sub("", name) in _RUNNERS:
-            index += 1 + _scan(grammar, rest[index + 1 :], outside)[0]
+            after, script, decided = _scan(grammar, rest[index + 1 :], outside)
+            if decided:
+                return script
+            index += 1 + after
         return rest[index] if index < len(rest) and outside(rest[index]) else None
     suffix = PurePosixPath(program.replace("\\", "/")).suffix.lower()
     return program if suffix in _SCRIPT_SUFFIXES and outside(program) else None

@@ -150,6 +150,11 @@ _MATRIX_IDS = [
         ("timeout --frob 5 python3 ./ok.py", AMBIGUOUS),
         ("python3 './ok.py", AMBIGUOUS),
         ("source ./env.sh", AMBIGUOUS),
+        ("if true; then sh /opt/outside.sh; fi", AMBIGUOUS),
+        ("for f in x; do python3 ./ok.py; done", AMBIGUOUS),
+        ("iex ./ok.py", AMBIGUOUS),
+        ("bun run --require /opt/preload.js hooks/ok.js", "/opt/preload.js"),
+        ("bun run --require ./pre.js hooks/ok.js", None),
         ("& { ../../hk.ps1 }", AMBIGUOUS),
         ("& { /opt/x.ps1 }", AMBIGUOUS),
         ("{ ../../hk.sh; }", AMBIGUOUS),
@@ -306,6 +311,11 @@ _MATRIX_IDS = [
         "unknown-timeout-option",
         "unbalanced-single-quote",
         "source-contained",
+        "shell-if-structure",
+        "shell-for-loop",
+        "pwsh-invoke-expression",
+        "bun-run-require-outside",
+        "bun-run-require-contained",
         "pwsh-script-block-parent",
         "pwsh-script-block-absolute",
         "brace-group-parent",
@@ -490,12 +500,23 @@ def test_a_single_quote_safe_target_renders_the_name_literal(package: Path, targ
     assert commands[1].startswith("bash '") and commands[1].endswith("/p/run`id`.sh'")
 
 
-@pytest.mark.parametrize("command", ["./run$APM.sh", "true && ./run$APM.sh"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "./run$APM.sh",
+        "true && ./run$APM.sh",
+        "true\n./run$APM.sh",
+        'bash "./run${APM}.sh"',
+        'bash -c "bash ./run$APM.sh"',
+    ],
+    ids=["program-word", "after-list", "after-newline", "braced-in-quotes", "nested-shell"],
+)
 def test_an_expanding_program_word_is_skipped_even_where_quoting_is_safe(
     package: Path, command: str
 ) -> None:
-    """PowerShell prints a quoted program word instead of running it; bash rejects & 'path'."""
-    (package / "hooks" / "run$APM.sh").write_text("exit 0\n", encoding="utf-8")
+    """A program word or an enclosing shell layer would expand or not run a quoted name."""
+    for name in ("run$APM.sh", "run${APM}.sh"):
+        (package / "hooks" / name).write_text("exit 0\n", encoding="utf-8")
     data = {"hooks": {"Stop": [{"hooks": [{"command": command}]}]}}
 
     assert deployable_hook_document(data, package, package / "hooks", "p", "cursor") == {

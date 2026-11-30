@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import posixpath
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,7 +27,6 @@ from apm_cli.integration.hook_command_paths import (
     plugin_root_relative_path,
     splice_references,
     unresolved_plugin_root_references,
-    wrapping_quote,
 )
 from apm_cli.integration.hook_command_warnings import warn_unresolved_plugin_root
 from apm_cli.integration.hook_file_routing import (
@@ -252,13 +252,34 @@ def _expanding_reference(command: str, *, quotable: bool) -> str | None:
     matches = [(match, match.group(0)) for match in iter_plugin_root_paths(command)]
     matches += [(match, match.group(1)) for match in iter_relative_script_paths(command)]
     for match, ref in matches:
-        if not any(char in ref.split("}", 1)[-1] for char in _SHELL_EXPANSION):
+        if not any(char in match.group(1) for char in _SHELL_EXPANSION):
             continue
-        if quotable and not wrapping_quote(command, match) and "'" not in ref:
-            if not _command_word(command, match.start()):
-                continue  # an operand: 'path' is literal in bash, sh and PowerShell
-        return ref
+        literal_operand = (
+            quotable
+            and "'" not in ref
+            and not _inside_quotes(command, match.start())
+            and not _command_word(command, match.start())
+        )
+        if not literal_operand:  # 'path' is literal in bash, sh and PowerShell
+            return ref
     return None
+
+
+def _inside_quotes(command: str, index: int) -> bool:
+    """Whether *index* sits inside quotes, where an outer shell layer may expand it."""
+    quote = ""
+    position = 0
+    while position < index:
+        char = command[position]
+        if char == "\\" and quote != "'":
+            position += 2
+            continue
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        position += 1
+    return bool(quote)
 
 
 def _command_word(command: str, start: int) -> bool:
@@ -267,8 +288,8 @@ def _command_word(command: str, start: int) -> bool:
     PowerShell evaluates a quoted program word as a string and runs nothing,
     while bash rejects ``& 'path'``: no single rendering runs in both (#5613).
     """
-    prefix = command[:start].rstrip()
-    return not prefix or prefix[-1] in ";|&\n("
+    prefix = re.sub(r"[ \t]+$", "", command[:start])
+    return not prefix or prefix[-1] in ";|&\r\n("
 
 
 def refused_hook_script(
