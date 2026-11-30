@@ -1392,6 +1392,14 @@ class GitCache:
             bare_dir, url, sha, env=env, partial=bare_dir.name.endswith(_PARTIAL_BARE_SUFFIX)
         )
 
+    def _record_move(self, repo_dir: Path, url: str, moved: str) -> None:
+        """Remember a verified same-origin move of *url*, this run and in *repo_dir*."""
+        self._moved[url] = moved
+        record = repo_dir / _MOVED_ORIGIN_FILE
+        if record.is_symlink() or (record.exists() and not record.is_file()):
+            record.unlink()
+        record.write_text(f"{url}\n{moved}", encoding="utf-8")
+
     def _recall_move(self, bare_dir: Path, url: str) -> None:
         """Remember a same-origin move an earlier run recorded in *bare_dir*."""
         moved = _recorded_move(bare_dir)
@@ -1411,8 +1419,7 @@ class GitCache:
         cloned = run_moved_once(clone, url, lambda moved: git_network_env(moved, env))
         if cloned == url:
             return
-        self._moved[url] = cloned
-        (staged / _MOVED_ORIGIN_FILE).write_text(f"{url}\n{cloned}", encoding="utf-8")
+        self._record_move(staged, url, cloned)
         run_git_text(
             [
                 get_git_executable(),
@@ -1482,7 +1489,7 @@ class GitCache:
             # without consulting any configured sibling remote.
             requested, (url, fetch_env) = url, tried[-1]
             if url != requested:
-                self._moved[requested] = url
+                self._record_move(bare_dir, requested, url)
             fallback_fetch_args = [git_exe, *_safe_git_args(), "--git-dir", str(bare_dir)]
             fallback_fetch_args += ["fetch", *filter_args]
             fallback_fetch_args += [url, *_FALLBACK_REFSPECS]
@@ -1496,7 +1503,7 @@ class GitCache:
             )
         else:
             if tried[-1][0] != url:
-                self._moved[url] = tried[-1][0]
+                self._record_move(bare_dir, url, tried[-1][0])
 
     def _bare_trusted(
         self, bare_dir: Path, *, url: str | None = None, env: dict[str, str] | None = None

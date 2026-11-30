@@ -167,6 +167,28 @@ def _logical_move(remote_url: str, contacted: str, target: str) -> str | None:
     )
 
 
+def _rewritten(url: str, env: Mapping[str, str], timeout: float) -> str | None:
+    """*url* after git's ``url.*.insteadOf`` rewrites under *env* (no network)."""
+    import os
+    from pathlib import Path
+
+    from apm_cli.utils.git_env import get_git_executable, run_git_text
+
+    git = get_git_executable()
+    try:
+        result = run_git_text(
+            [git, "ls-remote", "--get-url", url],
+            env=dict(env),
+            capture_output=True,
+            cwd=str(Path(git).resolve().parent) if os.path.isabs(git) else None,
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout.strip().rstrip("/") if result.returncode == 0 else None
+
+
 def _physical_move(target: str) -> str | None:
     """The repository URL of a same-origin ``info/refs`` *target*, without query."""
     parts = urlsplit(target)
@@ -233,9 +255,14 @@ def moved_on_credential_origin(
     contacted, target = move
     if _origin(target) != _origin(contacted) or urlsplit(target).username is not None:
         raise GitCredentialOriginError(_refusal(remote_url, target))
-    # The dependency's own URL form when the move maps onto it; otherwise the
-    # same-origin URL git was moved to (a rewrite prefix the move leaves).
-    return _logical_move(remote_url, contacted, target) or _physical_move(target)
+    # The dependency's own URL form when the move maps onto it (git's own URL
+    # rewrite takes it to the target); otherwise the same-origin URL git was moved to.
+    physical = _physical_move(target)
+    logical = _logical_move(remote_url, contacted, target)
+    if logical is not None and logical != physical:
+        if _rewritten(logical, env, timeout) != (physical or "").rstrip("/"):
+            logical = None
+    return logical or physical
 
 
 def run_on_credential_origin(
