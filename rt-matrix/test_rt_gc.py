@@ -241,3 +241,119 @@ def test_GC_reinstall_keeps_mappable_and_user_entries(tmp_path):
         msgs.append("user group re-serialized (not byte-identical)")
     msgs += _warning_shape(cp.stdout + cp.stderr, "Glob")
     assert not msgs, "; ".join(msgs) + "\n" + (cp.stdout + cp.stderr)[-1200:]
+
+
+# ---------------- QL 18:xx: a user-edited / user-authored hook file survives every path (#5590)
+
+def _apm(cwd, env, *args):
+    return subprocess.run([sys.executable, "-m", "apm_cli.cli", *args], cwd=cwd, env=env,
+                          capture_output=True, text=True, timeout=240)
+
+
+class _UW:
+    """Consumer project with an antigravity target; the hook package arrives by a dependency or a packed bundle."""
+
+    def __init__(self, tmp: Path, route: str):
+        self.iso = IsolatedApmEnvironment.create(tmp, base_env=dict(os.environ))
+        self.env = self.iso.subprocess_env(overrides={"NO_COLOR": "1", "COLUMNS": "400"})
+        for v in ("CI", "GITHUB_ACTIONS"):
+            self.env.pop(v, None)
+        self.route = route
+        self.pk = self.iso.package_root / "gcpkg"
+        self.proj = self.iso.work_root / "proj"
+        (self.proj / ".agents").mkdir(parents=True)
+        self.n = 0
+
+    def deploy(self, matchers):
+        if self.pk.exists():
+            import shutil
+            shutil.rmtree(self.pk)
+        _write_pkg(self.pk, matchers) if matchers else _write_nohook_pkg(self.pk)
+        if self.route == "dependency":
+            (self.proj / "apm.yml").write_text("name: p\nversion: 1.0.0\ntargets: [antigravity]\n"
+                                               f"dependencies:\n  apm:\n    - {json.dumps(str(self.pk))}\n")
+            return _apm(self.proj, self.env, "install", "--no-policy")
+        self.n += 1
+        prod = self.iso.work_root / f"producer{self.n}"
+        prod.mkdir()
+        (prod / "apm.yml").write_text("name: bundled\nversion: 1.0.%d\ntargets: [antigravity]\n" % self.n
+                                      + f"dependencies:\n  apm:\n    - {json.dumps(str(self.pk))}\n")
+        cp = _apm(prod, self.env, "install", "--no-policy")
+        if cp.returncode:
+            return cp
+        cp = _apm(prod, self.env, "pack", "--format", "apm", "--archive", "-o", str(prod / "dist"))
+        zips = sorted((prod / "dist").glob("*.zip")) if (prod / "dist").exists() else []
+        if cp.returncode or not zips:
+            pytest.skip("LIMITATION: could not pack a bundle: " + (cp.stdout + cp.stderr)[-300:])
+        if not (self.proj / "apm.yml").exists():
+            (self.proj / "apm.yml").write_text("name: p\nversion: 1.0.0\ntargets: [antigravity]\n")
+        return _apm(self.proj, self.env, "install", str(zips[0]), "--no-policy")
+
+    def uninstall(self):
+        if self.route == "dependency":
+            return _apm(self.proj, self.env, "uninstall", str(self.pk))
+        return _apm(self.proj, self.env, "uninstall", "bundled")
+
+
+def _write_nohook_pkg(pk: Path) -> None:
+    (pk / ".apm/skills/s").mkdir(parents=True, exist_ok=True)
+    (pk / "apm.yml").write_text("name: gcpkg\nversion: 2.0.0\n")
+    (pk / ".apm/skills/s/SKILL.md").write_text("---\nname: s\ndescription: s\n---\nb\n")
+
+
+FMT = {"lf": lambda t: t.encode(), "crlf": lambda t: t.replace("\n", "\r\n").encode(),
+       "bom": lambda t: b"\xef\xbb\xbf" + t.encode()}
+PATHS = {"reinstall_same": {"Bash": "ok_bash"}, "drop_hooks": None, "all_refused": {"Glob": "bad_glob"},
+         "partly_refused": {"Bash": "ok_bash", "Glob": "bad_glob"}, "uninstall": "UNINSTALL"}
+USER_GROUP = {"PreToolUse": [{"matcher": "run_command", "hooks": [{"type": "command", "command": "echo user"}]}]}
+
+
+@pytest.mark.parametrize("fmt", ["lf", "crlf", "bom"])
+@pytest.mark.parametrize("path", list(PATHS))
+@pytest.mark.parametrize("kind", ["edited_script", "user_group_in_hooks_json"])
+@pytest.mark.parametrize("route", ["dependency", "bundle_zip"])
+def test_GC_user_edited_file_survives(tmp_path, route, kind, path, fmt):
+    if kind == "edited_script" and fmt == "bom":
+        pytest.skip("not a script variant")
+    w = _UW(tmp_path / "w", route)
+    cp = w.deploy({"Bash": "ok_bash"})
+    assert cp.returncode == 0, (cp.stdout + cp.stderr)[-800:]
+    hooks = w.proj / ".agents/hooks.json"
+    scripts = sorted(w.proj.glob(".agents/hooks/**/ok_bash.py"))
+    if kind == "edited_script":
+        if not scripts:
+            pytest.skip("LIMITATION: no deployed script found")
+        target = scripts[0]
+        user = FMT[fmt]("#!/usr/bin/env python3\n# edited by the user\nprint('mine')\n")
+        target.write_bytes(user)
+    else:
+        target = hooks
+        doc = json.loads(hooks.read_text(encoding="utf-8-sig")) if hooks.exists() else {}
+        doc["mine"] = USER_GROUP
+        target.write_bytes(FMT[fmt](json.dumps(doc, indent=1) + "\n"))
+        user = target.read_bytes()
+    nxt = PATHS[path]
+    cp = w.uninstall() if nxt == "UNINSTALL" else w.deploy(nxt)
+    after = target.read_bytes() if target.exists() else None
+    print("EVIDENCE " + json.dumps({"cell": f"GCuser-{route}-{kind}-{path}-{fmt}", "exit": cp.returncode,
+          "exists": after is not None, "byte_identical": after == user,
+          "warn": [ln[:160] for ln in (cp.stdout + cp.stderr).splitlines() if "[!]" in ln or "[x]" in ln][:3]}))
+    msgs = []
+    if after is None:
+        msgs.append("user file DELETED")
+    elif kind == "edited_script":
+        if after != user:
+            msgs.append("edited script bytes changed")
+    else:
+        try:
+            got = json.loads(after.decode("utf-8-sig"))
+        except Exception as e:  # noqa: BLE001
+            got = None
+            msgs.append(f"hooks.json no longer valid JSON: {e}")
+        if got is not None and got.get("mine") != USER_GROUP:
+            msgs.append(f"user group changed: {got.get('mine')}")
+        if got is not None and "bad_glob" in after.decode("utf-8-sig"):
+            msgs.append("unmappable entry deployed")
+        if path == "reinstall_same" and after != user:
+            msgs.append("no-op reinstall rewrote the user's hooks.json bytes")
+    assert not msgs, "; ".join(msgs) + "\n" + (cp.stdout + cp.stderr)[-1000:]
