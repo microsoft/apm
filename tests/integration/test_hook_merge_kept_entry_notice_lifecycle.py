@@ -4,8 +4,8 @@ PROMISE: P-LAW-ownership.preserve_unowned + P-LAW-outcome.status_matches_state -
 when ``apm-hooks.json`` is missing or unreadable, or the user edited the
 package's merged entry, a reinstall or update cannot prove the earlier entry
 is APM's. It keeps the entry, names it once with a ``[!]`` line naming the
-config file and the entry (never a raw logger WARNING), commits the rest and
-exits 1 (R132). Rerunning the same operation changes no bytes and names it
+config file and the entry (never a raw logger WARNING) and commits the rest;
+the exit code is unchanged (R132r). Rerunning the same operation changes no bytes and names it
 once again (R106-3a I2). As on the drop path (R94 S4), only an entry running
 the package's former script is named: a user's own entry or a sibling
 package's in the same slot is not (source: #5642 apm-scope:v1 record).
@@ -74,7 +74,7 @@ def _text(result) -> str:
 
 def _assert_kept_named_once(result, cell: _Scoped) -> str:
     text = _text(result)
-    assert result.returncode == 1, text  # R132: a kept item exits 1, the rest commits
+    assert result.returncode == 0, text  # R132r: a housekeeping keep never changes the exit
     assert text.count(f"Kept a hook entry in {cell.shown} {_SUBJECT}") == 1, text
     assert _UNATTRIBUTED not in text, text
     assert "WARNING" not in text and "Failed to read sidecar" not in text, text
@@ -129,7 +129,7 @@ def test_unattributed_entries_are_named_once_per_config(
     result = _run(cell, op)
 
     text = _text(result)
-    assert result.returncode == 1, text  # R132
+    assert result.returncode == 0, text  # R132r
     assert text.count(f"{_UNATTRIBUTED} {cell.shown}") == 1, text
     assert "cannot prove which hook entries it wrote there; all are kept" in text, text
     assert "Kept a hook entry" not in text and "WARNING" not in text, text
