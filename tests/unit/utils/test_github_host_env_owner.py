@@ -1,0 +1,264 @@
+"""#5585 / #5592: GITHUB_HOST and GITHUB_URL are normalised once, and garbage fails closed.
+
+One owner, ``utils.github_host.configured_github_host``, turns GITHUB_HOST into a
+bare lowercase host (scheme, trailing slash and dot stripped). Every reader agrees
+with it, an unusable value raises without echoing it and is never replaced by
+github.com, and a port is rejected. The release check derives its API base through
+``core.host_providers`` (#5592).
+"""
+
+from __future__ import annotations
+
+import os
+from unittest.mock import patch
+
+import pytest
+
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.promise(
+        "P-LAW-config.host_env_normalised_once",
+        "P-LAW-auth.credentials_isolated",
+    ),
+]
+
+_SCOPE_FORMS = ["https://acme.ghe.com", "HTTPS://ACME.GHE.COM/", "acme.ghe.com.", "acme.ghe.com"]
+_GARBAGE = [
+    "https://user:secret@ghes.example.com",
+    "https://ghes.example.com/path",
+    "https://ghes.example.com/?token=secret",
+    "ftp://ghes.example.com",
+    "https://",
+    "not a host",
+    "ghes.example.com:",
+    "ghes.example.com:0",
+    "ghes.example.com:99999",
+]
+
+
+@pytest.mark.parametrize("value", _SCOPE_FORMS)
+def test_unqualified_dependency_parses_to_the_bare_host(value: str) -> None:
+    from apm_cli.models.apm_package import DependencyReference
+    from apm_cli.utils.github_host import configured_github_host, default_host
+
+    with patch.dict(os.environ, {"GITHUB_HOST": value}, clear=True):
+        assert configured_github_host() == "acme.ghe.com"
+        assert default_host() == "acme.ghe.com"
+        assert DependencyReference.parse("owner/repo").host == "acme.ghe.com"
+
+
+@pytest.mark.parametrize(
+    "value", ["https://ghes.example.com", "GHES.example.com.", "ghes.example.com"]
+)
+def test_every_reader_agrees_on_a_ghes_host(value: str) -> None:
+    """N1: parsing, credential class and strict-mode host all see the same bare host."""
+    from apm_cli.core.auth import AuthResolver
+    from apm_cli.utils.github_host import is_github_hostname, strict_credential_host
+
+    with patch.dict(os.environ, {"GITHUB_HOST": value}, clear=True):
+        assert AuthResolver.classify_host("ghes.example.com").kind == "ghes"
+        assert is_github_hostname("ghes.example.com")
+        assert strict_credential_host() == "ghes.example.com"
+        assert AuthResolver.classify_host("github.com").kind == "github"
+
+
+@pytest.mark.parametrize("value", _GARBAGE)
+def test_unusable_github_host_fails_closed_without_echoing_it(value: str) -> None:
+    """B1/B2: already-broken input raises, never falls back to github.com or echoes the value."""
+    from apm_cli.models.apm_package import DependencyReference
+    from apm_cli.utils.github_host import InvalidGitHubHostError, default_host
+
+    with patch.dict(os.environ, {"GITHUB_HOST": value}, clear=True):
+        with pytest.raises(InvalidGitHubHostError) as error:
+            default_host()
+        with pytest.raises(ValueError) as parsed:
+            DependencyReference.parse("owner/repo")
+    for message in (str(error.value), str(parsed.value)):
+        assert "secret" not in message
+        assert "export GITHUB_HOST=https" not in message
+        assert "GITHUB_HOST takes a host name" in message
+
+
+@pytest.mark.parametrize(
+    ("value", "host"),
+    [
+        ("ghes.example.com:8443", "ghes.example.com:8443"),
+        ("GHES.example.com:8443/", "ghes.example.com:8443"),
+        ("https://ghes.example.com:8443", "ghes.example.com:8443"),
+        ("localhost", "localhost"),
+        ("ghes_x.corp", "ghes_x.corp"),
+        ("10.0.0.5:8443", "10.0.0.5:8443"),
+    ],
+)
+def test_host_shapes_that_resolved_in_v0_39_2_still_resolve(value: str, host: str) -> None:
+    """Regent port ruling: a host:port keeps its port and its v0.39.2 credential class."""
+    from apm_cli.core.auth import AuthResolver
+    from apm_cli.models.apm_package import DependencyReference
+
+    env = {"GITHUB_HOST": value, "GITHUB_APM_PAT": "tok-port-5585"}
+    with patch.dict(os.environ, env, clear=True):
+        dependency = DependencyReference.parse("owner/repo")
+        assert dependency.host == host
+        assert dependency.to_github_url() == f"https://{host}/owner/repo"
+        assert AuthResolver.classify_host(host).kind == "generic"
+        assert AuthResolver().resolve(host).token is None
+
+
+def test_invalid_host_error_hint_never_suggests_a_scheme() -> None:
+    from apm_cli.utils.github_host import unsupported_host_error
+
+    with patch.dict(os.environ, {"GITHUB_HOST": "https://user:secret@x"}, clear=True):
+        message = unsupported_host_error("https")
+    assert "secret" not in message
+
+
+def test_host_free_reads_do_not_need_a_valid_github_host() -> None:
+    """B3: importing the CLI and reading the version never resolves GITHUB_HOST."""
+    with patch.dict(os.environ, {"GITHUB_HOST": "https://user:secret@x:1"}, clear=True):
+        import apm_cli.cli  # noqa: F401
+        from apm_cli.version import get_version
+
+        assert get_version()
+
+
+@pytest.mark.parametrize(
+    ("github_url", "expected"),
+    [
+        ("https://acme.ghe.com.", "https://api.acme.ghe.com/repos/acme/apm/releases/latest"),
+        ("https://acme.ghe.com/", "https://api.acme.ghe.com/repos/acme/apm/releases/latest"),
+        ("HTTPS://ACME.GHE.COM", "https://api.acme.ghe.com/repos/acme/apm/releases/latest"),
+        ("https://github.com", "https://api.github.com/repos/acme/apm/releases/latest"),
+        ("https://github.com/", "https://api.github.com/repos/acme/apm/releases/latest"),
+        (
+            "https://ghes.example.com/",
+            "https://ghes.example.com/api/v3/repos/acme/apm/releases/latest",
+        ),
+        (
+            "https://ghes.example.com:8443",
+            "https://ghes.example.com:8443/api/v3/repos/acme/apm/releases/latest",
+        ),
+    ],
+)
+def test_release_check_url_derives_from_the_host_owner(github_url: str, expected: str) -> None:
+    """#5592: no path builds <host>./api/v3; GHE.com goes to api.<sub>."""
+    from apm_cli.utils.version_checker import _build_releases_api_url
+
+    assert _build_releases_api_url(github_url, "acme/apm") == expected
+
+
+@pytest.mark.parametrize("github_url", ["https://acme.ghe.com.", "HTTPS://ACME.GHE.COM./"])
+def test_release_check_token_follows_the_normalised_host(github_url: str) -> None:
+    """#5592: a dotted GITHUB_URL keeps its token, presented only to the tenant API host."""
+    import requests
+
+    from apm_cli.utils import version_checker
+
+    token = "tok-release-5592"
+    calls: list[tuple[str, str | None]] = []
+
+    def get(url, **kwargs):
+        calls.append((url, dict(kwargs.get("headers") or {}).get("Authorization")))
+        resp = requests.Response()
+        resp.status_code = 200
+        resp.url = url
+        resp._content = b'{"tag_name": "v9.9.9"}'
+        resp.headers["Content-Type"] = "application/json"
+        return resp
+
+    env = {"GITHUB_URL": github_url, "APM_REPO": "acme/apm", "GITHUB_APM_PAT": token}
+    with patch.dict(os.environ, env, clear=True), patch("requests.get", side_effect=get):
+        version_checker._reset_version_check_auth_resolver_for_tests()
+        latest = version_checker.get_latest_version_from_github()
+        version_checker._reset_version_check_auth_resolver_for_tests()
+
+    assert latest == "9.9.9"
+    assert calls == [("https://api.acme.ghe.com/repos/acme/apm/releases/latest", f"token {token}")]
+
+
+@pytest.mark.parametrize(
+    ("written", "canonical"),
+    [
+        ("GitHub.com/owner/repo", "github.com/owner/repo"),
+        ("acme.ghe.com./owner/repo", "acme.ghe.com/owner/repo"),
+        ("ACME.GHE.COM/owner/repo/skills/x#v1", "acme.ghe.com/owner/repo/skills/x#v1"),
+    ],
+)
+def test_dependency_host_case_and_dot_parse_to_one_identity(written: str, canonical: str) -> None:
+    """#5608: one lock key, one auth host and one dedupe entry per host."""
+    from apm_cli.core.auth import AuthResolver
+    from apm_cli.models.apm_package import DependencyReference
+
+    with patch.dict(os.environ, {}, clear=True):
+        first = DependencyReference.parse(written)
+        second = DependencyReference.parse(canonical)
+        assert first.host == second.host == canonical.split("/", 1)[0]
+        assert first.get_unique_key() == second.get_unique_key()
+        assert len({first.get_unique_key(), second.get_unique_key()}) == 1
+        assert AuthResolver.classify_host(first.host) == AuthResolver.classify_host(second.host)
+
+
+@pytest.mark.parametrize(
+    ("github_url", "normalised"),
+    [
+        ("https://github.com.", "https://github.com"),
+        ("HTTPS://GitHub.com/", "https://github.com"),
+        ("https://acme.ghe.com./", "https://acme.ghe.com"),
+        ("https://GHES.example.com:8443/prefix/", "https://ghes.example.com:8443/prefix"),
+        ("https://user:secret@ghes.example.com", "https://ghes.example.com"),
+    ],
+)
+def test_every_github_url_reader_sees_the_normalised_url(github_url: str, normalised: str) -> None:
+    """#5592: version check, self-update and the no-direct gate read one GITHUB_URL."""
+    from apm_cli.bootstrap_mirror import is_public_github_url
+    from apm_cli.commands.self_update import _get_update_installer_url
+    from apm_cli.core.host_providers import configured_github_url
+    from apm_cli.utils.version_checker import _get_air_gap_github_url
+
+    with patch.dict(os.environ, {"GITHUB_URL": github_url, "APM_REPO": "acme/apm"}, clear=True):
+        assert configured_github_url() == normalised
+        assert _get_air_gap_github_url() == normalised
+        assert is_public_github_url(github_url) is (normalised == "https://github.com")
+        installer = _get_update_installer_url(None)
+    if normalised == "https://github.com":
+        assert installer.startswith("https://aka.ms/")
+    else:
+        assert installer.startswith(f"{normalised}/acme/apm/raw/")
+        assert "secret" not in installer
+
+
+@pytest.mark.parametrize("strict", ["", "1"])
+def test_host_port_credential_routing_matches_v0_39_2(strict: str) -> None:
+    """Port parity: with GITHUB_HOST=host:port the env token reaches the same hosts as v0.39.2.
+
+    v0.39.2 classified ``ghes.example.com`` as generic when GITHUB_HOST carried a
+    port, so the env token reached no GHES origin, and strict mode withheld it
+    from github.com and *.ghe.com. Both hold unchanged.
+    """
+    from apm_cli.core.auth import AuthResolver
+    from apm_cli.models.apm_package import DependencyReference
+
+    env = {
+        "GITHUB_HOST": "ghes.example.com:8443",
+        "GITHUB_APM_PAT": "tok-port-parity",
+        "APM_STRICT_HOST_CREDENTIALS": strict,
+    }
+    with patch.dict(os.environ, env, clear=True):
+        dependency = DependencyReference.parse("acme/repo")
+        resolver = AuthResolver(allow_external_fallback=False)
+        reached = {
+            f"{host}:{port}": resolver.resolve(host, port=port).token is not None
+            for host, port in (
+                (dependency.host, dependency.port),
+                ("ghes.example.com", 8443),
+                ("ghes.example.com", None),
+                ("github.com", None),
+                ("acme.ghe.com", None),
+            )
+        }
+    assert reached == {
+        "ghes.example.com:8443:None": False,
+        "ghes.example.com:8443": False,
+        "ghes.example.com:None": False,
+        "github.com:None": not strict,
+        "acme.ghe.com:None": not strict,
+    }
