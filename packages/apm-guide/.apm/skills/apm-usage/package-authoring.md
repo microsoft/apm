@@ -328,8 +328,8 @@ quotes, add a relative path, or keep the path inside the package. Then run
 `apm install` again.
 
 A hook entry whose script resolves outside the package (`../`, a link out, or
-an absolute or drive-letter script, in any `&&`, `||`, `;`, `|` or newline
-segment) is not deployed to any target; install warns and deploys the
+an absolute, drive-letter or `~/` script, in any `&&`, `||`, `;`, `|`, newline,
+`$(...)` or backtick segment) is not deployed to any target; install warns and deploys the
 package's other entries. Interpreter operands (`python3 /opt/x.py`) and script
 files run directly (`/opt/x.sh`) count; `/usr/bin/env` and other arguments do
 not.

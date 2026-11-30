@@ -14,6 +14,8 @@ DEPLOYED=none|hooks UPDATE=package-content-changed
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -218,3 +220,45 @@ def test_an_escaping_entry_an_earlier_release_deployed_is_retired_and_named(
         assert "escape.py" not in text, (name, text)
         assert "ok.py" in text, (name, text)
     assert f"{_WARNING} 'p': {_PARENT} (PreToolUse entry not deployed)" in _output(result)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_a_script_linked_out_of_the_package_is_never_written_raw(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A git package whose hook script is a link out of the package fails closed."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    outside = write(tmp_path / "outside" / "linked.py", "print('outside')\n")
+
+    def author(root: Path, name: str) -> None:
+        link = "${CLAUDE_PLUGIN_ROOT}/hooks/linked.py"
+        _package(root, {"PreToolUse": [_hook(link), _hook(_OK)]})
+        os.symlink(outside, root / "hooks" / "linked.py")
+
+    spec = world.publish("p", author)
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [spec]},
+            "executables": {"allow": {spec: {"hooks": True}}},
+        },
+        world.project / "apm.yml",
+    )
+    (world.project / ".claude").mkdir()
+
+    result = world.apm("install", expect=None)
+
+    settings = world.project / ".claude" / "settings.json"
+    text = settings.read_text("utf-8") if settings.exists() else ""
+    assert "linked.py" not in text, text
+    copied = sorted(p.as_posix() for p in (world.project / ".claude").rglob("linked.py"))
+    assert copied == [], copied
+    output = _output(result) + " " + " ".join(result.stderr.split())
+    if result.returncode == 0:
+        assert "ok.py" in text, text
+        assert output.count(_WARNING) == 1, output
+        assert "${CLAUDE_PLUGIN_ROOT}/hooks/linked.py (PreToolUse entry not deployed)" in output
+    else:
+        assert "linked.py" in output, output
