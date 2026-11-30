@@ -89,12 +89,14 @@ def reconcile_dropped_targets(
             user_scope=target_user_scope(scoped),
             shared=other_scope_owner(scoped, json_path, user_scope=target_user_scope(scoped)),
         )
+        # A parse refusal is reported once, as an install error (#5596).
         refused = len(stats.get("refusals", [])) > refused_before
-        if stats["errors"] > errors_before and not refused:
-            _rich_warning(
-                f"Hook config {json_path} is unreadable or malformed; left "
-                f"unmodified. {HOOK_CONFIG_UNREADABLE.sentence()}"
-            )
+        if stats["errors"] > errors_before:
+            if not refused:
+                _rich_warning(
+                    f"Hook config {json_path} is unreadable or malformed; left "
+                    f"unmodified. {HOOK_CONFIG_UNREADABLE.sentence()}"
+                )
             _hi._log.warning(
                 "Dropped-target hook config %s is unreadable/malformed; "
                 "left unmodified for manual review.",

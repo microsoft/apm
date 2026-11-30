@@ -125,10 +125,25 @@ def test_merge_refuses_an_unparseable_hook_config_by_name(
     result = world.apm("install", expect=None)
 
     _assert_refused(result, _HOOK_CONFIGS[target], position, before, world)
-    # The printed remedy: fix the file (here: restore what the target accepts), then rerun.
-    config.write_text(deployed, encoding="utf-8")
+    # The printed remedy: fix the file, keeping the user's own content, then rerun.
+    fixed, user_marker = _with_user_content(json.loads(deployed), target)
+    config.write_text(json.dumps(fixed, indent=2) + "\n", encoding="utf-8")
     world.apm("install")
-    assert "echo h" in config.read_text(encoding="utf-8")
+    rerun = config.read_text(encoding="utf-8")
+    assert "echo h" in rerun and user_marker in rerun, rerun
+
+
+def _with_user_content(document: dict, target: str) -> tuple[dict, str]:
+    """The deployed document plus user-owned content the target accepts, and its marker."""
+    if target == "cursor":
+        # Cursor's hooks.json allows no foreign top-level key: the user owns a hook entry.
+        hooks = document["hooks"]
+        event = sorted(hooks)[0]
+        user_entry = json.loads(json.dumps(hooks[event][0]).replace("echo h", "echo user-own"))
+        user_entry.pop("_apm_source", None)
+        hooks[event].append(user_entry)
+        return document, "echo user-own"
+    return {**document, "model": "opus"}, '"model": "opus"'
 
 
 def test_merge_keeps_a_bom_and_the_user_keys(tmp_path: Path, apm_binary_path: Path) -> None:

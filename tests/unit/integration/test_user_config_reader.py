@@ -95,17 +95,19 @@ def test_a_non_object_root_is_refused_only_when_an_object_is_required() -> None:
     )
 
 
-def test_bom_user_mcp_config_feeds_collision_detection(tmp_path: Path) -> None:
+def test_bom_user_mcp_config_feeds_collision_detection(tmp_path: Path, monkeypatch) -> None:
     """A BOM-prefixed Copilot user config still lists its servers for collision checks."""
-    from unittest.mock import patch
-
     from apm_cli.adapters.client.copilot import CopilotClientAdapter
     from apm_cli.core.conflict_detector import MCPConflictDetector
 
-    config = tmp_path / "mcp-config.json"
+    monkeypatch.delenv("COPILOT_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    config = tmp_path / ".copilot" / "mcp-config.json"
+    config.parent.mkdir()
     config.write_text(UTF8_BOM + '{"mcpServers": {"apm-srv": {"command": "mine"}}}', "utf-8")
     adapter = CopilotClientAdapter(project_root=tmp_path, user_scope=True)
-    with patch.object(CopilotClientAdapter, "get_config_path", return_value=str(config)):
-        existing = MCPConflictDetector(adapter).get_existing_server_configs()
+    assert Path(adapter.get_config_path()) == config
+
+    existing = MCPConflictDetector(adapter).get_existing_server_configs()
 
     assert existing == {"apm-srv": {"command": "mine"}}
