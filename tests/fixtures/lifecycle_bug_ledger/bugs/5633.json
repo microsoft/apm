@@ -1,0 +1,20 @@
+{
+  "issue": 5633,
+  "summary": "After a recreated home directory, a user-scope MCP write receipt that records entries in more than one COPILOT_HOME profile was refused even when every entry was unchanged; each profile's entries are now re-verified by hash from their own config, and any changed item in any profile keeps the named refusal.",
+  "failure_modes": [
+    "ownership",
+    "outcome",
+    "transaction"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_recreated_home_receipts.py::test_recreated_home_with_two_untouched_profiles_keeps_working",
+    "tests/lifecycle/scenarios/test_recreated_home_receipts.py::test_recreated_home_with_an_edited_file_in_either_profile_is_refused",
+    "tests/unit/install/test_mcp_write_receipts.py::test_a_recreated_root_rebinds_evidence_every_profile_proves",
+    "tests/unit/install/test_mcp_write_receipts.py::test_a_recreated_root_without_entry_proof_is_refused_not_set_aside"
+  ]
+}

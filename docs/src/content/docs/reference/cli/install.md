@@ -323,7 +323,8 @@ still cleans up its managed files, subject to the usual user-edit protections.
   recorded creation time must still match. A recreated root (another inode,
   for example a container from a rebuilt image) keeps its receipt only when
   every file the receipt records is still a regular file under the root with
-  the recorded bytes; otherwise it is rejected, naming the receipt.
+  the recorded bytes, and every MCP entry it records still matches, in each
+  `COPILOT_HOME` profile it spans; otherwise it is rejected, naming the receipt.
   In containers, persist the home directory together with `~/.apm` and
   `~/.apm-local`, or remove the receipt the error names and rerun.
   Configured external skill roots use the same ownership and receipt checks.

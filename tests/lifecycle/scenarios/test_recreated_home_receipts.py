@@ -13,6 +13,10 @@ aside and copied back, which gives it a new inode with identical bytes. A
 device-only change cannot be induced on a real filesystem here; the pipeline
 component cell in tests/unit/install/test_pipeline_ownership_snapshot.py
 drives it through the root-stat seam.
+
+CELL: SCOPE=user OP=install -g after HOME is recreated, with one receipt and
+one MCP evidence file spanning two COPILOT_HOME profiles under HOME (#5633)
+x {untouched, one recorded file edited in either profile}.
 """
 
 from __future__ import annotations
@@ -229,3 +233,79 @@ def test_recreated_home_with_an_edited_mcp_entry_is_refused(lifecycle_world) -> 
     assert f"MCP installation incomplete: {_SERVER}" in _out(refused)
     assert _tree(world.home) == state
     assert evidence.is_file()
+
+
+# -- Two COPILOT_HOME profiles in one receipt (#5633) ----------------------------
+
+
+def _two_profiles(world) -> tuple[dict[str, Path], Path, Path]:
+    """Deploy a skill and an MCP server into profiles a then b; return them and the evidence."""
+    use_policy(world, "allow")
+    profiles = {name: world.home / f"copilot-{name}" for name in ("a", "b")}
+    for home in profiles.values():
+        home.mkdir()
+    package = LocalPackageFactory(world.root / "owned").create(
+        "o-mcp", version="1.0.0", mcp_dependencies=[_DECLARATION]
+    )
+    world.env["COPILOT_HOME"] = str(profiles["a"])
+    for args in (
+        ["install", world.packages["p-skill:git"].spec, "--target", "copilot"],
+        ["install", str(package.root), "--target", "copilot"],
+        ["approve", str(package.root)],
+        ["install", "--target", "copilot"],
+    ):
+        step = driver.run(world, args, scope="user")
+        assert step.returncode == 0, _out(step)
+    world.env["COPILOT_HOME"] = str(profiles["b"])
+    deployed = _install(world)
+    assert deployed.returncode == 0, _out(deployed)
+    receipt = _receipt(world)
+    (evidence,) = world.apm_home.glob("deployment-receipts/mcp/*.json")
+    configs = {w["config"] for w in json.loads(evidence.read_text("utf-8"))["writes"]}
+    assert configs == {(home / "mcp-config.json").as_posix() for home in profiles.values()}
+    return profiles, receipt, evidence
+
+
+def _in_profile(receipt: Path, profile: Path) -> list[Path]:
+    destinations = json.loads(receipt.read_text("utf-8"))["destinations"].values()
+    return [Path(p) for p in destinations if Path(p).resolve().is_relative_to(profile.resolve())]
+
+
+def test_recreated_home_with_two_untouched_profiles_keeps_working(lifecycle_world) -> None:
+    """Every recorded file and MCP entry, in both profiles, unchanged: install -g rebinds."""
+    world = lifecycle_world
+    profiles, receipt, evidence = _two_profiles(world)
+    assert all(_in_profile(receipt, home) for home in profiles.values()), "both profiles recorded"
+    state = {name: _tree(home) for name, home in profiles.items()}
+    _recreate_home(world)
+
+    again = _install(world)
+
+    assert again.returncode == 0, _out(again)
+    assert "appears to have been recreated" not in _out(again)
+    assert "Set aside MCP write evidence" not in _out(again)
+    inode = world.home.stat().st_ino
+    assert json.loads(receipt.read_text("utf-8"))["root_identity"][1] == inode
+    assert json.loads(evidence.read_text("utf-8"))["root_identity"][1] == inode
+    assert {name: _tree(home) for name, home in profiles.items()} == state
+
+
+@pytest.mark.parametrize("profile", ["a", "b"])
+def test_recreated_home_with_an_edited_file_in_either_profile_is_refused(
+    lifecycle_world, profile
+) -> None:
+    """One recorded file edited in either profile: exit 1 naming the receipt, HOME unchanged."""
+    world = lifecycle_world
+    profiles, receipt, _ = _two_profiles(world)
+    _recreate_home(world)
+    edited = _in_profile(receipt, profiles[profile])[0]
+    edited.write_bytes(edited.read_bytes() + b"\nlocal edit\n")
+    state = _tree(world.home)
+
+    refused = _install(world)
+
+    assert refused.returncode == 1, _out(refused)
+    assert str(receipt) in _out(refused)
+    assert "appears to have been recreated" in _out(refused)
+    assert "run 'apm install -g' to write new receipts for this root" in _out(refused)
+    assert _tree(world.home) == state

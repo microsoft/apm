@@ -185,6 +185,7 @@ class McpWriteReceipts:
         self._dirty = False
         self._clients: dict[str, Any] = {}
         self._entries: dict[str, dict[str, Any] | None] = {}
+        self._profiles: dict[tuple[str, str], dict[str, Any] | None] = {}
 
     @classmethod
     def open(cls, project_root: Path, *, user_scope: bool) -> McpWriteReceipts:
@@ -356,14 +357,38 @@ class McpWriteReceipts:
             and self._fingerprint(write.runtime, write.key or "") == write.content_hash
         )
 
+    def _proven_in_profile(self, write: McpWrite) -> bool:
+        """Whether *write*'s entry in its recorded config, selected or not, is APM's (#5633).
+
+        A record of another profile (for example another ``COPILOT_HOME``) is
+        read from its own config, once per file, with the runtime adapter's
+        entry extraction and fingerprint. Proof only: writes and cleanup stay
+        restricted to the selected profile.
+        """
+        if self._selected(write):
+            return self.proven(write)
+        from apm_cli.install.mcp.ownership import mcp_native_hash
+
+        client = self._client(write.runtime)
+        ident = (write.runtime, write.config or "")
+        if ident not in self._profiles:
+            self._profiles[ident] = _profile_entries(client, Path(ident[1]))
+        native = (self._profiles[ident] or {}).get(write.key or "")
+        return (
+            client is not None
+            and isinstance(native, dict)
+            and mcp_native_hash(client.managed_server_config(native)) == write.content_hash
+        )
+
     def _recreated_root_proven(self, data: Any) -> bool:
         """Whether every recorded entry proves this installation's recreated root (#5611).
 
         Only an inode change of the same root path, scope and installation
         identity (checked by ``binds`` first) qualifies. Every record must be
         usable, its config a singly linked regular file under the root with no
-        linked component, and its entry still exactly what APM wrote. Nothing
-        recorded proves nothing. Later writes keep their per-entry checks.
+        linked component, and its entry, in every profile it records, still
+        exactly what APM wrote (#5633). Nothing recorded proves nothing. Later
+        writes keep their per-entry checks.
         """
         from apm_cli.core import deployment_ledger
         from apm_cli.core.receipt_root import memoized_proof, proof_file_ok
@@ -379,7 +404,7 @@ class McpWriteReceipts:
             return bool(writes) and all(
                 write.usable
                 and proof_file_ok(session.root, Path(write.config or ""))
-                and self.proven(write)
+                and self._proven_in_profile(write)
                 for write in writes
             )
 
@@ -794,6 +819,39 @@ def _unbound(session: Any, data: Any, path: Path) -> ValueError:
     if isinstance(error, RecreatedRootError):
         return error
     return ValueError("it belongs to another checkout or installation")
+
+
+class _ProfileConfig:
+    """A parsed config of another profile, shaped as the adapter reads it (#5633)."""
+
+    def __init__(self, data: Any, key: str) -> None:
+        self.data, self.mcp_servers_key = data, key
+
+    def get_current_config(self) -> Any:
+        return self.data
+
+
+def _profile_entries(client: Any, config: Path) -> dict[str, Any] | None:
+    """The native MCP entries of *config*, another profile's file; None when unreadable."""
+    from apm_cli.core.conflict_detector import MCPConflictDetector
+
+    key = getattr(client, "mcp_servers_key", None) if client is not None else None
+    if not key:
+        return None
+    try:
+        text = config.read_bytes().decode("utf-8")
+        if config.suffix == ".toml":
+            import tomlkit
+
+            data: Any = tomlkit.parse(text)
+        else:
+            data = json.loads(text)
+        if not isinstance(data, dict):
+            return None
+        return dict(MCPConflictDetector(_ProfileConfig(data, key)).get_existing_server_configs())
+    except Exception:
+        _log.debug("Unreadable MCP config of another profile: %s", config, exc_info=True)
+        return None
 
 
 def _parse_writes(data: Any) -> list[McpWrite]:

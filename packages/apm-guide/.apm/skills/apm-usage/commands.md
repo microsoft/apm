@@ -99,8 +99,8 @@ share them. The identity lives in the project root, or your home for `--global`;
 configured external skill roots retain the same ownership and receipt checks.
 On Linux and macOS a receipt survives a reboot or remount that changes only the
 root's device number. A recreated root (another inode) keeps its receipt only
-when every recorded file still holds the recorded bytes; otherwise it is
-rejected, naming the receipt. In containers, persist the home directory together
+when every recorded file and MCP entry, in every `COPILOT_HOME` profile it
+spans, still holds the recorded bytes; otherwise it is rejected, naming the receipt. In containers, persist the home directory together
 with `~/.apm` and `~/.apm-local`, or remove the receipt the error names and rerun.
 Switching targets that share a skill path refreshes valid same-writer evidence
 through a guarded copy, not by adopting existing files.

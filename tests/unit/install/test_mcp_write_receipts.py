@@ -899,7 +899,40 @@ def test_a_recreated_root_rebinds_evidence_its_entries_prove(
     assert _servers(project) == {SERVER: ENTRY}
 
 
-@pytest.mark.parametrize("change", ["edited", "removed", "no-writes", "two-profiles"])
+def _record_other_profile(project: Path, evidence: Path, entry: dict = ENTRY) -> Path:
+    """Record the entry for a second profile's config too, holding *entry* (#5633)."""
+    other = project / "profile-b" / ".mcp.json"
+    other.parent.mkdir()
+    other.write_text(json.dumps({"mcpServers": {SERVER: entry}}, indent=2) + "\n")
+    data = json.loads(evidence.read_text())
+    data["writes"].append({**data["writes"][0], "config": other.absolute().as_posix()})
+    evidence.write_text(json.dumps(data))
+    return other
+
+
+def test_a_recreated_root_rebinds_evidence_every_profile_proves(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5633: entries recorded for two profiles, both untouched, rebind; nothing is rewritten."""
+    _install_write(project, _Logger())
+    path = McpWriteReceipts.open(project, user_scope=False).path
+    other = _record_other_profile(project, path)
+    recorded = json.loads(path.read_text())
+    entries = {config: config.read_bytes() for config in (_config(project), other)}
+    _recreate_root(monkeypatch, project)
+
+    store = McpWriteReceipts.open_for_install(project, user_scope=False, logger=_Logger())
+    store.save()
+
+    rebound = json.loads(path.read_text())
+    assert rebound["root_identity"][1] == recorded["root_identity"][1] + 1
+    assert sorted(w["config"] for w in rebound["writes"]) == sorted(
+        w["config"] for w in recorded["writes"]
+    )
+    assert {config: config.read_bytes() for config in entries} == entries
+
+
+@pytest.mark.parametrize("change", ["edited", "removed", "no-writes", "other-profile-edited"])
 def test_a_recreated_root_without_entry_proof_is_refused_not_set_aside(
     project: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -911,14 +944,9 @@ def test_a_recreated_root_without_entry_proof_is_refused_not_set_aside(
         _write_entries(project, {SERVER: {**ENTRY, "args": ["--edited"]}})
     elif change == "removed":
         _write_entries(project, {})
-    elif change == "two-profiles":
-        # An unchanged entry recorded for another profile's config (#5616 :383).
-        other = project / "profile-b" / ".mcp.json"
-        other.parent.mkdir()
-        other.write_bytes(_config(project).read_bytes())
-        data = json.loads(path.read_text())
-        data["writes"].append({**data["writes"][0], "config": other.absolute().as_posix()})
-        path.write_text(json.dumps(data))
+    elif change == "other-profile-edited":
+        # The entry recorded for another profile's config was edited (#5633).
+        _record_other_profile(project, path, {**ENTRY, "args": ["--edited"]})
     else:
         data = json.loads(path.read_text())
         data["writes"] = []
