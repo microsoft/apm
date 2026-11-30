@@ -352,7 +352,10 @@ def _scan(
     index = 0
     while index < len(words):
         word = words[index]
-        if grammar.assignments and "=" in word and not word.startswith("-"):
+        if grammar.assignments and _ASSIGNMENT.match(word):
+            script = _assignment(word, outside)
+            if script is not None:
+                return len(words), script, True
             index += 1
             continue
         if word == "--":
@@ -392,8 +395,74 @@ def _scan(
     return index, None, False
 
 
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# Variables whose value makes the next program load code (QL R102j).
+_NODE_OPTION_VARIABLES = frozenset(("NODE_OPTIONS", "BUN_OPTIONS"))
+_PATH_VARIABLES = frozenset(
+    {
+        "PYTHONPATH",
+        "PYTHONSTARTUP",
+        "PERL5LIB",
+        "RUBYLIB",
+        "NODE_PATH",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+    }
+)
+_OPAQUE_VARIABLES = frozenset(("PERL5OPT", "RUBYOPT"))
+_PACKAGE_MANAGERS = frozenset(("pnpm", "yarn", "npm"))
+
+
+def _node_options(value: str, outside: OutsideCheck) -> str | None:
+    """Check a ``--node-options`` or ``NODE_OPTIONS`` string with node's grammar."""
+    return _scan(_INTERPRETERS["node"], _words(value), outside)[1]
+
+
+def _assignment(word: str, outside: OutsideCheck) -> str | None:
+    """Check ``NAME=value``: a variable that loads code has its value checked."""
+    name, value = word.split("=", 1)
+    if name in _NODE_OPTION_VARIABLES:
+        return _node_options(value, outside)
+    if name in _PATH_VARIABLES or name.startswith("DYLD_"):
+        entries = [entry for entry in re.split(r"[:;]", value) if entry]
+        return next((entry for entry in entries if outside(entry)), None)
+    if name in _OPAQUE_VARIABLES or name.startswith("DENO_"):
+        raise AmbiguousCommand(f"code-loading variable {name}")
+    return None
+
+
+def _package_manager_prelude(
+    words: list[str], outside: OutsideCheck
+) -> tuple[list[str], str | None]:
+    """Read ``pnpm --node-options=... dlx``: check the node options, drop the prelude."""
+    index = 1
+    while index < len(words) and words[index].startswith("-"):
+        word = words[index]
+        if word.startswith("--node-options"):
+            if "=" in word:
+                value, step = word.split("=", 1)[1], 1
+            else:
+                value, step = (words[index + 1] if index + 1 < len(words) else ""), 2
+            script = _node_options(value, outside)
+            if script is not None:
+                return [], script
+            index += step
+            continue
+        index += 1
+    return [words[0], *words[index:]], None
+
+
 def _unwrap(words: list[str], outside: OutsideCheck) -> tuple[list[str], str | None, bool]:
-    """Strip wrappers; return (program words, outside script, decided)."""
+    """Strip assignments and wrappers; return (program words, outside script, decided)."""
+    while words and _ASSIGNMENT.match(words[0]):
+        script = _assignment(words[0], outside)
+        if script is not None:
+            return [], script, True
+        words = words[1:]
+    if words and _program_name(words[0]) in _PACKAGE_MANAGERS:
+        words, script = _package_manager_prelude(words, outside)
+        if script is not None:
+            return [], script, True
     while words:
         name = _program_name(words[0])
         key = _TWO_WORD_WRAPPERS.get((name, words[1] if len(words) > 1 else ""), name)
