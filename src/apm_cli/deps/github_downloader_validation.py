@@ -317,7 +317,7 @@ def _directory_exists_at_ref(
             timeout=30,
             retry_throttles=False,
         )
-        raise_for_github_throttle(response, host)
+        raise_for_github_throttle(response, host, read_body=True)
         if response.status_code == 200:
             try:
                 entries = response.json()
