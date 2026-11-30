@@ -111,3 +111,26 @@ def test_bom_user_mcp_config_feeds_collision_detection(tmp_path: Path, monkeypat
     existing = MCPConflictDetector(adapter).get_existing_server_configs()
 
     assert existing == {"apm-srv": {"command": "mine"}}
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_bom_claude_mcp_config_feeds_collision_detection(
+    tmp_path: Path, monkeypatch, scope: str
+) -> None:
+    """A BOM .mcp.json or ~/.claude.json still lists the same-name user server; bytes kept."""
+    from apm_cli.adapters.client.claude import ClaudeClientAdapter
+    from apm_cli.core.conflict_detector import MCPConflictDetector
+
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    user_scope = scope == "user"
+    config = tmp_path / (".claude.json" if user_scope else ".mcp.json")
+    raw = (UTF8_BOM + '{"mcpServers": {"apm-srv": {"command": "mine"}}}').encode("utf-8")
+    config.write_bytes(raw)
+    adapter = ClaudeClientAdapter(project_root=tmp_path, user_scope=user_scope)
+    assert Path(adapter.get_config_path()).resolve() == config.resolve()
+
+    existing = MCPConflictDetector(adapter).get_existing_server_configs()
+
+    assert existing == {"apm-srv": {"command": "mine"}}
+    assert config.read_bytes() == raw

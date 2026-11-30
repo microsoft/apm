@@ -1,7 +1,7 @@
 {
   "issue": 5596,
   "fixed_in": "Unreleased",
-  "summary": "apm install rewrote a merged hook config it could not parse (trailing comma, truncated, or a leading UTF-8 BOM) as if it were empty, dropping the user's keys; unparseable user-owned hook and MCP configs are now refused by name with the parse position, the command exits non-zero and the bytes stay unchanged, and a leading BOM is accepted and kept.",
+  "summary": "apm install rewrote a merged hook config it could not parse (trailing comma, truncated, or a leading UTF-8 BOM) as if it were empty, dropping the user's keys; an unparseable user-owned hook or MCP config is now refused by name with the parse position and keeps its bytes (a merge exits non-zero, housekeeping cleanup warns once), and a leading BOM is accepted and kept.",
   "failure_modes": [
     "cleanup",
     "ownership"

@@ -265,8 +265,8 @@ def note_cleanup_failure(stats: dict, exc: Exception, json_path: Path | None = N
     """Count a hook config cleanup kept unchanged; keep a parse refusal's message (#5596).
 
     Cleanup never rewrites a config it cannot parse. The refusal names the
-    file and the parse position; callers report it as an error so the
-    command exits non-zero instead of warning.
+    file and the parse position; callers print it once as a warning, since
+    housekeeping never changes the command's exit code.
     """
     stats["errors"] += 1
     if json_path is not None:
@@ -1453,8 +1453,8 @@ def retire_unshipped_hooks(
         return empty
     refusals = stats.get("refusals", [])
     for refusal in refusals:
-        # One named line; the file keeps its bytes and the install fails (#5596).
-        diagnostics.error(refusal, package=name)
+        # Housekeeping: one named [!]; the file keeps its bytes, exit unchanged (#5596).
+        diagnostics.warn(refusal, package=name)
     if refusals:
         return empty
     if stats["failed_paths"]:

@@ -968,7 +968,7 @@ class LockfileBuilder:
                 self.ctx.logger.verbose_detail(f"Dropped-target hook reconciliation skipped: {exc}")
             return
         for refusal in stats.get("refusals", []):
-            self.ctx.diagnostics.error(refusal)
+            self.ctx.diagnostics.warn(refusal)
 
     def _reconcile_target_deployed_files(self, lockfile: LockFile | None) -> None:
         """Apply the canonical file contraction owner to the final lockfile."""

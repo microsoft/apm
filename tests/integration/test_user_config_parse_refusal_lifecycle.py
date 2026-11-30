@@ -99,6 +99,16 @@ def _assert_refused(
     assert tree_digest(world.project) == before, f"state changed after a refused {op}: {text}"
 
 
+def _assert_kept_by_name(result, shown: str, position: str) -> None:
+    """Housekeeping refusal: exit 0, ONE named [!] line with the parse position (R132r)."""
+    text = _text(result)
+    assert result.returncode == 0, text
+    line = f"Refusing to change {shown}: it is not valid JSON ("
+    assert text.count(line) == 1, text
+    assert position in text and "Traceback" not in text and text.isascii(), text
+    assert "APM left the file unchanged. Fix the file, then run the command again." in text, text
+
+
 @pytest.mark.parametrize(
     ("target", "content", "position"),
     [
@@ -199,16 +209,22 @@ def test_cleanup_keeps_a_bom_and_the_user_keys(tmp_path: Path, apm_binary_path: 
 def test_cleanup_refuses_an_unparseable_hook_config_by_name(
     tmp_path: Path, apm_binary_path: Path, drop: str
 ) -> None:
-    """Stale-hook cleanup never treats a broken config as empty or rewrites it."""
+    """Stale-hook cleanup never treats a broken config as empty or rewrites it.
+
+    Retiring entries a package no longer ships is housekeeping, so the shipped
+    exit code stays 0 (R132r): the config and its ownership record keep their
+    bytes and one [!] line names the file and the parse position.
+    """
     world, settings, document = _deploy_then_drop(tmp_path, apm_binary_path, drop)
     broken = json.dumps(document, indent=2)[:-2] + ",\n}\n"
     settings.write_text(broken, encoding="utf-8")
-    before = tree_digest(world.project)
+    sidecar = settings.with_name("apm-hooks.json")
+    kept = {path: path.read_bytes() for path in (settings, sidecar)}
 
     result = world.apm("install", expect=None)
 
-    position = f"line {broken.count(chr(10))} column 1"
-    _assert_refused(result, ".claude/settings.json", position, before, world)
+    _assert_kept_by_name(result, ".claude/settings.json", f"line {broken.count(chr(10))} column 1")
+    assert {path: path.read_bytes() for path in kept} == kept
     settings.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     world.apm("install")
     cleaned = json.loads(settings.read_text(encoding="utf-8"))
@@ -477,7 +493,7 @@ def test_codex_mcp_servers_scalar_is_refused_by_name(tmp_path: Path, apm_binary_
 def test_dropped_target_cleanup_refuses_an_unparseable_hook_config(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Dropping claude from targets never rewrites a broken settings.json and exits 1."""
+    """Dropping claude from targets never rewrites a broken settings.json (exit stays 0)."""
     world = _hook_world(tmp_path, apm_binary_path, "claude")
     world.apm("install")
     settings = world.project / ".claude" / "settings.json"
@@ -488,9 +504,7 @@ def test_dropped_target_cleanup_refuses_an_unparseable_hook_config(
 
     result = world.apm("install", expect=None)
 
-    text = _text(result)
-    assert result.returncode == 1, text
-    assert "Refusing to change .claude/settings.json: it is not valid JSON (line" in text, text
+    _assert_kept_by_name(result, ".claude/settings.json", "line ")
     assert settings.read_text(encoding="utf-8") == broken
 
 
