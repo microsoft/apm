@@ -10,7 +10,7 @@ a throttle alone never sends the user's credential (#3185; D1 ruling).
 PROMISE: P-LAW-transaction.failed_command_preserves_state -- the failed run
 leaves the lockfile bytes as they were.
 
-CELL: OP=install SRC=git(github.com, anonymous) REF=unpinned
+CELL: OP=install|install --update (seeded lock) SRC=git(github.com, anonymous) REF=unpinned
 PRIM=virtual-file NET=commits-API-throttled(403 remaining=0 | 429)
 x LS-REMOTE=ok|fails x AUTH_FIRST=0|1. The world serves github.com git smart
 HTTP and api.github.com from one local bare repository; the commits API is
@@ -206,3 +206,56 @@ def test_anonymous_not_found_still_escalates_to_the_credential(lifecycle_world) 
     _install(world)
 
     assert API_HOST in world.services.proxy.hosts_receiving(TOKEN)
+
+
+def _seed(world) -> tuple[_Repo, bytes]:
+    """A converged project with a good lock row, then a new upstream commit."""
+    repo = _Repo(world)
+    _project(world)
+    assert _install(world).returncode == 0
+    lock = (world.project / "apm.lock.yaml").read_bytes()
+    assert (_row(world) or {}).get("resolved_commit") == repo.head
+    repo.advance()
+    return repo, lock
+
+
+def _refresh_lock(world):
+    return driver.run(world, "install --update --target copilot")
+
+
+@pytest.mark.parametrize("throttle", THROTTLES.values(), ids=THROTTLES.keys())
+def test_update_under_throttle_moves_a_good_row_to_the_new_commit(lifecycle_world, throttle):
+    """R2: an existing good row is refreshed through ls-remote, never rewritten to null."""
+    world = lifecycle_world
+    repo, _lock = _seed(world)
+    _throttle(world, *throttle)
+
+    result = _refresh_lock(world)
+
+    assert result.returncode == 0, _out(result)
+    assert (_row(world) or {}).get("resolved_commit") == repo.head
+    assert not _null_rows(world)
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ("throttle-and-ls-remote", "server-error"),
+)
+def test_update_that_cannot_resolve_keeps_the_good_row(lifecycle_world, failure: str):
+    """R2/R22: a refresh that cannot learn the commit exits 1 and keeps the lock bytes."""
+    world = lifecycle_world
+    _repo, lock = _seed(world)
+    if failure == "throttle-and-ls-remote":
+        _throttle(world, *THROTTLES["403-remaining-0"])
+        _break_ls_remote(world)
+    else:
+        world.services.script(API_HOST, f"/repos/{SLUG}/commits", 500)
+
+    result = _refresh_lock(world)
+
+    assert result.returncode == 1, _out(result)
+    assert "csharp.instructions.md" in _out(result) or SLUG in _out(result)
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock
+    assert not _null_rows(world)
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()

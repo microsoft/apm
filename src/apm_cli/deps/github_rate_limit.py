@@ -49,6 +49,10 @@ def classify_github_throttle(
     # rate-limit headers. Package transport retains its header-only contract.
     if isinstance(message, str):
         normalized = message.lower()
+        # "secondary rate limit": docs.github.com rate-limits-for-the-rest-api
+        # ("an error message that indicates that you exceeded a secondary rate
+        # limit"); the other two are GitHub's primary-limit and legacy
+        # secondary-limit bodies (docs silent). Never widen to a bare word.
         if any(
             signal in normalized
             for signal in (
@@ -78,9 +82,9 @@ def github_throttle_error(
 ) -> GitHubThrottleError | None:
     """Create the typed throttle error for a response, or return ``None``.
 
-    *read_body* opts a call site into GitHub's documented body signals (a
+    *read_body* also reads a 403 body for GitHub's throttle phrases (a
     secondary limit may carry neither rate-limit header). A false positive
-    only withholds a credential; other callers keep the header-only contract.
+    only withholds a credential.
     """
     status_code = getattr(response, "status_code", None)
     if not isinstance(status_code, int):
@@ -88,9 +92,12 @@ def github_throttle_error(
     headers = getattr(response, "headers", None)
     if not isinstance(headers, Mapping):
         headers = None
-    body = getattr(response, "text", None) if read_body else None
+    # Only a 403 can carry a body-only signal; never consume another body.
+    body = getattr(response, "text", None) if read_body and status_code == 403 else None
     throttle = classify_github_throttle(
-        status_code, headers, message=body if isinstance(body, str) else None
+        status_code,
+        headers,
+        message=body if isinstance(body, str) else None,
     )
     return GitHubThrottleError(throttle, host) if throttle is not None else None
 

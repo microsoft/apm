@@ -55,6 +55,11 @@ Resolving a ref to a commit works the same way: when the anonymous commits API
 is throttled, APM reads the commit from `git ls-remote` (not the REST quota). If
 that also fails, the command exits non-zero naming the dependency and
 `APM_GITHUB_AUTH_FIRST`; it never locks a dependency without `resolved_commit`.
+A 5xx or unreadable commits-API answer also fails the command. A body-only 403
+("secondary rate limit", "API rate limit exceeded", "abuse detection
+mechanism") is a throttle, never an auth challenge. Dependencies whose commit is
+not learnable by design (no commits API, Artifactory, Azure DevOps branches)
+keep the warn-and-lock-without-commit behaviour.
 `APM_GITHUB_AUTH_FIRST=1` is the supported setting for batch and CI runs, not
 only for TLS-inspecting proxies.
 

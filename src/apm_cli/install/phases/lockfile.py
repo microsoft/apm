@@ -38,18 +38,17 @@ if TYPE_CHECKING:
 
 
 def refuse_throttle_unresolved_rows(ctx: InstallContext) -> None:
-    """Refuse a lock row without ``resolved_commit`` for a throttle-unresolved repository.
+    """Refuse a lock row without ``resolved_commit`` for an unresolved repository.
 
-    #5552: a commits-API throttle is indeterminate, so a dependency of a
-    repository whose commit resolution ended in an unrecovered throttle must
-    not be locked without its commit, whichever path produced the row.
+    #5552: a commits-API throttle, 5xx or unreadable answer is indeterminate, so a dependency of a repository whose commit resolution
+    failed that way must not be locked without its commit, whichever path
+    produced the row.
 
     Raises:
         RuntimeError: A row would be written without its commit.
     """
-    refs = getattr(ctx.downloader, "_refs", None)
-    unresolved_of = getattr(refs, "throttle_unresolved_repositories", None)
-    unresolved = unresolved_of() if callable(unresolved_of) else frozenset()
+    downloader = ctx.downloader
+    unresolved = downloader.unresolved_commit_repositories() if downloader else frozenset()
     if not unresolved:
         return
     from apm_cli.deps.git_reference_resolver import throttle_repository_key
@@ -60,7 +59,7 @@ def refuse_throttle_unresolved_rows(ctx: InstallContext) -> None:
             continue
         if throttle_repository_key(dep_ref) in unresolved:
             raise RuntimeError(
-                f"{dep_ref} has no resolved commit after a GitHub API rate limit; "
+                f"{dep_ref} has no resolved commit: the GitHub commits API failed; "
                 "APM does not lock a dependency without its commit. Set "
                 "APM_GITHUB_AUTH_FIRST=1 to authenticate GitHub API calls up front, "
                 "or retry after the rate limit resets."

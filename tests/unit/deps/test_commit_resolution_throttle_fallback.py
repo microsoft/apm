@@ -9,11 +9,13 @@ never resolves or sends the user's credential. No real network calls.
 from __future__ import annotations
 
 import os
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 from urllib.parse import urlparse
 
 import pytest
+import requests
 
 from apm_cli.core.auth import AuthResolver
 from apm_cli.core.token_manager import GitHubTokenManager
@@ -42,8 +44,13 @@ def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from apm_cli.cache.commit_reachability import open_verdict_stage
 
     open_verdict_stage().discard()
+    # Both in-process listing seams answer None, so every listing reaches the
+    # patched ``git_remote_refs``: no test can touch the network.
     monkeypatch.setattr(
         "apm_cli.deps.anonymous_ref_listing.list_refs_anonymously", lambda *a, **k: None
+    )
+    monkeypatch.setattr(
+        "apm_cli.deps.anonymous_ref_listing.list_refs_authenticated", lambda *a, **k: None
     )
 
 
@@ -62,6 +69,16 @@ def _response(status: int, headers: dict[str, str] | None = None, body: bytes = 
     resp.headers = headers or {}
     resp.content = body
     resp.text = body.decode()
+    return resp
+
+
+def _real_response(url: str, status: int, body: bytes) -> requests.Response:
+    """A real Response, so ``raise_for_status`` raises as in production."""
+    resp = requests.Response()
+    resp.status_code = status
+    resp.url = url
+    resp._content = body
+    resp.headers["Content-Type"] = "application/json"
     return resp
 
 
@@ -89,12 +106,18 @@ def _ls_remote(stdout: str = "", returncode: int = 0, stderr: str = "") -> Magic
     return MagicMock(returncode=returncode, stdout=stdout, stderr=stderr)
 
 
+@contextmanager
 def _no_credential(resolver: AuthResolver):
-    return patch.object(
-        resolver,
-        "resolve",
-        side_effect=AssertionError("a throttle alone must not resolve a credential"),
-    )
+    """Fail if a credential is resolved, even when a caller swallows the error."""
+    with (
+        patch.object(resolver, "resolve", side_effect=AssertionError("resolve")) as resolve,
+        patch.object(
+            resolver, "resolve_for_dep", side_effect=AssertionError("resolve_for_dep")
+        ) as resolve_for_dep,
+    ):
+        yield
+    assert not resolve.called, "a throttle alone must not resolve a credential"
+    assert not resolve_for_dep.called, "a throttle alone must not resolve a credential"
 
 
 @pytest.mark.parametrize("throttle", _THROTTLES.values(), ids=_THROTTLES.keys())
@@ -199,9 +222,7 @@ def test_throttle_with_listing_that_lacks_the_ref_never_returns_none(
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
         with pytest.raises(CommitResolutionThrottledError, match="APM_GITHUB_AUTH_FIRST"):
             downloader._resolve_commit_sha_for_ref(dep, query)
-        assert downloader._refs.throttle_unresolved_repositories() == {
-            ("github.com", "acme/widgets")
-        }
+        assert downloader.unresolved_commit_repositories() == {("github.com", "acme/widgets")}
 
 
 @pytest.mark.parametrize(
@@ -225,11 +246,6 @@ def test_non_auth_ls_remote_failure_after_throttle_never_resolves_a_credential(
             return_value=_ls_remote(returncode=128, stderr=stderr),
         ) as ls_remote,
         _no_credential(resolver),
-        patch.object(
-            resolver,
-            "resolve_for_dep",
-            side_effect=AssertionError("a throttle alone must not resolve a credential"),
-        ),
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
         with pytest.raises(CommitResolutionThrottledError):
@@ -274,16 +290,29 @@ def test_authenticated_throttle_also_falls_back_to_the_listing() -> None:
         assert (kwargs.get("headers") or {}).get("Authorization"), "auth-first sends the token"
         return _response(403, {"X-RateLimit-Remaining": "0"})
 
+    envs: list[dict[str, str]] = []
+
+    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+        envs.append(dict(env))
+        return _ls_remote(f"{_SHA}\trefs/heads/main\n")
+
     with (
         patch.dict(os.environ, {"APM_GITHUB_AUTH_FIRST": "1"}, clear=True),
         patch("requests.get", side_effect=get),
-        patch(
-            "apm_cli.utils.git_env.git_remote_refs",
-            return_value=_ls_remote(f"{_SHA}\trefs/heads/main\n"),
-        ),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
+        patch.object(resolver, "resolve", wraps=resolver.resolve) as resolve,
+        patch.object(resolver, "resolve_for_dep", wraps=resolver.resolve_for_dep) as for_dep,
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        rest_env = resolver.resolve("github.com", "acme").git_env
+        resolve.reset_mock()
         assert downloader._resolve_commit_sha_for_ref(_dep(), "main") == _SHA
+
+    # The listing reuses the throttled call's credential state: one resolve
+    # for the REST call, none for the listing.
+    assert resolve.call_count == 1
+    assert not for_dep.called
+    assert envs and all(env.items() >= rest_env.items() for env in envs)
 
 
 def test_authenticated_throttle_error_does_not_suggest_auth_first() -> None:
@@ -366,10 +395,11 @@ def test_non_throttle_failure_keeps_the_existing_none_outcome() -> None:
     "body",
     (
         b"You have exceeded a secondary rate limit.",
+        b'{"message":"You have EXCEEDED a Secondary Rate Limit. Please wait."}',
         b"API rate limit exceeded for 203.0.113.7.",
         b"You have triggered an abuse detection mechanism.",
     ),
-    ids=("secondary", "primary", "abuse"),
+    ids=("secondary", "json-mixed-case", "primary", "abuse"),
 )
 def test_body_only_throttle_never_unlocks_a_credential(body: bytes) -> None:
     """A 403 whose only throttle evidence is its body is a throttle, not an auth challenge."""
@@ -410,7 +440,7 @@ def test_body_only_throttle_never_unlocks_a_credential(body: bytes) -> None:
 
 def _ctx(unresolved: frozenset, *rows: tuple[DependencyReference, str | None]) -> MagicMock:
     ctx = MagicMock()
-    ctx.downloader._refs.throttle_unresolved_repositories.return_value = unresolved
+    ctx.downloader.unresolved_commit_repositories.return_value = unresolved
     ctx.installed_packages = [MagicMock(dep_ref=dep, resolved_commit=sha) for dep, sha in rows]
     return ctx
 
@@ -439,3 +469,208 @@ def test_lock_write_guard_admits_rows_it_does_not_own(
     from apm_cli.install.phases.lockfile import refuse_throttle_unresolved_rows
 
     refuse_throttle_unresolved_rows(_ctx(unresolved, (_dep(), sha)))
+
+
+@pytest.mark.parametrize("throttle", _THROTTLES.values(), ids=_THROTTLES.keys())
+def test_insteadof_ssh_rewrite_keeps_the_fallback_credential_free(
+    throttle: tuple[int, dict[str, str]],
+) -> None:
+    """An HTTPS->SSH ``insteadOf`` rewrite must not resolve a credential for the listing."""
+    resolver, manager = _resolver()
+    rewrite = {
+        "GITHUB_APM_PAT": _SECRET,
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "url.git@github.com:.insteadOf",
+        "GIT_CONFIG_VALUE_0": "https://github.com/",
+    }
+    envs: list[dict[str, str]] = []
+
+    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+        envs.append(dict(env))
+        return _ls_remote(f"{_SHA}\trefs/heads/main\n")
+
+    with (
+        patch.dict(os.environ, rewrite, clear=True),
+        patch("requests.get", side_effect=_http(throttle)),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
+        _no_credential(resolver),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        with (
+            patch.object(
+                downloader, "_resolve_dep_token", side_effect=AssertionError("token")
+            ) as token,
+            patch.object(
+                downloader, "_resolve_dep_auth_ctx", side_effect=AssertionError("auth ctx")
+            ) as auth_ctx,
+        ):
+            sha = downloader._resolve_commit_sha_for_ref(_dep(), "main")
+
+    assert sha == _SHA
+    assert not token.called and not auth_ctx.called
+    manager.resolve_credential_from_gh_cli.assert_not_called()
+    manager.resolve_credential_from_git.assert_not_called()
+    assert envs and all(_SECRET not in "".join(env.values()) for env in envs)
+
+
+@pytest.mark.parametrize("host", ("acme.ghe.com",))
+def test_ghe_throttle_fails_closed_without_a_listing(host: str) -> None:
+    """A GHE commits-API throttle never yields a silent ``None`` (fallback is #5567)."""
+    resolver, _manager = _resolver()
+    dep = DependencyReference(
+        repo_url="acme/widgets",
+        host=host,
+        virtual_path="prompts/example.prompt.md",
+        is_virtual=True,
+    )
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("requests.get", return_value=_response(429)),
+        patch("apm_cli.utils.git_env.git_remote_refs") as ls_remote,
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        with pytest.raises(CommitResolutionThrottledError, match=r"acme/widgets"):
+            downloader._resolve_commit_sha_for_ref(dep, "main")
+        assert downloader.unresolved_commit_repositories() == {(host, "acme/widgets")}
+
+    ls_remote.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "response",
+    (_response(500), _response(503), _response(200, body=b'{"sha": "..."}')),
+    ids=("500", "503", "garbage-200"),
+)
+def test_indeterminate_commits_failure_is_recorded_for_the_lock_guard(response) -> None:
+    """A 5xx or unreadable answer keeps ``None`` here, but the lock owner refuses the row."""
+    resolver, _manager = _resolver()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("requests.get", return_value=response),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        assert downloader._resolve_commit_sha_for_ref(_dep(), "main") is None
+        assert downloader.unresolved_commit_repositories() == {("github.com", "acme/widgets")}
+
+
+def test_not_found_is_not_recorded() -> None:
+    """A 404 is an answer (the existing ``None`` contract), not an indeterminate failure."""
+    resolver, _manager = _resolver()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("requests.get", return_value=_response(404)),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        assert downloader._resolve_commit_sha_for_ref(_dep(), "main") is None
+        assert downloader.unresolved_commit_repositories() == frozenset()
+
+
+def test_lock_write_guard_reads_a_real_downloader() -> None:
+    """Pins the accessor the guard depends on: a rename cannot silently disable it."""
+    from apm_cli.install.phases.lockfile import refuse_throttle_unresolved_rows
+
+    resolver, _manager = _resolver()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("requests.get", return_value=_response(500)),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        downloader._resolve_commit_sha_for_ref(_dep(), "main")
+    ctx = MagicMock()
+    ctx.downloader = downloader
+    ctx.installed_packages = [MagicMock(dep_ref=_dep(), resolved_commit=None)]
+    with pytest.raises(RuntimeError, match="APM_GITHUB_AUTH_FIRST"):
+        refuse_throttle_unresolved_rows(ctx)
+
+
+class _HTTPError(Exception):
+    def __init__(self, response: MagicMock) -> None:
+        self.response = response
+        super().__init__(f"HTTP {response.status_code}")
+
+
+@pytest.mark.parametrize(
+    ("body", "headers", "expected"),
+    (
+        (b"You have exceeded a secondary rate limit.", {}, "THROTTLED"),
+        (b"", {"X-RateLimit-Remaining": "0"}, "THROTTLED"),
+        (b'{"message":"Resource not accessible by integration"}', {}, "AUTH_REQUIRED"),
+        (b'{"message":"Bad credentials"}', {}, "AUTH_REQUIRED"),
+        (
+            b"Resource protected by organization SAML enforcement. You must grant your "
+            b"Personal Access token access to this organization.",
+            {},
+            "AUTH_REQUIRED",
+        ),
+        (b"Rate this repository", {}, "AUTH_REQUIRED"),
+    ),
+    ids=("secondary", "remaining-0", "integration", "bad-credentials", "saml", "rate-word"),
+)
+def test_auth_outcome_types_only_documented_throttles(
+    body: bytes, headers: dict[str, str], expected: str
+) -> None:
+    """Mutation partner: a non-throttle 403 still escalates exactly as before."""
+    from apm_cli.core.auth_outcome import AuthOutcomeKind, classify_auth_outcome
+
+    outcome = classify_auth_outcome(
+        host_kind="github",
+        public_github_anonymous=True,
+        error=_HTTPError(_response(403, headers, body)),
+    )
+    assert outcome.kind is AuthOutcomeKind[expected]
+
+
+def test_contents_api_body_only_throttle_never_sends_the_token(tmp_path: Path) -> None:
+    """The raw CDN misses; a body-only 403 on the contents API must not unlock the token."""
+    resolver, manager = _resolver()
+    sent: list[dict[str, str]] = []
+
+    def get(url: str, **kwargs: object) -> requests.Response:
+        sent.append(dict(kwargs.get("headers") or {}))
+        if urlparse(url).hostname == "raw.githubusercontent.com":
+            return _real_response(url, 404, b"Not Found")
+        return _real_response(url, 403, b'{"message":"You have exceeded a secondary rate limit."}')
+
+    with (
+        patch.dict(os.environ, {"GITHUB_APM_PAT": _SECRET}, clear=True),
+        patch("requests.get", side_effect=get),
+        _no_credential(resolver),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        with pytest.raises(Exception):  # noqa: B017 - any failure; the oracle is egress
+            downloader.download_raw_file(_dep(_SHA), "prompts/example.prompt.md", _SHA)
+
+    assert sent and all("Authorization" not in headers for headers in sent)
+    manager.resolve_credential_from_gh_cli.assert_not_called()
+    manager.resolve_credential_from_git.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "body",
+    (
+        b"Resource not accessible by integration",
+        b"Resource protected by organization SAML enforcement. You must grant your "
+        b"Personal Access token access to this organization.",
+    ),
+    ids=("integration", "saml"),
+)
+def test_a_non_throttle_403_still_escalates_to_the_credential(body: bytes) -> None:
+    """An anonymous 403 that is not a throttle is an auth challenge: the credential is tried."""
+    resolver, _manager = _resolver()
+    sent: list[bool] = []
+
+    def get(url: str, **kwargs: object) -> MagicMock:
+        authorized = "Authorization" in (kwargs.get("headers") or {})
+        sent.append(authorized)
+        return _response(200, body=_SHA.encode()) if authorized else _response(403, {}, body)
+
+    with (
+        patch.dict(os.environ, {"GITHUB_APM_PAT": _SECRET}, clear=True),
+        patch("requests.get", side_effect=get),
+        patch("apm_cli.utils.git_env.git_remote_refs") as ls_remote,
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        assert downloader._resolve_commit_sha_for_ref(_dep(), "main") == _SHA
+
+    assert sent[0] is False and True in sent, sent
+    ls_remote.assert_not_called()
