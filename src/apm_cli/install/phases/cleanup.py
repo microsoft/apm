@@ -498,7 +498,8 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
     marker, as ``apm uninstall`` does; an entry APM did not write stays, and
     one the user edited stays with a warning. A linked or escaping hook
     config is never read or written. Returns False when a config could not be
-    retired, so the lock row stays for the next install to retry.
+    retired, or an edited entry stays claimed, so the lock row stays for the
+    next install to retry.
     """
     from types import SimpleNamespace
 
@@ -506,6 +507,8 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
     from apm_cli.integration.hook_ownership import (
         dependency_hook_source_marker,
         edited_entry_notice,
+        kept_entry_claims,
+        restore_records,
     )
 
     apm_modules_dir = ctx.apm_modules_dir
@@ -534,10 +537,15 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
         path = _unsafe_hook_config(target, project_root)
         (unsafe if path else safe).append(path or target)
     key = dependency.get_unique_key()
+    claims = []
     for target in safe:
         for notice in edited_entry_notice(project_root, target, {marker}, key):
             ctx.diagnostics.warn(notice, package=key)
+        claims.append(kept_entry_claims(project_root, target, {marker}))
     stats = HookIntegrator().reconcile_package_target_restriction(package, project_root, safe)
+    for claim in claims:
+        if claim and not stats["failed_paths"]:
+            restore_records(*claim)  # An edited entry stays claimed (R134).
     refusals = stats.get("refusals", [])
     for refusal in refusals:
         # Housekeeping keeps an unparseable user config byte-for-byte: one named [!] (#5596).
@@ -553,7 +561,9 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
             "the file could not be rewritten safely",
             "Repair the file or its linked parent; the next install retries the removal.",
         )
-    return not failed
+    # An edited entry keeps its claim, and its lock row with it, so the next
+    # install names it again until it is removed or restored (R134).
+    return not failed and not any(claims)
 
 
 def _remove_dropped_package_dirs(ctx: InstallContext, decision) -> None:
