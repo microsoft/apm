@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -630,3 +631,37 @@ def test_C48b_200_body_with_throttle_wording_untouched(tmp_path, raw_mode):
     assert deployed and text.split(b"---\n", 2)[-1] in deployed[0].read_bytes(), "content altered"
     assert not res.cred_events() and not res.api_auth(), "200 response triggered credential use"
     assert vrow(res) and vrow(res).get("resolved_commit") == s.shas["rt-org/rules"]["v1"]
+
+
+# ---------------- R31/R37: network reset on the commits call only (github.com)
+
+def test_C49_commits_connection_reset_install(tmp_path):
+    s = scen(tmp_path)
+    s.manifest([VDEP])
+    res = s.run(INSTALL, path_modes={"commits": "reset"})
+    _no_null_exit0(res)
+    if res.rc == 0:
+        assert vrow(res) and vrow(res).get("resolved_commit") == s.shas["rt-org/rules"]["v1"], res.out[-1200:]
+    else:
+        assert "csharp" in res.out or "rt-org/rules" in res.out, "non-zero exit does not name the dependency"
+
+
+def test_C49b_commits_connection_reset_update_seeded(tmp_path):
+    s = scen(tmp_path)
+    _locked(s)
+    s.advance("rt-org/rules", {"instructions/csharp.instructions.md": RULE + b"v2\n"})
+    res = s.run(["update", "--yes"], path_modes={"commits": "reset"})
+    _no_null_exit0(res)
+    row = vrow(res)
+    assert row and row.get("resolved_commit"), "seeded good row lost its commit on a network reset\n" + res.out[-1200:]
+
+
+def test_C50_no_commit_by_design_control_repo_test():
+    """R31 control: the repo's own #5525 negative control (GitLab-shaped file, no commits API)
+    must still warn and exit 0 at the target head."""
+    cp = subprocess.run(
+        [sys.executable, "-m", "pytest",
+         "tests/lifecycle/scenarios/test_same_repo_path_commit.py::test_a_file_with_no_known_commit_still_warns",
+         "-p", "no:xdist", "-q", "-p", "no:cacheprovider"],
+        cwd=REPO, capture_output=True, text=True, timeout=600)
+    assert cp.returncode == 0, cp.stdout[-2000:] + cp.stderr[-1000:]
