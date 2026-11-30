@@ -51,6 +51,9 @@ def _selected() -> tuple[axes.AxRow, ...]:
 
 
 ROWS = _selected()
+# A row command takes ~2 s; a hang (e.g. a read blocked on a FIFO) is a red, so
+# fail it fast instead of burning the shard on the runner's 120 s default.
+COMMAND_TIMEOUT = float(os.environ.get("AX_COMMAND_TIMEOUT", "45"))
 
 
 def _world(module: str):
@@ -98,7 +101,11 @@ def _run(row: axes.AxRow, tmp_path: Path, net_worlds, entry_point) -> RowOutcome
     ctx = AxContext(
         row=row,
         tmp=tmp_path,
-        runner=ApmLifecycleRunner(entry_point),
+        runner=ApmLifecycleRunner(
+            entry_point,
+            timeout_seconds=COMMAND_TIMEOUT,
+            scenario_timeout_seconds=COMMAND_TIMEOUT * 4,
+        ),
         net_world=net_worlds(row.cell["HOST"]),
         **roots,
     )
