@@ -415,7 +415,9 @@ def test_an_untrusted_checkout_is_evicted_only_under_its_shard_lock(tmp_path: Pa
     assert "fsmonitor" not in (rebuilt / ".git" / "config").read_text(encoding="utf-8")
 
 
-def test_a_refused_config_never_prints_a_credential(tmp_path: Path) -> None:
+def test_a_refused_config_never_prints_a_credential(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
     from apm_cli.cache.cached_repo import cached_repo_is_trusted
 
     origin, first, _second = _origin(tmp_path)
@@ -428,6 +430,8 @@ def test_a_refused_config_never_prints_a_credential(tmp_path: Path) -> None:
 
     assert "s3cret-token" not in "\n".join(EMITTED[emitted_from:])
     assert "Discarding cached git repository" in "\n".join(EMITTED[emitted_from:])
+    printed = capfd.readouterr()
+    assert "s3cret-token" not in "".join((printed.out + printed.err).split())
 
 
 def test_alternates_chained_through_another_cache_entry_are_refused(tmp_path: Path) -> None:
