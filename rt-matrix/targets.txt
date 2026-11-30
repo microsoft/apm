@@ -1,3 +1,3 @@
 # label  commit-sha  suites
-pg5618 84c9412b6cf431775bc2f90caa62157b2fd35d48 pg
-pg-main 45a49d9cf4badde0537f5f1e9a565b46025bb19e pg
+pr5605 ebadec49379c7ddf9ebf0cd52aeb36899514c04f lc,ga
+pr5605-base 3a29349d5880f5554e823f98672992f41808730c lc,ga
