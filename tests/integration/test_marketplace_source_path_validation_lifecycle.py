@@ -113,6 +113,9 @@ def test_malformed_source_path_is_refused_by_name(
     _market(world, source)
     project = _consumer(world, "refused")
     before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+    modules_before = (
+        tree_bytes(project / "apm_modules") if (project / "apm_modules").exists() else None
+    )
 
     result = world.apm(project, "install", "tool@mk", expect=None)
 
@@ -122,6 +125,10 @@ def test_malformed_source_path_is_refused_by_name(
     assert "Traceback" not in text and "AttributeError" not in text, text
     assert _skills(project) == [], _skills(project)
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+    # Nothing cloned or materialized: apm_modules is absent, or byte-identical.
+    modules = project / "apm_modules"
+    modules_after = tree_bytes(modules) if modules.exists() else None
+    assert modules_after == modules_before, sorted(modules_after or {})
 
 
 def test_valid_legacy_subdirectory_still_installs(tmp_path: Path, apm_binary_path: Path) -> None:

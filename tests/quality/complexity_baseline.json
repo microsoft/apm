@@ -533,11 +533,6 @@
         "PLR0913"
       ]
     },
-    "src/apm_cli/marketplace/resolver.py": {
-      "_extract_in_repo_path_and_ref": [
-        "PLR0911"
-      ]
-    },
     "src/apm_cli/marketplace/semver.py": {
       "_satisfies_single": [
         "PLR0911"
