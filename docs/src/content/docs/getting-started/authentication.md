@@ -286,6 +286,11 @@ A dependency whose commit APM cannot learn by design (a host without a commits
 API, Artifactory, an Azure DevOps branch) is still locked without one, with a
 warning.
 
+GitHub Enterprise Cloud (`*.ghe.com`) and GitHub Enterprise Server recover the
+same way: a throttled commits API falls back to `git ls-remote` on the same
+host, with the credential that API call already used and no other. If that also
+fails, the command exits non-zero and names the dependency.
+
 For batch updates across many repositories, and for CI, authenticate GitHub
 API calls up front:
 

@@ -512,8 +512,8 @@ def test_insteadof_ssh_rewrite_keeps_the_fallback_credential_free(
 
 
 @pytest.mark.parametrize("host", ("acme.ghe.com",))
-def test_ghe_throttle_fails_closed_without_a_listing(host: str) -> None:
-    """A GHE commits-API throttle never yields a silent ``None`` (fallback is #5567)."""
+def test_ghe_throttle_with_a_failing_listing_fails_closed(host: str) -> None:
+    """A GHE commits-API throttle never yields a silent ``None`` (listing fallback: #5567)."""
     resolver, _manager = _resolver()
     dep = DependencyReference(
         repo_url="acme/widgets",
@@ -524,14 +524,17 @@ def test_ghe_throttle_fails_closed_without_a_listing(host: str) -> None:
     with (
         patch.dict(os.environ, {}, clear=True),
         patch("requests.get", return_value=_response(429)),
-        patch("apm_cli.utils.git_env.git_remote_refs") as ls_remote,
+        patch(
+            "apm_cli.utils.git_env.git_remote_refs",
+            return_value=_ls_remote(returncode=128, stderr="fatal: unable to access"),
+        ) as ls_remote,
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
         with pytest.raises(CommitResolutionThrottledError, match=r"acme/widgets"):
             downloader._resolve_commit_sha_for_ref(dep, "main")
         assert set(downloader.unresolved_commit_repositories()) == {(host, "acme/widgets")}
 
-    ls_remote.assert_not_called()
+    ls_remote.assert_called()
 
 
 @pytest.mark.parametrize(

@@ -60,6 +60,11 @@ A 5xx, an unreadable commits-API answer, or an unreachable GitHub API also fails
 mechanism") is a throttle, never an auth challenge. Dependencies whose commit is
 not learnable by design (no commits API, Artifactory, Azure DevOps branches)
 keep the warn-and-lock-without-commit behaviour.
+On `*.ghe.com` and GitHub Enterprise Server a throttled commits API also falls
+back to `git ls-remote` on the same host, reusing the credential and auth
+context of the throttled call (no new resolution, `gh` or credential fill); if
+that fails the command exits non-zero naming the dependency, without the
+`APM_GITHUB_AUTH_FIRST` hint, which applies only to `github.com`.
 `APM_GITHUB_AUTH_FIRST=1` is the supported setting for batch and CI runs, not
 only for TLS-inspecting proxies.
 
