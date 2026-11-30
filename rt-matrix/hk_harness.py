@@ -282,30 +282,18 @@ def tree_bytes_home(w: "World") -> dict[str, bytes]:
 
 
 def make_bundle(w: "World", targets: str = "claude"):
-    """Build a real APM bundle of pkga by packing the package itself (pack refuses LOCAL dependencies).
+    """Build a real bundle of pkga's own content (docs/.../reference/cli/pack.md):
 
-    Bundles are target-agnostic, so the packed manifest always declares claude. Whatever pack writes
-    (an archive or a bundle dir, under --output or ./build) is found by diffing the world before/after.
+    a bundle is produced only when apm.yml has a `dependencies:` mapping; `dependencies: {}` packs the
+    package's local content (an omitted key packs nothing, and mismatched flags are silent no-ops). The
+    default Claude-plugin format needs no lockfile; `--archive` writes a .zip under --output.
     Returns (bundle or None, [step results]).
     """
     m = w.pkgdir / "apm.yml"
-    text = "\n".join(ln for ln in m.read_text().splitlines() if not ln.startswith("targets:")) + "\n"
-    if "license:" not in text:
-        text += "license: MIT\n"
-    m.write_text(text + "targets: [claude]\n")
-    steps = []
-
-    def snapshot():
-        return {p for p in w.iso.root.rglob("*") if "bundle" in p.name or p.suffix in (".zip", ".gz", ".tgz")
-                or p.parent.name == "build"}
-
-    for n, args in enumerate((["--format", "apm", "--archive"], ["--archive"], [])):
-        out = w.iso.work_root / f"bundle-out-{n}"
-        before = snapshot()
-        steps.append(w.apm("pack", *args, "--output", str(out), cwd=w.pkgdir))
-        new = sorted(snapshot() - before)
-        archives = [p for p in new if p.is_file() and p.suffix in (".zip", ".gz", ".tgz")]
-        dirs = [p for p in new if p.is_dir() and (p.parent == out or p.parent.name == "build")]
-        if steps[-1].rc == 0 and (archives or dirs):
-            return (archives or dirs)[0], steps
-    return None, steps
+    keep = [ln for ln in m.read_text().splitlines() if not ln.startswith(("targets:", "dependencies:", "license:"))]
+    m.write_text("\n".join(keep) + "\nlicense: MIT\ntargets: [claude]\ndependencies: {}\n")
+    out = w.iso.work_root / "bundle-out"
+    steps = [w.apm("pack", "--archive", "--output", str(out), cwd=w.pkgdir)]
+    found = sorted(p for p in out.rglob("*") if p.is_file() and p.suffix in (".zip", ".gz", ".tgz")) \
+        if out.is_dir() else []
+    return (found[0] if found else None), steps

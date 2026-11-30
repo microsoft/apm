@@ -28,6 +28,13 @@ SHAPES = {  # id: (class, command template; {R} root, {t} token)
     "pwsh_enc": ("ambiguous", f"pwsh -enc {ENC}"),
     "pwsh_e": ("ambiguous", f"pwsh -e {ENC}"),
     "pwsh_Command_amp": ("ambiguous", "pwsh -Command \"& '{R}/hooks/scripts/{t}.ps1'\""),
+    # R102g: the call operator + a PATH operand is confident; & + a non-path expression is ambiguous.
+    "amp_path_contained": ("control", '& "{R}/hooks/scripts/{t}.ps1"'),
+    "amp_path_escaping": ("escaping", '& "../../{t}.ps1"'),
+    "amp_path_abs_escaping": ("escaping", "& '/opt/{t}.ps1'"),
+    "amp_var": ("ambiguous", "& $env:HKCMD{t}"),
+    "amp_paren": ("ambiguous", "& (Get-Command hk{t})"),
+    "amp_block": ("ambiguous", "& {{ ./hk{t}.ps1 }}"),
     "pwsh_File_contained": ("control", "pwsh -File {R}/hooks/scripts/{t}.ps1"),
     "pwsh_File_escaping": ("escaping", "pwsh -File ../../{t}.ps1"),
     "node_r_attached_outside": ("escaping", "node -r/opt/{t}.js {R}/hooks/scripts/ok.js"),
