@@ -1336,3 +1336,129 @@ def _assert_credential_stays_on(seen: list[tuple[str, dict[str, str]]], origin: 
         if host != origin and {"PRIVATE-TOKEN", "Authorization"} & set(headers)
     ]
     assert leaked == [], leaked
+
+
+# -- #5591 GitLab cluster G2/G3: credential events versus the 200 control ------
+
+_GITLAB_ID = _response(200, body=b'{"id": "' + _SHA.encode() + b'"}')
+_GITLAB_DEGRADED = {
+    "429": _response(429),
+    "403-remaining-0": _response(403, {"X-RateLimit-Remaining": "0"}),
+    "500": _response(500),
+    "502": _response(502),
+    "unreachable": requests.exceptions.ConnectionError("reset"),
+    "401": _response(401),
+    "403": _response(403),
+}
+_HELPER_FILL = "glpat-" + "HelperFill5591".ljust(20, "0")
+
+
+def _gitlab_run(answer, *, fill: str | None, during=()):
+    """Resolve the GitLab file once while the git credential helper supplies *fill*.
+
+    Returns ``(sha, credential_events, listing_envs, get)``; credential events
+    count ``git credential fill`` and ``gh auth token`` calls.
+    """
+    from contextlib import ExitStack
+
+    manager = MagicMock(spec=GitHubTokenManager)
+    manager.setup_environment.return_value = {}
+    manager.get_token_for_purpose.return_value = None
+    manager.resolve_credential_from_gh_cli.return_value = None
+    manager.resolve_credential_from_git.return_value = fill
+    resolver = AuthResolver(token_manager=manager)
+    envs: list[dict[str, str]] = []
+
+    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+        assert urlparse(url).hostname == "gitlab.com"
+        envs.append(dict(env))
+        return _listing()
+
+    get_kwargs = (
+        {"side_effect": answer} if isinstance(answer, Exception) else {"return_value": answer}
+    )
+    with ExitStack() as stack:
+        stack.enter_context(patch.dict(os.environ, {}, clear=True))
+        get = stack.enter_context(_patch_get(**get_kwargs))
+        stack.enter_context(patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote))
+        for context in during:
+            stack.enter_context(context)
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        sha = downloader._resolve_commit_sha_for_ref(_gitlab_dep(), "main")
+    events = (
+        manager.resolve_credential_from_git.call_count
+        + manager.resolve_credential_from_gh_cli.call_count
+    )
+    return sha, events, envs, get
+
+
+@pytest.mark.parametrize("fill", (None, _HELPER_FILL), ids=("anonymous", "helper-token"))
+@pytest.mark.parametrize("answer", _GITLAB_DEGRADED.values(), ids=_GITLAB_DEGRADED.keys())
+def test_gitlab_degraded_lookup_adds_no_credential_event(answer, fill) -> None:
+    """G2/G3 (auth F3, QL R-a/R-b, regent R73 causal rule): versus the same
+    command's 200 control, a throttled, failing or refused GitLab lookup adds 0
+    credential fills, and its one listing presents only the credential the
+    REST attempt already carried (or none)."""
+    import base64
+
+    _sha, control, _envs, _get = _gitlab_run(_GITLAB_ID, fill=fill)
+    sha, events, envs, get = _gitlab_run(answer, fill=fill)
+
+    assert sha == _SHA
+    assert events == control, f"{events - control} credential event(s) beyond the control"
+    if fill:
+        assert control >= 1, "the oracle is live: the REST attempt consulted the helper"
+    assert len(envs) == 1
+    assert (get.call_args.kwargs.get("headers") or {}).get("PRIVATE-TOKEN") == fill
+    listing_env = "\n".join(envs[0].values())
+    if fill:
+        assert base64.b64encode(f"oauth2:{fill}".encode()).decode() in listing_env
+    else:
+        assert "authorization" not in listing_env.lower()
+    throttled = getattr(answer, "status_code", None) == 429 or "X-RateLimit-Remaining" in (
+        getattr(answer, "headers", None) or {}
+    )
+    if throttled and not fill:
+        # A reused anonymous attempt: no credential helper may answer the listing.
+        assert "credential.helper" in envs[0].values()
+
+
+def test_credential_event_oracle_sees_one_extra_fill() -> None:
+    """Negative control: a listing that resolves afresh counts beyond the control."""
+    real = GitHubPackageDownloader._resolve_dep_token
+
+    def fresh(self, dep_ref=None):
+        self.auth_resolver.clear_cache()
+        return real(self, dep_ref)
+
+    _sha, control, _envs, _get = _gitlab_run(_GITLAB_ID, fill=_HELPER_FILL)
+    _sha, events, _envs, _get = _gitlab_run(
+        _response(500),
+        fill=_HELPER_FILL,
+        during=(patch.object(GitHubPackageDownloader, "_resolve_dep_token", fresh),),
+    )
+    assert events > control, "the oracle must see a fresh credential resolution"
+
+
+@pytest.mark.parametrize("status", (401, 403))
+def test_gitlab_refusal_with_a_failed_listing_fails_at_lock_write(status: int) -> None:
+    """G1 end to end: the recorded refusal makes the lock guard exit naming the dependency."""
+    from apm_cli.install.phases.lockfile_commit_guard import refuse_throttle_unresolved_rows
+
+    resolver, _manager = _resolver()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        _patch_get(return_value=_response(status)),
+        patch(
+            "apm_cli.utils.git_env.git_remote_refs",
+            return_value=_ls_remote(returncode=128, stderr="fatal: denied"),
+        ),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        assert downloader._resolve_commit_sha_for_ref(_gitlab_dep(), "main") is None
+    ctx = MagicMock()
+    ctx.downloader = downloader
+    ctx.installed_packages = [MagicMock(dep_ref=_gitlab_dep(), resolved_commit=None)]
+    with pytest.raises(RuntimeError, match=rf"acme/loose-prompts.*HTTP {status}") as error:
+        refuse_throttle_unresolved_rows(ctx)
+    assert "APM_GITHUB_AUTH_FIRST" not in str(error.value)
