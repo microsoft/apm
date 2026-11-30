@@ -544,6 +544,25 @@ class McpConfigDiff:
 _TRUST_NOTICES_SHOWN: set[str] = set()
 
 
+def select_integration(
+    prepared: Any,
+    targeted: bool,
+    recorded: tuple[set[str], Mapping[str, Mapping[str, Any]]],
+) -> tuple[list[Any], CurrentMcpConfigView | None, frozenset[str]]:
+    """Return the servers a prepared install integrates, its view, and retained claims.
+
+    Recorded local-bundle servers stay owned by their bundle install (#3955).
+    A targeted install also retains the recorded root-only servers and leaves
+    unrecorded ones for a plain install (#5555).
+    """
+    view = prepared.current_view
+    if view is None:
+        return prepared.dependencies, None, frozenset()
+    if targeted:
+        view = view.for_targeted_install(*recorded)
+    return list(view.dependencies), view, view.bundle_owned | view.kept_root_names
+
+
 def trust_notices_shown() -> frozenset[str]:
     """The once-per-command trust notices this process has shown."""
     return frozenset(_TRUST_NOTICES_SHOWN)

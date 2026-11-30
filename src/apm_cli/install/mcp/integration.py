@@ -399,30 +399,6 @@ def _legacy_cleanup_runtimes(
     return [None]
 
 
-def _integration_selection(
-    prepared: PreparedMcpIntegration,
-    *,
-    targeted: bool,
-    recorded: tuple[builtins.set, builtins.dict],
-) -> tuple[list, "CurrentMcpConfigView | None", frozenset[str]]:
-    """Return the servers this run integrates, its view, and the claims it retains.
-
-    Recorded local-bundle servers stay owned by their bundle install (#3955).
-    A targeted install also retains the recorded root-only servers and leaves
-    unrecorded ones for a plain install (#5555).
-    """
-    current_view = prepared.current_view
-    if current_view is None:
-        return prepared.dependencies, None, frozenset()
-    if targeted:
-        current_view = current_view.for_targeted_install(*recorded)
-    return (
-        list(current_view.dependencies),
-        current_view,
-        current_view.bundle_owned | current_view.kept_root_names,
-    )
-
-
 def run_mcp_integration(  # noqa: PLR0913
     *,
     apm_package: "APMPackage",
@@ -501,8 +477,7 @@ def run_mcp_integration(  # noqa: PLR0913
             installed and re-targeted; the commit gate judged it before
             apm.yml was written, and every other recorded server is kept.
         resolved_targets: MCP targets this run already resolved, reused as-is.
-        targeted: ``apm install <pkg>``: only the named packages' servers are
-            integrated; root-only servers stay as the lockfile records them (#5555).
+        targeted: ``apm install <pkg>``; see ``select_integration`` (#5555).
 
     Returns:
         Tuple of ``(mcp_count, mcp_apm_config)``. ``mcp_apm_config`` is the
@@ -529,6 +504,7 @@ def run_mcp_integration(  # noqa: PLR0913
         restore_pending_retired_claims,
         split_mcp_claims,
     )
+    from apm_cli.integration.mcp_config_view import select_integration
     from apm_cli.integration.mcp_integrator import MCPIntegrator
 
     if mcp_entry is not None and should_install:
@@ -578,9 +554,8 @@ def run_mcp_integration(  # noqa: PLR0913
         no_policy=no_policy,
         claude_native_keys=claude_native_keys,
     )
-    mcp_deps, current_view, retained_claims = _integration_selection(
-        prepared, targeted=targeted, recorded=(old_mcp_servers, old_mcp_configs)
-    )
+    recorded = (old_mcp_servers, old_mcp_configs)
+    mcp_deps, current_view, retained = select_integration(prepared, targeted, recorded)
     if frozen and current_view is not None:
         mcp_deps = current_view.replay_recorded_roots(mcp_deps, old_mcp_configs)
 
@@ -701,7 +676,7 @@ def run_mcp_integration(  # noqa: PLR0913
             stored_configs=old_mcp_configs,
         )
 
-    if should_install and (mcp_deps or retained_claims):
+    if should_install and (mcp_deps or retained):
         from apm_cli.install.mcp.ownership import resolve_mcp_target_servers
 
         old_mcp_target_servers = resolve_mcp_target_servers(
@@ -766,11 +741,9 @@ def run_mcp_integration(  # noqa: PLR0913
             if not exc.wrote_connections:
                 raise
             conflict = exc
-        # The dependency install manages the servers it integrates only; a
-        # retained server keeps its claim and receipt on every target this run
-        # selects, so a later bundle reinstall can still retire it (#3955).
+        # Retained servers keep claims and receipts on every selected target (#3955).
         for owned_target, owned in old_mcp_target_servers.items():
-            kept_claims = builtins.set(owned) & retained_claims
+            kept_claims = builtins.set(owned) & retained
             if not kept_claims or owned_target not in managed_target_servers:
                 continue
             managed_target_servers[owned_target] |= kept_claims
@@ -778,7 +751,7 @@ def run_mcp_integration(  # noqa: PLR0913
                 receipt = old_native_hashes.get(owned_target, {}).get(name)
                 if receipt is not None:
                     native_hashes.setdefault(owned_target, {}).setdefault(name, receipt)
-        new_mcp_servers = MCPIntegrator.get_server_names(mcp_deps) | retained_claims
+        new_mcp_servers = MCPIntegrator.get_server_names(mcp_deps) | retained
         new_mcp_configs = dict(current_view.configs) if current_view is not None else {}
         new_mcp_provenance = dict(current_view.provenance) if current_view is not None else {}
 
@@ -851,13 +824,13 @@ def run_mcp_integration(  # noqa: PLR0913
                 # declarations can be deselected (#3955 with #2606).
                 admitted = mcp_servers_for_runtime(mcp_deps, owned_target)
                 retired_by_target[owned_target] = deselected_mcp_claims(
-                    owned, new_mcp_servers - retained_claims, admitted
+                    owned, new_mcp_servers - retained, admitted
                 )
                 continue
             # A runtime this run does not select keeps the servers that name it,
             # and the servers a local bundle wired there (#3955).
             admitted = mcp_servers_for_runtime(mcp_deps, owned_target, named_only=not flag_narrowed)
-            kept = builtins.set(owned) & (admitted | retained_claims)
+            kept = builtins.set(owned) & (admitted | retained)
             if manifest_runtimes is not None and owned_target not in manifest_runtimes:
                 kept = builtins.set()
             if kept:

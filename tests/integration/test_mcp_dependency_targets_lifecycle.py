@@ -20,6 +20,7 @@ import yaml
 from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
 from apm_cli.deps.lockfile import LockFile
 from tests.integration._mcp_chain_kit import Chain, stdio_server
+from tests.utils.apm_lifecycle_runner import CommandResult
 
 pytestmark = [
     pytest.mark.e2e,
@@ -196,7 +197,8 @@ def test_project_retained_claims_survive_exclude_retarget_and_pending_updates(
     assert chain.servers("cursor")["srv-cursor"]["args"] == ["srv-cursor"]
 
     # --exclude skips a target the manifest still lists: its claims stay.
-    chain.ok("install", "--no-policy", "--exclude", "cursor")
+    excluded = chain.ok("install", "--no-policy", "--exclude", "cursor")
+    assert "Removed stale MCP server" not in excluded.stdout + excluded.stderr
     assert "srv-cursor" in chain.servers("cursor")
     assert chain.lock()["mcp_target_servers"]["cursor"] == ["srv-cursor"]
 
@@ -321,6 +323,15 @@ def test_a_named_install_configures_only_the_named_package_servers(
     def lock() -> dict:
         return (yaml.safe_load(lock_path.read_text("utf-8")) or {}) if lock_path.exists() else {}
 
+    def ok(*args: str) -> CommandResult:
+        """chain.ok plus the I6 (ASCII) and I9 (no duplicate status line) output oracles."""
+        result = chain.ok(*args)
+        for stream in (result.stdout, result.stderr):
+            assert stream.isascii(), (args, stream)
+            status = [line.strip() for line in stream.splitlines() if line.lstrip().startswith("[")]
+            assert len(status) == len(set(status)), (args, stream)
+        return result
+
     def codex_names() -> set[str]:
         return set(re.findall(r"^\[mcp_servers\.([^\].]+)\]$", codex.read_text("utf-8"), re.M))
 
@@ -329,7 +340,7 @@ def test_a_named_install_configures_only_the_named_package_servers(
     before = _tree(chain.isolated.root)
 
     # A package with no MCP server adds none and leaves root-srv unconfigured.
-    result = chain.ok("install", str(plain), *flags)
+    result = ok("install", str(plain), *flags)
     output = result.stdout + result.stderr
     assert codex.read_bytes() == seeded
     assert "mcp_servers" not in lock()
@@ -340,25 +351,28 @@ def test_a_named_install_configures_only_the_named_package_servers(
     assert any(path.endswith("skills/plain/SKILL.md") for path in written), written
 
     # A named package that brings its own server gets exactly that server.
-    result = chain.ok("install", str(owned), *flags, "--trust-transitive-mcp")
+    result = ok("install", str(owned), *flags, "--trust-transitive-mcp")
     assert "Configured 1 server" in result.stdout
     assert codex_names() == {"codex-fixture", "pkg-srv"}
     assert lock()["mcp_servers"] == ["pkg-srv"]
 
     # The plain install converges the root manifest, then is byte-stable (I2).
-    chain.ok("install", *flags, "--trust-transitive-mcp")
+    ok("install", *flags, "--trust-transitive-mcp")
     assert codex_names() == {"codex-fixture", "pkg-srv", "root-srv"}
     recorded = lock()
     assert sorted(recorded["mcp_servers"]) == ["pkg-srv", "root-srv"]
     converged = (codex.read_bytes(), lock_path.read_bytes())
-    chain.ok("install", *flags, "--trust-transitive-mcp")
+    ok("install", *flags, "--trust-transitive-mcp")
     assert (codex.read_bytes(), lock_path.read_bytes()) == converged
     if not user:
-        chain.ok("audit", "--ci")
+        # I3: the audit verdict and a frozen install agree on the converged state.
+        ok("audit", "--ci")
+        ok("install", "--frozen", *flags)
+        assert (codex.read_bytes(), lock_path.read_bytes()) == converged
 
     # A recorded root server is kept as recorded: a manifest edit waits too.
     write_root("edited")
-    chain.ok("install", str(plain), *flags)
+    ok("install", str(plain), *flags)
     assert codex.read_bytes() == converged[0]
     kept = lock()
     for field in ("mcp_servers", "mcp_configs", "mcp_target_servers"):
