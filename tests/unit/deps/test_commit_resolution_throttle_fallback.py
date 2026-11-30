@@ -1096,6 +1096,39 @@ def test_listing_memo_is_shared_by_every_downloader_of_one_run() -> None:
     _assert_no_api_requests(get)
 
 
+@pytest.mark.parametrize(
+    "answer",
+    (_response(429), _response(500), requests.exceptions.ConnectionError("reset")),
+    ids=("429", "500", "unreachable"),
+)
+def test_two_files_of_one_gitlab_repo_share_one_listing(answer) -> None:
+    """G-B, the lifecycle GitLab B sequence: two files, a degraded API, one ls-remote."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    resolver, _manager = _resolver()
+    deps = [
+        DependencyReference(
+            repo_url="acme/loose-prompts", host="gitlab.com", virtual_path=path, is_virtual=True
+        )
+        for path in ("prompts/a.prompt.md", "prompts/b.prompt.md")
+    ]
+    get_kwargs = (
+        {"side_effect": answer} if isinstance(answer, Exception) else {"return_value": answer}
+    )
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("requests.get", **get_kwargs) as get,
+        patch("apm_cli.utils.git_env.git_remote_refs", return_value=_listing()) as ls_remote,
+        invocation_scope(),
+    ):
+        for dep in deps:
+            downloader = GitHubPackageDownloader(auth_resolver=resolver)
+            assert downloader._resolve_commit_sha_for_ref(dep, "main") == _SHA
+
+    assert get.call_count == 2
+    assert ls_remote.call_count == 1
+
+
 @pytest.mark.parametrize("throttle", _THROTTLES.values(), ids=_THROTTLES.keys())
 def test_reuse_listing_triggers_no_new_credential_resolution(throttle) -> None:
     """The throttle fallback adds 0 resolutions, gh calls and credential fills."""
