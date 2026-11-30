@@ -1,0 +1,235 @@
+"""Install never blocks on a merged hook config that is not a regular file (#5561).
+
+PROMISE: P-LAW-filesystem.regular_files_only -- APM never blocks on or reads
+a non-regular hook config (FIFO, socket, device), directly or through a
+user-scope link; install refuses it within bounded time, names the path,
+exits non-zero and leaves the path as it was (source: #5561 apm-scope:v1
+record).
+CELL: OP=install PRIM=hook(merged) SCOPE={project,home-root,user} TGT=_MERGE_HOOK_TARGETS
+FTYPE={fifo,dir,link->fifo,link->/dev/stdin,link->/dev/null,link->missing,regular}
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import sys
+from pathlib import Path
+
+import pytest
+
+from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+from apm_cli.integration.targets import KNOWN_TARGETS
+from apm_cli.utils.yaml_io import dump_yaml
+from tests.integration._install_audit_replay_kit import ReplayWorld, write
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.skipif(sys.platform == "win32", reason="needs mkfifo and unprivileged symlinks"),
+    pytest.mark.promise("P-LAW-filesystem.regular_files_only", "P-INV-I7", "P-INV-I8"),
+]
+
+# Well under the runner default: a blocked read fails the cell instead of the job.
+_BOUNDED_SECONDS = 60
+
+
+def _world(tmp_path: Path, apm_binary_path: Path) -> ReplayWorld:
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    world.runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=_BOUNDED_SECONDS)
+    return world
+
+
+def _hook_package(root: Path) -> None:
+    write(root / "apm.yml", "name: p\nversion: 1.0.0\n")
+    hooks = {
+        "PreToolUse": [
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash ./scripts/p.sh"}]}
+        ]
+    }
+    write(root / ".apm" / "hooks" / "p.json", json.dumps({"hooks": hooks}))
+    write(root / ".apm" / "hooks" / "scripts" / "p.sh", "#!/bin/bash\nexit 0\n")
+
+
+def _manifest(path: Path, package: str, target: str) -> None:
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": [target],
+            "dependencies": {"apm": [package]},
+            "executables": {"allow": {package: {"hooks": True}}},
+        },
+        path,
+    )
+
+
+def _tree(root: Path) -> dict[str, tuple[str, object]]:
+    """Every path below *root* by lstat: file bytes, link text, or the special type.
+
+    The full-state oracle: apm.yml, the lockfile, the deployed tree and the
+    refused config itself. A FIFO is recorded by type and never opened.
+    """
+    state: dict[str, tuple[str, object]] = {}
+    for directory, dirnames, filenames in os.walk(root):
+        for name in sorted([*dirnames, *filenames]):
+            path = Path(directory) / name
+            mode = path.lstat().st_mode
+            rel = path.relative_to(root).as_posix()
+            if stat.S_ISLNK(mode):
+                state[rel] = ("link", os.readlink(path))
+            elif stat.S_ISREG(mode):
+                state[rel] = ("file", path.read_bytes())
+            else:
+                state[rel] = ("dir" if stat.S_ISDIR(mode) else "special", stat.S_IFMT(mode))
+    return state
+
+
+def _refused(result, shown: str) -> None:
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert f"Refusing to merge hooks into {shown}: it is not a regular file." in text, text
+
+
+_USER_TARGETS = [
+    name
+    for name in sorted(_MERGE_HOOK_TARGETS)
+    if KNOWN_TARGETS[name].user_supported
+    and "hooks" not in KNOWN_TARGETS[name].unsupported_user_primitives
+]
+
+
+def _config_rel(target: str, *, user: bool = False) -> str:
+    profile = KNOWN_TARGETS[target]
+    root_dir = (profile.user_root_dir or profile.root_dir) if user else profile.root_dir
+    return f"{root_dir}/{_MERGE_HOOK_TARGETS[target].config_filename}"
+
+
+def _durable(base: Path, config_root: Path, rel: str) -> tuple:
+    """apm.yml, the lockfile and the target root tree: state a refused install keeps."""
+    return (
+        _tree(base / rel.rsplit("/", 1)[0]),
+        *(
+            (config_root / name).read_bytes() if (config_root / name).exists() else None
+            for name in ("apm.yml", "apm.lock.yaml")
+        ),
+    )
+
+
+def _make_special(config: Path, kind: str) -> None:
+    config.unlink()
+    if kind == "fifo":
+        os.mkfifo(config)
+    else:
+        config.mkdir()
+
+
+@pytest.mark.parametrize("kind", ["fifo", "dir"])
+@pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))
+def test_install_refuses_a_special_hook_config(
+    tmp_path: Path, apm_binary_path: Path, target: str, kind: str
+) -> None:
+    """A project hook config that is a FIFO or a directory is refused by name; never blocks."""
+    world = _world(tmp_path, apm_binary_path)
+    _hook_package(world.project / "vendor" / "p")
+    _manifest(world.project / "apm.yml", "./vendor/p", target)
+    rel = _config_rel(target)
+    config = world.project / rel
+    config.parent.mkdir(parents=True, exist_ok=True)
+    world.apm("install")
+    assert "p.sh" in config.read_text(encoding="utf-8"), "the hook did not deploy"
+    _make_special(config, kind)
+    before = _tree(world.project)
+
+    result = world.apm("install", expect=None)
+
+    _refused(result, rel)
+    assert _tree(world.project) == before
+
+
+@pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))
+def test_home_rooted_project_install_refuses_a_fifo_hook_config(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """A project rooted at HOME (not -g) refuses a FIFO hook config the same way."""
+    world = _world(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    _hook_package(home / "vendor" / "p")
+    _manifest(home / "apm.yml", "./vendor/p", target)
+    rel = _config_rel(target)
+    config = home / rel
+    config.parent.mkdir(parents=True, exist_ok=True)
+    world.apm("install", cwd=home)
+    assert "p.sh" in config.read_text(encoding="utf-8"), "the hook did not deploy"
+    _make_special(config, "fifo")
+    before = _durable(home, home, rel)
+
+    result = world.apm("install", cwd=home, expect=None)
+
+    _refused(result, rel)
+    assert _durable(home, home, rel) == before
+
+
+def test_install_merges_into_a_regular_hook_config(tmp_path: Path, apm_binary_path: Path) -> None:
+    """Control: the same project with a regular settings file merges the hook."""
+    world = _world(tmp_path, apm_binary_path)
+    _hook_package(world.project / "vendor" / "p")
+    _manifest(world.project / "apm.yml", "./vendor/p", "claude")
+    settings = world.project / ".claude" / "settings.json"
+    write(settings, "{}\n")
+
+    world.apm("install")
+
+    assert "p.sh" in settings.read_text(encoding="utf-8")
+
+
+_USER_CELLS = [
+    *((target, "fifo") for target in _USER_TARGETS),
+    ("claude", "stdin"),
+    ("claude", "devnull"),
+    ("claude", "dangling"),
+    ("claude", "loop"),
+]
+
+
+@pytest.mark.parametrize(("target", "special"), _USER_CELLS)
+def test_user_scope_install_refuses_a_link_to_a_special_file(
+    tmp_path: Path, apm_binary_path: Path, target: str, special: str
+) -> None:
+    """-g follows the user's link, but a link to a special or missing file is refused, never
+    read and never replaced."""
+    world = _world(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    package = world.isolated.package_root / "p"
+    _hook_package(package)
+    _manifest(world.isolated.config_root / "apm.yml", str(package), target)
+    rel = _config_rel(target, user=True)
+    config = home / rel
+    config.parent.mkdir(parents=True, exist_ok=True)
+    pointer = {
+        "fifo": tmp_path / "pipe",
+        "stdin": Path("/dev/stdin"),
+        "devnull": Path("/dev/null"),
+        "dangling": tmp_path / "missing.json",
+        "loop": config,
+    }[special]
+    if special == "fifo":
+        os.mkfifo(pointer)
+    os.symlink(pointer, config)
+    before = _durable(home, world.isolated.config_root, rel)
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    # The -g link policy (#5578) refuses a link to no regular file before any read.
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    linked = "Refusing to merge hooks through a linked config that is not a regular file:"
+    assert linked in text and f"{config.name} -> {pointer}" in text, text
+    assert _durable(home, world.isolated.config_root, rel) == before
+    assert os.readlink(config) == str(pointer)
+    assert special != "fifo" or stat.S_ISFIFO(pointer.lstat().st_mode)
+    assert special != "dangling" or not pointer.exists()

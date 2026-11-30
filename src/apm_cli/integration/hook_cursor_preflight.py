@@ -13,10 +13,18 @@ from apm_cli.integration.hook_native_formats import (
     _to_cursor_hook_entries,
     validate_cursor_config,
 )
-from apm_cli.integration.hook_ownership import reinject_apm_source_from_sidecar
+from apm_cli.integration.hook_ownership import (
+    reinject_apm_source_from_sidecar,
+    special_hook_config_refusal,
+)
 from apm_cli.integration.hook_source_selection import HookSourceSelection
 from apm_cli.utils.diagnostics import printable_ascii_text
-from apm_cli.utils.path_security import ensure_path_within, has_symlink_component
+from apm_cli.utils.path_security import (
+    NotRegularFileError,
+    ensure_path_within,
+    has_symlink_component,
+    open_regular_file,
+)
 
 if TYPE_CHECKING:
     from apm_cli.integration.hook_integrator import HookIntegrator
@@ -28,10 +36,14 @@ def _read_config(path: Path, root: Path) -> dict[str, Any]:
     ensure_path_within(path, root)
     if has_symlink_component(root, path):
         raise HookContractError("hook configuration must not be a symlink")
-    if not path.exists():
-        return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        # Never blocks on a FIFO or device (#5561).
+        with open_regular_file(path) as handle:
+            data = json.loads(handle.read().decode("utf-8"))
+    except FileNotFoundError:
+        return {}
+    except NotRegularFileError:
+        raise HookContractError(special_hook_config_refusal(path, root)) from None
     except (OSError, ValueError) as exc:
         raise HookContractError(
             f"cannot read hook configuration {printable_ascii_text(path.name)}"
