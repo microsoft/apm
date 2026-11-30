@@ -19,7 +19,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-UTF8_BOM = "\ufeff"
+from apm_cli.utils.json_config import UTF8_BOM
 
 
 class UnparseableUserConfigError(ValueError):
@@ -101,7 +101,9 @@ def read_user_json(path: Path, *, shown: str | None = None) -> Any:
     unreadable file is the caller's refusal, never an empty document.
     """
     raw = Path(path).read_bytes()
-    return parse_user_json(decode_user_config(raw, path, kind="JSON", shown=shown), path, shown=shown)
+    return parse_user_json(
+        decode_user_config(raw, path, kind="JSON", shown=shown), path, shown=shown
+    )
 
 
 def render_user_json(data: Any, *, indent: int | None = 2, trailing_newline: bool = True) -> str:

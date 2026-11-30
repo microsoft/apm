@@ -586,6 +586,9 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
                 "Remove the entry manually if it is no longer needed.",
             )
     stats = HookIntegrator().reconcile_package_target_restriction(package, project_root, safe)
+    for refusal in stats.get("refusals", []):
+        # An unparseable user config is kept byte-for-byte and fails the install (#5596).
+        ctx.diagnostics.error(refusal, package=dependency.get_unique_key())
     failed = [*unsafe, *stats["failed_paths"]]
     for path in failed:
         _warn_kept_hook(
