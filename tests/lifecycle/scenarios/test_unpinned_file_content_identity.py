@@ -29,7 +29,7 @@ import yaml
 from tests.lifecycle import driver
 from tests.lifecycle.scenarios._kit import serve_repository
 from tests.lifecycle.world.scopes import use_ado_pat
-from tests.lifecycle.world.services import ADO_HOST, API_HOST, HOST_ALIASES, RAW_HOST
+from tests.lifecycle.world.services import ADO_HOST, API_HOST, GITHUB_HOST, HOST_ALIASES, RAW_HOST
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
 pytestmark = [
@@ -87,28 +87,48 @@ class _Repo:
         return self.head
 
 
-def _advance_on_first_fetch(world, repo: _Repo, hosts=_CONTENT_HOSTS) -> None:
+def _resolves(request, *, commits: bool) -> bool:
+    """Whether *request* completes a commit resolution: a commits-API answer or a listing.
+
+    A listing is a v2 ``command=ls-refs`` request or a v0 ``info/refs``
+    advertisement (the in-process anonymous listing sends no protocol header).
+    """
+    if commits and "/commits" in unquote(request.path):
+        return True
+    body = request.body or b""
+    if (request.header("Content-Encoding") or "").lower() == "gzip":
+        body = gzip.decompress(body)
+    if b"command=ls-refs" in body:
+        return True
+    v2 = "version=2" in (request.header("Git-Protocol") or "")
+    return request.method == "GET" and request.path.endswith("/info/refs") and not v2
+
+
+def _advance_on_first_fetch(
+    world, repo: _Repo, hosts=_CONTENT_HOSTS, *, api_throttled: bool = False
+) -> list[str]:
     """Move the branch to B right after the commit is resolved, then serve the request.
 
-    The resolution is the commits-API answer or the first ref listing
-    (``command=ls-refs``); the branch advances before the next request the
-    world sees, so every later fetch by branch name would get B.
+    The resolution is the commits-API answer, or the ref listing when the API
+    is throttled; the branch advances before the next request the world sees,
+    so every later fetch by branch name would get B.
     """
     seen: list[str] = []
     moved: list[str] = []
+    events: list[str] = []
 
     def advance_then_pass(request) -> bool:
         if seen and not moved:
             moved.append(repo.advance())
-        body = request.body or b""
-        if (request.header("Content-Encoding") or "").lower() == "gzip":
-            body = gzip.decompress(body)
-        if "/commits" in unquote(request.path) or b"command=ls-refs" in body:
+            events.append(f"moved:{request.host}{unquote(request.path)}")
+        if _resolves(request, commits=not api_throttled):
             seen.append(request.host)
+            events.append(f"resolved:{request.host}")
         return False
 
     for host in hosts:
         world.services.script(host, "/", 200, when=advance_then_pass)
+    return events
 
 
 def _project(world, dep) -> None:
@@ -155,7 +175,9 @@ def test_unpinned_file_bytes_match_the_locked_commit_when_the_branch_moves(
     if resolve == "ls-remote":
         # A throttled commits API resolves through the ref listing (#5552).
         world.services.script(API_HOST, f"/repos/{SLUG}/commits", 429)
-    _advance_on_first_fetch(world, repo)
+    _advance_on_first_fetch(
+        world, repo, (*_CONTENT_HOSTS, GITHUB_HOST), api_throttled=resolve == "ls-remote"
+    )
 
     result = driver.run(world, "install --target copilot")
 
@@ -221,3 +243,88 @@ def _ssh_via_https(world) -> None:
     world.env["GIT_CONFIG_COUNT"] = str(count + 1)
     world.env[f"GIT_CONFIG_KEY_{count}"] = f"url.https://{GITLAB}/{SLUG}.git.insteadOf"
     world.env[f"GIT_CONFIG_VALUE_{count}"] = f"git@{GITLAB}:{SLUG}.git"
+
+
+def test_branch_moving_after_ls_remote_resolution_installs_the_locked_commit(
+    lifecycle_world,
+) -> None:
+    """QL X3 oracle: the commits API is throttled, the listing resolves A, and only then
+    (before the content fetch) the branch moves to B. The lock records A and the
+    installed bytes are A's blob, never B's."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    _project(world, f"{SLUG}/{FILE}")
+    world.services.script(API_HOST, f"/repos/{SLUG}/commits", 429)
+    events = _advance_on_first_fetch(
+        world, repo, (*_CONTENT_HOSTS, GITHUB_HOST), api_throttled=True
+    )
+
+    result = driver.run(world, "install --target copilot")
+
+    assert result.returncode == 0, _out(result)
+    resolved = [i for i, event in enumerate(events) if event.startswith("resolved:")]
+    moved = [i for i, event in enumerate(events) if event.startswith("moved:")]
+    assert resolved and moved and resolved[0] < moved[0], events
+    assert repo.head != repo.first, events
+    blob_b = subprocess.run(
+        ["git", "--git-dir", str(repo.repository.origin), "show", f"{repo.head}:{FILE}"],
+        capture_output=True,
+        check=True,
+    ).stdout
+    assert (world.project / DEPLOYED).read_bytes() != blob_b
+    _assert_content_matches_lock(world, repo)
+
+
+def test_unresolved_default_branch_exits_without_a_fetch_or_a_lock_row(lifecycle_world) -> None:
+    """D1: the commits API answers 404 for HEAD and the origin's ref listing fails, so the
+    default branch resolves to no commit. The file is never fetched by branch name: the
+    install exits non-zero naming the dependency and writes no lock row for it."""
+    world = lifecycle_world
+    _Repo(world)
+    _project(world, f"{SLUG}/{FILE}")
+    for name in ("GITHUB_APM_PAT", "GITHUB_TOKEN", "GH_TOKEN"):
+        world.env.pop(name, None)
+    world.services.script(API_HOST, f"/repos/{SLUG}/commits", 404)
+    world.services.script(
+        GITHUB_HOST, f"/{SLUG}", 503, when=lambda request: "/info/refs" in request.path
+    )
+
+    result = driver.run(world, "install --target copilot")
+
+    assert result.returncode == 1, _out(result)  # I8: the documented error exit
+    assert FILE.rsplit("/", 1)[-1] in _out(result) or SLUG in _out(result), _out(result)
+    assert not (world.project / DEPLOYED).exists()
+    lock = world.project / "apm.lock.yaml"
+    data = yaml.safe_load(lock.read_text(encoding="utf-8")) if lock.exists() else {}
+    rows = (data or {}).get("dependencies") or []
+    assert not [r for r in rows if r.get("virtual_path") == FILE], rows
+    fetched = [
+        e
+        for e in world.services.egress_log()
+        if e["host"] == RAW_HOST and FILE.rsplit("/", 1)[-1] in unquote(e["path"])
+    ]
+    assert fetched == [], fetched
+
+
+def test_refused_api_with_a_working_listing_locks_the_listed_commit(lifecycle_world) -> None:
+    """Twin of the D1 cell: the commits API refuses (404 for HEAD) but the origin's ref
+    listing works, so the install exits 0, locks the listed HEAD commit and fetches the
+    file at that commit, never by branch name."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    _project(world, f"{SLUG}/{FILE}")
+    for name in ("GITHUB_APM_PAT", "GITHUB_TOKEN", "GH_TOKEN"):
+        world.env.pop(name, None)
+    world.services.script(API_HOST, f"/repos/{SLUG}/commits", 404)
+
+    result = driver.run(world, "install --target copilot")
+
+    assert result.returncode == 0, _out(result)
+    name = FILE.rsplit("/", 1)[-1]
+    raw = [
+        unquote(e["path"])
+        for e in world.services.egress_log()
+        if e["host"] == RAW_HOST and name in unquote(e["path"])
+    ]
+    assert raw and all(f"/{repo.first}/" in path for path in raw), raw
+    _assert_content_matches_lock(world, repo)
