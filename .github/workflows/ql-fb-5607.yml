@@ -1,0 +1,103 @@
+name: QL fail-before
+
+# QL VF2 probe for #5607 at 2b870dac (never merged). Each job asserts its own expectation.
+on:
+  push:
+    branches: ['ql-fb/**']
+permissions:
+  contents: read
+jobs:
+  run:
+    name: QL ${{ matrix.v }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [head, mut-changes, mut-exitstatus, mut-snapshot, mut-deep, mut-mtime, leak-n0, leak-n2, leak-skill-n2, clean-n2, cost]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - run: uv sync --frozen --extra dev
+      - name: Probe
+        env:
+          V: ${{ matrix.v }}
+        run: |
+          set +e
+          G=tests/utils/real_home_guard.py
+          run_nc() { uv run --frozen --no-sync python -m pytest -p no:cacheprovider -q -n0 tests/unit/test_real_home_guard.py 2>&1 | tee out.txt; return ${PIPESTATUS[0]}; }
+          mutate() { python - "$1" "$2" <<'PY'
+          import pathlib,sys;p=pathlib.Path("tests/utils/real_home_guard.py");s=p.read_text();a,b=sys.argv[1],sys.argv[2]
+          assert s.count(a)==1,a;p.write_text(s.replace(a,b))
+          PY
+          }
+          RH=$(python -c 'import pwd,os;print(pwd.getpwuid(os.getuid()).pw_dir)')
+          case "$V" in
+            head) run_nc; rc=$?; echo "rc=$rc"; [ $rc -eq 0 ] ;;
+            mut-changes) mutate '    found = []' '    found = []
+              return found' && git diff --stat && { run_nc; rc=$?; echo "rc=$rc"; [ $rc -ne 0 ]; } ;;
+            mut-exitstatus) mutate '        session.exitstatus = pytest.ExitCode.TESTS_FAILED' '        pass' && { run_nc; rc=$?; echo "rc=$rc"; [ $rc -ne 0 ]; } ;;
+            mut-snapshot) mutate '                snapshot[name] = _file_state(entry.path)' '                snapshot[name] = ("file",)' && { run_nc; rc=$?; echo "rc=$rc"; [ $rc -ne 0 ]; } ;;
+            mut-deep) mutate '                _record_tree(snapshot, entry.path, name)' '                pass' && { run_nc; rc=$?; echo "rc=$rc"; [ $rc -ne 0 ] && grep -q "deployed-file-rewritten-in-place" out.txt; } ;;
+            mut-mtime) mutate '("entry", info.st_mode, info.st_size, info.st_mtime_ns)' '("entry", info.st_mode, info.st_size)' && { run_nc; rc=$?; echo "rc=$rc"; [ $rc -ne 0 ] && grep -q "deployed-file-rewritten-in-place" out.txt; } ;;
+            leak-n0|leak-n2|leak-skill-n2|clean-n2)
+              mkdir -p "$RH/.copilot" "$RH/.claude/skills/x"; printf '{"servers":{}}\n' > "$RH/.copilot/mcp-config.json"; printf 'aaaa\n' > "$RH/.claude/skills/x/SKILL.md"
+              case "$V" in
+                clean-n2) printf 'def test_benign():\n    assert True\n' > tests/unit/test_zz_ql_probe.py ;;
+                leak-skill-n2) cat > tests/unit/test_zz_ql_probe.py <<'PY'
+          import os, pwd, time
+          def test_rewrites_a_deployed_skill_in_place():
+              time.sleep(0.05)
+              p = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".claude", "skills", "x", "SKILL.md")
+              with open(p, "r+") as f:
+                  f.write("QLSX")
+          PY
+                ;;
+                *) cat > tests/unit/test_zz_ql_probe.py <<'PY'
+          import os, pwd
+          def test_leaks_into_the_real_home():
+              home = pwd.getpwuid(os.getuid()).pw_dir
+              with open(os.path.join(home, ".copilot", "mcp-config.json"), "w") as f:
+                  f.write('{"token": "QLSECRET-5607-xyz"}')
+              with open(os.path.join(home, ".claude", "settings.json"), "w") as f:
+                  f.write('{"k": "QLSECRET-5607-xyz"}')
+          PY
+                ;;
+              esac
+              N=0; [ "${V##*-}" = n2 ] && N=2
+              uv run --frozen --no-sync python -m pytest -p no:cacheprovider -q -n $N tests/unit/test_zz_ql_probe.py 2>&1 | tee out.txt; rc=${PIPESTATUS[0]}; echo "rc=$rc"
+              case "$V" in
+                clean-n2) [ $rc -eq 0 ] ;;
+                leak-skill-n2) [ $rc -eq 1 ] && grep -q '~/.claude/skills/x/SKILL.md (changed)' out.txt && ! grep -q QLSX out.txt ;;
+                *) [ $rc -eq 1 ] && grep -q '~/.copilot/mcp-config.json (changed)' out.txt && grep -q '~/.claude/settings.json (created)' out.txt && ! grep -q QLSECRET out.txt ;;
+              esac ;;
+            cost)
+              python - <<'PY'
+          import os, pwd, time, sys
+          sys.path.insert(0, ".")
+          from pathlib import Path
+          from tests.utils import real_home_guard as g
+          home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+          def fill(d, n):
+              os.makedirs(d, exist_ok=True)
+              for i in range(n):
+                  sub = os.path.join(d, f"p{i // 500}")
+                  os.makedirs(sub, exist_ok=True)
+                  open(os.path.join(sub, f"f{i}"), "w").close()
+          dirs = g.harness_dirs()
+          for label, n in (("empty", 0), ("5k", 5000), ("60k-apm_modules", 60000)):
+              if n == 5000: fill(home / ".claude" / "skills", n)
+              if n == 60000: fill(home / ".apm" / "apm_modules", n)
+              t = time.perf_counter(); s = g.take_snapshot(home, dirs); dt = time.perf_counter() - t
+              trunc = [k for k, v in s.items() if v and v[0] == "truncated"]
+              print(f"COST {label}: entries={len(s)} snapshot_s={dt:.3f} truncated={trunc}")
+          PY
+              ;;
+          esac
