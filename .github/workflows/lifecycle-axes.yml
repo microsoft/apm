@@ -109,7 +109,7 @@ jobs:
         run: |
           mkdir -p "$(dirname "$AX_RESULTS")"
           set +e
-          .venv/bin/python -m pytest -p no:cacheprovider -p no:xdist -q -rfEs --strict-markers \
+          .venv/bin/python -m pytest -p no:cacheprovider -p no:xdist -q -rA --strict-markers \
             -m "not live" --durations=20 --junitxml="$RUNNER_TEMP/ax/junit.xml" \
             tests/lifecycle/generator/test_axes_rows.py tests/lifecycle/generator/test_axes_array.py
           rc=$?
