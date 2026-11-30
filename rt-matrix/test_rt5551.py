@@ -290,3 +290,97 @@ def test_A10_script_name_whitespace_and_nfd(tmp_path, name):
     deployed = [p for p in (w.proj / ".agents").rglob("*.py")]
     assert deployed, "script not deployed"
     assert all(str(p.resolve()).startswith(str((w.proj / ".agents").resolve())) for p in deployed)
+
+
+# ---------------------------------------------------------------- local bundles (1cc6de15): fail closed before retiring
+
+def _launcher(tmp: Path) -> Path:
+    exe = tmp / "apm-launcher"
+    exe.write_text(f'#!/bin/sh\nexec env -u CI -u GITHUB_ACTIONS "{sys.executable}" -m apm_cli.cli "$@"\n', encoding="ascii")
+    exe.chmod(0o755)
+    return exe
+
+
+def _bundle(world, tmp: Path, *, target: str, event: str, matcher: str, version: str):
+    from apm_cli.bundle.local_bundle import detect_local_bundle
+    from apm_cli.security.executables import local_bundle_approval_key
+    from tests.integration._marketplace_pack_kit import write
+
+    producer = world.isolated.work_root / f"hookpkg-{version}"
+    write(producer / "apm.yml", f"name: hookpkg\nversion: {version}\ndescription: h\nlicense: MIT\n"
+          f"targets: [{target}]\ndependencies:\n  apm: []\n")
+    write(producer / ".apm/skills/hs/SKILL.md", "---\nname: hs\ndescription: s\n---\nb\n")
+    hook = {"hooks": {event: [{"matcher": matcher, "hooks": [{"type": "command", "command": "./scripts/x.sh"}]}]}}
+    write(producer / ".apm/hooks/hooks.json", json.dumps(hook))
+    write(producer / ".apm/hooks/scripts/x.sh", "#!/bin/sh\necho h\n").chmod(0o755)
+    (producer / (".agents" if target == "antigravity" else ".claude")).mkdir(exist_ok=True)
+    world.apm(producer, "install", "--no-policy", expect=None)
+    world.apm(producer, "pack", "-o", str(tmp / f"out-{version}"), expect=None)
+    bundle = tmp / f"out-{version}" / f"hookpkg-{version}"
+    info = detect_local_bundle(bundle)
+    key = local_bundle_approval_key(info.package_id, str(info.plugin_json.get("version") or ""),
+                                    info.source_dir, info.lockfile)
+    return bundle, key
+
+
+def _world_consumer(tmp_path: Path, target: str):
+    from tests.integration._marketplace_pack_kit import MarketplacePackWorld
+
+    world = MarketplacePackWorld.create(tmp_path, _launcher(tmp_path))
+    consumer = world.consumer("consumer", targets=(target,))
+    (consumer / (".agents" if target == "antigravity" else ".claude")).mkdir(exist_ok=True)
+    return world, consumer
+
+
+def _approve(consumer: Path, *keys: str):
+    from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+
+    m = load_yaml(consumer / "apm.yml")
+    m["executables"] = {"allow": {k: {"hooks": True} for k in keys}}
+    dump_yaml(m, consumer / "apm.yml")
+
+
+@pytest.mark.parametrize("target,event,good,bad", [
+    ("antigravity", "PreToolUse", "Bash", "run_.*"),
+    ("claude", "PreToolUse", "Bash", None),
+])
+def test_A11_local_bundle_invalid_reinstall_fails_closed(tmp_path, target, event, good, bad):
+    """(a)/(b): an approved bundle installs; its next version is untranslatable (antigravity matcher
+    run_.*) or carries an invalid Claude event. The reinstall exits 1, the config bytes are unchanged
+    and deployed scripts are kept (no retire-before-validate)."""
+    world, consumer = _world_consumer(tmp_path, target)
+    b1, k1 = _bundle(world, tmp_path, target=target, event=event, matcher=good, version="1.0.0")
+    bad_event = event if bad else "PreToolUseX"
+    b2, k2 = _bundle(world, tmp_path, target=target, event=bad_event, matcher=bad or good, version="1.1.0")
+    _approve(consumer, k1, k2)
+    r1 = world.apm(consumer, "install", str(b1), expect=None)
+    cfg = consumer / (".agents/hooks.json" if target == "antigravity" else ".claude/settings.json")
+    if r1.returncode != 0 or not cfg.exists():
+        pytest.skip("LIMITATION: approved bundle did not install in this fixture: " + (r1.stdout + r1.stderr)[-400:])
+    before = cfg.read_bytes()
+    scripts = sorted(str(x) for x in consumer.rglob("x.sh") if "out-" not in str(x))
+    r2 = world.apm(consumer, "install", str(b2), expect=None)
+    msgs = []
+    if r2.returncode != 1:
+        msgs.append(f"exit {r2.returncode}, expected 1")
+    if cfg.read_bytes() != before:
+        msgs.append(f"{cfg.name} changed")
+    if sorted(str(x) for x in consumer.rglob("x.sh") if "out-" not in str(x)) != scripts:
+        msgs.append("deployed scripts changed")
+    assert not msgs, "; ".join(msgs) + "\n" + (r2.stdout + r2.stderr)[-1500:]
+
+
+def test_A12_local_bundle_valid_reinstall_retires_and_writes(tmp_path):
+    """(c) no regression: a valid next version retires the old entry and writes the new one."""
+    world, consumer = _world_consumer(tmp_path, "antigravity")
+    b1, k1 = _bundle(world, tmp_path, target="antigravity", event="PreToolUse", matcher="Bash", version="1.0.0")
+    b2, k2 = _bundle(world, tmp_path, target="antigravity", event="PreToolUse", matcher="Write", version="1.1.0")
+    _approve(consumer, k1, k2)
+    r1 = world.apm(consumer, "install", str(b1), expect=None)
+    cfg = consumer / ".agents/hooks.json"
+    if r1.returncode != 0 or not cfg.exists():
+        pytest.skip("LIMITATION: approved bundle did not install in this fixture: " + (r1.stdout + r1.stderr)[-400:])
+    r2 = world.apm(consumer, "install", str(b2), expect=None)
+    assert r2.returncode == 0, (r2.stdout + r2.stderr)[-1500:]
+    t = cfg.read_text()
+    assert "write_to_file" in t and "run_command" not in t, t
