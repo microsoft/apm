@@ -65,6 +65,10 @@ def _phase(w: World, phase: str):
     if r.rc != 0 or not dirs:
         return r
     inst = w.apm("install", str(dirs[0]), *w.flag)
+    where = sorted({h for t in ("claude", "copilot", "cursor", "codex", "gemini", "antigravity")
+                    for h in w.tree_has(t, "bundlehook.py")})
+    evidence(f"5587/bundle_install/{w.scope}", SCOPE_PROMISE, "info", rc=inst.rc, where=where,
+             warns=inst.warns()[:3])
     if inst.rc != 0 or "bundlehook.py" not in w.text_of_hook_targets():
         # The bundle's hooks never landed (refused by policy or not admitted): nothing to clean.
         pytest.skip(f"N/A: bundle install deployed no hook entry (rc={inst.rc}); uninstall has nothing to clean")
