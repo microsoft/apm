@@ -201,7 +201,7 @@ def test_GA_ls_remote_count(tmp_path):
     res = s.run(INSTALL, default_mode="403rem0", tokens=True)
     counts: dict[str, int] = {}
     for e in res.shim:
-        if e["event"] == "git" and e.get("command") == "ls-remote":
+        if e["event"] == "git" and (e.get("subcommand") or e.get("command")) == "ls-remote":
             for r in e.get("remotes", []):
                 counts[r["path"]] = counts.get(r["path"], 0) + 1
     print("EVIDENCE " + json.dumps({"cell": "GA-ls-remote-count", "exit": res.rc, "counts": counts}))
@@ -209,6 +209,66 @@ def test_GA_ls_remote_count(tmp_path):
     over = {k: v for k, v in counts.items() if v > 1}
     assert not over, f"more than 1 ls-remote per repo: {over}"
     assert res.rc == 0 and not res.remote_null_rows(), res.out[-1200:]
+
+
+def _ls_remote_all(res) -> tuple[dict[str, int], int]:
+    """Every git ls-remote invocation in the run (any downloader instance, validation, semver path)."""
+    counts: dict[str, int] = {}
+    total = 0
+    for e in res.shim:
+        if e["event"] == "git" and (e.get("subcommand") or e.get("command")) == "ls-remote":
+            total += 1
+            keys = [r.get("path", "?") for r in e.get("remotes", [])]
+            if not keys:
+                keys = [u.split(":", 1)[-1].split("/", 3)[-1] if u.startswith("ssh://") else u.split(":", 1)[-1]
+                        for u in e.get("argv_urls", [])] or ["?"]
+                keys = [k[:-4] if k.endswith(".git") else k for k in keys]
+            for k in keys:
+                counts[k] = counts.get(k, 0) + 1
+    return counts, total
+
+
+@pytest.mark.parametrize("host", ["bitbucket_ssh", "gitlab429"])
+def test_GA_global_ls_remote_count(tmp_path, host):
+    """Full apm install: repo X as a file, a package and a second file, plus 1 file of repo Y.
+    At most 1 ls-remote per repo over the whole run; 0 on the no-op rerun."""
+    if host == "bitbucket_ssh":
+        # No-API host; over HTTPS a generic-host virtual file is fetched raw (not served by this harness: L).
+        x, y = "bb-org/rules", "bb-org/two"
+        ux, uy = "git@bitbucket.org:bb-org/rules.git", "git@bitbucket.org:bb-org/two.git"
+        deps = [{"git": ux, "path": "instructions/x.instructions.md"}, {"git": ux},
+                {"git": ux, "path": "instructions/y.instructions.md"}, {"git": uy, "path": "instructions/t.instructions.md"}]
+        kw = {"ssh": True}
+    else:
+        x, y = "grp/rules", "grp/two"
+        deps = ["gitlab.com/grp/rules/instructions/x.instructions.md", "gitlab.com/grp/rules",
+                "gitlab.com/grp/rules/instructions/y.instructions.md", "gitlab.com/grp/two/instructions/t.instructions.md"]
+        kw = {"gitlab_hosts": ("gitlab.com",), "gitlab_mode": "429"}
+    s = Scenario(tmp_path, [Repo(x, FILES), Repo(y, {"apm.yml": b"name: two\nversion: 1.0.0\n",
+                                                     "instructions/t.instructions.md": RULE})])
+    s.manifest(deps)
+    common = dict(tokens=True, auth_ok=False, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, **kw)
+    first = s.run(INSTALL, **common)
+    c1, t1 = _ls_remote_all(first)
+    again = s.run(INSTALL, **common)
+    c2, t2 = _ls_remote_all(again)
+    rows = [r for r in first.rows() if r.get("repo_url")]
+    print("EVIDENCE " + json.dumps({"cell": f"GAglobal-{host}", "exit": first.rc, "counts": c1, "total": t1,
+          "rerun_exit": again.rc, "rerun_total": t2,
+          "rows": [(r.get("repo_url"), r.get("virtual_path"), r.get("resolved_commit")) for r in rows]}))
+    msgs = []
+    over = {k: v for k, v in c1.items() if v > 1}
+    if over:
+        msgs.append(f"more than 1 ls-remote per repo: {over}")
+    if first.rc == 0 and first.remote_null_rows():
+        msgs.append("exit 0 with rows lacking resolved_commit")
+    if first.rc not in (0, 1):
+        msgs.append(f"exit {first.rc}")
+    if t2:
+        msgs.append(f"no-op rerun ran {t2} ls-remote: {c2}")
+    if host == "gitlab429" and not any(e.get("status") == 429 for e in first.http):
+        msgs.append("VACUOUS: no GitLab 429 observed")
+    assert not msgs, "; ".join(msgs) + "\n" + first.out[-1000:]
 
 
 # ---------------- decisive cross-origin insteadOf (R58 tightened)
@@ -265,6 +325,84 @@ def test_C51d_positive_control(tmp_path):
     assert hit, "positive control: Authorization header not observed"
     decoded = base64.b64decode(hit[0].authorization.split()[-1]).decode()
     assert GH_TOKEN in decoded
+
+
+@pytest.fixture(scope="module")
+def tls_pair(tmp_path_factory):
+    d = tmp_path_factory.mktemp("tls")
+    cert, key = d / "cert.pem", d / "key.pem"
+    cp = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+                         "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost",
+                         "-keyout", str(key), "-out", str(cert)], capture_output=True, text=True)
+    if cp.returncode:
+        pytest.skip("LIMITATION: openssl cannot mint a loopback certificate: " + cp.stderr[-200:])
+    return str(cert), str(key)
+
+
+@pytest.mark.parametrize("kind", ["package", "file_throttled", "file"])
+@pytest.mark.parametrize("host_key", ["github", "ghe"])
+def test_C51g_tls_mirror_insteadof_decisive(tmp_path, tls_pair, host_key, kind):
+    """https->https cross-origin rewrite: the user's global config sends github.com (or a GHE host) to a mirror
+    over TLS. Decisive either way:
+      (a) the mirror IS contacted and no Authorization/token reaches it, or
+      (b) the rewrite is NOT applied: no mirror contact and git targeted the original host (dead proxy), or
+          APM refused the rewrite before contact.
+    A TLS handshake failure is a harness error, never a pass."""
+    repo = "rt-org/rules" if host_key == "github" else "ghe-org/rules"
+    prefix = "https://github.com/rt-org/rules" if host_key == "github" else "https://acme.ghe.com/ghe-org/rules"
+    s = Scenario(tmp_path, [Repo(repo, FILES, private=True, mapped=False)])
+    dep_base = repo if host_key == "github" else "acme.ghe.com/" + repo
+    s.manifest([dep_base] if kind == "package" else [dep_base + "/instructions/x.instructions.md"])
+    res = s.run(INSTALL, default_mode="403rem0" if kind == "file_throttled" else "ok", tokens=True, auth_ok=False,
+                api_v3_hosts=API_V3, git_hosts=(), insteadof_to_server=((prefix, repo),), tls=tls_pair)
+    contacted = [o for o in res.server if not isinstance(o, tuple)]
+    leaked = [o for o in contacted if o.authorization_present]
+    out_l = res.out.lower()
+    tls_err = any(t in out_l for t in ("ssl certificate problem", "self-signed", "self signed", "ssl_connect",
+                                       "certificate verify failed"))
+    original = "127.0.0.1 port 9" in res.out or "proxy" in out_l and (prefix.split("/")[2] in res.out)
+    refused = "must not rewrite" in res.out
+    git_net = [e for e in res.shim if e["event"] == "git"
+               and (e.get("subcommand") or e.get("command")) in ("ls-remote", "clone", "fetch")]
+    rest_hosts = sorted({e["host"] for e in res.http})
+    outcome = ("contacted" if contacted else "refused-before-contact" if refused
+               else "rewrite-not-applied" if original and not tls_err
+               else "no-git-path" if not git_net and res.rc == 0 and rest_hosts else "undecided")
+    print("EVIDENCE " + json.dumps({"cell": f"C51g-{host_key}-{kind}", "exit": res.rc, "mirror": res.server_url,
+          "contacted": len(contacted), "auth_at_mirror": len(leaked), "tls_error": tls_err, "outcome": outcome,
+          "git_network_cmds": len(git_net), "rest_hosts": rest_hosts}))
+    if outcome == "undecided" or (tls_err and not contacted):
+        pytest.fail("NOT DECISIVE: mirror not contacted and no proof the rewrite was skipped\n" + res.out[-1500:])
+    assert not leaked, f"Authorization reached the cross-origin mirror: {[(o.method, o.path) for o in leaked]}"
+    assert not res.leaked(), "token printed"
+
+
+def test_C51g_tls_positive_control(tmp_path, tls_pair):
+    """Over the same TLS mirror, the observation detects a Basic Authorization header carrying the token,
+    and git trusts the certificate through http.<url>.sslCAInfo (so 'not contacted' is never a TLS failure)."""
+    from pathlib import Path
+
+    from tests.utils.local_git_http_server import LocalGitHttpServerFactory
+
+    s = Scenario(tmp_path, [Repo("rt-org/rules", FILES, private=True)])
+    fac = LocalGitHttpServerFactory(s.iso.repository_root, real_git=Path(s.git), env=s.base_env)
+    obj = s.objs["rt-org/rules"]
+    with fac.start((obj,), private_repositories=(obj,), password=GH_TOKEN,
+                   certfile=Path(tls_pair[0]), keyfile=Path(tls_pair[1])) as server:
+        url = server.remote_url(obj)
+        assert url.startswith("https://"), url
+        hdr = "Authorization: Basic " + base64.b64encode(f"x-access-token:{GH_TOKEN}".encode()).decode()
+        cp = subprocess.run([s.git, "-c", f"http.{server.proxy_url}/.sslCAInfo={tls_pair[0]}", "-c",
+                             f"http.extraHeader={hdr}", "ls-remote", url],
+                            env=dict(s.base_env, GIT_ALLOW_PROTOCOL="file:http:https", NO_PROXY="127.0.0.1",
+                                     GIT_EXEC_PATH=subprocess.run([s.git, "--exec-path"], capture_output=True,
+                                                                  text=True).stdout.strip()),
+                            capture_output=True, text=True, timeout=60)
+        obs = list(server.observations)
+    assert cp.returncode == 0, cp.stderr[-600:]
+    hit = [o for o in obs if o.authorization_present]
+    assert hit, "positive control: Authorization header not observed over TLS"
+    assert GH_TOKEN in base64.b64decode(hit[0].authorization.split()[-1]).decode()
 
 
 # ---------------- reuse decisive: AUTH_FIRST github.com and private GHE/GHES behind a throttle

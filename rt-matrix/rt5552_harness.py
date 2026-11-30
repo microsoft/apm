@@ -34,10 +34,17 @@ _gcs._GH_SHIM = _gcs._GH_SHIM.replace(
 # Record the git subcommand behind global options (-C dir, -c k=v) so network commands are identifiable.
 _gcs._GIT_SHIM = _gcs._GIT_SHIM.replace(
     '"command": args[0] if args else "",',
-    '"command": args[0] if args else "", "subcommand": next((a for i, a in enumerate(args) if not a.startswith("-") '
+    '"command": args[0] if args else "", "argv_urls": [a for a in args if "://" in a or a.startswith("git@")], "subcommand": next((a for i, a in enumerate(args) if not a.startswith("-") '
     'and (i == 0 or args[i - 1] not in ("-C", "-c", "--git-dir", "--work-tree", "--namespace"))), ""),',
 )
 assert '"subcommand"' in _gcs._GIT_SHIM
+# Record which URL scope each active extraheader is bound to, so a header is attributed to its real host.
+_gcs._GIT_SHIM = _gcs._GIT_SHIM.replace(
+    '"auth_config_present": any(',
+    '"auth_scopes": [k for k, v in entries if "extraheader" in k.lower() and _is_active_credential_header(v)], '
+    '"auth_config_present": any(',
+)
+assert '"auth_scopes"' in _gcs._GIT_SHIM
 _NET_GIT = ("ls-remote", "clone", "fetch", "pull", "push", "submodule")
 
 
@@ -282,7 +289,8 @@ key = key[:-4] if key.endswith(".git") else key
 smap = json.loads(os.environ.get("APM_RT_SSH_MAP", "{}"))
 target = smap.get(key)
 with open(os.environ["APM_RT_SSH_LOG"], "a") as fh:
-    fh.write(json.dumps({"host": host, "key": key, "target": target, "cmd": cmd.split(" ")[0]}) + "\n")
+    fh.write(json.dumps({"ts": __import__("time").time(), "host": host, "key": key, "target": target,
+                         "cmd": cmd.split(" ")[0]}) + "\n")
 if target is None or target == "unreachable":
     sys.stderr.write(f"ssh: connect to host {host} port 22: Connection refused\n"); sys.exit(255)
 if target == "fail":
@@ -292,7 +300,15 @@ sys.exit(subprocess.call([real, cmd.split(" ")[0].replace("git-", ""), target]))
 '''
 
 
-THROTTLE_MODES = {"403rem0", "429", "429long", "403sec", "403api", "403abuse", "403retry", "gitlab-429"}
+THROTTLE_MODES = {"403rem0", "429", "429long", "403sec", "403api", "403abuse", "403retry", "gitlab-429", "ado-429"}
+
+
+def _scope_host(key: str):
+    """http.<url>.extraheader -> host of <url>; None for an unscoped http.extraheader."""
+    from urllib.parse import urlparse as _up
+
+    k = key[5:-12] if key.lower().startswith("http.") and key.lower().endswith(".extraheader") else ""
+    return (_up(k).hostname or None) if "://" in k else None
 CRED_RULE = os.environ.get("CRED_RULE", "reuse")  # regent 15:44: reuse is the gate
 THROTTLE_VIOLATIONS: list[str] = []
 _RUN_COUNTER = [0]
@@ -307,6 +323,9 @@ def post_throttle_cred(r) -> dict | None:
     """Credential activity after the first throttle response (None when no throttle occurred)."""
     marks = [e["ts"] for e in r.http if e.get("mode") in THROTTLE_MODES and e.get("ts")]
     marks += [t for t, path in getattr(r, "status_hits", []) if path.startswith("/429/")]
+    if "429" in _cell_id() or "403" in _cell_id():
+        # SSH has no HTTP status: the injected listing fault stands in for the throttle (stricter window).
+        marks += [e["ts"] for e in getattr(r, "runs", []) if e.get("ts") and e.get("target") in (None, "fail", "unreachable")]
     if not marks:
         return None
     t0 = min(marks)
@@ -331,8 +350,12 @@ def post_throttle_cred(r) -> dict | None:
         if _git_net(e) and e.get("ts", 0) >= t0 and (e.get("auth_config_present")
                                      or any(rm.get("authenticated_url") for rm in remotes)):
             # A git command without a URL (fetch/checkout in a clone) talks to that clone's origin.
-            for rm in remotes or [{"host": last_host or "?", "inferred": True}]:
+            scoped = [h for h in (_scope_host(k) for k in e.get("auth_scopes", [])) if h]
+            fallback = [{"host": h, "scope": True} for h in scoped] or [{"host": last_host or "unscoped", "inferred": True}]
+            for rm in remotes or fallback:
                 h = {"host": rm.get("host"), "pre_throttle_carried": _canon(rm.get("host")) in pre_auth_hosts}
+                if rm.get("scope"):
+                    h["from_extraheader_scope"] = True
                 if rm.get("inferred"):
                     h["inferred_from_clone"] = True
                     h["git_command"] = e.get("subcommand") or e.get("command")
@@ -380,8 +403,9 @@ def _cell_id() -> str:
 
 def _record_throttle_evidence(r) -> None:
     ptc = post_throttle_cred(r)
+    observed = ptc is not None
     if ptc is None:
-        return
+        ptc = {"resolutions": [], "auth_headers": []}
     _RUN_COUNTER[0] += 1
     challenge = any(getattr(o, "accepted", True) is False for o in r.server if not isinstance(o, tuple))
     hosts = [_dep_host(d, r.env_used.get("GITHUB_HOST")) for d in getattr(r, "deps", [])]
@@ -390,7 +414,10 @@ def _record_throttle_evidence(r) -> None:
         h.endswith(".ghe.com") or (r.env_used.get("GITHUB_HOST") and h == r.env_used["GITHUB_HOST"]) for h in hosts)
     print("EVIDENCE " + json.dumps({"cell": _cell_id(), "run": _RUN_COUNTER[0], "exit": r.rc,
                                     "cred_rule": CRED_RULE, "dep_host": dep_host, "auth_first": auth_first,
-                                    "auth_challenge": challenge, "post_throttle_cred": ptc}))
+                                    "auth_challenge": challenge, "throttle_observed": observed,
+                                    "post_throttle_cred": ptc}))
+    if not observed:
+        return
     for m in throttle_cred_violations(ptc, auth_challenge=challenge):
         THROTTLE_VIOLATIONS.append(f"{_cell_id()}: {m}")
 
@@ -518,6 +545,9 @@ class Scenario:
                 credential=FILL_TOKEN if tokens else "",
                 gh_credential=GH_TOKEN if tokens else None,
             )
+            if tls:
+                # The user's global config trusts the loopback mirror's self-signed certificate.
+                self.gitconfig(f'[http "{server.proxy_url}/"]\n\tsslCAInfo = {tls[0]}\n')
             for prefix, repo_name in insteadof_to_server:
                 # Another origin (the loopback server) replaces the dependency's URL inside git itself.
                 self.gitconfig(f'[url "{server.remote_url(self.objs[repo_name])}"]\n\tinsteadOf = {prefix}\n')
@@ -570,6 +600,8 @@ class Scenario:
                 env["PATH"] = str(sdir) + os.pathsep + env["PATH"]
                 env["GIT_SSH_COMMAND"] = str(fake)
                 env["GIT_ALLOW_PROTOCOL"] = "file:http:ssh"
+            if tls:
+                env["GIT_ALLOW_PROTOCOL"] += ":https"  # real hosts still hit the dead proxy; loopback is NO_PROXY
             if tokens:
                 env["GITHUB_APM_PAT"] = ENV_TOKEN
             env.update(env_extra or {})
@@ -597,6 +629,7 @@ class Scenario:
                    lock_text, lock, self.shas, self.root)
         r.runs = ssh_events
         r.status_hits = status_hits
+        r.server_url = server.proxy_url
         r.deps = list(getattr(self, "_deps", []))
         r.env_used = {k: env.get(k) for k in ("APM_GITHUB_AUTH_FIRST", "GITHUB_HOST")}
         _record_throttle_evidence(r)
