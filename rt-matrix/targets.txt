@@ -1,3 +1,5 @@
 # label  commit-sha  suites
-s-998 9988fcca44aa8ef5a4c7025efd27c5ab0b55e9f7 hk5598s
-s-89a 89aee04a93adcfe38db0fc3b5120ef22adc13f37 hk5598s
+mx6-q 2e16a17e4004135fae257ff1bfdb3e3162fae6be hkq,hk5598s
+mx6-repo 2e16a17e4004135fae257ff1bfdb3e3162fae6be repo
+p2d7-q 2d779a72723c2050cb015e80068d6b6d41ad3a49 hkq,hk5598s
+mx7-repo 1f7085801fb88db6ff5d398c733e9ec6781a8568 repo
