@@ -24,6 +24,7 @@ pattern.
 
 from __future__ import annotations
 
+import os
 import re
 import tempfile
 import threading
@@ -246,11 +247,18 @@ def listed_origin_commits(dep_ref: DependencyReference, protocol_pref) -> frozen
     return frozenset(commits)
 
 
-def _token_identity(token: object) -> str:
-    """A credential's memo identity: a digest, never the token itself."""
-    import hashlib
+# Per-process key for credential identities: a memo dump cannot confirm a
+# guessed token (#5605 auth N1).
+_IDENTITY_KEY = os.urandom(32)
 
-    return "token:" + hashlib.sha256(str(token).encode("utf-8")).hexdigest()[:16]
+
+def _token_identity(token: object) -> str:
+    """A credential's memo identity: a keyed digest (HMAC-SHA256), never the token itself."""
+    import hashlib
+    import hmac
+
+    digest = hmac.new(_IDENTITY_KEY, str(token).encode("utf-8"), hashlib.sha256)
+    return "token:" + digest.hexdigest()[:16]
 
 
 def _listed_commit(dep_ref: DependencyReference, ref: str, listed: list[RemoteRef]) -> str:
