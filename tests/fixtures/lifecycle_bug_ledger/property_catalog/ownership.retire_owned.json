@@ -1,6 +1,6 @@
 {
   "id": "ownership.retire_owned",
-  "phase": 1,
+  "phase": 0,
   "oracle_tier": "open-world",
   "law": "APM retires the merged entries and files it owns once their source stops shipping them, on every target and scope."
 }

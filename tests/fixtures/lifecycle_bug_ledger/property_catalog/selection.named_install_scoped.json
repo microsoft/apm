@@ -1,6 +1,6 @@
 {
   "id": "selection.named_install_scoped",
-  "phase": 1,
+  "phase": 0,
   "oracle_tier": "open-world",
   "law": "A named install changes only what the named packages bring in."
 }
