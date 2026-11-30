@@ -651,17 +651,11 @@ class MCPClientAdapter(ABC):
             return None
         if not raw.lstrip("\ufeff").strip():
             return {}
-        from ...integration.user_config_reader import UnparseableUserConfigError, parse_user_json
+        from ...integration.user_config_reader import REFUSED, parse_mcp_json_or_warn
 
-        try:
-            # A leading BOM is valid input; the writer keeps it (#5596).
-            config = parse_user_json(raw, config_path, shown=self._shown_config_path(config_path))
-        except UnparseableUserConfigError as exc:
-            library_logger().warning(
-                f"{exc} Skipping the config write to avoid data loss; fix the file "
-                "or add this server manually",
-                symbol="warning",
-            )
+        root = None if self.user_scope else self.project_root
+        config = parse_mcp_json_or_warn(raw, config_path, root)
+        if config is REFUSED:
             return None
         if not isinstance(config, dict):
             library_logger().warning(
@@ -680,13 +674,6 @@ class MCPClientAdapter(ABC):
             )
             return None
         return config
-
-    def _shown_config_path(self, config_path: Path) -> str:
-        """A config path as a refusal shows it: project-relative when below the project."""
-        from ...integration.user_config_reader import display_path
-
-        root = None if self.user_scope else Path(self.project_root)
-        return display_path(config_path, root)
 
     def _is_linked_config(self, config_path: Path, *, user_root: Path | None = None) -> bool:
         """The one MCP config link policy (project, user under $HOME, relocated user root)."""
