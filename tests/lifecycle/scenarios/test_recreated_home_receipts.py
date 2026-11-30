@@ -239,17 +239,20 @@ def test_recreated_home_with_an_edited_mcp_entry_is_refused(lifecycle_world) -> 
 
 
 def _two_profiles(world) -> tuple[dict[str, Path], Path, Path]:
-    """Deploy a skill and an MCP server into profiles a then b; return them and the evidence."""
+    """Deploy an instruction and an MCP server into profiles a then b; return them.
+
+    User-scope Copilot instructions and MCP entries live under ``COPILOT_HOME``
+    (skills deploy to the shared ``~/.agents`` root instead).
+    """
     use_policy(world, "allow")
     profiles = {name: world.home / f"copilot-{name}" for name in ("a", "b")}
     for home in profiles.values():
         home.mkdir()
-    package = LocalPackageFactory(world.root / "owned").create(
-        "o-mcp", version="1.0.0", mcp_dependencies=[_DECLARATION]
-    )
+    factory = LocalPackageFactory(world.root / "owned")
+    package = factory.create("o-mcp", version="1.0.0", mcp_dependencies=[_DECLARATION])
+    factory.add_instruction(package, "o-rule", '---\napplyTo: "**"\n---\n\nKeep profiles.\n')
     world.env["COPILOT_HOME"] = str(profiles["a"])
     for args in (
-        ["install", world.packages["p-skill:git"].spec, "--target", "copilot"],
         ["install", str(package.root), "--target", "copilot"],
         ["approve", str(package.root)],
         ["install", "--target", "copilot"],
@@ -287,6 +290,11 @@ def test_recreated_home_with_two_untouched_profiles_keeps_working(lifecycle_worl
     inode = world.home.stat().st_ino
     assert json.loads(receipt.read_text("utf-8"))["root_identity"][1] == inode
     assert json.loads(evidence.read_text("utf-8"))["root_identity"][1] == inode
+    assert {name: _tree(home) for name, home in profiles.items()} == state
+
+    updated = driver.run(world, ["update", "--target", "copilot"], scope="user")
+    assert updated.returncode == 0, _out(updated)
+    assert "recreated" not in _out(updated)
     assert {name: _tree(home) for name, home in profiles.items()} == state
 
 

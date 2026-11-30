@@ -367,12 +367,13 @@ class McpWriteReceipts:
         """
         if self._selected(write):
             return self.proven(write)
+        from apm_cli.core.receipt_root import profile_mcp_entries
         from apm_cli.install.mcp.ownership import mcp_native_hash
 
         client = self._client(write.runtime)
         ident = (write.runtime, write.config or "")
         if ident not in self._profiles:
-            self._profiles[ident] = _profile_entries(client, Path(ident[1]))
+            self._profiles[ident] = profile_mcp_entries(client, Path(ident[1]))
         native = (self._profiles[ident] or {}).get(write.key or "")
         return (
             client is not None
@@ -819,39 +820,6 @@ def _unbound(session: Any, data: Any, path: Path) -> ValueError:
     if isinstance(error, RecreatedRootError):
         return error
     return ValueError("it belongs to another checkout or installation")
-
-
-class _ProfileConfig:
-    """A parsed config of another profile, shaped as the adapter reads it (#5633)."""
-
-    def __init__(self, data: Any, key: str) -> None:
-        self.data, self.mcp_servers_key = data, key
-
-    def get_current_config(self) -> Any:
-        return self.data
-
-
-def _profile_entries(client: Any, config: Path) -> dict[str, Any] | None:
-    """The native MCP entries of *config*, another profile's file; None when unreadable."""
-    from apm_cli.core.conflict_detector import MCPConflictDetector
-
-    key = getattr(client, "mcp_servers_key", None) if client is not None else None
-    if not key:
-        return None
-    try:
-        text = config.read_bytes().decode("utf-8")
-        if config.suffix == ".toml":
-            import tomlkit
-
-            data: Any = tomlkit.parse(text)
-        else:
-            data = json.loads(text)
-        if not isinstance(data, dict):
-            return None
-        return dict(MCPConflictDetector(_ProfileConfig(data, key)).get_existing_server_configs())
-    except Exception:
-        _log.debug("Unreadable MCP config of another profile: %s", config, exc_info=True)
-        return None
 
 
 def _parse_writes(data: Any) -> list[McpWrite]:

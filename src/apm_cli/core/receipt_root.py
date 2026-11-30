@@ -139,6 +139,47 @@ def _recorded_files_hold(session: Any, data: Mapping[str, Any]) -> bool:
 _CHUNK = 1024 * 1024
 
 
+class _ProfileConfig:
+    """A parsed config of another profile, shaped as its adapter reads it (#5633)."""
+
+    def __init__(self, data: Any, key: str) -> None:
+        self.data, self.mcp_servers_key = data, key
+
+    def get_current_config(self) -> Any:
+        return self.data
+
+
+def profile_mcp_entries(client: Any, config: Path) -> dict[str, Any] | None:
+    """The native MCP entries of another profile's *config* (#5633); None when unreadable.
+
+    Read like a recorded file: one non-following, non-blocking open of a singly
+    linked regular file, then the adapter's own entry extraction.
+    """
+    import json
+
+    import tomlkit
+    from tomlkit.exceptions import TOMLKitError
+
+    from apm_cli.core.conflict_detector import MCPConflictDetector
+
+    key = getattr(client, "mcp_servers_key", None) if client is not None else None
+    if not key:
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        with os.fdopen(os.open(config, flags), "rb") as handle:
+            metadata = os.fstat(handle.fileno())
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                return None
+            text = handle.read().decode("utf-8")
+        data = tomlkit.parse(text) if config.suffix == ".toml" else json.loads(text)
+        if not isinstance(data, dict):
+            return None
+        return dict(MCPConflictDetector(_ProfileConfig(data, key)).get_existing_server_configs())
+    except (OSError, ValueError, TypeError, TOMLKitError):
+        return None
+
+
 def recorded_bytes_hash(path: Path) -> str:
     """The content hash of the regular file at *path*, read without following a link.
 
