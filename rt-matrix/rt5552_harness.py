@@ -549,11 +549,42 @@ class _StatusServer:
 
         hits = self.hits = []
         self.redirect_map = {}
+        self.proxy_hits = []
         outer = self
 
         class H(BaseHTTPRequestHandler):
             def do_GET(self):
-                code = int(self.path.strip("/").split("/")[0] or 503)
+                head = self.path.strip("/").split("/")[0]
+                if head == "proxy":  # same-origin target of a same-host redirect: forward to the git server
+                    import urllib.request
+                    parts = self.path.strip("/").split("/", 2)
+                    base = outer.redirect_map.get(parts[1], "").replace("localhost", "127.0.0.1", 1)
+                    auth = self.headers.get("Authorization")
+                    outer.proxy_hits.append((__import__("time").time(), self.path, bool(auth)))
+                    req = urllib.request.Request(base + "/" + (parts[2] if len(parts) > 2 else ""),
+                                                 headers={"Authorization": auth} if auth else {})
+                    try:
+                        with urllib.request.urlopen(req, timeout=30) as r:
+                            body, code, ctype = r.read(), r.status, r.headers.get("Content-Type")
+                    except urllib.error.HTTPError as e:
+                        body, code, ctype = e.read(), e.code, e.headers.get("Content-Type")
+                        if code == 401:
+                            self.send_response(401)
+                            self.send_header("WWW-Authenticate", 'Basic realm="rt"')
+                            self.send_header("Content-Length", str(len(body)))
+                            self.end_headers(); self.wfile.write(body); return
+                    self.send_response(code)
+                    if ctype:
+                        self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers(); self.wfile.write(body); return
+                if head == "301same":
+                    parts = self.path.strip("/").split("/", 2)
+                    hits.append((__import__("time").time(), self.path))
+                    self.send_response(301)
+                    self.send_header("Location", f"http://127.0.0.1:{outer.port}/proxy/{parts[1]}/" + (parts[2] if len(parts) > 2 else ""))
+                    self.send_header("Content-Length", "0"); self.end_headers(); return
+                code = int(head or 503)
                 hits.append((__import__("time").time(), self.path))
                 self.send_response(code)
                 if code in (301, 302, 307, 308):
@@ -651,7 +682,8 @@ class Scenario:
             self.http_log.unlink()
         shim_root = self.iso.root / f"shim{len(list(self.iso.root.glob('shim*')))}"
         status_hits = []
-        status_srv = _StatusServer() if any(str(v).isdigit() for v in (git_fault or {}).values()) else None
+        status_srv = (_StatusServer() if any(str(v).isdigit() or str(v) == "301same" for v in (git_fault or {}).values())
+                      else None)
         tls_kw = {"certfile": tls[0], "keyfile": tls[1]} if tls else {}
         with fac.start(tuple(self.objs.values()), private_repositories=private,
                        password=server_password or SERVER_PASSWORD, **tls_kw) as server:
@@ -745,6 +777,7 @@ class Scenario:
         if status_srv is not None:
             observations += [("status", h) for h in status_srv.hits]
             status_hits = list(status_srv.hits)
+            proxy_hits = list(status_srv.proxy_hits)
             status_srv.close()
         ssh_events = [json.loads(x) for x in ssh_log.read_text().splitlines() if x] if ssh and ssh_log.exists() else []
         http = []
@@ -761,6 +794,7 @@ class Scenario:
                    lock_text, lock, self.shas, self.root)
         r.runs = ssh_events
         r.status_hits = status_hits
+        r.proxy_hits = locals().get("proxy_hits", [])
         r.server_url = server.proxy_url
         r.deps = list(getattr(self, "_deps", []))
         r.env_used = {k: env.get(k) for k in ("APM_GITHUB_AUTH_FIRST", "GITHUB_HOST")}
