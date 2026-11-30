@@ -103,8 +103,6 @@ def _ambiguous(tok: str) -> dict[str, str]:
         "dot": f". {R}/hooks/scripts/{tok}.sh",
         "heredoc": f"python3 - <<EOF\nexec(open('{ok}').read())\nEOF",
         "unknown_wrapper_opt": f"timeout --frobnicate 5 python3 {ok}",
-        "npx": f"npx {R}/hooks/scripts/{tok}.js",
-        "bunx": f"bunx {R}/hooks/scripts/{tok}.js",
         "sudo_unknown_opt": f"sudo --zzz python3 {ok}",
         "env_split": f"env -S 'python3 {ok}'",
     }
@@ -126,4 +124,60 @@ def test_HK65W_ambiguous_is_refused_and_named(tmp_path, form):
     assert not r.hang and "Traceback" not in r.text, r.tail()
     assert not deployed, f"ambiguous command deployed: {cmd!r}\n" + r.tail()
     assert named, f"ambiguous command refused silently: {cmd!r}\n" + r.tail()
+    assert r.rc == 0 and sib, "sibling not deployed or install failed\n" + r.tail()
+
+
+# --- R102c: package runners, ruby/perl include paths, python3 - <data>, line continuation -----------------
+R102C_CONTROLS = {  # must DEPLOY (confident; no path operand, or a contained path operand)
+    "npx_name": "npx prettier --check .",
+    "bunx_name": "bunx eslint .",
+    "pnpm_dlx_name": "pnpm dlx prettier --check .",
+    "npx_contained_path": "npx {R}/hooks/scripts/{t}.js",
+    "bunx_contained_path": "bunx {R}/hooks/scripts/{t}.js",
+    "ruby_I_inside": "ruby -I {R}/hooks/lib {R}/hooks/scripts/{t}.rb",
+    "perl_I_inside": "perl -I {R}/hooks/lib {R}/hooks/scripts/{t}.pl",
+    "python_stdin_data": "python3 - /tmp/data.json",
+    "python_stdin_flag": "python3 -u - --mode check",
+    "continuation_contained": "python3 \\\n  {R}/hooks/scripts/{t}.py",
+}
+R102C_ESCAPING = {  # must be REFUSED (escaping path operand or outside include path)
+    "npx_up": "npx ../../{t}.js",
+    "bunx_abs": "bunx /opt/{t}.js",
+    "pnpm_dlx_up": "pnpm dlx ../../{t}.js",
+    "ruby_I_outside": "ruby -I /opt/lib-{t} {R}/hooks/scripts/ok.rb",
+    "ruby_r_outside": "ruby -r ../../{t}.rb {R}/hooks/scripts/ok.rb",
+    "perl_I_outside": "perl -I ../../lib-{t} {R}/hooks/scripts/ok.pl",
+    "continuation_escaping": "python3 \\\n  ../../{t}.py",
+    "continuation_escaping_root": "python3 \\\n  {R}/../{t}.py",
+}
+
+
+@pytest.mark.parametrize("form", sorted(R102C_CONTROLS))
+def test_HK65W_r102c_control_deploys(tmp_path, form):
+    tok = _tok("okc", form)
+    cmd = R102C_CONTROLS[form].format(R=R, t=tok)
+    scripts = tuple(f"hooks/scripts/{tok}.{x}" for x in ("py", "js", "rb", "pl")) + ("hooks/lib/x.rb",)
+    w, r = _run(tmp_path, cmd, scripts)
+    marker = tok if "{t}" in R102C_CONTROLS[form] else cmd  # name-only forms appear verbatim
+    deployed = w.tree_has("claude", marker)
+    refused = [x for x in r.warns() if "Cannot verify" in x or "escape" in x.lower()]
+    evidence(f"5565w/r102c/ctl/{form}", "P-OWN-plugin-root-hook-command-vocabulary", "gate", cmd=cmd, rc=r.rc,
+             deployed=deployed, refused=refused[:2])
+    assert not r.hang and r.rc == 0, f"{cmd!r}\n" + r.tail()
+    assert deployed and not refused, f"R102c control refused: {cmd!r} {refused}\n" + r.tail()
+
+
+@pytest.mark.parametrize("form", sorted(R102C_ESCAPING))
+def test_HK65W_r102c_escaping_refused(tmp_path, form):
+    tok = _tok("escc", form)
+    cmd = R102C_ESCAPING[form].format(R=R, t=tok)
+    w, r = _run(tmp_path, cmd, ("hooks/scripts/ok.rb", "hooks/scripts/ok.pl"))
+    leaked = w.tree_has("claude", tok)
+    named = [x for x in r.warns() if "pkga" in x and ("Cannot verify" in x or "escape" in x.lower())]
+    sib = bool(w.tree_has("claude", "sib.py"))
+    evidence(f"5565w/r102c/esc/{form}", "P-OWN-plugin-root-hook-command-vocabulary", "gate", cmd=cmd, rc=r.rc,
+             leaked=leaked, named=named[:2], sibling=sib)
+    assert not r.hang and "Traceback" not in r.text, r.tail()
+    assert not leaked, f"escaping command deployed: {cmd!r}\n" + r.tail()
+    assert named, f"escaping command refused silently: {cmd!r}\n" + r.tail()
     assert r.rc == 0 and sib, "sibling not deployed or install failed\n" + r.tail()

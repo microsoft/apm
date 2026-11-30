@@ -86,12 +86,14 @@ def test_HK78_user_write_through(tmp_path, layout, phase):
         steps.append((phase, w.uninstall()))
     last = steps[-1][1]
     body = read_bytes(real)
+    abs_rows = _absolute_lock_rows(w)
     has_hook = body is not None and b"pkga.py" in body
     evidence(f"5578/user/{layout}/{phase}", PROMISE, "gate", rcs=[s[1].rc for s in steps],
              link_before=before, link_after=lstate(link), real=lstate(real), has_hook=has_hook,
-             user_key=body is not None and b"userKey" in body, warns=last.warns()[:3])
+             user_key=body is not None and b"userKey" in body, abs_lock_rows=abs_rows[:3], warns=last.warns()[:3])
     for name, s in steps:
         assert not s.hang and s.rc == 0, f"{name}: " + s.tail()
+    assert not abs_rows, f"lockfile records absolute or out-of-root paths: {abs_rows}\n" + last.tail()
     assert lstate(link) == before, f"link replaced: {before} -> {lstate(link)}\n" + last.tail()
     assert lstate(real)["kind"] == "file", f"link target not a regular file: {lstate(real)}"
     assert b"userKey" in body, "user key lost"
@@ -176,3 +178,44 @@ def test_HK78_readonly_target(tmp_path, ro):
              changed=real.read_bytes() != body, warns=r.warns()[:3])
     assert not r.hang and lstate(link) == before, r.tail()
     assert r.rc == 0 or real.read_bytes() == body, "failed run left a partial write\n" + r.tail()
+
+
+def _absolute_lock_rows(w: World) -> list[str]:
+    """Lock lines that record a path through the followed link (absolute or under the dotfiles target)."""
+    lock = w.lock()
+    if not lock.is_file():
+        return []
+    roots = {str(w.iso.root), str(w.iso.root.resolve()), str(w.dot), str(w.dot.resolve())}
+    return [ln.strip() for ln in lock.read_text().splitlines() if any(r in ln for r in roots)]
+
+
+@pytest.mark.parametrize("phase", ["install", "uninstall"])
+def test_HK78_user_codex_agents_through_a_linked_dir(tmp_path, phase):
+    """#5598 delta: -g codex agents through a dotfiles-linked ~/.codex keep LOGICAL lock rows."""
+    w = World(tmp_path, "user", targets=("codex",))
+    w.hooked()
+    agents = w.pkgdir / ".apm/agents"
+    agents.mkdir(parents=True, exist_ok=True)
+    (agents / "hkagent.agent.md").write_text("---\nname: hkagent\ndescription: hk agent\n---\nhkagent-body\n")
+    w.manifest()
+    real = w.dot / "codex"
+    os.rename(w.base / ".codex", real)
+    os.symlink(real, w.base / ".codex")
+    before = lstate(w.base / ".codex")
+    r = w.install()
+    steps = [r]
+    if phase == "uninstall":
+        steps.append(w.uninstall())
+    landed = [str(p) for p in real.rglob("*") if p.is_file() and b"hkagent" in (read_bytes(p) or b"")]
+    abs_rows = _absolute_lock_rows(w)
+    evidence(f"5578/user/codex_agents/{phase}", PROMISE, "gate", rcs=[s.rc for s in steps],
+             link_kept=lstate(w.base / ".codex") == before, landed=[os.path.relpath(p, w.dot) for p in landed],
+             abs_lock_rows=abs_rows[:3], warns=steps[-1].warns()[:3])
+    for s in steps:
+        assert not s.hang and s.rc == 0, s.tail()
+    assert lstate(w.base / ".codex") == before, "~/.codex link replaced\n" + steps[-1].tail()
+    assert not abs_rows, f"lockfile records absolute or out-of-root paths: {abs_rows}\n" + steps[-1].tail()
+    if phase == "install":
+        assert landed, "codex agent not written through the ~/.codex link\n" + r.tail()
+    else:
+        assert not landed, "codex agent left after uninstall\n" + steps[-1].tail()
