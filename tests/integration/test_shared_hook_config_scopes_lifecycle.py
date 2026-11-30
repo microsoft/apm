@@ -369,7 +369,8 @@ def test_other_scope_targeting_elsewhere_protects_nothing_here(
     assert shared.entries("pkga"), "pkga's Claude entry was not deployed"
     user_before = shared.scope_state(user=True)
 
-    shared.apm("uninstall", str(shared.pkga))
+    result = shared.apm("uninstall", str(shared.pkga))
 
+    assert result.returncode == 0, result.stdout + result.stderr
     assert shared.entries("pkga") == [] and shared.owned("pkga") == []
     assert shared.scope_state(user=True) == user_before
