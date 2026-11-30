@@ -48,6 +48,8 @@ _SRC = Path(__file__).resolve().parents[3] / "src" / "apm_cli"
         ("github.com", {}, "https://api.github.com"),
         ("acme.ghe.com", {}, "https://api.acme.ghe.com"),
         ("ACME.ghe.com", {}, "https://api.acme.ghe.com"),
+        ("acme.ghe.com.", {}, "https://api.acme.ghe.com"),
+        ("https://acme.ghe.com", {}, "https://api.acme.ghe.com"),
         (
             "ghes.example.com",
             {"GITHUB_HOST": "ghes.example.com"},
@@ -229,7 +231,7 @@ def test_ghe_cloud_requests_and_token_reach_only_the_tenant_hosts() -> None:
     spy, resolved_hosts = _exercise("acme.ghe.com")
 
     requested = {urlparse(url).hostname for url, _headers in spy.requests}
-    assert "api.acme.ghe.com" in requested, spy.requests
+    assert {"api.acme.ghe.com"} <= requested, spy.requests
     assert all(not urlparse(url).path.startswith("/api/v3") for url, _h in spy.requests), (
         spy.requests
     )
@@ -301,3 +303,44 @@ def test_version_check_on_ghe_cloud_resolves_the_git_host_and_calls_its_api() ->
     assert resolved_hosts == ["acme.ghe.com"]
     assert [url for url, _h in calls] == ["https://api.acme.ghe.com/repos/acme/apm/releases/latest"]
     assert calls[0][1].get("Authorization") == f"token {_TOKEN}"
+
+
+def test_github_host_with_a_scheme_reaches_the_ghe_cloud_api_host() -> None:
+    """GITHUB_HOST may carry a scheme; shorthand deps then call api.<tenant>, never https://https://."""
+    resolver = _resolver()
+    spy = _Spy()
+    dep = DependencyReference(
+        repo_url="acme/widgets", virtual_path="prompts/example.prompt.md", is_virtual=True
+    )
+    with (
+        patch.dict(os.environ, {"GITHUB_HOST": "https://acme.ghe.com"}, clear=True),
+        patch("requests.sessions.Session.request", autospec=True, side_effect=spy),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        assert downloader._resolve_commit_sha_for_ref(dep, "main") == _SHA
+
+    assert [urlparse(url)[1:3] for url, _h in spy.requests] == [
+        ("api.acme.ghe.com", "/repos/acme/widgets/commits/main")
+    ]
+    assert spy.authorized_hosts() <= {"api.acme.ghe.com"}
+
+
+@pytest.mark.parametrize("github_url", ["https://[invalid", "https://x.y.ghe.com"])
+def test_unusable_github_url_fails_closed_without_a_request(github_url: str) -> None:
+    """Startup checks stay quiet (None); explicit lookups raise the sanitized error."""
+    from apm_cli.utils import version_checker
+
+    env = {"GITHUB_URL": github_url, "APM_REPO": "acme/apm", "GITHUB_APM_PAT": _TOKEN}
+    with (
+        patch.dict(os.environ, env, clear=True),
+        patch("requests.get", side_effect=AssertionError("no request")) as get,
+    ):
+        version_checker._reset_version_check_auth_resolver_for_tests()
+        assert version_checker.get_latest_version_from_github() is None
+        with pytest.raises(version_checker.ReleaseMetadataError) as error:
+            version_checker.get_latest_version_from_github(raise_errors=True)
+        version_checker._reset_version_check_auth_resolver_for_tests()
+
+    get.assert_not_called()
+    assert "GITHUB_URL" in str(error.value)
+    assert _TOKEN not in str(error.value)

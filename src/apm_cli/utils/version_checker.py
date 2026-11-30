@@ -68,18 +68,17 @@ def _releases_api_root(github_url: str) -> str:
     """API root for *github_url*: the host-provider owner decides GitHub.com and GHE.com."""
     if github_url == _PUBLIC_GITHUB_URL:
         return _PUBLIC_API_BASE
-    host = (urlparse(github_url).hostname or "").lower()
-    if host.endswith(".ghe.com"):
-        from ..core.host_providers import github_api_base
+    from ..core.host_providers import github_api_base
 
-        try:
+    try:
+        host = (urlparse(github_url).hostname or "").lower()
+        if host.endswith(".ghe.com"):
             return github_api_base(host)
-        except ValueError:
-            raise ReleaseMetadataError(
-                "configuration",
-                "Invalid release metadata host configuration. "
-                "Check GITHUB_URL for a valid HTTPS URL.",
-            ) from None
+    except ValueError:
+        raise ReleaseMetadataError(
+            "configuration",
+            "Invalid release metadata host configuration. Check GITHUB_URL for a valid HTTPS URL.",
+        ) from None
     # GHES keeps the configured URL (scheme, port and any path prefix).
     return f"{github_url}/api/v3"
 
