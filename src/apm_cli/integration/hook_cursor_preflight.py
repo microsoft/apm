@@ -44,7 +44,10 @@ def _read_config(path: Path, root: Path) -> dict[str, Any]:
     shown = display_path(path, root)
     try:
         # Never blocks and never reads a directory, FIFO or device (#5596).
-        with open_regular_file(path) as handle:
+        # A final link the scope policy above accepted (-g dotfiles) is read through;
+        # APM's own sidecar never is.
+        follow = path.is_symlink() and path.name != "apm-hooks.json"
+        with open_regular_file(path.resolve(strict=True) if follow else path) as handle:
             raw = handle.read()
     except OSError as exc:
         reason = (exc.strerror or str(exc)).lower()
