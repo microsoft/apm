@@ -217,6 +217,12 @@ uv run pytest tests/unit -x -v
 to force serial execution. The default selection in `pyproject.toml` excludes
 `benchmark` and `live` tests.
 
+Every pytest session fails if it changes your real home's harness
+directories (`~/.copilot`, `~/.claude`, `~/.apm` and the other user-scope
+roots). The guard only reads them, and its report names paths, never file
+contents. If a CLI you run alongside the suite writes those files, set
+`APM_REAL_HOME_GUARD=0` for that local run. CI ignores the opt-out.
+
 For performance changes, prefer deterministic operation-count regressions over
 wall-clock thresholds. Run the consolidated scan regressions with
 `uv run --extra dev pytest -q tests/unit/test_performance_scan_regressions.py tests/integration/test_performance_scan_regressions.py`.
