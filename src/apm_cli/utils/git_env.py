@@ -24,15 +24,29 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol, overload
+from typing import Any, overload
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 from apm_cli.utils import executable_exclusion as _exclusion
 from apm_cli.utils import git_config_once as _config_once
 from apm_cli.utils.path_security import filesystem_containment
 from apm_cli.utils.subprocess_env import external_process_env
+
+from .git_env_support import (
+    GitConfigEntry,
+    _append_git_config_entry,
+    _GitAuthFence,
+    _GitConfigSnapshot,
+    _GitProgress,
+    _has_scope_sensitive_network_config,
+    _is_credential_helper_key,
+    _is_http_extraheader_key,
+    _is_scope_sensitive_network_config,
+    _run_git_config,
+    _url_origin,
+    git_long_paths_args,  # noqa: F401
+)
 
 # Module-level cached git executable path (successful resolutions only).
 _git_executable: str | None = None
@@ -221,33 +235,6 @@ class GitUrlRewriteProbeError(ValueError):
                 f"{_CONFIG_ORIGIN_COMMAND}; {_URL_REWRITE_INSPECTION}"
             )
         super().__init__(message)
-
-
-def _run_git_config(
-    command: Sequence[str],
-    *,
-    capture_output: bool,
-    check: bool,
-    cwd: str | None,
-    env: dict[str, str],
-    timeout: int,
-) -> subprocess.CompletedProcess[bytes]:
-    """Run config inspection independently from mocked network subprocesses."""
-    del capture_output, check
-    process = subprocess.Popen(
-        command,
-        cwd=cwd,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    try:
-        stdout, stderr = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.communicate()
-        raise
-    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
 _git_config_run = _run_git_config
@@ -583,22 +570,6 @@ def _is_valid_http_extraheader_value(value: str) -> bool:
     return bool(separator and _HTTP_HEADER_NAME_RE.fullmatch(name))
 
 
-def _is_http_extraheader_key(key: str) -> bool:
-    """Return whether *key* is an unscoped or URL-scoped extraHeader."""
-    normalized = key.lower()
-    return normalized == "http.extraheader" or (
-        normalized.startswith("http.") and normalized.endswith(".extraheader")
-    )
-
-
-def _is_credential_helper_key(key: str) -> bool:
-    """Return whether *key* configures a native Git credential helper."""
-    normalized = key.lower()
-    return normalized == "credential.helper" or (
-        normalized.startswith("credential.") and normalized.endswith(".helper")
-    )
-
-
 def git_subprocess_error_text(exc: BaseException) -> str:
     """Return captured Git output when a subprocess exception provides it."""
     if isinstance(exc, subprocess.CalledProcessError):
@@ -733,42 +704,6 @@ def git_line_ending_pin_args() -> tuple[str, ...]:
     materialized bytes match on every host.
     """
     return tuple(arg for key, value in _LINE_ENDING_PIN_ENTRIES for arg in ("-c", f"{key}={value}"))
-
-
-class _GitProgress(Protocol):
-    """Git progress callback consumed by the clone subprocess adapter."""
-
-    def new_message_handler(self) -> Callable[[str], None]:
-        """Return a callback that parses one Git progress line."""
-
-
-@dataclass(frozen=True)
-class GitConfigEntry:
-    """One flattened effective Git configuration entry."""
-
-    scope: str
-    key: str
-    value: str = field(repr=False)  # may carry an extraheader credential
-
-
-@dataclass(frozen=True)
-class _GitConfigSnapshot:
-    """Configuration facts validated for one Git child."""
-
-    entries: tuple[GitConfigEntry, ...] = field(repr=False)
-    rewrites: tuple[tuple[str, str], ...] = field(repr=False)
-    http_headers: tuple[GitConfigEntry, ...] = field(repr=False)
-
-
-@dataclass(frozen=True)
-class _GitAuthFence:
-    """Auth config selected by APM for one effective HTTP remote."""
-
-    remote_url: str
-    reset_headers: bool
-    suppress_helpers: bool
-    safe_headers: tuple[str, ...]
-    managed_header: str | None
 
 
 def _read_effective_git_config(
@@ -967,16 +902,6 @@ def git_url_has_authorization(
 ) -> bool:
     """Return whether flattened Git config sends an HTTP header to a URL."""
     return _has_applicable_http_authorization(remote_url, headers, env or {})
-
-
-def _url_origin(url: str) -> tuple[str, str, int | None]:
-    """Return a normalized HTTP(S) origin tuple."""
-    parsed = urlsplit(url)
-    scheme = parsed.scheme.lower()
-    port = parsed.port
-    if port is None:
-        port = {"http": 80, "https": 443}.get(scheme)
-    return scheme, (parsed.hostname or "").lower(), port
 
 
 def _url_contains_credentials(parsed: SplitResult) -> bool:
@@ -1307,17 +1232,6 @@ def set_git_authorization_header(
     env[_MANAGED_GIT_AUTH_INTENT_ENV] = "1"
 
 
-def _append_git_config_entry(env: dict[str, str], key: str, value: str) -> None:
-    """Append one process-scoped Git config entry."""
-    try:
-        count = max(0, int(env.get("GIT_CONFIG_COUNT", "0") or "0"))
-    except ValueError:
-        count = 0
-    env["GIT_CONFIG_COUNT"] = str(count + 1)
-    env[f"GIT_CONFIG_KEY_{count}"] = key
-    env[f"GIT_CONFIG_VALUE_{count}"] = value
-
-
 def _append_parent_git_config(
     env: dict[str, str],
     *,
@@ -1510,22 +1424,6 @@ def _build_git_auth_fence(
         suppress_helpers=helper_reset or bool(managed),
         safe_headers=safe_headers,
         managed_header=managed[-1] if managed else None,
-    )
-
-
-def _is_scope_sensitive_network_config(entry: GitConfigEntry) -> bool:
-    """Return whether one local entry can affect the validated network child."""
-    normalized = entry.key.lower()
-    return normalized.startswith("http.") or (
-        normalized.startswith("url.") and normalized.endswith(".insteadof")
-    )
-
-
-def _has_scope_sensitive_network_config(snapshot: _GitConfigSnapshot) -> bool:
-    """Return whether materialization must be revalidated with repository config."""
-    return any(
-        entry.scope in {"local", "worktree"} and _is_scope_sensitive_network_config(entry)
-        for entry in snapshot.entries
     )
 
 
@@ -2081,20 +1979,3 @@ def reset_git_cache() -> None:
     from apm_cli.utils import git_config_memo
 
     git_config_memo.forget()
-
-
-def git_long_paths_args() -> list[str]:
-    """Return ``-c core.longpaths=true`` on Windows, ``[]`` elsewhere.
-
-    Windows enforces a 260-character ``MAX_PATH`` limit by default,
-    which the GitCache's deeply-nested ``checkouts_v1/<shard>/<sha>/
-    <variant>.incomplete.<pid>.<ns>/`` layout can exceed during
-    ``git clone`` -- git fails with ``Filename too long`` while
-    creating ``.git/hooks/`` files. Setting ``core.longpaths=true``
-    via ``-c`` opts that single subprocess into the long-path API
-    without mutating the user's global gitconfig. The flag is a
-    no-op on POSIX so callers can prepend it unconditionally.
-    """
-    if os.name == "nt":
-        return ["-c", "core.longpaths=true"]
-    return []
