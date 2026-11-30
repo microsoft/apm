@@ -128,9 +128,19 @@ _SHAPES = {
     "pipe": f"python3 {_OK} | python3 /opt/apm-escape/pipe.py",
     "newline": f"python3 {_OK}\npython3 /opt/apm-escape/newline.py",
     "direct-exec": "/opt/apm-escape/z.sh --fast",
+    "bare-parent": "python3 ../../apm-escape/bare.py",
+    "versioned": "python3.12 /opt/apm-escape/v.py",
+    "option-value": "python3 -W ignore /opt/apm-escape/w.py",
+    "quoted-path": 'python3 "/opt/apm-escape/quoted dir/q.py"',
+    "home": "python3 ~/apm-escape/h.py",
+    "wrapper": "sudo nohup python3 /opt/apm-escape/s.py",
+    "substitution": 'echo "$(python3 /opt/apm-escape/sub.py)"',
     "keep-plugin-root": f"python3 {_OK}",
     "keep-compound": f"python3 {_OK} | jq . > /tmp/apm-hook.log",
+    "keep-data-argument": f"python3 {_OK} /tmp/apm-input.json",
+    "keep-quoted-separator": 'echo "ok; /opt/apm-quoted/tool.sh"',
 }
+_REFUSED = sum(not cell.startswith("keep-") for cell in _SHAPES)
 
 
 @pytest.mark.parametrize("target", _HOOK_TARGETS)
@@ -155,13 +165,15 @@ def test_install_refuses_every_escaping_script_shape(
     deployed = _deployed_text(world, target)
     assert "ok.py" in deployed, f"{target}: the contained entries did not deploy"
     assert "apm-hook.log" in deployed, f"{target}: the contained compound did not deploy"
+    assert "apm-input.json" in deployed, f"{target}: a data argument was taken for the script"
+    assert "apm-quoted/tool.sh" in deployed, f"{target}: a quoted separator split the command"
     for leaked in ("apm-escape", "escape.py"):
         assert leaked not in deployed, f"{target}: an escaping entry was written raw"
     text = _output(result)
-    assert text.count(_WARNING) == len(_SHAPES) - 2, text
-    assert text.count("(PreToolUse entry not deployed)") == len(_SHAPES) - 2, text
+    assert text.count(_WARNING) == _REFUSED, text
+    assert text.count("(PreToolUse entry not deployed)") == _REFUSED, text
     summary = [line for line in result.stdout.splitlines() if ": runs " in line]
-    assert summary and all("ok.py" in line for line in summary), summary
+    assert summary and not any("escape" in line for line in summary), summary
     copied = sorted(p.as_posix() for p in world.project.rglob("*escape*") if ".git" not in p.parts)
     assert copied == [], copied
 
