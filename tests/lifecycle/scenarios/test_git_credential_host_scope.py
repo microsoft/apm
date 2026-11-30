@@ -21,7 +21,15 @@ import yaml
 
 from tests.lifecycle import driver
 from tests.lifecycle.scenarios._kit import serve_repository
-from tests.lifecycle.world.services import ADO_HOST, ADO_PAT, API_HOST, GITHUB_HOST, HOST_ALIASES
+from tests.lifecycle.world.services import (
+    ADO_HOST,
+    ADO_PAT,
+    API_HOST,
+    GITHUB_HOST,
+    HOST_ALIASES,
+    MARKETPLACE_REPO,
+    ORG,
+)
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
 pytestmark = [
@@ -167,9 +175,10 @@ def test_git_credential_is_presented_only_to_its_configured_host(lifecycle_world
     assert not (world.project / "apm.lock.yaml").exists()
 
 
+@pytest.mark.parametrize("command", ("install --update --target copilot", "update --yes"))
 @pytest.mark.parametrize("alias", HOSTS)
-def test_git_credential_stays_home_when_an_update_is_moved(lifecycle_world, alias) -> None:
-    """install --update: same oracle; the good lockfile stays byte-identical."""
+def test_git_credential_stays_home_when_an_update_is_moved(lifecycle_world, alias, command) -> None:
+    """install --update and apm update: same oracle; the good lockfile stays byte-identical."""
     world = lifecycle_world
     repo = _Repo(world)
     _project(world, alias)
@@ -179,7 +188,7 @@ def test_git_credential_stays_home_when_an_update_is_moved(lifecycle_world, alia
     repo.advance()
     _send_git_elsewhere(world, alias)
 
-    result = driver.run(world, "install --update --target copilot")
+    result = driver.run(world, command)
 
     assert _moved(world, alias), "the git endpoint was never asked"
     _assert_credential_stayed_home(world, alias)
@@ -236,3 +245,33 @@ def test_git_credential_still_reaches_its_own_host_after_a_same_host_move(
     assert not _null_rows(world)
     receiving = world.services.proxy.hosts_receiving(GITLAB_TOKEN)
     assert GITLAB in receiving and OTHER not in receiving
+
+
+def test_marketplace_git_credential_is_presented_only_to_its_configured_host(
+    lifecycle_world,
+) -> None:
+    """marketplace add: the catalog origin's git listing carries the credential; a move
+    to another host gets none, and the command fails."""
+    world = lifecycle_world
+    world.env["GITHUB_APM_PAT"] = TOKEN
+    world.services.script(
+        GITHUB_HOST,
+        f"/{ORG}/{MARKETPLACE_REPO}",
+        302,
+        {
+            "Location": f"https://{OTHER}/{ORG}/{MARKETPLACE_REPO}.git/info/refs?service=git-upload-pack"
+        },
+        when=lambda request: "/info/refs" in request.path,
+    )
+
+    # An abbreviated commit ref is verified against the origin's git listing.
+    result = driver.run(
+        world, ("marketplace", "add", world.services.marketplace_url, "--ref", "deadbee")
+    )
+
+    assert any(
+        e["host"] == GITHUB_HOST and e["status"] == 302 and "/info/refs" in e["path"]
+        for e in world.services.egress_log()
+    ), "the catalog's git endpoint was never asked"
+    assert OTHER not in world.services.proxy.hosts_receiving(TOKEN)
+    assert result.returncode == 1, _out(result)
