@@ -594,3 +594,72 @@ def test_H29_hookless_package_malformed_marker_survives(tmp_path, target, marker
     assert "TypeError" not in o and "Traceback" not in o, out(cp)
     assert cp.returncode == 0, out(cp)
     assert refs(p.text(cfg), "keep.py") == 1, "entry with a malformed marker was deleted\n" + p.text(cfg)
+
+
+@pytest.mark.parametrize("cleanup", ["install", "uninstall"])
+@pytest.mark.parametrize("layout", ["file_link", "dir_link"])
+@pytest.mark.parametrize("target,root,fname", [("claude", ".claude", "settings.json"), ("cursor", ".cursor", "hooks.json")])
+def test_H30_cleanup_keeps_user_stow_link(tmp_path, target, root, fname, layout, cleanup):
+    """Regent guard: install -g with NO links, THEN the user re-stows (settings file or the whole dir
+    becomes a symlink into dotfiles), then the package drops hooks and cleanup runs (install -g or
+    uninstall -g). Required: the link is still the same link, the dotfiles target lost only the APM
+    entry, user content is preserved, exit 0."""
+    import shutil
+
+    p = P(tmp_path)
+    home_root = p.iso.home / root
+    home_root.mkdir(exist_ok=True)
+    dep = str(p.pk / "pkga")
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]},
+          filename="hooks-claude.json" if target == "claude" else "hooks.json")
+    p.manifest([dep], targets=(target,), root=p.iso.config_root)
+    cp = p.install("-g", cwd=p.iso.home); assert cp.returncode == 0, "setup install failed\n" + out(cp)
+    cfg = home_root / fname
+    assert refs(p.text(cfg), "guard.py") == 1, "setup: hook not deployed\n" + p.text(cfg)
+    # user content added next to APM's entry
+    doc = json.loads(p.text(cfg))
+    doc["userKey"] = {"keep": [1, 2, 3]}
+    if target == "claude":
+        user_entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo user-own"}]}
+        doc.setdefault("hooks", {}).setdefault("PreToolUse", []).append(user_entry)
+    else:
+        user_entry = {"command": "echo user-own"}
+        doc.setdefault("hooks", {}).setdefault("preToolUse", []).append(user_entry)
+    cfg.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    # re-stow into dotfiles
+    dot = p.iso.root / "dotfiles"
+    dot.mkdir()
+    if layout == "file_link":
+        shutil.move(str(cfg), str(dot / fname))
+        os.symlink(dot / fname, cfg)
+        link, target_file = cfg, dot / fname
+    else:
+        shutil.move(str(home_root), str(dot / root.lstrip(".")))
+        os.symlink(dot / root.lstrip("."), home_root)
+        link, target_file = home_root, dot / root.lstrip(".") / fname
+    link_target = os.readlink(link)
+    # package drops hooks; cleanup
+    p.pkg("pkga", None, version="1.1.0", filename="hooks-claude.json" if target == "claude" else "hooks.json")
+    if cleanup == "install":
+        cp = p.install("-g", cwd=p.iso.home)
+    else:
+        cp = p.apm("uninstall", "-g", dep, cwd=p.iso.home)
+    still_link = os.path.islink(link)
+    same_target = still_link and os.readlink(link) == link_target
+    tdoc = json.loads(p.text(target_file)) if target_file.exists() else {}
+    user_kept = tdoc.get("userKey") == {"keep": [1, 2, 3]} and "echo user-own" in p.text(target_file)
+    apm_gone = refs(p.text(target_file), "guard.py") == 0
+    print("EVIDENCE " + json.dumps({"cell": f"H30-{target}-{layout}-{cleanup}", "exit": cp.returncode,
+          "still_link": still_link, "same_target": same_target, "apm_entry_gone_from_target": apm_gone,
+          "user_content_kept": user_kept,
+          "err": [ln for ln in (cp.stdout + cp.stderr).splitlines() if "[x]" in ln or "[!]" in ln][:3]}))
+    msgs = []
+    if not still_link or not same_target:
+        msgs.append("(a) the user's link was REPLACED or retargeted")
+    if not apm_gone:
+        msgs.append("(b) APM entry still in the dotfiles target")
+    if not user_kept:
+        msgs.append("(b) user content in the dotfiles target changed")
+    if cp.returncode != 0:
+        msgs.append(f"(c) exit {cp.returncode}")
+    assert not msgs, "; ".join(msgs) + "\n" + out(cp)

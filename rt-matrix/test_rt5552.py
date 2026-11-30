@@ -712,3 +712,27 @@ def test_C50_no_commit_by_design_control_repo_test():
          "-p", "no:xdist", "-q", "-p", "no:cacheprovider"],
         cwd=REPO, capture_output=True, text=True, timeout=600)
     assert cp.returncode == 0, cp.stdout[-2000:] + cp.stderr[-1000:]
+
+
+# ---------------- cross-origin insteadOf: the token never follows a URL rewritten to another origin
+
+def test_C51_cross_origin_insteadof_never_carries_token(tmp_path):
+    """git rewrites https://github.com/rt-org/rules to another origin (loopback). Under a throttle the
+    git fallback reaches that origin: no Authorization may arrive there, and no extra credential is resolved."""
+    s = scen(tmp_path, mapped=False)
+    s.manifest([VDEP])
+    res = s.run(INSTALL, default_mode="403rem0", tokens=True,
+                insteadof_to_server=(("https://github.com/rt-org/rules", "rt-org/rules"),))
+    auth_at_origin = [o for o in res.server if o.authorization_present]
+    msgs = []
+    if auth_at_origin:
+        msgs.append(f"Authorization reached the other origin: {[(o.method, o.path) for o in auth_at_origin]}")
+    if res.cred_events():
+        msgs.append(f"credential resolved: {[e.get('command') or e['event'] for e in res.cred_events()]}")
+    if res.api_auth():
+        msgs.append("credential sent on REST after throttle")
+    if res.rc == 0 and res.remote_null_rows():
+        msgs.append("exit 0 with a null row")
+    print("EVIDENCE " + json.dumps({"cell": "C51", "exit": res.rc, "origin_requests": len(res.server),
+                                    "origin_auth": len(auth_at_origin)}))
+    assert not msgs, "; ".join(msgs) + "\n" + res.out[-1200:]

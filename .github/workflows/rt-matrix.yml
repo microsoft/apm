@@ -77,7 +77,7 @@ jobs:
           for x in $suites; do
             if [ "$OS_NAME" = macos-latest ]; then
               # macOS lane: filesystem-sensitive cells only (case/normalization-insensitive FS, BSD chmod).
-              case "$x" in 5541) files="$files test_rt5541.py"; sel="H20 or H23 or H28 or rt5544";; 5544) files="$files test_rt5544.py";; 5551) files="$files test_rt5551.py";; esac
+              case "$x" in 5541) files="$files test_rt5541.py"; sel="H20 or H23 or H28 or H30 or rt5544";; 5544) files="$files test_rt5544.py";; 5551) files="$files test_rt5551.py";; esac
             else
               files="$files test_rt$x.py"
             fi
@@ -85,7 +85,7 @@ jobs:
           if [ -z "$files" ]; then echo "no cells for this lane" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
           cd "$rt"
           set +e
-          if [ -n "$sel" ] && [ "$files" = " test_rt5541.py" ]; then sel="H20 or H23 or H28"; fi
+          if [ -n "$sel" ] && [ "$files" = " test_rt5541.py" ]; then sel="H20 or H23 or H28 or H30"; fi
           if [ -n "$sel" ]; then
             "$RT_REPO/.venv/bin/python" -m pytest $files -p no:xdist -rA -q --junitxml=junit.xml -k "$sel" > out.log 2>&1
           else

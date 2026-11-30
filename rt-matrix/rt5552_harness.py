@@ -243,7 +243,8 @@ class Scenario:
     def run(self, args: list[str], *, modes: dict | None = None, default_mode: str = "ok",
             tokens: bool = False, env_extra: dict | None = None, auth_ok: bool = True,
             raw_mode: str = "ok", timeout: int = 240, path_modes: dict | None = None,
-            api_v3_hosts: tuple = ()) -> Result:
+            api_v3_hosts: tuple = (), insteadof_to_server: tuple = (),
+            git_hosts: tuple = ("github.com",)) -> Result:
         mapped = {r.name: r for r in self.repos if r.mapped}
         private = tuple(self.objs[r.name] for r in self.repos if r.private)
         fac = LocalGitHttpServerFactory(self.iso.repository_root, real_git=Path(self.git), env=self.base_env)
@@ -258,6 +259,9 @@ class Scenario:
                 credential=FILL_TOKEN if tokens else "",
                 gh_credential=GH_TOKEN if tokens else None,
             )
+            for prefix, repo_name in insteadof_to_server:
+                # Another origin (the loopback server) replaces the dependency's URL inside git itself.
+                self.gitconfig(f'[url "{server.remote_url(self.objs[repo_name])}"]\n\tinsteadOf = {prefix}\n')
             cfg = {
                 "bare": {n: str(o.origin) for n, o in self.objs.items()},
                 "modes": modes or {},
