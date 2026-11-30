@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from apm_cli.utils.realpath_win import release_held
+from apm_cli.utils.user_link_policy import strict_user_links
 
 T = TypeVar("T")
 
@@ -307,6 +308,7 @@ def _on_readonly_retry(func: Callable, path: str, _exc_info: Any) -> None:
 # ---------------------------------------------------------------------------
 
 
+@strict_user_links
 def robust_rmtree(
     path: Path | str,
     *,

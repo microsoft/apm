@@ -89,3 +89,15 @@ def test_a_home_harness_root_follows_only_its_deployment_destinations(
     with user_scope_link_policy(True):
         assert first_symlink_component(home, skills / "demo" / "SKILL.md") is None
         assert first_symlink_component(home, source / "SKILL.md") == source
+
+
+def test_a_tree_removal_never_goes_through_a_user_link(home: Path) -> None:
+    """Writing through a -g user link is allowed; deleting through one never is (S113)."""
+    from apm_cli.utils.user_link_policy import strict_user_links
+
+    probe = home / ".claude" / "skills"
+    with following_user_links([home / ".claude"]):
+        assert first_symlink_component(home, probe) is None
+        strict = strict_user_links(lambda: first_symlink_component(home, probe))
+        assert strict() == home / ".claude"
+        assert first_symlink_component(home, probe) is None

@@ -23,7 +23,6 @@ Design
 from __future__ import annotations
 
 import contextlib
-import contextvars
 import errno
 import os
 import urllib.parse as _up
@@ -35,19 +34,15 @@ from typing import BinaryIO
 from .file_ops import robust_rmtree
 from .paths import is_within, relative_posix, relative_to
 from .realpath import proven_link_free, resolve_path
+from .user_link_policy import USER_LINK_ROOTS
 
 
 class PathTraversalError(ValueError):
     """Raised when a computed path escapes its expected base directory."""
 
 
-# The harness roots whose user-owned links a user-scope (-g) command writes
-# through (#5578). Empty outside such a command: project scope, including a
-# project rooted at HOME, refuses every link (#5587). Integration runs on the
-# main thread, which is where the command enters this policy.
-_USER_LINK_ROOTS: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
-    "apm_user_link_roots", default=()
-)
+# The -g link allowance lives in user_link_policy, shared with deletion (S113).
+_USER_LINK_ROOTS = USER_LINK_ROOTS
 
 
 @contextlib.contextmanager
