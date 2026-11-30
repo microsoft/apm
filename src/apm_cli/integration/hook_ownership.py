@@ -13,6 +13,13 @@ from typing import Any, NoReturn
 from apm_cli.core.scope import manifest_file
 from apm_cli.deps.lockfile_write_authority import lockfile_exists
 from apm_cli.integration import write_seam
+from apm_cli.integration.user_config_reader import (
+    UnparseableUserConfigError,
+    decode_user_config,
+    display_path,
+    parse_user_json,
+    render_user_json,
+)
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
@@ -23,7 +30,9 @@ from apm_cli.utils.path_security import (
 )
 
 
-def read_hook_object(path: Path, *, regular_only: bool = False) -> dict[str, Any]:
+def read_hook_object(
+    path: Path, *, regular_only: bool = False, shown: str | None = None
+) -> dict[str, Any]:
     """Read an optional native hook document without changing its contents.
 
     With *regular_only* (an APM-owned sidecar) the file is opened without
@@ -34,14 +43,15 @@ def read_hook_object(path: Path, *, regular_only: bool = False) -> dict[str, Any
         # Always through the safe opener: no exists-then-read window (#5328).
         try:
             with open_regular_file(path) as handle:
-                text = handle.read().decode("utf-8")
+                text = decode_user_config(handle.read(), path, kind="JSON", shown=shown)
         except FileNotFoundError:
             return {}
     elif not path.exists():
         return {}
     else:
         text = path.read_text(encoding="utf-8")
-    data = json.loads(text)
+    # A user-owned config may start with a BOM; a parse error names the file (#5596).
+    data = parse_user_json(text, path, shown=shown)
     if not isinstance(data, dict):
         raise TypeError("native hook document must contain an object")
     return data
@@ -233,11 +243,30 @@ def read_cleanup_hook_configs(
     project = project_hook_config(root, json_path, user_scope=user_scope)
     if project and has_symlink_component(root, json_path.parent):
         raise OSError(errno.ELOOP, "refusing a linked hook config directory", str(json_path))
-    sidecar = read_hook_object(sidecar_path, regular_only=True) if sidecar_path else {}
+    try:
+        sidecar = read_hook_object(sidecar_path, regular_only=True) if sidecar_path else {}
+    except UnparseableUserConfigError as exc:
+        # APM's own record: a corrupt sidecar is a kept file, not a user refusal.
+        raise ValueError(str(exc)) from None
     # A user-scope link was resolved by user_link_target: the file read is never
     # a link, FIFO or device, so a special target raises instead of blocking.
     config = user_link_target(json_path, root, user_scope=user_scope)
-    return read_hook_object(config, regular_only=True), sidecar
+    shown = display_path(json_path, root)
+    return read_hook_object(config, regular_only=True, shown=shown), sidecar
+
+
+def note_cleanup_failure(stats: dict, exc: Exception, json_path: Path | None = None) -> None:
+    """Count a hook config cleanup kept unchanged; keep a parse refusal's message (#5596).
+
+    Cleanup never rewrites a config it cannot parse. The refusal names the
+    file and the parse position; callers report it as an error so the
+    command exits non-zero instead of warning.
+    """
+    stats["errors"] += 1
+    if json_path is not None:
+        stats.setdefault("failed_paths", []).append(json_path.as_posix())
+    if isinstance(exc, UnparseableUserConfigError):
+        stats.setdefault("refusals", []).append(str(exc))
 
 
 def require_hook_event_lists(
@@ -309,20 +338,24 @@ def reinject_apm_source_from_sidecar(hooks: dict, sidecar_data: dict) -> None:
 
 
 def read_merged_hook_config(json_path: Path, project_root: Path, *, user_scope: bool) -> dict:
-    """Return the existing merged hook config, or ``{}`` when absent or unreadable.
+    """Return the existing merged hook config, or ``{}`` when it is absent.
 
     A project config whose path runs through a symlink is refused, so hook
     entries are never merged into (or read from) a file outside the project.
+    A config that exists but cannot be read or parsed is never treated as
+    empty: merging would rewrite it without the user's keys (#5596). A parse
+    error raises :class:`UnparseableUserConfigError` naming the file and the
+    position; a leading BOM is accepted and written back by the merge.
     """
     if not user_scope and has_symlink_component(project_root, json_path):
         raise linked_config_refusal(project_root, json_path)
     if not json_path.exists():
         return {}
-    try:
-        with open(json_path, encoding="utf-8") as handle:
-            return json.load(handle)
-    except (json.JSONDecodeError, OSError):
-        return {}
+    with open(json_path, "rb") as handle:
+        raw = handle.read()
+    shown = display_path(json_path, project_root)
+    text = decode_user_config(raw, json_path, kind="JSON", shown=shown)
+    return parse_user_json(text, json_path, shown=shown)
 
 
 def drop_source_entries(
@@ -1252,7 +1285,7 @@ def clean_source_entries(
         if native_modified:
             if not remove_emptied_hook_file(json_path, data, defaults or {}, root, stats):
                 with provenance.recorded_config_write(json_path, skeleton=defaults or {}):
-                    write_seam.atomic_write_text(json_path, json.dumps(data, indent=2) + "\n")
+                    write_seam.atomic_write_text(json_path, render_user_json(data))
             stats["files_removed"] += 1
         if native_modified or sidecar_had_source:
             if sidecar_out:
@@ -1260,8 +1293,8 @@ def clean_source_entries(
             elif sidecar_path.exists():
                 remove_hook_sidecar(sidecar_path)
             stats["files_removed"] += 1
-    except (json.JSONDecodeError, OSError, TypeError):
-        stats["errors"] += 1
+    except (ValueError, OSError, TypeError) as exc:
+        note_cleanup_failure(stats, exc)
 
 
 def retire_unshipped_hooks(integrator, package_info, project_root: Path, target, diagnostics):

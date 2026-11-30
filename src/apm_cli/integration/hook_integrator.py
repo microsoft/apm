@@ -20,7 +20,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 import yaml
 
@@ -78,6 +78,7 @@ from apm_cli.integration.hook_ownership import (
     legacy_source_marker_is_unambiguous,
     local_bundle_hook_source_marker,
     merge_config_target,
+    note_cleanup_failure,
     read_cleanup_hook_configs,
     read_merged_hook_config,
     remove_emptied_hook_file,
@@ -108,6 +109,7 @@ from apm_cli.integration.hook_source_selection import (
     resolve_relative_hook_script,
     select_hook_sources,
 )
+from apm_cli.integration.user_config_reader import render_user_json
 from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.diagnostics import printable_ascii_text
 from apm_cli.utils.path_security import PathTraversalError, user_link_logical_path
@@ -151,6 +153,7 @@ class HookTargetReconcileStats(TypedDict):
     failed_targets: list[str]
     failed_paths: list[str]
     deleted_paths: list[str]  # emptied hook files deleted (#4852)
+    refusals: NotRequired[list[str]]  # unparseable user configs kept (#5596)
 
 
 @dataclass(frozen=True)
@@ -1272,7 +1275,6 @@ class HookIntegrator(BaseIntegrator):
         # Clear once so later files do not erase earlier contributions.
         cleared_events: set = set()
 
-        # Read existing JSON config
         json_path = target_dir / config.config_filename
         config_file = merge_config_target(json_path, user_scope=user_scope)
         json_config = read_merged_hook_config(config_file, project_root, user_scope=user_scope)
@@ -1540,7 +1542,7 @@ class HookIntegrator(BaseIntegrator):
             )
 
         # Cursor's strict config must not be observable half-written by its watcher.
-        rendered = json.dumps(json_config, indent=2) + "\n"
+        rendered = render_user_json(json_config)
         with provenance.recorded_install_write(json_path, project_root, user_scope):
             changed = self.write_text_if_changed(
                 config_file, rendered, write_seam.atomic_write_text
@@ -2035,12 +2037,11 @@ class HookIntegrator(BaseIntegrator):
                 stats["files_removed"] += 1
             elif modified:
                 with provenance.recorded_config_write(json_path, skeleton=defaults or {}):
-                    write_seam.atomic_write_text(json_path, json.dumps(data, indent=2) + "\n")
+                    write_seam.atomic_write_text(json_path, render_user_json(data))
                 stats["files_removed"] += 1
             if kept:
                 write_hook_sidecar(sidecar_path, kept)
             elif had_sidecar:
                 remove_hook_sidecar(sidecar_path)
-        except (ValueError, OSError, TypeError):
-            stats["errors"] += 1
-            stats.setdefault("failed_paths", []).append(json_path.as_posix())
+        except (ValueError, OSError, TypeError) as exc:
+            note_cleanup_failure(stats, exc, json_path)

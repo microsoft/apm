@@ -81,6 +81,9 @@ def warn_target_reconcile_failure(
     """Report incomplete hook cleanup alongside target restriction diagnostics."""
     if not reconcile_stats.get("errors", 0):
         return
+    for refusal in reconcile_stats.get("refusals", []):
+        # An unparseable user config is kept byte-for-byte and fails the command (#5596).
+        diagnostics.error(refusal, package=package_name)
     failed_targets = reconcile_stats.get("failed_targets") or ["unknown"]
     failed_paths = reconcile_stats.get("failed_paths") or ["unknown"]
     if not isinstance(failed_targets, list):
