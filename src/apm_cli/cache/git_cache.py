@@ -817,7 +817,13 @@ class GitCache:
 
         Returns the path to the bare repo directory.
         """
-        from ..utils.git_env import get_git_executable, git_clone_env, git_no_templates_args
+        from ..utils.git_credential_origin import run_moved_once
+        from ..utils.git_env import (
+            get_git_executable,
+            git_clone_env,
+            git_network_env,
+            git_no_templates_args,
+        )
 
         bare_shard = shard_key + (_PARTIAL_BARE_SUFFIX if partial else "")
         bare_dir = self._db_root / bare_shard
@@ -868,21 +874,29 @@ class GitCache:
                 # tags can sum to MBs on monorepos); the cache is
                 # SHA-keyed and never resolves via tags.
                 clone_args += ["--filter=blob:none"]
-            clone_args += [url, str(staged)]
             try:
                 # Full bare clone (or partial when requested above). The
                 # full path extracts file contents at checkout time, so
                 # all blobs must be present locally. The partial path
                 # relies on the consumer being configured as a promisor
                 # so missing blobs trigger an on-demand fetch.
-                run_git_text(
-                    clone_args,
-                    capture_output=True,
-                    timeout=300,
-                    env=subprocess_env,
-                    stdin=subprocess.DEVNULL,
-                    check=True,
-                )
+                def _clone(remote_url: str) -> None:
+                    clone_env = (
+                        subprocess_env
+                        if remote_url == url
+                        else cached_repo_env(git_clone_env(remote_url, env, staged, bare=True))
+                    )
+                    run_git_text(
+                        [*clone_args, remote_url, str(staged)],
+                        capture_output=True,
+                        timeout=300,
+                        env=clone_env,
+                        stdin=subprocess.DEVNULL,
+                        check=True,
+                    )
+
+                # A credentialed move on the same host is cloned once at its new URL.
+                run_moved_once(_clone, url, lambda moved: git_network_env(moved, env))
             # SubprocessError also covers GitOutputDecodeError (#3056), so a
             # rejected clone output still removes the staged tree.
             except (subprocess.SubprocessError, OSError) as exc:

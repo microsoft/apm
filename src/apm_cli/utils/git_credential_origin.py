@@ -185,6 +185,43 @@ def run_moved_once(
     return run(moved)
 
 
+def run_origin_moved_once(
+    cmd: list[str],
+    *,
+    remote_url: str,
+    env: dict[str, str],
+    cwd: str,
+    timeout: float,
+) -> subprocess.CompletedProcess[str]:
+    """Run a git command against ``origin`` (*remote_url*) in *cwd*; once more after a move.
+
+    A credentialed move on the same origin re-points ``origin`` at the new URL
+    (``git remote set-url``), rebuilds the worktree's network env and reruns
+    *cmd* once. A move to another origin returns a failure carrying the
+    ``[x]`` refusal.
+    """
+    from pathlib import Path
+
+    from apm_cli.utils.git_env import git_network_env, run_git_text
+
+    def _run(url: str) -> subprocess.CompletedProcess[str]:
+        run_env = env
+        if url != remote_url:
+            run_env = git_network_env(url, env, worktree=Path(cwd))
+            moved = run_git_text(
+                [cmd[0], "remote", "set-url", "origin", url],
+                cwd=cwd,
+                env=run_env,
+                capture_output=True,
+                timeout=timeout,
+            )
+            if moved.returncode != 0:
+                return moved
+        return run_git_text(cmd, cwd=cwd, env=run_env, capture_output=True, timeout=timeout)
+
+    return run_moved_once(_run, remote_url, lambda _url: env, timeout=timeout)
+
+
 def git_remote_refs(
     remote_url: str,
     *patterns: str,
