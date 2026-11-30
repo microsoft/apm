@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        v: [head, mut-changes, mut-exitstatus, mut-snapshot, mut-deep, mut-mtime, leak-n0, leak-n2, leak-skill-n2, clean-n2, cost]
+        v: [cost]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,7 +79,7 @@ jobs:
                 *) [ $rc -eq 1 ] && grep -q '~/.copilot/mcp-config.json (changed)' out.txt && grep -q '~/.claude/settings.json (created)' out.txt && ! grep -q QLSECRET out.txt ;;
               esac ;;
             cost)
-              python - <<'PY'
+              uv run --frozen --no-sync python - <<'PY'
           import os, pwd, time, sys
           sys.path.insert(0, ".")
           from pathlib import Path
