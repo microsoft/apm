@@ -741,7 +741,7 @@ def test_uninstall_bundle_reaches_targets_outside_the_manifest(
 def test_uninstall_bundle_keeps_ownership_of_a_hook_it_could_not_remove(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#3700 review: a hook file replaced by a symlink fails the uninstall and stays owned."""
+    """#3700, R94b: a hook file replaced by a symlink refuses the uninstall before any change."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     _producer, bundle, key = _packed_bundle(world, tmp_path)
     consumer = world.consumer("symlink-consumer", targets=("copilot",))
@@ -754,12 +754,18 @@ def test_uninstall_bundle_keeps_ownership_of_a_hook_it_could_not_remove(
     hook.unlink()
     hook.symlink_to(elsewhere)
     sidecar = (consumer / ".github" / "apm-hooks.json").read_text()
+    before = tree_bytes(consumer)
 
-    result = world.apm(consumer, "uninstall", str(bundle), expect=1)
-    text = output(result)
-    assert "Removed hooks from local bundle" not in text, text
-    assert "could not all be removed" in text, text
-    assert f".github/hooks/{hook_name}" in text, text
+    for preview in ((), ("--dry-run",)):
+        result = world.apm(consumer, "uninstall", str(bundle), *preview, expect=1)
+        text = output(result)
+        assert "Removed hooks from local bundle" not in text, text
+        assert "managed hook cleanup is incomplete" in text, text
+        assert (
+            f"Cannot remove hook file .github/hooks/{hook_name}: it is no longer a regular file"
+            in text
+        ), text
+        assert tree_bytes(consumer) == before
     assert hook.is_symlink() and elsewhere.is_file()
     assert "local-bundle::hookpkg" in (consumer / ".github" / "apm-hooks.json").read_text()
     assert sidecar.count("local-bundle::hookpkg") == (
@@ -771,7 +777,6 @@ def test_uninstall_bundle_keeps_ownership_of_a_hook_it_could_not_remove(
     scripts = [claim for claim in claims if claim.endswith("/x.sh")]
     assert scripts, claims
     assert all((consumer / claim).is_file() for claim in scripts), scripts
-    assert (consumer / "apm_modules" / ".local-bundle-pending.json").is_file()
 
 
 def test_uninstall_bundle_path_selects_its_installed_alias(
@@ -2115,3 +2120,49 @@ def test_audit_names_a_bundle_record_whose_hook_files_is_not_a_list(
     assert ".github/apm-hooks.json" in text, text
     assert "ownership record cannot be read" in text, text
     assert "no approval record" not in text, text
+
+
+def _edit_bundle_script(project: Path) -> tuple[Path, str]:
+    script = project / ".claude" / "hooks" / "hookpkg" / "hooks" / "scripts" / "x.sh"
+    script.write_bytes(script.read_bytes() + b"# edited\n")
+    return script, "Cannot remove hook file .claude/hooks/hookpkg/hooks/scripts/x.sh"
+
+
+def _edit_bundle_entry(project: Path) -> tuple[Path, str]:
+    settings = project / ".claude" / "settings.json"
+    data = json.loads(settings.read_text())
+    for entry in data["hooks"]["PreToolUse"]:
+        for hook in entry.get("hooks", []):
+            hook["command"] = f"{hook['command']} --edited"
+    settings.write_text(json.dumps(data, indent=2))
+    return settings, "Cannot remove a hook entry in .claude/settings.json that "
+
+
+@pytest.mark.parametrize("edit", [_edit_bundle_script, _edit_bundle_entry], ids=["script", "entry"])
+def test_uninstall_bundle_refuses_an_edited_hook_before_any_change(
+    tmp_path: Path, apm_binary_path: Path, edit
+) -> None:
+    """R94b (#5602): an edited bundle hook refuses the uninstall; restoring it lets a rerun finish."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _producer, bundle, key = _packed_bundle(world, tmp_path)
+    consumer = _approved_consumer(world, "edited-consumer", key)
+    world.apm(consumer, "install", str(bundle))
+    pristine = tree_bytes(consumer)
+    path, line = edit(consumer)
+    edited = tree_bytes(consumer)
+
+    for preview in (("--dry-run",), ()):
+        refused = world.apm(consumer, "uninstall", str(bundle), *preview, expect=1)
+        text = output(refused)
+        assert line in text, text
+        assert "managed hook cleanup is incomplete" in text, text
+        assert "Removed hooks from local bundle" not in text, text
+        assert refused.stdout.isascii() and refused.stderr.isascii()
+        assert tree_bytes(consumer) == edited
+
+    rel = path.relative_to(consumer).as_posix()
+    path.write_bytes(pristine[rel])
+    text = output(world.apm(consumer, "uninstall", str(bundle)))
+    assert "Removed hooks from local bundle 'hookpkg'" in text, text
+    assert _bundle_hook_claims(world, consumer) == []
+    assert _hook_entries(consumer) == {}

@@ -87,29 +87,42 @@ class _SurvivingRows:
         return list(self._rows)
 
 
+def stop_refused_uninstall(logger: Any, lines: list[str], remedy: str) -> None:
+    """Name each refusal, say nothing changed, give the remedy, exit 1 (R42, R94b)."""
+    import sys
+
+    for line in lines:
+        logger.warning(line)
+    logger.warning(
+        "Uninstall stopped: managed hook cleanup is incomplete; apm.yml, apm.lock.yaml "
+        "and deployed files were not changed."
+    )
+    logger.progress(remedy)
+    logger.error("Uninstall refused before any change.")
+    sys.exit(1)
+
+
 def refuse_refused_hook_cleanup(
     deploy_root: Path, manifest_path: Path, lockfile: Any, removed_keys: Any, logger: Any, **scope
 ) -> None:
     """Exit 1 before any change when hook cleanup would refuse or keep a removed package's hooks.
 
     Uninstall would write apm.yml and drop lock rows before its hook sync met
-    a linked config (#5593), and would leave behind an entry it cannot prove
-    it wrote (R94b: edited, or its record missing). Asked first, either
+    a linked config (#5593), and would leave behind a hook entry or file it
+    cannot prove it wrote (R94b: edited, or unrecorded). Asked first, either
     refusal changes nothing, so the package keeps its declaration and lock row
     and a rerun retries; ``--dry-run`` reports the same refusal. *scope*
     carries ``user_scope`` and ``packages``.
     """
-    import sys
-
     from apm_cli.core.remediation import (
         UNINSTALL_HOOK_CONFIG_REFUSED,
         UNINSTALL_HOOK_ENTRY_UNPROVEN,
     )
     from apm_cli.integration.hook_ownership import (
         edited_entries_left_by_removal,
-        edited_hook_files,
         lock_hook_markers,
         refused_uninstall_hook_configs,
+        unproven_hook_files,
     )
 
     user_scope = scope["user_scope"]
@@ -119,34 +132,22 @@ def refuse_refused_hook_cleanup(
         deploy_root, targets, lock_hook_markers(lockfile, removed_keys)
     )
     if refused:
-        for shown in refused:
-            logger.warning(f"Preserved managed hook path: {shown}")
-        logger.error(
-            "Uninstall stopped: managed hook cleanup is incomplete; apm.yml, apm.lock.yaml "
-            "and deployed files were not changed."
+        stop_refused_uninstall(
+            logger,
+            [f"Preserved managed hook path: {shown}" for shown in refused],
+            UNINSTALL_HOOK_CONFIG_REFUSED.bind(packages=packages).sentence(),
         )
-        logger.progress(UNINSTALL_HOOK_CONFIG_REFUSED.bind(packages=packages).sentence())
-        sys.exit(1)
     removed_files = {
         path
         for key in removed_keys
         if lockfile is not None and (row := lockfile.get_dependency(key)) is not None
         for path in row.deployed_files
     }
-    kept = edited_entries_left_by_removal(
-        deploy_root, targets, _SurvivingRows(lockfile, removed_keys), removed_files
+    unproven = edited_entries_left_by_removal(
+        deploy_root, targets, _SurvivingRows(lockfile, removed_keys), removed_files, refusing=True
     )
-    files = edited_hook_files(deploy_root, lockfile, removed_keys, targets)
-    if not kept and not files:
-        return
-    for notice in kept:
-        logger.warning(notice)
-    for path in files:
-        shown = f"~/{path}" if user_scope else path
-        logger.warning(f"Kept an edited hook file: {shown} changed since APM deployed it.")
-    logger.error(
-        "Uninstall stopped: APM cannot prove it wrote the hook entries or files named above; "
-        "apm.yml, apm.lock.yaml and deployed files were not changed."
-    )
-    logger.progress(UNINSTALL_HOOK_ENTRY_UNPROVEN.bind(packages=packages).sentence())
-    sys.exit(1)
+    unproven += unproven_hook_files(deploy_root, lockfile, removed_keys, targets)
+    if unproven:
+        stop_refused_uninstall(
+            logger, unproven, UNINSTALL_HOOK_ENTRY_UNPROVEN.bind(packages=packages).sentence()
+        )

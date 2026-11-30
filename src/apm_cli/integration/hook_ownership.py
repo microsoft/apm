@@ -1517,13 +1517,12 @@ def retire_unshipped_hooks(
     return empty
 
 
-def edited_hook_files(project_root: Path, lockfile: Any, keys: Any, targets: Any) -> list[str]:
-    """Deployed hook files of the lock rows *keys* whose bytes changed since deploy (R94b).
+def unproven_hook_files(project_root: Path, lockfile: Any, keys: Any, targets: Any) -> list[str]:
+    """Refusal lines for hook files of the lock rows *keys* APM cannot prove it wrote (R94b).
 
-    The recorded hash (canonical ledger first) is the proof: a file that no
-    longer matches it was edited, and uninstall must not remove it. A file the
-    user deleted is not named. A file without a recorded hash is left to the
-    cleanup's deployment evidence, which may still prove it.
+    The recorded hash (canonical ledger first) is the only proof: a file whose
+    bytes no longer match it was edited (S2), and a file with no recorded hash
+    cannot be proven (S4). A file the user deleted (S3) is not named.
     """
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.integration.cleanup import managed_hook_prefixes
@@ -1533,21 +1532,25 @@ def edited_hook_files(project_root: Path, lockfile: Any, keys: Any, targets: Any
         return []
     snapshot = DeploymentLedgerCodec.cleanup_snapshot(lockfile, set(keys))
     prefixes = managed_hook_prefixes(targets)
-    edited = []
+    lines = []
     for path in sorted(snapshot.paths):
-        recorded = snapshot.hashes.get(path)
-        if recorded is None or "://" in path or not path.startswith(prefixes):
+        if "://" in path or not path.startswith(prefixes):
             continue
         physical = project_root / path
-        if physical.is_symlink() or not physical.is_file():
+        if not os.path.lexists(physical):
             continue
-        if compute_file_hash(physical) != recorded:
-            edited.append(path)
-    return edited
+        recorded = snapshot.hashes.get(path)
+        if recorded is None:
+            lines.append(_refusal_note(f"hook file {path}", "apm.lock.yaml records no hash for it"))
+        elif physical.is_symlink() or not physical.is_file():
+            lines.append(_refusal_note(f"hook file {path}", "it is no longer a regular file"))
+        elif compute_file_hash(physical) != recorded:
+            lines.append(_refusal_note(f"hook file {path}", "it changed since APM deployed it"))
+    return lines
 
 
 def edited_entries_left_by_removal(
-    project_root: Path, targets, lockfile, removed_files=frozenset()
+    project_root: Path, targets, lockfile, removed_files=frozenset(), *, refusing: bool = False
 ) -> list[str]:
     """Notices for hook entries a removal must leave behind (#5559).
 
@@ -1602,7 +1605,7 @@ def edited_entries_left_by_removal(
             kept = kept_unproven_entries(hooks, sidecar, {owner})
             reported += kept
             if kept:
-                notices += _edited_notice(kept, owner, shown)
+                notices += _edited_notice(kept, owner, shown, refusing=refusing)
         parent = hook_scripts_parent(config.target_key, target.root_dir)
         for name in sorted(_claimed_packages(removed_files, parent)):
             kept = [
@@ -1612,11 +1615,15 @@ def edited_entries_left_by_removal(
             ]
             if kept:
                 state = _record_state(json_path, sidecar, unreadable)
-                notices += _unrecorded_notice(kept, name, shown, target.root_dir, state)
+                notices += _unrecorded_notice(
+                    kept, name, shown, target.root_dir, state, refusing=refusing
+                )
     return notices
 
 
-def edited_entry_notice(project_root: Path, target, markers: set[str], owner: str) -> list[str]:
+def edited_entry_notice(
+    project_root: Path, target, markers: set[str], owner: str, *, refusing: bool = False
+) -> list[str]:
     """The notices for *owner*'s unproven candidates left in *target*'s merged config (R94, R100).
 
     Empty when the config is linked at project scope, has no readable
@@ -1642,7 +1649,7 @@ def edited_entry_notice(project_root: Path, target, markers: set[str], owner: st
     hooks = _owned_view(json_path, root, config, sidecar, user_scope)
     kept = kept_unproven_entries(hooks, sidecar, markers) if sidecar else []
     shown = f"{target.root_dir}/{config.config_filename}"
-    return _edited_notice(kept, owner, shown)
+    return _edited_notice(kept, owner, shown, refusing=refusing)
 
 
 def _claimed_packages(files, parent: str) -> set[str]:
@@ -1654,7 +1661,12 @@ def _claimed_packages(files, parent: str) -> set[str]:
     }
 
 
-def _edited_notice(kept: list, owner: str, shown: str) -> list[str]:
+def _refusal_note(subject: str, reason: str) -> str:
+    """An uninstall refusal line (R94b): nothing was kept or changed, so no "Kept"."""
+    return f"Cannot remove {subject}: {reason}."
+
+
+def _edited_notice(kept: list, owner: str, shown: str, *, refusing: bool = False) -> list[str]:
     """One neutral line per remaining candidate of *owner* (R100).
 
     A candidate is not proven *owner*'s, so the line never calls it theirs
@@ -1668,29 +1680,34 @@ def _edited_notice(kept: list, owner: str, shown: str) -> list[str]:
     for event, entry in kept:
         matcher = entry.get("matcher") if isinstance(entry.get("matcher"), str) else "(no matcher)"
         slot = printable_ascii_text(f"{owner}'s former {event}/{matcher}")
+        subject = f"a hook entry in {shown} that matches {slot} entry"
+        subject += _commands_suffix([(event, entry)])
         lines.append(
-            kept_note(
-                f"a hook entry in {shown} that matches {slot} entry"
-                f"{_commands_suffix([(event, entry)])}",
-                "APM no longer manages it",
-            )
+            _refusal_note(subject, "APM cannot prove it wrote it")
+            if refusing
+            else kept_note(subject, "APM no longer manages it")
         )
     return list(dict.fromkeys(lines))
 
 
-def _unrecorded_notice(kept: list, name: str, shown: str, root_dir: str, state: str) -> list[str]:
+def _unrecorded_notice(
+    kept: list, name: str, shown: str, root_dir: str, state: str, *, refusing: bool = False
+) -> list[str]:
     """One neutral line per entry still running *name*'s former script, with no record (S4)."""
     from apm_cli.core.remediation import kept_note
     from apm_cli.utils.diagnostics import printable_ascii_text
 
-    lines = [
-        kept_note(
-            f"a hook entry in {shown} that runs {printable_ascii_text(name)}'s former script"
-            f"{_commands_suffix([pair])}",
-            f"{root_dir}/apm-hooks.json {state}, so APM no longer manages it",
+    lines = []
+    for pair in kept:
+        subject = f"a hook entry in {shown} that runs {printable_ascii_text(name)}'s former script"
+        subject += _commands_suffix([pair])
+        lines.append(
+            _refusal_note(subject, f"{root_dir}/apm-hooks.json {state}")
+            if refusing
+            else kept_note(
+                subject, f"{root_dir}/apm-hooks.json {state}, so APM no longer manages it"
+            )
         )
-        for pair in kept
-    ]
     return list(dict.fromkeys(lines))
 
 

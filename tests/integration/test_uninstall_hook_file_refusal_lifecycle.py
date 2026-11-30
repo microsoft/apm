@@ -16,6 +16,7 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, write
@@ -82,7 +83,8 @@ def _installed(tmp_path: Path, apm_binary_path: Path, target: str) -> tuple[Repl
 
 
 def _declared(world: ReplayWorld) -> bool:
-    return _SPEC in (world.project / "apm.yml").read_text(encoding="utf-8")
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8")) or {}
+    return _SPEC in ((manifest.get("dependencies") or {}).get("apm") or [])
 
 
 @pytest.mark.parametrize("target", ["claude", "antigravity", "copilot"])
@@ -99,7 +101,7 @@ def test_uninstall_refuses_an_edited_hook_script(
         result = world.apm(*argv, expect=None)
         text = _text(result)
         assert result.returncode == 1, text
-        assert text.count(f"Kept an edited hook file: {shown}") == 1, text
+        assert text.count(f"Cannot remove hook file {shown}: it changed since APM deployed it") == 1, text
         assert "restore or delete each hook entry or file named above" in text.lower(), text
         assert _tree(world.project) == before, text
         assert text.isascii(), text

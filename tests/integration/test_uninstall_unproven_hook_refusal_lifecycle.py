@@ -38,25 +38,53 @@ pytestmark = [
 ]
 
 
+def _tree(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
+
+
 def _uninstall_state(cell: _Scoped) -> tuple:
+    """apm.yml, apm.lock.yaml, the sidecar and every deployed file, byte for byte."""
     config_root = cell.world.isolated.config_root if cell.user else cell.world.project
     files = (cell.config, cell.sidecar, config_root / "apm.yml", config_root / "apm.lock.yaml")
-    return tuple(path.read_bytes() if path.exists() else None for path in files)
+    return (
+        tuple(path.read_bytes() if path.exists() else None for path in files),
+        _tree(cell.config.parent),
+        _tree(config_root),
+    )
+
+
+def _uninstall(cell: _Scoped, *extra: str):
+    """``apm uninstall`` at the cell's scope, whatever its exit code."""
+    if cell.user:
+        return cell.world.apm(
+            "uninstall", "-g", cell.spec, *extra, cwd=cell.world.isolated.home, expect=None
+        )
+    return cell.world.apm("uninstall", cell.spec, *extra, expect=None)
 
 
 def _assert_uninstall_refused(cell: _Scoped, notice: str) -> None:
     before = _uninstall_state(cell)
 
-    result = cell.apm("uninstall", cell.spec)
+    preview = _uninstall(cell, "--dry-run")
+    assert preview.returncode == 1, _text(preview)
+    assert _uninstall_state(cell) == before
+    result = _uninstall(cell)
 
     text = _text(result)
     assert result.returncode == 1, "uninstall did not refuse an unproven entry: " + text
     assert text.count(notice) == 1 and "(command: " in text, text
+    assert "APM no longer manages it" not in text, text
+    assert "managed hook cleanup is incomplete" in text, text
     assert _uninstall_state(cell) == before
     doc = json.loads(cell.config.read_text(encoding="utf-8"))
     doc[_MERGE_HOOK_TARGETS[cell.target].event_container_key] = {}
     cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-    assert cell.apm("uninstall", cell.spec).returncode == 0
+    retried = _uninstall(cell)
+    assert retried.returncode == 0, _text(retried)
 
 
 @pytest.mark.parametrize(("target", "scope"), _CELLS)
@@ -66,7 +94,7 @@ def test_uninstall_refuses_an_edited_entry(
     """S2: refused before any change, named; rerun after the fix completes."""
     cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
     cell.edit_entry()
-    _assert_uninstall_refused(cell, f"Kept a hook entry in {cell.shown} that matches ")
+    _assert_uninstall_refused(cell, f"Cannot remove a hook entry in {cell.shown} that matches ")
 
 
 @pytest.mark.parametrize(("target", "scope"), _CELLS)
@@ -76,7 +104,9 @@ def test_uninstall_refuses_an_entry_whose_ownership_record_is_deleted(
     """S4: refused before any change, named; rerun after the fix completes."""
     cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
     cell.sidecar.unlink()
-    _assert_uninstall_refused(cell, f"Kept a hook entry in {cell.shown} that runs p's former")
+    _assert_uninstall_refused(
+        cell, f"Cannot remove a hook entry in {cell.shown} that runs p's former"
+    )
 
 
 def test_a_users_twin_survives_uninstall(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -85,10 +115,10 @@ def test_a_users_twin_survives_uninstall(tmp_path: Path, apm_binary_path: Path) 
     twin = _add_twin(cell)
     before = _uninstall_state(cell)
 
-    result = cell.world.apm("uninstall", cell.spec, expect=None)
+    result = _uninstall(cell)
 
     assert result.returncode == 1, _text(result)
-    assert "matches p's former PreToolUse/Bash" in _text(result), _text(result)
+    assert "p's former PreToolUse/Bash" in _text(result), _text(result)
     assert _uninstall_state(cell) == before
     remaining = json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
     assert twin in remaining, _text(result)

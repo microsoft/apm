@@ -266,9 +266,7 @@ def test_home_rooted_project_refuses_a_linked_config(
     assert _home_state(home) == before, f"state changed after a refused {op}: {text}"
 
 
-@pytest.mark.parametrize(
-    "op", ["install-drop", pytest.param("uninstall", marks=_DECLARATION_DROPPED.mark())]
-)
+@pytest.mark.parametrize("op", ["install-drop", "uninstall"])
 @pytest.mark.parametrize("kind", ["regular", "dangling", "directory", "fifo", "loop"])
 def test_home_rooted_project_cleanup_refuses_every_link_kind(
     tmp_path: Path, apm_binary_path: Path, op: str, kind: str
