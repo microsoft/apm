@@ -705,7 +705,7 @@ class RefResolver:
             raise OfflineMissError(package="", remote=owner_repo)
 
         from ..config import get_apm_temp_dir
-        from ..utils.git_credential_origin import run_moved_once
+        from ..utils.git_credential_origin import refusal_in, run_moved_once
         from ..utils.git_env import (
             get_git_executable,
             git_network_env,
@@ -753,6 +753,9 @@ class RefResolver:
                 _fetch, url, lambda moved: git_network_env(moved, env, git_dir=bare)
             )
             if fetch.returncode != 0:
+                refusal = refusal_in(str(fetch.stderr or ""))
+                if refusal is not None:  # a move to another host, not an unavailable commit
+                    raise GitLsRemoteError(package="", summary=refusal, hint="")
                 return False
             verify = run_git_text(
                 [

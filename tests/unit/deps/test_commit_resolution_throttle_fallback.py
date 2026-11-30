@@ -1574,6 +1574,9 @@ def _moving_git(location: str):
         trace = (kwargs.get("env") or {}).get("GIT_TRACE_CURL")
         if "--version" in argv:
             return subprocess.CompletedProcess(argv, 0, "git version 2.45.0\n", "")
+        if "fetch" in argv:
+            stderr = "fatal: unable to access: The requested URL returned error: 302"
+            return subprocess.CompletedProcess(argv, 128, "", stderr)
         if "ls-remote" in argv and trace:
             Path(trace).write_text(
                 "== Info: SSL connection using TLSv1.3\n"
@@ -1612,4 +1615,26 @@ def test_cross_host_listing_refusal_reaches_the_user_in_full() -> None:
     )
     assert line in str(error.value)
     assert isinstance(error.value.__cause__, GitCredentialOriginError)
+    assert _SECRET not in str(error.value)
+
+
+def test_marketplace_commit_probe_reports_a_cross_host_move_in_full() -> None:
+    """A marketplace commit probe moved to another host raises the refusal line (both
+    hosts and the remedy) instead of reporting the commit as unreachable."""
+    from apm_cli.marketplace.errors import GitLsRemoteError
+    from apm_cli.marketplace.ref_resolver import RefResolver
+
+    other = "mirror.example"
+    resolver = RefResolver(host="github.com", token=_SECRET)
+    with (
+        patch("subprocess.run", side_effect=_moving_git(f"https://{other}/acme/widgets.git")),
+        pytest.raises(GitLsRemoteError) as error,
+    ):
+        resolver.commit_exists("acme/widgets", "a" * 40)
+
+    line = (
+        f"[x] github.com/acme/widgets: github.com redirected to {other}; "
+        "not following with credentials. Pin the final URL."
+    )
+    assert line in str(error.value)
     assert _SECRET not in str(error.value)

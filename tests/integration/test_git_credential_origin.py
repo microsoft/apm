@@ -450,7 +450,8 @@ def _advance(root: Path, name: str) -> str:
     """Push one more commit to the published bare *name*; returns its SHA."""
     env = _plain_env()
     work = root / "work"
-    (work / "rules" / "b.instructions.md").write_text("# more\n", encoding="ascii")
+    more = work / "rules" / "b.instructions.md"
+    more.write_text((more.read_text(encoding="ascii") if more.exists() else "") + "more\n")
     ident = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
     subprocess.run([_GIT, "-C", str(work), "add", "."], check=True, env=env)
     subprocess.run([_GIT, "-C", str(work), *ident, "commit", "-q", "-m", "v2"], check=True, env=env)
@@ -541,3 +542,66 @@ def test_a_partial_checkout_of_a_moved_repository_fetches_its_files_at_the_moved
     assert content == "# rules\n"
     assert any(p.startswith("/renamed.git") and auth for _n, p, auth in seen), seen
     assert again
+
+
+def test_a_move_found_by_a_later_fetch_is_kept_for_the_next_run(tmp_path: Path) -> None:
+    """A repository that moves on its own host after it was cached: the fetch that finds
+    the move records it, and the run after that fetches at the moved URL directly."""
+    from apm_cli.cache.git_cache import GitCache
+    from apm_cli.cache.url_normalize import cache_shard_key
+
+    first_sha = _publish(tmp_path, "original.git")
+    seen: Seen = []
+    expected, state = _authorization("github"), {"moved": False}
+
+    def route(handler):
+        if handler.headers.get("Authorization") != expected:
+            return 401, {"WWW-Authenticate": 'Basic realm="private"'}
+        if state["moved"] and handler.path.startswith("/original.git"):
+            return 301, {"Location": handler.path.replace("/original.git", "/renamed.git", 1)}
+        return None
+
+    with _serve(_server(tmp_path, seen, "origin", route)) as origin:
+        url = f"http://127.0.0.1:{origin.server_port}/original.git"
+        shard, env = cache_shard_key(url), _managed_env("github")
+        GitCache(tmp_path / "cache")._ensure_bare_repo(url, shard, first_sha, env=env)
+        (tmp_path / "original.git").rename(tmp_path / "renamed.git")
+        state["moved"] = True
+        moved_sha = _advance(tmp_path, "renamed.git")
+        GitCache(tmp_path / "cache")._ensure_bare_repo(url, shard, moved_sha, env=env)
+        third_sha = _advance(tmp_path, "renamed.git")
+        seen.clear()
+        bare = GitCache(tmp_path / "cache")._ensure_bare_repo(url, shard, third_sha, env=env)
+
+    assert _git_out("--git-dir", str(bare), "cat-file", "-e", third_sha).returncode == 0
+    assert seen, "the last run fetched nothing"
+    assert [path for _n, path, _a in seen if not path.startswith("/renamed.git")] == []
+
+
+def test_a_same_host_move_under_a_partial_path_rewrite_is_retried_at_its_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``url.<server>/real.git.insteadOf=<server>/alias.git``; the server moves
+    ``real.git`` to ``real-new.git``. The one retry goes to ``real-new.git``, the move's
+    target, never to an ``alias-new.git`` the rewrite does not cover."""
+    _publish(tmp_path, "real-new.git")
+    seen: Seen = []
+    expected = _authorization("github")
+
+    def moved(handler):
+        if handler.headers.get("Authorization") != expected:
+            return 401, {"WWW-Authenticate": 'Basic realm="private"'}
+        if handler.path.startswith("/real.git"):
+            return 301, {"Location": handler.path.replace("/real.git", "/real-new.git", 1)}
+        return None
+
+    with _serve(_server(tmp_path, seen, "origin", moved)) as origin:
+        base = f"http://127.0.0.1:{origin.server_port}"
+        config = tmp_path / "user.gitconfig"
+        config.write_text(f'[url "{base}/real.git"]\n\tinsteadOf = {base}/alias.git\n')
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+        result = git_remote_refs(f"{base}/alias.git", env=_managed_env("github"), timeout=60)
+
+    assert result.returncode == 0, result.stderr
+    assert any(p.startswith("/real-new.git") and auth for _n, p, auth in seen), seen
+    assert [path for _n, path, _a in seen if path.startswith("/alias")] == []
