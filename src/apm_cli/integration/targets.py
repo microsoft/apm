@@ -1584,18 +1584,23 @@ def user_scope_link_policy(user_scope: bool) -> AbstractContextManager[None]:
                 scoped = None
         if scoped is not None:
             roots.extend(_user_link_roots(home, scoped))
-    roots.extend(_user_mcp_configs_outside_roots())
+    roots.extend(_user_files_outside_roots())
     return following_user_links(roots)
 
 
-def _user_mcp_configs_outside_roots() -> list[Path]:
-    """User MCP configs no harness root holds (``~/.claude.json``); -g writes through them."""
+def _user_files_outside_roots() -> list[Path]:
+    """-g files no harness root holds: ``~/.claude.json`` and APM's own manifest and lockfile."""
     from apm_cli.adapters.client.claude import ClaudeClientAdapter
+    from apm_cli.core.scope import get_apm_home, manifest_file
+    from apm_cli.deps.lockfile import get_lockfile_path
 
-    try:
-        return [ClaudeClientAdapter.resolve_user_claude_unresolved_path()]
-    except PathTraversalError:
-        return []
+    apm_home = get_apm_home()
+    files = [manifest_file(apm_home), get_lockfile_path(apm_home)]
+    from contextlib import suppress
+
+    with suppress(PathTraversalError):
+        files.append(ClaudeClientAdapter.resolve_user_claude_unresolved_path())
+    return files
 
 
 def _user_link_roots(home: Path, scoped: TargetProfile) -> list[Path]:

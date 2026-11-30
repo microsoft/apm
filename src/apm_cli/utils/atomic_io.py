@@ -55,37 +55,36 @@ def umask_file_mode(path: Path) -> int | None:
             os.unlink(probe)
 
 
-def _user_owned_home_link(path: Path) -> bool:
-    try:
-        owned = os.lstat(path).st_uid == os.getuid()
-    except (AttributeError, OSError):
-        return False
-    return owned and Path(os.path.abspath(path)).is_relative_to(Path.home())
-
-
 def publish_target(path: Path) -> Path:
     """The file an atomic write to *path* replaces (#5578).
 
-    A user-scope (``-g``) command writes through a link the user owns under
-    HOME, such as a dotfiles-managed ``~/.cursor/mcp.json``: the staged file
-    replaces the link's target and the link stays. A link that does not
-    resolve to a regular file is refused rather than replaced. Every other
-    path, including any link at project scope, is returned unchanged; callers
-    there keep their own refusal.
+    A user-scope (``-g``) command writes through a link the user owns at or
+    below a harness root, the Claude profile config, or APM's own ``-g``
+    manifest and lockfile (the roots ``user_scope_link_policy`` enters): the
+    staged file replaces the link's regular-file target and the link stays.
+    Any other link a ``-g`` write meets is refused and named, never replaced.
+    Outside ``-g`` the path is returned unchanged; callers keep their refusal.
     """
     if not path.is_symlink():
         return path
+    from apm_cli.utils.diagnostics import printable_ascii_text
     from apm_cli.utils.path_security import followed_user_link, user_link_policy_active
 
     if not user_link_policy_active():
         return path
-    # A relocated harness root (CLAUDE_CONFIG_DIR outside HOME) is followed too.
-    if not (followed_user_link(path) or _user_owned_home_link(path)):
-        return path
+    try:
+        shown = printable_ascii_text(f"{path} -> {os.readlink(path)}")
+    except OSError:
+        shown = printable_ascii_text(str(path))
+    if not followed_user_link(path):
+        raise OSError(
+            f"Refusing to replace the link {shown}: -g writes through only links you own "
+            "under a harness root. Replace the link with a regular file, then retry."
+        )
     resolved = Path(os.path.realpath(path))
     if not resolved.is_file() or resolved.is_symlink():
         raise OSError(
-            f"Refusing to replace the link {path}: it does not resolve to a regular file. "
+            f"Refusing to replace the link {shown}: it does not resolve to a regular file. "
             "Point it at a file or remove it, then retry."
         )
     return resolved

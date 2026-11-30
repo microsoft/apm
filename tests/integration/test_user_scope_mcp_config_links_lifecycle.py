@@ -251,3 +251,30 @@ def test_project_scope_mcp_cleanup_refuses_a_linked_config(
     assert tree_digest(world.project) == project_before, (
         f"state changed after a refused uninstall: {output}"
     )
+
+
+@pytest.mark.parametrize("target", sorted(_USER_CONFIGS))
+def test_user_scope_mcp_cleanup_that_empties_a_linked_config_keeps_it(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """Removing APM's last server through a link leaves a valid file and the link (S113)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home, user_dir = world.isolated.home, world.isolated.config_root
+    package = world.isolated.package_root / "mcp-pkg"
+    _mcp_package(package, [_KEEP])
+    _package_manifest(user_dir, target, package)
+    seed = 'model = "x"\n' if target == "codex" else json.dumps({"personal": {"theme": "mine"}})
+    link, real, pointer = _linked_config(home, _USER_CONFIGS[target][0], seed + "\n")
+    world.apm("install", "-g", "--trust-transitive-mcp", cwd=home)
+    assert _KEEP in real.read_text(encoding="utf-8")
+
+    world.apm("uninstall", "-g", str(package), cwd=home)
+
+    assert link.is_symlink() and os.readlink(link) == pointer, "the link was removed or replaced"
+    text = real.read_text(encoding="utf-8")
+    if target == "codex":
+        document = tomllib.loads(text)
+        assert document["model"] == "x" and not document.get("mcp_servers"), text
+    else:
+        document = json.loads(text)
+        assert document["personal"] == {"theme": "mine"} and not document.get("mcpServers"), text
