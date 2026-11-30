@@ -21,6 +21,7 @@ one exists only under ``apm_modules`` until ``apm compile`` renders it.
 
 from __future__ import annotations
 
+import json
 import zipfile
 from pathlib import Path
 
@@ -46,6 +47,9 @@ pytestmark = [
         "P-OWN-local-bundle-compile-staging",
         "P-OWN-compiled-output-writes",
         "P-OWN-claude-agents-md-instruction-routing",
+        "P-OWN-neutral-hook-contract",
+        "P-LAW-routing.authorized_targets_only",
+        "P-LAW-outcome.status_matches_state",
     ),
 ]
 
@@ -303,6 +307,98 @@ def test_claude_routes_an_always_on_instruction_to_agents_md(lifecycle_world) ->
     assert (project / ".claude" / "rules" / "f-all.md").is_file(), compiled.output
     scenario.assert_deployed()
     _assert_route(scenario, "deployed", targets=("claude",))
+    scenario.finish()
+
+
+_AGY_ALWAYS = "Always-on marker for the Antigravity rule route."
+
+
+def _antigravity_package(world, name: str, matchers: dict[str, str]) -> Path:
+    """#5551 repro: an applyTo '**' rule, a scoped rule, and Claude-authored tool hooks."""
+    root = skill_package(LocalPackageFactory(world.root / f"route-{name}"), name)
+    instructions = root / ".apm" / "instructions"
+    instructions.mkdir(parents=True, exist_ok=True)
+    (instructions / f"{name}.instructions.md").write_text(
+        f"---\napplyTo: '**'\ndescription: Always on.\n---\n\n{_AGY_ALWAYS}\n", encoding="ascii"
+    )
+    (instructions / f"{name}-py.instructions.md").write_text(_INSTRUCTION, encoding="ascii")
+    hooks = root / ".apm" / "hooks"
+    hooks.mkdir(parents=True)
+    command = {"type": "command", "command": "./scripts/check.sh"}
+    document = {
+        "hooks": {event: [{"matcher": m, "hooks": [command]}] for event, m in matchers.items()}
+    }
+    (hooks / "guard.json").write_text(json.dumps(document), encoding="ascii")
+    (root / "scripts").mkdir()
+    (root / "scripts" / "check.sh").write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
+    return root
+
+
+def _frontmatter(path: Path) -> dict:
+    return yaml.safe_load(path.read_text(encoding="utf-8").split("---\n")[1])
+
+
+def test_antigravity_renders_native_rules_and_hooks(lifecycle_world) -> None:
+    """#5551: a '**' rule is always_on, Claude matchers become Antigravity tool names,
+    and hook commands resolve from the folder holding .agents/hooks.json."""
+    use_policy(lifecycle_world, "allow")
+    root = _antigravity_package(
+        lifecycle_world, "f-agy", {"PreToolUse": "Bash", "PostToolUse": "Write|Edit"}
+    )
+    scenario = Scenario(
+        lifecycle_world,
+        {"f-agy": str(root)},
+        kinds={"f-agy": ["skill", "hook"]},
+        targets=("antigravity",),
+        policy="allow",
+    )
+    scenario.run("install f-agy")
+    scenario.run(
+        ("approve", str(root)), requested=scenario.model.approve("f-agy", {"skill", "hook"})
+    )
+    step = scenario.run("install")
+    agents = lifecycle_world.project / ".agents"
+    rules = agents / "rules"
+    assert _frontmatter(rules / "f-agy.md") == {"trigger": "always_on"}, step.output
+    assert _frontmatter(rules / "f-agy-py.md") == {"trigger": "glob", "globs": "**/*.py"}
+    hooks_json = agents / "hooks.json"
+    assert hooks_json.is_file(), step.output
+    container = json.loads(hooks_json.read_text(encoding="utf-8"))["apm"]
+    pre, post = container["PreToolUse"][0], container["PostToolUse"][0]
+    # Tool names from https://antigravity.google/docs/hooks ("Supported tools").
+    assert pre["matcher"] == "run_command"
+    assert post["matcher"] == "write_to_file|replace_file_content|multi_replace_file_content"
+    for entry in (pre, post):
+        command = entry["hooks"][0]["command"]
+        assert command == "./hooks/f-agy/scripts/check.sh", command
+        assert (agents / command).is_file(), command
+    deployed = {p: p.read_bytes() for p in (hooks_json, rules / "f-agy.md", rules / "f-agy-py.md")}
+    scenario.run("install")
+    assert {p: p.read_bytes() for p in deployed} == deployed  # I2: rerun is byte-stable
+    scenario.pair()
+    scenario.finish()
+
+
+def test_antigravity_refuses_an_untranslatable_hook_matcher(lifecycle_world) -> None:
+    """#5551: a matcher with no documented Antigravity tool fails closed, as for Cursor."""
+    use_policy(lifecycle_world, "allow")
+    root = _antigravity_package(lifecycle_world, "f-bad", {"PreToolUse": "NotebookEdit"})
+    kinds = {"skill", "hook"}
+    scenario = Scenario(
+        lifecycle_world,
+        {"f-bad": str(root)},
+        kinds={"f-bad": sorted(kinds)},
+        targets=("antigravity",),
+        policy="allow",
+    )
+    scenario.run("install f-bad")
+    scenario.run(("approve", str(root)), requested=scenario.model.approve("f-bad", kinds))
+    hooks_json = lifecycle_world.project / ".agents" / "hooks.json"
+    before = hooks_json.read_bytes() if hooks_json.exists() else None
+    step = scenario.run("install", exit=1)
+    assert "Antigravity has no documented tool for hook matcher 'NotebookEdit'" in step.output
+    after = hooks_json.read_bytes() if hooks_json.exists() else None
+    assert after == before, after
     scenario.finish()
 
 
