@@ -675,8 +675,8 @@ class HookIntegrator(BaseIntegrator):
                 continue
             warn_unresolved_plugin_root(new_command, residual, package_label)
 
-        edits = []
-        for match in iter_relative_script_paths(new_command):
+        plugin_root_edits, edits = edits, []
+        for match in iter_relative_script_paths(new_command, plugin_root_edits):
             rel_ref = match.group(1)
             # Normalize to forward slashes for path resolution
             rel_path = rel_ref[2:].replace("\\", "/")

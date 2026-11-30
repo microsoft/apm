@@ -406,6 +406,31 @@ def test_antigravity_hooks_merge_into_native_hooks_json(tmp_path: Path) -> None:
     assert (tmp_path / ".agents" / "hooks" / "agyhooks" / "hooks" / "done.py").exists()
 
 
+@pytest.mark.parametrize("collision", [False, True], ids=["no-warning", "no-redirect"])
+def test_antigravity_plugin_root_path_is_not_rescanned_as_authored(
+    tmp_path: Path, collision: bool
+) -> None:
+    """The ./hooks/<pkg>/... text APM writes is output, not a package reference (#5551)."""
+    (tmp_path / ".agents").mkdir()
+    package_dir = _seed_antigravity_hook_package(tmp_path, "agyhooks")
+    decoy = package_dir / "hooks" / "agyhooks" / "hooks" / "check.py"
+    if collision:
+        decoy.parent.mkdir(parents=True)
+        decoy.write_text("# decoy\n", encoding="utf-8")
+
+    with patch("apm_cli.integration.hook_integrator._rich_warning") as warn:
+        HookIntegrator().integrate_hooks_for_target(
+            KNOWN_TARGETS["antigravity"], _make_package_info(package_dir, "agyhooks"), tmp_path
+        )
+
+    assert not [c for c in warn.call_args_list if "Hook script not found" in str(c)]
+    data = json.loads((tmp_path / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+    command = data["apm"]["PreToolUse"][0]["hooks"][0]["command"]
+    assert command == "python ./hooks/agyhooks/hooks/check.py"
+    deployed = tmp_path / ".agents" / "hooks" / "agyhooks" / "hooks" / "check.py"
+    assert deployed.read_text(encoding="utf-8") == "# check\n"
+
+
 def test_antigravity_hooks_preserve_sibling_user_hook_names(tmp_path: Path) -> None:
     (tmp_path / ".agents").mkdir()
     # A user-authored hook under its own top-level name must survive the merge.
