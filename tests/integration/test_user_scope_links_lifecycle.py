@@ -23,7 +23,7 @@ import pytest
 
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
-from apm_cli.utils.yaml_io import dump_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, write
 from tests.lifecycle.known import KnownFailure
 
@@ -88,6 +88,18 @@ def _home_state(home: Path) -> dict[str, bytes]:
     }
 
 
+def _assert_logical_lock_rows(world: ReplayWorld) -> None:
+    """R45 lock integrity: every -g row names the configured path, never the link target."""
+    lock = world.isolated.config_root / "apm.lock.yaml"
+    data = (load_yaml(lock) or {}) if lock.exists() else {}
+    rows = [*(data.get("local_deployed_files") or [])]
+    for dependency in data.get("dependencies") or []:
+        rows += dependency.get("deployed_files") or []
+    rows += [entry.get("value", "") for entry in data.get("deployments") or []]
+    bad = [row for row in rows if row.startswith("/") or "dotfiles" in row]
+    assert not bad, bad
+
+
 def _root(target: str) -> str:
     return KNOWN_TARGETS[target].for_scope(user_scope=True).root_dir
 
@@ -116,6 +128,7 @@ def test_user_scope_writes_through_a_linked_harness_root(
     assert "p.sh" in (real / _config(target)).read_text(encoding="utf-8")
     before = (real / _config(target)).read_bytes()
     world.apm("install", "-g", cwd=home)  # I2: converged, still through the link
+    _assert_logical_lock_rows(world)
     assert link.is_symlink() and os.readlink(link) == pointer
     assert (real / _config(target)).read_bytes() == before
 
@@ -143,10 +156,12 @@ def test_user_scope_writes_through_a_linked_hook_config(
     pointer = os.readlink(link)
 
     world.apm("install", "-g", cwd=home)
+    _assert_logical_lock_rows(world)
 
     assert link.is_symlink() and os.readlink(link) == pointer
     assert "p.sh" in real.read_text(encoding="utf-8")
     world.apm("install", "-g", cwd=home)
+    _assert_logical_lock_rows(world)
     assert link.is_symlink() and os.readlink(link) == pointer
 
     world.apm("uninstall", "-g", str(package), cwd=home)
@@ -316,6 +331,7 @@ def test_user_scope_twin_writes_through_the_same_link(
 
     for argv in (("install", "-g"), ("update", "-g")):
         world.apm(*argv, cwd=home)
+        _assert_logical_lock_rows(world)
         assert link.is_symlink() and os.readlink(link) == pointer
         assert "p.sh" in real.read_text(encoding="utf-8")
     world.apm("uninstall", "-g", str(package), cwd=home)
@@ -345,6 +361,7 @@ def test_user_scope_writes_through_a_linked_user_manifest(
     pointer = os.readlink(manifest)
 
     world.apm("install", "-g", str(package), cwd=home)
+    _assert_logical_lock_rows(world)
 
     assert manifest.is_symlink() and os.readlink(manifest) == pointer
     assert str(package) in real.read_text(encoding="utf-8")
@@ -371,6 +388,7 @@ def test_user_scope_writes_through_a_linked_user_lockfile(
     pointer = os.readlink(lock)
 
     world.apm("install", "-g", str(packages[1]), cwd=home)
+    _assert_logical_lock_rows(world)
 
     assert lock.is_symlink() and os.readlink(lock) == pointer
     text = real.read_text(encoding="utf-8")

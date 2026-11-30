@@ -106,12 +106,16 @@ def unreadable_shared_lockfiles(project_root: Path, *, user_scope: bool) -> list
     other scope's entries cannot be told from its own (#5595).
     """
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
-    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.integration.targets import KNOWN_TARGETS, scoped_profile_or_none
 
     named = []
     for name, config in _MERGE_HOOK_TARGETS.items():
         profile = KNOWN_TARGETS.get(name)
-        target = profile.for_scope(user_scope=user_scope) if profile is not None else None
+        # A target whose user root cannot resolve (a relative CODEX_HOME) is
+        # skipped, so it never blocks another target's cleanup.
+        target = (
+            scoped_profile_or_none(profile, user_scope=user_scope) if profile is not None else None
+        )
         if target is None:
             continue
         json_path = project_root / target.root_dir / config.config_filename
