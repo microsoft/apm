@@ -79,6 +79,7 @@ from apm_cli.integration.hook_ownership import (
     remove_emptied_hook_file,
     remove_hook_sidecar,
     retire_unshipped_hooks,
+    user_link_target,
     write_hook_sidecar,
 )
 from apm_cli.integration.hook_ownership import (
@@ -1786,6 +1787,7 @@ class HookIntegrator(BaseIntegrator):
         """Remove one package owner while preserving user and sibling entries."""
         if not json_path.exists() and not sidecar_path.exists():
             return
+        json_path = user_link_target(json_path, root)
         try:
             data, sidecar_data = read_cleanup_hook_configs(json_path, sidecar_path, root)
 
@@ -2062,6 +2064,7 @@ class HookIntegrator(BaseIntegrator):
         """
         if not json_path.exists():
             return
+        json_path = user_link_target(json_path, root)
         try:
             data, sidecar_data = read_cleanup_hook_configs(json_path, sidecar_path, root)
 

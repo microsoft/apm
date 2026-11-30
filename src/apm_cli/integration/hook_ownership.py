@@ -57,6 +57,20 @@ def project_hook_config(root: Path | None, json_path: Path) -> bool:
     return root.resolve() != Path.home().resolve()
 
 
+def user_link_target(json_path: Path, root: Path | None) -> Path:
+    """At user scope, the file a linked merged hook config points at (#5541).
+
+    Cleanup reads and writes there, so a dotfiles-managed link stays a link
+    and its target is updated in place; project scope refuses links instead.
+    """
+    if project_hook_config(root, json_path) or not json_path.is_symlink():
+        return json_path
+    try:
+        return json_path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return json_path
+
+
 def read_cleanup_hook_configs(
     json_path: Path, sidecar_path: Path | None, root: Path | None
 ) -> tuple[dict[str, Any], dict[str, Any]]:

@@ -304,14 +304,19 @@ def test_user_scope_cleanup_follows_links_as_merge_does(
     if linked == "dir":
         claude.rename(dotfiles / "claude")
         os.symlink(dotfiles / "claude", claude, target_is_directory=True)
+        link, real = claude, dotfiles / "claude" / "settings.json"
     else:
         settings.rename(dotfiles / "settings.json")
         os.symlink(dotfiles / "settings.json", settings)
+        link, real = settings, dotfiles / "settings.json"
+    pointer = os.readlink(link)
 
     _drop_hooks(p, keep_rule=False)
     world.apm("install", "-g", cwd=home)
 
-    # What Claude reads; like merge, the -g write replaces a linked settings file.
+    # The user's link stays a link to the same place; its target is cleaned in place.
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert "p.sh" not in (real.read_text(encoding="utf-8") if real.exists() else "")
     assert "p.sh" not in (settings.read_text(encoding="utf-8") if settings.exists() else "")
     sidecar = claude / "apm-hooks.json"
     assert not sidecar.exists() or "p.sh" not in sidecar.read_text(encoding="utf-8")
