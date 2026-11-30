@@ -38,6 +38,9 @@ root `apm.yml` that is not yet configured waits for a plain `apm install`; one
 already recorded in `apm.lock.yaml` is neither removed nor reconfigured. Org
 policy judges the same set: a denied root server that waits does not block
 the named install, and `--dry-run` reports the same verdict.
+Policy still covers every installed dependency: if one you did not name
+brings a denied server, the named install fails, names that dependency, and
+suggests removing it from `apm.yml` or asking your policy admin to allow it.
 
 `PACKAGE_REF` accepts: shorthand (`owner/repo`), HTTPS or SSH Git URLs, FQDN shorthand (`host/owner/repo`), local paths (`./path`, `/abs/path`, `~/path`), packed bundles (`./bundle.zip`, `./bundle.tar.gz`), and marketplace refs (`NAME@MARKETPLACE[#ref]`).
 

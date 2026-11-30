@@ -559,3 +559,38 @@ def test_a_named_install_judges_only_the_named_servers_against_org_policy(
     assert refused.returncode == 1, (refused.stdout, refused.stderr)
     assert "root-pkg" in refused.stdout + refused.stderr, refused.stdout
     assert _changed(installed, _tree(chain.project)) == set()
+
+
+def test_a_named_install_is_refused_naming_an_unnamed_dependency_with_a_denied_server(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5555 (regent ruling, I4): the policy gate stays project-wide and fail-closed.
+
+    An installed dependency the named install does not name still blocks it when
+    it brings a server the org policy now denies; the refusal names that
+    dependency and the remedy, and nothing changes.
+    """
+    chain = Chain(tmp_path / "unnamed", apm_binary_path, dirs=(".codex",))
+    pkgs = chain.isolated.work_root / "pkgs"
+    other = _skill_package(pkgs / "other", "other", [stdio_server("bad-srv", "pkg")])
+    plain = _skill_package(pkgs / "plain", "plain")
+    chain.write_manifest([])
+    _checked(chain, "install", str(other), "--target", "codex", "--trust-transitive-mcp")
+    assert chain.codex_servers() == ["bad-srv"]
+    chain.seed_org_policy(_DENY_ROOT_POLICY.replace("root-*", "bad-*"))
+    args = ("install", str(plain), "--target", "codex", "--trust-transitive-mcp")
+    before = _tree(chain.project)
+
+    preview = _checked(chain, *args, "--dry-run")
+    assert "Would be blocked by policy: bad-srv" in preview.stdout, preview.stdout
+    assert _changed(before, _tree(chain.project)) == set()
+
+    refused = chain.run(*args)
+    text = refused.stdout + refused.stderr
+    assert refused.returncode == 1, (refused.stdout, refused.stderr)
+    assert text.isascii(), text
+    flat = "".join(text.split())
+    assert "Policyviolation:bad-srv" in flat, text
+    assert f"Remove`{other}`(itbringsin`bad-srv`)fromapm.yml" in flat, text
+    assert "contactyourpolicyadmin" in flat, text
+    assert _changed(before, _tree(chain.project)) == set()
