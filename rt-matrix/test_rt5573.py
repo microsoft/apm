@@ -171,3 +171,26 @@ def test_C56_mixed_github_ghe_ghes_batch(tmp_path):
     elif res.rc != 1:
         msgs.append(f"exit {res.rc}")
     assert not msgs, "; ".join(msgs) + "\n" + res.out[-1500:]
+
+
+@pytest.mark.parametrize("mode", ["403rem0", "429", "403sec"])
+@pytest.mark.parametrize("host_key", list(HOSTS))
+def test_C55b_fresh_install_throttle_and_git_unavailable(tmp_path, host_key, mode):
+    """(b) decisive on the install path: the API is throttled (hit verified) and the git host is unreachable.
+    Exit 1 naming the dep; no row without a commit."""
+    host, api_host, prefix, env = HOSTS[host_key]
+    s = _scen(tmp_path, mapped=False)
+    s.manifest([f"{host}/ghe-org/rules/instructions/csharp.instructions.md"])
+    res = s.run(INSTALL, default_mode=mode, tokens=True, auth_ok=False, api_v3_hosts=API_HOSTS,
+                git_hosts=GIT_HOSTS, env_extra=env)
+    _evidence(f"C55b-{host_key}-{mode}", res)
+    msgs = []
+    if not _throttled_hits(res, api_host, prefix):
+        msgs.append("VACUOUS: no throttled request")
+    if res.rc != 1:
+        msgs.append(f"exit {res.rc}, expected 1")
+    if not ("csharp" in res.out or "ghe-org/rules" in res.out):
+        msgs.append("dependency not named")
+    if res.remote_null_rows():
+        msgs.append("null row")
+    assert not msgs, "; ".join(msgs) + "\n" + res.out[-1500:]

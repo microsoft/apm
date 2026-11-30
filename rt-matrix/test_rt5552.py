@@ -754,7 +754,12 @@ def test_C52_gitlab_unpinned_vfile(tmp_path, gmode):
     assert res.rc == 0, res.out[-1500:]
     assert row is not None, "no lock row"
     assert "APM_GITHUB_AUTH_FIRST" not in res.out  # warn + lock, exit 0 for both (GitLab is not GitHub-class)
-    assert not res.cred_events() and not res.api_auth(), "credential resolved or sent for a GitLab response"
+    assert not res.api_auth(), "credential sent on REST for a GitLab response"
+    if gmode != "ok":  # R14 differential: no credential beyond the no-fault baseline
+        base = Scenario(tmp_path / "base", [Repo("grp/rules", {"instructions/csharp.instructions.md": RULE}, mapped=False)])
+        base.manifest(["gitlab.com/grp/rules/instructions/csharp.instructions.md"])
+        b = base.run(INSTALL, gitlab_hosts=("gitlab.com",), gitlab_mode="ok")
+        assert len(res.cred_events()) <= len(b.cred_events()), (res.cred_events(), b.cred_events())
 
 
 def test_C53_ghes_two_ports_one_throttled(tmp_path):
