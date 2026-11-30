@@ -1,0 +1,18 @@
+{
+  "issue": 5568,
+  "fixed_in": "Unreleased",
+  "summary": "Removing or replacing a package copy under apm_modules left a symlink that sat inside a read-only directory and reported a permission error; the link is now removed as itself and its target is never followed or changed.",
+  "failure_modes": [
+    "cleanup",
+    "ownership"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_platform.py::test_a_link_in_a_read_only_directory_of_the_copy_is_removed",
+    "tests/unit/test_file_ops.py::TestEveryEntryIsRemovedAsItself::test_entry_in_a_directory_is_removed",
+    "tests/unit/test_file_ops.py::test_the_retry_removes_a_link_entry_inside_a_read_only_parent"
+  ]
+}
