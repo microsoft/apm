@@ -594,3 +594,40 @@ def test_a_named_install_is_refused_naming_an_unnamed_dependency_with_a_denied_s
     assert f"Remove`{other}`(itbringsin`bad-srv`)fromapm.yml" in flat, text
     assert "contactyourpolicyadmin" in flat, text
     assert _changed(before, _tree(chain.project)) == set()
+
+
+def test_a_root_redeclaration_of_a_parked_depth_two_server_blocks_a_named_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5555 (R118, req-sc-016, I4): a root re-declaration is direct, judged on every install.
+
+    The named package's depth-2 dependency also declares ``root-srv`` (parked:
+    untrusted, no --trust-transitive-mcp). The root's declaration is not
+    root-only, so a deny rule still refuses the named install, naming the
+    apm.yml declaration and the remedy; ``--dry-run`` reaches the same verdict.
+    """
+    chain = Chain(tmp_path / "twin", apm_binary_path, dirs=(".codex",))
+    chain.seed_org_policy(_DENY_ROOT_POLICY)
+    chain.write_manifest([stdio_server("root-srv", "root")])
+    pkgs = chain.isolated.work_root / "pkgs"
+    _skill_package(pkgs / "child", "child", [stdio_server("root-srv", "pkg")])
+    parent = _skill_package(pkgs / "parent", "parent")
+    manifest = {"name": "parent", "version": "1.0.0", "dependencies": {"apm": ["../child"]}}
+    (parent / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    args = ("install", str(parent), "--target", "codex")
+    before = _tree(chain.project)
+
+    preview = _checked(chain, *args, "--dry-run")
+    assert "Would be blocked by policy: root-srv" in preview.stdout, preview.stdout
+    assert _changed(before, _tree(chain.project)) == set()
+
+    refused = chain.run(*args)
+    text = refused.stdout + refused.stderr
+    assert refused.returncode == 1, (refused.stdout, refused.stderr)
+    assert text.isascii(), text
+    flat = "".join(text.split())
+    assert "Policyviolation:root-srv" in flat, text
+    assert "Remove`root-srv`fromapm.yml" in flat, text
+    assert "contactyourpolicyadmin" in flat, text
+    assert _changed(before, _tree(chain.project)) == set()
+    assert not (chain.project / ".codex" / "config.toml").exists()
