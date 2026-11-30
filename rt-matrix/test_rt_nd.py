@@ -24,6 +24,7 @@ URLS = {
     "plain": "https://github.com", "port443": "https://github.com:443", "case_dot": "https://GitHub.com.",
     "prefix": "https://github.com/prefix", "api": "https://api.github.com", "userinfo": "https://user@github.com",
     "schemeless": "github.com", "www": "https://www.github.com",
+    "dslash": "//github.com", "tslash": "///github.com", "bslash": "\\\\github.com",
     "lookalike_suffix": "https://github.com.evil.test", "lookalike_prefix": "https://notgithub.com",
 }
 OPS = {"check": ["self-update", "--check"], "update": ["self-update"]}
