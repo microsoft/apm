@@ -1277,6 +1277,9 @@ class HookIntegrator(BaseIntegrator):
 
         # Read existing JSON config
         json_path = target_dir / config.config_filename
+        # The other scope sharing this config keeps its own renderings (#5595).
+        shared = other_scope_owner(target, json_path, user_scope=user_scope) if target else None
+        keeps = (shared or NO_SHARED_OWNER).keeps
         config_file = merge_config_target(json_path, user_scope=user_scope)
         json_config = read_merged_hook_config(config_file, project_root, user_scope=user_scope)
 
@@ -1311,7 +1314,7 @@ class HookIntegrator(BaseIntegrator):
         # Safe legacy leaf aliases retire with the canonical marker (#3665).
         owned_markers = frozenset({source_marker, *legacy_source_markers})
         if config.target_key == "cursor":
-            drop_source_entries(json_config[container], owned_markers)
+            drop_source_entries(json_config[container], owned_markers, keep=keeps)
 
         # Defaults never overwrite existing user fields.
         injected_keys: list[str] = []
@@ -1398,7 +1401,8 @@ class HookIntegrator(BaseIntegrator):
                     kept_entries = [
                         e
                         for e in prior_entries
-                        if not self._should_remove_prior_merged_entry(
+                        if keeps(e)
+                        or not self._should_remove_prior_merged_entry(
                             e,
                             source_marker=source_marker,
                             legacy_source_markers=legacy_source_markers,
@@ -1436,7 +1440,8 @@ class HookIntegrator(BaseIntegrator):
                             json_config[container][alias] = [
                                 e
                                 for e in json_config[container][alias]
-                                if not self._should_remove_prior_merged_entry(
+                                if keeps(e)
+                                or not self._should_remove_prior_merged_entry(
                                     e,
                                     source_marker=source_marker,
                                     legacy_source_markers=legacy_source_markers,
@@ -1516,7 +1521,9 @@ class HookIntegrator(BaseIntegrator):
             scripts_copied += copy_result.scripts_copied
             scripts_adopted += copy_result.files_adopted
 
-        drop_source_entries(json_config[container], owned_markers, keep_events=cleared_events)
+        drop_source_entries(
+            json_config[container], owned_markers, keep_events=cleared_events, keep=keeps
+        )
         canonical_hook_order(json_config[container])
         # Shared configs are cleaned by ownership, never file-level deletion.
         write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)

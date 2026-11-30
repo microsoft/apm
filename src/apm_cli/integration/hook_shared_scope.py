@@ -57,6 +57,8 @@ def entry_scope_form(entry: dict, root_dir: str) -> str | None:
     from apm_cli.integration.hook_integrator import CLAUDE_PROJECT_DIR
 
     text = json.dumps({key: value for key, value in entry.items() if key != "_apm_source"})
+    # Windows renders backslashes (JSON-escaped as two); classify one separator (#5637).
+    text = text.replace("\\\\", "/")
     if CLAUDE_PROJECT_DIR in text:
         return "project"
     root = root_dir.strip("/") + "/"

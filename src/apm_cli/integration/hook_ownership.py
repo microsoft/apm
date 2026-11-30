@@ -329,8 +329,11 @@ def drop_source_entries(
     hooks: dict,
     markers: frozenset[str] | set[str],
     keep_events: frozenset[str] | set[str] = frozenset(),
+    keep: Callable[[Any], bool] = lambda _entry: False,
 ) -> None:
     """Remove entries owned by *markers* from every event outside *keep_events*.
+
+    An entry *keep* accepts (another scope's rendering, #5595) stays.
 
     An event this call empties is deleted; user and sibling entries are kept.
     Merged targets keep the events a source re-declared this run, so a hook
@@ -340,7 +343,11 @@ def drop_source_entries(
         entries = hooks[event_name]
         if event_name in keep_events or not isinstance(entries, list):
             continue
-        kept = [e for e in entries if not (isinstance(e, dict) and e.get("_apm_source") in markers)]
+        kept = [
+            e
+            for e in entries
+            if keep(e) or not (isinstance(e, dict) and e.get("_apm_source") in markers)
+        ]
         if len(kept) == len(entries):
             continue
         if kept:

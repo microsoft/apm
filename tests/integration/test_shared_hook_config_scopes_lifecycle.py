@@ -260,37 +260,59 @@ def test_unreadable_other_scope_lockfile_refuses_and_changes_nothing(
     assert str(other_lock) in output and "nothing was changed" in output, output
 
 
-def test_same_package_in_both_scopes_keeps_its_shared_script(
-    tmp_path: Path, apm_binary_path: Path
+def _project_form(entries: list) -> list:
+    return [entry for entry in entries if "CLAUDE_PROJECT_DIR" in json.dumps(entry)]
+
+
+def _retire(shared: SharedWorld, *, user: bool, phase: str, package: Path) -> None:
+    """Retire *package* from one scope by uninstall, or by dropping it and reinstalling."""
+    if phase == "uninstall":
+        shared.apm(*(("uninstall", "-g") if user else ("uninstall",)), str(package))
+        return
+    shared.drop_from_manifest(user=user)
+    shared.apm(*(("install", "-g") if user else ("install",)))
+
+
+@pytest.mark.parametrize("phase", ["uninstall", "drop"])
+@pytest.mark.parametrize("retiring", ["project", "user"])
+@pytest.mark.parametrize("order", _ORDERS)
+def test_same_package_in_both_scopes_each_retires_only_its_rendering(
+    tmp_path: Path, apm_binary_path: Path, order: str, retiring: str, phase: str
 ) -> None:
-    """pkga declared by HOME and by -g: a project uninstall keeps the script the -g entry runs."""
+    """pkga (a script hook) in the HOME project and at -g: both renderings coexist in the
+    shared config, and each scope retires only its own; the shared script stays (#5595)."""
     shared = SharedWorld(tmp_path, apm_binary_path)
     shared._manifest(shared.user_dir, "user", shared.pkga)
-    shared.install("project-first")
-    scripts = sorted(p for p in shared.home.joinpath(".claude").rglob("pkga.sh") if p.is_file())
-    assert scripts and shared.entries("pkga"), "pkga's script and entry were not deployed"
-    script_bytes = {p: p.read_bytes() for p in scripts}
+    shared._manifest(shared.home, "home", shared.pkga)
+    shared.install(order)
     entries, owned = shared.entries("pkga"), shared.owned("pkga")
-    user_entries = _user_form(entries)
-    assert user_entries and len(user_entries) < len(entries), entries  # both renderings
-    user_before = shared.scope_state(user=True)
+    project, user = _project_form(entries), _user_form(entries)
+    assert len(project) == 1 and len(user) == 1, f"one rendering per scope expected: {entries}"
+    scripts = sorted(p for p in shared.home.joinpath(".claude").rglob("pkga.sh") if p.is_file())
+    script_bytes = {p: p.read_bytes() for p in scripts}
+    assert script_bytes
+    retiring_user = retiring == "user"
+    other_before = shared.scope_state(user=not retiring_user)
 
-    shared.apm("uninstall", str(shared.pkga))
+    _retire(shared, user=retiring_user, phase=phase, package=shared.pkga)
 
+    kept = project if retiring_user else user
+    assert shared.entries("pkga") == kept, "the retiring scope left its entry or took the other's"
+    keep_rows = _project_form(owned) if retiring_user else _user_form(owned)
+    assert shared.owned("pkga") == keep_rows, "the ownership rows do not match the kept entry"
     assert {p: p.read_bytes() for p in scripts if p.is_file()} == script_bytes, (
-        "a script the -g scope still records was deleted"
+        "a script the other scope still records was deleted"
     )
-    # Only the project's rendering leaves; the -g entry and its ownership row stay.
-    assert shared.entries("pkga") == user_entries, "the project's own entry leaked"
-    assert shared.owned("pkga") == _user_form(owned)
-    assert shared.scope_state(user=True) == user_before
+    assert shared.scope_state(user=not retiring_user) == other_before
 
 
+@pytest.mark.parametrize("phase", ["uninstall", "drop"])
+@pytest.mark.parametrize("order", _ORDERS)
 @pytest.mark.parametrize("shape", ["inline", "script"])
-def test_user_uninstall_keeps_the_home_projects_own_hooks(
-    tmp_path: Path, apm_binary_path: Path, shape: str
+def test_user_retirement_keeps_the_home_projects_own_hooks(
+    tmp_path: Path, apm_binary_path: Path, shape: str, order: str, phase: str
 ) -> None:
-    """-g uninstall keeps the HOME-rooted project's root-local (_local/<name>) hook entries.
+    """-g uninstall or drop keeps the HOME-rooted project's root-local (_local/<name>) hook.
 
     A root-local script makes the HOME lockfile record local_deployed_files, so
     it reads back a synthesized "." self-entry; that valid lockfile is never
@@ -306,48 +328,27 @@ def test_user_uninstall_keeps_the_home_projects_own_hooks(
         command = {"type": "command", "command": f"echo {marker}"}
     root_hooks = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [command]}]}}
     write(hooks_dir / "home.json", json.dumps(root_hooks))
-    shared.install("project-first")
+    shared.install(order)
 
     def own(rows: list) -> list:
-        return [row for row in rows if marker in json.dumps(row)]
+        mine = [row for row in rows if marker in json.dumps(row)]
+        return _project_form(mine) if shape == "script" else mine
 
-    config = json.loads(shared.config.read_text(encoding="utf-8"))
-    entries = own(config["hooks"]["PreToolUse"])
-    owned = own(json.loads(shared.sidecar.read_text(encoding="utf-8"))["PreToolUse"])
+    def state() -> tuple[list, list]:
+        config = json.loads(shared.config.read_text(encoding="utf-8"))
+        sidecar = json.loads(shared.sidecar.read_text(encoding="utf-8"))
+        project_rows = [r for r in sidecar["PreToolUse"] if r["_apm_source"] == "_local/home"]
+        return own(config["hooks"]["PreToolUse"]), own(project_rows)
+
+    entries, owned = state()
     assert entries and owned, "the HOME project's own hook was not deployed"
-    assert owned[0]["_apm_source"] == "_local/home", owned
     project_before = shared.scope_state(user=False)
 
-    shared.apm("uninstall", "-g", str(shared.pkgb))
+    _retire(shared, user=True, phase=phase, package=shared.pkgb)
 
-    config = json.loads(shared.config.read_text(encoding="utf-8"))
-    assert own(config["hooks"]["PreToolUse"]) == entries, "the project's own entry was removed"
-    sidecar = json.loads(shared.sidecar.read_text(encoding="utf-8"))
-    assert own(sidecar["PreToolUse"]) == owned, "the project's own ownership row was removed"
+    assert state() == (entries, owned), "the project's own hook entry or row changed"
     assert shared.entries("pkgb") == []
     assert shared.scope_state(user=False) == project_before
-
-
-def test_dropping_a_package_both_scopes_declare_keeps_the_other_scopes_hook(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """pkga leaves the HOME manifest but -g still declares it: install keeps -g's entry (#5599)."""
-    shared = SharedWorld(tmp_path, apm_binary_path)
-    shared._manifest(shared.user_dir, "user", shared.pkga)
-    shared.install("project-first")
-    entries, owned = shared.entries("pkga"), shared.owned("pkga")
-    scripts = sorted(p for p in shared.home.joinpath(".claude").rglob("pkga.sh") if p.is_file())
-    user_entries = _user_form(entries)
-    assert scripts and user_entries and len(user_entries) < len(entries), entries
-    user_before = shared.scope_state(user=True)
-
-    shared.drop_from_manifest(user=False)
-    shared.apm("install")
-
-    assert shared.entries("pkga") == user_entries, "-g's entry was retired or the project's leaked"
-    assert shared.owned("pkga") == _user_form(owned), "the ownership rows do not match"
-    assert all(p.is_file() for p in scripts), "a script the -g scope records was deleted"
-    assert shared.scope_state(user=True) == user_before
 
 
 def test_other_scope_targeting_elsewhere_protects_nothing_here(
