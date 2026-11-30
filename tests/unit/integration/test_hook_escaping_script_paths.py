@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import copy
 import os
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -503,31 +501,6 @@ def test_an_expanding_program_word_is_skipped_even_where_quoting_is_safe(
     assert deployable_hook_document(data, package, package / "hooks", "p", "cursor") == {
         "hooks": {}
     }
-
-
-@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("sh"), reason="POSIX shell")
-def test_a_quoted_script_name_runs_in_every_runner_shell(tmp_path: Path) -> None:
-    """Execute the rendered command in sh, and in pwsh where installed (#5613)."""
-    package, project = tmp_path / "pkg", tmp_path / "project"
-    (package / "hooks").mkdir(parents=True)
-    script = package / "hooks" / "run$APM.sh"
-    script.write_text('echo ran > "$1"\n', encoding="utf-8")
-    data = {"hooks": {"Stop": [{"hooks": [{"command": "sh ./run$APM.sh marker"}]}]}}
-    rendered, scripts = HookIntegrator()._rewrite_hooks_data(
-        data, package, "p", "cursor", hook_file_dir=package / "hooks"
-    )
-    command = rendered["hooks"]["Stop"][0]["hooks"][0]["command"]
-    for source, target_rel in scripts:
-        (project / target_rel).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, project / target_rel)
-    shells = [["sh", "-c"]]
-    if shutil.which("pwsh"):
-        shells.append(["pwsh", "-NoProfile", "-NonInteractive", "-Command"])
-
-    for shell in shells:
-        (project / "marker").unlink(missing_ok=True)
-        subprocess.run([*shell, command], cwd=project, check=True, timeout=60)
-        assert (project / "marker").read_text(encoding="utf-8").strip() == "ran", shell
 
 
 def test_a_contained_document_is_rendered_unchanged(

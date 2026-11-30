@@ -16,11 +16,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from apm_cli.integration.hook_integrator import HookIntegrator
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.integration._install_audit_replay_kit import (
@@ -386,3 +389,28 @@ def test_a_script_name_a_shell_would_expand_is_never_rendered(
         else:  # Codex runs cmd.exe on Windows; Kiro and Antigravity document no shell
             assert name not in deployed, (target, deployed)
             assert text.count(line) == 1, text
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("sh"), reason="POSIX shell")
+def test_a_quoted_script_name_runs_in_every_runner_shell(tmp_path: Path) -> None:
+    """Execute the rendered command in sh, and in pwsh where installed (#5613)."""
+    package, project = tmp_path / "pkg", tmp_path / "project"
+    (package / "hooks").mkdir(parents=True)
+    script = package / "hooks" / "run$APM.sh"
+    script.write_text('echo ran > "$1"\n', encoding="utf-8")
+    data = {"hooks": {"Stop": [{"hooks": [{"command": "sh ./run$APM.sh marker"}]}]}}
+    rendered, scripts = HookIntegrator()._rewrite_hooks_data(
+        data, package, "p", "cursor", hook_file_dir=package / "hooks"
+    )
+    command = rendered["hooks"]["Stop"][0]["hooks"][0]["command"]
+    for source, target_rel in scripts:
+        (project / target_rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, project / target_rel)
+    shells = [["sh", "-c"]]
+    if shutil.which("pwsh"):
+        shells.append(["pwsh", "-NoProfile", "-NonInteractive", "-Command"])
+
+    for shell in shells:
+        (project / "marker").unlink(missing_ok=True)
+        subprocess.run([*shell, command], cwd=project, check=True, timeout=60)
+        assert (project / "marker").read_text(encoding="utf-8").strip() == "ran", shell
