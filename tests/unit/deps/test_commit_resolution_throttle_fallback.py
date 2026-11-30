@@ -304,15 +304,16 @@ def test_authenticated_throttle_also_falls_back_to_the_listing() -> None:
         patch.object(resolver, "resolve_for_dep", wraps=resolver.resolve_for_dep) as for_dep,
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
-        rest_env = resolver.resolve("github.com", "acme").git_env
+        ctx = resolver.resolve("github.com", "acme")
+        expected_env = resolver.git_env_for_context(ctx, base_env=downloader.git_env)
         resolve.reset_mock()
         assert downloader._resolve_commit_sha_for_ref(_dep(), "main") == _SHA
 
-    # The listing reuses the throttled call's credential state: one resolve
-    # for the REST call, none for the listing.
+    # The listing reuses the throttled call's AuthContext: one resolve for the
+    # REST call, none for the listing, env built like the token listing branch.
     assert resolve.call_count == 1
     assert not for_dep.called
-    assert envs and all(env.items() >= rest_env.items() for env in envs)
+    assert envs and all(env.items() >= expected_env.items() for env in envs)
 
 
 def test_authenticated_throttle_error_does_not_suggest_auth_first() -> None:

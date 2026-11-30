@@ -196,12 +196,14 @@ class GitReferenceResolver:
         return self._list_remote_refs(dep_ref, include_heads=True)
 
     def list_remote_refs_reusing(
-        self, dep_ref: DependencyReference, attempt: tuple[str | None, dict[str, str]]
+        self, dep_ref: DependencyReference, attempt: tuple[str | None, object]
     ) -> list[RemoteRef]:
         """Enumerate branches and tags with a prior attempt's credential state, resolving none.
 
         Used after a commits-API throttle (#5552): *attempt* is the throttled
-        call's ``(token, git_env)``. A token is reused as-is; with none, public
+        call's ``(token, AuthContext or None)``. A token builds its env like the
+        token listing branch (``git_env_for_context``), so the rewrite
+        validator still rejects a cross-origin ``insteadOf``; with none, public
         github.com HTTPS keeps its anonymous-first chain (a credential only
         after a classified Git auth challenge, #3185) and every other
         transport (an ``insteadOf`` SSH rewrite) runs credential-free.
@@ -219,14 +221,14 @@ class GitReferenceResolver:
         rewrite_candidate: str,
         *,
         anonymous: bool,
-        reuse_attempt: tuple[str | None, dict[str, str]] | None,
+        reuse_attempt: tuple[str | None, object] | None,
     ):
         """``(token, auth_ctx, transport_plan)`` for a listing; resolves only when not reused."""
         host = self._host
         if anonymous:
             return None, None, anonymous_plan
         if reuse_attempt is not None:
-            dep_token, dep_auth_ctx = reuse_attempt[0], None
+            dep_token, dep_auth_ctx = reuse_attempt
         else:
             dep_token = host._resolve_dep_token(dep_ref)
             dep_auth_ctx = host._resolve_dep_auth_ctx(dep_ref)
@@ -264,7 +266,7 @@ class GitReferenceResolver:
         dep_ref: DependencyReference,
         *,
         include_heads: bool,
-        reuse_attempt: tuple[str | None, dict[str, str]] | None = None,
+        reuse_attempt: tuple[str | None, object] | None = None,
     ) -> list[RemoteRef]:
         """Enumerate remote tags, optionally including branch heads."""
         host = self._host
@@ -330,11 +332,7 @@ class GitReferenceResolver:
             clear_git_auth_env(ls_env)
             ls_env.pop("GIT_ASKPASS", None)
         elif dep_token and transport_attempt.use_token:
-            ls_env = (
-                dict(reuse_attempt[1])
-                if reuse_attempt is not None
-                else self._token_git_env(dep_ref, dep_token, dep_auth_ctx)
-            )
+            ls_env = self._token_git_env(dep_ref, dep_token, dep_auth_ctx)
         elif is_ado:
             if reuse_attempt is not None:
                 raise RuntimeError("Azure DevOps listing needs a credential lookup")
@@ -610,10 +608,12 @@ class GitReferenceResolver:
 
         org = dependency_repository_owner(dep_ref)
 
-        attempts: list[tuple[str | None, dict[str, str]]] = []
+        # (token, AuthContext or None) of each REST attempt, for the listing.
+        attempts: list[tuple[str | None, object]] = []
+        auth_first_ctx: list[object] = []
 
-        def _request(token: str | None, git_env: dict[str, str]) -> str | None:
-            attempts.append((token, git_env))
+        def _request(token: str | None, _git_env: dict[str, str]) -> str | None:
+            attempts.append((token, auth_first_ctx[0] if auth_first_ctx else None))
             headers: dict[str, str] = {"Accept": "application/vnd.github.sha"}
             from ..core.auth import AuthResolver
 
@@ -661,13 +661,14 @@ class GitReferenceResolver:
                 port=dep_ref.port,
                 host_type=dep_ref.host_type,
             )
+            auth_first_ctx.append(file_ctx)
             return _request(file_ctx.token, file_ctx.git_env)
         except GitHubThrottleError as throttle:
             # #5552: a throttle is indeterminate, never "no commit". On
             # github.com resolve through the ref listing (not the REST quota)
             # or fail closed.
             return self._resolve_after_throttle(
-                dep_ref, ref, throttle, attempt=attempts[-1] if attempts else (None, {})
+                dep_ref, ref, throttle, attempt=attempts[-1] if attempts else (None, None)
             )
         except Exception as exc:
             if _indeterminate(exc):
@@ -684,7 +685,7 @@ class GitReferenceResolver:
         ref: str,
         throttle: GitHubThrottleError,
         *,
-        attempt: tuple[str | None, dict[str, str]],
+        attempt: tuple[str | None, object],
     ) -> str:
         """The commit *ref* names, from ``git ls-remote`` after a commits-API throttle.
 
