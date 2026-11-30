@@ -53,10 +53,32 @@ def rebinds(session: Any, data: Mapping[str, Any]) -> bool:
         or identity[1] == session._root_stat().st_ino
     ):
         return False
+    return _memoized_proof(session, data)
+
+
+def _memoized_proof(session: Any, data: Mapping[str, Any]) -> bool:
+    """The file proof once per command for the same receipt bytes and root inode.
+
+    Several sessions of one command bind the same receipt; outside a command
+    there is no memo and the proof runs each time.
+    """
+    import hashlib
+    import json
+
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("recreated-root-proofs")
+    digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode("utf-8")).hexdigest()
+    key = (session.root.as_posix(), session.scope.value, digest, session._root_stat().st_ino)
+    if memo is not None and key in memo:
+        return memo[key]
     try:
-        return _recorded_files_hold(session, data)
+        proven = _recorded_files_hold(session, data)
     except (OSError, ValueError, KeyError, TypeError, UnicodeError):
-        return False
+        proven = False
+    if memo is not None:
+        memo[key] = proven
+    return proven
 
 
 def _recorded_files_hold(session: Any, data: Mapping[str, Any]) -> bool:
@@ -112,7 +134,7 @@ def unbound_receipt_error(session: Any, data: Mapping[str, Any]) -> ValueError:
         and data.get("installation") == session._installation
         and isinstance(identity, list)
         and len(identity) == 2
-        and identity[1] != session._root_stat().st_ino
+        and (identity[1] != session._root_stat().st_ino or _birth_changed(session, data))
     )
     if not recreated:
         return ValueError("installation binding does not match")
@@ -122,11 +144,17 @@ def unbound_receipt_error(session: Any, data: Mapping[str, Any]) -> ValueError:
         remedy = remedy.with_command(f"{remedy.command} -g")
     return RecreatedRootError(
         f"the {where} {root} appears to have been recreated (for example a container "
-        "started from a rebuilt image): its inode changed while its path, scope and "
-        "installation identity still match, and not every file it records still holds "
-        "the bytes APM wrote there, so this receipt no longer binds",
+        "started from a rebuilt image): its inode or creation time changed while its "
+        "path, scope and installation identity still match, and not every file it "
+        "records still holds the bytes APM wrote there, so this receipt no longer binds",
         remedy.sentence(),
     )
+
+
+def _birth_changed(session: Any, data: Mapping[str, Any]) -> bool:
+    """A reused inode with another creation time (macOS): the root was recreated."""
+    current = session._root_birth_time()
+    return current is not None and data.get("root_birth_time") not in (None, current)
 
 
 def receipt_remedy(error: BaseException) -> str:

@@ -1002,7 +1002,9 @@ def test_device_change_with_other_identity_drift_is_rejected(
             data["root"] = (tmp_path / "elsewhere").as_posix()
         session.state_path.write_text(json.dumps(data), encoding="utf-8")
     proof = session.state_path.read_bytes()
-    with pytest.raises(ValueError, match="installation binding does not match"):
+    # A reused inode with another creation time is a recreated root (#5611).
+    expected = "appears to have been recreated" if change == "birth-time" else "binding does not"
+    with pytest.raises(ValueError, match=expected):
         _session(root, lock)
     assert session.state_path.read_bytes() == proof
 
@@ -1041,7 +1043,7 @@ def test_recreated_root_names_the_receipt_and_the_remedy(
         DeploymentMaterializationSession(root, scope, lock)
 
     message = str(rejected.value)
-    assert f"the {where} {root.as_posix()} appears to have been recreated" in message
+    assert f"the {where} {root} appears to have been recreated" in message
     assert "a container started from a rebuilt image" in message
     assert (
         f"Preserve local skill edits and remove {receipt}, then run '{command}' "
@@ -1201,7 +1203,8 @@ def test_recreated_checkout_with_copied_identity_and_new_device_is_rejected(
         # #5611: another inode, and every recorded file holds its bytes: rebound.
         assert _session(root, lock).baseline(path, [TARGET]) == compute_file_hash(path)
     else:
-        with pytest.raises(ValueError, match="installation binding does not match"):
+        # Same inode, another creation time: recreated, and not rebound (#5611).
+        with pytest.raises(ValueError, match="appears to have been recreated"):
             _session(root, lock)
 
 
