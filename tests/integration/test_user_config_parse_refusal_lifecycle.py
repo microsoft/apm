@@ -435,10 +435,10 @@ def test_user_scope_codex_toml_refusal_is_one_line_without_a_none_tail(
     assert config.read_text(encoding="utf-8") == _CODEX_BROKEN
 
 
-def test_cursor_hook_config_directory_is_refused_by_full_path(
+def test_cursor_hook_config_directory_is_refused_by_name(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """A .cursor/hooks.json directory is named by full path with its own remedy."""
+    """A .cursor/hooks.json directory is named with the special-file remedy only."""
     world = _hook_world(tmp_path, apm_binary_path, "cursor")
     config = world.project / ".cursor" / "hooks.json"
     config.mkdir()
@@ -446,10 +446,13 @@ def test_cursor_hook_config_directory_is_refused_by_full_path(
 
     result = world.apm("install", expect=None)
 
-    text, compact = _text(result), _compact(result)
+    text = _text(result)
     assert result.returncode == 1, text
-    assert f"Refusingtochange{config}:itisnotareadableregularfile" in compact, text
-    assert "Removeitorreplaceitwitharegular" in compact, text
+    assert (
+        "Refusing to merge hooks into a config that is not a regular file: .cursor/hooks.json."
+        in text
+    ), text
+    assert "Replace it with a regular file or remove it" in text, text
     assert "Cursor-native" not in text and "Traceback" not in text, text
     assert config.is_dir() and tree_digest(world.project) == before
 

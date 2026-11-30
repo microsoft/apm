@@ -12,10 +12,18 @@ from apm_cli.integration.hook_native_formats import (
     _to_cursor_hook_entries,
     validate_cursor_config,
 )
-from apm_cli.integration.hook_ownership import reinject_apm_source_from_sidecar
+from apm_cli.integration.hook_ownership import (
+    reinject_apm_source_from_sidecar,
+    special_hook_config_refusal,
+)
 from apm_cli.integration.hook_source_selection import HookSourceSelection
 from apm_cli.utils.diagnostics import printable_ascii_text
-from apm_cli.utils.path_security import ensure_path_within, has_symlink_component
+from apm_cli.utils.path_security import (
+    NotRegularFileError,
+    ensure_path_within,
+    has_symlink_component,
+    open_regular_file,
+)
 
 if TYPE_CHECKING:
     from apm_cli.integration.hook_integrator import HookIntegrator
@@ -26,40 +34,45 @@ class HookConfigRefusal(HookContractError):
     """The user's merged hook config itself cannot be used; its message is the whole remedy."""
 
 
-def _read_config(path: Path, root: Path) -> dict[str, Any]:
-    """Read existing config without following links or replacing malformed content."""
-    ensure_path_within(path, root)
-    if has_symlink_component(root, path):
-        raise HookConfigRefusal(
-            "Refusing to merge hooks through a symlinked config file: "
-            f"{printable_ascii_text(str(path))}. Replace the symlink with a regular file "
-            "or remove it, then retry"
-        )
-    if not path.exists():
-        return {}
+def _read_config(path: Path, root: Path, user_scope: bool = False) -> dict[str, Any]:
+    """Read existing config without replacing malformed content or blocking (#5561).
+
+    Project scope refuses any link on the path. At user scope a user-owned
+    link is followed and its resolved target must be a regular file, as the
+    -g write-through owner requires (#5578); a FIFO, device, socket,
+    directory, dangling target or loop is refused by name. A config that is
+    not valid JSON is refused by name with the parse position (#5596).
+    """
     from apm_cli.integration.user_config_reader import (
         UnparseableUserConfigError,
         decode_user_config,
         display_path,
         parse_user_json,
     )
-    from apm_cli.utils.path_security import open_regular_file
 
-    shown = display_path(path, root)
+    # At -g the user's own link may point outside HOME; its location is what
+    # must be contained, and the resolved target is judged below (#5578).
+    ensure_path_within(path.parent if user_scope else path, root)
+    if not user_scope and has_symlink_component(root, path):
+        raise HookConfigRefusal(special_hook_config_refusal(path, root, "is a link").rstrip("."))
     try:
-        # Never blocks and never reads a directory, FIFO or device (#5596).
-        # A final link the scope policy above accepted (-g dotfiles) is read through;
-        # APM's own sidecar never is.
-        follow = path.is_symlink() and path.name != "apm-hooks.json"
-        with open_regular_file(path.resolve(strict=True) if follow else path) as handle:
+        with open_regular_file(path, follow_links=user_scope) as handle:
             raw = handle.read()
+    except FileNotFoundError:
+        if user_scope and path.is_symlink():
+            refusal = special_hook_config_refusal(
+                path, root, "is a link to a missing file", user_scope=True
+            )
+            raise HookConfigRefusal(refusal.rstrip(".")) from None
+        return {}
+    except NotRegularFileError:
+        refusal = special_hook_config_refusal(path, root, user_scope=user_scope)
+        raise HookConfigRefusal(refusal.rstrip(".")) from None
     except OSError as exc:
-        reason = (exc.strerror or str(exc)).lower()
-        raise HookConfigRefusal(
-            f"Refusing to change {printable_ascii_text(str(path))}: it is not a readable "
-            f"regular file ({printable_ascii_text(reason)}). APM left it unchanged. "
-            "Remove it or replace it with a regular JSON file, then run the command again"
-        ) from exc
+        reason = f"could not be read ({exc.strerror or exc})"
+        refusal = special_hook_config_refusal(path, root, reason, user_scope=user_scope)
+        raise HookConfigRefusal(refusal.rstrip(".")) from exc
+    shown = display_path(path, None if user_scope else root)
     try:
         text = decode_user_config(raw, path, kind="JSON", shown=shown)
         data = parse_user_json(text, path, shown=shown, require_object=True)
@@ -71,8 +84,9 @@ def _read_config(path: Path, root: Path) -> dict[str, Any]:
     return data
 
 
-def _existing_hooks(path: Path, root: Path) -> dict[str, Any]:
-    data = _read_config(path, root)
+def _existing_hooks(path: Path, root: Path, user_scope: bool = False) -> dict[str, Any]:
+    data = _read_config(path, root, user_scope)
+    # APM's own ownership record is never read through a link.
     sidecar = _read_config(path.with_name("apm-hooks.json"), root)
     hooks = data.get("hooks", {})
     if not isinstance(hooks, dict) or any(not isinstance(v, list) for v in hooks.values()):
@@ -227,7 +241,7 @@ def preflight_cursor_hooks(
         cursor_actions = source_actions(cursor_files, cursor=True)
         claude_actions = source_actions(claude_files, cursor=False)
         if cursor_files:
-            existing = _existing_hooks(cursor_root / "hooks.json", project_root)
+            existing = _existing_hooks(cursor_root / "hooks.json", project_root, user_scope)
             candidate = copy.deepcopy(existing)
             candidate.setdefault("version", 1)
             candidate.update(_without_retiring_owner(candidate, owners))
@@ -241,7 +255,10 @@ def preflight_cursor_hooks(
                 (home / ".claude/settings.json", home),
             ]
             for path, root in dict.fromkeys(imports):
-                imported = _existing_hooks(path, root)
+                # The user's own ~/.claude config may be a dotfiles link (#5578);
+                # a project's configs keep the project link policy (A2).
+                follow = user_scope or (root == home and project_root != home)
+                imported = _existing_hooks(path, root, follow)
                 if "claude" in retiring_targets and path == project_root / ".claude/settings.json":
                     imported = _without_retiring_owner(imported, owners)
                 claude_actions.update(
@@ -254,7 +271,7 @@ def preflight_cursor_hooks(
                 )
         if claude_files:
             for path, root in native_paths:
-                existing = _existing_hooks(path, root)
+                existing = _existing_hooks(path, root, user_scope)
                 if "cursor" in retiring_targets and path == cursor_root / "hooks.json":
                     existing = _without_retiring_owner(existing, owners)
                 cursor_actions.update(

@@ -68,6 +68,9 @@ def user_link_policy_active() -> bool:
 
 def _owner_uid(path: str, *, follow: bool) -> int:
     """The uid owning *path*; ``APM_TEST_FOREIGN_OWNED`` fakes a foreign owner in tests."""
+    # TEST-ONLY seam (QL R117): it can only make a path look foreign, so a set
+    # variable fails safe (more refusals, never fewer). A real chown cell runs
+    # on Linux CI (test_user_scope_install_refuses_a_target_chowned_to_nobody).
     faked = os.environ.get("APM_TEST_FOREIGN_OWNED")
     if faked and any(
         path == root or path.startswith(root.rstrip(os.sep) + os.sep)
@@ -76,6 +79,35 @@ def _owner_uid(path: str, *, follow: bool) -> int:
     ):
         return 65534
     return (os.stat(path) if follow else os.lstat(path)).st_uid
+
+
+def _expansion_links_owned(path: str, uid: int, budget: list[int]) -> bool:
+    """Whether every link on *path*, a link target's directory, is the user's or root's.
+
+    Each link met is followed recursively, within the shared hop *budget*.
+    Root-owned links (``/var``, ``/tmp`` on macOS) are trusted system links.
+    """
+    parts = Path(path).parts
+    if not parts:
+        return True
+    current = parts[0]
+    for part in parts[1:]:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            current = os.path.dirname(os.path.realpath(current))
+            continue
+        current = os.path.join(current, part)
+        if not os.path.islink(current):
+            continue
+        budget[0] -= 1
+        if budget[0] < 0 or _owner_uid(current, follow=False) not in (uid, 0):
+            return False
+        target = os.path.join(os.path.dirname(current), os.readlink(current))
+        if not _expansion_links_owned(target, uid, budget):
+            return False
+        current = os.path.realpath(current)
+    return True
 
 
 def user_owned_link(link: Path) -> bool:
@@ -89,6 +121,7 @@ def user_owned_link(link: Path) -> bool:
     getuid = getattr(os, "getuid", None)
     uid = getuid() if getuid else None
     current = os.path.abspath(link)
+    budget = [40]
     try:
         for _ in range(40):
             if uid is not None and _owner_uid(current, follow=False) != uid:
@@ -96,6 +129,11 @@ def user_owned_link(link: Path) -> bool:
             if not os.path.islink(current):
                 break
             current = os.path.join(os.path.dirname(current), os.readlink(current))
+            # A hop's target may route through further links (a "bridge" directory).
+            if uid is not None and not _expansion_links_owned(
+                os.path.dirname(current), uid, budget
+            ):
+                return False
         else:
             return False
         real = os.path.realpath(link)
@@ -564,27 +602,28 @@ def first_symlink_component(base_dir: Path, path: Path) -> Path | None:
     return None
 
 
-def open_regular_file(path: Path) -> BinaryIO:
+class NotRegularFileError(OSError):
+    """Raised by :func:`open_regular_file` for a FIFO, socket, device or directory."""
+
+
+def open_regular_file(path: Path, *, follow_links: bool = False) -> BinaryIO:
     """Open *path* for binary reading only as a regular file.
 
-    Never through a final-component link and never blocking: the file is
-    opened non-blocking, then judged on the opened descriptor, so a FIFO or
-    device raises ``OSError`` instead of waiting for a writer. Where
-    ``O_NOFOLLOW`` is unavailable (Windows) a link is refused by ``lstat``
-    first.
+    Never blocking: the file is opened non-blocking, then judged on the
+    opened descriptor, so a FIFO or device raises ``NotRegularFileError``
+    instead of waiting for a writer. Unless *follow_links*, never through a
+    final-component link; where ``O_NOFOLLOW`` is unavailable (Windows) a
+    link is refused by ``lstat`` first. With *follow_links* the file a link
+    points at must itself be regular.
     """
-    if not hasattr(os, "O_NOFOLLOW") and _existing_link(Path(path)):
+    if not follow_links and not hasattr(os, "O_NOFOLLOW") and _existing_link(Path(path)):
         raise OSError(errno.ELOOP, "refusing to read through a link", str(path))
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_NONBLOCK", 0)
-        | getattr(os, "O_BINARY", 0)
-    )
+    nofollow = 0 if follow_links else getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     descriptor = os.open(path, flags)
     try:
         if not S_ISREG(os.fstat(descriptor).st_mode):
-            raise OSError(errno.EINVAL, "not a regular file", str(path))
+            raise NotRegularFileError(errno.EINVAL, "not a regular file", str(path))
         return os.fdopen(descriptor, "rb")
     except BaseException:
         os.close(descriptor)
