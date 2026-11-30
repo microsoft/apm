@@ -9,8 +9,10 @@ arguments (``> /tmp/log``, data files) are command text. Every ``&&``, ``||``,
 
 What this grammar cannot verify fails closed (QL R102): command substitution,
 here-documents, ``eval``/``source``, escaped or unbalanced quotes, subshells,
-background jobs, ``env -S``, package runners (``npx``, ``bunx``, ``pnpm dlx``)
-and unknown wrapper options raise :class:`AmbiguousCommand`.
+background jobs, ``env -S``, inline ruby/perl code and unknown wrapper options
+raise :class:`AmbiguousCommand`. A package runner (``npx``, ``bunx``,
+``pnpm dlx``, ``yarn dlx``) running a registry package names no script path;
+one running a path has that path checked.
 The caller decides whether a script word is outside the package.
 """
 
@@ -87,8 +89,12 @@ _INTERPRETERS = {
         no_script=_set("-e", "--eval", "-p", "--print"),
         subcommands=_set("run"),
     ),
-    "ruby": _Options(values=_set("-I", "-r", "-C", "-E"), no_script=_set("-e")),
-    "perl": _Options(no_script=_set("-e", "-E")),
+    "ruby": _Options(
+        values=_set("-C", "-E"),
+        scripts=_set("-I", "-r", "--require"),
+        unverifiable=_set("-e"),
+    ),
+    "perl": _Options(scripts=_set("-I"), unverifiable=_set("-e", "-E")),
 }
 _FAMILIES = {
     "bash": "shell",
@@ -137,6 +143,14 @@ _WRAPPERS = {
         no_script=_set("-l", "-v", "-V", "-e", "--list", "--validate", "--edit"),
         assignments=True,
     ),
+    "npx": _Options(
+        values=_set("-p", "--package", "-w", "--workspace"),
+        flags=_set("-y", "--yes", "--no", "-q", "--quiet", "--ignore-existing"),
+        inline=_set("-c", "--call"),
+    ),
+    "bunx": _Options(values=_set("-p", "--package"), flags=_set("--bun", "--silent")),
+    "pnpm dlx": _Options(values=_set("--package"), flags=_set("--silent", "-s")),
+    "yarn dlx": _Options(values=_set("-p", "--package"), flags=_set("-q", "--quiet")),
     "uv run": _Options(
         values=_set("--python", "-p", "--with", "--with-requirements", "--with-editable")
         | _set("--project", "--directory", "--env-file", "--extra", "--group", "--package")
@@ -147,9 +161,14 @@ _WRAPPERS = {
         no_script=_set("-m", "--module"),
     ),
 }
-_TWO_WORD_WRAPPERS = {("uv", "run"): "uv run", ("pnpm", "dlx"): "pnpm dlx"}
-# Package runners resolve the program from a registry: its script cannot be verified.
-_PACKAGE_RUNNERS = frozenset(("npx", "bunx", "pnpm dlx"))
+_TWO_WORD_WRAPPERS = {
+    ("uv", "run"): "uv run",
+    ("pnpm", "dlx"): "pnpm dlx",
+    ("yarn", "dlx"): "yarn dlx",
+}
+# Package runners run a registry package by name, or a script by path.
+_PACKAGE_RUNNERS = frozenset(("npx", "bunx", "pnpm dlx", "yarn dlx"))
+_PATH_START = ("/", "\\", ".", "~", "$")
 
 
 def is_rooted_outside(word: str) -> bool:
@@ -263,6 +282,11 @@ def _scan(
             return len(words), None, True
         if option in grammar.unverifiable:
             raise AmbiguousCommand(f"{wrapper or 'option'} {option}")
+        if word[:2] in grammar.scripts and len(word) > 2 and not word.startswith("--"):
+            if outside(word[2:]):
+                return len(words), word[2:], True
+            index += 1
+            continue
         if option in grammar.inline:
             return len(words), outside_script_path(value, outside) if value else None, True
         if option in grammar.script_operand:
@@ -289,8 +313,6 @@ def _unwrap(words: list[str], outside: OutsideCheck) -> tuple[list[str], str | N
     while words:
         name = _program_name(words[0])
         key = _TWO_WORD_WRAPPERS.get((name, words[1] if len(words) > 1 else ""), name)
-        if key in _PACKAGE_RUNNERS:
-            raise AmbiguousCommand(f"package runner {key}")
         grammar = _WRAPPERS.get(key)
         if grammar is None:
             return words, None, False
@@ -299,7 +321,21 @@ def _unwrap(words: list[str], outside: OutsideCheck) -> tuple[list[str], str | N
         if decided:
             return [], script, True
         words = words[width + index + grammar.positional :]
+        if key in _PACKAGE_RUNNERS and words:
+            return _package_runner_program(words, outside)
     return words, None, False
+
+
+def _package_runner_program(
+    words: list[str], outside: OutsideCheck
+) -> tuple[list[str], str | None, bool]:
+    """A runner's first word is a script path (checked), an interpreter, or a package name."""
+    target = words[0]
+    if target.startswith(_PATH_START) or "/" in target or "\\" in target:
+        return [], target if outside(target) else None, True
+    if _INTERPRETER.fullmatch(_program_name(target)):
+        return words, None, False
+    return [], None, True  # a registry package names no script path
 
 
 def _segment_script(segment: str, outside: OutsideCheck) -> str | None:
@@ -326,8 +362,10 @@ def _segment_script(segment: str, outside: OutsideCheck) -> str | None:
 def outside_script_path(command: str, outside: OutsideCheck) -> str | None:
     """Return the first script any segment of *command* runs from outside the package.
 
-    Raises AmbiguousCommand when the script path cannot be verified.
+    Backslash-newline continuations are joined first. Raises AmbiguousCommand
+    when the script path cannot be verified.
     """
+    command = re.sub(r"\\\r?\n", " ", command)
     for segment in _segments(command):
         script = _segment_script(segment, outside)
         if script is not None:

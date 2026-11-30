@@ -52,6 +52,7 @@ COMPONENT_ONLY: dict[str, str] = {
     "test_install_malformed_deployed_hook_event_lifecycle (fix the event, rerun apm install)",
     "hook-path-escapes-package": _SOURCE,
     "hook-plugin-root-unresolved": _SOURCE,
+    "hook-script-unverifiable": _SOURCE,
     "instruction-frontmatter-rejected": _SOURCE,
     "local-file-unmanaged": "install renders file and skill skips through the diagnostics "
     "summary; the canvas collision needs a published canvas extension",

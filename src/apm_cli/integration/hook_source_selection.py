@@ -194,10 +194,15 @@ def _refusal(command: str, package_path: Path, hook_file_dir: Path | None) -> Sc
     remainder = splice_references(
         command, [(*match.span(), CONTAINED_REFERENCE) for match in plugin_refs]
     )
-    for match in iter_relative_script_paths(remainder):
+    relative_refs = list(iter_relative_script_paths(remainder))
+    for match in relative_refs:
         rel_path = match.group(1)[2:].replace("\\", "/")
         if resolve_relative_hook_script(package_path, hook_file_dir, rel_path) is None:
             return ScriptRefusal(match.group(1))
+    # Contained references are script paths each target renders under its own policy.
+    remainder = splice_references(
+        remainder, [(*match.span(1), CONTAINED_REFERENCE) for match in relative_refs]
+    )
 
     def outside(word: str) -> bool:
         if word == CONTAINED_REFERENCE:

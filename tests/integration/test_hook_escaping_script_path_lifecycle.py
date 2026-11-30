@@ -153,6 +153,7 @@ _SHAPES = {
     "keep-comment": "true # ; /opt/apm-quoted/comment.sh",
     "keep-env-assignment": f"env APM_QUOTED=1 python3 {_OK}",
     "keep-uv-run": f"uv run --python 3.12 {_OK}",
+    "keep-package-runner": "npx prettier --check .",
 }
 _REFUSED = sum(not cell.startswith("keep-") for cell in _SHAPES)
 
@@ -181,6 +182,7 @@ def test_install_refuses_every_escaping_script_shape(
     assert "apm-hook.log" in deployed, f"{target}: the contained compound did not deploy"
     assert "apm-input.json" in deployed, f"{target}: a data argument was taken for the script"
     assert "apm-quoted/tool.sh" in deployed, f"{target}: a quoted separator split the command"
+    assert "prettier --check" in deployed, f"{target}: a registry package run was refused"
     for leaked in ("apm-escape", "escape.py"):
         assert leaked not in deployed, f"{target}: an escaping entry was written raw"
     text = _output(result)
