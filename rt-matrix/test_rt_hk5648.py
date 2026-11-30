@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -31,7 +32,7 @@ def _snap(root):
     out = {}
     for dp, _dn, fn in os.walk(root):
         for f in fn:
-            out[os.path.relpath(os.path.join(dp, f), root)] = read_bytes(os.path.join(dp, f))
+            out[os.path.relpath(os.path.join(dp, f), root)] = read_bytes(Path(dp) / f)
     return out
 
 

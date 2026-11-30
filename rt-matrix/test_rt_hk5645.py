@@ -106,7 +106,7 @@ def _sources(root: Path) -> list[Path]:
     return hits
 
 
-@pytest.mark.parametrize("how", ["chmod000", "removed"])
+@pytest.mark.parametrize("how", ["corrupt", "chmod_file", "missing_root"])
 @pytest.mark.parametrize("retiring", ["project", "user"])
 def test_HK45_unreadable_other_source_keeps_and_names(tmp_path, retiring, how):
     if os.geteuid() == 0:
@@ -126,18 +126,20 @@ def test_HK45_unreadable_other_source_keeps_and_names(tmp_path, retiring, how):
     assert srcs, "setup: the other scope's installed source not found"
     locked = []
     for src in srcs:
-        hooks = src / "hooks"
-        if how == "removed":
-            shutil.rmtree(hooks, ignore_errors=True)
+        hj = src / "hooks" / "hooks.json"
+        if how == "corrupt":
+            hj.write_text('{"hooks": {"PreToolUse": [ ')
+        elif how == "chmod_file":
+            os.chmod(hj, 0)
+            locked.append(hj)
         else:
-            os.chmod(hooks, 0)
-            locked.append(hooks)
+            shutil.rmtree(src)
     rroot = _root(s, retiring)
     try:
         r = s.uninstall(retiring)
     finally:
         for p in locked:
-            os.chmod(p, stat.S_IRWXU)
+            os.chmod(p, stat.S_IRUSR | stat.S_IWUSR)
     after = _commands(s)
     lock_after = (read_bytes(rroot / "apm.lock.yaml") or b"").decode()
     manifest_after = (read_bytes(rroot / "apm.yml") or b"").decode()
@@ -306,3 +308,28 @@ def test_HK45_genuine_orphan_still_retired(tmp_path, scope, phase):
     assert not any(f"hkX-{tok}" in c or "pkga.py" in c for c in after), f"orphan entries leaked: {after}\n" + r.tail()
     assert f"hkX-{tok}" not in side, "the orphan's sidecar row leaked\n" + r.tail()
     assert any(f"keep-{tok}" in c for c in after), f"the other scope's entry was removed: {after}\n" + r.tail()
+
+
+@pytest.mark.parametrize("updater", ["project", "user"])
+def test_HK45_named_install_keeps_moved_same_name_dep(tmp_path, updater):
+    """`apm install X` (unrelated) after the same-name dep Y moved to a new local path: Y's entries survive."""
+    tok = _tok(f"named-{updater}")
+    s = Shared(tmp_path, "inline", tok)
+    _write_pkg(s.w.pkgdir, f"echo hkY-{tok}")
+    for sc in ("project", "user"):
+        s.manifest(sc, [str(s.w.pkgdir)])
+        r = s.install(sc)
+        assert r.rc == 0, r.tail()
+    before = _commands(s)
+    moved = s.w.iso.root / "packages-moved" / "pkga"
+    _write_pkg(moved, f"echo hkY-{tok}")
+    s.manifest(updater, [str(moved)])
+    x = _mkpkg(s.w.iso.root, "pkgx", [f"echo x-{tok}"])
+    r = s.run(updater, "install", "--no-policy", str(x))
+    after = _commands(s)
+    lost = [c for c in before if c not in after]
+    evidence(f"5645/named/{updater}", PROMISE, "gate", rc=r.rc, hang=r.hang, before=before, after=after, lost=lost,
+             out=r.text[-1200:])
+    assert not r.hang and r.rc == 0, r.tail()
+    assert any(f"x-{tok}" in c for c in after), f"X was not deployed: {after}\n" + r.tail()
+    assert not lost, f"Y's entries were deleted by a named install of X: {lost}\n" + r.tail()
