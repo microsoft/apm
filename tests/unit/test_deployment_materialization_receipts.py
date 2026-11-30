@@ -1081,6 +1081,25 @@ def test_recreated_root_rebinds_when_every_recorded_file_holds_its_bytes(
     assert path.read_text(encoding="utf-8") == "rendered old\n"
 
 
+def test_a_malformed_root_identity_never_rebinds_through_the_file_proof(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    simulated_root_stat: dict[str, SimpleNamespace],
+) -> None:
+    """Intact files do not launder a non-integer root identity into a new binding."""
+    simulated_root_stat["stat"] = _root_stat(56, 257, None)
+    root, path, lock, session = _recorded_session(tmp_path, monkeypatch, InstallScope.PROJECT)
+    recorded = json.loads(session.state_path.read_text(encoding="utf-8"))
+    recorded["root_identity"] = ["bad-device", "bad-inode"]
+    session.state_path.write_text(json.dumps(recorded), encoding="utf-8")
+    before = session.state_path.read_bytes()
+
+    with pytest.raises(ValueError, match="Invalid local materialization evidence"):
+        _session(root, lock)
+    assert session.state_path.read_bytes() == before
+    assert path.read_text(encoding="utf-8") == "rendered old\n"
+
+
 def test_a_receipt_path_with_braces_renders_the_recreated_root_remedy(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

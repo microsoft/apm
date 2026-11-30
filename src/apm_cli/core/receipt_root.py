@@ -54,11 +54,12 @@ def rebinds(session: Any, data: Mapping[str, Any]) -> bool:
 
 
 def inode_changed(session: Any, data: Mapping[str, Any]) -> bool:
-    """Whether the already-matched receipt *data* records another root inode."""
+    """Whether the already-matched receipt *data* records another integer root inode."""
     identity = data["root_identity"]
     return (
         isinstance(identity, list)
         and len(identity) == 2
+        and all(type(value) is int for value in identity)
         and identity[1] != session._root_stat().st_ino
     )
 
