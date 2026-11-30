@@ -1,0 +1,166 @@
+"""Helpers of :mod:`apm_cli.deps.lockfile`, kept here so that module stays under the length cap.
+
+Re-exported by :mod:`apm_cli.deps.lockfile`; behaviour is unchanged.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+from ..core.deployment_state import DeploymentLedger
+from ..models.dependency.subsets import (
+    SkillTargetSelection,
+)
+
+
+def _copy_extension_map(value: object) -> dict[str, Any]:
+    """Copy a vendor-extension mapping, or return {} for empty/invalid input.
+
+    Non-mapping values (corrupt lockfiles) become an empty map so readers do
+    not raise. String-coerced keys keep declaration order.
+    """
+    if not isinstance(value, dict) or not value:
+        return {}
+    return {str(key): item for key, item in value.items()}
+
+
+def _replay_pairing(
+    skill_subset: list[str], target_subset: list[str], records: Any
+) -> SkillTargetSelection | None:
+    """Return the exact pairing a lock entry replays, or ``None`` for a product.
+
+    Invalid records degrade to the flat product (what earlier writers
+    deployed); audit and frozen install reject them via ``selection()``.
+    """
+    try:
+        pairing = SkillTargetSelection.from_lock_fields(skill_subset, target_subset, records)
+    except ValueError:
+        return None
+    return None if pairing.is_product else pairing
+
+
+def _declared_target_names(root: Path, *, user_scope: bool) -> list[str] | None:
+    """Targets the apm.yml beside a lockfile declares ([] for auto-detect).
+
+    ``None`` when no manifest sits beside it (a scratch snapshot).
+    """
+    from apm_cli.core.scope import manifest_file
+
+    if not manifest_file(root).is_file():
+        return None
+    from apm_cli.install.manifest_reconcile import declared_target_names
+
+    return declared_target_names(root, user_scope=user_scope)
+
+
+def recorded_generator(data: Mapping[str, Any]) -> object:
+    """The ``apm_version`` a parsed lockfile records for the generator gate.
+
+    An explicit ``apm_version: null`` is unverifiable, unlike an absent key, so
+    both the project and the bundle reader warn on it the same way (#3963).
+    """
+    if "apm_version" in data and data["apm_version"] is None:
+        return "null"
+    return data.get("apm_version")
+
+
+class LockfileFormatError(ValueError):
+    """Raised when a lockfile container does not match its schema."""
+
+
+class UnsupportedLockfileValueError(LockfileFormatError):
+    """A known lockfile field holds a value only a newer APM writes (#5549).
+
+    The format gate and the parser share this type, so both refuse the same
+    values. *located* marks a message that already names its row.
+    """
+
+    def __init__(self, message: str, *, field: str, value: object, located: bool = False):
+        super().__init__(message)
+        self.field, self.value, self.located = field, value, located
+
+    def at(self, path: Path) -> UnsupportedLockfileValueError:
+        """This error as :meth:`LockFile.read` reports it for *path*."""
+        if self.located:
+            return self
+        return type(self)(f"Invalid lockfile at {path}: {self}", field=self.field, value=self.value)
+
+
+class LockfileConflictError(LockfileFormatError):
+    """Raised when a lockfile still contains git merge conflict markers."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        super().__init__(
+            f"{path} contains unresolved git merge conflict markers.\n"
+            "Resolve the conflict in that file or restore a known-good lockfile, "
+            "then retry your original command."
+        )
+
+
+class LockfileRefusal(Exception):
+    """Marker for canonical refusals to write a lockfile.
+
+    Its message is the user's next step; render sites show it verbatim
+    instead of a generic write-failure hint.
+    """
+
+
+class LockfileSymlinkError(OSError, LockfileRefusal):
+    """Raised instead of replacing a symlinked lockfile with a regular file."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        try:
+            self.target = os.readlink(path)
+        except OSError:
+            self.target = "<unreadable>"
+        super().__init__(
+            f"{path} is a symbolic link to {self.target}. APM does not write "
+            "lockfiles through symbolic links, so the link and its target were "
+            "left unchanged.\nReplace the link with a regular file (for example, "
+            "copy the target over it), then retry your original command."
+        )
+
+
+def _normalized_mcp_provenance(
+    provenance: dict[str, str | list[str]],
+) -> dict[str, str | list[str]]:
+    """Return deterministic MCP provenance with list-valued owners sorted."""
+    return {
+        server: sorted(owners) if isinstance(owners, list) else owners
+        for server, owners in sorted(provenance.items())
+    }
+
+
+def _normalize_exec_allowed_types(raw: Any) -> tuple[str, ...]:
+    """Validate the executable types a partially gated row deployed (#3991)."""
+    if raw is None:
+        return ()
+    from apm_cli.security.executables import ALL_EXEC_TYPES
+
+    message = f"lockfile exec_allowed_types must be a list of executable types: {', '.join(ALL_EXEC_TYPES)}"
+    if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+        raise ValueError(message)
+    for item in raw:
+        if item not in ALL_EXEC_TYPES:
+            raise UnsupportedLockfileValueError(message, field="exec_allowed_types", value=item)
+    return tuple(sorted(set(raw)))
+
+
+def _ledger_without_owner(ledger: DeploymentLedger, owner: str) -> DeploymentLedger:
+    """Return *ledger* with *owner*'s claims removed (records it alone owned drop)."""
+    records = {}
+    for key, record in ledger.records.items():
+        owners = tuple(claimant for claimant in record.owners if claimant != owner)
+        if not owners:
+            continue
+        if owners != record.owners:
+            active = record.active_owner if record.active_owner in owners else owners[0]
+            record = replace(record, owners=owners, active_owner=active)
+        records[key] = record
+    return DeploymentLedger(records=records)
