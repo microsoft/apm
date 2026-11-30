@@ -159,7 +159,8 @@ def _run(name: str, throttle, ls_remote, *, token: str | None = _SECRET, extra_e
     environment = {**env, **(extra_env or {})}
     with (
         patch.dict(os.environ, environment, clear=True),
-        patch("requests.get", side_effect=_commits_api(name, throttle, token=token)),
+        patch("requests.get", side_effect=_commits_api(name, throttle, token=token)) as get,
+        patch("requests.Session.get", get),
         patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
@@ -326,7 +327,8 @@ def test_github_auth_first_https_insteadof_to_another_origin_never_carries_the_t
     )
     with (
         patch.dict(os.environ, env, clear=True),
-        patch("requests.get", side_effect=get),
+        patch("requests.get", side_effect=get) as http_get,
+        patch("requests.Session.get", http_get),
         patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)

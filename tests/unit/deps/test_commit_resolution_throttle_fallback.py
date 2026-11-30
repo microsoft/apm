@@ -63,6 +63,15 @@ def _dep(ref: str | None = None) -> DependencyReference:
     )
 
 
+@contextmanager
+def _patch_get(new=None, **kwargs):
+    """One mock behind both HTTP seams: ``requests.get`` and the credential-scoped
+    session a token-bearing request uses (no redirect carries the credential)."""
+    get = MagicMock(side_effect=new, **kwargs) if new is not None else MagicMock(**kwargs)
+    with patch("requests.get", get), patch("requests.Session.get", get):
+        yield get
+
+
 def _response(status: int, headers: dict[str, str] | None = None, body: bytes = b"") -> MagicMock:
     resp = MagicMock()
     resp.status_code = status
@@ -163,7 +172,7 @@ def test_throttled_unpinned_file_resolves_commit_through_ls_remote(
 
     with (
         patch.dict(os.environ, {"GITHUB_TOKEN": _SECRET}, clear=True),
-        patch("requests.get", side_effect=_http(throttle)) as get,
+        _patch_get(side_effect=_http(throttle)) as get,
         patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
         _no_credential(resolver),
     ):
@@ -189,7 +198,7 @@ def test_throttle_and_failed_ls_remote_raise_actionable_error(
 
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("requests.get", side_effect=_http(throttle)),
+        _patch_get(side_effect=_http(throttle)),
         patch(
             "apm_cli.utils.git_env.git_remote_refs",
             return_value=_ls_remote(returncode=128, stderr="fatal: unable to access"),
@@ -223,7 +232,7 @@ def test_throttled_undeclared_ref_mirrors_the_main_then_master_download(
     resolver, _manager = _resolver()
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("requests.get", side_effect=_http(_THROTTLES["429"])) as get,
+        _patch_get(side_effect=_http(_THROTTLES["429"])) as get,
         patch("apm_cli.utils.git_env.git_remote_refs", return_value=_ls_remote(listing)),
         _no_credential(resolver),
     ):
@@ -245,7 +254,7 @@ def test_throttle_with_listing_that_lacks_the_ref_never_returns_none(
     resolver, _manager = _resolver()
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("requests.get", side_effect=_http(_THROTTLES["429"])),
+        _patch_get(side_effect=_http(_THROTTLES["429"])),
         patch(
             "apm_cli.utils.git_env.git_remote_refs",
             return_value=_ls_remote(f"{_SHA}\trefs/heads/trunk\n"),
@@ -273,7 +282,7 @@ def test_non_auth_ls_remote_failure_after_throttle_never_resolves_a_credential(
     resolver, manager = _resolver()
     with (
         patch.dict(os.environ, {"GITHUB_TOKEN": _SECRET}, clear=True),
-        patch("requests.get", side_effect=_http(_THROTTLES["403-remaining-0"])),
+        _patch_get(side_effect=_http(_THROTTLES["403-remaining-0"])),
         patch(
             "apm_cli.utils.git_env.git_remote_refs",
             return_value=_ls_remote(returncode=128, stderr=stderr),
@@ -300,7 +309,7 @@ def test_error_reason_is_sanitized() -> None:
     )
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("requests.get", side_effect=_http(_THROTTLES["429"])),
+        _patch_get(side_effect=_http(_THROTTLES["429"])),
         patch(
             "apm_cli.utils.git_env.git_remote_refs",
             return_value=_ls_remote(returncode=128, stderr=leaked),
@@ -331,7 +340,7 @@ def test_authenticated_throttle_also_falls_back_to_the_listing() -> None:
 
     with (
         patch.dict(os.environ, {"APM_GITHUB_AUTH_FIRST": "1"}, clear=True),
-        patch("requests.get", side_effect=get) as captured,
+        _patch_get(side_effect=get) as captured,
         patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
         patch.object(resolver, "resolve", wraps=resolver.resolve) as resolve,
         patch.object(resolver, "resolve_for_dep", wraps=resolver.resolve_for_dep) as for_dep,
@@ -354,7 +363,7 @@ def test_authenticated_throttle_error_does_not_suggest_auth_first() -> None:
     resolver, _manager = _resolver()
     with (
         patch.dict(os.environ, {"APM_GITHUB_AUTH_FIRST": "1"}, clear=True),
-        patch("requests.get", return_value=_response(429)),
+        _patch_get(return_value=_response(429)),
         patch(
             "apm_cli.utils.git_env.git_remote_refs",
             return_value=_ls_remote(returncode=128, stderr="fatal: timed out"),
@@ -382,7 +391,7 @@ def test_throttle_fallback_honours_the_query_namespace(
     resolver, _manager = _resolver()
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("requests.get", side_effect=_http(_THROTTLES["403-remaining-0"])) as get,
+        _patch_get(side_effect=_http(_THROTTLES["403-remaining-0"])) as get,
         patch("apm_cli.utils.git_env.git_remote_refs", return_value=_ls_remote(listing)),
         _no_credential(resolver),
     ):
@@ -397,7 +406,7 @@ def test_throttled_abbreviated_commit_cannot_expand_and_raises() -> None:
     resolver, _manager = _resolver()
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("requests.get", side_effect=_http(_THROTTLES["429"])),
+        _patch_get(side_effect=_http(_THROTTLES["429"])),
         patch(
             "apm_cli.utils.git_env.git_remote_refs",
             return_value=_ls_remote(f"{_SHA}\trefs/heads/main\n"),
@@ -422,7 +431,7 @@ def test_non_throttle_failure_keeps_the_existing_none_outcome() -> None:
 
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("requests.get", side_effect=get) as captured,
+        _patch_get(side_effect=get) as captured,
         patch("apm_cli.utils.git_env.git_remote_refs") as ls_remote,
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
@@ -461,7 +470,7 @@ def test_body_only_throttle_never_unlocks_a_credential(body: bytes) -> None:
     }
     with (
         patch.dict(os.environ, poisoned, clear=True),
-        patch("requests.get", side_effect=get) as captured,
+        _patch_get(side_effect=get) as captured,
         patch(
             "apm_cli.utils.git_env.git_remote_refs",
             return_value=_ls_remote(f"{_SHA}\trefs/heads/main\n"),
@@ -500,7 +509,7 @@ def test_insteadof_ssh_rewrite_keeps_the_fallback_credential_free(
 
     with (
         patch.dict(os.environ, rewrite, clear=True),
-        patch("requests.get", side_effect=_http(throttle)) as get,
+        _patch_get(side_effect=_http(throttle)) as get,
         patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
         _no_credential(resolver),
     ):
@@ -535,7 +544,7 @@ def test_ghe_throttle_with_a_failing_listing_fails_closed(host: str) -> None:
     )
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("requests.get", return_value=_response(429)),
+        _patch_get(return_value=_response(429)),
         patch(
             "apm_cli.utils.git_env.git_remote_refs",
             return_value=_ls_remote(returncode=128, stderr="fatal: unable to access"),
@@ -559,7 +568,7 @@ def test_indeterminate_commits_failure_is_recorded_for_the_lock_guard(response) 
     resolver, _manager = _resolver()
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("requests.get", return_value=response) as get,
+        _patch_get(return_value=response) as get,
         patch(
             "apm_cli.utils.git_env.git_remote_refs",
             return_value=_ls_remote(returncode=128, stderr="fatal: unable to access"),
@@ -578,7 +587,7 @@ def test_not_found_is_not_recorded_for_a_declared_ref() -> None:
     resolver, _manager = _resolver()
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("requests.get", return_value=_response(404)) as get,
+        _patch_get(return_value=_response(404)) as get,
         patch("apm_cli.utils.git_env.git_remote_refs") as ls_remote,
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
@@ -602,7 +611,7 @@ def test_undeclared_default_branch_404_resolves_master_through_the_listing(
     )
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("requests.get", return_value=_response(404)) as get,
+        _patch_get(return_value=_response(404)) as get,
         patch("apm_cli.utils.git_env.git_remote_refs", return_value=listed) as ls_remote,
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
@@ -621,7 +630,7 @@ def test_lock_write_guard_reads_a_real_downloader() -> None:
     resolver, _manager = _resolver()
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("requests.get", return_value=_response(500)),
+        _patch_get(return_value=_response(500)),
         patch(
             "apm_cli.utils.git_env.git_remote_refs",
             return_value=_ls_remote(returncode=128, stderr="fatal: unable to access"),
@@ -650,7 +659,7 @@ def test_contents_api_body_only_throttle_never_sends_the_token(tmp_path: Path) -
 
     with (
         patch.dict(os.environ, {"GITHUB_APM_PAT": _SECRET}, clear=True),
-        patch("requests.get", side_effect=get),
+        _patch_get(side_effect=get),
         _no_credential(resolver),
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
@@ -683,7 +692,7 @@ def test_a_non_throttle_403_still_escalates_to_the_credential(body: bytes) -> No
 
     with (
         patch.dict(os.environ, {"GITHUB_APM_PAT": _SECRET}, clear=True),
-        patch("requests.get", side_effect=get) as captured,
+        _patch_get(side_effect=get) as captured,
         patch("apm_cli.utils.git_env.git_remote_refs") as ls_remote,
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
@@ -709,7 +718,7 @@ def test_unreachable_github_api_is_refused_at_lock_write(failure: Exception) -> 
     resolver, _manager = _resolver()
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("requests.get", side_effect=failure),
+        _patch_get(side_effect=failure),
         patch(
             "apm_cli.utils.git_env.git_remote_refs",
             return_value=_ls_remote(returncode=128, stderr="fatal: unable to access"),
@@ -750,7 +759,7 @@ def test_unreachable_gitlab_api_resolves_through_the_listing(listing: str, resol
     listed = _listing() if listing == "ok" else _ls_remote(returncode=128, stderr="fatal: refused")
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("requests.get", side_effect=requests.exceptions.ConnectionError("reset")) as get,
+        _patch_get(side_effect=requests.exceptions.ConnectionError("reset")) as get,
         patch("apm_cli.utils.git_env.git_remote_refs", return_value=listed) as ls_remote,
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
@@ -788,7 +797,7 @@ def test_gitlab_unpinned_file_locks_its_commit(response, listed, resolved) -> No
     resolver, _manager = _resolver()
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("requests.get", return_value=response) as get,
+        _patch_get(return_value=response) as get,
         patch(
             "apm_cli.utils.git_env.git_remote_refs",
             return_value=_listing(listed) if listed else _ls_remote(returncode=128),
@@ -831,7 +840,7 @@ def test_non_github_throttle_listing_resolves_no_credential(dep, status, headers
     real_resolve = resolver.resolve
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("requests.get", return_value=_response(status, headers)) as get,
+        _patch_get(return_value=_response(status, headers)) as get,
         patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
         patch.object(resolver, "resolve", wraps=real_resolve) as resolve,
         patch.object(resolver, "resolve_for_dep", side_effect=AssertionError("for_dep")),
@@ -879,7 +888,7 @@ def test_baseline_listing_env_is_noninteractive_and_carries_no_token() -> None:
 
     with (
         patch.dict(os.environ, {"GITHUB_TOKEN": _SECRET}, clear=True),
-        patch("requests.get") as get,
+        _patch_get() as get,
         patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
@@ -910,7 +919,7 @@ def test_no_api_host_resolves_through_one_listing(dep, listing: str) -> None:
     listed = _listing() if listing == "ok" else _ls_remote(returncode=128, stderr="fatal: refused")
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("requests.get") as get,
+        _patch_get() as get,
         patch("apm_cli.utils.git_env.git_remote_refs", return_value=listed) as ls_remote,
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
@@ -941,7 +950,7 @@ def test_listing_is_memoized_per_repository_and_credential_state() -> None:
 
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("requests.get") as get,
+        _patch_get() as get,
         patch("apm_cli.utils.git_env.git_remote_refs", return_value=_listing()) as ls_remote,
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
@@ -968,7 +977,7 @@ def test_artifactory_route_keeps_the_named_exclusion() -> None:
     )
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("requests.get") as get,
+        _patch_get() as get,
         patch("apm_cli.utils.git_env.git_remote_refs") as ls_remote,
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
@@ -993,7 +1002,7 @@ def test_broken_commits_body_is_refused_at_lock_write(failure: Exception) -> Non
     resolver, _manager = _resolver()
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("requests.get", side_effect=failure) as get,
+        _patch_get(side_effect=failure) as get,
         patch(
             "apm_cli.utils.git_env.git_remote_refs",
             return_value=_ls_remote(returncode=128, stderr="fatal: unable to access"),
@@ -1029,7 +1038,7 @@ def test_pinned_commit_costs_no_request_and_no_listing(dep) -> None:
     resolver, _manager = _resolver()
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("requests.get") as get,
+        _patch_get() as get,
         patch("apm_cli.utils.git_env.git_remote_refs") as ls_remote,
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
@@ -1057,7 +1066,7 @@ def test_ssh_remote_resolves_through_a_tokenless_listing(host: str) -> None:
 
     with (
         patch.dict(os.environ, {"GITHUB_APM_PAT": _SECRET, "GITLAB_TOKEN": _SECRET}, clear=True),
-        patch("requests.get") as get,
+        _patch_get() as get,
         patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
@@ -1080,7 +1089,7 @@ def test_listing_memo_is_shared_by_every_downloader_of_one_run() -> None:
     )
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("requests.get") as get,
+        _patch_get() as get,
         patch("apm_cli.utils.git_env.git_remote_refs", return_value=_listing()) as ls_remote,
     ):
         with invocation_scope():
@@ -1117,7 +1126,7 @@ def test_two_files_of_one_gitlab_repo_share_one_listing(answer) -> None:
     )
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("requests.get", **get_kwargs) as get,
+        _patch_get(**get_kwargs) as get,
         patch("apm_cli.utils.git_env.git_remote_refs", return_value=_listing()) as ls_remote,
         invocation_scope(),
     ):
@@ -1131,12 +1140,129 @@ def test_two_files_of_one_gitlab_repo_share_one_listing(answer) -> None:
 
 
 @pytest.mark.parametrize("throttle", _THROTTLES.values(), ids=_THROTTLES.keys())
+def test_throttle_on_the_retry_after_an_anonymous_404_never_escalates(throttle) -> None:
+    """T1: anonymous 404, then the authenticated retry is throttled.
+
+    The throttle must not reach the secondary chain (gh auth token, git
+    credential fill); the listing reuses the credential the throttled call
+    carried (#3185, D1(a)).
+    """
+    resolver, manager = _resolver()
+    answers = iter([_response(404), _response(*throttle)])
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        _patch_get(side_effect=lambda *_a, **_k: next(answers)) as get,
+        patch("apm_cli.utils.git_env.git_remote_refs", return_value=_listing()) as ls_remote,
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        assert downloader._resolve_commit_sha_for_ref(_dep(), "main") == _SHA
+
+    assert get.call_count == 2
+    assert manager.resolve_credential_from_gh_cli.call_count == 0
+    assert manager.resolve_credential_from_git.call_count == 0
+    assert ls_remote.call_count == 1
+    _assert_requests(get, authorized=None)
+
+
+@pytest.mark.parametrize("status", (401, 403))
+@pytest.mark.parametrize(
+    ("listing", "resolved"), (("ok", _SHA), ("fails", None)), ids=("listed", "unlisted")
+)
+def test_gitlab_api_refusal_resolves_through_the_listing(status, listing, resolved) -> None:
+    """T2: a 401 or non-throttle 403 is no commit answer; the listing names it or records it."""
+    resolver, _manager = _resolver()
+    listed = _listing() if listing == "ok" else _ls_remote(returncode=128, stderr="fatal: denied")
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        _patch_get(return_value=_response(status)) as get,
+        patch("apm_cli.utils.git_env.git_remote_refs", return_value=listed) as ls_remote,
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        assert downloader._resolve_commit_sha_for_ref(_gitlab_dep(), "main") == resolved
+        unresolved = dict(downloader.unresolved_commit_repositories())
+
+    assert ls_remote.call_count == 1
+    if resolved is None:
+        assert list(unresolved) == [("gitlab.com", "acme/loose-prompts")]
+        assert f"HTTP {status}" in next(iter(unresolved.values()))
+    else:
+        assert not unresolved
+    _assert_requests(get, authorized=True, hosts=frozenset({"gitlab.com"}))
+
+
+def test_listing_memo_keeps_each_transport_and_ssh_user_apart() -> None:
+    """T3: the same repository over HTTPS, HTTP or another SSH user is another endpoint."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    resolver, _manager = _resolver()
+    remotes = (
+        "https://git.example.com/team/one.git",
+        "git@git.example.com:team/one.git",
+        "ssh://deploy@git.example.com/team/one.git",
+    )
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        _patch_get() as get,
+        patch("apm_cli.utils.git_env.git_remote_refs", return_value=_listing()) as ls_remote,
+        invocation_scope(),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        for remote in remotes + remotes:
+            dep = DependencyReference.parse(remote)
+            assert downloader._resolve_commit_sha_for_ref(dep, "main") == _SHA
+
+    assert ls_remote.call_count == len(remotes)
+    _assert_no_api_requests(get)
+
+
+@pytest.mark.parametrize(
+    ("host", "env"),
+    (
+        ("acme.ghe.com", {}),
+        ("github.com", {"APM_GITHUB_AUTH_FIRST": "1"}),
+        ("gitlab.com", {}),
+    ),
+    ids=("ghe-cloud-auth-only", "github-auth-first", "gitlab-token-first"),
+)
+@pytest.mark.parametrize("throttled", (True, False), ids=("throttle", "control-error"))
+def test_a_throttled_credentialed_attempt_never_reaches_the_secondary_chain(
+    host, env, throttled
+) -> None:
+    """F2: the auth owner re-raises a throttle typed; gh and credential fill never run.
+
+    The control shows the same chain still escalates on an ordinary failure.
+    """
+    from apm_cli.deps.github_rate_limit import GitHubThrottle
+
+    resolver, manager = _resolver()
+    manager.resolve_credential_from_gh_cli.return_value = None
+    manager.resolve_credential_from_git.return_value = None
+    failure = (
+        GitHubThrottleError(GitHubThrottle(429, "retry-after"), host)
+        if throttled
+        else RuntimeError("boom")
+    )
+    operation = MagicMock(side_effect=failure)
+    with patch.dict(os.environ, env, clear=True):
+        with pytest.raises(type(failure)):
+            resolver.try_with_fallback(host, operation, org="acme", path="acme/widgets")
+
+    escalated = manager.resolve_credential_from_git.call_count
+    if throttled:
+        assert operation.call_count == 1
+        assert manager.resolve_credential_from_gh_cli.call_count == 0
+        assert escalated == 0
+    else:
+        assert escalated == 1
+
+
+@pytest.mark.parametrize("throttle", _THROTTLES.values(), ids=_THROTTLES.keys())
 def test_reuse_listing_triggers_no_new_credential_resolution(throttle) -> None:
     """The throttle fallback adds 0 resolutions, gh calls and credential fills."""
     resolver, manager = _resolver()
     with (
         patch.dict(os.environ, {"APM_GITHUB_AUTH_FIRST": "1"}, clear=True),
-        patch("requests.get", return_value=_response(*throttle)) as get,
+        _patch_get(return_value=_response(*throttle)) as get,
         patch("apm_cli.utils.git_env.git_remote_refs", return_value=_listing()) as ls_remote,
         patch.object(resolver, "resolve", wraps=resolver.resolve) as resolve,
         patch.object(resolver, "resolve_for_dep", wraps=resolver.resolve_for_dep) as for_dep,
@@ -1157,10 +1283,7 @@ def test_gitlab_commits_lookup_sends_the_gitlab_token_header() -> None:
     resolver, _manager = _resolver()
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch(
-            "requests.get",
-            return_value=_response(200, body=b'{"id": "' + _SHA.encode() + b'"}'),
-        ) as get,
+        _patch_get(return_value=_response(200, body=b'{"id": "' + _SHA.encode() + b'"}')) as get,
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
         assert downloader._resolve_commit_sha_for_ref(_gitlab_dep(), "main") == _SHA
@@ -1169,3 +1292,47 @@ def test_gitlab_commits_lookup_sends_the_gitlab_token_header() -> None:
     assert headers.get("PRIVATE-TOKEN") == _SECRET
     assert "Authorization" not in headers
     _assert_requests(get, authorized=True, hosts=frozenset({"gitlab.com"}))
+
+
+def test_gitlab_commits_token_never_follows_a_redirect_to_another_origin() -> None:
+    """F1: a commits lookup redirected off gitlab.com reaches the other origin without the token."""
+    from requests.adapters import HTTPAdapter
+
+    resolver, _manager = _resolver()
+    seen: list[tuple[str, dict[str, str]]] = []
+
+    def send(_adapter, request, **_kwargs):
+        host = urlparse(request.url).hostname
+        seen.append((host, dict(request.headers)))
+        response = requests.Response()
+        response.url = request.url
+        response.request = request
+        if host == "gitlab.com":
+            response.status_code = 302
+            response.headers["Location"] = "https://other.example.test/landing"
+        else:
+            response.status_code = 200
+            response._content = b'{"id": "' + _SHA.encode() + b'"}'
+        return response
+
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch.object(HTTPAdapter, "send", send),
+        patch("apm_cli.utils.git_env.git_remote_refs", return_value=_listing()),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        downloader._resolve_commit_sha_for_ref(_gitlab_dep(), "main")
+
+    assert [host for host, _ in seen][:2] == ["gitlab.com", "other.example.test"]
+    assert seen[0][1].get("PRIVATE-TOKEN") == _SECRET
+    _assert_credential_stays_on(seen, "gitlab.com")
+
+
+def _assert_credential_stays_on(seen: list[tuple[str, dict[str, str]]], origin: str) -> None:
+    """Egress oracle: no request to another host carries a credential header."""
+    leaked = [
+        host
+        for host, headers in seen
+        if host != origin and {"PRIVATE-TOKEN", "Authorization"} & set(headers)
+    ]
+    assert leaked == [], leaked

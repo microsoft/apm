@@ -21,6 +21,9 @@ that received it.
 
 from __future__ import annotations
 
+import gzip
+import subprocess
+from types import SimpleNamespace
 from urllib.parse import unquote
 
 import pytest
@@ -297,7 +300,10 @@ def _git_listings(world, host: str) -> int:
     downloads a file from reading as a second listing.
     """
     bodies = [
-        r.body
+        # The proxy records the raw body; git gzips larger fetch requests.
+        gzip.decompress(r.body)
+        if (r.header("Content-Encoding") or "").lower() == "gzip"
+        else r.body
         for r in world.services.proxy.observations
         if r.host == host and r.method == "POST" and r.path.endswith("/git-upload-pack")
     ]
@@ -528,3 +534,98 @@ def test_azure_devops_failed_listing_fails_naming_the_dependency(lifecycle_world
     assert result.returncode == 1, _out(result)
     assert SLUG.split("/")[1] in _out(result)
     assert not (world.project / "apm.lock.yaml").exists()
+
+
+# -- negative controls for the listing oracle (QL R69) ---------------------------
+_LS_REFS = b"0014command=ls-refs\n0001000dpeel\n0000"
+_ROUND = b"0012command=fetch\n00010032have " + b"a" * 40 + b"\n0000"
+_DONE = b"0012command=fetch\n00010032want " + b"b" * 40 + b"\n0009done\n0000"
+
+
+class _Seen(SimpleNamespace):
+    def header(self, name: str) -> str | None:
+        return dict(self.headers).get(name)
+
+
+def _seen(body: bytes, *, gzipped: bool = False) -> _Seen:
+    return _Seen(
+        host="gitlab.com",
+        method="POST",
+        path=f"/{SLUG}.git/git-upload-pack",
+        body=gzip.compress(body) if gzipped else body,
+        headers=(("Content-Encoding", "gzip"),) if gzipped else (),
+    )
+
+
+@pytest.mark.parametrize(
+    ("bodies", "listings"),
+    (
+        ((_seen(_LS_REFS),), 1),
+        ((_seen(_LS_REFS), _seen(_LS_REFS)), 2),
+        ((_seen(_LS_REFS), _seen(_ROUND), _seen(_ROUND), _seen(_DONE)), 0),
+        ((_seen(_LS_REFS), _seen(_DONE, gzipped=True)), 0),
+        ((_seen(_LS_REFS), _seen(_LS_REFS), _seen(_DONE)), 1),
+    ),
+    ids=("one-listing", "two-listings", "fetch-rounds", "gzipped-fetch", "listing-plus-fetch"),
+)
+def test_listing_oracle_classifies_upload_pack_bodies(bodies, listings) -> None:
+    """A negotiation round without ``done`` is not a fetch; a gzipped fetch still is."""
+    world = SimpleNamespace(services=SimpleNamespace(proxy=SimpleNamespace(observations=bodies)))
+    _assert_listings_seen(world, "gitlab.com", listings)
+
+
+def _assert_listings_seen(world, host: str, expected: int) -> None:
+    """Egress oracle: *expected* ref listings reached *host*."""
+    assert _git_listings(world, host) == expected
+
+
+def test_listing_oracle_sees_a_genuine_second_listing(lifecycle_world, tmp_path) -> None:
+    """Negative control: two real ``git ls-remote`` count 2; a content fetch adds none."""
+    world = lifecycle_world
+    _Repo(world)
+    host = EVERY_HOST["gitlab"][0]
+    url = f"https://{host}/{SLUG}.git"
+
+    def git(*args: str) -> None:
+        result = subprocess.run(
+            ("git", *args), env=world.env, capture_output=True, text=True, check=False
+        )
+        assert result.returncode == 0, result.stderr
+
+    git("ls-remote", url)
+    assert _git_listings(world, host) == 1
+    git("ls-remote", url)
+    assert _git_listings(world, host) == 2
+    git("clone", "--quiet", "--depth", "1", url, str(tmp_path / "clone"))
+    assert _git_listings(world, host) == 2
+
+
+def test_a_file_and_the_package_of_one_repo_share_one_listing(lifecycle_world) -> None:
+    """R-d: under a GitLab 429, the package's commit admission reuses the file's listing.
+
+    One ``git ls-remote`` per repository per run, and both rows lock the listed commit.
+    """
+    world = lifecycle_world
+    repo = _Repo(world)
+    tree = repo.repository.worktree
+    (tree / "apm.yml").write_text("name: rules\nversion: 1.0.0\n", encoding="ascii")
+    (tree / ".apm/instructions").mkdir(parents=True)
+    (tree / ".apm/instructions/pkg.instructions.md").write_text(RULE.format("pkg"), "ascii")
+    repo.head = repo.factory.commit(repo.repository, message="package").sha
+    git_host, prefix = EVERY_HOST["gitlab"]
+    manifest = {
+        "name": "every-host-consumer",
+        "version": "1.0.0",
+        "dependencies": {"apm": [f"{git_host}/{SLUG}/{FILE}", f"{git_host}/{SLUG}"]},
+    }
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    world.env.pop("APM_GITHUB_AUTH_FIRST", None)
+    world.services.script(git_host, prefix, 429)
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    assert _commits_hits(world, "gitlab", 429) >= 1
+    assert {r.get("resolved_commit") for r in _rows(world)} == {repo.head}
+    assert len(_rows(world)) == 2
+    assert _listings(world, "gitlab") == 1
