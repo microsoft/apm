@@ -20,6 +20,10 @@ USER_LINK_ROOTS: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVa
     "apm_user_link_roots", default=()
 )
 
+# APM's own state never goes through a link at any scope (R105/R111): a link
+# with one of these names is refused even inside a harness root.
+APM_OWN_STATE_NAMES = frozenset({"apm-hooks.json", "apm.lock.yaml"})
+
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
 

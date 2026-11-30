@@ -34,7 +34,7 @@ from typing import BinaryIO
 from .file_ops import robust_rmtree
 from .paths import is_within, relative_posix, relative_to
 from .realpath import proven_link_free, resolve_path
-from .user_link_policy import USER_LINK_ROOTS
+from .user_link_policy import APM_OWN_STATE_NAMES, USER_LINK_ROOTS
 
 
 class PathTraversalError(ValueError):
@@ -125,6 +125,8 @@ def followed_user_link(link: Path) -> bool:
         return False
     text = os.path.abspath(link)
     if not any(text == root or text.startswith(root.rstrip(os.sep) + os.sep) for root in roots):
+        return False
+    if os.path.basename(text) in APM_OWN_STATE_NAMES:
         return False
     return user_owned_link(Path(text))
 

@@ -293,3 +293,77 @@ def test_user_scope_mcp_cleanup_that_empties_a_linked_config_keeps_it(
     else:
         document = json.loads(text)
         assert document["personal"] == {"theme": "mine"} and not document.get("mcpServers"), text
+
+
+# An external harness home (outside HOME): env var -> (target, config file).
+_EXTERNAL_HOMES = {
+    "CODEX_HOME": ("codex", "config.toml"),
+    "COPILOT_HOME": ("copilot", "mcp-config.json"),
+}
+
+
+@pytest.mark.parametrize("linked", ["config", "home"])
+@pytest.mark.parametrize("variable", sorted(_EXTERNAL_HOMES))
+def test_user_scope_mcp_writes_and_cleans_through_a_link_in_an_external_home(
+    tmp_path: Path, apm_binary_path: Path, variable: str, linked: str
+) -> None:
+    """A linked MCP config under an external CODEX_HOME/COPILOT_HOME: install and uninstall
+    -g both go through the link; the link is never replaced (symmetric, R45)."""
+    target, name = _EXTERNAL_HOMES[variable]
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home, user_dir = world.isolated.home, world.isolated.config_root
+    external = tmp_path / "external" / target
+    if linked == "home":
+        (tmp_path / "external" / "dotfiles-home").mkdir(parents=True)
+        os.symlink(tmp_path / "external" / "dotfiles-home", external, target_is_directory=True)
+    else:
+        external.mkdir(parents=True)
+    world.env[variable] = str(external)
+    package = world.isolated.package_root / "mcp-pkg"
+    _mcp_package(package, [_KEEP])
+    _package_manifest(user_dir, target, package)
+    if linked == "home":
+        link, real = external, external / name
+        real.write_text(_seed(target), encoding="utf-8")
+    else:
+        real = tmp_path / "external" / "dotfiles" / name
+        real.parent.mkdir()
+        real.write_text(_seed(target), encoding="utf-8")
+        link = external / name
+        os.symlink(real, link)
+    pointer = os.readlink(link)
+
+    world.apm("install", "-g", "--trust-transitive-mcp", cwd=home)
+    assert link.is_symlink() and os.readlink(link) == pointer, "the link was replaced"
+    assert _KEEP in set(_servers(real, target)), real.read_text(encoding="utf-8")
+
+    world.apm("uninstall", "-g", str(package), cwd=home)
+    assert link.is_symlink() and os.readlink(link) == pointer, "the link was replaced"
+    assert set(_servers(real, target)) == {"mine"}, real.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("variable", sorted(_EXTERNAL_HOMES))
+def test_user_scope_mcp_refuses_an_external_home_link_another_user_owns(
+    tmp_path: Path, apm_binary_path: Path, variable: str
+) -> None:
+    """The external-home allowance carries the owner check: a foreign target is refused."""
+    target, name = _EXTERNAL_HOMES[variable]
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home, user_dir = world.isolated.home, world.isolated.config_root
+    foreign = tmp_path / "external" / "foreign-home"
+    foreign.mkdir(parents=True)
+    (foreign / name).write_text(_seed(target), encoding="utf-8")
+    external = tmp_path / "external" / target
+    os.symlink(foreign, external, target_is_directory=True)
+    world.env[variable] = str(external)
+    world.env["APM_TEST_FOREIGN_OWNED"] = os.pathsep.join({str(foreign), str(foreign.resolve())})
+    package = world.isolated.package_root / "mcp-pkg"
+    _mcp_package(package, [_KEEP])
+    _package_manifest(user_dir, target, package)
+    before = (foreign / name).read_bytes()
+
+    result = world.apm("install", "-g", "--trust-transitive-mcp", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert external.is_symlink() and (foreign / name).read_bytes() == before, text

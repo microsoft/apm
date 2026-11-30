@@ -1567,7 +1567,8 @@ def user_scope_link_policy(user_scope: bool) -> AbstractContextManager[None]:
     their link refusal. Project scope, including a project rooted at HOME,
     keeps refusing every link.
     """
-    from contextlib import nullcontext
+    import os
+    from contextlib import nullcontext, suppress
 
     from apm_cli.utils.path_security import following_user_links
 
@@ -1584,6 +1585,13 @@ def user_scope_link_policy(user_scope: bool) -> AbstractContextManager[None]:
                 scoped = None
         if scoped is not None:
             roots.extend(_user_link_roots(home, scoped))
+            # A linked CODEX_HOME/COPILOT_HOME is followed as configured, by
+            # install and cleanup alike, under the same owner check (#5578).
+            with suppress(PathTraversalError):
+                configured = configured_user_root(profile.name)
+                configured = Path(os.path.normpath(configured)) if configured else None
+                if configured is not None and not home.is_relative_to(configured):
+                    roots.append(configured)
     roots.extend(_user_files_outside_roots())
     return following_user_links(roots)
 

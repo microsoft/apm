@@ -514,3 +514,27 @@ def test_user_scope_uninstall_refuses_a_link_another_user_owns(
     assert result.returncode == 1, text
     assert link.is_symlink() and os.readlink(link) == pointer
     assert _tree(foreign) == owned, text
+
+
+def test_user_scope_never_writes_the_hook_sidecar_through_a_link(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R111: APM's ownership sidecar never goes through a link, even inside ~/.claude."""
+    world, _ = _user_world(tmp_path, apm_binary_path, "claude")
+    home = world.isolated.home
+    keep = home / "dotfiles" / "keep.json"
+    keep.parent.mkdir()
+    keep.write_text('{"mine": true}\n', encoding="utf-8")
+    link = home / ".claude" / "apm-hooks.json"
+    link.parent.mkdir()
+    os.symlink(keep, link)
+    pointer = os.readlink(link)
+    before = _home_state(home)
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert _home_state(home) == before, text
+    assert f"apm-hooks.json -> {pointer}" in text, text
