@@ -81,8 +81,11 @@ def _rt_send(self, request, **kwargs):
                 rc, out = _rt_git(bare, "show", ref + ":" + "/".join(rest[1:]))
                 if rc == 0:
                     resp.status_code = 200
-                    resp._content = _rtjson.dumps({"type": "file", "encoding": "base64",
-                        "content": _rtb64.b64encode(out).decode()}).encode()
+                    if "raw" in (request.headers.get("Accept") or ""):
+                        resp._content = out
+                    else:
+                        resp._content = _rtjson.dumps({"type": "file", "encoding": "base64",
+                            "content": _rtb64.b64encode(out).decode()}).encode()
             elif not rest:
                 resp.status_code = 200
                 resp._content = _rtjson.dumps({"default_branch": "main", "private": False,

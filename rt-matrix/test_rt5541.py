@@ -558,3 +558,31 @@ def test_H28_global_stow_layout(tmp_path, target, root, fname, layout):
     assert refs(p.text(real), "guard.py") == 0, f"stale entry not retired through the user's link ({layout})\n" + p.text(real) + out(cp)
     link = home_root if layout == "dir_link" else home_root / fname
     assert link.is_symlink(), "the user's link was replaced"
+
+
+@pytest.mark.parametrize("target,marker", [
+    ("claude", 123), ("claude", ["x"]), ("claude", {"a": 1}), ("claude", None),
+    ("cursor", 123), ("cursor", ["x"]),
+])
+def test_H29_hookless_package_malformed_marker_survives(tmp_path, target, marker):
+    """A hookless package installs while the config/sidecar carries a NON-string ownership marker:
+    no TypeError, exit 0, and the entry with the malformed marker survives (APM cannot prove it wrote it)."""
+    p = P(tmp_path)
+    entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 /opt/user/keep.py"}]}
+    if target == "claude":
+        (p.proj / ".claude").mkdir()
+        (p.proj / ".claude/settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [entry]}}, indent=2))
+        (p.proj / ".claude/apm-hooks.json").write_text(json.dumps({"PreToolUse": [dict(entry, _apm_source=marker)]}))
+        cfg = p.proj / ".claude/settings.json"
+    else:
+        (p.proj / ".cursor").mkdir()
+        cur = {"command": "python3 /opt/user/keep.py", "_apm_source": marker}
+        (p.proj / ".cursor/hooks.json").write_text(json.dumps({"version": 1, "hooks": {"preToolUse": [cur]}}, indent=2))
+        cfg = p.proj / ".cursor/hooks.json"
+    p.pkg("pkga", None)
+    p.manifest(["../../packages/pkga"], targets=(target,))
+    cp = p.install()
+    o = cp.stdout + cp.stderr
+    assert "TypeError" not in o and "Traceback" not in o, out(cp)
+    assert cp.returncode == 0, out(cp)
+    assert refs(p.text(cfg), "keep.py") == 1, "entry with a malformed marker was deleted\n" + p.text(cfg)
