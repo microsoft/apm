@@ -851,8 +851,12 @@ def _check_r115(world: FileWorld, ctx: AxContext, before, after, result) -> list
     if old == new and len(world.expected.alt) and _names_a_cause(world, result):
         return []  # an obstacle refused first: nothing changed, R93 holds
     problems = []
-    if len(_warn_lines(result, kept)) != 1:
-        problems.append(f"R115: {kept} is not named by exactly one [!]/[x] line")
+    mentions = [line for line in _output(result).splitlines() if kept in line]
+    if len(mentions) != 1 or len(_warn_lines(result, kept)) != 1:
+        problems.append(
+            f"R115a: {kept} must be mentioned exactly once in the whole output, in a "
+            f"[!]/[x] block or its child line; mentions: {[m.strip()[:120] for m in mentions]}"
+        )
     if old.get(f"{prefix}apm.yml") != new.get(f"{prefix}apm.yml"):
         problems.append("R115: apm.yml changed")
     entry_old = _lock_entry(old.get(f"{prefix}{LOCK}"), kept)
