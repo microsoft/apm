@@ -231,6 +231,7 @@ def _drop_servers(isolated: IsolatedApmEnvironment) -> None:
     dump_yaml(manifest, isolated.config_root / "apm.yml")
 
 
+@pytest.mark.promise("P-LAW-links.scope_policy")
 @pytest.mark.skipif(os.name == "nt", reason="Symlinks require Windows privileges")
 def test_claude_profile_install_and_cleanup_write_through_a_linked_config_dir(
     tmp_path: Path,
@@ -260,6 +261,7 @@ def test_claude_profile_install_and_cleanup_write_through_a_linked_config_dir(
     assert alias.name not in lock_path.read_text(encoding="utf-8")
 
 
+@pytest.mark.promise("P-LAW-links.scope_policy")
 @pytest.mark.skipif(os.name == "nt", reason="Symlinks require Windows privileges")
 def test_claude_profile_refuses_a_linked_config_dir_another_user_owns(tmp_path: Path) -> None:
     """R104b (b) / R117: a CLAUDE_CONFIG_DIR alias whose target another user owns is refused."""
@@ -279,6 +281,7 @@ def test_claude_profile_refuses_a_linked_config_dir_another_user_owns(tmp_path: 
     assert lock_path.read_bytes() == lock_before
 
 
+@pytest.mark.promise("P-LAW-links.scope_policy")
 @pytest.mark.skipif(os.name == "nt", reason="Symlinks require Windows privileges")
 @pytest.mark.parametrize("kind", ["dangling", "directory", "loop", "fifo"])
 def test_claude_profile_refuses_an_unusable_config_under_a_linked_config_dir(
