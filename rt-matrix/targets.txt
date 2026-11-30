@@ -1,3 +1,4 @@
 # label  commit-sha  suites
-pr5598-mxb df56300ebf2205d7fcc19a4a4dad482a6a78853b hkmatrixb
-pr5598-87 df56300ebf2205d7fcc19a4a4dad482a6a78853b hk5587u
+d19b847b-b 19b847b4a527c2fb35743f9bfe1b844cf2a60b01 hkmatrixb,hk5590b
+c406ff00-b c406ff000b9239be843d6bfec2eecfc9b7d8d76c hkmatrixb,hk5590b
+v0392-b 7c7f799310c4333c4584c18a09e2c974c465d9a4 hkmatrixb,hk5590b
