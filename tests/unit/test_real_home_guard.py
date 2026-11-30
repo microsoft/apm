@@ -1,0 +1,155 @@
+"""The session guard fails a run that changed the real home's harness directories (#5594).
+
+Each case runs an inner pytest session with the guard pointed at a fake home,
+so the real home of the machine running this suite is never touched.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from tests.utils.real_home_guard import changes, take_snapshot
+
+pytestmark = [
+    pytest.mark.component,
+    pytest.mark.promise("P-LAW-filesystem.open_world_observation", "P-INV-I5"),
+]
+
+_REPO = Path(__file__).resolve().parents[2]
+_SECRET = "SECRET-TOKEN-5594"
+
+
+def _fake_home(tmp_path: Path) -> Path:
+    home = tmp_path / "real-home"
+    (home / ".copilot").mkdir(parents=True)
+    (home / ".copilot" / "mcp-config.json").write_text(
+        f'{{"mcpServers": {{"mine": {{"url": "https://x.example/{_SECRET}"}}}}}}\n',
+        encoding="ascii",
+    )
+    (home / ".claude" / "skills" / "mine").mkdir(parents=True)
+    return home
+
+
+def _run_inner(tmp_path: Path, home: Path, body: str) -> subprocess.CompletedProcess:
+    inner = tmp_path / "inner"
+    inner.mkdir()
+    (inner / "pytest.ini").write_text("[pytest]\n", encoding="ascii")
+    (inner / "conftest.py").write_text(
+        textwrap.dedent(
+            f"""
+            from pathlib import Path
+
+            from tests.utils.real_home_guard import RealHomeGuard
+
+
+            def pytest_configure(config):
+                config.pluginmanager.register(RealHomeGuard(Path({str(home)!r})), "guard")
+            """
+        ),
+        encoding="ascii",
+    )
+    (inner / "test_inner.py").write_text(
+        f"from pathlib import Path\n\nHOME = Path({str(home)!r})\n\n\n{textwrap.dedent(body)}",
+        encoding="ascii",
+    )
+    env = {**os.environ, "PYTHONPATH": str(_REPO)}
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:xdist"],
+        cwd=inner,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+
+def _output(result: subprocess.CompletedProcess) -> str:
+    return result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("body", "named"),
+    [
+        (
+            """
+            def test_leaks():
+                (HOME / ".copilot" / "mcp-config.json").write_text("{}", encoding="ascii")
+            """,
+            "~/.copilot/mcp-config.json (changed)",
+        ),
+        (
+            """
+            def test_leaks():
+                (HOME / ".claude" / "settings.json").write_text("{}", encoding="ascii")
+            """,
+            "~/.claude/settings.json (created)",
+        ),
+        (
+            """
+            def test_leaks():
+                (HOME / ".claude" / "skills" / "leaked").mkdir()
+            """,
+            "~/.claude/skills (changed)",
+        ),
+        (
+            """
+            def test_leaks():
+                (HOME / ".cursor").mkdir()
+            """,
+            "~/.cursor (created)",
+        ),
+    ],
+    ids=["mcp-config-written", "settings-created", "skill-deployed", "harness-dir-created"],
+)
+def test_a_leaking_test_fails_the_session_and_names_the_file(tmp_path, body, named) -> None:
+    home = _fake_home(tmp_path)
+
+    result = _run_inner(tmp_path, home, body)
+
+    assert result.returncode == 1, _output(result)
+    assert "1 passed" in _output(result), _output(result)  # the session, not the test, fails
+    assert named in _output(result), _output(result)
+    assert _SECRET not in _output(result), "the guard printed file contents"
+
+
+def test_reading_the_real_config_does_not_trip_the_guard(tmp_path) -> None:
+    home = _fake_home(tmp_path)
+
+    result = _run_inner(
+        tmp_path,
+        home,
+        """
+        def test_reads():
+            assert (HOME / ".copilot" / "mcp-config.json").read_text(encoding="ascii")
+        """,
+    )
+
+    assert result.returncode == 0, _output(result)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0,
+    reason="POSIX mode bits do not bind root, and Windows has no read-only directories",
+)
+def test_the_guard_never_writes_a_read_only_home(tmp_path) -> None:
+    home = _fake_home(tmp_path)
+    paths = sorted([home, *home.rglob("*")], reverse=True)
+    for path in paths:
+        path.chmod(stat.S_IMODE(path.stat().st_mode) & ~0o222)
+    before = take_snapshot(home, (".copilot", ".claude"))
+    try:
+        result = _run_inner(tmp_path, home, "def test_nothing():\n    pass\n")
+
+        assert result.returncode == 0, _output(result)
+        assert changes(before, take_snapshot(home, (".copilot", ".claude"))) == []
+    finally:
+        for path in reversed(paths):
+            path.chmod(stat.S_IMODE(path.stat().st_mode) | stat.S_IWUSR)
