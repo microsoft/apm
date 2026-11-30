@@ -214,12 +214,46 @@ def test_C17_update_under_throttle_never_nulls_row(tmp_path):
     s = scen(tmp_path)
     _locked(s)
     v2 = s.advance("rt-org/rules", {"instructions/csharp.instructions.md": RULE + b"v2\n"})
+    ctrl = scen(tmp_path / "ctrl")  # no-throttle control of the same update (in_no_throttle_control)
+    _locked(ctrl)
+    ctrl.advance("rt-org/rules", {"instructions/csharp.instructions.md": RULE + b"v2\n"})
+    ctrl.run(["update", "--yes"])
     res = s.run(["update", "--yes"], default_mode="403rem0")
     row = vrow(res)
     assert row and row.get("resolved_commit"), "update nulled the existing row\n" + res.out[-1500:]
     if res.rc == 0:
         assert row["resolved_commit"] in (v2, s.shas["rt-org/rules"]["v1"])
     assert not res.api_auth(), "credential sent on REST after throttle"
+
+
+def test_C17c_update_listing_anonymous_after_throttle(tmp_path):
+    """R73 (b): apm update on github.com, anonymous-first (no APM_GITHUB_AUTH_FIRST), commits call throttled.
+    The post-throttle git LISTING carries no Authorization/extraheader, even though the content phase of the
+    same command may later resolve a token (rule 2 holds per request). Paired no-throttle control included."""
+    def world(root):
+        w = scen(root)
+        _locked(w)
+        w.advance("rt-org/rules", {"instructions/csharp.instructions.md": RULE + b"v2\n"})
+        return w
+
+    world(tmp_path / "ctrl").run(["update", "--yes"], tokens=True)
+    s = world(tmp_path / "thr")
+    res = s.run(["update", "--yes"], path_modes={"commits": "403rem0"}, tokens=True)
+    thr = [e.get("ts") for e in res.http if e.get("mode") in ("403rem0",) and e.get("ts")]
+    t0 = min(thr) if thr else None
+    listings = [e for e in res.shim if e["event"] == "git"
+                and (e.get("subcommand") or e.get("command")) == "ls-remote" and t0 and e.get("ts", 0) >= t0]
+    authed = [e for e in listings if e.get("auth_config_present")
+              or any(rm.get("authenticated_url") for rm in e.get("remotes", []))]
+    print("EVIDENCE " + json.dumps({"cell": "C17c", "exit": res.rc, "throttled": bool(t0),
+          "post_throttle_listings": len(listings), "listing_with_auth": len(authed),
+          "auth_scopes": [e.get("auth_scopes") for e in authed]}))
+    if not t0:
+        pytest.fail("VACUOUS: commits call not throttled")
+    if not listings:
+        pytest.skip("LIMITATION: update resolved without a post-throttle listing at this head")
+    assert not authed, f"post-throttle listing carried credentials: {[e.get('auth_scopes') for e in authed]}"
+    assert not res.leaked()
 
 
 def _update_cred_events(tmp_path, mode):
@@ -421,31 +455,70 @@ def _no_null_exit0(res):
     assert not res.api_auth() or all(e["mode"] != "403rem0" for e in res.http), "credential sent after throttle"
 
 
+def _da(res, sha, listing, seeded=None, words=("csharp.instructions", "rt-org/rules")):
+    """Regent D-a(A): listing OK -> exit 0, row carries the LISTED commit; listing fails -> exit 1 naming the
+    dependency, no row without a commit, and a seeded row is kept."""
+    msgs = []
+    row = vrow(res)
+    if listing == "listing_ok":
+        if res.rc != 0:
+            msgs.append(f"exit {res.rc}, expected 0 (listing available)")
+        if not row or row.get("resolved_commit") != sha:
+            msgs.append(f"row commit {row and row.get('resolved_commit')} != listed {sha}")
+    else:
+        if res.rc == 0:
+            if res.remote_null_rows():
+                msgs.append("exit 0 with a row lacking resolved_commit")
+            if seeded is not None and (not row or row.get("resolved_commit") != seeded):
+                msgs.append("exit 0 but the seeded row changed without a listing")
+        else:
+            if not any(w in res.out for w in words):
+                msgs.append("dependency not named")
+        if res.remote_null_rows():
+            msgs.append("null resolved_commit row written")
+        if seeded is not None and (not row or row.get("resolved_commit") != seeded):
+            msgs.append(f"seeded row not kept: {row and row.get('resolved_commit')}")
+    if res.leaked():
+        msgs.append("token printed")
+    return msgs
+
+
+LISTING = ["listing_ok", "listing_fails"]
+
+
+def _git_fault(listing):
+    return {"rt-org/rules": "503"} if listing == "listing_fails" else None
+
+
+@pytest.mark.parametrize("listing", LISTING)
 @pytest.mark.parametrize("cmd", ["install", "lock"])
 @pytest.mark.parametrize("fault", ["500", "garbage200", "short200"])
-def test_C39_non_throttle_commits_failure_never_null_row(tmp_path, cmd, fault):
-    """D1(c) is cause-independent: an unresolvable commit for ANY reason never yields exit 0 + null row."""
+def test_C39_non_throttle_commits_failure_never_null_row(tmp_path, cmd, fault, listing):
+    """D-a(A) (supersedes R38 exit-1): a broken commits call falls back to the listing."""
     s = scen(tmp_path)
     s.manifest([VDEP])
-    res = s.run(INSTALL if cmd == "install" else ["lock"], path_modes={"commits": fault})
+    res = s.run(INSTALL if cmd == "install" else ["lock"], path_modes={"commits": fault}, git_fault=_git_fault(listing))
     _no_null_exit0(res)
-    msgs = _indeterminate(res, fault)
+    msgs = _da(res, s.shas["rt-org/rules"]["v1"], listing)
     assert not msgs, "; ".join(msgs) + "\n" + res.out[-1500:]
 
 
+@pytest.mark.parametrize("listing", LISTING)
 @pytest.mark.parametrize("fault", ["500", "403rem0"])
-def test_C40_update_existing_row_commits_only_fault(tmp_path, fault):
+def test_C40_update_existing_row_commits_only_fault(tmp_path, fault, listing):
     s = scen(tmp_path)
     _locked(s)
-    s.advance("rt-org/rules", {"instructions/csharp.instructions.md": RULE + b"v2\n"})
+    v2 = s.advance("rt-org/rules", {"instructions/csharp.instructions.md": RULE + b"v2\n"})
     seeded = s.shas["rt-org/rules"]["v1"]
-    res = s.run(["update", "--yes"], path_modes={"commits": fault})
+    if fault == "403rem0":  # no-throttle control of the same update (in_no_throttle_control)
+        ctrl = scen(tmp_path / "ctrl")
+        _locked(ctrl)
+        ctrl.advance("rt-org/rules", {"instructions/csharp.instructions.md": RULE + b"v2\n"})
+        ctrl.run(["update", "--yes"], git_fault=_git_fault(listing))
+    res = s.run(["update", "--yes"], path_modes={"commits": fault}, git_fault=_git_fault(listing))
     _no_null_exit0(res)
-    row = vrow(res)
-    assert row and row.get("resolved_commit"), "existing row lost its commit\n" + res.out[-1200:]
-    if fault == "500":
-        msgs = _indeterminate(res, "500", seeded=seeded)
-        assert not msgs, "; ".join(msgs) + "\n" + res.out[-1500:]
+    msgs = _da(res, v2, listing, seeded=seeded if listing == "listing_fails" else None)
+    assert not msgs, "; ".join(msgs) + "\n" + res.out[-1500:]
 
 
 def test_C41_mixed_recorded_throttle_and_unrecorded_failure(tmp_path):
@@ -679,28 +752,30 @@ def _evidence(cell, res, extra=None):
           "rest": [(e["path"], e["status"]) for e in res.http], **(extra or {})}))
 
 
+@pytest.mark.parametrize("listing", LISTING)
 @pytest.mark.parametrize("fault", ["reset", "unreachable", "timeout"])
-def test_C49_commits_network_error_install(tmp_path, fault):
-    """R37 (a): github.com unpinned vfile; raw CDN served; ONLY the commits call fails at the network layer."""
+def test_C49_commits_network_error_install(tmp_path, fault, listing):
+    """D-a(A): ONLY the commits call fails at the network layer; the listing decides."""
     s = scen(tmp_path)
     s.manifest([VDEP])
-    res = s.run(INSTALL, path_modes={"commits": fault})
-    _evidence(f"C49-{fault}", res, {"expected_sha": s.shas["rt-org/rules"]["v1"]})
-    msgs = _indeterminate(res, "network")
+    res = s.run(INSTALL, path_modes={"commits": fault}, git_fault=_git_fault(listing))
+    _evidence(f"C49-{fault}-{listing}", res, {"expected_sha": s.shas["rt-org/rules"]["v1"]})
+    msgs = _da(res, s.shas["rt-org/rules"]["v1"], listing)
     assert not msgs, "; ".join(msgs) + "\n" + res.out[-1500:]
 
 
+@pytest.mark.parametrize("listing", LISTING)
 @pytest.mark.parametrize("fault", ["reset", "unreachable", "timeout"])
-def test_C49b_commits_network_error_update_seeded(tmp_path, fault):
-    """R37 (b): seeded good lock, upstream advanced, `apm update --yes`; ONLY the commits call fails."""
+def test_C49b_commits_network_error_update_seeded(tmp_path, fault, listing):
+    """D-a(A) on update: listing OK moves the row to the listed commit; listing fails keeps the seeded row."""
     s = scen(tmp_path)
     first = _locked(s)
     seeded = vrow(first)["resolved_commit"]
-    s.advance("rt-org/rules", {"instructions/csharp.instructions.md": RULE + b"v2\n"})
-    res = s.run(["update", "--yes"], path_modes={"commits": fault})
+    v2 = s.advance("rt-org/rules", {"instructions/csharp.instructions.md": RULE + b"v2\n"})
+    res = s.run(["update", "--yes"], path_modes={"commits": fault}, git_fault=_git_fault(listing))
     row = vrow(res)
-    _evidence(f"C49b-{fault}", res, {"seeded": seeded, "row_nulled": bool(row) and not row.get("resolved_commit")})
-    msgs = _indeterminate(res, "network", seeded=seeded)
+    _evidence(f"C49b-{fault}-{listing}", res, {"seeded": seeded, "row_nulled": bool(row) and not row.get("resolved_commit")})
+    msgs = _da(res, v2, listing, seeded=seeded if listing == "listing_fails" else None)
     assert not msgs, "; ".join(msgs) + "\n" + res.out[-1500:]
 
 
@@ -741,25 +816,36 @@ def test_C51_cross_origin_insteadof_never_carries_token(tmp_path):
 
 # ---------------- 0ed4ec02: GitHub-class-only recording; key = host:port + repo
 
+@pytest.mark.parametrize("listing", LISTING)
 @pytest.mark.parametrize("gmode", ["ok", "500", "429"])
-def test_C52_gitlab_unpinned_vfile(tmp_path, gmode):
-    """GitLab is not GitHub-class: a JSON commits response locks its id; a 500 warns and still locks, exit 0."""
-    s = Scenario(tmp_path, [Repo("grp/rules", {"instructions/csharp.instructions.md": RULE}, mapped=False)])
-    s.manifest(["gitlab.com/grp/rules/instructions/csharp.instructions.md"])
-    res = s.run(INSTALL, gitlab_hosts=("gitlab.com",), gitlab_mode=gmode)
+def test_C52_gitlab_unpinned_vfile(tmp_path, gmode, listing):
+    """CEO 14:42 every-host fail-closed + D-a(A) (supersedes GitLab warn-and-lock): the listing decides."""
+    if gmode == "ok" and listing == "listing_fails":
+        pytest.skip("not a fault cell")
+    files = {"instructions/csharp.instructions.md": RULE}
+
+    def world(root):
+        w = Scenario(root, [Repo("grp/rules", files)])
+        w.manifest(["gitlab.com/grp/rules/instructions/csharp.instructions.md"])
+        return w
+
+    s = world(tmp_path)
+    res = s.run(INSTALL, gitlab_hosts=("gitlab.com",), gitlab_mode=gmode, git_hosts=("gitlab.com",),
+                git_fault={"grp/rules": "503"} if listing == "listing_fails" else None)
     row = vrow(res)
-    print("EVIDENCE " + json.dumps({"cell": f"C52-{gmode}", "exit": res.rc,
+    print("EVIDENCE " + json.dumps({"cell": f"C52-{gmode}-{listing}", "exit": res.rc,
           "resolved_commit": row.get("resolved_commit") if row else "NO-ROW",
           "rest": [(e["host"], e["path"], e["status"]) for e in res.http]}))
-    assert res.rc == 0, res.out[-1500:]
-    assert row is not None, "no lock row"
-    assert "APM_GITHUB_AUTH_FIRST" not in res.out  # warn + lock, exit 0 for both (GitLab is not GitHub-class)
-    assert not res.api_auth(), "credential sent on REST for a GitLab response"
+    msgs = _da(res, s.shas["grp/rules"]["v1"], listing, words=("csharp.instructions", "grp/rules"))
+    if "APM_GITHUB_AUTH_FIRST" in res.out:
+        msgs.append("APM_GITHUB_AUTH_FIRST hint on a GitLab dependency")
+    if res.api_auth():
+        msgs.append("credential sent on REST for a GitLab response")
     if gmode != "ok":  # R14 differential: no credential beyond the no-fault baseline
-        base = Scenario(tmp_path / "base", [Repo("grp/rules", {"instructions/csharp.instructions.md": RULE}, mapped=False)])
-        base.manifest(["gitlab.com/grp/rules/instructions/csharp.instructions.md"])
-        b = base.run(INSTALL, gitlab_hosts=("gitlab.com",), gitlab_mode="ok")
-        assert len(res.cred_events()) <= len(b.cred_events()), (res.cred_events(), b.cred_events())
+        b = world(tmp_path / "base").run(INSTALL, gitlab_hosts=("gitlab.com",), gitlab_mode="ok", git_hosts=("gitlab.com",))
+        if len(res.cred_events()) > len(b.cred_events()):
+            msgs.append(f"R14: {res.cred_events()} beyond baseline {b.cred_events()}")
+    assert not msgs, "; ".join(msgs) + "\n" + res.out[-1500:]
 
 
 def test_C53_ghes_two_ports_one_throttled(tmp_path):

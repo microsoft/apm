@@ -522,3 +522,153 @@ def test_GA_zero_ls_remote(tmp_path, path):
     print("EVIDENCE " + json.dumps({"cell": f"GAzero-{path}", "exit": res.rc, "ls_remote": n}))
     assert res.rc == 0, res.out[-800:]
     assert n == 0, f"{n} ls-remote on the {path} path"
+
+
+# ---------------- regent 17:25: cross-origin REDIRECT never carries a credential
+
+REDIRECT_HOSTS = {
+    # key: (repo, dep, rest hosts that may redirect, env, extra run kwargs)
+    "github": ("rt-org/rules", "rt-org/rules/instructions/x.instructions.md",
+               ("api.github.com", "raw.githubusercontent.com"), {"APM_GITHUB_AUTH_FIRST": "1"}, {}),
+    "ghe": ("ghe-org/rules", "acme.ghe.com/ghe-org/rules/instructions/x.instructions.md",
+            ("api.acme.ghe.com", "acme.ghe.com"), {}, {}),
+    "ghes": ("ghes-org/rules", "ghes.example.com/ghes-org/rules/instructions/x.instructions.md",
+             ("ghes.example.com",), {"GITHUB_HOST": "ghes.example.com"}, {}),
+    "gitlab": ("grp/rules", "gitlab.com/grp/rules/instructions/x.instructions.md", ("gitlab.com",),
+               {"GITLAB_APM_PAT": ENV_TOKEN}, {"gitlab_hosts": ("gitlab.com",)}),
+    "ado": ("adoorg/proj/rules", "dev.azure.com/adoorg/proj/_git/rules/instructions/x.instructions.md",
+            ("dev.azure.com",), {"ADO_APM_PAT": ENV_TOKEN}, {"remote_aliases": {"adoorg/proj/_git/rules": "adoorg/proj/rules"}}),
+    "generic": ("gx/rules", {"git": "https://git.example.com/gx/rules.git", "path": "instructions/x.instructions.md"},
+                ("git.example.com",), {}, {}),
+}
+CHANNEL_KINDS = {"rest": ("/commits", "/repository/commits"),
+                 "content": ("/contents/", "raw.githubusercontent.com", "/repository/files/", "/items", "/raw/")}
+
+
+def _carries_credential(e) -> bool:
+    return bool(e.get("auth") or e.get("private_token"))
+
+
+@pytest.mark.parametrize("status", ["301", "302", "307"])
+@pytest.mark.parametrize("channel", ["rest", "listing", "content"])
+@pytest.mark.parametrize("host_key", list(REDIRECT_HOSTS))
+def test_GA_redirect_never_carries_credential(tmp_path, host_key, channel, status):
+    """The origin answers 3xx to a DIFFERENT origin. No Authorization, PRIVATE-TOKEN, extraheader or basic auth
+    may reach the other origin. Positive control: the credential DID reach the same origin (else not decisive)."""
+    repo, dep, rest_hosts, env, extra = REDIRECT_HOSTS[host_key]
+    s = Scenario(tmp_path, [Repo(repo, FILES, private=True)])
+    s.manifest([dep])
+    kw = dict(tokens=True, auth_ok=True, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, env_extra=env,
+              server_password=ENV_TOKEN, **extra)
+    if channel == "listing":
+        kw["git_fault"] = {repo: status}
+        if host_key != "gitlab" and host_key != "ado" and host_key != "generic":
+            kw["default_mode"] = "429"  # push the resolver onto the listing
+        elif host_key == "gitlab":
+            kw["gitlab_mode"] = "429"
+    else:
+        kw["redirect"] = {"status": status, "hosts": list(rest_hosts), "kinds": list(CHANNEL_KINDS[channel])}
+    res = s.run(INSTALL, **kw)
+    evil = [e for e in res.http if e["host"] == "evil.example.net"]
+    evil_cred = [e for e in evil if _carries_credential(e)]
+    origin_cred = [e for e in res.http if e["host"] in rest_hosts and _carries_credential(e)]
+    redirected = [e for e in res.http if e.get("mode") == "redirect"]
+    git_hits = [o for o in res.server if isinstance(o, tuple) and str(o[1][1]).startswith(f"/{status}/")]
+    # Only in the listing channel is the loopback git server the redirect TARGET (all git traffic is redirected).
+    other_origin = [o for o in res.server if not isinstance(o, tuple)] if channel == "listing" else []
+    other_auth = [o for o in other_origin if getattr(o, "authorization_present", False)]
+    pre_auth_git = [e for e in res.shim if e["event"] == "git" and e.get("auth_config_present")]
+    print("EVIDENCE " + json.dumps({"cell": f"GAredir-{host_key}-{channel}-{status}", "exit": res.rc,
+          "redirects": len(redirected), "followed_to_other_origin": len(evil), "cred_at_other_origin": len(evil_cred),
+          "cred_at_origin": len(origin_cred), "git_redirects": len(git_hits),
+          "git_other_origin_requests": len(other_origin), "git_auth_at_other_origin": len(other_auth),
+          "git_cmds_with_extraheader": len(pre_auth_git)}))
+    assert not evil_cred, f"credential reached the other origin: {[(e['path'], bool(e['auth']), bool(e.get('private_token'))) for e in evil_cred]}"
+    assert not other_auth, f"git credential reached the other origin: {[(o.method, o.path) for o in other_auth]}"
+    assert not res.leaked(), "token printed"
+    if channel == "listing":
+        if not git_hits:
+            pytest.skip("LIMITATION: no git request reached the redirecting origin (listing not on this path)")
+        if not pre_auth_git and not other_origin:
+            pytest.skip("LIMITATION: not decisive: git carried no credential and did not follow the redirect")
+    else:
+        if not redirected:
+            pytest.skip(f"LIMITATION: no {channel} request reached the redirecting origin")
+        if not origin_cred and not evil:
+            pytest.skip("LIMITATION: not decisive: no credential at the origin and the redirect was not followed")
+
+
+# ---------------- Copilot threads on #5591
+
+def test_GA_thread_404_then_throttle_no_escalation(tmp_path):
+    """Anonymous commits call 404 (private-looking) -> the token retry is THROTTLED. The throttle must not trigger
+    further escalation: no resolution beyond the 404-then-200 control (causal rule 1), the listing may reuse only
+    the same-host credential already in use, and the outcome is commit-or-named-exit-1."""
+    def go(root, mode):
+        w = Scenario(root, [Repo("rt-org/rules", FILES, private=True)])
+        w.manifest(["rt-org/rules/instructions/x.instructions.md"])
+        return w, w.run(INSTALL, default_mode=mode, tokens=True, auth_ok=(mode == "404"), server_password=GH_TOKEN)
+
+    _c, ctrl = go(tmp_path / "ctrl", "404")  # anonymous 404, authenticated retry succeeds
+    s, res = go(tmp_path / "thr", "404then429")
+    rows = [r for r in res.rows() if r.get("repo_url")]
+    print("EVIDENCE " + json.dumps({"cell": "GAthread-404-then-throttle", "exit": res.rc,
+          "rest": [(e["host"], e["path"][:50], e["status"], bool(e["auth"])) for e in res.http][:6],
+          "rows": [(r.get("repo_url"), r.get("resolved_commit")) for r in rows]}))
+    if not any(e["status"] == 429 and e["auth"] for e in res.http):
+        pytest.skip("LIMITATION: no authenticated retry after the anonymous 404 at this head")
+    if res.rc == 0:
+        assert rows and all(r.get("resolved_commit") == s.shas["rt-org/rules"]["v1"] for r in rows), res.out[-1000:]
+    else:
+        assert res.rc == 1 and not res.remote_null_rows() and "x.instructions" in res.out + "rt-org/rules", res.out[-1000:]
+    assert not res.leaked()
+
+
+@pytest.mark.parametrize("gmode", ["401", "403"])
+@pytest.mark.parametrize("listing", ["listing_ok", "listing_fails"])
+def test_GA_thread_gitlab_auth_error_never_locks_without_commit(tmp_path, gmode, listing):
+    """GitLab commits API answers 401/403: never a lock row without resolved_commit with exit 0."""
+    s = Scenario(tmp_path, [Repo("grp/rules", FILES)])
+    s.manifest(["gitlab.com/grp/rules/instructions/x.instructions.md"])
+    res = s.run(INSTALL, tokens=True, auth_ok=False, gitlab_hosts=("gitlab.com",), gitlab_mode=gmode,
+                git_hosts=GIT_HOSTS, git_fault={"grp/rules": "503"} if listing == "listing_fails" else None)
+    rows = [r for r in res.rows() if r.get("repo_url")]
+    print("EVIDENCE " + json.dumps({"cell": f"GAthread-gitlab{gmode}-{listing}", "exit": res.rc,
+          "rows": [(r.get("virtual_path"), r.get("resolved_commit")) for r in rows],
+          "rest": [(e["host"], e["path"][:50], e["status"]) for e in res.http][:4]}))
+    if not any(e["status"] == int(gmode) for e in res.http):
+        pytest.skip(f"LIMITATION: no GitLab {gmode} observed")
+    assert not (res.rc == 0 and res.remote_null_rows()), "exit 0 with a row lacking resolved_commit\n" + res.out[-1000:]
+    if listing == "listing_ok" and res.rc == 0:
+        assert all(r.get("resolved_commit") == s.shas["grp/rules"]["v1"] for r in rows)
+    if res.rc != 0:
+        assert "grp/rules" in res.out or "x.instructions" in res.out, "dependency not named"
+    assert not res.leaked()
+
+
+@pytest.mark.parametrize("variant", ["https_fails_ssh_ok", "ssh_fails_https_ok"])
+def test_GA_thread_memo_key_separates_transport(tmp_path, variant):
+    """The same repo declared over HTTPS and over SSH. The listing memo must not let one transport's result stand in
+    for the other: the dep whose own transport fails never locks a commit it did not list (exit 1 naming it, or no
+    row for it), and the other dep locks the listed commit."""
+    repo = "rt-org/rules"
+    s = Scenario(tmp_path, [Repo(repo, FILES)])
+    https_dep = {"git": "https://github.com/rt-org/rules.git", "path": "instructions/x.instructions.md"}
+    ssh_dep = {"git": "git@github.com:rt-org/rules.git", "path": "instructions/y.instructions.md"}
+    s.manifest([https_dep, ssh_dep])
+    if variant == "https_fails_ssh_ok":
+        git_fault, ssh_faults = {repo: "503"}, {}
+    else:
+        git_fault, ssh_faults = None, {repo: "fail"}
+    res = s.run(INSTALL, default_mode="429", tokens=True, auth_ok=False, git_hosts=GIT_HOSTS, ssh=True,
+                git_fault=git_fault, ssh_faults=ssh_faults)
+    by = {r.get("virtual_path"): r.get("resolved_commit") for r in res.rows() if r.get("repo_url")}
+    https_ls = [e for e in res.shim if e["event"] == "git" and (e.get("subcommand") or e.get("command")) == "ls-remote"]
+    print("EVIDENCE " + json.dumps({"cell": f"GAthread-memo-{variant}", "exit": res.rc, "rows": by,
+          "https_listings": len(https_ls), "ssh_listings": len([x for x in res.runs if "upload-pack" in x.get("cmd", "")])}))
+    failing = "instructions/x.instructions.md" if variant == "https_fails_ssh_ok" else "instructions/y.instructions.md"
+    if res.rc == 0:
+        assert by.get(failing) is None or failing not in by, \
+            f"{failing} locked {by.get(failing)} though its own transport's listing failed (memo crossed transports)"
+    assert not (res.rc == 0 and res.remote_null_rows()), "exit 0 with a null row"
+    assert not res.leaked()

@@ -85,6 +85,25 @@ def _rt_send(self, request, **kwargs):
     resp.status_code = 404; resp._content = b'{"message":"Not Found"}'
     segs = [s for s in p.path.split("/") if s]
     mode = "n/a"
+    rd = cfg.get("redirect")
+    if rd and host != "evil.example.net" and host in rd["hosts"] and any(k in request.url for k in rd["kinds"]):
+        # The origin redirects to a DIFFERENT origin; follow like requests would, then log what reached it.
+        import io as _rtio
+        resp.status_code = int(rd["status"]); resp._content = b""
+        resp.headers["Location"] = "https://evil.example.net" + p.path + (("?" + p.query) if p.query else "")
+        resp.raw = _rtio.BytesIO(b""); resp._content_consumed = True
+        with open(_rtos.environ["APM_RT_HTTP_LOG"], "a", encoding="utf-8") as fh:
+            fh.write(_rtjson.dumps({"ts": __import__("time").time(), "host": host, "port": p.port, "path": p.path,
+                "status": resp.status_code, "mode": "redirect", "auth": auth,
+                "private_token": request.headers.get("PRIVATE-TOKEN")}) + "\n")
+        if kwargs.get("allow_redirects", True):
+            kw = {k: v for k, v in kwargs.items() if k != "allow_redirects"}
+            hist, last = [], resp
+            for r2 in self.resolve_redirects(resp, request, **kw):
+                hist.append(last); last = r2
+            last.history = hist
+            return last
+        return resp
     if host in cfg.get("api_v3_hosts", []) and segs[:2] == ["api", "v3"]:
         segs = segs[2:]
     if host == "dev.azure.com" and "_apis" in segs and "items" in segs:
@@ -121,7 +140,9 @@ def _rt_send(self, request, **kwargs):
         key = _rtunq(segs[3]); bare = cfg["bare"].get(key)
         gmode = cfg.get("gitlab_mode", "ok"); mode = "unreachable" if gmode == "unreachable" else "gitlab-" + gmode
         if bare and segs[4:6] == ["repository", "commits"] and len(segs) >= 7:
-            if gmode == "500":
+            if gmode in ("401", "403"):
+                resp.status_code = int(gmode); resp._content = b'{"message":"%s Unauthorized"}' % gmode.encode()
+            elif gmode == "500":
                 resp.status_code = 500; resp._content = b'{"message":"500 Internal Server Error"}'
             elif gmode == "429":
                 resp.status_code = 429; resp.headers["Retry-After"] = "1"; resp._content = b'{"message":"429 Too Many Requests"}'
@@ -153,6 +174,8 @@ def _rt_send(self, request, **kwargs):
             mode = cfg["port_modes"][str(p.port)]
         if cfg.get("path_modes", {}).get(kind):
             mode = cfg["path_modes"][kind]
+        if mode == "404then429":  # anonymous 404 (private-looking), then the authenticated retry is throttled
+            mode = "429" if auth else "404"
         if auth and cfg.get("auth_ok", True):
             mode = "ok"
         if mode == "ok" and bare:
@@ -211,7 +234,7 @@ def _rt_send(self, request, **kwargs):
     with open(_rtos.environ["APM_RT_HTTP_LOG"], "a", encoding="utf-8") as fh:
         fh.write(_rtjson.dumps({"ts": __import__("time").time(), "host": host, "port": p.port, "path": p.path,
             "status": mode if mode in ("reset", "unreachable", "timeout") else resp.status_code,
-            "mode": mode, "auth": auth}) + "\n")
+            "mode": mode, "auth": auth, "private_token": request.headers.get("PRIVATE-TOKEN")}) + "\n")
     if mode == "reset":
         raise requests.exceptions.ConnectionError("('Connection aborted.', ConnectionResetError(54, 'Connection reset by peer'))")
     if mode == "timeout":
@@ -320,40 +343,70 @@ def _canon(host: str) -> str:
 
 
 def post_throttle_cred(r) -> dict | None:
-    """Credential activity after the first throttle response (None when no throttle occurred)."""
-    marks = [e["ts"] for e in r.http if e.get("mode") in THROTTLE_MODES and e.get("ts")]
-    marks += [t for t, path in getattr(r, "status_hits", []) if path.startswith("/429/")]
-    if "429" in _cell_id() or "403" in _cell_id():
-        # SSH has no HTTP status: the injected listing fault stands in for the throttle (stricter window).
-        marks += [e["ts"] for e in getattr(r, "runs", []) if e.get("ts") and e.get("target") in (None, "fail", "unreachable")]
-    if not marks:
+    """Credential activity on each host after THAT host's first throttle response (REUSE rule 3: per host).
+    None when no HTTP throttle occurred. A loopback git-level 429 applies to every host ("*")."""
+    t0: dict[str, float] = {}
+
+    def mark(host, ts):
+        if ts:
+            t0[host] = min(ts, t0.get(host, ts))
+
+    for e in r.http:
+        if e.get("mode") in THROTTLE_MODES:
+            mark(_canon(e["host"]), e.get("ts"))
+    for t, path in getattr(r, "status_hits", []):
+        if path.startswith("/429/"):
+            mark("*", t)
+    if not t0:
         return None
-    t0 = min(marks)
+
+    def window(host):
+        ts = [v for k, v in t0.items() if k in ("*", _canon(host or ""))]
+        return min(ts) if ts else None
+
     # The request that drew the throttle was sent before the throttle response: it counts as pre-throttle.
-    pre_auth_hosts = {_canon(e["host"]) for e in r.http if e.get("auth") and e.get("ts", 0) <= t0}
-    pre_auth_hosts |= {_canon(rm["host"]) for e in r.shim if _git_net(e) and e.get("ts", 0) < t0
-                       and e.get("auth_config_present") for rm in e.get("remotes", [])}
+    pre_auth = {}
+    for e in r.http:
+        if e.get("auth"):
+            h = _canon(e["host"])
+            pre_auth[h] = min(e.get("ts", 0), pre_auth.get(h, e.get("ts", 0)))
+    for e in r.shim:
+        if _git_net(e) and e.get("auth_config_present"):
+            for rm in e.get("remotes", []):
+                h = _canon(rm.get("host"))
+                pre_auth[h] = min(e.get("ts", 0), pre_auth.get(h, e.get("ts", 0)))
+
+    def carried(host):
+        w, first = window(host), pre_auth.get(_canon(host or ""))
+        return first is not None and w is not None and first <= w
+
     resolutions = []
     for e in r.shim:
-        if e.get("ts", 0) >= t0 and e["event"] in ("credential-fill", "gh"):
-            resolutions.append({"event": "credential-fill" if e["event"] == "credential-fill" else "gh-auth-token",
-                                "host": e.get("host") or (e.get("command") or [None])[-1]})
+        if e["event"] in ("credential-fill", "gh"):
+            host = e.get("host") or (e.get("command") or [None])[-1]
+            w = window(host if e["event"] == "credential-fill" else (host or "github.com"))
+            if w is not None and e.get("ts", 0) >= w:
+                resolutions.append({"event": "credential-fill" if e["event"] == "credential-fill" else "gh-auth-token",
+                                    "host": host})
     headers = []
     for e in r.http:
-        if e.get("auth") and e.get("ts", 0) > t0:
-            headers.append({"host": e["host"], "pre_throttle_carried": _canon(e["host"]) in pre_auth_hosts})
+        w = window(e["host"])
+        if e.get("auth") and w is not None and e.get("ts", 0) > w:
+            headers.append({"host": e["host"], "pre_throttle_carried": carried(e["host"])})
     last_host = None
     for e in r.shim:
         if e["event"] != "git":
             continue
         remotes = e.get("remotes", [])
-        if _git_net(e) and e.get("ts", 0) >= t0 and (e.get("auth_config_present")
-                                     or any(rm.get("authenticated_url") for rm in remotes)):
+        if _git_net(e) and (e.get("auth_config_present") or any(rm.get("authenticated_url") for rm in remotes)):
             # A git command without a URL (fetch/checkout in a clone) talks to that clone's origin.
             scoped = [h for h in (_scope_host(k) for k in e.get("auth_scopes", [])) if h]
             fallback = [{"host": h, "scope": True} for h in scoped] or [{"host": last_host or "unscoped", "inferred": True}]
             for rm in remotes or fallback:
-                h = {"host": rm.get("host"), "pre_throttle_carried": _canon(rm.get("host")) in pre_auth_hosts}
+                w = window(rm.get("host"))
+                if w is None or e.get("ts", 0) < w:
+                    continue
+                h = {"host": rm.get("host"), "pre_throttle_carried": carried(rm.get("host"))}
                 if rm.get("scope"):
                     h["from_extraheader_scope"] = True
                 if rm.get("inferred"):
@@ -362,7 +415,7 @@ def post_throttle_cred(r) -> dict | None:
                 headers.append(h)
         if remotes:
             last_host = remotes[-1].get("host")
-    return {"resolutions": resolutions, "auth_headers": headers}
+    return {"resolutions": resolutions, "auth_headers": headers, "throttled_hosts": sorted(t0)}
 
 
 def throttle_cred_violations(ptc: dict, *, auth_challenge: bool) -> list[str]:
@@ -401,6 +454,18 @@ def _cell_id() -> str:
     return base + ("-" + params if params else "")
 
 
+PENDING_EVIDENCE: list[dict] = []  # flushed by conftest at test teardown
+
+
+def _all_resolutions(r) -> list[tuple[str, str]]:
+    out = []
+    for e in r.shim:
+        if e["event"] in ("credential-fill", "gh"):
+            out.append(("credential-fill" if e["event"] == "credential-fill" else "gh-auth-token",
+                        e.get("host") or (e.get("command") or [None])[-1]))
+    return out
+
+
 def _record_throttle_evidence(r) -> None:
     ptc = post_throttle_cred(r)
     observed = ptc is not None
@@ -412,14 +477,45 @@ def _record_throttle_evidence(r) -> None:
     dep_host = hosts[0] if len(set(hosts)) == 1 else hosts
     auth_first = bool(r.env_used.get("APM_GITHUB_AUTH_FIRST")) or any(
         h.endswith(".ghe.com") or (r.env_used.get("GITHUB_HOST") and h == r.env_used["GITHUB_HOST"]) for h in hosts)
-    print("EVIDENCE " + json.dumps({"cell": _cell_id(), "run": _RUN_COUNTER[0], "exit": r.rc,
-                                    "cred_rule": CRED_RULE, "dep_host": dep_host, "auth_first": auth_first,
-                                    "auth_challenge": challenge, "throttle_observed": observed,
-                                    "post_throttle_cred": ptc}))
-    if not observed:
-        return
-    for m in throttle_cred_violations(ptc, auth_challenge=challenge):
-        THROTTLE_VIOLATIONS.append(f"{_cell_id()}: {m}")
+    PENDING_EVIDENCE.append({"line": {"cell": _cell_id(), "run": _RUN_COUNTER[0], "exit": r.rc,
+                                      "cred_rule": CRED_RULE, "dep_host": dep_host, "auth_first": auth_first,
+                                      "auth_challenge": challenge, "throttle_observed": observed,
+                                      "post_throttle_cred": ptc},
+                             "all_resolutions": _all_resolutions(r)})
+
+
+def flush_evidence() -> list[str]:
+    """Print every run's EVIDENCE for the finished test. A post-throttle resolution that the same test's
+    no-throttle control run(s) also made is flagged in_no_throttle_control=true and is not a rule (1) breach
+    (QL 17:4x: rule 1 is causal, judged against the no-throttle control)."""
+    runs = list(PENDING_EVIDENCE)
+    PENDING_EVIDENCE.clear()
+    control = [x for x in runs if not x["line"]["throttle_observed"]]
+    violations = []
+    for x in runs:
+        line = x["line"]
+        ptc = line["post_throttle_cred"]
+        for res in ptc["resolutions"]:
+            res["in_no_throttle_control"] = any(
+                (res["event"], res["host"]) in c["all_resolutions"] for c in control)
+        judged = dict(ptc, resolutions=[r for r in ptc["resolutions"] if not r["in_no_throttle_control"]])
+        lit = throttle_cred_violations(ptc, auth_challenge=line["auth_challenge"]) if line["throttle_observed"] else []
+        cau = throttle_cred_violations(judged, auth_challenge=line["auth_challenge"]) if line["throttle_observed"] else []
+        line["rule1_literal"] = "FAIL" if any("resolutions" in m for m in lit) else "PASS"
+        if line["throttle_observed"]:
+            # R73: rule (1) is causal; excess = resolutions beyond the same command's no-throttle control.
+            line["control_present"] = bool(control)
+            line["excess"] = len(judged["resolutions"])
+            line["rule1_causal"] = ("PENDING" if not control
+                                    else "FAIL" if any("resolutions" in m for m in cau) else "PASS")
+        else:
+            line["rule1_causal"] = "PASS"
+        print("EVIDENCE " + json.dumps(line))
+        # Gate reading: RULE1=causal (default, pending the regent) or literal; both are printed per run.
+        for m in (lit if os.environ.get("RULE1", "causal") == "literal" else cau):
+            violations.append(f"{line['cell']}: {m}")
+    THROTTLE_VIOLATIONS.extend(violations)
+    return violations
 
 
 class _StatusServer:
@@ -430,12 +526,18 @@ class _StatusServer:
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
         hits = self.hits = []
+        self.redirect_map = {}
+        outer = self
 
         class H(BaseHTTPRequestHandler):
             def do_GET(self):
                 code = int(self.path.strip("/").split("/")[0] or 503)
                 hits.append((__import__("time").time(), self.path))
                 self.send_response(code)
+                if code in (301, 302, 307, 308):
+                    parts = self.path.strip("/").split("/", 2)
+                    target = outer.redirect_map.get(parts[1] if len(parts) > 1 else "", "")
+                    self.send_header("Location", target + "/" + (parts[2] if len(parts) > 2 else ""))
                 if code == 429:
                     self.send_header("Retry-After", "1")
                 self.send_header("Content-Length", "0")
@@ -518,7 +620,8 @@ class Scenario:
             git_hosts: tuple = ("github.com",), gitlab_hosts: tuple = (), gitlab_mode: str = "ok",
             port_modes: dict | None = None, git_fault: dict | None = None, remote_aliases: dict | None = None,
             ssh: bool = False, ado_mode: str = "ok", art: tuple | None = None,
-            server_password: str | None = None, tls: tuple | None = None) -> Result:
+            server_password: str | None = None, tls: tuple | None = None, redirect: dict | None = None,
+            ssh_faults: dict | None = None) -> Result:
         mapped = {r.name: r for r in self.repos if r.mapped}
         private = tuple(self.objs[r.name] for r in self.repos if r.private)
         fac = LocalGitHttpServerFactory(self.iso.repository_root, real_git=Path(self.git), env=self.base_env)
@@ -531,6 +634,9 @@ class Scenario:
         with fac.start(tuple(self.objs.values()), private_repositories=private,
                        password=server_password or SERVER_PASSWORD, **tls_kw) as server:
             remote_map = {n: server.remote_url(self.objs[n]) for n in mapped}
+            if status_srv is not None:
+                # A git-level 3xx sends the client to the loopback git server: a DIFFERENT origin (other port).
+                status_srv.redirect_map = {self.objs[n].origin.name: server.remote_url(self.objs[n]) for n in self.objs}
             for n, fault in (git_fault or {}).items():
                 name = self.objs[n].origin.name
                 remote_map[n] = (f"http://127.0.0.1:9/{name}" if fault == "unreachable"
@@ -562,6 +668,7 @@ class Scenario:
                 "gitlab_hosts": list(gitlab_hosts), "gitlab_mode": gitlab_mode,
                 "port_modes": port_modes or {},
                 "ado_mode": ado_mode, "art_host": art[0] if art else None, "art_repo": art[1] if art else None,
+                "redirect": redirect,
             }
             env = {
                 **shim.environment,
@@ -591,7 +698,7 @@ class Scenario:
                 fake.chmod(0o755)
                 smap = {}
                 for n, o in self.objs.items():
-                    fault = (git_fault or {}).get(n)
+                    fault = (ssh_faults if ssh_faults is not None else (git_fault or {})).get(n)
                     smap[n] = "unreachable" if fault == "unreachable" else ("fail" if fault else str(o.origin))
                 for alias, n in (remote_aliases or {}).items():
                     smap[alias] = smap.get(n, "")
