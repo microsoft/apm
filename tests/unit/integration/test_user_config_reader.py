@@ -62,3 +62,24 @@ def test_toml_error_names_the_file_and_position() -> None:
     message = str(caught.value)
     assert "Refusing to change .codex/config.toml: it is not valid TOML (line 2" in message
     assert " at line " not in message
+
+
+def test_read_only_mcp_view_names_an_unparseable_config_once(tmp_path: Path) -> None:
+    """A read-only MCP view reads a broken config as empty, named once per run."""
+    from unittest.mock import patch
+
+    from apm_cli.adapters.client.cursor import CursorClientAdapter
+
+    config = tmp_path / ".cursor" / "mcp.json"
+    config.parent.mkdir()
+    config.write_text('{\n  "mcpServers": {},\n}\n', encoding="utf-8")
+    adapter = CursorClientAdapter(project_root=tmp_path)
+
+    with patch("apm_cli.core.null_logger._rich_warning") as warn:
+        assert adapter.get_current_config() == {}
+        assert adapter.get_current_config() == {}
+
+    warn.assert_called_once()
+    message = warn.call_args.args[0]
+    assert message.startswith("Refusing to change .cursor/mcp.json: it is not valid JSON (line 3")
+    assert config.read_text(encoding="utf-8") == '{\n  "mcpServers": {},\n}\n'
