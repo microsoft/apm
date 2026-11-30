@@ -130,6 +130,17 @@ def _token_hosts_ok(world, alias: str) -> None:
     assert world.services.proxy.hosts_receiving(TOKEN) <= {git_host, api_host}
 
 
+def _assert_throttled(world, alias: str, status: int) -> None:
+    """The commits API APM called was the scripted one, so no cell passes vacuously."""
+    _git, api_host, prefix = HOSTS[alias]
+    hits = [
+        e
+        for e in world.services.egress_log()
+        if e["host"] == api_host and e["path"].startswith(prefix) and e["status"] == status
+    ]
+    assert hits, [(e["host"], e["path"], e["status"]) for e in world.services.egress_log()]
+
+
 def _install(world):
     return driver.run(world, "install --target copilot")
 
@@ -154,6 +165,7 @@ def test_enterprise_throttle_locks_the_commit_through_ls_remote(
     result = _install(world)
 
     assert result.returncode == 0, _out(result)
+    _assert_throttled(world, alias, throttle[0])
     row = _row(world)
     assert row is not None and row.get("resolved_commit") == repo.head, row
     assert not _null_rows(world)
@@ -178,6 +190,7 @@ def test_enterprise_throttle_and_failed_ls_remote_fail_naming_the_dependency(
     result = _install(world)
 
     assert result.returncode == 1, _out(result)
+    _assert_throttled(world, alias, throttle[0])
     assert SLUG in _out(result) or "csharp.instructions.md" in _out(result)
     assert "APM_GITHUB_AUTH_FIRST" not in _out(result)
     assert not _null_rows(world)
@@ -185,25 +198,34 @@ def test_enterprise_throttle_and_failed_ls_remote_fail_naming_the_dependency(
 
 
 @pytest.mark.parametrize("alias", HOSTS)
-def test_enterprise_update_under_throttle_moves_or_keeps_the_good_row(
+def test_enterprise_update_keeps_the_good_row_until_the_listing_recovers(
     lifecycle_world, alias
 ) -> None:
-    """Update: ls-remote moves a good row to the new commit; without it exit 1 keeps the bytes."""
+    """Update resolves through ``git ls-remote`` and never calls the commits API.
+
+    A failed listing exits 1 and keeps the lock bytes; a recovered one moves the
+    good row to the new commit. No row is ever written without its commit.
+    """
     world = lifecycle_world
     repo = _Repo(world)
     _project(world, alias)
     assert _install(world).returncode == 0
     lock = (world.project / "apm.lock.yaml").read_bytes()
     repo.advance()
-    _throttle(world, alias, *THROTTLES["429"])
+    world.services.reset()
     _break_ls_remote(world, alias)
 
     failed = driver.run(world, "install --update --target copilot")
 
     assert failed.returncode == 1, _out(failed)
     assert (world.project / "apm.lock.yaml").read_bytes() == lock
+    _git, api_host, prefix = HOSTS[alias]
+    assert not [
+        e
+        for e in world.services.egress_log()
+        if e["host"] == api_host and e["path"].startswith(prefix)
+    ], "update must not depend on the commits API"
     world.services.reset()
-    _throttle(world, alias, *THROTTLES["403-remaining-0"])
 
     moved = driver.run(world, "install --update --target copilot")
 
