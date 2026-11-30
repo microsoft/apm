@@ -171,7 +171,41 @@ def other_scope_owner(target, json_path: Path, *, user_scope: bool) -> SharedSco
     other_config = _other_scope_config(target, json_path, user_scope=user_scope)
     if other_config is None or not _same_file(json_path, other_config):
         return NO_SHARED_OWNER
-    return _lockfile_owner(_other_scope_root(user_scope=user_scope))
+    root = _other_scope_root(user_scope=user_scope)
+    if not _declares_target(root, getattr(target, "name", "")):
+        return NO_SHARED_OWNER  # the other scope deploys nothing to this target
+    return _lockfile_owner(root)
+
+
+def _declares_target(manifest_root: Path, name: str) -> bool:
+    """Whether the other scope may deploy to *name*: false only for an explicit list without it."""
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.utils.yaml_io import load_yaml
+
+    try:
+        data = load_yaml(manifest_file(manifest_root))
+    except Exception:
+        return True
+    declared = data.get("targets") if isinstance(data, dict) else None
+    if not isinstance(declared, list) or not all(isinstance(item, str) for item in declared):
+        return True  # auto-detected or unreadable targets: protect conservatively
+    return name in declared or "all" in declared
+
+
+def retirable_markers(target, json_path: Path, markers: frozenset[str]) -> frozenset[str] | None:
+    """*markers* a package-scoped retirement may remove from *json_path* (#5595).
+
+    Markers the other scope sharing the config still owns stay. ``None`` when
+    that scope's lockfile is unreadable: the retirement refuses.
+    """
+    from apm_cli.integration.hook_ownership import LocalBundleMarkers, target_user_scope
+
+    shared = other_scope_owner(target, json_path, user_scope=target_user_scope(target))
+    if shared.unreadable is not None:
+        return None
+    if isinstance(markers, LocalBundleMarkers) or not shared.markers:
+        return markers  # a local bundle is never another scope's dependency
+    return frozenset(marker for marker in markers if marker not in shared.markers)
 
 
 def unreadable_shared_lockfiles(project_root: Path, *, user_scope: bool) -> list[tuple[Path, Path]]:

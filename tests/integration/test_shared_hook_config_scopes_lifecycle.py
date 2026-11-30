@@ -306,3 +306,49 @@ def test_user_uninstall_keeps_the_home_projects_own_hooks(
     assert own(sidecar["PreToolUse"]) == owned, "the project's own ownership row was removed"
     assert shared.entries("pkgb") == []
     assert shared.scope_state(user=False) == project_before
+
+
+def test_dropping_a_package_both_scopes_declare_keeps_the_other_scopes_hook(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """pkga leaves the HOME manifest but -g still declares it: install keeps -g's entry (#5599)."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared._manifest(shared.user_dir, "user", shared.pkga)
+    shared.install("project-first")
+    entries, owned = shared.entries("pkga"), shared.owned("pkga")
+    scripts = sorted(p for p in shared.home.joinpath(".claude").rglob("pkga.sh") if p.is_file())
+    assert entries and owned and scripts
+    user_before = shared.scope_state(user=True)
+
+    shared.drop_from_manifest(user=False)
+    shared.apm("install")
+
+    assert shared.entries("pkga") == entries, "the -g scope's hook entry was retired"
+    assert shared.owned("pkga") == owned, "the -g scope's ownership row was retired"
+    assert all(p.is_file() for p in scripts), "a script the -g scope records was deleted"
+    assert shared.scope_state(user=True) == user_before
+
+
+def test_other_scope_targeting_elsewhere_protects_nothing_here(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """-g declares pkga for codex only: a HOME uninstall of pkga retires its Claude entry."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    dump_yaml(
+        {
+            "name": "user",
+            "version": "1.0.0",
+            "targets": ["codex"],
+            "dependencies": {"apm": [str(shared.pkga)]},
+            "executables": {"allow": {str(shared.pkga): {"hooks": True}}},
+        },
+        shared.user_dir / "apm.yml",
+    )
+    shared.install("project-first")
+    assert shared.entries("pkga"), "pkga's Claude entry was not deployed"
+    user_before = shared.scope_state(user=True)
+
+    shared.apm("uninstall", str(shared.pkga))
+
+    assert shared.entries("pkga") == [] and shared.owned("pkga") == []
+    assert shared.scope_state(user=True) == user_before

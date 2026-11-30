@@ -98,6 +98,7 @@ from apm_cli.integration.hook_shared_scope import (
     SharedScopeOwner,
     drop_other_scope_files,
     other_scope_owner,
+    retirable_markers,
 )
 from apm_cli.integration.hook_source_selection import (
     HookSourceSelection,
@@ -1766,17 +1767,22 @@ class HookIntegrator(BaseIntegrator):
             target_dir = project_root / target.root_dir
             json_path = target_dir / config.config_filename
             errors_before, existed = stats["errors"], json_path.exists()
-            self._clean_apm_source_from_json(
-                json_path,
-                source_markers,
-                stats,
-                container=config.event_container_key,
-                sidecar_path=json_path.parent / _APM_HOOKS_SIDECAR,
-                dry_run=dry_run,
-                defaults=config.top_level_defaults,
-                root=hook_cleanup_root(target, project_root),
-                user_scope=target_user_scope(target),
-            )
+            # The other scope sharing this config keeps what it owns (#5595).
+            markers = retirable_markers(target, json_path, source_markers)
+            if markers is None:
+                stats["errors"] += 1
+            elif markers:
+                self._clean_apm_source_from_json(
+                    json_path,
+                    markers,
+                    stats,
+                    container=config.event_container_key,
+                    sidecar_path=json_path.parent / _APM_HOOKS_SIDECAR,
+                    dry_run=dry_run,
+                    defaults=config.top_level_defaults,
+                    root=hook_cleanup_root(target, project_root),
+                    user_scope=target_user_scope(target),
+                )
             if existed and not dry_run and not json_path.exists():
                 stats["deleted_paths"].append(portable_relpath(json_path, project_root))
             if stats["errors"] != errors_before:
