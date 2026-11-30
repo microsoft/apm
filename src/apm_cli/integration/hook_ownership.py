@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 from collections import Counter, deque
 from collections.abc import Callable
@@ -45,21 +46,19 @@ def read_hook_object(path: Path, *, regular_only: bool = False) -> dict[str, Any
 
 
 def read_cleanup_hook_configs(
-    json_path: Path, sidecar_path: Path, root: Path | None
+    json_path: Path, sidecar_path: Path | None, root: Path | None
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Read a merged hook config and its sidecar for cleanup, as merge reads them (#5541).
 
-    Neither file is read through a link or as a non-regular file, and no
-    directory below *root* may be a link: ``OSError`` reports the refusal, so
-    the caller keeps the file and names it instead of rewriting it.
+    Cleanup applies the same link policy as merge: no directory below *root*
+    holding the files may be a link (one verdict for both files), and neither
+    file is read through a final-component link or as a non-regular file.
+    ``OSError`` reports a refusal, so the caller keeps and names the file.
     """
-    for path in (json_path, sidecar_path):
-        if root is not None and has_symlink_component(root, path):
-            raise OSError(f"refusing to clean hooks through a linked path: {path.name}")
-    return (
-        read_hook_object(json_path, regular_only=True),
-        read_hook_object(sidecar_path, regular_only=True),
-    )
+    if root is not None and has_symlink_component(root, json_path.parent):
+        raise OSError(errno.ELOOP, "refusing a linked hook config directory", str(json_path))
+    sidecar = read_hook_object(sidecar_path, regular_only=True) if sidecar_path else {}
+    return read_hook_object(json_path, regular_only=True), sidecar
 
 
 def require_hook_event_lists(

@@ -2057,14 +2057,13 @@ class HookIntegrator(BaseIntegrator):
         empty event arrays and the *container* key itself.  *container*
         defaults to ``"hooks"``; Antigravity passes ``"apm"`` (its reserved
         hook-name container) so sibling user hook-names are left intact.
-        The cleaned file replaces *json_path* atomically, so a linked config
-        path becomes a regular file and the link's target is not written.
+        Cleanup applies the same link policy as merge: a linked or special
+        config or sidecar is never read or written; it is kept and counted.
         """
         if not json_path.exists():
             return
         try:
-            with open(json_path, encoding="utf-8") as f:
-                data = json.load(f)
+            data, sidecar_data = read_cleanup_hook_configs(json_path, sidecar_path, root)
 
             if container not in data:
                 if sidecar_path is not None and sidecar_path.exists():
@@ -2073,10 +2072,7 @@ class HookIntegrator(BaseIntegrator):
 
             had_sidecar = sidecar_path is not None and sidecar_path.exists()
             if had_sidecar:
-                with open(sidecar_path, encoding="utf-8") as f:
-                    sidecar_data = json.load(f)
-                if isinstance(sidecar_data, dict):
-                    _reinject_apm_source_from_sidecar(data[container], sidecar_data)
+                _reinject_apm_source_from_sidecar(data[container], sidecar_data)
 
             # Local-bundle hooks are not dependency-owned; keep them (#3700).
             modified = drop_dependency_owned_entries(data[container])
@@ -2094,6 +2090,6 @@ class HookIntegrator(BaseIntegrator):
                 write_hook_sidecar(sidecar_path, kept)
             elif had_sidecar:
                 remove_hook_sidecar(sidecar_path)
-        except (json.JSONDecodeError, OSError):
+        except (ValueError, OSError, TypeError):
             stats["errors"] += 1
             stats.setdefault("failed_paths", []).append(json_path.as_posix())

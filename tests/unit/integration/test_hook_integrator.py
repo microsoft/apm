@@ -1724,7 +1724,7 @@ class TestSyncIntegration:
         assert not settings_path.exists()
 
     def test_cleanup_never_deletes_below_a_symlinked_ancestor(self, tmp_path):
-        """A nested hook file under a symlinked ancestor of the root is rewritten, not deleted."""
+        """A hook file under a symlinked ancestor below the root is kept, never written (#5541)."""
         outside = tmp_path / "outside"
         (outside / "windsurf").mkdir(parents=True)
         hooks_path = outside / "windsurf" / "hooks.json"
@@ -1736,14 +1736,17 @@ class TestSyncIntegration:
         (root / ".codeium").symlink_to(outside, target_is_directory=True)
         stats = {"files_removed": 0, "errors": 0}
 
+        before = hooks_path.read_bytes()
+
         HookIntegrator._clean_apm_entries_from_json(
             root / ".codeium" / "windsurf" / "hooks.json", stats, root=root
         )
 
-        assert json.loads(hooks_path.read_text()) == {}
+        assert hooks_path.read_bytes() == before
+        assert stats["errors"] == 1
 
     def test_sync_never_deletes_through_a_symlinked_target_dir(self, temp_project, tmp_path):
-        """An emptied settings.json behind a symlinked .claude is rewritten, not deleted."""
+        """A settings.json behind a symlinked .claude is kept, never written (#5541)."""
         outside = tmp_path / "outside-claude"
         outside.mkdir()
         settings_path = outside / "settings.json"
@@ -1751,11 +1754,12 @@ class TestSyncIntegration:
             json.dumps({"hooks": {"Stop": [{"_apm_source": "test", "hooks": []}]}})
         )
         (temp_project / ".claude").symlink_to(outside, target_is_directory=True)
+        before = settings_path.read_bytes()
 
-        HookIntegrator().sync_integration(None, temp_project)
+        stats = HookIntegrator().sync_integration(None, temp_project)
 
-        assert settings_path.is_file()
-        assert "hooks" not in json.loads(settings_path.read_text())
+        assert settings_path.read_bytes() == before
+        assert stats["errors"] >= 1
 
     @pytest.mark.parametrize(
         "user_keys",
