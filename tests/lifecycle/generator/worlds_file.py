@@ -145,20 +145,19 @@ _PROV_OUTCOMES: Mapping[tuple[str, str, bool], tuple[int, str, str]] = {
 SIDECAR_PROVS = frozenset({"sidecar-missing", "corrupt"})
 
 
-def _sidecar_expect(cell: Mapping[str, str], phase: str) -> Expected | None:
-    """R133: naming is required only with evidence; R132: evidence => one [!], exit != 0.
+def _sidecar_expect(cell: Mapping[str, str]) -> Expected | None:
+    """R133 + R132r-a: exit 0 either way; the config file is named only with evidence.
 
     A corrupt sidecar is evidence. A missing sidecar is evidence only while the
     lock claims hook deployment to that config file, which the check reads from
-    the before snapshot: either outcome is ruled, and the check enforces the
-    one the evidence selects.
+    the before snapshot. Evidence => exactly one [!] naming the config file
+    (R132r-a, the shipped v0.39.2 behaviour); no evidence => silent (R133).
     """
     if cell["PROV"] not in SIDECAR_PROVS or not merged_config(cell["TGT"]):
         return None
-    named = _refused(phase, "sidecar-evidence-config-named-once", "R132")
     if cell["PROV"] == "corrupt":
-        return named
-    return Expected(None, 0, "sidecar-missing-silent-preservation", ruling="R133", alt=(named,))
+        return Expected(None, 0, "sidecar-corrupt-config-named-once", ruling="R132r-a")
+    return Expected(None, 0, "sidecar-missing-named-iff-lock-claim", ruling="R133")
 
 
 def _kept_file_update(cell: Mapping[str, str]) -> bool:
@@ -185,7 +184,7 @@ def _prov_expect(cell: Mapping[str, str]) -> Expected:
     if family == "uninstall" and prov == "none":
         klass = "none"
     drop = family == "write" and cell["PHASE"] == "cleanup"
-    sidecar = _sidecar_expect(cell, "cleanup" if family == "uninstall" or drop else "integrate")
+    sidecar = _sidecar_expect(cell)
     if sidecar is not None:
         return sidecar
     code, verdict, ruling = _PROV_OUTCOMES[(family, klass, drop)]
@@ -240,7 +239,7 @@ def _cache_expect(phase: str) -> Expected:
 def expect(cell: Mapping[str, str]) -> Expected:
     """The ruled outcome of one AX row's file part."""
     base = _prov_expect(cell)
-    if base.ruling in ("R132", "R133"):
+    if base.ruling in ("R132r-a", "R133"):
         # The sidecar ruling decides the hook outcome; an obstacle that refuses
         # first (link, special, read-only, cache) is an alternative.
         shadow = _expect_over(cell, Expected(None, 0, "sidecar-shadow", ruling=base.ruling))
@@ -885,9 +884,13 @@ def _check_hook_state(world: FileWorld, ctx: AxContext, result) -> list[str]:
         return [f"R106-6(v): compile changed hook state {changed}"] if changed else []
     text = _hook_text(world)
     if _sidecar_row(world):
-        # R133/R132 judge exit and naming (_check_r133); here only the kept entry.
-        if result.returncode == 0 and text is not None and MARK not in text:
-            problems.append("R133: the unprovable entry was removed")
+        # R133/R132r-a judge exit and naming (_check_r133); here R93 on APM's entry
+        # and the user's content: nothing is lost.
+        if result.returncode == 0 and text is not None:
+            if MARK not in text:
+                problems.append("R133: the unprovable entry was removed")
+            if world.user_token is not None and world.user_token not in text:
+                problems.append(f"user content lost ({world.user_token})")
         return problems
     if result.returncode != 0:
         refused = cell["OP"] == "uninstall" and cell["PROV"] in UNPROVABLE
@@ -993,7 +996,7 @@ def _lock_claims(raw: bytes | None, name: str) -> bool:
 
 
 def _check_r133(world: FileWorld, ctx: AxContext, before, result) -> list[str]:
-    """R133 (standing): name a kept hook entry only with evidence; R132 on evidence."""
+    """R133 + R132r-a (standing): exit 0; name the config file once iff there is evidence."""
     if not _sidecar_row(world) or _network_failed_first(world, result):
         return []
     out = _output(result)
@@ -1009,23 +1012,20 @@ def _check_r133(world: FileWorld, ctx: AxContext, before, result) -> list[str]:
     root, prefix = _state_root(world, ctx)
     claimed = _lock_claims(before[root].get(f"{prefix}{LOCK}"), name)
     corrupt = world.cell["PROV"] == "corrupt"
-    if corrupt or claimed:
-        why = "the sidecar is corrupt" if corrupt else f"the lock claims hook deployment to {name}"
-        problems = []
-        if result.returncode == 0:
-            problems.append(f"R132: {why}; expected a non-zero exit, got 0")
-        named = _warn_lines(result, name)
-        if len(named) != 1:
-            problems.append(
-                f"R132: {why}; {name} must be named by exactly one [!] line, "
-                f"found {[line.strip()[:120] for line in named]}"
-            )
-        return problems
     if result.returncode != 0:
         return [
-            f"R133: sidecar missing and no lock claim on {name}: silent preservation "
-            f"(exit 0) expected, got exit {result.returncode}"
+            f"R132r-a/R133: provenance lost with the sidecar of {name}: exit 0 expected "
+            f"(named once with evidence, silent without), got exit {result.returncode}"
         ]
+    if corrupt or claimed:
+        why = "the sidecar is corrupt" if corrupt else f"the lock claims hook deployment to {name}"
+        named = _warn_lines(result, name)
+        if len(named) != 1:
+            return [
+                f"R132r-a: {why}; {name} must be named by exactly one [!] diagnostic "
+                f"(children counted), found {[line.strip()[:120] for line in named]}"
+            ]
+        return []
     return []
 
 
