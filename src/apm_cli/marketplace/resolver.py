@@ -652,8 +652,8 @@ def _source_subdirectory(source: dict, source_type: str, plugin_name: str | None
     legacy (#5635). ``url`` sources carry the subdirectory in ``path``, as
     ``apm pack`` emits for the Copilot marketplace (#5582); the other types
     read ``subdir`` first, then ``path``. An absent, null or empty value names
-    the repository root. Any other value that is not a string (``0``,
-    ``false``, ``[]``, ``{}``), a control character, or a dot or traversal
+    the repository root. A blank string, any other value that is not a
+    string (``0``, ``false``, ``[]``, ``{}``), a control character, or a dot or traversal
     segment (also percent-encoded) is refused, so a malformed entry never
     installs the repository root. Empty segments collapse (``a//b`` is
     ``a/b``), so one subdirectory has exactly one lock key and a path that
@@ -674,6 +674,11 @@ def _source_subdirectory(source: dict, source_type: str, plugin_name: str | None
             raise ValueError(
                 f"{owner} {source_type} source: '{key}' must be a non-empty string, "
                 f"got {type(raw).__name__} {raw!r}"
+            )
+        if not raw.strip():
+            raise ValueError(
+                f"{owner} {source_type} source: '{key}' must be a non-empty string, "
+                f"got blank {raw!r}"
             )
         if any(ord(char) < 0x20 or ord(char) == 0x7F for char in raw):
             raise ValueError(f"{owner} {source_type} source path {raw!r}: control character")

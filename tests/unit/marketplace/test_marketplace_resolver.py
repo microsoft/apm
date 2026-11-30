@@ -2600,7 +2600,7 @@ class TestOneRemoteSourcePathValidator:
     """#5635: one validator refuses malformed remote source paths on every route."""
 
     SHA = "0123456789abcdef0123456789abcdef01234567"
-    FALSY: ClassVar[list] = [0, False, [], {}]
+    FALSY: ClassVar[list] = [0, False, [], {}, "   "]
     LEGACY: ClassVar[dict] = {
         "github": {"source": "github", "repo": "acme/mono"},
         "git-subdir": {"source": "git-subdir", "repo": "acme/mono"},

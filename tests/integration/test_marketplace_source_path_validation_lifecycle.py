@@ -55,6 +55,8 @@ REFUSED = {
     "packed-github-zero": {"source": "github", "repo": _PACKED_REPO, "path": 0},
     "packed-url-empty-list": {"source": "url", "url": remote_url("market"), "path": []},
     "packed-gitlab-false": {"source": "gitlab", "repo": _PACKED_REPO, "subdir": False},
+    "packed-url-blank": {"source": "url", "url": remote_url("market"), "path": "   "},
+    "legacy-gitlab-blank": {"source": "gitlab", "repo": _IN_MARKET, "subdir": " \t "},
     "legacy-github-false": {"source": "github", "repo": _IN_MARKET, "path": False},
     "legacy-git-subdir-empty-dict": {"source": "git-subdir", "repo": _IN_MARKET, "subdir": {}},
     "legacy-github-dot-dot": {"source": "github", "repo": _IN_MARKET, "path": "packages/../tool"},
@@ -78,7 +80,15 @@ COLLAPSED = {
 }
 
 
-def _market(world: MarketplacePackWorld, source: dict, **others: dict) -> None:
+def _catalog(source: dict, others: dict) -> str:
+    plugins = [
+        {"name": name, "description": "d", "source": plugin_source}
+        for name, plugin_source in {"tool": source, **others}.items()
+    ]
+    return json.dumps({"name": "market", "owner": {"name": "acme"}, "plugins": plugins}, indent=2)
+
+
+def _market(world: MarketplacePackWorld, source: dict, **others: dict):
     """Publish a marketplace repository holding a root package, ``packages/tool``
     and a catalog whose plugin ``tool`` has *source* (plus *others* by name)."""
     tree = world.isolated.package_root / "market"
@@ -87,16 +97,9 @@ def _market(world: MarketplacePackWorld, source: dict, **others: dict) -> None:
     tool = tree / _SUBDIR
     write(tool / "apm.yml", "name: tool\nversion: 1.0.0\ndescription: tool\n")
     write(tool / ".apm" / "skills" / "tool-skill" / "SKILL.md", skill_md("tool-skill"))
-    catalog = {
-        "name": "market",
-        "owner": {"name": "acme"},
-        "plugins": [
-            {"name": name, "description": "d", "source": plugin_source}
-            for name, plugin_source in {"tool": source, **others}.items()
-        ],
-    }
-    write(tree / _CATALOG, json.dumps(catalog, indent=2) + "\n")
-    world.publish("market", tree)
+    write(tree / _CATALOG, _catalog(source, others) + "\n")
+    repository, _ = world.publish("market", tree)
+    return repository
 
 
 def _consumer(world: MarketplacePackWorld, name: str) -> Path:
@@ -192,3 +195,39 @@ def test_empty_segment_collapses_to_one_lock_key(
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == settled
     audit = world.apm(project, "audit", "--ci", expect=None)
     assert audit.returncode == 0, output(audit)
+
+
+def test_a_v0392_root_lock_for_a_legacy_subdir_entry_moves_on_update(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Upgrade note: v0.39.2 ignored a legacy github ``subdir`` and locked the root.
+
+    The first catalog stands in for that resolution (the repository root); the
+    second is the entry as written, with ``subdir``. A plain install replays the
+    v0.39.2 lock unchanged (lock-first replay, #3911). ``apm update`` re-resolves
+    the entry: ``packages/tool`` deploys, the root's files go, one lock key stays.
+    """
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    repository = _market(world, {"source": "github", "repo": _IN_MARKET})
+    project = _consumer(world, "upgrade")
+    world.apm(project, "install", "tool@mk")
+    assert any(rel.endswith("/root-skill/SKILL.md") for rel in _skills(project))
+    assert lock_dep(world.lock(project), _IN_MARKET).get("virtual_path") is None
+    entry = {"source": "github", "repo": _IN_MARKET, "subdir": _SUBDIR}
+    write(repository.worktree / _CATALOG, _catalog(entry, {}) + "\n")
+    world.repos.commit(repository, message="the entry as written: subdir")
+    settled = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+
+    replay = world.apm(project, "install", expect=None)
+
+    assert replay.returncode == 0, output(replay)
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == settled
+
+    updated = world.apm(project, "update", "--yes", expect=None)
+
+    assert updated.returncode == 0, output(updated)
+    skills = _skills(project)
+    assert any(rel.endswith("/tool-skill/SKILL.md") for rel in skills), skills
+    assert not any(rel.endswith("/root-skill/SKILL.md") for rel in skills), skills
+    rows = [row for row in world.lock(project)["dependencies"] if row["repo_url"] == _IN_MARKET]
+    assert [row.get("virtual_path") for row in rows] == [_SUBDIR], rows
