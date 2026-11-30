@@ -271,13 +271,13 @@ def _default_branch_probe_ref(downloader: GitHubPackageDownloader, dep_ref) -> s
     A commits-API host (GitHub, GitLab) serves files at ``HEAD`` with no extra
     request. Any other host probes the default branch commit, read from the
     run's memoized ref listing that the download reuses. An Artifactory route
-    probes what its download fetches (``unpinned_route_ref``).
+    probes what its download fetches (``unpinned_artifactory_ref``).
     """
-    from ..cache.commit_reachability import by_name_route, unpinned_route_ref
+    from ..cache.commit_reachability import by_name_route
 
-    if by_name_route(downloader, dep_ref):
-        return unpinned_route_ref(downloader, dep_ref)[0]
     refs = getattr(downloader, "_refs", None)
+    if refs is not None and by_name_route(downloader, dep_ref):
+        return refs.unpinned_artifactory_ref(dep_ref)[0]
     if refs is None or refs.commits_api_available(dep_ref):
         return "HEAD"
     return downloader._resolve_commit_sha_for_ref(dep_ref, "HEAD") or "HEAD"

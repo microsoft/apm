@@ -755,42 +755,10 @@ def admit_and_resolve(downloader, dep_ref):
 
 
 # The branch an unpinned Artifactory route serves: it has no Git HEAD to read (#5560).
-UNPINNED_ROUTE_BRANCH = "main"
-_ASSUMED_BRANCH_LOCK = threading.Lock()
-
-
 def _full_commit(sha) -> str | None:
     if isinstance(sha, str) and len(sha) in (40, 64) and _COMMIT_RE.match(sha.lower()):
         return sha.lower()
     return None
-
-
-def unpinned_route_ref(downloader, dep_ref) -> tuple[str, str | None]:
-    """``(fetch_ref, commit)`` of an unpinned Artifactory route.
-
-    The default branch resolves through the same owner as every other host
-    (``HEAD``). Only when it cannot answer (an Artifactory route has no Git
-    origin; the named lockfile exclusion) is the route's branch assumed, and
-    the assumption is named with a warning, once per dependency.
-    """
-    commit = _full_commit(downloader._resolve_commit_sha_for_ref(dep_ref, "HEAD"))
-    if commit:
-        return commit, commit
-    key = str(dep_ref)
-    with _ASSUMED_BRANCH_LOCK:
-        # Once per dependency and run: validation and download share the downloader.
-        warned = downloader.__dict__.setdefault("_assumed_branch_warned", set())
-        first = key not in warned
-        warned.add(key)
-    if first:
-        from ..utils.console import _rich_warning
-
-        _rich_warning(
-            f"{key}: Artifactory does not report the default branch; assuming "
-            f"'{UNPINNED_ROUTE_BRANCH}'. Pin a ref (#<branch>) to choose it.",
-            symbol="warning",
-        )
-    return UNPINNED_ROUTE_BRANCH, None
 
 
 def _unresolved_commit(downloader, dep_ref, ref: str) -> CommitNotReachableError:
@@ -825,8 +793,9 @@ def admit_ref_commit(downloader, dep_ref, ref: str) -> tuple[str, str | None]:
     DevOps branch or tag name are fetched by the commit they resolve to, so a
     branch that moves before the fetch cannot install other bytes than the
     recorded commit (#5583); one that resolves to no commit is refused, never
-    fetched by name (D1). An unpinned Artifactory route resolves the same way
-    and names its branch assumption when it cannot (:func:`unpinned_route_ref`).
+    fetched by name (D1). An unpinned Artifactory route resolves through the same
+    owner and names its branch assumption when it cannot
+    (``GitReferenceResolver.unpinned_artifactory_ref``).
 
     Raises:
         CommitNotReachableError: The ref names no origin branch or tag, its
@@ -838,7 +807,7 @@ def admit_ref_commit(downloader, dep_ref, ref: str) -> tuple[str, str | None]:
     full = len(ref) in (40, 64) and bool(_COMMIT_RE.match(ref))
     if by_name_route(downloader, dep_ref):
         if not dep_ref.reference:
-            return unpinned_route_ref(downloader, dep_ref)
+            return downloader._refs.unpinned_artifactory_ref(dep_ref)
         return ref, downloader._resolve_commit_sha_for_ref(dep_ref, ref)
     if not dep_ref.reference or (dep_ref.is_azure_devops() and not full):
         commit = _full_commit(downloader._resolve_commit_sha_for_ref(dep_ref, ref))

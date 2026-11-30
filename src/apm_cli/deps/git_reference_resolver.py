@@ -214,6 +214,10 @@ _RETRY = "the API rate limit is exhausted; retry after the rate limit resets"
 
 _LISTING_MEMO = "commit-resolution-listings"
 
+# The branch an unpinned Artifactory route is assumed to serve when it cannot
+# report its default branch (the named Artifactory lockfile exclusion, #5560).
+ASSUMED_ARTIFACTORY_BRANCH = "main"
+
 
 def _listing_origin(dep_ref: DependencyReference, protocol_pref) -> tuple:
     """``(repository key, effective origin)`` a listing answers for.
@@ -315,6 +319,9 @@ class GitReferenceResolver:
         # credential state): one ls-remote per repository per run (#5552).
         self._listings: dict[object, object] = {}
         self._listing_lock = threading.Lock()
+        # Unpinned Artifactory routes: one resolution and one warning per dependency.
+        self._unpinned_routes: dict[str, tuple[str, str | None]] = {}
+        self._unpinned_lock = threading.Lock()
 
     def unresolved_commit_repositories(self) -> Mapping[tuple[str, str], str]:
         """Repository key (see :func:`throttle_repository_key`) -> remedy, left without a commit."""
@@ -862,6 +869,40 @@ class GitReferenceResolver:
             # credential an install without the API would use.
             return self._resolve_by_listing(dep_ref, ref, cause)
 
+    def unpinned_artifactory_ref(self, dep_ref: DependencyReference) -> tuple[str, str | None]:
+        """``(fetch_ref, commit)`` for an unpinned dependency on an Artifactory route.
+
+        Artifactory exposes no default branch. A single file on a transparent
+        proxy route already asked its Git origin's commits API for its commit;
+        it asks for ``HEAD`` (:meth:`resolve_commit_sha_for_ref`) and fetches
+        that commit. Every other route, or one that cannot answer, fetches
+        :data:`ASSUMED_ARTIFACTORY_BRANCH` under the named Artifactory lockfile
+        exclusion and warns once per dependency, naming the assumption and the
+        remedy. No route gains a request.
+        """
+        key = str(dep_ref)
+        with self._unpinned_lock:
+            known = self._unpinned_routes.get(key)
+        if known is not None:
+            return known
+        asks_origin = not dep_ref.is_artifactory() and dep_ref.is_virtual_file() is True
+        sha = (self.resolve_commit_sha_for_ref(dep_ref, "HEAD") if asks_origin else None) or ""
+        sha = sha.lower()
+        commit = sha if re.match(r"^(?:[a-f0-9]{40}|[a-f0-9]{64})$", sha) else None
+        answer = (commit, commit) if commit else (ASSUMED_ARTIFACTORY_BRANCH, None)
+        with self._unpinned_lock:
+            first = key not in self._unpinned_routes
+            answer = self._unpinned_routes.setdefault(key, answer)
+        if first and answer[1] is None:
+            from ..utils.console import _rich_warning
+
+            _rich_warning(
+                f"{key}: Artifactory does not report the default branch; assuming "
+                f"'{ASSUMED_ARTIFACTORY_BRANCH}'. Pin #<ref> to choose the branch.",
+                symbol="warning",
+            )
+        return answer
+
     def _record_unresolved(self, dep_ref: DependencyReference, remedy: str) -> None:
         with self._unresolved_lock:
             self._unresolved.setdefault(throttle_repository_key(dep_ref), remedy)
@@ -982,12 +1023,12 @@ class GitReferenceResolver:
         if dep_ref.is_artifactory() or (
             host._parse_artifactory_base_url() and host._should_use_artifactory_proxy(dep_ref)
         ):
-            effective_ref = ref or "main"
+            effective_ref, commit = (ref, None) if ref else self.unpinned_artifactory_ref(dep_ref)
             is_commit = re.match(r"^[a-f0-9]{7,40}$", effective_ref.lower()) is not None
             return ResolvedReference(
                 original_ref=original_ref_str,
                 ref_type=GitReferenceType.COMMIT if is_commit else GitReferenceType.BRANCH,
-                resolved_commit=None,
+                resolved_commit=commit,
                 ref_name=effective_ref,
             )
 

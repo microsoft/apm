@@ -519,8 +519,9 @@ class TestUnpinnedResolvesTheDefaultBranch:
 
 
 class TestArtifactoryUnpinnedResolution:
-    """Regent ruling (i): an unpinned Artifactory route resolves HEAD through the same
-    owner as every host, and names its branch assumption when it cannot answer."""
+    """Regent R103c: an unpinned Artifactory route asks the one owner; a single file on a
+    proxy route fetches its origin's HEAD commit, any route that cannot answer names
+    the branch it assumes."""
 
     SHA = "1234567890abcdef1234567890abcdef12345678"
 
@@ -545,7 +546,7 @@ class TestArtifactoryUnpinnedResolution:
         ):
             pkg_info = downloader.download_virtual_file_package(dep, tmp_path / "vpkg")
 
-        assert rc.call_args.args[1] == "HEAD"
+        rc.assert_not_called()  # Artifactory exposes no HEAD: no request is added
         assert fetch.call_args.args[5] == "main"
         assert pkg_info.resolved_reference.resolved_commit is None
         warning = warn.call_args.args[0]
