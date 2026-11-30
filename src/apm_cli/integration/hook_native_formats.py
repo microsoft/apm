@@ -92,6 +92,24 @@ def _antigravity_matcher(matcher: object) -> str | None:
     return "|".join(dict.fromkeys(names))
 
 
+def antigravity_refuses_every_entry(documents: list[object], event_map: dict[str, str]) -> bool:
+    """True when the hook documents hold entries and Antigravity renders none of them (R63).
+
+    This is the refusal fact a caller may act on; an entry skipped for any other
+    reason (a user-owned file, a collision) never makes this True.
+    """
+    seen = False
+    for document in documents:
+        hooks = document.get("hooks") if isinstance(document, dict) else None
+        for event, entries in (hooks or {}).items() if isinstance(hooks, dict) else ():
+            if not isinstance(entries, list) or not entries:
+                continue
+            seen = True
+            if _to_antigravity_hook_entries(entries, event_map.get(event, event)):
+                return False
+    return seen
+
+
 def warn_skipped_antigravity_entry(
     package: str, hook_file: str, event: str, matcher: object
 ) -> None:

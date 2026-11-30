@@ -433,11 +433,13 @@ def test_antigravity_plugin_root_path_is_not_rescanned_as_authored(
 
 def _agy_local_bundle(base: Path, *matchers: str) -> Path:
     """A packed local plugin bundle with one PreToolUse entry per matcher (integrity-listed)."""
-    import hashlib
-
-    import yaml
-
     bundle = base / "bundle"
+    if not matchers:  # a version that stops shipping hooks
+        files = {
+            "plugin.json": json.dumps({"name": "Agy Bundle", "id": "agy-bundle"}),
+            "skills/agy/SKILL.md": "---\nname: agy\ndescription: Agy.\n---\n\nAgy.\n",
+        }
+        return _write_bundle(bundle, files)
     files = {
         "plugin.json": json.dumps(
             {"name": "Agy Bundle", "id": "agy-bundle", "hooks": "./hooks.json"}
@@ -459,6 +461,14 @@ def _agy_local_bundle(base: Path, *matchers: str) -> Path:
         ),
         "hooks/x.sh": "#!/bin/sh\nexit 0\n",
     }
+    return _write_bundle(bundle, files)
+
+
+def _write_bundle(bundle: Path, files: dict[str, str]) -> Path:
+    import hashlib
+
+    import yaml
+
     for rel, content in files.items():
         (bundle / rel).parent.mkdir(parents=True, exist_ok=True)
         (bundle / rel).write_bytes(content.encode("utf-8"))
@@ -799,6 +809,103 @@ def test_antigravity_authored_path_after_a_rewritten_one_is_deployed(tmp_path: P
     deployed = written["apm"]["Stop"][0]["command"]
     assert deployed == "sh ./hooks/pkg/hooks/x.sh;./hooks/pkg/scripts/check.sh"
     assert (tmp_path / ".agents" / "hooks" / "pkg" / "scripts" / "check.sh").is_file()
+
+
+_USER_COPILOT = '{"version": 1, "hooks": {"Stop": [{"type": "command", "bash": "./mine.sh"}]}}\n'
+_USER_AGY = {"mine": {"Stop": [{"type": "command", "command": "./mine.sh"}]}}
+
+
+def _hook_package(base: Path, matcher: str) -> Path:
+    package = base / "pkg"
+    (package / ".apm" / "hooks").mkdir(parents=True)
+    (package / "scripts").mkdir()
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+    (package / "scripts" / "check.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    entry = {"matcher": matcher, "hooks": [{"type": "command", "command": "./scripts/check.sh"}]}
+    hooks = {"hooks": {"PreToolUse": [entry]}}
+    (package / ".apm" / "hooks" / "guard.json").write_text(json.dumps(hooks), encoding="utf-8")
+    return package
+
+
+def _zip(bundle: Path) -> str:
+    import shutil
+
+    return shutil.make_archive(
+        str(bundle.parent / "agy-bundle-1.0.0"), "zip", bundle.parent, "bundle"
+    )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "install",
+        "bundle-zip",
+        "reinstall-drops-hooks",
+        "all-refused",
+        "uninstall",
+        "edited-all-refused",
+        "edited-partly-refused",
+    ],
+)
+def test_user_hook_files_survive_every_install_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """A user-authored hook file APM never recorded keeps its bytes on every path.
+
+    Copilot's per-file hook path holds the user's own file before any install, so
+    the integrator must skip it; the user's container in the shared Antigravity
+    hooks.json must stay as written. Regression: #5590 54d0280c retired a user's
+    skipped Copilot file when no hook registered.
+    """
+    from click.testing import CliRunner
+
+    from apm_cli.cli import cli
+
+    project = _agy_project(tmp_path, monkeypatch)
+    (project / ".github" / "hooks").mkdir(parents=True)
+    agy = project / ".agents" / "hooks.json"
+    agy.write_text(json.dumps(_USER_AGY, indent=1), encoding="utf-8")
+    targets = ["--target", "copilot,antigravity"]
+
+    def run(*args: str) -> None:
+        result = CliRunner().invoke(cli, [*args])
+        assert result.exit_code == 0, result.output
+
+    def bundle(version: str, *matchers: str) -> str:
+        built = _agy_local_bundle(tmp_path / version, *matchers)
+        _approve_local_bundle(project, built)
+        return _zip(built) if path == "bundle-zip" else str(built)
+
+    if path in ("install", "uninstall"):
+        user = project / ".github" / "hooks" / "pkg-guard.json"
+        user.write_text(_USER_COPILOT, encoding="utf-8")
+        package = _hook_package(tmp_path, "Bash")
+        run("install", str(package), *targets)
+        run("approve", str(package))
+        run("install", *targets)
+        if path == "uninstall":
+            run("uninstall", str(package))
+    elif path.startswith("edited-"):
+        # APM writes the Copilot file, then the user edits it (as #4634's [edited] cell).
+        user = project / ".github" / "hooks" / "agy-bundle-hooks.json"
+        run("install", bundle("v1", "Bash"), *targets)
+        edited = user.read_text(encoding="utf-8").replace("x.sh", "mine.sh")
+        user.write_text(edited, encoding="utf-8")
+        refused = ("NotebookEdit",) if path == "edited-all-refused" else ("NotebookEdit", "Read")
+        run("install", bundle("v2", *refused), *targets)
+        assert user.read_text(encoding="utf-8") == edited
+    else:
+        user = project / ".github" / "hooks" / "agy-bundle-hooks.json"
+        user.write_text(_USER_COPILOT, encoding="utf-8")
+        run("install", bundle("v1", "Bash"), *targets)
+        if path == "reinstall-drops-hooks":
+            run("install", bundle("v2"), *targets)
+        elif path == "all-refused":
+            run("install", bundle("v2", "NotebookEdit"), *targets)
+
+    if not path.startswith("edited-"):
+        assert user.read_text(encoding="utf-8") == _USER_COPILOT
+    assert json.loads(agy.read_text(encoding="utf-8"))["mine"] == _USER_AGY["mine"]
 
 
 def test_cursor_untranslatable_matcher_still_fails_closed(tmp_path: Path) -> None:
