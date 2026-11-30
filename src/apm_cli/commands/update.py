@@ -850,8 +850,12 @@ def update(
         apm update --policy ./org-policy.yml  # Also enforce a vendored policy
     """
     from apm_cli.core.scope import InstallScope, get_manifest_path
-    from apm_cli.integration.targets import should_use_legacy_skill_paths
+    from apm_cli.integration.targets import (
+        should_use_legacy_skill_paths,
+        user_scope_link_policy,
+    )
 
+    ctx.with_resource(user_scope_link_policy(global_))
     if global_:
         # User scope: operate on $APM_HOME/apm.yml. The cwd manifest walk and
         # the self-update back-compat shim apply only to project scope.

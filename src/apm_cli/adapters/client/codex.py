@@ -22,9 +22,9 @@ from ._remote_shapes import active_remote_shape, remote_shape_row, skip_unsuppor
 from .base import (
     _ENV_PLACEHOLDER_RE,
     _ENV_VAR_RE,
-    _SYMLINKED_MCP_CONFIG,
     MCPClientAdapter,
     _warn_symlinked_mcp_config,
+    symlinked_mcp_config_refusal,
 )
 
 _log = logging.getLogger(__name__)
@@ -213,7 +213,7 @@ class CodexClientAdapter(MCPClientAdapter):
         tomlkit.parse(serialized)
         config_path = Path(self.get_config_path())
         if self._config_is_linked():
-            raise OSError(_SYMLINKED_MCP_CONFIG.format(path=config_path))
+            raise OSError(symlinked_mcp_config_refusal(config_path))
         from .config_journal import journal_config_write, journal_config_written
 
         journal_config_write(config_path, serialized, lf=True)

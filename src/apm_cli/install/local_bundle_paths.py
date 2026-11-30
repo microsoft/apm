@@ -574,3 +574,27 @@ def declared_bundle_exec_types(
     ):
         declared.append("canvas")
     return tuple(declared)
+
+
+def home_relative_claims(
+    deployed: list[str], hashes: dict[str, str], home: Path
+) -> tuple[list[str], dict[str, str]]:
+    """Encode user-scope bundle claims relative to the home deploy root."""
+    from ..utils.paths import portable_relpath
+    from .deployed_paths import user_link_relpath
+
+    def _relative(path: str) -> str:
+        candidate = Path(path)
+        if not candidate.is_absolute():
+            return path
+        if logical := user_link_relpath(candidate, home):  # a -g dotfiles link (#5578)
+            return logical
+        try:
+            candidate.resolve().relative_to(home.resolve())
+        except ValueError:
+            return path
+        return portable_relpath(candidate.resolve(), home.resolve())
+
+    return [_relative(path) for path in deployed], {
+        _relative(path): digest for path, digest in hashes.items()
+    }
