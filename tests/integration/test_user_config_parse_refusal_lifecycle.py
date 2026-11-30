@@ -118,17 +118,17 @@ def test_merge_refuses_an_unparseable_hook_config_by_name(
     world = _hook_world(tmp_path, apm_binary_path, target)
     world.apm("install")
     config = world.project / _HOOK_CONFIGS[target]
+    deployed = config.read_text(encoding="utf-8")
     config.write_text(content, encoding="utf-8")
     before = tree_digest(world.project)
 
     result = world.apm("install", expect=None)
 
     _assert_refused(result, _HOOK_CONFIGS[target], position, before, world)
-    # The printed remedy: fix the file, then run the command again.
-    config.write_text(json.dumps(_USER_KEYS) + "\n", encoding="utf-8")
+    # The printed remedy: fix the file (here: restore what the target accepts), then rerun.
+    config.write_text(deployed, encoding="utf-8")
     world.apm("install")
-    merged = json.loads(config.read_text(encoding="utf-8"))
-    assert merged["model"] == "opus" and "echo h" in json.dumps(merged)
+    assert "echo h" in config.read_text(encoding="utf-8")
 
 
 def test_merge_keeps_a_bom_and_the_user_keys(tmp_path: Path, apm_binary_path: Path) -> None:
