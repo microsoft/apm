@@ -663,3 +663,77 @@ def test_H30_cleanup_keeps_user_stow_link(tmp_path, target, root, fname, layout,
     if cp.returncode != 0:
         msgs.append(f"(c) exit {cp.returncode}")
     assert not msgs, "; ".join(msgs) + "\n" + out(cp)
+
+
+def _run_bounded(p: "P", args, *, cwd, stdin_open=False, timeout=60):
+    """Run apm with an optional never-written open stdin; on a hang dump apm_cli frames."""
+    import signal
+    import tempfile
+
+    env = dict(p.env, PYTHONFAULTHANDLER="1")
+    with tempfile.TemporaryFile("w+") as o:
+        proc = subprocess.Popen([sys.executable, "-m", "apm_cli.cli", *args], cwd=cwd, env=env, stdout=o,
+                                stderr=subprocess.STDOUT, text=True,
+                                stdin=subprocess.PIPE if stdin_open else subprocess.DEVNULL)
+        try:
+            rc = proc.wait(timeout=timeout)
+            hung = None
+        except subprocess.TimeoutExpired:
+            proc.send_signal(signal.SIGABRT)
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill(); proc.wait()
+            rc = None
+        if proc.stdin:
+            proc.stdin.close()
+        o.seek(0)
+        text = o.read()
+    if rc is None:
+        hung = [ln.strip() for ln in text.splitlines() if "apm_cli" in ln and "File" in ln][:10]
+    return rc, text, hung
+
+
+@pytest.mark.parametrize("phase", ["merge", "cleanup"])
+@pytest.mark.parametrize("kind", ["fifo", "dev_stdin", "dangling", "dir", "loop"])
+def test_H31_user_link_target_special(tmp_path, kind, phase):
+    """User scope: ~/.claude/settings.json is the user's own link to a FIFO, /dev/stdin, a dangling
+    path, a directory, or a loop. No hang, exit 0, the link untouched, a warning naming the file."""
+    p = P(tmp_path)
+    home_root = p.iso.home / ".claude"
+    home_root.mkdir()
+    cfg = home_root / "settings.json"
+    dep = str(p.pk / "pkga")
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
+    p.manifest([dep], targets=("claude",), root=p.iso.config_root)
+    if phase == "cleanup":
+        cp = p.install("-g", cwd=p.iso.home); assert cp.returncode == 0, "setup\n" + out(cp)
+        cfg.unlink()
+        p.pkg("pkga", None, version="1.1.0")
+    other = p.iso.root / "elsewhere"
+    other.mkdir()
+    if kind == "fifo":
+        os.mkfifo(other / "fifo"); os.symlink(other / "fifo", cfg)
+    elif kind == "dev_stdin":
+        os.symlink("/dev/stdin", cfg)
+    elif kind == "dangling":
+        os.symlink(other / "missing.json", cfg)
+    elif kind == "dir":
+        os.symlink(other, cfg)
+    else:
+        os.symlink(home_root / "settings.json", cfg)  # self loop
+    before = os.readlink(cfg)
+    rc, text, hung = _run_bounded(p, ["install", "-g", "--no-policy"], cwd=p.iso.home, stdin_open=(kind == "dev_stdin"))
+    print("EVIDENCE " + json.dumps({"cell": f"H31-{kind}-{phase}", "exit": rc, "hung_frames": hung,
+          "still_link": os.path.islink(cfg), "same_target": os.path.islink(cfg) and os.readlink(cfg) == before,
+          "warn": [ln for ln in text.splitlines() if "[!]" in ln and "settings.json" in ln][:2]}))
+    msgs = []
+    if hung is not None:
+        msgs.append(f"HANG (blocker under R4): {hung}")
+    if not (os.path.islink(cfg) and os.readlink(cfg) == before):
+        msgs.append("the user's link was replaced or retargeted")
+    if rc not in (0, None):
+        msgs.append(f"exit {rc}")
+    if hung is None and not any("settings.json" in ln for ln in text.splitlines() if "[!]" in ln or "[x]" in ln):
+        msgs.append("no warning naming settings.json")
+    assert not msgs, "; ".join(msgs) + "\n" + text[-1500:]
