@@ -141,6 +141,26 @@ _PROV_OUTCOMES: Mapping[tuple[str, str, bool], tuple[int, str, str]] = {
 }
 
 
+# Provenance lost with the sidecar of a merged hook config (R133/R132).
+SIDECAR_PROVS = frozenset({"sidecar-missing", "corrupt"})
+
+
+def _sidecar_expect(cell: Mapping[str, str], phase: str) -> Expected | None:
+    """R133: naming is required only with evidence; R132: evidence => one [!], exit != 0.
+
+    A corrupt sidecar is evidence. A missing sidecar is evidence only while the
+    lock claims hook deployment to that config file, which the check reads from
+    the before snapshot: either outcome is ruled, and the check enforces the
+    one the evidence selects.
+    """
+    if cell["PROV"] not in SIDECAR_PROVS or not merged_config(cell["TGT"]):
+        return None
+    named = _refused(phase, "sidecar-evidence-config-named-once", "R132")
+    if cell["PROV"] == "corrupt":
+        return named
+    return Expected(None, 0, "sidecar-missing-silent-preservation", ruling="R133", alt=(named,))
+
+
 def _kept_file_update(cell: Mapping[str, str]) -> bool:
     """R115: a local package UPDATED while its per-file hook file was user-edited."""
     return (
@@ -165,6 +185,9 @@ def _prov_expect(cell: Mapping[str, str]) -> Expected:
     if family == "uninstall" and prov == "none":
         klass = "none"
     drop = family == "write" and cell["PHASE"] == "cleanup"
+    sidecar = _sidecar_expect(cell, "cleanup" if family == "uninstall" or drop else "integrate")
+    if sidecar is not None:
+        return sidecar
     code, verdict, ruling = _PROV_OUTCOMES[(family, klass, drop)]
     if code:
         return _refused("cleanup", verdict, ruling)
@@ -180,7 +203,13 @@ def _link_expect(kind: str, scope: str, phase: str, base: Expected) -> Expected:
         # APM's own files are never written through a link, at any scope.
         return _refused(phase, "lock-link-refused-by-name", "R111")
     if scope == "user":
-        return Expected(base.fails_at, base.exit, f"{base.verdict}+write-through", ruling="R104")
+        return Expected(
+            base.fails_at,
+            base.exit,
+            f"{base.verdict}+write-through",
+            ruling="R104",
+            alt=base.alt,
+        )
     return _refused(phase, "hook-link-refused-by-name", "R83/R101")
 
 
@@ -211,6 +240,16 @@ def _cache_expect(phase: str) -> Expected:
 def expect(cell: Mapping[str, str]) -> Expected:
     """The ruled outcome of one AX row's file part."""
     base = _prov_expect(cell)
+    if base.ruling in ("R132", "R133"):
+        # The sidecar ruling decides the hook outcome; an obstacle that refuses
+        # first (link, special, read-only, cache) is an alternative.
+        shadow = _expect_over(cell, Expected(None, 0, "sidecar-shadow", ruling=base.ruling))
+        refusals = tuple(
+            dataclasses.replace(option, alt=())
+            for option in (shadow, *shadow.alt)
+            if option.exit != 0
+        )
+        return dataclasses.replace(base, alt=(*base.alt, *refusals))
     if not base.partial:
         return _expect_over(cell, base)
     # R115 kept-file update; an obstacle that refuses first is the alternative.
@@ -243,7 +282,7 @@ def _expect_over(cell: Mapping[str, str], base: Expected) -> Expected:
             primary.exit,
             primary.verdict,
             ruling=primary.ruling,
-            alt=(_refused(phase, f"{kind}-read-only-refused-by-name", "R106-1"),),
+            alt=(*base.alt, _refused(phase, f"{kind}-read-only-refused-by-name", "R106-1")),
         )
     return base
 
@@ -845,6 +884,11 @@ def _check_hook_state(world: FileWorld, ctx: AxContext, result) -> list[str]:
         changed = [p for p, b in world.hook_bytes_before.items() if after.get(p) != b]
         return [f"R106-6(v): compile changed hook state {changed}"] if changed else []
     text = _hook_text(world)
+    if _sidecar_row(world):
+        # R133/R132 judge exit and naming (_check_r133); here only the kept entry.
+        if result.returncode == 0 and text is not None and MARK not in text:
+            problems.append("R133: the unprovable entry was removed")
+        return problems
     if result.returncode != 0:
         refused = cell["OP"] == "uninstall" and cell["PROV"] in UNPROVABLE
         if refused and not _names_a_cause(world, result):
@@ -916,6 +960,75 @@ def _check_r115(world: FileWorld, ctx: AxContext, before, after, result) -> list
     return problems
 
 
+def _sidecar_row(world: FileWorld) -> bool:
+    cell = world.cell
+    return (
+        world.hook_file is not None
+        and cell["OP"] != "compile"
+        and cell["PROV"] in SIDECAR_PROVS
+        and merged_config(cell["TGT"])
+    )
+
+
+def _lock_claims(raw: bytes | None, name: str) -> bool:
+    """True when a lock entry records a deployed file named *name*."""
+    if raw is None:
+        return False
+    try:
+        data = yaml.safe_load(raw) or {}
+    except yaml.YAMLError:
+        return False
+    entries = data.get("dependencies") if isinstance(data, Mapping) else None
+    for entry in entries or ():
+        if not isinstance(entry, Mapping):
+            continue
+        hashes = entry.get("deployed_file_hashes")
+        paths = [
+            *(entry.get("deployed_files") or ()),
+            *(hashes if isinstance(hashes, Mapping) else ()),
+        ]
+        if any(Path(str(path)).name == name for path in paths):
+            return True
+    return False
+
+
+def _check_r133(world: FileWorld, ctx: AxContext, before, result) -> list[str]:
+    """R133 (standing): name a kept hook entry only with evidence; R132 on evidence."""
+    if not _sidecar_row(world) or _network_failed_first(world, result):
+        return []
+    out = _output(result)
+    obstacle = world.obstacle
+    if (
+        result.returncode != 0
+        and obstacle is not None
+        and world.cell["FTYPE"] != "regular"
+        and obstacle.name in out
+    ):
+        return []  # an obstacle refused first and named itself
+    name = world.hook_file.name
+    root, prefix = _state_root(world, ctx)
+    claimed = _lock_claims(before[root].get(f"{prefix}{LOCK}"), name)
+    corrupt = world.cell["PROV"] == "corrupt"
+    if corrupt or claimed:
+        why = "the sidecar is corrupt" if corrupt else f"the lock claims hook deployment to {name}"
+        problems = []
+        if result.returncode == 0:
+            problems.append(f"R132: {why}; expected a non-zero exit, got 0")
+        named = _warn_lines(result, name)
+        if len(named) != 1:
+            problems.append(
+                f"R132: {why}; {name} must be named by exactly one [!] line, "
+                f"found {[line.strip()[:120] for line in named]}"
+            )
+        return problems
+    if result.returncode != 0:
+        return [
+            f"R133: sidecar missing and no lock claim on {name}: silent preservation "
+            f"(exit 0) expected, got exit {result.returncode}"
+        ]
+    return []
+
+
 def _check_no_user_hooks(world: FileWorld, ctx: AxContext) -> list[str]:
     found = sorted(_marker_files(ctx.home, MARK))
     return [f"R106-4: a hook marker was written at user scope: {found}"] if found else []
@@ -950,6 +1063,7 @@ def file_check(
         problems += _check_r115(world, ctx, before, after, result)
     elif not world.squatter:
         problems += _check_hook_state(world, ctx, result)
+        problems += _check_r133(world, ctx, before, result)
     _evidence(world, result, problems)
     return problems
 
