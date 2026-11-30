@@ -825,6 +825,45 @@ def test_the_retry_removes_a_link_entry_inside_a_read_only_parent(tmp_path, func
         target.chmod(stat.S_IRUSR | stat.S_IWUSR)
 
 
+@_POSIX_PERMISSIONS
+@_SYMLINKS
+def test_recovery_never_reaches_through_a_root_replaced_mid_walk(tmp_path, monkeypatch):
+    """#5568: the root swapped for a link on the first denial: nothing outside changes."""
+    tree = tmp_path / "pkg"
+    outside = tmp_path / "outside"
+    for base in (tree, outside):
+        (base / "d").mkdir(parents=True)
+        (base / "d" / "file.txt").write_text(base.name, encoding="ascii")
+        (base / "d").chmod(stat.S_IRUSR | stat.S_IXUSR)
+    moved = tmp_path / "pkg-original"
+    real_unlink = os.unlink
+    swapped = []
+
+    def unlink_then_swap_root(path, *args, **kwargs):
+        try:
+            return real_unlink(path, *args, **kwargs)
+        except PermissionError:
+            if not swapped:
+                swapped.append(path)
+                os.rename(tree, moved)
+                tree.symlink_to(outside, target_is_directory=True)
+            raise
+
+    before = _outside_state(outside)
+    monkeypatch.setattr(os, "unlink", unlink_then_swap_root)
+    try:
+        with pytest.raises(OSError, match="replaced removal root"):
+            robust_rmtree(tree)
+        monkeypatch.undo()
+
+        assert swapped, "the walk never hit the read-only directory"
+        assert _outside_state(outside) == before
+    finally:
+        monkeypatch.undo()
+        _restore_writable(moved)
+        _restore_writable(outside)
+
+
 class TestRmtreeNeverFollowsALink:
     """Clearing read-only bits never reaches through a link to its target."""
 
