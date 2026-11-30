@@ -1024,8 +1024,16 @@ def retire_unshipped_hooks(integrator, package_info, project_root: Path, target,
     config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
     if config is None:
         return empty
+    from apm_cli.integration.hook_bundle import hook_cleanup_root
+
     json_path = project_root / target.root_dir / config.config_filename
+    root = hook_cleanup_root(target, project_root)
+    project = project_hook_config(root, json_path)
     try:
+        # No ownership record, or one APM cannot read safely: nothing is proven
+        # APM's to remove; ``apm audit --ci`` reports an unreadable record.
+        if project and has_symlink_component(root, json_path.parent):
+            return empty
         sidecar = read_hook_object(json_path.parent / "apm-hooks.json", regular_only=True)
     except (OSError, ValueError, TypeError):
         return empty
@@ -1036,7 +1044,7 @@ def retire_unshipped_hooks(integrator, package_info, project_root: Path, target,
         return empty
     matched = recorded
     try:
-        hooks = read_hook_object(json_path, regular_only=True).get(config.event_container_key)
+        hooks = read_hook_object(json_path, regular_only=project).get(config.event_container_key)
         if isinstance(hooks, dict):
             reinject_apm_source_from_sidecar(hooks, sidecar)
             matched = _count_owned(hooks, markers)
@@ -1074,5 +1082,5 @@ def _count_owned(events: dict, markers: set[str]) -> int:
         for entries in events.values()
         if isinstance(entries, list)
         for entry in entries
-        if isinstance(entry, dict) and entry.get("_apm_source") in markers
+        if _owned_entry(entry) and entry["_apm_source"] in markers
     )

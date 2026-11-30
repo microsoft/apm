@@ -3186,6 +3186,22 @@ class TestGeminiHookIntegration:
         sidecar = json.loads((temp_project / ".gemini" / "apm-hooks.json").read_text())
         assert sidecar["SessionEnd"][0]["_apm_source"] == "ralph-loop"
 
+    def test_hookless_package_survives_a_malformed_ownership_marker(self, temp_project):
+        """A non-string _apm_source in the sidecar never fails a package without hooks (#5541)."""
+        from apm_cli.integration.targets import KNOWN_TARGETS
+
+        pkg_dir = temp_project / "apm_modules" / "plain"
+        pkg_dir.mkdir(parents=True)
+        (temp_project / ".gemini" / "apm-hooks.json").write_text(
+            json.dumps({"SessionEnd": [{"_apm_source": []}, {"_apm_source": {"x": 1}}]})
+        )
+
+        result = HookIntegrator().integrate_hooks_for_target(
+            KNOWN_TARGETS["gemini"], _make_package_info(pkg_dir, "plain"), temp_project
+        )
+
+        assert result.files_integrated == 0
+
     def test_skips_when_no_gemini_dir(self, temp_project):
         """Gemini hooks are not deployed when .gemini/ does not exist."""
         shutil.rmtree(temp_project / ".gemini")
