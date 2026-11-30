@@ -61,19 +61,23 @@ def _root(s: Shared, scope: str) -> Path:
 
 @pytest.mark.parametrize("phase", ["uninstall", "drop"])
 @pytest.mark.parametrize("updater", ["project", "user"])
-def test_HK45_x_to_y_other_scope_retires(tmp_path, updater, phase):
-    tok = _tok(f"xy-{updater}-{phase}")
+@pytest.mark.parametrize("how", ["new_path", "in_place"])
+def test_HK45_x_to_y_other_scope_retires(tmp_path, updater, phase, how):
+    tok = _tok(f"xy-{updater}-{phase}-{how}")
     s = Shared(tmp_path, "inline", tok)
     other = "user" if updater == "project" else "project"
     X, Y = f"echo hkX-{tok}", f"echo hkY-{tok}"
     _write_pkg(s.w.pkgdir, X)
-    ydir = s.w.iso.root / "packages-y" / "pkga"
-    _write_pkg(ydir, Y)
     for sc in ("project", "user"):
         s.manifest(sc, [str(s.w.pkgdir)])
         r = s.install(sc)
         assert r.rc == 0, r.tail()
-    s.manifest(updater, [str(ydir)])
+    if how == "new_path":
+        ydir = s.w.iso.root / "packages-y" / "pkga"
+        _write_pkg(ydir, Y)
+        s.manifest(updater, [str(ydir)])
+    else:
+        _write_pkg(s.w.pkgdir, Y)  # the shared local source edited in place
     ru = s.install(updater)
     assert ru.rc == 0, ru.tail()
     mid = _commands(s)
@@ -81,7 +85,7 @@ def test_HK45_x_to_y_other_scope_retires(tmp_path, updater, phase):
     after = _commands(s)
     script = s.w.home / ".claude/hooks/pkga/hooks/scripts/pkga.py"
     script_entries = [c for c in after if "pkga.py" in c]
-    evidence(f"5645/xy/{updater}/{phase}", PROMISE, "gate", rc=r.rc, hang=r.hang, mid=mid, after=after,
+    evidence(f"5645/xy/{updater}/{phase}/{how}", PROMISE, "gate", rc=r.rc, hang=r.hang, mid=mid, after=after,
              ru=ru.text[-1500:],
              script=script.is_file(), warns=r.warns()[:3])
     assert not r.hang and r.rc == 0, r.tail()
@@ -271,3 +275,34 @@ def test_HK45_dl2_target_flip_without_reinstall_keeps_recorded_entries(tmp_path,
     assert not r.hang, r.tail()
     assert not missing, (f"{flipped}'s still-recorded claude entries were deleted by the {other} {action}: "
                          f"{missing}\n" + r.tail())
+
+
+@pytest.mark.parametrize("phase", ["drop", "uninstall"])
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_HK45_genuine_orphan_still_retired(tmp_path, scope, phase):
+    """A package removed from one scope whose marker no dependency re-renders is retired: no leak."""
+    tok = _tok(f"orph-{scope}-{phase}")
+    s = Shared(tmp_path, "inline", tok)
+    other = "user" if scope == "project" else "project"
+    _write_pkg(s.w.pkgdir, f"echo hkX-{tok}")
+    keep = _mkpkg(s.w.iso.root, "pkgk", [f"echo keep-{tok}"])
+    s.manifest(other, [str(keep)])
+    r0 = s.install(other)
+    s.manifest(scope, [str(s.w.pkgdir)])
+    r1 = s.install(scope)
+    assert r0.rc == 0 and r1.rc == 0, r0.tail() + r1.tail()
+    before = _commands(s)
+    if phase == "drop":
+        s.manifest(scope, [])
+        r = s.install(scope)
+    else:
+        r = s.uninstall(scope)
+    after = _commands(s)
+    side = _sidecar(s)
+    evidence(f"5645/orphan/{scope}/{phase}", PROMISE, "gate", rc=r.rc, hang=r.hang, before=before, after=after,
+             side_has=f"hkX-{tok}" in side, warns=r.warns()[:3])
+    assert any(f"hkX-{tok}" in c for c in before), "setup: pkga not deployed\n" + r1.tail()
+    assert not r.hang and r.rc == 0, r.tail()
+    assert not any(f"hkX-{tok}" in c or "pkga.py" in c for c in after), f"orphan entries leaked: {after}\n" + r.tail()
+    assert f"hkX-{tok}" not in side, "the orphan's sidecar row leaked\n" + r.tail()
+    assert any(f"keep-{tok}" in c for c in after), f"the other scope's entry was removed: {after}\n" + r.tail()
