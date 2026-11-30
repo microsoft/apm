@@ -1,4 +1,3 @@
 # label  commit-sha  suites
-pr5621 c79370dad0e52b8428ce8ae0279822e22d1f5ed7 lc,ga
-pr5621-ebadec49 ebadec49379c7ddf9ebf0cd52aeb36899514c04f lc,ga
-pr5621-22cb0d57 22cb0d579bba6ee38294f3d01342e2d11d57f5e5 lc,ga
+pr5605 ebadec49379c7ddf9ebf0cd52aeb36899514c04f lc,ga
+pr5605-base 3a29349d5880f5554e823f98672992f41808730c lc,ga
