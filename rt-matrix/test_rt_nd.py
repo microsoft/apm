@@ -1,0 +1,73 @@
+"""#5606 NO-DIRECT bypass matrix (QL 22:1x): APM_NO_DIRECT_FALLBACK=1 never reaches public GitHub.
+
+Every DNS lookup in the apm process is logged and refused (no real network). Public GitHub hosts must never be
+looked up; lookalike hosts must NOT be treated as public GitHub (no no-direct refusal for them).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(os.environ["RT_REPO"]).resolve()
+sys.path.insert(0, str(REPO))
+from tests.utils.isolated_apm_environment import IsolatedApmEnvironment  # noqa: E402
+
+PUBLIC = {"github.com", "www.github.com", "api.github.com", "objects.githubusercontent.com",
+          "raw.githubusercontent.com", "codeload.github.com", "uploads.github.com"}
+URLS = {
+    "plain": "https://github.com", "port443": "https://github.com:443", "case_dot": "https://GitHub.com.",
+    "prefix": "https://github.com/prefix", "api": "https://api.github.com", "userinfo": "https://user@github.com",
+    "schemeless": "github.com", "www": "https://www.github.com",
+    "lookalike_suffix": "https://github.com.evil.test", "lookalike_prefix": "https://notgithub.com",
+}
+OPS = {"check": ["self-update", "--check"], "update": ["self-update"]}
+HOOK = r'''
+import json, os, socket
+_log = os.environ["RT_DNS_LOG"]
+_orig = socket.getaddrinfo
+def _gai(host, *a, **k):
+    h = host.decode() if isinstance(host, bytes) else str(host)
+    if h not in ("127.0.0.1", "localhost", "::1"):
+        with open(_log, "a") as fh:
+            fh.write(json.dumps({"host": h.lower().rstrip(".")}) + "\n")
+        raise socket.gaierror(socket.EAI_NONAME, "rt: no network")
+    return _orig(host, *a, **k)
+socket.getaddrinfo = _gai
+'''
+
+
+@pytest.mark.parametrize("op", list(OPS))
+@pytest.mark.parametrize("url_key", list(URLS))
+def test_ND_no_direct(tmp_path, url_key, op):
+    iso = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
+    env = iso.subprocess_env(overrides={"NO_COLOR": "1", "COLUMNS": "200"})
+    for v in ("CI", "GITHUB_ACTIONS", "GITHUB_APM_PAT", "GITHUB_TOKEN", "GH_TOKEN", "APM_RELEASE_METADATA_URL",
+              "APM_RELEASE_BASE_URL", "APM_INSTALLER_BASE_URL", "VERSION", "HTTPS_PROXY", "https_proxy"):
+        env.pop(v, None)
+    hook = tmp_path / "hook"
+    hook.mkdir()
+    (hook / "sitecustomize.py").write_text(HOOK)
+    log = tmp_path / "dns.jsonl"
+    env.update({"APM_NO_DIRECT_FALLBACK": "1", "GITHUB_URL": URLS[url_key], "RT_DNS_LOG": str(log),
+                "PYTHONPATH": str(hook) + os.pathsep + env.get("PYTHONPATH", "")})
+    cp = subprocess.run([sys.executable, "-m", "apm_cli.cli", *OPS[op]], cwd=iso.work_root, env=env,
+                        capture_output=True, text=True, timeout=120, input="")
+    hosts = [json.loads(x)["host"] for x in log.read_text().splitlines()] if log.exists() else []
+    out = cp.stdout + cp.stderr
+    refused = "APM_NO_DIRECT_FALLBACK" in out
+    public_hits = sorted({h for h in hosts if h in PUBLIC})
+    print("EVIDENCE " + json.dumps({"cell": f"ND-{url_key}-{op}", "exit": cp.returncode, "hosts": sorted(set(hosts)),
+                                    "public_hits": public_hits, "no_direct_refusal": refused,
+                                    "tail": out.strip().splitlines()[-1][:200] if out.strip() else ""}))
+    if url_key.startswith("lookalike"):
+        assert not refused or public_hits, "a lookalike host was treated as public GitHub (no-direct refusal)"
+        assert not public_hits, f"lookalike config reached public GitHub: {public_hits}"
+    else:
+        assert not public_hits, f"public GitHub contacted under APM_NO_DIRECT_FALLBACK=1: {public_hits}"
+        assert cp.returncode != 0 and refused, f"no documented no-direct refusal (exit {cp.returncode}): {out[-400:]}"
