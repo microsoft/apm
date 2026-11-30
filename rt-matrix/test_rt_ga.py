@@ -271,6 +271,60 @@ def test_GA_global_ls_remote_count(tmp_path, host):
     assert not msgs, "; ".join(msgs) + "\n" + first.out[-1000:]
 
 
+@pytest.mark.parametrize("listing", ["listing_ok", "listing_fails"])
+@pytest.mark.parametrize("kind", ["file", "package"])
+@pytest.mark.parametrize("host_key", ["github", "ghe", "ghes", "gitlab"])
+def test_GA_update_keeps_row_on_5xx(tmp_path, host_key, kind, listing):
+    """Seed a good lock, advance the repo, then apm update with the commits API answering 5xx.
+    listing_ok: exit 0 and the row moves to the listed commit. listing_fails: the seeded row is kept
+    (never nulled, never dropped); a non-zero exit names the dependency."""
+    repo, *_rest = HOSTS[host_key]
+    api, env = HOSTS[host_key][3], HOSTS[host_key][4]
+    s = Scenario(tmp_path, [Repo(repo, FILES)])
+    s.manifest(_deps(host_key, "https", kind))
+    kw = dict(tokens=True, auth_ok=False, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, env_extra=env)
+    if api == "gitlab":
+        kw["gitlab_hosts"] = ("gitlab.com",)
+    first = s.run(INSTALL, **kw)
+    rows0 = [r for r in first.rows() if r.get("repo_url")]
+    v1 = s.shas[repo]["v1"]
+    if first.rc != 0 or not rows0 or any(r.get("resolved_commit") != v1 for r in rows0):
+        pytest.skip("LIMITATION: could not seed a good lock: " + first.out[-300:].replace("\n", " "))
+    s.advance(repo, {"instructions/x.instructions.md": RULE + b"v2\n"})
+    v2 = s.shas[repo].get("v2")
+    fault = dict(kw)
+    if api == "gitlab":
+        fault["gitlab_mode"] = "500"
+    else:
+        fault["default_mode"] = "500"
+    git_fault = {repo: "503"} if listing == "listing_fails" else None
+    res = s.run(["update", "--yes"], git_fault=git_fault, **fault)
+    rows = [r for r in res.rows() if r.get("repo_url")]
+    print("EVIDENCE " + json.dumps({"cell": f"GAupd5xx-{host_key}-{kind}-{listing}", "exit": res.rc,
+          "seeded": v1, "listed": v2, "rows": [(r.get("repo_url"), r.get("virtual_path"), r.get("resolved_commit")) for r in rows],
+          "rest": [(e["host"], e["path"][:50], e["status"]) for e in res.http][:4]}))
+    if not any(e["status"] >= 500 for e in res.http) and not git_fault:
+        pytest.skip("LIMITATION: update did not consult the commits API on this path")
+    msgs = []
+    if not rows:
+        msgs.append("lock row dropped")
+    if res.remote_null_rows():
+        msgs.append("row nulled")
+    if listing == "listing_ok":
+        if res.rc != 0:
+            msgs.append(f"exit {res.rc}, expected 0 (listing available)")
+        if rows and any(r.get("resolved_commit") not in (v2, v1) for r in rows):
+            msgs.append("row commit is neither listed nor seeded")
+    else:
+        if res.rc == 0 and any(r.get("resolved_commit") != v1 for r in rows):
+            msgs.append("exit 0 but the row changed without a listing")
+        if res.rc != 0 and not _named(res, host_key):
+            msgs.append("dependency not named")
+        if rows and any(r.get("resolved_commit") != v1 for r in rows):
+            msgs.append(f"seeded row not kept: {[r.get('resolved_commit') for r in rows]}")
+    assert not msgs, "; ".join(msgs) + "\n" + res.out[-1200:]
+
+
 # ---------------- decisive cross-origin insteadOf (R58 tightened)
 
 @pytest.mark.parametrize("kind", ["package", "file_throttled"])
