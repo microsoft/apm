@@ -635,10 +635,20 @@ def test_C48b_200_body_with_throttle_wording_untouched(tmp_path, raw_mode):
 
 # ---------------- R31/R37: network reset on the commits call only (github.com)
 
-def test_C49_commits_connection_reset_install(tmp_path):
+def _evidence(cell, res, extra=None):
+    row = vrow(res)
+    print("EVIDENCE " + json.dumps({"cell": cell, "exit": res.rc,
+          "resolved_commit": row.get("resolved_commit") if row else "NO-ROW",
+          "rest": [(e["path"], e["status"]) for e in res.http], **(extra or {})}))
+
+
+@pytest.mark.parametrize("fault", ["reset", "unreachable"])
+def test_C49_commits_network_error_install(tmp_path, fault):
+    """R37 (a): github.com unpinned vfile; raw CDN served; ONLY the commits call fails at the network layer."""
     s = scen(tmp_path)
     s.manifest([VDEP])
-    res = s.run(INSTALL, path_modes={"commits": "reset"})
+    res = s.run(INSTALL, path_modes={"commits": fault})
+    _evidence(f"C49-{fault}", res, {"expected_sha": s.shas["rt-org/rules"]["v1"]})
     _no_null_exit0(res)
     if res.rc == 0:
         assert vrow(res) and vrow(res).get("resolved_commit") == s.shas["rt-org/rules"]["v1"], res.out[-1200:]
@@ -646,14 +656,18 @@ def test_C49_commits_connection_reset_install(tmp_path):
         assert "csharp" in res.out or "rt-org/rules" in res.out, "non-zero exit does not name the dependency"
 
 
-def test_C49b_commits_connection_reset_update_seeded(tmp_path):
+@pytest.mark.parametrize("fault", ["reset", "unreachable"])
+def test_C49b_commits_network_error_update_seeded(tmp_path, fault):
+    """R37 (b): seeded good lock, upstream advanced, `apm update --yes`; ONLY the commits call fails."""
     s = scen(tmp_path)
-    _locked(s)
+    first = _locked(s)
+    seeded = vrow(first)["resolved_commit"]
     s.advance("rt-org/rules", {"instructions/csharp.instructions.md": RULE + b"v2\n"})
-    res = s.run(["update", "--yes"], path_modes={"commits": "reset"})
-    _no_null_exit0(res)
+    res = s.run(["update", "--yes"], path_modes={"commits": fault})
     row = vrow(res)
-    assert row and row.get("resolved_commit"), "seeded good row lost its commit on a network reset\n" + res.out[-1200:]
+    _evidence(f"C49b-{fault}", res, {"seeded": seeded, "row_nulled": bool(row) and not row.get("resolved_commit")})
+    _no_null_exit0(res)
+    assert row and row.get("resolved_commit"), "seeded good row lost its commit on a network error\n" + res.out[-1200:]
 
 
 def test_C50_no_commit_by_design_control_repo_test():
