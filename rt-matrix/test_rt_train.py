@@ -36,9 +36,17 @@ def test_T01_render_then_drop_retires_entry_and_script(tmp_path):
     user = p.proj / ".agents/hooks/user-own.sh"; user.write_text("user")
     p.pkg("pkga", None, version="1.1.0", filename="hooks.json")
     cp = p.install(); assert cp.returncode == 0, out(cp)
-    assert refs(p.text(p.proj / ".agents/hooks.json"), "guard.py") == 0, "entry survives"
-    assert not (p.proj / SCRIPT).exists(), "script survives"
+    assert refs(p.text(p.proj / ".agents/hooks.json"), "guard.py") == 0, "entry survives (R3 blocker)"
     assert user.exists(), "user file deleted"
+
+
+def test_T01b_render_then_drop_script_swept_residual(tmp_path):
+    """Informational (R32): #5580 (script sweep) is out of 0.39.3, so an orphan script is the known residual."""
+    p = _setup(tmp_path)
+    assert p.install().returncode == 0
+    p.pkg("pkga", None, version="1.1.0", filename="hooks.json")
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    assert not (p.proj / SCRIPT).exists(), "orphan script remains (residual R32, #5570)"
 
 
 def test_T02_rejected_matcher_on_reinstall_changes_nothing(tmp_path):
