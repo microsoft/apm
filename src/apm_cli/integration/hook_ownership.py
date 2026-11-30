@@ -45,27 +45,23 @@ def read_hook_object(path: Path, *, regular_only: bool = False) -> dict[str, Any
     return data
 
 
-def project_hook_config(root: Path | None, json_path: Path) -> bool:
-    """Whether *json_path* is a project-scope merged hook config below *root*.
+def project_hook_config(root: Path | None, json_path: Path, *, user_scope: bool) -> bool:
+    """Whether *json_path* is read under merge's project-scope link policy.
 
-    At user scope the cleanup root is HOME, or the relocated Claude root that
-    holds the config itself, or unknown; such a config is read as merge reads
-    it there. The link refusal is project-scope only.
+    The command's real scope decides, as for merge (``read_merged_hook_config``):
+    a project rooted at HOME without ``-g`` is project scope. At user scope, or
+    with no containment root, a config is read as merge reads it there.
     """
-    if root is None or json_path.parent == root or not json_path.is_relative_to(root):
-        return False
-    # User scope deploys under Path.home() verbatim (scope.get_deploy_root): a
-    # lexical test keeps this off the install fast path's realpath budget.
-    return root != Path.home()
+    return not user_scope and root is not None
 
 
-def user_link_target(json_path: Path, root: Path | None) -> Path:
+def user_link_target(json_path: Path, root: Path | None, *, user_scope: bool) -> Path:
     """At user scope, the file a linked merged hook config points at (#5541).
 
     Cleanup reads and writes there, so a dotfiles-managed link stays a link
     and its target is updated in place; project scope refuses links instead.
     """
-    if project_hook_config(root, json_path) or not json_path.is_symlink():
+    if project_hook_config(root, json_path, user_scope=user_scope) or not json_path.is_symlink():
         return json_path
     try:
         return json_path.resolve(strict=True)
@@ -74,7 +70,7 @@ def user_link_target(json_path: Path, root: Path | None) -> Path:
 
 
 def read_cleanup_hook_configs(
-    json_path: Path, sidecar_path: Path | None, root: Path | None
+    json_path: Path, sidecar_path: Path | None, root: Path | None, *, user_scope: bool
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Read a merged hook config and its sidecar for cleanup, as merge reads them (#5541).
 
@@ -85,13 +81,15 @@ def read_cleanup_hook_configs(
     At user scope a final link is followed to its target, which must be a
     regular file. The sidecar is APM's own record, always a regular file.
     """
-    project = project_hook_config(root, json_path)
-    if project and has_symlink_component(root, json_path.parent):
+    if project_hook_config(root, json_path, user_scope=user_scope) and has_symlink_component(
+        root, json_path.parent
+    ):
         raise OSError(errno.ELOOP, "refusing a linked hook config directory", str(json_path))
     sidecar = read_hook_object(sidecar_path, regular_only=True) if sidecar_path else {}
     # A user-scope link was resolved by user_link_target: the file read is never
     # a link, FIFO or device, so a special target raises instead of blocking.
-    return read_hook_object(user_link_target(json_path, root), regular_only=True), sidecar
+    config = user_link_target(json_path, root, user_scope=user_scope)
+    return read_hook_object(config, regular_only=True), sidecar
 
 
 def require_hook_event_lists(
@@ -1026,7 +1024,102 @@ def hook_file_emptied(data: dict, defaults: dict[str, Any]) -> bool:
     )
 
 
-def retire_unshipped_hooks(integrator, package_info, project_root: Path, target, diagnostics):
+def clean_source_entries(
+    json_path: Path,
+    source_markers: frozenset[str],
+    stats: dict[str, Any],
+    *,
+    container: str,
+    sidecar_path: Path,
+    dry_run: bool = False,
+    defaults: dict[str, Any] | None = None,
+    root: Path | None = None,
+    user_scope: bool = False,
+) -> None:
+    """Remove one package owner while preserving user and sibling entries (#5541).
+
+    Cleanup applies merge's link policy for the command's real scope.
+    """
+    from apm_cli.integration import config_file_provenance as provenance
+
+    if not json_path.exists() and not sidecar_path.exists():
+        return
+    json_path = user_link_target(json_path, root, user_scope=user_scope)
+    try:
+        data, sidecar_data = read_cleanup_hook_configs(
+            json_path, sidecar_path, root, user_scope=user_scope
+        )
+
+        hooks = data.get(container)
+        native_modified = False
+        if isinstance(hooks, dict):
+            if sidecar_data:
+                reinject_apm_source_from_sidecar(hooks, sidecar_data)
+            for event_name in list(hooks):
+                entries = hooks[event_name]
+                if not isinstance(entries, list):
+                    continue
+                filtered = [
+                    entry
+                    for entry in entries
+                    if not (isinstance(entry, dict) and entry.get("_apm_source") in source_markers)
+                ]
+                if len(filtered) == len(entries):
+                    continue
+                native_modified = True
+                if filtered:
+                    hooks[event_name] = filtered
+                else:
+                    del hooks[event_name]
+            if not hooks:
+                data.pop(container, None)
+
+        sidecar_had_source = any(
+            isinstance(entry, dict) and entry.get("_apm_source") in source_markers
+            for entries in sidecar_data.values()
+            if isinstance(entries, list)
+            for entry in entries
+        )
+        if isinstance(hooks, dict):
+            sidecar_out = extract_apm_source_sidecar(hooks)
+        else:
+            sidecar_out = {
+                event_name: [
+                    entry
+                    for entry in entries
+                    if not (isinstance(entry, dict) and entry.get("_apm_source") in source_markers)
+                ]
+                for event_name, entries in sidecar_data.items()
+                if isinstance(entries, list)
+            }
+            sidecar_out = {
+                event_name: entries for event_name, entries in sidecar_out.items() if entries
+            }
+
+        if dry_run:
+            # Match the config and sidecar writes that a real cleanup would make.
+            stats["files_removed"] += int(native_modified) + int(
+                native_modified or sidecar_had_source
+            )
+            return
+        if native_modified:
+            if not remove_emptied_hook_file(json_path, data, defaults or {}, root, stats):
+                with provenance.recorded_config_write(json_path, skeleton=defaults or {}):
+                    write_seam.atomic_write_text(json_path, json.dumps(data, indent=2) + "\n")
+            stats["files_removed"] += 1
+        if native_modified or sidecar_had_source:
+            if sidecar_out:
+                write_hook_sidecar(sidecar_path, sidecar_out)
+            elif sidecar_path.exists():
+                remove_hook_sidecar(sidecar_path)
+            stats["files_removed"] += 1
+    except (json.JSONDecodeError, OSError, TypeError):
+        stats["errors"] += 1
+
+
+def retire_unshipped_hooks(
+    integrator, package_info, project_root: Path, target, diagnostics, user_scope: bool
+):
     """Retire a package's merged entries for *target* once it ships no hooks there (#5541).
 
     Left in place, they keep running a script this install deletes. The
@@ -1049,7 +1142,7 @@ def retire_unshipped_hooks(integrator, package_info, project_root: Path, target,
 
     json_path = project_root / target.root_dir / config.config_filename
     root = hook_cleanup_root(target, project_root)
-    project = project_hook_config(root, json_path)
+    project = project_hook_config(root, json_path, user_scope=user_scope)
     try:
         # No ownership record, or one APM cannot read safely: nothing is proven
         # APM's to remove; ``apm audit --ci`` reports an unreadable record.
@@ -1065,14 +1158,16 @@ def retire_unshipped_hooks(integrator, package_info, project_root: Path, target,
         return empty
     matched = recorded
     try:
-        config_file = user_link_target(json_path, root)
+        config_file = user_link_target(json_path, root, user_scope=user_scope)
         hooks = read_hook_object(config_file, regular_only=True).get(config.event_container_key)
         if isinstance(hooks, dict):
             reinject_apm_source_from_sidecar(hooks, sidecar)
             matched = _count_owned(hooks, markers)
     except (OSError, ValueError, TypeError, AttributeError):
         pass  # the retirement below reports an unreadable config
-    stats = integrator.reconcile_package_target_restriction(package_info, project_root, [target])
+    stats = integrator.reconcile_package_target_restriction(
+        package_info, project_root, [target], user_scope=user_scope
+    )
     if diagnostics is None:
         return empty
     shown = f"{target.root_dir}/{config.config_filename}"
