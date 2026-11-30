@@ -124,6 +124,7 @@ def test_throttled_unpinned_file_resolves_commit_through_ls_remote(
     for env in envs:
         assert _SECRET not in "".join(env.values())
     manager.resolve_credential_from_gh_cli.assert_not_called()
+    manager.resolve_credential_from_git.assert_not_called()
 
 
 @pytest.mark.parametrize("throttle", _THROTTLES.values(), ids=_THROTTLES.keys())
@@ -151,6 +152,7 @@ def test_throttle_and_failed_ls_remote_raise_actionable_error(
     assert f"HTTP {throttle[0]}" in message
     assert not (tmp_path / "pkg").exists()
     manager.resolve_credential_from_gh_cli.assert_not_called()
+    manager.resolve_credential_from_git.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -197,7 +199,9 @@ def test_throttle_with_listing_that_lacks_the_ref_never_returns_none(
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
         with pytest.raises(CommitResolutionThrottledError, match="APM_GITHUB_AUTH_FIRST"):
             downloader._resolve_commit_sha_for_ref(dep, query)
-        assert downloader.throttle_unresolved_repositories() == {("github.com", "acme/widgets")}
+        assert downloader._refs.throttle_unresolved_repositories() == {
+            ("github.com", "acme/widgets")
+        }
 
 
 @pytest.mark.parametrize(
@@ -232,6 +236,7 @@ def test_non_auth_ls_remote_failure_after_throttle_never_resolves_a_credential(
             downloader._resolve_commit_sha_for_ref(_dep(), "main")
 
     manager.resolve_credential_from_gh_cli.assert_not_called()
+    manager.resolve_credential_from_git.assert_not_called()
     for call in ls_remote.call_args_list:
         env = call.kwargs["env"]
         assert _SECRET not in "".join(env.values())
@@ -397,6 +402,7 @@ def test_body_only_throttle_never_unlocks_a_credential(body: bytes) -> None:
 
     assert sent_headers and all("Authorization" not in h for h in sent_headers)
     manager.resolve_credential_from_gh_cli.assert_not_called()
+    manager.resolve_credential_from_git.assert_not_called()
     ls_remote.assert_called()
     for call in ls_remote.call_args_list:
         assert _SECRET not in "".join(call.kwargs["env"].values())
@@ -404,7 +410,7 @@ def test_body_only_throttle_never_unlocks_a_credential(body: bytes) -> None:
 
 def _ctx(unresolved: frozenset, *rows: tuple[DependencyReference, str | None]) -> MagicMock:
     ctx = MagicMock()
-    ctx.downloader.throttle_unresolved_repositories.return_value = unresolved
+    ctx.downloader._refs.throttle_unresolved_repositories.return_value = unresolved
     ctx.installed_packages = [MagicMock(dep_ref=dep, resolved_commit=sha) for dep, sha in rows]
     return ctx
 

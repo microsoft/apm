@@ -47,7 +47,8 @@ def refuse_throttle_unresolved_rows(ctx: InstallContext) -> None:
     Raises:
         RuntimeError: A row would be written without its commit.
     """
-    unresolved_of = getattr(ctx.downloader, "throttle_unresolved_repositories", None)
+    refs = getattr(ctx.downloader, "_refs", None)
+    unresolved_of = getattr(refs, "throttle_unresolved_repositories", None)
     unresolved = unresolved_of() if callable(unresolved_of) else frozenset()
     if not unresolved:
         return

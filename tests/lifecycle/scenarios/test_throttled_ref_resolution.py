@@ -123,7 +123,7 @@ def _out(result) -> str:
 
 
 def _install(world):
-    return driver.run(world, "install --target copilot --no-policy")
+    return driver.run(world, "install --target copilot")
 
 
 @pytest.mark.parametrize("throttle", THROTTLES.values(), ids=THROTTLES.keys())
@@ -163,7 +163,7 @@ def test_throttle_and_failed_ls_remote_fail_without_a_null_row(lifecycle_world, 
 
     result = _install(world)
 
-    assert result.returncode != 0, _out(result)
+    assert result.returncode == 1, _out(result)  # I8: the documented error exit
     assert "csharp.instructions.md" in _out(result) or SLUG in _out(result)
     assert "APM_GITHUB_AUTH_FIRST" in _out(result)
     after = (

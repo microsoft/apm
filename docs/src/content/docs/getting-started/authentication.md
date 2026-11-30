@@ -277,9 +277,9 @@ Make it permanent with `APM_GITHUB_AUTH_FIRST=1` or
 
 Anonymous GitHub API calls share a small hourly quota per IP address. When it
 runs out, APM resolves each unpinned ref with `git ls-remote` instead, which
-that quota does not cover. A rate limit alone never makes APM send your
-credential. If `git ls-remote` also fails, the command exits non-zero, names
-the dependency, and writes no lock entry without its commit.
+that quota does not cover; the rate limit does not make APM send your
+credential for that lookup. If `git ls-remote` also fails, the command exits
+non-zero, names the dependency, and writes no lock entry without its commit.
 
 For batch updates across many repositories, and for CI, authenticate GitHub
 API calls up front:

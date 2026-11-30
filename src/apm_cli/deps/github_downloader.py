@@ -866,10 +866,6 @@ class GitHubPackageDownloader:
         """
         return self._refs.resolve_commit_sha_for_ref(dep_ref, ref)
 
-    def throttle_unresolved_repositories(self) -> frozenset[tuple[str, str]]:
-        """Repositories this run could not resolve to a commit after an API throttle (#5552)."""
-        return self._refs.throttle_unresolved_repositories()
-
     def download_raw_file(
         self,
         dep_ref: DependencyReference,
