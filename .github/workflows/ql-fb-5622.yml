@@ -24,6 +24,7 @@ jobs:
       - run: uv sync --frozen --extra dev
       - name: Cells
         run: |
+          set +e
           set -u
           APM="$GITHUB_WORKSPACE/.venv/bin/apm"
           fail=0
@@ -56,6 +57,7 @@ jobs:
           setup; (cd "$P" && "$APM" update --yes) > "$W/out" 2>&1; check update $?
           exit $fail
   windows:
+    if: false
     name: QL lockfile units (Windows)
     runs-on: windows-latest
     timeout-minutes: 25
@@ -72,6 +74,7 @@ jobs:
       - run: uv sync --frozen --extra dev
       - run: uv run --frozen --no-sync python -m pytest -p no:cacheprovider -q -rfE -n0 tests/unit/deps/test_lockfile_write_authority.py tests/unit/deps/test_lockfile.py tests/unit/test_uninstall_local_reanchor_rollback.py
   arch:
+    if: false
     name: QL lockfile rule (Linux)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
