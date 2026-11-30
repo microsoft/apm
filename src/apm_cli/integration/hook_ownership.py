@@ -80,13 +80,16 @@ def read_cleanup_hook_configs(
     directory below *root* may be a link (one verdict for both files) and
     neither file is read through a final link or as a non-regular file;
     ``OSError`` reports a refusal, so the caller keeps and names the file.
-    The sidecar is APM's own record and is always read as a regular file.
+    At user scope a final link is followed to its target, which must be a
+    regular file. The sidecar is APM's own record, always a regular file.
     """
     project = project_hook_config(root, json_path)
     if project and has_symlink_component(root, json_path.parent):
         raise OSError(errno.ELOOP, "refusing a linked hook config directory", str(json_path))
     sidecar = read_hook_object(sidecar_path, regular_only=True) if sidecar_path else {}
-    return read_hook_object(json_path, regular_only=project), sidecar
+    # A user-scope link was resolved by user_link_target: the file read is never
+    # a link, FIFO or device, so a special target raises instead of blocking.
+    return read_hook_object(user_link_target(json_path, root), regular_only=True), sidecar
 
 
 def require_hook_event_lists(
@@ -1058,7 +1061,8 @@ def retire_unshipped_hooks(integrator, package_info, project_root: Path, target,
         return empty
     matched = recorded
     try:
-        hooks = read_hook_object(json_path, regular_only=project).get(config.event_container_key)
+        config_file = user_link_target(json_path, root)
+        hooks = read_hook_object(config_file, regular_only=True).get(config.event_container_key)
         if isinstance(hooks, dict):
             reinject_apm_source_from_sidecar(hooks, sidecar)
             matched = _count_owned(hooks, markers)

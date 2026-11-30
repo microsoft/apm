@@ -80,7 +80,7 @@ def _merged_hook_states(
     """Read every merged hook target's config and sidecar, each once (#5078)."""
     from apm_cli.integration.hook_bundle import hook_cleanup_root
     from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
-    from apm_cli.integration.hook_ownership import project_hook_config
+    from apm_cli.integration.hook_ownership import project_hook_config, user_link_target
     from apm_cli.utils.path_security import has_symlink_component
 
     read_hook_object = read_hook_object or ReadOnce()
@@ -96,14 +96,9 @@ def _merged_hook_states(
         root = hook_cleanup_root(target, Path(project_root))
         project = project_hook_config(root, json_path)
         linked = project and has_symlink_component(root, json_path.parent)
-        for path, regular_only in (
-            (json_path, project),
-            (json_path.parent / _APM_HOOKS_SIDECAR, True),
-        ):
+        for path in (user_link_target(json_path, root), json_path.parent / _APM_HOOKS_SIDECAR):
             try:
-                documents.append(
-                    None if linked else read_hook_object(path, regular_only=regular_only)
-                )
+                documents.append(None if linked else read_hook_object(path, regular_only=True))
             except (OSError, ValueError, TypeError):
                 documents.append(None)
         yield _MergedHookState(

@@ -10,6 +10,7 @@ Tests cover:
 """
 
 import json
+import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -1722,6 +1723,21 @@ class TestSyncIntegration:
         integrator.sync_integration(None, temp_project)
 
         assert not settings_path.exists()
+
+    def test_user_scope_cleanup_skips_a_link_to_a_fifo(self, tmp_path):
+        """A user-scope config linked to a FIFO is counted and kept, never opened blocking (#5541)."""
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("needs a FIFO")
+        fifo = tmp_path / "pipe"
+        os.mkfifo(fifo)
+        link = tmp_path / "settings.json"
+        link.symlink_to(fifo)
+        stats = {"files_removed": 0, "errors": 0}
+
+        HookIntegrator._clean_apm_entries_from_json(link, stats, root=None)
+
+        assert stats["errors"] == 1
+        assert link.is_symlink() and os.readlink(link) == str(fifo)
 
     def test_cleanup_never_deletes_below_a_symlinked_ancestor(self, tmp_path):
         """A hook file under a symlinked ancestor below the root is kept, never written (#5541)."""

@@ -320,3 +320,42 @@ def test_user_scope_cleanup_follows_links_as_merge_does(
     assert "p.sh" not in (settings.read_text(encoding="utf-8") if settings.exists() else "")
     sidecar = claude / "apm-hooks.json"
     assert not sidecar.exists() or "p.sh" not in sidecar.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a FIFO and an unprivileged symlink")
+@pytest.mark.parametrize("special", ["fifo", "loop"])
+def test_user_scope_cleanup_skips_a_link_to_a_special_file(
+    tmp_path: Path, apm_binary_path: Path, special: str
+) -> None:
+    """A -g settings link to a FIFO or a link loop is named and skipped; install never blocks."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    p = world.isolated.package_root / "p"
+    _hook_package(p, "p")
+    (home / ".claude").mkdir(parents=True, exist_ok=True)
+    dump_yaml(
+        {
+            "name": "user",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [str(p)]},
+            "executables": {"allow": {str(p): {"hooks": True}}},
+        },
+        world.isolated.config_root / "apm.yml",
+    )
+    world.apm("install", "-g", cwd=home)
+    settings = home / ".claude" / "settings.json"
+    settings.unlink()
+    if special == "fifo":
+        os.mkfifo(tmp_path / "pipe")
+        os.symlink(tmp_path / "pipe", settings)
+    else:
+        os.symlink(settings, settings)
+    pointer = os.readlink(settings)
+
+    _drop_hooks(p, keep_rule=False)
+    result = world.apm("install", "-g", cwd=home)
+
+    assert settings.is_symlink() and os.readlink(settings) == pointer
+    text = " ".join((result.stdout + result.stderr).split())
+    assert "Kept hook entries of p in .claude/settings.json" in text, text
