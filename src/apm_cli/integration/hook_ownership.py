@@ -77,11 +77,24 @@ def project_hook_config(root: Path | None, json_path: Path, *, user_scope: bool)
     return not user_scope and root is not None and json_path.is_relative_to(root)
 
 
-def _user_deploy_root() -> Path:
-    """The user-scope deploy root a refusal names a path from (core/scope.py owns it)."""
-    from apm_cli.core.scope import InstallScope, get_deploy_root
+def shown_config_path(path: Path, project_root: Path | None, *, user_scope: bool) -> str:
+    """A hook config path as every refusal names it, in printable ASCII (R81).
 
-    return get_deploy_root(InstallScope.USER)
+    The full path as the user spells it: ``~/...`` from the user deploy root
+    (core/scope.py) at user scope, relative to *project_root* otherwise, else
+    absolute. A link is named ``link -> target`` (#5587).
+    """
+    from apm_cli.core.scope import InstallScope, get_deploy_root
+    from apm_cli.utils.diagnostics import printable_ascii_text
+    from apm_cli.utils.paths import relative_posix
+
+    if user_scope:
+        rest = relative_posix(path, get_deploy_root(InstallScope.USER))
+        shown = f"~/{rest}" if rest else path.as_posix()
+    else:
+        rest = relative_posix(path, project_root) if project_root is not None else None
+        shown = rest or path.as_posix()
+    return named_link(path, shown) if path.is_symlink() else printable_ascii_text(shown)
 
 
 def user_link_target(json_path: Path, root: Path | None, *, user_scope: bool) -> Path:
@@ -100,10 +113,8 @@ def user_link_target(json_path: Path, root: Path | None, *, user_scope: bool) ->
             if not os.path.isfile(json_path):
                 # The file-type verdict comes first (R125): a FIFO, socket,
                 # device or directory is refused for what it is (#5561).
-                # Named from the deploy root, as the user spells it (R81).
-                shown_from = root if root is not None else _user_deploy_root()
                 raise PathTraversalError(
-                    special_hook_config_refusal(json_path, shown_from, user_scope=True)
+                    special_hook_config_refusal(json_path, json_path.parent, user_scope=True)
                 )
             raise foreign_link_refusal(json_path)
         return json_path
@@ -115,7 +126,7 @@ def user_link_target(json_path: Path, root: Path | None, *, user_scope: bool) ->
 
 def foreign_link_refusal(json_path: Path) -> PathTraversalError:
     """The user-scope refusal of a config link another user owns, naming ``link -> target``."""
-    shown = named_link(json_path, f"{json_path.parent.name}/{json_path.name}")
+    shown = shown_config_path(json_path, None, user_scope=True)
     return PathTraversalError(
         f"Refusing to write hooks through a link you do not own: {shown}. "
         "The link, its target and the target's directory must be yours; "
@@ -227,9 +238,7 @@ def merge_config_target(json_path: Path, *, user_scope: bool) -> Path:
         if os.path.lexists(json_path) and not json_path.is_file():
             raise PathTraversalError(
                 special_hook_config_refusal(
-                    json_path,
-                    _user_deploy_root() if user_scope else json_path.parent.parent,
-                    user_scope=user_scope,
+                    json_path, json_path.parent.parent, user_scope=user_scope
                 )
             )
         return json_path
@@ -246,7 +255,7 @@ def merge_config_target(json_path: Path, *, user_scope: bool) -> Path:
         if not user_owned_link(json_path):
             raise foreign_link_refusal(json_path)
     if not usable:
-        shown = named_link(json_path, f"{json_path.parent.name}/{json_path.name}")
+        shown = shown_config_path(json_path, None, user_scope=True)
         raise PathTraversalError(
             f"Refusing to merge hooks through a linked config that is not a regular file: "
             f"{shown}. Point the link at a regular file or remove it, then retry."
@@ -338,11 +347,8 @@ def special_hook_config_refusal(
     """
     from apm_cli.core.remediation import HOOK_CONFIG_NOT_REGULAR
     from apm_cli.utils.diagnostics import printable_ascii_text
-    from apm_cli.utils.paths import relative_posix
 
-    shown = relative_posix(path, project_root) or path.as_posix()
-    # A link is named with where it points, as every link refusal is (#5587).
-    shown = named_link(path, shown) if path.is_symlink() else printable_ascii_text(shown)
+    shown = shown_config_path(path, project_root, user_scope=user_scope)
     remedy = (
         HOOK_CONFIG_NOT_REGULAR.with_command("apm install -g")
         if user_scope
