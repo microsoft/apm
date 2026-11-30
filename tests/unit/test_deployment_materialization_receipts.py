@@ -1101,10 +1101,13 @@ def test_another_profiles_mcp_config_is_read_only_as_a_singly_linked_regular_fil
         config.symlink_to(source)
     else:
         os.link(source, config)
+    before = config.lstat()
 
     entries = profile_mcp_entries(SimpleNamespace(mcp_servers_key="mcpServers"), config)
 
     assert entries == (servers if kind == "regular" else None)
+    after = config.lstat()  # the reader leaves the file as it found it
+    assert (after.st_mode, after.st_nlink) == (before.st_mode, before.st_nlink)
 
 
 def test_a_malformed_root_identity_never_rebinds_through_the_file_proof(
