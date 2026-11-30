@@ -617,8 +617,12 @@ def _hook_text(world: FileWorld) -> str | None:
 def _check_merge(world: FileWorld, result, text: str) -> list[str]:
     prov, problems = world.cell["PROV"], []
     if prov in UNPROVABLE:
-        if text.count(MARK) != 1:
-            problems.append(f"R106-3: expected exactly one entry kept, found {text.count(MARK)}")
+        old, new = text.count(_hook_command(1)), text.count(_hook_command(2))
+        if old != 1 or new > 1:
+            problems.append(
+                f"R106-3: the unprovable entry must stay exactly once and the new command "
+                f"at most once; found old x{old}, new x{new}"
+            )
         if len(_warn_lines(result, world.hook_file.name)) != 1:
             problems.append("R106-3: the kept entry is not named exactly once")
     elif _hook_command(2) not in text or _hook_command(1) in text:
@@ -697,6 +701,25 @@ def file_check(
     if world.hook_file is None:
         return problems + _check_no_user_hooks(world, ctx)
     problems += _check_squatter(world)
-    if world.squatter:
-        return problems
-    return problems + _check_hook_state(world, ctx, result)
+    if not world.squatter:
+        problems += _check_hook_state(world, ctx, result)
+    _evidence(world, result, problems)
+    return problems
+
+
+def _evidence(world: FileWorld, result, problems: list[str]) -> None:
+    """One machine-readable line per row (pytest -rA shows it for every outcome)."""
+    text = _hook_text(world)
+    record = {
+        "row": getattr(world.row, "id", None),
+        "world": "file",
+        "exit": result.returncode,
+        "expected": world.expected.verdict,
+        "obstacle": None if world.obstacle is None else str(world.obstacle),
+        "hook_file": None if world.hook_file is None else str(world.hook_file),
+        "hook_entries": None if text is None else text.count(MARK),
+        "hook_text": None if text is None else text[-1200:],
+        "warnings": _warn_lines(result, "")[:8],
+        "problems": problems,
+    }
+    print("EVIDENCE " + json.dumps(record, sort_keys=True))
