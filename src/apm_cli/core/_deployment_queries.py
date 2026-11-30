@@ -19,8 +19,9 @@ if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
 
 
-def locator_path(path: Path) -> Path:
+def locator_path(path: Path | str) -> Path:
     """*path* resolved for a locator; a followed user link keeps its spelling (#5578)."""
+    path = Path(path)
     return user_link_logical_path(path) or resolve_for_containment(path)
 
 

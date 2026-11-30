@@ -1761,9 +1761,7 @@ class DeploymentLedgerCodec(RowProjection):
             )
 
         root = resolve_for_containment(project_root) if resolved_root is None else resolved_root
-        candidate = (
-            Path(path) if candidate_resolved else _deployment_queries.locator_path(Path(path))
-        )
+        candidate = Path(path) if candidate_resolved else _deployment_queries.locator_path(path)
         relative = resolved_relative_within(candidate, root)
         if relative is not None:
             return DeploymentLocator(
