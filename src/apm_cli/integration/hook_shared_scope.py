@@ -1,0 +1,261 @@
+"""Hook entries in a merged config that two install scopes share (#5595).
+
+A project rooted at the home directory and user scope (``-g``) both merge
+their hooks into the same file, ``~/.claude/settings.json``. Each scope owns
+only the entries its own lockfile records: cleanup in one scope keeps every
+entry the other scope's lockfile records, and never deletes the shared file
+while the other scope still records a dependency. The other scope is the one
+the caller did not declare (``TargetProfile.user_scope``, #5587); sharing is
+decided by both scopes' config paths naming the same file, never by the
+project root being HOME alone.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class SharedScopeOwner:
+    """What the other scope sharing a merged hook config still owns in it."""
+
+    markers: frozenset[str] = frozenset()
+    claims_file: bool = False
+    # The other scope's lockfile when it cannot be read: its entries cannot be
+    # told apart, so the shared config is refused, never cleaned.
+    unreadable: Path | None = None
+
+
+NO_SHARED_OWNER = SharedScopeOwner()
+
+
+def _same_file(left: Path, right: Path) -> bool:
+    try:
+        return os.path.realpath(left) == os.path.realpath(right)
+    except (OSError, ValueError):
+        return False
+
+
+def _other_scope_config(target, json_path: Path, *, user_scope: bool) -> Path | None:
+    from apm_cli.integration.targets import KNOWN_TARGETS, scoped_profile_or_none
+    from apm_cli.utils.path_security import PathTraversalError
+
+    base = KNOWN_TARGETS.get(getattr(target, "name", ""))
+    try:
+        other = scoped_profile_or_none(base, user_scope=not user_scope) if base else None
+    except PathTraversalError:
+        return None  # an unresolvable other-scope root shares nothing with this one
+    if other is None:
+        return None
+    return Path.home() / other.root_dir / json_path.name
+
+
+def _other_scope_root(*, user_scope: bool) -> Path:
+    """The directory of the other scope's manifest and lockfile."""
+    from apm_cli.core.scope import get_apm_home
+
+    return Path.home() if user_scope else get_apm_home()
+
+
+def _read_other_lockfile(lock_root: Path):
+    """``(path, lockfile)``: ``lockfile`` is ``None`` when absent; raises when unreadable.
+
+    A dangling link is not absence: it is an unreadable lockfile (fail closed).
+    """
+    from apm_cli.deps.lockfile import LockFile, resolve_lockfile_path_for_read
+    from apm_cli.deps.lockfile_write_authority import lockfile_exists
+
+    # Read-only: the other scope's legacy ``apm.lock`` still counts, unmigrated.
+    lockfile_path = resolve_lockfile_path_for_read(lock_root, read_only=True)
+    if not lockfile_exists(lockfile_path) and not lockfile_path.is_symlink():
+        return lockfile_path, None
+    lockfile = LockFile.read(lockfile_path)
+    if lockfile is None:
+        raise ValueError(f"unreadable lockfile {lockfile_path}")
+    return lockfile_path, lockfile
+
+
+def _lockfile_owner(lock_root: Path) -> SharedScopeOwner:
+    """Hook markers of every dependency and root-local source the lockfile records."""
+    lockfile_path = None
+    try:
+        lockfile_path, lockfile = _read_other_lockfile(lock_root)
+        if lockfile is None:
+            return NO_SHARED_OWNER
+        return _markers(lockfile, lock_root)
+    except Exception:
+        from apm_cli.deps.lockfile import get_lockfile_path
+
+        return SharedScopeOwner(
+            claims_file=True, unreadable=lockfile_path or get_lockfile_path(lock_root)
+        )
+
+
+def _root_local_markers(manifest_root: Path) -> set[str]:
+    """The markers of the scope's own ``.apm/hooks`` entries (``_local/<name>``)."""
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.integration.hook_integrator import HookIntegrator
+    from apm_cli.utils.yaml_io import load_yaml
+
+    markers = {"_local"}
+    try:
+        data = load_yaml(manifest_file(manifest_root))
+    except Exception:
+        return markers
+    name = HookIntegrator._safe_source_name(data.get("name") if isinstance(data, dict) else None)
+    if name != "_local":
+        markers.add(f"_local/{name}")
+    return markers
+
+
+def _markers(lockfile, lock_root: Path) -> SharedScopeOwner:
+    from apm_cli.integration.hook_ownership import dependency_hook_source_marker
+
+    apm_modules = lock_root / "apm_modules"
+    # The scope's own root-local hooks are its entries too (#5595).
+    markers: set[str] = _root_local_markers(lock_root)
+    dependencies = lockfile.get_all_dependencies()
+    for locked in dependencies:
+        dependency = locked.to_dependency_ref()
+        markers.add(dependency_hook_source_marker(dependency))
+        # Entries written before collision-resistant markers carry the leaf name.
+        markers.add(dependency.get_install_path(apm_modules).name)
+    claims = bool(dependencies) or bool(lockfile.local_deployed_files)
+    return SharedScopeOwner(frozenset(markers), claims)
+
+
+def _covered(path: str, claims: frozenset[str]) -> bool:
+    return path in claims or any(claim.endswith("/") and path.startswith(claim) for claim in claims)
+
+
+def drop_other_scope_files(managed_files, project_root: Path, *, user_scope: bool | None) -> set:
+    """*managed_files* without the files the other scope sharing HOME still records (#5595).
+
+    A project rooted at HOME and user scope deploy to the same tree, so a
+    package installed in both records the same hook scripts; deleting them for
+    one scope would leave the other scope's kept entries running a missing
+    script. An unreadable other lockfile keeps every file (fail closed).
+    *user_scope* is the caller's declared scope; ``None`` (unknown) changes nothing.
+    """
+    managed_files = set(managed_files)
+    if not managed_files or user_scope is None:
+        return managed_files
+    try:
+        shared = os.path.realpath(project_root) == os.path.realpath(Path.home())
+    except (OSError, ValueError):
+        shared = False
+    if not shared:
+        return managed_files
+    lock_root = _other_scope_root(user_scope=user_scope)
+    try:
+        _path, lockfile = _read_other_lockfile(lock_root)
+    except Exception:
+        return set()
+    if lockfile is None:
+        return managed_files
+    claims = frozenset(
+        path for locked in lockfile.get_all_dependencies() for path in locked.deployed_files
+    ) | frozenset(lockfile.local_deployed_files)
+    return {path for path in managed_files if not _covered(path, claims)}
+
+
+def other_scope_owner(target, json_path: Path, *, user_scope: bool) -> SharedScopeOwner:
+    """What the other install scope owns in *json_path* when both scopes share it.
+
+    ``NO_SHARED_OWNER`` when the other scope's config for *target* is a
+    different file. An unreadable lockfile of the other scope makes the file
+    refused: ``unreadable`` names that lockfile.
+    """
+    other_config = _other_scope_config(target, json_path, user_scope=user_scope)
+    if other_config is None or not _same_file(json_path, other_config):
+        return NO_SHARED_OWNER
+    root = _other_scope_root(user_scope=user_scope)
+    if not _declares_target(root, getattr(target, "name", "")):
+        return NO_SHARED_OWNER  # the other scope deploys nothing to this target
+    return _lockfile_owner(root)
+
+
+def _declares_target(manifest_root: Path, name: str) -> bool:
+    """Whether the other scope may deploy to *name*: false only for an explicit list without it."""
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.models.manifest_targets import ManifestTargetDeclaration
+    from apm_cli.utils.yaml_io import load_yaml
+
+    try:
+        path = manifest_file(manifest_root)
+        declaration = ManifestTargetDeclaration.from_mapping(load_yaml(path), path)
+        restricted = declaration.restriction() is not None
+        declared = declaration.canonical
+    except Exception:
+        return True
+    if not restricted:
+        return True  # auto-detected, legacy all or unreadable targets: protect conservatively
+    return name in declared
+
+
+def retirable_markers(target, json_path: Path, markers: frozenset[str]) -> frozenset[str] | None:
+    """*markers* a package-scoped retirement may remove from *json_path* (#5595).
+
+    Markers the other scope sharing the config still owns stay. ``None`` when
+    that scope's lockfile is unreadable: the retirement refuses.
+    """
+    from apm_cli.integration.hook_ownership import LocalBundleMarkers, target_user_scope
+
+    shared = other_scope_owner(target, json_path, user_scope=target_user_scope(target))
+    if shared.unreadable is not None:
+        return None
+    if isinstance(markers, LocalBundleMarkers) or not shared.markers:
+        return markers  # a local bundle is never another scope's dependency
+    return frozenset(marker for marker in markers if marker not in shared.markers)
+
+
+def unreadable_shared_lockfiles(project_root: Path, *, user_scope: bool) -> list[tuple[Path, Path]]:
+    """Each shared merged hook config whose other scope's lockfile is unreadable, and that lock.
+
+    A command that would clean such a config refuses before any change: the
+    other scope's entries cannot be told from its own (#5595).
+    """
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.integration.targets import KNOWN_TARGETS, scoped_profile_or_none
+
+    named = []
+    for name, config in _MERGE_HOOK_TARGETS.items():
+        profile = KNOWN_TARGETS.get(name)
+        # A target whose user root cannot resolve (a relative CODEX_HOME) is
+        # skipped, so it never blocks another target's cleanup.
+        target = (
+            scoped_profile_or_none(profile, user_scope=user_scope) if profile is not None else None
+        )
+        if target is None:
+            continue
+        json_path = project_root / target.root_dir / config.config_filename
+        if not json_path.exists():
+            continue
+        owner = other_scope_owner(target, json_path, user_scope=user_scope)
+        if owner.unreadable is not None:
+            named.append((json_path, owner.unreadable))
+    return named
+
+
+def refuse_unreadable_shared_lockfile(project_root: Path, logger, *, user_scope: bool) -> bool:
+    """Name every shared config :func:`unreadable_shared_lockfiles` finds; return whether any."""
+    named = unreadable_shared_lockfiles(project_root, user_scope=user_scope)
+    for config, lockfile in named:
+        logger.warning(
+            f"Refusing to clean a hook config another scope shares: {config} "
+            f"(shared with the lockfile {lockfile})"
+        )
+    if named:
+        from apm_cli.core.remediation import SHARED_SCOPE_LOCKFILE_UNREADABLE
+
+        # The other scope repairs its own lockfile: -g for user scope, plain for HOME.
+        remedy = SHARED_SCOPE_LOCKFILE_UNREADABLE.bind(lockfile=named[0][1])
+        if not user_scope:
+            remedy = remedy.with_command("apm install -g")
+        logger.error(
+            "Stopped: another install scope's lockfile is unreadable, so its hook entries "
+            f"cannot be told apart; nothing was changed. {remedy.sentence()}"
+        )
+    return bool(named)

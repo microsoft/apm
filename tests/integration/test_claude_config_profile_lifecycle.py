@@ -117,18 +117,21 @@ def test_claude_user_profile_installation_is_independent_and_idempotent(
     assert (profiles["b"] / ".claude.json").read_bytes() == before_b
 
 
+_NO_SYMLINKS = pytest.mark.skipif(os.name == "nt", reason="Symlinks require Windows privileges")
+
+
 @pytest.mark.parametrize(
     "unsafe_path",
     [
         "relative",
-        pytest.param(
-            "symlink-directory",
-            marks=pytest.mark.skipif(os.name == "nt", reason="Symlinks require Windows privileges"),
-        ),
-        pytest.param(
-            "symlink-file",
-            marks=pytest.mark.skipif(os.name == "nt", reason="Symlinks require Windows privileges"),
-        ),
+        pytest.param("symlink-directory", marks=_NO_SYMLINKS),
+        # R76 (QL R104): a link to a regular file is the user's own; its refusal cells
+        # below keep every other link kind refused.
+        pytest.param("symlink-dangling", marks=_NO_SYMLINKS),
+        pytest.param("symlink-to-directory", marks=_NO_SYMLINKS),
+        pytest.param("symlink-loop", marks=_NO_SYMLINKS),
+        pytest.param("symlink-fifo", marks=_NO_SYMLINKS),
+        pytest.param("symlink-device", marks=_NO_SYMLINKS),
     ],
 )
 def test_claude_profile_cleanup_refuses_unsafe_paths_without_changing_state(
@@ -139,32 +142,77 @@ def test_claude_profile_cleanup_refuses_unsafe_paths_without_changing_state(
     installed = _install(runner, isolated, cwd, str(profile))
     assert installed.returncode == 0, installed.stdout + installed.stderr
     config = profile / ".claude.json"
-    config_before = config.read_bytes()
     lock_path = isolated.config_root / "apm.lock.yaml"
     lock_before = lock_path.read_bytes()
+    config_dir = str(profile)
     if unsafe_path == "symlink-directory":
         alias = isolated.root / "selected-profile"
         alias.symlink_to(profile, target_is_directory=True)
         config_dir = str(alias)
-    elif unsafe_path == "symlink-file":
-        target = profile / "config-target.json"
-        config.rename(target)
-        config.symlink_to(target)
-        config_dir = str(profile)
-    else:
+    elif unsafe_path == "relative":
         config_dir = "relative-profile"
+    else:
+        config.unlink()
+        target = profile / "config-target"
+        if unsafe_path == "symlink-to-directory":
+            target.mkdir()
+        elif unsafe_path == "symlink-fifo":
+            os.mkfifo(target)
+        elif unsafe_path == "symlink-device":
+            target = Path(os.devnull)
+        elif unsafe_path == "symlink-loop":
+            target = config
+        config.symlink_to(target)
+    config_state = (config.is_symlink() and os.readlink(config), os.lstat(config).st_ino)
+    unlinked_before = None if config.is_symlink() else config.read_bytes()
 
     manifest = load_yaml(isolated.config_root / "apm.yml")
     manifest["dependencies"]["mcp"] = []
     dump_yaml(manifest, isolated.config_root / "apm.yml")
     removed = _install(runner, isolated, cwd, config_dir)
-    assert removed.returncode != 0, removed.stdout + removed.stderr
-    message = "must be an absolute path" if unsafe_path == "relative" else "symlinked MCP config"
-    assert message in " ".join((removed.stdout + removed.stderr).split()), (
-        removed.stdout + removed.stderr
-    )
-    assert config.read_bytes() == config_before
+    output = " ".join((removed.stdout + removed.stderr).split())
+    if unsafe_path == "relative":
+        assert removed.returncode != 0, output
+        assert "must be an absolute path" in output, output
+    else:
+        assert removed.returncode == 1, output
+        assert ".claude.json" in output, output
+    assert (config.is_symlink() and os.readlink(config), os.lstat(config).st_ino) == config_state
+    if unlinked_before is not None:
+        assert config.read_bytes() == unlinked_before
     assert lock_path.read_bytes() == lock_before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Symlinks require Windows privileges")
+def test_claude_profile_cleanup_writes_through_a_linked_regular_config(tmp_path: Path) -> None:
+    """R104: -g cleanup removes only APM's server through a link to a regular file (R45)."""
+    isolated, cwd, runner = _scenario(tmp_path)
+    profile = isolated.root / "claude" / "a"
+    installed = _install(runner, isolated, cwd, str(profile))
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    config = profile / ".claude.json"
+    document = json.loads(config.read_text(encoding="utf-8"))
+    document["mcpServers"]["external-server"] = {"command": "external"}
+    document["theme"] = "preserve"
+    target = isolated.root / "dotfiles" / "claude.json"
+    target.parent.mkdir()
+    target.write_text(json.dumps(document), encoding="utf-8")
+    config.unlink()
+    config.symlink_to(target)
+    pointer = os.readlink(config)
+
+    manifest = load_yaml(isolated.config_root / "apm.yml")
+    manifest["dependencies"]["mcp"] = []
+    dump_yaml(manifest, isolated.config_root / "apm.yml")
+    removed = _install(runner, isolated, cwd, str(profile))
+
+    assert removed.returncode == 0, removed.stdout + removed.stderr
+    assert config.is_symlink() and os.readlink(config) == pointer
+    after = json.loads(target.read_text(encoding="utf-8"))
+    assert after["mcpServers"] == {"external-server": {"command": "external"}}
+    assert {k: v for k, v in after.items() if k != "mcpServers"} == {
+        k: v for k, v in document.items() if k != "mcpServers"
+    }
 
 
 def _skills(root: Path) -> set[str]:
