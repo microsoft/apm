@@ -1,0 +1,77 @@
+name: QL fail-before
+
+# QL verifier (neutral branch, never merged). This commit = PR parent + the PR's
+# tests/ changes. Job "parent" runs the PR's changed test modules here (they must
+# FAIL); job "head" runs them at the PR head (they must PASS). Results: junit
+# artifacts read by verify_pr.py. Pytest exit codes never fail the job.
+# #5619 head 925a5c75987c45b52ab3e1a84be082bb5afc0e91 parent main 45a49d9cf4badde0537f5f1e9a565b46025bb19e
+
+on:
+  push:
+    branches: ['ql-fb/**']
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: '3.12'
+  QL_TESTS: "tests/lifecycle/scenarios/test_lockfile_not_regular.py"
+
+jobs:
+  run:
+    name: QL ${{ matrix.side }} (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: parent
+            ref: ''
+          - side: head
+            ref: '925a5c75987c45b52ab3e1a84be082bb5afc0e91'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: Shell runtimes
+        run: if [ -f scripts/ci-apt-install.sh ]; then bash scripts/ci-apt-install.sh fish zsh; fi
+      - name: Install dependencies
+        run: |
+          uv sync --frozen --extra dev
+          # Probe-only: a test that blocks at the parent (e.g. reading a FIFO) must fail, not hang the job.
+          uv pip install --python .venv/bin/python pytest-timeout
+      - name: Record checkout
+        run: git rev-parse HEAD | tee checkout-sha.txt
+      - name: Run the PR's changed test modules
+        env:
+          APM_E2E_TESTS: "1"
+        run: |
+          export APM_BINARY_PATH="$GITHUB_WORKSPACE/.venv/bin/apm"
+          set +e
+          uv run --frozen --no-sync --extra dev python -m pytest -p no:cacheprovider -q -rfEs \
+            --continue-on-collection-errors -n 4 --dist loadgroup --timeout 120 \
+            --junitxml=junit.xml $QL_TESTS
+          echo "$?" > pytest-exit.txt
+          echo "pytest exit $(cat pytest-exit.txt)"
+          exit 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ql-${{ matrix.side }}
+          path: |
+            junit.xml
+            pytest-exit.txt
+            checkout-sha.txt
+          retention-days: 14
