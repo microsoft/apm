@@ -45,20 +45,34 @@ def read_hook_object(path: Path, *, regular_only: bool = False) -> dict[str, Any
     return data
 
 
+def project_hook_config(root: Path | None, json_path: Path) -> bool:
+    """Whether *json_path* is a project-scope merged hook config below *root*.
+
+    At user scope the cleanup root is HOME, or the relocated Claude root that
+    holds the config itself, or unknown; such a config is read as merge reads
+    it there. The link refusal is project-scope only.
+    """
+    if root is None or json_path.parent == root or not json_path.is_relative_to(root):
+        return False
+    return root.resolve() != Path.home().resolve()
+
+
 def read_cleanup_hook_configs(
     json_path: Path, sidecar_path: Path | None, root: Path | None
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Read a merged hook config and its sidecar for cleanup, as merge reads them (#5541).
 
-    Cleanup applies the same link policy as merge: no directory below *root*
-    holding the files may be a link (one verdict for both files), and neither
-    file is read through a final-component link or as a non-regular file.
+    Cleanup applies the same link policy as merge. At project scope no
+    directory below *root* may be a link (one verdict for both files) and
+    neither file is read through a final link or as a non-regular file;
     ``OSError`` reports a refusal, so the caller keeps and names the file.
+    The sidecar is APM's own record and is always read as a regular file.
     """
-    if root is not None and has_symlink_component(root, json_path.parent):
+    project = project_hook_config(root, json_path)
+    if project and has_symlink_component(root, json_path.parent):
         raise OSError(errno.ELOOP, "refusing a linked hook config directory", str(json_path))
     sidecar = read_hook_object(sidecar_path, regular_only=True) if sidecar_path else {}
-    return read_hook_object(json_path, regular_only=True), sidecar
+    return read_hook_object(json_path, regular_only=project), sidecar
 
 
 def require_hook_event_lists(
@@ -1001,6 +1015,7 @@ def retire_unshipped_hooks(integrator, package_info, project_root: Path, target,
     An entry the user edited no longer matches its record: it stays, named.
     Returns the empty integration result of a package without hooks.
     """
+    from apm_cli.core.remediation import kept_note
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS, HookIntegrationResult
 
     empty = HookIntegrationResult(
@@ -1033,17 +1048,22 @@ def retire_unshipped_hooks(integrator, package_info, project_root: Path, target,
     shown = f"{target.root_dir}/{config.config_filename}"
     if stats["failed_paths"]:
         diagnostics.warn(
-            f"Kept hook entries of {name} in {shown}: the file could not be rewritten safely",
+            kept_note(
+                f"hook entries of {name} in {shown}",
+                "the file could not be rewritten safely",
+                "Replace a linked or special file with a regular one; "
+                "the next install retries the removal.",
+            ),
             package=name,
-            detail="Replace a linked or special file with a regular one; "
-            "the next install retries the removal.",
         )
     elif matched < recorded:
         diagnostics.warn(
-            f"Kept an edited hook entry of {name} in {shown}: "
-            "it no longer matches what APM deployed",
+            kept_note(
+                f"an edited hook entry of {name} in {shown}",
+                "it no longer matches what APM deployed",
+                "Remove the entry manually if it is no longer needed.",
+            ),
             package=name,
-            detail="Remove the entry manually if it is no longer needed.",
         )
     return empty
 

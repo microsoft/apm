@@ -24,6 +24,7 @@ from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, lock_bytes, write
+from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -35,6 +36,15 @@ pytestmark = [
     ),
 ]
 
+_ANTIGRAVITY_SCRIPTS = KnownFailure(
+    "#5570",
+    "antigravity hook scripts are not swept by stale cleanup",
+    r"stale hook scripts",
+)
+_TARGETS = [
+    pytest.param(name, marks=_ANTIGRAVITY_SCRIPTS.mark()) if name == "antigravity" else name
+    for name in sorted(_MERGE_HOOK_TARGETS)
+]
 _USER_ENTRY = {"matcher": "Mine", "hooks": [{"type": "command", "command": "true"}]}
 _CLAUDE_FILES = (".claude/settings.json", ".claude/apm-hooks.json")
 
@@ -57,10 +67,11 @@ def _hook_package(
     write(root / ".apm" / "hooks" / "scripts" / f"{name}.sh", "#!/bin/bash\nexit 0\n")
 
 
-def _drop_hooks(root: Path) -> None:
+def _drop_hooks(root: Path, *, keep_rule: bool = True) -> None:
     """The package's next release: no hook file, but still an APM package."""
     shutil.rmtree(root / ".apm" / "hooks")
-    write(root / ".apm" / "instructions" / "keep.instructions.md", "---\n---\nKeep.\n")
+    if keep_rule:
+        write(root / ".apm" / "instructions" / "keep.instructions.md", "---\n---\nKeep.\n")
 
 
 def _manifest(
@@ -193,7 +204,7 @@ def test_install_retires_an_event_a_package_drops(tmp_path: Path, apm_binary_pat
     _assert_converged(world)
 
 
-@pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))
+@pytest.mark.parametrize("target", _TARGETS)
 def test_install_retires_hooks_in_every_merged_target(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
@@ -217,9 +228,7 @@ def test_install_retires_hooks_in_every_merged_target(
         text = path.read_text(encoding="utf-8") if path.exists() else ""
         assert "p.sh" not in text and '_local/p"' not in text, (path, text)
     scripts = sorted(path.relative_to(world.project).as_posix() for path in root.rglob("p.sh"))
-    if target == "antigravity" and scripts:
-        pytest.xfail("antigravity hook scripts are not swept by stale cleanup (separate defect)")
-    assert scripts == []
+    assert scripts == [], f"stale hook scripts: {scripts}"
 
 
 def test_install_names_an_edited_entry_it_keeps(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -265,3 +274,44 @@ def test_cleanup_applies_the_merge_link_policy(tmp_path: Path, apm_binary_path: 
     assert outside.read_bytes() == external
     text = " ".join((result.stdout + result.stderr).split())
     assert "Kept hook entries of p in .claude/settings.json" in text, text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize("linked", ["dir", "file"])
+def test_user_scope_cleanup_follows_links_as_merge_does(
+    tmp_path: Path, apm_binary_path: Path, linked: str
+) -> None:
+    """A dotfiles-managed ~/.claude (linked dir or settings file) is cleaned as -g merge writes it."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home, dotfiles = world.isolated.home, tmp_path / "dotfiles"
+    p = world.isolated.package_root / "p"
+    _hook_package(p, "p")
+    (home / ".claude").mkdir(parents=True, exist_ok=True)
+    dump_yaml(
+        {
+            "name": "user",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [str(p)]},
+            "executables": {"allow": {str(p): {"hooks": True}}},
+        },
+        world.isolated.config_root / "apm.yml",
+    )
+    world.apm("install", "-g", cwd=home)
+    claude, settings = home / ".claude", home / ".claude" / "settings.json"
+    assert "p.sh" in settings.read_text(encoding="utf-8")
+    dotfiles.mkdir()
+    if linked == "dir":
+        claude.rename(dotfiles / "claude")
+        os.symlink(dotfiles / "claude", claude, target_is_directory=True)
+    else:
+        settings.rename(dotfiles / "settings.json")
+        os.symlink(dotfiles / "settings.json", settings)
+
+    _drop_hooks(p, keep_rule=False)
+    world.apm("install", "-g", cwd=home)
+
+    # What Claude reads; like merge, the -g write replaces a linked settings file.
+    assert "p.sh" not in (settings.read_text(encoding="utf-8") if settings.exists() else "")
+    sidecar = claude / "apm-hooks.json"
+    assert not sidecar.exists() or "p.sh" not in sidecar.read_text(encoding="utf-8")
