@@ -653,9 +653,11 @@ def _source_subdirectory(source: dict, source_type: str, plugin_name: str | None
     ``apm pack`` emits for the Copilot marketplace (#5582); the other types
     read ``subdir`` first, then ``path``. An absent, null or empty value names
     the repository root. Any other value that is not a string (``0``,
-    ``false``, ``[]``, ``{}``), a control character, or an empty, dot or
-    traversal segment is refused, so one subdirectory has exactly one lock
-    identity and a malformed entry never installs the repository root.
+    ``false``, ``[]``, ``{}``), a control character, or a dot or traversal
+    segment (also percent-encoded) is refused, so a malformed entry never
+    installs the repository root. Empty segments collapse (``a//b`` is
+    ``a/b``), so one subdirectory has exactly one lock key and a path that
+    installed before still installs.
 
     Raises:
         ValueError: The value is refused; the message names the plugin.
@@ -675,7 +677,7 @@ def _source_subdirectory(source: dict, source_type: str, plugin_name: str | None
             )
         if any(ord(char) < 0x20 or ord(char) == 0x7F for char in raw):
             raise ValueError(f"{owner} {source_type} source path {raw!r}: control character")
-        path = raw.replace("\\", "/").strip().strip("/")
+        path = "/".join(part for part in raw.replace("\\", "/").strip().split("/") if part)
         if path in ("", "."):
             return ""
         try:

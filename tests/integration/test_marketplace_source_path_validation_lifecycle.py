@@ -2,15 +2,18 @@
 
 PROMISE: P-OWN-marketplace-source-admission -- one validator decides every
 remote source path, packed and legacy (github, git-subdir, gitlab, url). A
-path that is not a non-empty string (``0``, ``false``, ``[]``, ``{}``) or that
-has an empty, dot or traversal segment (``packages//tool``) is refused: exit 1,
-a message naming the plugin, and nothing installed. It never installs the
-repository root and never surfaces an unnamed ``AttributeError``.
+path that is not a non-empty string (``0``, ``false``, ``[]``, ``{}``), holds a
+control character, or has a dot or traversal segment (``..``, ``%2e%2e``) is
+refused: exit 1, a message naming the plugin, and nothing installed. It never
+installs the repository root and never surfaces an unnamed ``AttributeError``.
+Empty segments collapse (regent ruling, amended #5635 record): ``packages//tool``
+installs ``packages/tool`` with the same lock key as ``packages/tool``.
 PROMISE: P-LAW-transaction.failed_command_preserves_state -- the refused
 install leaves apm.yml, the lockfile and the deployed tree as they were.
 
 CELL: OP=install SRC=marketplace(packed qualified | legacy in-marketplace)
-PATH=falsy non-string | empty segment, plus a valid legacy subdirectory control.
+PATH=falsy non-string | control char | dot segment | %2e | empty segment (collapses),
+plus valid legacy ``path`` and ``subdir`` controls.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ import pytest
 from tests.integration._marketplace_pack_kit import (
     HOST,
     MarketplacePackWorld,
+    lock_dep,
     output,
     remote_url,
     skill_md,
@@ -53,27 +57,30 @@ REFUSED = {
     "packed-gitlab-false": {"source": "gitlab", "repo": _PACKED_REPO, "subdir": False},
     "legacy-github-false": {"source": "github", "repo": _IN_MARKET, "path": False},
     "legacy-git-subdir-empty-dict": {"source": "git-subdir", "repo": _IN_MARKET, "subdir": {}},
-    "legacy-github-empty-segment": {
-        "source": "github",
-        "repo": _IN_MARKET,
-        "path": "packages//tool",
-    },
-    "legacy-git-subdir-empty-segment": {
+    "legacy-github-dot-dot": {"source": "github", "repo": _IN_MARKET, "path": "packages/../tool"},
+    "legacy-git-subdir-nul": {
         "source": "git-subdir",
         "repo": _IN_MARKET,
-        "subdir": "packages//tool",
+        "subdir": "packages/\x00tool",
     },
-    "legacy-gitlab-empty-segment": {
+    "legacy-gitlab-percent-dot": {
         "source": "gitlab",
         "repo": _IN_MARKET,
-        "path": "packages//tool",
+        "path": "packages/%2e%2e/tool",
     },
 }
 
+# ``packages//tool`` on each unqualified legacy route; it installed before #5635.
+COLLAPSED = {
+    "github": {"source": "github", "repo": _IN_MARKET, "path": "packages//tool"},
+    "git-subdir": {"source": "git-subdir", "repo": _IN_MARKET, "subdir": "packages//tool"},
+    "gitlab": {"source": "gitlab", "repo": _IN_MARKET, "path": "packages//tool"},
+}
 
-def _market(world: MarketplacePackWorld, source: dict) -> None:
+
+def _market(world: MarketplacePackWorld, source: dict, **others: dict) -> None:
     """Publish a marketplace repository holding a root package, ``packages/tool``
-    and a catalog whose single plugin ``tool`` has *source*."""
+    and a catalog whose plugin ``tool`` has *source* (plus *others* by name)."""
     tree = world.isolated.package_root / "market"
     write(tree / "apm.yml", "name: market\nversion: 1.0.0\ndescription: root\n")
     write(tree / ".apm" / "skills" / "root-skill" / "SKILL.md", skill_md("root-skill"))
@@ -83,7 +90,10 @@ def _market(world: MarketplacePackWorld, source: dict) -> None:
     catalog = {
         "name": "market",
         "owner": {"name": "acme"},
-        "plugins": [{"name": "tool", "description": "d", "source": source}],
+        "plugins": [
+            {"name": name, "description": "d", "source": plugin_source}
+            for name, plugin_source in {"tool": source, **others}.items()
+        ],
     }
     write(tree / _CATALOG, json.dumps(catalog, indent=2) + "\n")
     world.publish("market", tree)
@@ -131,9 +141,13 @@ def test_malformed_source_path_is_refused_by_name(
     assert modules_after == modules_before, sorted(modules_after or {})
 
 
-def test_valid_legacy_subdirectory_still_installs(tmp_path: Path, apm_binary_path: Path) -> None:
+@pytest.mark.parametrize("key", ["path", "subdir"])
+def test_valid_legacy_subdirectory_still_installs(
+    tmp_path: Path, apm_binary_path: Path, key: str
+) -> None:
+    """``subdir`` is the documented legacy github field: it now installs the subdirectory."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
-    _market(world, {"source": "github", "repo": _IN_MARKET, "path": _SUBDIR})
+    _market(world, {"source": "github", "repo": _IN_MARKET, key: _SUBDIR})
     project = _consumer(world, "valid")
 
     result = world.apm(project, "install", "tool@mk", expect=None)
@@ -142,3 +156,39 @@ def test_valid_legacy_subdirectory_still_installs(tmp_path: Path, apm_binary_pat
     skills = _skills(project)
     assert any(rel.endswith("/tool-skill/SKILL.md") for rel in skills), skills
     assert not any(rel.endswith("/root-skill/SKILL.md") for rel in skills), skills
+
+
+@pytest.mark.parametrize("source", COLLAPSED.values(), ids=COLLAPSED.keys())
+def test_empty_segment_collapses_to_one_lock_key(
+    tmp_path: Path, apm_binary_path: Path, source: dict
+) -> None:
+    """``packages//tool`` installs ``packages/tool``, keyed like ``packages/tool``.
+
+    A consumer whose catalog still says ``//`` (and whose v0.39.2 lock, written by
+    a parser that dropped empty segments, says ``packages/tool``) keeps working:
+    a re-install is a no-op and ``audit --ci`` is green.
+    """
+    plain = {**source, **{k: _SUBDIR for k in ("path", "subdir") if k in source}}
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _market(world, source, plain=plain)
+    project = _consumer(world, "collapsed")
+    control = _consumer(world, "plain")
+
+    world.apm(project, "install", "tool@mk")
+    world.apm(control, "install", "plain@mk")
+
+    skills = _skills(project)
+    assert any(rel.endswith("/tool-skill/SKILL.md") for rel in skills), skills
+    assert not any(rel.endswith("/root-skill/SKILL.md") for rel in skills), skills
+    row = lock_dep(world.lock(project), _IN_MARKET, _SUBDIR)
+    plain_row = lock_dep(world.lock(control), _IN_MARKET, _SUBDIR)
+    assert (row["virtual_path"], row["resolved_commit"]) == (
+        plain_row["virtual_path"],
+        plain_row["resolved_commit"],
+    )
+    settled = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+    again = world.apm(project, "install", expect=None)
+    assert again.returncode == 0, output(again)
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == settled
+    audit = world.apm(project, "audit", "--ci", expect=None)
+    assert audit.returncode == 0, output(audit)
