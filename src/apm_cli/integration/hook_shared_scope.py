@@ -242,8 +242,20 @@ def _retiring_markers(lock_root: Path) -> frozenset[str] | None:
     return _markers(lockfile, lock_root).markers | noted
 
 
-def _covered(path: str, claims: frozenset[str]) -> bool:
-    return path in claims or any(claim.endswith("/") and path.startswith(claim) for claim in claims)
+def _covered(path: str, claims, directories) -> bool:
+    """True when *path* is an exact claim or sits under a directory claim.
+
+    Looks up each ancestor prefix of *path* in the *directories* set, so the
+    cost is O(depth) per path, not O(len(claims)).
+    """
+    if path in claims:
+        return True
+    end = path.find("/")
+    while end != -1:
+        if path[: end + 1] in directories:
+            return True
+        end = path.find("/", end + 1)
+    return False
 
 
 def drop_other_scope_files(managed_files, project_root: Path, *, user_scope: bool | None) -> set:
@@ -274,7 +286,8 @@ def drop_other_scope_files(managed_files, project_root: Path, *, user_scope: boo
     claims = frozenset(
         path for locked in lockfile.get_all_dependencies() for path in locked.deployed_files
     ) | frozenset(lockfile.local_deployed_files)
-    return {path for path in managed_files if not _covered(path, claims)}
+    directories = frozenset(claim for claim in claims if claim.endswith("/"))
+    return {path for path in managed_files if not _covered(path, claims, directories)}
 
 
 def other_scope_owner(target, json_path: Path, *, user_scope: bool) -> SharedScopeOwner:
