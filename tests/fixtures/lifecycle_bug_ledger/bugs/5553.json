@@ -1,0 +1,22 @@
+{
+  "issue": 5553,
+  "fixed_in": "Unreleased",
+  "summary": "apm compile -g wrote ~/.copilot/AGENTS.md although the instructions were already deployed natively to ~/.copilot/instructions/ and no Copilot reader loads that file, and overwrote an edited generated copy; compile -g no longer writes it and --clean removes only an unchanged generated copy, keeping hand-authored and edited roots.",
+  "failure_modes": [
+    "routing",
+    "ownership"
+  ],
+  "properties": [
+    "routing.authorized_targets_only",
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/integration/test_global_claude_dedup_lifecycle.py::test_copilot_compile_global_writes_codex_but_never_the_unread_copilot_root",
+    "tests/integration/test_global_claude_dedup_lifecycle.py::test_copilot_unchanged_generated_root_is_removed_only_by_clean",
+    "tests/integration/test_global_claude_dedup_lifecycle.py::test_copilot_clean_never_removes_a_personal_root",
+    "tests/unit/compilation/test_user_root_context.py::TestCopilotNativeOnlyUserRoot::test_copilot_root_not_written_while_codex_is",
+    "tests/unit/compilation/test_user_root_context.py::TestCopilotNativeOnlyUserRoot::test_unchanged_generated_copy_needs_explicit_clean",
+    "tests/unit/compilation/test_user_root_context.py::TestCopilotNativeOnlyUserRoot::test_clean_never_removes_user_content",
+    "tests/unit/compilation/test_user_root_context.py::TestCopilotNativeOnlyUserRoot::test_custom_instruction_dirs_reader_keeps_the_root"
+  ]
+}

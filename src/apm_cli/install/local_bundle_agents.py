@@ -189,10 +189,11 @@ def _verified_text(packed: bytes) -> str:
 def _collision_key(dest: Path, roots: tuple[Path, ...]) -> str:
     """Return *dest* relative to the first root that contains it."""
     from ..utils.paths import portable_relpath
+    from .deployed_paths import user_link_relpath
 
     for root in roots:
         if dest.is_relative_to(root):
-            return portable_relpath(dest, root)
+            return user_link_relpath(dest, root) or portable_relpath(dest, root)
     raise ValueError(f"bundle agent destination {dest} is outside its deploy roots")
 
 

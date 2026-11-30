@@ -8,6 +8,14 @@ dependency keeps one identity and one materialization path, so prune keeps it
 PROMISE: P-OWN-url-path-containment-decoding -- install never writes through a
 symlinked deploy directory (source: .apm/architecture/owners/transport-auth-platform.json).
 PROMISE: P-LAW-ownership.preserve_unowned -- a case-variant user file survives.
+PROMISE: P-OWN-single-file-package-materialization -- a read-only local source
+yields an owner-writable copy under apm_modules and is never modified (#5544,
+source: .apm/architecture/owners/install-deployment.json).
+PROMISE: P-OWN-rmtree-link-safety -- replacing or removing that copy never
+fails with a TypeError (source: .apm/architecture/owners/transport-auth-platform.json).
+PROMISE: P-LAW-transaction.failed_command_preserves_state and
+P-LAW-outcome.status_matches_state -- an unreplaceable copy fails the install
+with exit 1, names the path and leaves every durable path unchanged.
 
 Rows run on the lanes that can express them. A row that needs a capability
 the lane lacks (a case-insensitive or case-sensitive filesystem, symbolic
@@ -21,6 +29,8 @@ CELL: OP={install,prune,uninstall} SRC={git,local-path} PRIM=skill SCOPE={projec
 from __future__ import annotations
 
 import ctypes
+import os
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -45,6 +55,10 @@ pytestmark = [
         "P-OWN-dependency-identity-materialization",
         "P-OWN-url-path-containment-decoding",
         "P-LAW-ownership.preserve_unowned",
+        "P-LAW-outcome.status_matches_state",
+        "P-LAW-transaction.failed_command_preserves_state",
+        "P-OWN-rmtree-link-safety",
+        "P-OWN-single-file-package-materialization",
     ),
 ]
 
@@ -330,3 +344,75 @@ def test_windows_standard_user_user_scope_lifecycle(lifecycle_world) -> None:
     scenario.run("uninstall p-skill")
     scenario.assert_deployed()
     scenario.finish()
+
+
+# -- read-only local source (#5544) ------------------------------------------------
+
+
+def _modes(root: Path) -> dict[str, int]:
+    return {
+        path.relative_to(root).as_posix(): stat.S_IMODE(path.lstat().st_mode)
+        for path in [root, *root.rglob("*")]
+    }
+
+
+def _grant_owner(root: Path) -> None:
+    """Restore owner access below *root*, entering each directory before its children."""
+    if root.is_symlink() or not root.exists():
+        return
+    mode = stat.S_IMODE(root.lstat().st_mode)
+    root.chmod(mode | (stat.S_IRWXU if root.is_dir() else stat.S_IRUSR | stat.S_IWUSR))
+    if root.is_dir():
+        for child in root.iterdir():
+            _grant_owner(child)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="POSIX mode bits do not bind root, and Windows has no read-only directories",
+)
+@pytest.mark.parametrize("scope", ("project", "user"))
+def test_read_only_local_source_installs_reinstalls_and_uninstalls(lifecycle_world, scope) -> None:
+    name = "p-read-only"
+    source = _skill_package(lifecycle_world, name)
+    specs = {name: str(source), "p-skill": lifecycle_world.packages["p-skill"].spec}
+    scenario = Scenario(lifecycle_world, specs, kinds={name: ["skill"]}, scope=scope)
+    local = scenario.manifest_root / "apm_modules" / "_local"
+    copy = local / source.name
+    # `chmod -R a-w` on the source, as a Nix store path or read-only mount ships it.
+    for path in sorted([source, *source.rglob("*")], reverse=True):
+        path.chmod(stat.S_IMODE(path.lstat().st_mode) & ~0o222)
+    source_modes = _modes(source)
+    try:
+        scenario.run(["install", name])
+        assert (scenario.deploy_root / ".agents" / "skills" / name / "SKILL.md").is_file()
+        unwritable = sorted(
+            entry for entry, mode in _modes(copy).items() if not mode & stat.S_IWUSR
+        )
+        assert not unwritable, f"apm_modules copy is not owner-writable: {unwritable}"
+
+        scenario.run("install")  # converged: I2 byte no-op, the copy is replaced in place
+
+        local.chmod(stat.S_IRUSR | stat.S_IXUSR)  # no copy under _local can be replaced
+        try:
+            failed = scenario.run("install p-skill", exit=1)
+        finally:
+            local.chmod(stat.S_IRWXU)
+        assert failed.changed == frozenset(), sorted(failed.changed)
+        assert str(local) in failed.output or os.path.realpath(local) in failed.output, (
+            failed.output
+        )
+        assert "Permission denied" in failed.output, failed.output
+        for marker in ("TypeError", "missing required argument"):
+            assert marker not in failed.output, failed.output
+
+        scenario.run("install p-skill")  # recovers once _local is writable again
+        scenario.run("install")
+        scenario.run(["uninstall", name])
+        assert not copy.exists(), sorted(_modes(copy))
+        scenario.assert_deployed()
+        assert _modes(source) == source_modes, "the read-only source was modified"
+        scenario.finish()
+    finally:
+        _grant_owner(source)
+        _grant_owner(scenario.manifest_root / "apm_modules")

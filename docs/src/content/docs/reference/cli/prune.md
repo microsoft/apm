@@ -163,9 +163,13 @@ packages that remain in the post-prune lockfile -- direct *and*
 transitive -- and any manually authored entries are preserved and
 rewritten back. This orchestrates the same ownership-aware cleanup
 `apm uninstall` uses; it does not duplicate the filtering logic.
-Hook reconciliation is best-effort: a failure is logged as a warning but
-does not abort the run, since package and lockfile cleanup has already
-completed by that point. If reconciliation logs a warning, run `apm
+Before any change, prune refuses (exit 1, nothing changed) when a merged
+hook config it would rewrite, or a directory above it in the project, is a
+symlink, naming the link and its target; project scope never writes through
+a link, including a project rooted at your home directory. Otherwise hook
+reconciliation is best-effort: a failure is logged as a warning but does not
+abort the run, since package and lockfile cleanup has already completed by
+that point. If reconciliation logs a warning, run `apm
 install` to rebuild hook configuration from the current dependency set.
 To clean up hooks left by a target removed from `targets:` in `apm.yml`,
 run `apm install` (or `apm compile` / `apm update`); `apm prune` only

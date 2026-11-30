@@ -32,6 +32,7 @@ from ..agent_plugins.constants import COM_MICROSOFT_APM_NAMESPACE
 from ..bundle.formats import BundleFormat
 from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED
 from .deployed_paths import log_bundle_deployed
+from .local_bundle_paths import home_relative_claims as _home_relative_claims
 
 if TYPE_CHECKING:
     from apm_cli.models.dependency.mcp import MCPDependency
@@ -764,27 +765,6 @@ def _require_legacy_bundle_mcp_format(bundle_format: str) -> None:
         )
     if bundle_format != BundleFormat.CLAUDE_PLUGIN.value:
         raise ValueError("Legacy MCP helpers require a Claude plugin bundle format")
-
-
-def _home_relative_claims(
-    deployed: list[str], hashes: dict[str, str], home: Path
-) -> tuple[list[str], dict[str, str]]:
-    """Encode user-scope bundle claims relative to the home deploy root."""
-    from ..utils.paths import portable_relpath
-
-    def _relative(path: str) -> str:
-        candidate = Path(path)
-        if not candidate.is_absolute():
-            return path
-        try:
-            candidate.resolve().relative_to(home.resolve())
-        except ValueError:
-            return path
-        return portable_relpath(candidate.resolve(), home.resolve())
-
-    return [_relative(path) for path in deployed], {
-        _relative(path): digest for path, digest in hashes.items()
-    }
 
 
 def _external_claim_targets(deployed: list[str], targets: Any) -> dict[str, str]:
