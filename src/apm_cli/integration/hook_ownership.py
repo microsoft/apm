@@ -75,10 +75,27 @@ def user_link_target(json_path: Path, root: Path | None, *, user_scope: bool) ->
     """
     if project_hook_config(root, json_path, user_scope=user_scope) or not json_path.is_symlink():
         return json_path
+    from apm_cli.utils.path_security import user_link_policy_active, user_owned_link
+
+    if not user_owned_link(json_path):
+        # Another user's link or target is never rewritten or deleted (#5578).
+        if user_link_policy_active() and os.path.exists(json_path):
+            raise foreign_link_refusal(json_path)
+        return json_path
     try:
         return json_path.resolve(strict=True)
     except (OSError, RuntimeError):
         return json_path
+
+
+def foreign_link_refusal(json_path: Path) -> PathTraversalError:
+    """The user-scope refusal of a config link another user owns, naming ``link -> target``."""
+    shown = named_link(json_path, f"{json_path.parent.name}/{json_path.name}")
+    return PathTraversalError(
+        f"Refusing to write hooks through a link you do not own: {shown}. "
+        "The link, its target and the target's directory must be yours; "
+        "replace the link with a file you own, then retry."
+    )
 
 
 def named_link(path: Path, shown: str) -> str:
@@ -174,6 +191,11 @@ def merge_config_target(json_path: Path, *, user_scope: bool) -> Path:
         usable = target.is_file()
     except (OSError, RuntimeError):
         usable = False
+    if usable:
+        from apm_cli.utils.path_security import user_owned_link
+
+        if not user_owned_link(json_path):
+            raise foreign_link_refusal(json_path)
     if not usable:
         shown = named_link(json_path, f"{json_path.parent.name}/{json_path.name}")
         raise PathTraversalError(

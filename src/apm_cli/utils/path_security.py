@@ -66,12 +66,59 @@ def user_link_policy_active() -> bool:
     return bool(_USER_LINK_ROOTS.get())
 
 
+def _owner_uid(path: str, *, follow: bool) -> int:
+    """The uid owning *path*; ``APM_TEST_FOREIGN_OWNED`` fakes a foreign owner in tests."""
+    faked = os.environ.get("APM_TEST_FOREIGN_OWNED")
+    if faked and any(
+        path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+        for root in faked.split(os.pathsep)
+        if root
+    ):
+        return 65534
+    return (os.stat(path) if follow else os.lstat(path)).st_uid
+
+
+def user_owned_link(link: Path) -> bool:
+    """Whether the current user owns *link*, every link it chains through and its target.
+
+    The one owner check of a user-scope write through a link (#5578): each
+    link hop, the final target and, for a regular file replaced atomically,
+    the directory holding it must belong to ``getuid()``. The target must be
+    a directory or a regular file; anything foreign or special is refused.
+    """
+    getuid = getattr(os, "getuid", None)
+    uid = getuid() if getuid else None
+    current = os.path.abspath(link)
+    try:
+        for _ in range(40):
+            if uid is not None and _owner_uid(current, follow=False) != uid:
+                return False
+            if not os.path.islink(current):
+                break
+            current = os.path.join(os.path.dirname(current), os.readlink(current))
+        else:
+            return False
+        real = os.path.realpath(link)
+        mode = os.stat(real).st_mode
+        if uid is not None and _owner_uid(real, follow=True) != uid:
+            return False
+        if S_ISDIR(mode):
+            return True
+        if not S_ISREG(mode):
+            return False
+        parent = os.path.dirname(real)
+        return uid is None or _owner_uid(parent, follow=True) == uid
+    except OSError:
+        return False
+
+
 def followed_user_link(link: Path) -> bool:
     """Whether *link* is one a user-scope command writes through (#5578).
 
-    It lies at or below an active harness root, the current user owns it,
-    and it resolves to a directory or a regular file: a dangling link, a loop
-    or a link to a FIFO or device is never followed, so it stays refused.
+    It lies at or below an active harness root and :func:`user_owned_link`
+    holds: the user owns the link, every hop and the target, which is a
+    directory or a regular file. A dangling link, a loop, a FIFO, a device or
+    anything another user owns is never followed, so it stays refused.
     """
     roots = _USER_LINK_ROOTS.get()
     if not roots:
@@ -79,13 +126,45 @@ def followed_user_link(link: Path) -> bool:
     text = os.path.abspath(link)
     if not any(text == root or text.startswith(root.rstrip(os.sep) + os.sep) for root in roots):
         return False
+    return user_owned_link(Path(text))
+
+
+def foreign_user_link(path: Path) -> Path | None:
+    """The first link on *path*, under a user-scope root, that ``-g`` must not follow.
+
+    ``None`` outside a user-scope command or when every such link is one the
+    user owns (:func:`followed_user_link`). A write that resolves its
+    destination first would never meet the link again, so every ``-g`` write
+    asks here with the path as configured (#5578).
+    """
+    roots = _USER_LINK_ROOTS.get()
+    if not roots:
+        return None
+    current = Path(os.path.abspath(path))
+    for candidate in reversed((current, *current.parents)):
+        text = str(candidate)
+        if not any(text == r or text.startswith(r.rstrip(os.sep) + os.sep) for r in roots):
+            continue
+        if candidate.is_symlink() and not followed_user_link(candidate):
+            return candidate
+    return None
+
+
+def refuse_foreign_user_link(path: Path) -> None:
+    """Raise :class:`PathTraversalError` naming ``link -> target`` for :func:`foreign_user_link`."""
+    link = foreign_user_link(path)
+    if link is None:
+        return
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
     try:
-        if os.lstat(text).st_uid != os.getuid():
-            return False
-        mode = os.stat(text).st_mode
+        shown = printable_ascii_text(f"{link} -> {os.readlink(link)}")
     except OSError:
-        return False
-    return S_ISDIR(mode) or S_ISREG(mode)
+        shown = printable_ascii_text(str(link))
+    raise PathTraversalError(
+        f"Refusing to write through the link {shown}: -g writes through only links "
+        "you own whose target and directory are yours. Replace the link, then retry."
+    )
 
 
 def user_link_logical_path(path: Path) -> Path | None:
@@ -107,18 +186,23 @@ def user_link_logical_path(path: Path) -> Path | None:
     return None
 
 
-def escapes_through_user_link(path: Path, resolved: Path) -> bool:
-    """Whether *path* leaves its base only through a link the user owns (#5578).
+def escapes_through_user_link(path: Path, resolved: Path, resolved_base: Path) -> bool:
+    """Whether *path* leaves *resolved_base* only through a link the user owns (#5578).
 
-    The deepest followed link on *path* bounds it instead: *resolved* must stay
-    inside that link's own target. Consulted only after a containment check
-    fails, so the common path pays nothing.
+    The deepest followed link on *path* must itself sit inside the base (its
+    directory resolves under *resolved_base*), and *resolved* must stay inside
+    that link's own target. A path that leaves the base first (a package
+    reference climbing into ``~/.claude``) is never admitted. Consulted only
+    after a containment check fails, so the common path pays nothing.
     """
     if not _USER_LINK_ROOTS.get():
         return False
     current = Path(os.path.abspath(path))
     for candidate in (current, *current.parents):
         if candidate.is_symlink() and followed_user_link(candidate):
+            parent = _strip_extended_prefix(resolve_path(candidate.parent))
+            if not is_within(parent, _strip_extended_prefix(resolved_base)):
+                return False
             target = _strip_extended_prefix(resolve_path(candidate))
             return is_within(_strip_extended_prefix(resolved), target)
     return False
@@ -357,7 +441,9 @@ def ensure_path_within_resolved(path: Path, resolved_base: Path) -> Path:
     resolved = _strip_extended_prefix(resolve_path(path))
     resolved_base = _strip_extended_prefix(resolved_base)
     try:
-        if not is_within(resolved, resolved_base) and not escapes_through_user_link(path, resolved):
+        if not is_within(resolved, resolved_base) and not escapes_through_user_link(
+            path, resolved, resolved_base
+        ):
             raise PathTraversalError(
                 f"Path '{path}' resolves to '{resolved}' which is outside "
                 f"the allowed base directory '{resolved_base}'"

@@ -1142,7 +1142,7 @@ class BaseIntegrator:
             containment_target = target.parent if allow_final_symlink else target
             resolved = resolve_path(containment_target)
             if not is_within(resolved, root) and not escapes_through_user_link(
-                containment_target, resolved
+                containment_target, resolved, root
             ):
                 return False
         except (ValueError, OSError):

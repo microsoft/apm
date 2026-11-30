@@ -424,3 +424,93 @@ def test_home_rooted_project_refuses_a_directory_settings_json(
     assert link.is_dir() and not link.is_symlink()
     assert ".claude/settings.json" in text and "apm-atomic" not in text, text
     assert _home_state(home) == before, f"state changed after a refused {op}: {text}"
+
+
+def _foreign(world: ReplayWorld, *paths: Path) -> None:
+    """Fake another uid (65534) owning *paths* for every later command (QL R-HK matrix)."""
+    spelled = {str(path) for path in paths} | {str(path.resolve()) for path in paths}
+    world.env["APM_TEST_FOREIGN_OWNED"] = os.pathsep.join(sorted(spelled))
+
+
+def _foreign_layout(home: Path, kind: str) -> tuple[Path, Path]:
+    """Lay out one -g link whose link or target another user owns; return (link, foreign)."""
+    foreign = home / "foreign"
+    foreign.mkdir()
+    claude = home / ".claude"
+    if kind == "config-target":
+        claude.mkdir()
+        (foreign / "settings.json").write_text("{}\n", encoding="utf-8")
+        link = claude / "settings.json"
+        os.symlink(foreign / "settings.json", link)
+        return link, foreign
+    if kind == "harness-dir":
+        (foreign / "claude").mkdir()
+        os.symlink(foreign / "claude", claude, target_is_directory=True)
+        return claude, foreign
+    if kind == "hooks-dir":
+        claude.mkdir()
+        (foreign / "hooks").mkdir()
+        os.symlink(foreign / "hooks", claude / "hooks", target_is_directory=True)
+        return claude / "hooks", foreign
+    claude.mkdir()
+    (home / "dotfiles").mkdir()
+    (home / "dotfiles" / "settings.json").write_text("{}\n", encoding="utf-8")
+    link = claude / "settings.json"
+    os.symlink(home / "dotfiles" / "settings.json", link)
+    return link, link
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    if root.is_symlink() or root.is_file():
+        return {"": Path(os.path.realpath(root)).read_bytes()}
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+_FOREIGN_KINDS = ("config-target", "harness-dir", "hooks-dir", "foreign-link")
+
+
+@pytest.mark.parametrize("kind", _FOREIGN_KINDS)
+def test_user_scope_install_refuses_a_link_another_user_owns(
+    tmp_path: Path, apm_binary_path: Path, kind: str
+) -> None:
+    """-g never writes through a link whose link, target or target directory is foreign."""
+    world, _ = _user_world(tmp_path, apm_binary_path, "claude")
+    home = world.isolated.home
+    link, foreign = _foreign_layout(home, kind)
+    pointer = os.readlink(link)
+    _foreign(world, foreign)
+    before, owned = _home_state(home), _tree(foreign)
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert _tree(foreign) == owned, text
+    assert _home_state(home) == before, text
+    assert link.name in text, text
+
+
+@pytest.mark.parametrize("kind", _FOREIGN_KINDS)
+def test_user_scope_uninstall_refuses_a_link_another_user_owns(
+    tmp_path: Path, apm_binary_path: Path, kind: str
+) -> None:
+    """A -g uninstall never rewrites or deletes through a link that became foreign."""
+    world, package = _user_world(tmp_path, apm_binary_path, "claude")
+    home = world.isolated.home
+    link, foreign = _foreign_layout(home, kind)
+    pointer = os.readlink(link)
+    world.apm("install", "-g", cwd=home)
+    _foreign(world, foreign)
+    owned = _tree(foreign)
+
+    result = world.apm("uninstall", "-g", str(package), cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert _tree(foreign) == owned, text

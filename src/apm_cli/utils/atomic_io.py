@@ -64,7 +64,11 @@ def publish_target(path: Path) -> Path:
     regular-file target and the link stays. APM's own state is never a root.
     Any other link a ``-g`` write meets is refused and named, never replaced.
     Outside ``-g`` the path is returned unchanged; callers keep their refusal.
+    A link above *path* that another user owns is refused the same way.
     """
+    from apm_cli.utils.path_security import refuse_foreign_user_link
+
+    refuse_foreign_user_link(path.parent)
     if not path.is_symlink():
         return path
     from apm_cli.utils.diagnostics import printable_ascii_text

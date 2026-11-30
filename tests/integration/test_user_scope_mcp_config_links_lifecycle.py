@@ -91,7 +91,7 @@ def test_user_scope_mcp_writes_through_a_linked_config(
 
 
 _DECLARATION_DROPPED = KnownFailure(
-    "#5593",
+    "#5625",
     "a refused uninstall still drops the package's declaration and lock row",
     r"state changed after a refused uninstall",
 )

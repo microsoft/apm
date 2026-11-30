@@ -8,6 +8,7 @@ stays refused.
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -101,3 +102,39 @@ def test_a_tree_removal_never_goes_through_a_user_link(home: Path) -> None:
         strict = strict_user_links(lambda: first_symlink_component(home, probe))
         assert strict() == home / ".claude"
         assert first_symlink_component(home, probe) is None
+
+
+@pytest.mark.parametrize("foreign", ["link", "target", "target-dir"])
+def test_a_link_is_followed_only_when_the_user_owns_link_target_and_directory(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, foreign: str
+) -> None:
+    from apm_cli.utils.path_security import followed_user_link, user_owned_link
+
+    dotfiles = tmp_path / "dotfiles" / "claude"
+    (dotfiles / "settings.json").write_text("{}\n", encoding="utf-8")
+    link = home / ".claude"
+    config = link / "settings.json"
+    assert user_owned_link(config) and user_owned_link(link)
+    owned = {
+        "link": home / ".claude",
+        "target": dotfiles / "settings.json",
+        "target-dir": dotfiles,
+    }[foreign]
+    monkeypatch.setenv(
+        "APM_TEST_FOREIGN_OWNED", os.pathsep.join({str(owned), str(owned.resolve())})
+    )
+    with following_user_links([home / ".claude"]):
+        assert not followed_user_link(link) or foreign == "target"
+        assert not user_owned_link(config)
+
+
+def test_a_package_reference_never_escapes_into_a_linked_harness_root(
+    home: Path, tmp_path: Path
+) -> None:
+    package = home / ".apm" / "apm_modules" / "p"
+    package.mkdir(parents=True)
+    escape = package / ".." / ".." / ".." / ".claude" / "x.sh"
+    with following_user_links([home / ".claude"]):
+        with pytest.raises(PathTraversalError):
+            ensure_path_within(escape, package)
+        assert ensure_path_within(home / ".claude" / "x.sh", home)
