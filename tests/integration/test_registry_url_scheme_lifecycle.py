@@ -15,6 +15,7 @@ import pytest
 
 from tests.integration._dependency_graph_world import NO_POLICY, World, write
 from tests.integration._policy_scope_kit import tree_snapshot
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
 pytestmark = [
     pytest.mark.integration,
@@ -52,6 +53,7 @@ def test_http_registry_to_public_host_is_refused_with_nothing_written(
         tmp_path, apm_binary_path, schema_line, "    url: http://registry.example.com/apm\n"
     )
     before = tree_snapshot(world.project)
+    full = LifecycleStateSnapshot.capture(world.project)
 
     result = world.apm("install", NO_POLICY, expect=None)
 
@@ -59,6 +61,7 @@ def test_http_registry_to_public_host_is_refused_with_nothing_written(
     assert result.returncode != 0, out
     assert "Registry 'corp' uses http:// to a non-local host" in out, out
     assert tree_snapshot(world.project) == before, out
+    assert LifecycleStateSnapshot.capture(world.project) == full, out
     assert not (world.project / "apm.lock.yaml").exists(), out
 
 

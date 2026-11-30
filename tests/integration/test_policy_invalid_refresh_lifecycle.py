@@ -23,6 +23,7 @@ from tests.integration._policy_scope_kit import (
     tree_snapshot,
 )
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
 from tests.utils.local_github_https_fixture import (
     local_github_https_fixture,
     openssl_executable,
@@ -75,6 +76,7 @@ def test_invalid_refresh_keeps_the_cached_deny_for_install_and_audit(
         world.publish_policy({**_POLICY, "enforcement": ["block"]})
         _expire_policy_cache(world)
         before = tree_snapshot(project)
+        full = LifecycleStateSnapshot.capture(project)
 
         install = run_step(runner, ("install",), cwd=project, env=env, step="3-install", expected=1)
         assert install.returncode == 1, install.stdout + install.stderr
@@ -90,3 +92,4 @@ def test_invalid_refresh_keeps_the_cached_deny_for_install_and_audit(
         assert "dependency-denylist" in out, out
         assert package.slug in out, out
         assert tree_snapshot(project) == before
+        assert LifecycleStateSnapshot.capture(project) == full

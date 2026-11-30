@@ -27,6 +27,7 @@ from tests.integration.test_uninstall_local_reanchor_lifecycle import (
     _rows,
     _skill_package,
 )
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
 pytestmark = [
     pytest.mark.integration,
@@ -99,6 +100,7 @@ def test_a_still_needed_local_row_survives_an_incomplete_apm_modules(
             installed / "_local" / {"survivor-missing": "d", "removed-missing": "e"}[modules]
         )
     before = _state(world)
+    full = LifecycleStateSnapshot.capture(world.project)
 
     result = world.apm("uninstall", "./vendor/e", expect=None)
     text = " ".join((result.stdout + result.stderr).split())
@@ -122,3 +124,4 @@ def test_a_still_needed_local_row_survives_an_incomplete_apm_modules(
     assert "its apm_modules copy _local/e is missing" in text, text
     assert "apm.yml and apm.lock.yaml were not changed" in text, text
     assert _state(world) == before
+    assert LifecycleStateSnapshot.capture(world.project) == full

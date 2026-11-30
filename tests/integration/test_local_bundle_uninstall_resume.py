@@ -20,6 +20,7 @@ from tests.integration.test_local_bundle_hooks_lifecycle import (
     _claims_of,
     _copilot_bundle_consumer,
 )
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
 pytestmark = [
     pytest.mark.integration,
@@ -42,6 +43,7 @@ def test_an_uninstall_interrupted_after_its_note_resumes_on_retry(
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     consumer, hook = _copilot_bundle_consumer(world, tmp_path, "interrupted-consumer")
     (script,) = [c for c in _claims_of(consumer) if c.endswith("/x.sh")]
+    before = LifecycleStateSnapshot.capture(consumer)
 
     def interrupt(*_args, **_kwargs):
         raise KeyboardInterrupt
@@ -57,6 +59,8 @@ def test_an_uninstall_interrupted_after_its_note_resumes_on_retry(
     note = json.loads((consumer / _PENDING).read_text(encoding="utf-8"))["bundles"]["hookpkg"]
     assert note["retiring"] == ["hooks"]
     assert (consumer / hook).is_file() and (consumer / script).is_file()
+    # The interrupted uninstall keeps apm.yml, the lock and every deployed file.
+    assert LifecycleStateSnapshot.capture(consumer) == before
 
     text = output(world.apm(consumer, "uninstall", "hookpkg"))
 

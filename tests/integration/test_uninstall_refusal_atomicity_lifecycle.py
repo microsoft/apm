@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from tests.integration._fault_injection_kit import build_world, evidence
+from tests.integration._path_corner_world_kit import tree_bytes
 
 pytestmark = [
     pytest.mark.integration,
@@ -35,6 +36,7 @@ def test_policy_refusal_mid_uninstall_changes_nothing(
         encoding="ascii",
     )
     before = world.snapshot(".")
+    full = tree_bytes(world.project)
 
     refused = world.apm("uninstall", "./packages/alpha")
 
@@ -43,6 +45,7 @@ def test_policy_refusal_mid_uninstall_changes_nothing(
     assert "no APM writes were made" in " ".join(refused.stdout.split()), evidence(refused)
     diff = before.diff(world.snapshot("."))
     assert not (diff.added | diff.removed | diff.changed), diff
+    assert tree_bytes(world.project) == full
     world.assert_user_file_intact()
 
 
@@ -74,6 +77,7 @@ def test_uninstall_refuses_out_of_project_paths_before_any_change(
     )
     dump_yaml(lock, lock_path)
     before = world.snapshot(".")
+    full = tree_bytes(world.project)
 
     refused = world.apm("uninstall", "./packages/alpha")
 
@@ -81,6 +85,7 @@ def test_uninstall_refuses_out_of_project_paths_before_any_change(
     assert escape in refused.stdout + refused.stderr, evidence(refused)
     diff = before.diff(world.snapshot("."))
     assert not (diff.added | diff.removed | diff.changed), diff
+    assert tree_bytes(world.project) == full
     assert outside.read_text(encoding="ascii") == "not APM's\n"
     world.assert_user_file_intact()
 

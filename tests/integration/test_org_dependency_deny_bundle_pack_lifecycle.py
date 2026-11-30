@@ -30,6 +30,7 @@ from tests.lifecycle.world.fixtures import (  # noqa: F401
 from tests.lifecycle.world.scopes import use_policy
 from tests.lifecycle.world.services import DENIED_PACKAGE, ORG
 from tests.utils.apm_lifecycle_runner import CommandResult
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
 pytestmark = [
     pytest.mark.integration,
@@ -79,6 +80,7 @@ def test_denied_local_bundle_is_refused_before_any_write(
     use_policy(world, "deny-pkg")
     spec = world.packages[f"{DENIED_PACKAGE}:bundle"].spec
     before = _state(world)
+    full = LifecycleStateSnapshot.capture(world.project)
 
     result = _apm(world, "install", spec)
 
@@ -88,6 +90,7 @@ def test_denied_local_bundle_is_refused_before_any_write(
     assert "Install blocked by org policy" in text, text
     assert "apm policy status" in text, text
     assert _state(world) == before
+    assert LifecycleStateSnapshot.capture(world.project) == full
 
     preview = _ok(world, "install", spec, "--dry-run")
     assert f"Would be blocked by policy: _local/{DENIED_PACKAGE}" in _text(preview)
@@ -112,6 +115,7 @@ def test_pack_refuses_denied_dependency_and_packs_attested_hooks(
 
     use_policy(world, "deny-pkg")
     before = _state(world)
+    full = LifecycleStateSnapshot.capture(world.project)
     denied = f"github.com/{ORG}/{DENIED_PACKAGE} -- denied by pattern: **/{DENIED_PACKAGE}"
     out = world.root / "denied"
     for argv in (("pack", "--dry-run"), ("pack", "--archive", "-o", str(out))):
@@ -123,6 +127,7 @@ def test_pack_refuses_denied_dependency_and_packs_attested_hooks(
         assert _HOOK_FILE not in text, text
     assert not out.exists() or not any(out.iterdir())
     assert _state(world) == before
+    assert LifecycleStateSnapshot.capture(world.project) == full
 
     # The bundle packed before the deny records the denied package, so a
     # local install of it is refused although its own name is allowed.
@@ -131,6 +136,7 @@ def test_pack_refuses_denied_dependency_and_packs_attested_hooks(
     assert install.returncode == 1, _evidence(install)
     assert denied in text, text
     assert _state(world) == before
+    assert LifecycleStateSnapshot.capture(world.project) == full
 
 
 def _serve_warn_deny_policy(world: World) -> None:

@@ -25,6 +25,7 @@ from tests.integration._marketplace_pack_kit import (
     skill_md,
     write,
 )
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
 pytestmark = [
     pytest.mark.e2e,
@@ -108,6 +109,7 @@ def test_audit_names_bundle_hooks_apm_can_no_longer_attribute(
         # A JSONC comment a harness tolerates; APM cannot parse it.
         settings_path.write_text("// mine\n" + settings_path.read_text("utf-8"), encoding="utf-8")
     before = settings_path.read_bytes()
+    full = LifecycleStateSnapshot.capture(consumer)
 
     audit = world.apm(consumer, "audit", "--ci", "--no-policy", "--no-fail-fast", expect=None)
 
@@ -118,3 +120,4 @@ def test_audit_names_bundle_hooks_apm_can_no_longer_attribute(
         assert audit.returncode == 1, text
         assert _EXPECTED[change] in text, text
     assert settings_path.read_bytes() == before
+    assert LifecycleStateSnapshot.capture(consumer) == full

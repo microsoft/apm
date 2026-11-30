@@ -16,6 +16,7 @@ import pytest
 
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
 pytestmark = [
     pytest.mark.e2e,
@@ -38,12 +39,14 @@ def test_failing_structured_audit_names_the_failed_check_on_stderr(
     report = project / f"report.{fmt}"
     args = ("audit", "--ci", "--no-policy", "-f", fmt, *(("-o", str(report)) if to_file else ()))
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    before = LifecycleStateSnapshot.capture(project)
 
     result = runner.run(args, cwd=project, env=isolated.subprocess_env())
 
     assert result.returncode == 1, result.stdout + result.stderr
     assert "[x] lockfile-exists:" in result.stderr, result.stderr
     assert "[x] 1 of 1 check(s) failed" in result.stderr, result.stderr
+    assert LifecycleStateSnapshot.capture(project) == before  # audit writes no state
     document = report.read_text(encoding="utf-8") if to_file else result.stdout
     json.loads(document)
     if to_file:
