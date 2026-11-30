@@ -81,6 +81,7 @@ from apm_cli.integration.hook_ownership import (
     read_cleanup_hook_configs,
     read_merge_sidecar,
     read_merged_hook_config,
+    read_per_file_hook,
     remove_emptied_hook_file,
     remove_hook_sidecar,
     retire_unshipped_hooks,
@@ -1069,6 +1070,8 @@ class HookIntegrator(BaseIntegrator):
 
             target_path = copilot_hook_target(hooks_dir, package_name, hook_file)
             rel_path = portable_relpath(target_path, project_root)
+            # A FIFO or other special file is refused by name, never read (#5561).
+            read_per_file_hook(target_path, project_root, user_scope=user_scope)
 
             if self.check_collision(
                 target_path, rel_path, managed_files, force, diagnostics=diagnostics
