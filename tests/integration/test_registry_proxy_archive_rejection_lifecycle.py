@@ -24,6 +24,7 @@ import pytest
 
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
 from tests.utils.local_github_https_fixture import openssl_executable
 from tests.utils.local_scripted_https_proxy import (
     ScriptedHttpsProxy,
@@ -159,9 +160,10 @@ def _run(
         lock_bytes = (scenario.project / "apm.lock.yaml").read_bytes()
         before = scenario.snapshot()
         scenario.write_manifest("good", package)
+        full = LifecycleStateSnapshot.capture(scenario.project)
         proxy.clear()
         second = scenario.install(env, f"2-install-{package}")
-    return scenario, lock_bytes, before, second, proxy
+    return scenario, lock_bytes, (before, full), second, proxy
 
 
 def test_rejected_proxy_archive_is_reported_instead_of_later_404(
@@ -172,7 +174,7 @@ def test_rejected_proxy_archive_is_reported_instead_of_later_404(
     def arrange(proxy: _Proxy) -> None:
         proxy.serve("linked", f"archive/refs/heads/{REF}.zip", _archive("linked", link=True))
 
-    scenario, lock_bytes, before, refused, proxy = _run(
+    scenario, lock_bytes, (before, full), refused, proxy = _run(
         tmp_path, apm_binary_path, arrange, "linked"
     )
 
@@ -189,6 +191,7 @@ def test_rejected_proxy_archive_is_reported_instead_of_later_404(
     # Containment holds and the failed install preserves state.
     assert (scenario.project / "apm.lock.yaml").read_bytes() == lock_bytes, _text(refused)
     assert scenario.snapshot() == before, _text(refused)
+    assert LifecycleStateSnapshot.capture(scenario.project) == full, _text(refused)
     assert not any(p.is_symlink() for p in scenario.project.rglob("*"))
     # The registry token never reaches the output or another origin.
     assert TOKEN not in refused.stdout + refused.stderr

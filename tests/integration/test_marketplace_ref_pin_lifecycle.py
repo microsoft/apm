@@ -27,7 +27,9 @@ pytestmark = [
     pytest.mark.e2e,
     pytest.mark.requires_apm_binary,
     pytest.mark.requires_e2e_mode,
-    pytest.mark.promise("P-LAW-transaction.failed_command_preserves_state"),
+    # The mixed-outcome cell deploys what succeeded by design, so only the cells that
+    # refuse or preview claim the failed-command promise (per test, below).
+    pytest.mark.promise("P-LAW-outcome.status_matches_state"),
 ]
 
 _HOST = "gitlab.example.invalid"
@@ -141,6 +143,7 @@ class _World:
         return _snapshot(self.project), _snapshot(self.apm_home)
 
 
+@pytest.mark.promise("P-LAW-transaction.failed_command_preserves_state")
 def test_install_dry_run_of_marketplace_plugin_writes_no_ref_pin(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -161,6 +164,7 @@ def test_install_dry_run_of_marketplace_plugin_writes_no_ref_pin(
     assert json.loads(world.pins.read_text(encoding="utf-8")) == {_PIN_KEY: "main"}
 
 
+@pytest.mark.promise("P-LAW-transaction.failed_command_preserves_state")
 def test_failed_marketplace_install_writes_no_ref_pin(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -253,6 +257,7 @@ class _TwoCatalogs:
         return json.loads(self.pins.read_text(encoding="utf-8"))
 
 
+@pytest.mark.promise("P-LAW-transaction.failed_command_preserves_state")
 def test_removed_alias_re_added_for_another_catalog_installs_without_its_old_pins(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -272,6 +277,7 @@ def test_removed_alias_re_added_for_another_catalog_installs_without_its_old_pin
     assert world.pinned() == {_PIN_KEY: "main", f"{_catalog_key(world.remote_b)}#{_PLUGIN}": "v1"}
 
 
+@pytest.mark.promise("P-LAW-transaction.failed_command_preserves_state")
 def test_removing_and_re_adding_a_catalog_still_refuses_its_changed_ref(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -290,6 +296,7 @@ def test_removing_and_re_adding_a_catalog_still_refuses_its_changed_ref(
     assert not (world.second / ".agents" / "skills" / _PLUGIN).exists()
 
 
+@pytest.mark.promise("P-LAW-transaction.failed_command_preserves_state")
 def test_a_legacy_alias_pin_migrates_to_its_catalog(tmp_path: Path, apm_binary_path: Path) -> None:
     """#4966 (3): an alias-keyed pin from an older APM keeps guarding the same catalog."""
     world = _TwoCatalogs(tmp_path, apm_binary_path)

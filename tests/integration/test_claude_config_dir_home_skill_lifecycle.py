@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.utils.yaml_io import load_yaml
+from tests.integration._path_corner_world_kit import tree_bytes
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
@@ -160,6 +161,7 @@ def test_a_symlinked_skills_dir_under_a_home_claude_root_is_refused(
         pytest.skip("symbolic links are unavailable")
 
     before = world.state()
+    durable = tree_bytes(world.home, exclude=(".apm/apm_modules", ".cache"))
 
     result = world.install()
 
@@ -172,6 +174,7 @@ def test_a_symlinked_skills_dir_under_a_home_claude_root_is_refused(
     assert "Replace the symlink with a regular directory or remove it, then retry." in text
     assert "This is a bug" not in text, text
     assert world.state() == before, _evidence(result)
+    assert tree_bytes(world.home, exclude=(".apm/apm_modules", ".cache")) == durable
     assert (world.home / "skills").is_symlink(), _evidence(result)
     assert list(outside.rglob("*")) == [], _evidence(result)
     assert not (world.manifest.parent / "apm.lock.yaml").exists(), _evidence(result)

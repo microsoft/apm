@@ -22,6 +22,7 @@ import pytest
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, lock_bytes, tree_digest
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
 pytestmark = [
     pytest.mark.integration,
@@ -174,9 +175,11 @@ def test_pruning_a_replaced_packages_parent_on_a_fresh_clone_changes_nothing(
     shutil.rmtree(world.project / "apm_modules")
     _manifest(world, [])
     lock, tree = lock_bytes(world.project), tree_digest(world.project)
+    full = LifecycleStateSnapshot.capture(world.project)
     result = world.apm("prune", expect=None)
     evidence = f"exit={result.returncode}\nstdout={result.stdout}\nstderr={result.stderr}"
     assert result.returncode == 1, evidence
     assert "Nothing was changed" in result.stdout + result.stderr, evidence
     assert lock_bytes(world.project) == lock, evidence
     assert tree_digest(world.project) == tree, evidence
+    assert LifecycleStateSnapshot.capture(world.project) == full, evidence

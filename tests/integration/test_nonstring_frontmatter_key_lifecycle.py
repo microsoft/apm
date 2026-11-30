@@ -25,6 +25,7 @@ import pytest
 
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, tree_digest
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
 pytestmark = [
     pytest.mark.integration,
@@ -104,6 +105,7 @@ def test_a_non_string_frontmatter_key_follows_the_primitive_policy(
         world.project / "apm.yml",
     )
     before = tree_digest(world.project)
+    full = LifecycleStateSnapshot.capture(world.project, targets=("claude",))
 
     result = world.apm("install", expect=None)
 
@@ -116,6 +118,7 @@ def test_a_non_string_frontmatter_key_follows_the_primitive_policy(
         assert result.returncode == 1, output
         assert named in output, output
         assert tree_digest(world.project) == before, output
+        assert LifecycleStateSnapshot.capture(world.project, targets=("claude",)) == full
         assert not (world.project / "apm.lock.yaml").exists(), output
         return
     assert result.returncode == 0, output

@@ -27,6 +27,7 @@ from apm_cli.utils.yaml_io import load_yaml
 from tests.integration._fault_injection_kit import FaultWorld, build_world, evidence
 from tests.lifecycle import driver
 from tests.utils.lifecycle_evidence import expect_output_violation
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
 pytestmark = [
     pytest.mark.integration,
@@ -171,6 +172,7 @@ def test_a_killed_install_that_created_apm_yml_removes_it_on_the_next_command(
     world = build_world(tmp_path, apm_binary_path, installed=False)
     (world.project / "apm.yml").unlink()
     delta = world.write_package("delta")
+    pre_kill = LifecycleStateSnapshot.capture(world.project)
     _kill_at_commit(world, "--target", "claude", delta)
     assert (world.project / "apm.yml").is_file()
 
@@ -182,6 +184,8 @@ def test_a_killed_install_that_created_apm_yml_removes_it_on_the_next_command(
     assert "No apm.yml found" in output, evidence(result)
     assert _OUT_OF_SYNC not in output, evidence(result)
     assert not (world.project / "apm.yml").exists()
+    # The refused command finishes the killed install's rollback: nothing of it remains.
+    assert LifecycleStateSnapshot.capture(world.project) == pre_kill, evidence(result)
 
     # The retry bootstraps apm.yml again and keeps the --target it pins.
     retried = world.install("--target", "claude", delta)
@@ -357,6 +361,7 @@ def test_another_source_sharing_the_root_is_refused_until_the_first_replays(
     other = world.project.parent / "other"
     other.mkdir()
     (other / "apm.yml").write_text("name: other\nversion: 1.0.0\n", encoding="ascii")
+    other_state = LifecycleStateSnapshot.capture(other)
     with expect_output_violation("I8", reason="the refusal exits before install"):
         refused = world.runner.run(
             ("install", "--no-policy", "--root", str(deploy), delta), cwd=other, env=world.env
@@ -366,6 +371,7 @@ def test_another_source_sharing_the_root_is_refused_until_the_first_replays(
     assert f"from {world.project} is still pending" in output, evidence(refused)
     assert f"Change to {world.project}, then run 'apm install --root {deploy}'" in output
     assert (other / "apm.yml").read_text(encoding="ascii") == "name: other\nversion: 1.0.0\n"
+    assert LifecycleStateSnapshot.capture(other) == other_state, evidence(refused)
     assert _records(world), "the second source replaced the pending record"
 
     replayed = world.install("--root", str(deploy), "--frozen")

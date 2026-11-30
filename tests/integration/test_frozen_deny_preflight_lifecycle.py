@@ -24,6 +24,7 @@ from tests.lifecycle.world.fixtures import (  # noqa: F401
     lifecycle_world,
 )
 from tests.utils.apm_lifecycle_runner import CommandResult
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
 pytestmark = [
     pytest.mark.integration,
@@ -95,6 +96,7 @@ def test_frozen_refuses_a_deny_before_any_write_and_install_retires(
 
     _ok(world, "deny", spec)
     before = _state(world)
+    full = LifecycleStateSnapshot.capture(world.project, targets=("copilot",))
 
     audit = _apm(world, "audit", "--ci")
     frozen = _apm(world, "install", "--frozen")
@@ -104,6 +106,7 @@ def test_frozen_refuses_a_deny_before_any_write_and_install_retires(
     assert "[x] --frozen" in text, _evidence(frozen)
     assert "apm install" in text, _evidence(frozen)
     assert _state(world) == before, "I7: refused --frozen changed durable state"
+    assert LifecycleStateSnapshot.capture(world.project, targets=("copilot",)) == full
     assert audit.returncode != 0, "I3: audit --ci passed where --frozen refused\n" + _evidence(
         audit
     )
