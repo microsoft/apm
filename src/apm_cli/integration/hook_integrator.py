@@ -97,9 +97,7 @@ from apm_cli.integration.hook_source_selection import (
 )
 from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.diagnostics import printable_ascii_text
-from apm_cli.utils.path_security import (
-    PathTraversalError,
-)
+from apm_cli.utils.path_security import PathTraversalError
 from apm_cli.utils.paths import portable_relpath
 
 if TYPE_CHECKING:
@@ -1361,7 +1359,9 @@ class HookIntegrator(BaseIntegrator):
                 elif config.target_key == "gemini":
                     entries = _to_gemini_hook_entries(entries)
                 elif config.target_key == "antigravity":
-                    entries = _to_antigravity_hook_entries(entries, event_name)
+                    entries = _to_antigravity_hook_entries(
+                        entries, event_name, (package_name, hook_file.name)
+                    )
 
                 # Mark each entry with APM source for sync/cleanup
                 for entry in entries:

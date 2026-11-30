@@ -292,8 +292,11 @@ For Antigravity, APM translates `PreToolUse`/`PostToolUse` matchers to the
 [documented tool names](https://antigravity.google/docs/hooks) (`Bash` ->
 `run_command`, `Write` -> `write_to_file`, `Edit` ->
 `replace_file_content|multi_replace_file_content`; full map in the targets
-matrix). Antigravity tool names, `*`, `.*` and an empty matcher pass through;
-any other matcher fails the install before any write. Project-scope commands
+matrix). Antigravity tool names, the documented `browser_.*` pattern, `*`,
+`.*` and an empty matcher pass through. An entry whose matcher has no
+documented Antigravity tool (such as `NotebookEdit` or `run_.*`) is left out of
+`.agents/hooks.json` with one warning; other entries and targets still deploy.
+Cursor still refuses matchers it cannot preserve. Project-scope commands
 are written relative to `.agents/` (`./hooks/<pkg>/...`), the folder holding
 `.agents/hooks.json`.
 

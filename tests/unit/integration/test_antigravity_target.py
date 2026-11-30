@@ -431,8 +431,8 @@ def test_antigravity_plugin_root_path_is_not_rescanned_as_authored(
     assert deployed.read_text(encoding="utf-8") == "# check\n"
 
 
-def _agy_local_bundle(base: Path, matcher: str) -> Path:
-    """A packed local plugin bundle with one PreToolUse hook (integrity-listed)."""
+def _agy_local_bundle(base: Path, *matchers: str) -> Path:
+    """A packed local plugin bundle with one PreToolUse entry per matcher (integrity-listed)."""
     import hashlib
 
     import yaml
@@ -452,6 +452,7 @@ def _agy_local_bundle(base: Path, matcher: str) -> Path:
                                 {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/hooks/x.sh"}
                             ],
                         }
+                        for matcher in matchers
                     ]
                 }
             }
@@ -492,10 +493,10 @@ def _approve_local_bundle(project: Path, bundle: Path) -> None:
     (project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
 
 
-def test_antigravity_rejected_bundle_reinstall_keeps_installed_hooks(
+def test_antigravity_bundle_reinstall_skips_only_the_untranslatable_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An approved local bundle whose new matcher is refused keeps its old hooks (#5551)."""
+    """An approved local bundle reinstall refuses only its unmappable entry (#5551, R63)."""
     from click.testing import CliRunner
 
     from apm_cli.cli import cli
@@ -516,11 +517,15 @@ def test_antigravity_rejected_bundle_reinstall_keeps_installed_hooks(
     before = hooks_json.read_bytes()
     assert json.loads(before)["apm"]["PreToolUse"][0]["matcher"] == "run_command"
 
-    second = install(_agy_local_bundle(tmp_path / "v2", "run_.*"))
+    second = install(_agy_local_bundle(tmp_path / "v2", "run_.*", "Read"))
 
-    assert second.exit_code == 1, second.output
-    assert "Antigravity has no documented tool for hook matcher 'run_.*'" in second.output
-    assert hooks_json.read_bytes() == before
+    # R63 (regent 14:42): an unmappable matcher skips only its entry, warned, exit 0
+    # (was exit 1 with the whole bundle refused).
+    assert second.exit_code == 0, second.output
+    assert "Hook entry not supported by Antigravity" in second.output
+    assert "'run_.*'" in second.output
+    entries = json.loads(hooks_json.read_bytes())["apm"]["PreToolUse"]
+    assert [entry["matcher"] for entry in entries] == ["view_file"]
 
 
 def test_antigravity_hooks_preserve_sibling_user_hook_names(tmp_path: Path) -> None:
@@ -561,7 +566,7 @@ def test_antigravity_hooks_skip_when_agents_dir_absent(tmp_path: Path) -> None:
     assert not (tmp_path / ".agents" / "hooks.json").exists()
 
 
-def _seed_matcher_hook_package(tmp_path: Path, matchers: dict[str, str]) -> Path:
+def _seed_matcher_hook_package(tmp_path: Path, matchers: dict[str, str | list[str]]) -> Path:
     """Issue #5551 repro: Claude-authored tool matchers running ./scripts/check.sh."""
     package_dir = tmp_path / "pkg"
     hooks_dir = package_dir / ".apm" / "hooks"
@@ -576,8 +581,9 @@ def _seed_matcher_hook_package(tmp_path: Path, matchers: dict[str, str]) -> Path
                     "matcher": matcher,
                     "hooks": [{"type": "command", "command": "./scripts/check.sh"}],
                 }
+                for matcher in ([value] if isinstance(value, str) else value)
             ]
-            for event, matcher in matchers.items()
+            for event, value in matchers.items()
         }
     }
     (hooks_dir / "guard.json").write_text(json.dumps(hook_data), encoding="utf-8")
@@ -614,6 +620,9 @@ def test_antigravity_hooks_translate_claude_matchers_and_anchor_at_hooks_json(
         ("Edit|MultiEdit", "replace_file_content|multi_replace_file_content"),
         ("*", "*"),
         ("", "*"),
+        # The hooks doc shows `browser_.*` as a valid matcher.
+        ("browser_.*", "browser_.*"),
+        ("run_command|browser_.*", "run_command|browser_.*"),
     ],
 )
 def test_antigravity_hook_matcher_passthrough_and_dedupe(
@@ -630,29 +639,62 @@ def test_antigravity_hook_matcher_passthrough_and_dedupe(
     assert written["apm"]["PreToolUse"][0]["matcher"] == expected
 
 
-@pytest.mark.parametrize("matcher", ["NotebookEdit", "Bash.*", "Bash | Write", "browser_.*"])
-def test_antigravity_unknown_hook_matcher_fails_closed_before_write(
-    tmp_path: Path, matcher: str
+@pytest.mark.parametrize(
+    ("matchers", "kept", "skipped"),
+    [
+        (["Bash", "Read"], ["run_command", "view_file"], []),
+        (["NotebookEdit", "Bash"], ["run_command"], ["NotebookEdit"]),
+        (["Bash", "run_.*", "*"], ["run_command", "*"], ["run_.*"]),
+        (
+            ["Glob", "TodoWrite", "mcp__.*", "Bash.*", "Bash | Write"],
+            [],
+            ["Glob", "TodoWrite", "mcp__.*", "Bash.*", "Bash | Write"],
+        ),
+        (["", "Write"], ["*", "write_to_file"], []),
+    ],
+    ids=["all-kept", "one-skipped", "regex-skipped", "all-skipped", "match-all"],
+)
+def test_antigravity_untranslatable_matcher_skips_only_its_entry(
+    tmp_path: Path, matchers: list[str], kept: list[str], skipped: list[str]
 ) -> None:
-    from apm_cli.hook_contract import HookContractError
-    from apm_cli.integration.hook_source_selection import HookSourceSelection
-
+    """R63 (regent 14:42): an unmappable matcher refuses only its own entry, with one
+    warning naming package, file, event and matcher (was: the whole install failed)."""
     (tmp_path / ".agents").mkdir()
     hooks_file = tmp_path / ".agents" / "hooks.json"
-    hooks_file.write_text('{"mine": {}}', encoding="utf-8")
-    package_dir = _seed_matcher_hook_package(tmp_path, {"PreToolUse": matcher})
-    package_info = _make_package_info(package_dir, "pkg")
-    selection = HookIntegrator().select_deployable_hook_sources(package_dir, ("antigravity",))
+    hooks_file.write_text('{"mine": {"Stop": []}}', encoding="utf-8")
+    package_dir = _seed_matcher_hook_package(tmp_path, {"PreToolUse": matchers})
 
-    with pytest.raises(HookContractError, match="Antigravity has no documented tool"):
-        HookSourceSelection.require_deployable(selection, package_info, {})
-    with pytest.raises(HookContractError, match="Antigravity has no documented tool"):
+    with patch("apm_cli.utils.console._rich_warning") as warn:
         HookIntegrator().integrate_hooks_for_target(
-            KNOWN_TARGETS["antigravity"], package_info, tmp_path
+            KNOWN_TARGETS["antigravity"], _make_package_info(package_dir, "pkg"), tmp_path
         )
 
-    assert hooks_file.read_text(encoding="utf-8") == '{"mine": {}}'
-    assert not (tmp_path / ".agents" / "hooks" / "pkg").exists()
+    written = json.loads(hooks_file.read_text(encoding="utf-8"))
+    assert written["mine"] == {"Stop": []}
+    rendered = written.get("apm", {}).get("PreToolUse", [])
+    assert [entry["matcher"] for entry in rendered] == kept
+    notices = [str(c.args[0]) for c in warn.call_args_list if "Antigravity" in str(c.args[0])]
+    assert len(notices) == len(skipped)
+    for matcher, notice in zip(skipped, notices, strict=True):
+        assert notice.startswith("Hook entry not supported by Antigravity: package 'pkg'")
+        assert f"(guard.json) PreToolUse matcher {matcher!r}" in notice
+        assert "targets-matrix/#antigravity-hooks" in notice
+        assert "remove" not in notice.lower()
+
+
+def test_cursor_untranslatable_matcher_still_fails_closed(tmp_path: Path) -> None:
+    """R63 is Antigravity-only: Cursor keeps refusing a matcher it cannot preserve."""
+    from apm_cli.hook_contract import HookContractError
+
+    (tmp_path / ".cursor").mkdir()
+    package_dir = _seed_matcher_hook_package(tmp_path, {"PreToolUse": ["NotebookEdit", "Bash"]})
+
+    with pytest.raises(HookContractError, match="Cursor cannot preserve this Claude matcher"):
+        HookIntegrator().integrate_hooks_for_target(
+            KNOWN_TARGETS["cursor"], _make_package_info(package_dir, "pkg"), tmp_path
+        )
+
+    assert not (tmp_path / ".cursor" / "hooks.json").exists()
 
 
 def test_antigravity_user_scope_hook_paths_stay_absolute(tmp_path: Path) -> None:

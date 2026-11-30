@@ -63,51 +63,48 @@ _ANTIGRAVITY_CLAUDE_TOOLS: dict[str, tuple[str, ...]] = {
 }
 
 
-def _antigravity_matcher(matcher: str | None) -> str | None:
-    """Translate tool-name alternatives to Antigravity names; reject the rest (#5551)."""
+# Regex matchers the hooks doc itself shows as valid ("Match any tool starting with browser_").
+_ANTIGRAVITY_DOCUMENTED_PATTERNS: frozenset[str] = frozenset({"browser_.*"})
+
+ANTIGRAVITY_TARGETS_DOC = (
+    "https://microsoft.github.io/apm/reference/targets-matrix/#antigravity-hooks"
+)
+
+
+def _antigravity_matcher(matcher: object) -> str | None:
+    """Translate tool-name alternatives to Antigravity names (#5551).
+
+    Raises HookContractError for a matcher with no documented Antigravity
+    equivalent; the renderer skips that one entry (R63), never the install.
+    """
     if matcher is not None and not isinstance(matcher, str):
         raise HookContractError("Antigravity matcher must be a string")
     if matcher in (None, "", "*", ".*"):
         return matcher
     names: list[str] = []
     for name in matcher.split("|"):
-        if name in ANTIGRAVITY_TOOL_NAMES:
+        if name in ANTIGRAVITY_TOOL_NAMES or name in _ANTIGRAVITY_DOCUMENTED_PATTERNS:
             names.append(name)
         elif name in _ANTIGRAVITY_CLAUDE_TOOLS:
             names.extend(_ANTIGRAVITY_CLAUDE_TOOLS[name])
         else:
-            raise HookContractError(
-                f"Antigravity has no documented tool for hook matcher "
-                f"{printable_ascii_text(matcher)!r}; use literal alternatives of Claude tool "
-                f"names ({', '.join(sorted(_ANTIGRAVITY_CLAUDE_TOOLS))}) or Antigravity "
-                "tool names such as run_command (https://antigravity.google/docs/hooks)"
-            )
+            raise HookContractError(f"no documented Antigravity tool for {name!r}")
     return "|".join(dict.fromkeys(names))
 
 
-def require_antigravity_matchers(
-    hook_files: list[Path],
-    parse_hook_json: Callable[[Path], dict | None],
-    event_map: dict[str, str],
-    package_label: str = "",
+def warn_skipped_antigravity_entry(
+    package: str, hook_file: str, event: str, matcher: object
 ) -> None:
-    """Refuse Antigravity output before any write when a matcher cannot be translated."""
-    for hook_file in hook_files:
-        data = parse_hook_json(hook_file)
-        hooks = data.get("hooks") if isinstance(data, dict) else None
-        if not isinstance(hooks, dict):
-            continue
-        for event, entries in hooks.items():
-            if not isinstance(entries, list):
-                continue
-            try:
-                _to_antigravity_hook_entries(entries, event_map.get(event, event))
-            except HookContractError as exc:
-                prefix = f"{printable_ascii_text(package_label)}: " if package_label else ""
-                raise HookContractError(
-                    f"{prefix}{printable_ascii_text(hook_file.name)}: {exc}. "
-                    ".agents/hooks.json was not changed"
-                ) from exc
+    """Announce one refused Antigravity hook entry; the install continues (R63)."""
+    from apm_cli.utils.console import _rich_warning
+
+    _rich_warning(
+        f"Hook entry not supported by Antigravity: package '{printable_ascii_text(package)}' "
+        f"({printable_ascii_text(hook_file)}) {printable_ascii_text(event)} matcher "
+        f"{printable_ascii_text(str(matcher))!r} names no documented Antigravity tool, so "
+        "this entry was not added to .agents/hooks.json. Other entries and targets are "
+        f"unaffected. See {ANTIGRAVITY_TARGETS_DOC}"
+    )
 
 
 # https://cursor.com/docs/hooks (native events, not case-derived aliases).
@@ -628,20 +625,28 @@ def _to_codex_hook_entries(entries: list, *, default_handler_type: bool = True) 
     )
 
 
-def _to_antigravity_hook_entries(entries: list, event_name: str) -> list:
-    """Render portable bindings in Antigravity's event-dependent schema."""
+def _to_antigravity_hook_entries(
+    entries: list, event_name: str, warn_for: tuple[str, str] | None = None
+) -> list:
+    """Render portable bindings in Antigravity's event-dependent schema.
+
+    A tool matcher Antigravity cannot express skips only its own entry (R63);
+    *warn_for* = (package, hook file) announces each skip once.
+    """
     document = _entries_to_ir(entries, event_name)
     if event_name in _ANTIGRAVITY_NESTED_EVENTS:
-        document = HookDocument(
-            tuple(
-                binding
-                if "raw_entry" in binding.metadata
-                else replace(binding, matcher=_antigravity_matcher(binding.matcher))
-                for binding in document.bindings
-            )
-        )
+        kept: list = []
+        for binding in document.bindings:
+            if "raw_entry" in binding.metadata:
+                kept.append(binding)
+                continue
+            try:
+                kept.append(replace(binding, matcher=_antigravity_matcher(binding.matcher)))
+            except HookContractError:
+                if warn_for is not None:
+                    warn_skipped_antigravity_entry(*warn_for, event_name, binding.matcher)
         return _render_nested_document(
-            document,
+            HookDocument(tuple(kept)),
             timeout_milliseconds=False,
             default_matcher="*",
         )
