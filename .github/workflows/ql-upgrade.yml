@@ -1,0 +1,64 @@
+name: QL true upgrade
+
+# QL verifier (neutral branch, never merged): lock written by the real v0.39.2
+# binary (tag 7c7f799310c4333c4584c18a09e2c974c465d9a4), replayed by head 70d6e9dba55e772635f3ca6e94de8cad740262fd (PR #5606).
+
+on:
+  push:
+    branches: ['ql-fb/**']
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: '3.12'
+
+jobs:
+  run:
+    name: QL upgrade (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: Install head
+        run: |
+          uv sync --frozen --extra dev
+          uv pip install --python .venv/bin/python pytest-timeout
+      - name: Install v0.39.2 from its tag
+        run: |
+          git fetch --no-tags https://github.com/microsoft/apm.git 7c7f799310c4333c4584c18a09e2c974c465d9a4
+          git worktree add --detach /tmp/old 7c7f799310c4333c4584c18a09e2c974c465d9a4
+          uv venv /tmp/oldvenv --python ${{ env.PYTHON_VERSION }}
+          uv pip install --python /tmp/oldvenv/bin/python /tmp/old
+          /tmp/oldvenv/bin/apm --version
+      - name: Record checkout
+        run: git rev-parse HEAD | tee checkout-sha.txt
+      - name: Run the upgrade probe
+        env:
+          APM_E2E_TESTS: "1"
+          QL_OLD_APM: /tmp/oldvenv/bin/apm
+        run: |
+          set +e
+          uv run --frozen --no-sync --extra dev python -m pytest -p no:cacheprovider -q -rA -s \
+            -n0 --timeout 600 --junitxml=junit.xml tests/lifecycle/scenarios/test_ql_true_upgrade.py 2>&1 | tee probe.log
+          echo "${PIPESTATUS[0]}" > pytest-exit.txt
+          exit 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ql-upgrade
+          path: |
+            junit.xml
+            probe.log
+            pytest-exit.txt
+            checkout-sha.txt
+          retention-days: 14
