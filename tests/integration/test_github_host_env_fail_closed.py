@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -63,15 +64,28 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8") if path.exists() else ""
 
 
+def _url_hosts(call: str) -> set[str]:
+    """Hostnames of the URL arguments of one recorded git command line."""
+    return {
+        urllib.parse.urlsplit(arg).hostname or ""
+        for arg in call.split()
+        if urllib.parse.urlsplit(arg).scheme
+    }
+
+
+def _roots(isolated: IsolatedApmEnvironment) -> dict[str, Path]:
+    return {"project": isolated.work_root, "home": isolated.home, "cache": isolated.cache_root}
+
+
 @pytest.mark.parametrize(
     "github_host",
-    [f"https://user:{_SECRET}@ghes.example.com", "ghes.example.com:8443", "ftp://ghes.example.com"],
+    [f"https://user:{_SECRET}@ghes.example.com", "ghes.example.com/path", "ftp://ghes.example.com"],
 )
 def test_install_with_invalid_github_host_contacts_no_host(
     tmp_path: Path, apm_engine_command: tuple[str, ...], github_host: str
 ) -> None:
     isolated, env = _world(tmp_path, github_host)
-    roots = {"project": isolated.work_root, "home": isolated.home}
+    roots = _roots(isolated)
     before = ArtifactSnapshotSet.capture(roots)
 
     result = ApmLifecycleRunner(apm_engine_command).run(
@@ -83,7 +97,7 @@ def test_install_with_invalid_github_host_contacts_no_host(
 
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
-    assert "GITHUB_HOST takes a bare host name" in output
+    assert "[x] GITHUB_HOST takes a host name" in output
     assert "Traceback" not in output
     assert _SECRET not in output
     assert _TOKEN not in output
@@ -93,14 +107,18 @@ def test_install_with_invalid_github_host_contacts_no_host(
     assert not [
         call for call in git_calls if call.split()[:1] in (["ls-remote"], ["clone"], ["fetch"])
     ]
-    assert not [call for call in git_calls if "ghes.example.com" in call or _TOKEN in call]
+    assert not [call for call in git_calls if _url_hosts(call) - {""}]
+    assert not [call for call in git_calls if _TOKEN in call]
+    # Refused before the lifecycle locks: home, project and cache are untouched.
     assert ArtifactSnapshotSet.capture(roots) == before
 
 
 def test_version_runs_with_invalid_github_host(
     tmp_path: Path, apm_engine_command: tuple[str, ...]
 ) -> None:
-    isolated, env = _world(tmp_path, "ghes.example.com:8443")
+    isolated, env = _world(tmp_path, f"https://user:{_SECRET}@ghes.example.com")
+    roots = _roots(isolated)
+    before = ArtifactSnapshotSet.capture(roots)
 
     result = ApmLifecycleRunner(apm_engine_command).run(
         ("--version",),
@@ -111,3 +129,4 @@ def test_version_runs_with_invalid_github_host(
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "version" in result.stdout
+    assert ArtifactSnapshotSet.capture(roots) == before

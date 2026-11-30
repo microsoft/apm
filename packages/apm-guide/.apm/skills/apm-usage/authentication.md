@@ -310,9 +310,9 @@ apm install myorg/internal-package       # resolves to github.company.com
 apm pack                                 # marketplace.json also resolves against github.company.com
 ```
 
-`GITHUB_HOST` takes a bare host name. A leading `https://` and a trailing
-slash or dot are ignored; a port, path, query or credentials stop the command
-with an error before any host is contacted.
+`GITHUB_HOST` takes a host name, optionally with `:port`. Case, a leading
+`https://` and a trailing slash or dot are ignored; a path, query or
+credentials stop the command with an error before any host is contacted.
 
 Mixed hosts in one command: the server's package and explicit `github.com/`
 packages each keep their own host, subpath and ref. The server's entry is

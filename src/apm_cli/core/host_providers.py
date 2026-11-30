@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import urllib.parse
 from collections.abc import Callable
@@ -10,10 +11,10 @@ from types import MappingProxyType
 from typing import Any
 
 from apm_cli.utils.github_host import (
-    configured_github_host,
     is_azure_devops_hostname,
     is_gitlab_hostname,
     is_valid_fqdn,
+    predicate_github_host,
 )
 
 ApiBaseBuilder = Callable[[str], str]
@@ -80,6 +81,37 @@ def bare_host(host: str) -> str:
     return host.lower().rstrip(".")
 
 
+PUBLIC_GITHUB_URL = "https://github.com"
+
+
+def normalize_github_url(value: str | None) -> str:
+    """``GITHUB_URL`` as ``scheme://host[:port][/path]`` with a bare host (#5592).
+
+    The host goes through :func:`bare_host` (case, trailing dot); the scheme is
+    lowercased and trailing slashes, credentials, query and fragment are
+    dropped. Empty means public GitHub; an unparseable value is returned as
+    written so the caller's own error names it.
+    """
+    text = (value or "").strip().rstrip("/")
+    if not text:
+        return PUBLIC_GITHUB_URL
+    try:
+        parts = urllib.parse.urlsplit(text)
+        port = parts.port
+    except ValueError:
+        return text
+    if not parts.scheme or not parts.hostname:
+        return text
+    netloc = bare_host(parts.hostname) + (f":{port}" if port else "")
+    return f"{parts.scheme.lower()}://{netloc}{parts.path.rstrip('/')}"
+
+
+def configured_github_url(default: str = PUBLIC_GITHUB_URL) -> str:
+    """The single reader of ``GITHUB_URL``, normalised; *default* when unset or empty."""
+    raw = os.environ.get("GITHUB_URL", "")
+    return normalize_github_url(raw) if raw.strip() else default
+
+
 _GHE_CLOUD_HOST = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.ghe\.com$")
 
 
@@ -114,7 +146,7 @@ def _matches_ado(host: str) -> bool:
 
 
 def _matches_ghes(host: str) -> bool:
-    configured = configured_github_host()
+    configured = predicate_github_host()
     return bool(
         configured
         and configured == host

@@ -24,13 +24,15 @@ pytestmark = [
 
 _SCOPE_FORMS = ["https://acme.ghe.com", "HTTPS://ACME.GHE.COM/", "acme.ghe.com.", "acme.ghe.com"]
 _GARBAGE = [
-    "ghes.example.com:8443",
     "https://user:secret@ghes.example.com",
     "https://ghes.example.com/path",
     "https://ghes.example.com/?token=secret",
     "ftp://ghes.example.com",
     "https://",
     "not a host",
+    "ghes.example.com:",
+    "ghes.example.com:0",
+    "ghes.example.com:99999",
 ]
 
 
@@ -50,19 +52,19 @@ def test_unqualified_dependency_parses_to_the_bare_host(value: str) -> None:
 )
 def test_every_reader_agrees_on_a_ghes_host(value: str) -> None:
     """N1: parsing, credential class and strict-mode host all see the same bare host."""
-    from apm_cli.core.auth import AuthResolver, _strict_configured_host
-    from apm_cli.utils.github_host import is_github_hostname
+    from apm_cli.core.auth import AuthResolver
+    from apm_cli.utils.github_host import is_github_hostname, strict_credential_host
 
     with patch.dict(os.environ, {"GITHUB_HOST": value}, clear=True):
         assert AuthResolver.classify_host("ghes.example.com").kind == "ghes"
         assert is_github_hostname("ghes.example.com")
-        assert _strict_configured_host() == "ghes.example.com"
+        assert strict_credential_host() == "ghes.example.com"
         assert AuthResolver.classify_host("github.com").kind == "github"
 
 
 @pytest.mark.parametrize("value", _GARBAGE)
 def test_unusable_github_host_fails_closed_without_echoing_it(value: str) -> None:
-    """B1/B2/port: raise, never fall back to github.com, never repeat the raw value."""
+    """B1/B2: already-broken input raises, never falls back to github.com or echoes the value."""
     from apm_cli.models.apm_package import DependencyReference
     from apm_cli.utils.github_host import InvalidGitHubHostError, default_host
 
@@ -74,7 +76,32 @@ def test_unusable_github_host_fails_closed_without_echoing_it(value: str) -> Non
     for message in (str(error.value), str(parsed.value)):
         assert "secret" not in message
         assert "export GITHUB_HOST=https" not in message
-        assert "bare host" in message
+        assert "GITHUB_HOST takes a host name" in message
+
+
+@pytest.mark.parametrize(
+    ("value", "host"),
+    [
+        ("ghes.example.com:8443", "ghes.example.com:8443"),
+        ("GHES.example.com:8443/", "ghes.example.com:8443"),
+        ("https://ghes.example.com:8443", "ghes.example.com:8443"),
+        ("localhost", "localhost"),
+        ("ghes_x.corp", "ghes_x.corp"),
+        ("10.0.0.5:8443", "10.0.0.5:8443"),
+    ],
+)
+def test_host_shapes_that_resolved_in_v0_39_2_still_resolve(value: str, host: str) -> None:
+    """Regent port ruling: a host:port keeps its port and its v0.39.2 credential class."""
+    from apm_cli.core.auth import AuthResolver
+    from apm_cli.models.apm_package import DependencyReference
+
+    env = {"GITHUB_HOST": value, "GITHUB_APM_PAT": "tok-port-5585"}
+    with patch.dict(os.environ, env, clear=True):
+        dependency = DependencyReference.parse("owner/repo")
+        assert dependency.host == host
+        assert dependency.to_github_url() == f"https://{host}/owner/repo"
+        assert AuthResolver.classify_host(host).kind == "generic"
+        assert AuthResolver().resolve(host).token is None
 
 
 def test_invalid_host_error_hint_never_suggests_a_scheme() -> None:
@@ -146,3 +173,54 @@ def test_release_check_token_follows_the_normalised_host(github_url: str) -> Non
 
     assert latest == "9.9.9"
     assert calls == [("https://api.acme.ghe.com/repos/acme/apm/releases/latest", f"token {token}")]
+
+
+@pytest.mark.parametrize(
+    ("written", "canonical"),
+    [
+        ("GitHub.com/owner/repo", "github.com/owner/repo"),
+        ("acme.ghe.com./owner/repo", "acme.ghe.com/owner/repo"),
+        ("ACME.GHE.COM/owner/repo/skills/x#v1", "acme.ghe.com/owner/repo/skills/x#v1"),
+    ],
+)
+def test_dependency_host_case_and_dot_parse_to_one_identity(written: str, canonical: str) -> None:
+    """#5608: one lock key, one auth host and one dedupe entry per host."""
+    from apm_cli.core.auth import AuthResolver
+    from apm_cli.models.apm_package import DependencyReference
+
+    with patch.dict(os.environ, {}, clear=True):
+        first = DependencyReference.parse(written)
+        second = DependencyReference.parse(canonical)
+        assert first.host == second.host == canonical.split("/", 1)[0]
+        assert first.get_unique_key() == second.get_unique_key()
+        assert len({first.get_unique_key(), second.get_unique_key()}) == 1
+        assert AuthResolver.classify_host(first.host) == AuthResolver.classify_host(second.host)
+
+
+@pytest.mark.parametrize(
+    ("github_url", "normalised"),
+    [
+        ("https://github.com.", "https://github.com"),
+        ("HTTPS://GitHub.com/", "https://github.com"),
+        ("https://acme.ghe.com./", "https://acme.ghe.com"),
+        ("https://GHES.example.com:8443/prefix/", "https://ghes.example.com:8443/prefix"),
+        ("https://user:secret@ghes.example.com", "https://ghes.example.com"),
+    ],
+)
+def test_every_github_url_reader_sees_the_normalised_url(github_url: str, normalised: str) -> None:
+    """#5592: version check, self-update and the no-direct gate read one GITHUB_URL."""
+    from apm_cli.bootstrap_mirror import is_public_github_url
+    from apm_cli.commands.self_update import _get_update_installer_url
+    from apm_cli.core.host_providers import configured_github_url
+    from apm_cli.utils.version_checker import _get_air_gap_github_url
+
+    with patch.dict(os.environ, {"GITHUB_URL": github_url, "APM_REPO": "acme/apm"}, clear=True):
+        assert configured_github_url() == normalised
+        assert _get_air_gap_github_url() == normalised
+        assert is_public_github_url(github_url) is (normalised == "https://github.com")
+        installer = _get_update_installer_url(None)
+    if normalised == "https://github.com":
+        assert installer.startswith("https://aka.ms/")
+    else:
+        assert installer.startswith(f"{normalised}/acme/apm/raw/")
+        assert "secret" not in installer

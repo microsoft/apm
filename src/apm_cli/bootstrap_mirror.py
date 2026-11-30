@@ -70,8 +70,10 @@ def get_pypi_index_url() -> str | None:
 
 
 def is_public_github_url(github_url: str | None) -> bool:
-    """Return True when the configured GitHub URL is the public host."""
-    return (github_url or _PUBLIC_GITHUB_URL).rstrip("/") == _PUBLIC_GITHUB_URL
+    """Return True when the configured GitHub URL is the public host (normalised, #5592)."""
+    from apm_cli.core.host_providers import normalize_github_url
+
+    return normalize_github_url(github_url) == _PUBLIC_GITHUB_URL
 
 
 def release_metadata_public_lookup_blocked(github_url: str | None = None) -> bool:

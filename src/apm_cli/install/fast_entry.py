@@ -88,6 +88,10 @@ def fast_install_command(ctx: click.Context, lazy: Any) -> click.Command | None:
         options = {"frozen": disposition.replay}
         decide = _decide_only()
         from apm_cli.security.executables import speculative_consent
+        from apm_cli.utils.github_host import exit_on_unusable_github_host
+
+        if not decide:
+            exit_on_unusable_github_host()  # before the lifecycle lock: a refusal writes nothing
 
         # Deciding only reads: no lifecycle lock (it writes lock state) and no cache upkeep.
         # The fast path never migrates personal consent; the full install does (#5428).

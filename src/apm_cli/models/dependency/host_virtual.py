@@ -6,6 +6,7 @@ import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from ...core.host_providers import bare_host
 from ...utils.github_host import (
     format_github_gitlab_host_conflict_error,
     has_github_gitlab_host_env_conflict,
@@ -230,6 +231,7 @@ def _split_host_qualified_source(
         host, port = _split_shorthand_host_port(parts[0])
     except ValueError:
         return None
+    host = bare_host(host)
     if "." not in host or not is_supported_git_host(host):
         return None
     path_segments = parts[1:]

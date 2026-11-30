@@ -72,6 +72,7 @@ from apm_cli.utils.credential_rendering import redact_secrets as _redact_secrets
 from apm_cli.utils.github_host import (
     default_host,
     is_gitlab_hostname,
+    strict_credential_host,
 )
 
 if TYPE_CHECKING:
@@ -156,16 +157,6 @@ def _first_strict_warning(key: str) -> bool:
             return False
         _strict_warnings_emitted.add(key)
         return True
-
-
-def _strict_configured_host() -> str:
-    """Host strict mode lets env tokens reach: GITHUB_HOST, else github.com; none if invalid."""
-    from ..utils.github_host import InvalidGitHubHostError, configured_github_host
-
-    try:
-        return configured_github_host() or "github.com"
-    except InvalidGitHubHostError:
-        return ""
 
 
 # ---------------------------------------------------------------------------
@@ -1523,7 +1514,7 @@ class AuthResolver:
         self._warn_unrecognised_strict_value()
         return (
             host_info.kind in _GITHUB_CLASS_KINDS
-            and (host_info.host or "").lower() != _strict_configured_host()
+            and (host_info.host or "").lower() != strict_credential_host()
         )
 
     def _strict_withheld_notice(self, host_info: HostInfo) -> tuple[str, str]:
@@ -1532,7 +1523,7 @@ class AuthResolver:
         return (
             f"Strict host credentials ({STRICT_HOST_CREDENTIALS_ENV}) withheld the "
             f"environment token from {display}; it is not the configured GitHub host "
-            f"({_strict_configured_host()}).",
+            f"({strict_credential_host()}).",
             f"Check that {display} is an expected dependency host and sign in for it "
             f"with 'gh auth login --hostname {display}' or a git credential helper; set "
             f"GITHUB_HOST={display} only if the environment token belongs to that host.",

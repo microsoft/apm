@@ -1,6 +1,5 @@
 """GitHub package downloader for APM dependencies."""
 
-import contextlib
 import logging
 import os
 import re
@@ -47,7 +46,11 @@ from ..utils.git_sparse import (
     materialize_tracked_symlinks,
     sparse_checkout_active,
 )
-from ..utils.github_host import InvalidGitHubHostError, default_host, is_github_hostname
+from ..utils.github_host import (
+    InvalidGitHubHostError,
+    default_host,
+    is_github_hostname,
+)
 from .bare_cache import (
     bare_clone_with_fallback,
     clone_with_fallback,
@@ -89,16 +92,6 @@ def _debug(message: str) -> None:
     """Print debug message if APM_DEBUG environment variable is set."""
     if os.environ.get("APM_DEBUG"):
         print(f"[DEBUG] {redact_git_diagnostic(message)}", file=sys.stderr)
-
-
-def _close_repo(repo) -> None:
-    """Release GitPython handles so directories can be deleted on Windows."""
-    if repo is None:
-        return
-    with contextlib.suppress(Exception):
-        repo.git.clear_cache()
-    with contextlib.suppress(Exception):
-        repo.close()
 
 
 def _rmtree(path) -> None:

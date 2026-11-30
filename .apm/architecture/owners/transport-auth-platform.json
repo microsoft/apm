@@ -71,7 +71,8 @@
         "src/apm_cli/core/token_manager.py",
         "src/apm_cli/deps/artifactory_orchestrator.py",
         "src/apm_cli/drift.py",
-        "src/apm_cli/install/repository_access.py"
+        "src/apm_cli/install/repository_access.py",
+        "src/apm_cli/policy/_github_family.py"
       ],
       "guards": [
         "transport-platform-ado-validation-bearer-fallback",

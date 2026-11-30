@@ -23,7 +23,6 @@ from ..core.invocation_memo import memoized_per_invocation
 from ..utils.file_ops import robust_replace
 from ..utils.github_host import (
     build_ado_api_url,
-    configured_github_host,
     is_azure_devops_hostname,
     is_gitlab_hostname,
     is_visualstudio_legacy_hostname,
@@ -42,6 +41,7 @@ from ._cache_verify import (
     load_cache_meta,
     store_raw_leaf,
 )
+from ._github_family import _is_github_host
 from ._policy_http import policy_get
 from ._remote import (  # noqa: F401  -- re-exported for callers/tests
     AmbiguousGitRemoteError,
@@ -1586,16 +1586,6 @@ def _fetch_ado_contents(
 # ---------------------------------------------------------------------------
 # GitLab policy fetch
 # ---------------------------------------------------------------------------
-
-
-def _is_github_host(host: str) -> bool:
-    """Return True if *host* is a known GitHub-family hostname."""
-    if host == "github.com":
-        return True
-    if host.endswith(".ghe.com"):
-        return True
-    gh_host = configured_github_host()
-    return bool(gh_host) and host.lower() == gh_host
 
 
 # -- Cache ----------------------------------------------------------

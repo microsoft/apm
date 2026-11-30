@@ -28,8 +28,10 @@ _VERSION_CHECK_AUTH_RESOLVER_LOCK = threading.RLock()
 
 
 def _get_air_gap_github_url() -> str:
-    """Return GITHUB_URL env var (stripped of trailing slash), or the public GitHub URL."""
-    return os.environ.get("GITHUB_URL", _PUBLIC_GITHUB_URL).rstrip("/")
+    """Return the normalised GITHUB_URL, or the public GitHub URL."""
+    from ..core.host_providers import configured_github_url
+
+    return configured_github_url()
 
 
 def _get_air_gap_repo() -> str:

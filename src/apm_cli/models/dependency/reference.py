@@ -54,7 +54,7 @@ from .identity import (
     normalise_local_path_separators,
     normalize_package_repo_url,
 )
-from .manifest_host import manifest_host_strips, qualify_manifest_shorthand
+from .manifest_host import dependency_host, manifest_host_strips, qualify_manifest_shorthand
 from .materialization import build_materialization_path
 from .object_fields import (
     apply_optional_dependency_fields,
@@ -1931,6 +1931,7 @@ class DependencyReference(ProviderCoordinateMixin):
                 elif _stripped.startswith("http://"):
                     explicit_scheme = "http"
 
+        host = dependency_host(host)
         # Phase 3: full validation (all hosts) + ADO field extraction.
         # canonical_ado_coordinates is for consumers with validated input only.
         ado_organization, ado_project, ado_repo = cls._validate_final_repo_fields(

@@ -1,0 +1,15 @@
+{
+  "issue": 5608,
+  "fixed_in": "Unreleased",
+  "summary": "A dependency host kept its spelling: GitHub.com/owner/repo stored host GitHub.com and acme.ghe.com./owner/repo was refused; parse now lowercases the host and drops a trailing dot, so case and dot variants share one lock key, auth host and dedupe entry.",
+  "failure_modes": [
+    "routing"
+  ],
+  "properties": [
+    "config.host_env_normalised_once",
+    "routing.authorized_targets_only"
+  ],
+  "regression_tests": [
+    "tests/unit/utils/test_github_host_env_owner.py::test_dependency_host_case_and_dot_parse_to_one_identity"
+  ]
+}
