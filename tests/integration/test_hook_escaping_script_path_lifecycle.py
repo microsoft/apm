@@ -22,7 +22,12 @@ import pytest
 
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.yaml_io import dump_yaml
-from tests.integration._install_audit_replay_kit import ReplayWorld, lock_bytes, write
+from tests.integration._install_audit_replay_kit import (
+    ReplayWorld,
+    lock_bytes,
+    tree_digest,
+    write,
+)
 
 pytestmark = [
     pytest.mark.integration,
@@ -264,15 +269,13 @@ def test_a_script_linked_out_of_the_package_is_never_written_raw(
         world.project / "apm.yml",
     )
     (world.project / ".claude").mkdir()
-    before = sorted(
-        p.relative_to(world.project).as_posix() for p in (world.project / ".claude").rglob("*")
-    )
+    before = tree_digest(world.project)
 
     result = world.apm("install", expect=1)
 
     output = _output(result) + " " + " ".join(result.stderr.split())
-    assert "linked.py" in output, output
-    after = sorted(
-        p.relative_to(world.project).as_posix() for p in (world.project / ".claude").rglob("*")
-    )
-    assert after == before, after
+    assert "Symlink 'hooks/linked.py' targets" in output, output
+    assert "which resolves outside the repository's checked-out commit" in output, output
+    assert tree_digest(world.project) == before
+    assert not (world.project / "apm.lock.yaml").exists()
+    assert not (world.project / "apm_modules" / "test" / "p").exists()
