@@ -159,17 +159,12 @@ def _first_strict_warning(key: str) -> bool:
 
 
 def _strict_configured_host() -> str:
-    """The one host strict mode lets GitHub-class environment tokens reach.
-
-    ``GITHUB_HOST`` may carry a scheme (``https://ghe.example.com``); only its
-    hostname counts. Unset or unparsable means ``github.com``.
-    """
+    """Host strict mode lets env tokens reach: GITHUB_HOST, else github.com; none if invalid."""
     from ..utils.github_host import InvalidGitHubHostError, configured_github_host
 
     try:
         return configured_github_host() or "github.com"
     except InvalidGitHubHostError:
-        # Strict mode then lets GitHub-class tokens reach no configured host.
         return ""
 
 

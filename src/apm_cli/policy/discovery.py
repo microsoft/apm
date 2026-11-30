@@ -1595,9 +1595,7 @@ def _is_github_host(host: str) -> bool:
     if host.endswith(".ghe.com"):
         return True
     gh_host = configured_github_host()
-    if gh_host and host.lower() == gh_host:  # noqa: SIM103
-        return True
-    return False
+    return bool(gh_host) and host.lower() == gh_host
 
 
 # -- Cache ----------------------------------------------------------

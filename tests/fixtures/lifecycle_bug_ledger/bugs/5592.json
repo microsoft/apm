@@ -3,12 +3,15 @@
   "fixed_in": "Unreleased",
   "summary": "GITHUB_URL with a trailing dot (https://acme.ghe.com.) made the release check call https://acme.ghe.com./api/v3; the release API root now derives from the host_providers owner on the normalised bare host.",
   "failure_modes": [
-    "routing"
+    "routing",
+    "auth"
   ],
   "properties": [
-    "routing.authorized_targets_only"
+    "routing.authorized_targets_only",
+    "auth.credentials_isolated"
   ],
   "regression_tests": [
-    "tests/unit/utils/test_github_host_env_owner.py::test_release_check_url_derives_from_the_host_owner"
+    "tests/unit/utils/test_github_host_env_owner.py::test_release_check_url_derives_from_the_host_owner",
+    "tests/unit/utils/test_github_host_env_owner.py::test_release_check_token_follows_the_normalised_host"
   ]
 }

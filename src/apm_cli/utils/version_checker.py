@@ -115,9 +115,11 @@ def _get_github_token(github_url: str | None = None, repo: str | None = None) ->
     fallback avoids invoking gh or git credential helpers from the non-blocking
     startup update check while keeping the token precedence centralized.
     """
+    from ..core.host_providers import bare_host
+
     try:
         parsed = urlparse(github_url or _get_air_gap_github_url())
-        host = parsed.hostname or "github.com"
+        host = bare_host(parsed.hostname or "") or "github.com"
     except ValueError:
         raise ReleaseMetadataError(
             "configuration",

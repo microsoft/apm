@@ -47,11 +47,7 @@ from ..utils.git_sparse import (
     materialize_tracked_symlinks,
     sparse_checkout_active,
 )
-from ..utils.github_host import (
-    InvalidGitHubHostError,
-    default_host,
-    is_github_hostname,
-)
+from ..utils.github_host import InvalidGitHubHostError, default_host, is_github_hostname
 from .bare_cache import (
     bare_clone_with_fallback,
     clone_with_fallback,

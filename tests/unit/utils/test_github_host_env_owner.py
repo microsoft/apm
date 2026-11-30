@@ -117,3 +117,32 @@ def test_release_check_url_derives_from_the_host_owner(github_url: str, expected
     from apm_cli.utils.version_checker import _build_releases_api_url
 
     assert _build_releases_api_url(github_url, "acme/apm") == expected
+
+
+@pytest.mark.parametrize("github_url", ["https://acme.ghe.com.", "HTTPS://ACME.GHE.COM./"])
+def test_release_check_token_follows_the_normalised_host(github_url: str) -> None:
+    """#5592: a dotted GITHUB_URL keeps its token, presented only to the tenant API host."""
+    import requests
+
+    from apm_cli.utils import version_checker
+
+    token = "tok-release-5592"
+    calls: list[tuple[str, str | None]] = []
+
+    def get(url, **kwargs):
+        calls.append((url, dict(kwargs.get("headers") or {}).get("Authorization")))
+        resp = requests.Response()
+        resp.status_code = 200
+        resp.url = url
+        resp._content = b'{"tag_name": "v9.9.9"}'
+        resp.headers["Content-Type"] = "application/json"
+        return resp
+
+    env = {"GITHUB_URL": github_url, "APM_REPO": "acme/apm", "GITHUB_APM_PAT": token}
+    with patch.dict(os.environ, env, clear=True), patch("requests.get", side_effect=get):
+        version_checker._reset_version_check_auth_resolver_for_tests()
+        latest = version_checker.get_latest_version_from_github()
+        version_checker._reset_version_check_auth_resolver_for_tests()
+
+    assert latest == "9.9.9"
+    assert calls == [("https://api.acme.ghe.com/repos/acme/apm/releases/latest", f"token {token}")]
