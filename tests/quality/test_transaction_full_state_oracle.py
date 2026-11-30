@@ -36,17 +36,23 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 BASELINE = Path(__file__).with_name("transaction_full_state_baseline.json")
 SCANNED = ("tests/integration", "tests/lifecycle")
 GUARDED = frozenset({"P-INV-I7", "P-LAW-transaction.failed_command_preserves_state"})
-# Helpers that observe apm.yml, the lockfile and the deployed tree together.
-FULL_STATE = frozenset(
+# Calls that CAPTURE full state (apm.yml, the lockfile and the deployed tree).
+CAPTURES = frozenset(
     {
         "LifecycleStateSnapshot",
-        "_assert_same_lifecycle_state",
         "tree_bytes",
+        "durable_tree",
         "ArtifactSnapshot",
         "ArtifactSnapshotSet",
+        "capture_surfaces",
+    }
+)
+# Calls that COMPARE full state before and after a step and raise on any difference.
+COMPARERS = frozenset(
+    {
+        "_assert_same_lifecycle_state",
         "assert_unchanged",
         "assert_snapshot_set_unchanged",
-        "capture_surfaces",
         "check_cross_cutting",
         "run_failure_preserves_state",
     }
@@ -109,14 +115,20 @@ def asserts_nonzero_exit(func: ast.AST) -> bool:
     return False
 
 
-def _names(func: ast.AST) -> set[str]:
-    names: set[str] = set()
-    for node in ast.walk(func):
-        if isinstance(node, ast.Name):
-            names.add(node.id)
-        elif isinstance(node, ast.Attribute):
-            names.add(node.attr)
-    return names
+def _call_name(call: ast.Call) -> str | None:
+    func = call.func
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        base = func.value
+        if isinstance(base, ast.Name) and base.id in CAPTURES:
+            return base.id
+        return func.attr
+    return None
+
+
+def _calls(node: ast.AST) -> set[str]:
+    return {name for n in ast.walk(node) if isinstance(n, ast.Call) and (name := _call_name(n))}
 
 
 def _scenario_run(func: ast.AST) -> bool:
@@ -133,15 +145,57 @@ def _scenario_run(func: ast.AST) -> bool:
     )
 
 
-def _observes_full_state(func: ast.AST, helpers: dict[str, ast.AST], seen: set[str]) -> bool:
-    names = _names(func)
-    if names & FULL_STATE or _scenario_run(func):
-        return True
-    for name in sorted(names & set(helpers) - seen):
-        seen.add(name)
-        if _observes_full_state(helpers[name], helpers, seen):
+class _Module:
+    """Which module helpers capture full state and which compare it (transitively)."""
+
+    def __init__(self, helpers: dict[str, ast.AST]) -> None:
+        self.helpers = helpers
+        self._capturer: dict[str, bool] = {}
+        self._comparer: dict[str, bool] = {}
+
+    def captures(self, node: ast.AST) -> bool:
+        names = _calls(node)
+        return bool(names & CAPTURES) or any(
+            self._helper(n, self._capturer, self.captures) for n in names
+        )
+
+    def compares(self, func: ast.AST) -> bool:
+        names = _calls(func)
+        if names & COMPARERS or _scenario_run(func):
             return True
-    return False
+        if any(self._helper(n, self._comparer, self.compares) for n in names):
+            return True
+        return self._asserted_compare(func)
+
+    def _helper(self, name: str, memo: dict[str, bool], check) -> bool:
+        if name not in self.helpers:
+            return False
+        if name not in memo:
+            memo[name] = False  # recursion guard
+            memo[name] = check(self.helpers[name])
+        return memo[name]
+
+    def _asserted_compare(self, func: ast.AST) -> bool:
+        """An ``assert`` whose comparison involves a full-state capture (call or variable)."""
+        captured: set[str] = set()
+        for node in ast.walk(func):
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                if self.captures(node.value):
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    for target in targets:
+                        captured |= {n.id for n in ast.walk(target) if isinstance(n, ast.Name)}
+        for node in ast.walk(func):
+            if not isinstance(node, ast.Assert):
+                continue
+            for comp in (n for n in ast.walk(node.test) if isinstance(n, ast.Compare)):
+                if not any(isinstance(op, (ast.Eq, ast.NotEq)) for op in comp.ops):
+                    continue
+                operands = [comp.left, *comp.comparators]
+                for operand in operands:
+                    used = {n.id for n in ast.walk(operand) if isinstance(n, ast.Name)}
+                    if used & captured or self.captures(operand):
+                        return True
+        return False
 
 
 def _tests(tree: ast.Module) -> Iterator[tuple[str, ast.FunctionDef, list[ast.expr]]]:
@@ -171,18 +225,19 @@ def violations_in(source: str, relpath: str) -> list[str]:
         for n in tree.body
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and not n.name.startswith("test")
     }
+    module = _Module(helpers)
     found = []
     for name, func, decorators in _tests(tree):
         claimed = (module_ids | _promises(decorators)) & GUARDED
         if not claimed or not asserts_nonzero_exit(func):
             continue
-        if not _observes_full_state(func, helpers, set()):
+        if not module.compares(func):
             found.append(
                 f"{relpath}::{name} | marks {sorted(claimed)} and asserts a non-zero exit "
-                "but observes no full state. Fix: snapshot apm.yml, the lockfile and the "
-                "deployed tree before and after (LifecycleStateSnapshot, tree_bytes or "
-                "ArtifactSnapshotSet) and assert they are unchanged, or drive the step "
-                "through Scenario.run."
+                "but never asserts full state unchanged. Fix: capture apm.yml, the "
+                "lockfile and the deployed tree before and after (LifecycleStateSnapshot, "
+                "durable_tree) and ASSERT them equal, or run the step through "
+                "run_failure_preserves_state or Scenario.run."
             )
     return found
 
@@ -232,10 +287,18 @@ _MARKED = 'import pytest\n\npytestmark = [pytest.mark.promise("P-INV-I7")]\n\n'
             id="tree-bytes",
         ),
         pytest.param(
-            "def _same(root):\n    return LifecycleStateSnapshot.capture(root)\n\n"
-            "def test_x(r, root):\n    _same(root)\n    assert r.returncode == 1\n",
+            "def _state(root):\n    return LifecycleStateSnapshot.capture(root)\n\n"
+            "def _same(root, before):\n    assert _state(root) == before\n\n"
+            "def test_x(r, root):\n    before = _state(root)\n"
+            "    assert r.returncode == 1\n    _same(root, before)\n",
             False,
-            id="through-a-module-helper",
+            id="through-module-helpers",
+        ),
+        pytest.param(
+            "def _state(root):\n    return LifecycleStateSnapshot.capture(root)\n\n"
+            "def test_x(r, root):\n    _state(root)\n    assert r.returncode == 1\n",
+            True,
+            id="helper-captures-only",
         ),
         pytest.param(
             "def test_x(scenario):\n    scenario.run('install', exit=1)\n",
@@ -243,6 +306,30 @@ _MARKED = 'import pytest\n\npytestmark = [pytest.mark.promise("P-INV-I7")]\n\n'
             id="scenario-run",
         ),
         pytest.param("def test_x(r):\n    assert r.returncode == 0\n", False, id="success-only"),
+        pytest.param(
+            "def test_x(r, root):\n    before = LifecycleStateSnapshot.capture(root)\n"
+            "    assert r.returncode == 1\n",
+            True,
+            id="capture-without-compare",
+        ),
+        pytest.param(
+            "def test_x(r, root):\n    before = tree_bytes(root)\n"
+            "    assert r.returncode == 1\n    same = tree_bytes(root) == before\n",
+            True,
+            id="compare-not-asserted",
+        ),
+        pytest.param(
+            "def test_x(r, root):\n    import_only = LifecycleStateSnapshot\n"
+            "    assert r.returncode == 1\n",
+            True,
+            id="name-only",
+        ),
+        pytest.param(
+            "def test_x(r, root):\n    run_failure_preserves_state(r, 'install')\n"
+            "    assert r.returncode == 1\n",
+            False,
+            id="raising-helper",
+        ),
     ],
 )
 def test_the_gate_flags_only_failure_cells_without_full_state(body: str, flagged: bool) -> None:

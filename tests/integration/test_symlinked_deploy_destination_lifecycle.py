@@ -33,12 +33,10 @@ pytestmark = [
     pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink"),
 ]
 
-# Not durable install state: the module cache and the per-command process locks.
+# Not durable install state: the module cache (empty lifecycle locks: tree_bytes, R93).
 _TRANSIENT = (
     ".apm/apm_modules",
     ".cache",
-    ".apm/.apm-lifecycle.lock",
-    ".apm-local/.apm-lifecycle.lock",
 )
 _REMEDY = "Replace the symlink with a regular directory or remove it, then retry."
 

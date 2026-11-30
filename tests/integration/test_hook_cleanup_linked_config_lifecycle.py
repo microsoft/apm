@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.durable_tree import durable_tree
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
 from tests.utils.local_package import LocalPackageFactory
@@ -39,20 +40,6 @@ pytestmark = [
 
 _INSTALL = ("install", "--parallel-downloads", "0")
 _USER_ENTRY = {"matcher": "Edit", "hooks": [{"type": "command", "command": "echo user"}]}
-
-
-def _durable_tree(root: Path) -> dict[str, object]:
-    """Every durable file under *root* (bytes, or the target of a link)."""
-    tree: dict[str, object] = {}
-    for path in sorted(root.rglob("*")):
-        rel = path.relative_to(root)
-        if {"apm_modules", ".git"} & set(rel.parts):
-            continue
-        if path.is_symlink():
-            tree[rel.as_posix()] = ("link", os.readlink(path))
-        elif path.is_file():
-            tree[rel.as_posix()] = path.read_bytes()
-    return tree
 
 
 def _describe(result: CommandResult) -> str:
@@ -106,7 +93,7 @@ def test_uninstall_keeps_a_linked_hook_config_and_leaves_its_target_unchanged(
     config.symlink_to(outside)
     outside_before = outside.read_bytes()
     state_before = LifecycleStateSnapshot.capture(consumer.root, targets=("claude",))
-    tree_before = _durable_tree(consumer.root)
+    tree_before = durable_tree(consumer.root, exclude=("apm_modules", ".git"))
 
     removed = runner.run(
         ("uninstall", str(package.root)),
@@ -122,7 +109,9 @@ def test_uninstall_keeps_a_linked_hook_config_and_leaves_its_target_unchanged(
     state_after = LifecycleStateSnapshot.capture(consumer.root, targets=("claude",))
     assert state_after.manifest_bytes == state_before.manifest_bytes, _describe(removed)
     assert state_after.lockfile_bytes == state_before.lockfile_bytes, _describe(removed)
-    assert _durable_tree(consumer.root) == tree_before, _describe(removed)
+    assert durable_tree(consumer.root, exclude=("apm_modules", ".git")) == tree_before, _describe(
+        removed
+    )
     assert removed.returncode == 1, _describe(removed)
     text = " ".join(removed.stdout.split())
     assert "Preserved managed hook path:" in text and ".claude/settings.json" in text, text

@@ -1375,24 +1375,10 @@ def credit_step(
         )
 
 
-# Never durable project or user state: download staging, git metadata and caches.
-_NOT_DURABLE = frozenset({"apm_modules", ".git", "cache", ".cache"})
-
-
-def _durable_tree(root: Path) -> dict[str, object]:
-    """Every file and link under *root* (bytes or link target), skipping non-durable dirs."""
-    tree: dict[str, object] = {}
-    if not root.exists():
-        return tree
-    for path in sorted(root.rglob("*")):
-        rel = path.relative_to(root)
-        if _NOT_DURABLE & set(rel.parts):
-            continue
-        if path.is_symlink():
-            tree[rel.as_posix()] = ("link", str(path.readlink()))
-        elif path.is_file():
-            tree[rel.as_posix()] = path.read_bytes()
-    return tree
+# Never durable state: download staging and git metadata in the project, plus the
+# module cache under HOME (empty lifecycle locks: tests/utils/durable_tree.py, R93).
+_PROJECT_TRANSIENT = ("apm_modules", ".git")
+_HOME_TRANSIENT = (".apm/apm_modules", ".cache", ".git")
 
 
 def _durable_state(world, scope: str) -> tuple:
@@ -1401,17 +1387,18 @@ def _durable_state(world, scope: str) -> tuple:
     The whole project tree is compared, so no target directory the cell deploys
     to can be skipped; HOME is added only for a user-scope command.
     """
+    from tests.utils.durable_tree import durable_tree
     from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
-    roots = [world.project]
+    trees = [durable_tree(world.project, exclude=_PROJECT_TRANSIENT)]
     if scope == "user":
-        roots.append(Path(world.env["HOME"]))
+        trees.append(durable_tree(Path(world.env["HOME"]), exclude=_HOME_TRANSIENT))
     snap = LifecycleStateSnapshot.capture(world.project, targets=tuple(KNOWN_TARGETS))
     return (
         snap.manifest_bytes,
         snap.lockfile_bytes,
         snap.deployment_records,
-        tuple(_durable_tree(root) for root in roots),
+        tuple(trees),
     )
 
 
