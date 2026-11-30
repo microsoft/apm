@@ -635,10 +635,22 @@ def test_a_file_and_the_package_of_one_repo_share_one_listing(lifecycle_world) -
 _GITLAB_PAT = "glpat-" + "ListingMemo5552Pat".ljust(20, "0")
 
 
-@pytest.mark.parametrize("status", (429, 500), ids=("429", "500"))
-def test_package_and_file_of_one_repository_list_once_per_run(lifecycle_world, status) -> None:
-    """R-d: the package (admission) and the file (degraded API) share one listing;
-    the no-op rerun and ``--frozen`` list nothing."""
+@pytest.mark.parametrize(
+    ("status", "package_first", "token"),
+    (
+        (429, False, True),
+        (500, False, True),
+        (429, True, True),
+        (429, True, False),
+    ),
+    ids=("429", "500", "package-first-429", "package-first-no-token-429"),
+)
+def test_package_and_file_of_one_repository_list_once_per_run(
+    lifecycle_world, status, package_first, token
+) -> None:
+    """R-d: the package (admission) and the file (degraded API) share one listing,
+    in either manifest order and with or without an APM token; the no-op rerun
+    and ``--frozen`` list nothing."""
     world = lifecycle_world
     repo = _Repo(world)
     (repo.repository.worktree / "apm.yml").write_text(
@@ -655,8 +667,13 @@ def test_package_and_file_of_one_repository_list_once_per_run(lifecycle_world, s
         "version": "1.0.0",
         "dependencies": {"apm": [f"{git_host}/{SLUG}/{FILE}", f"{git_host}/{SLUG}"]},
     }
+    if package_first:
+        manifest["dependencies"]["apm"].reverse()
     (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
-    world.env["GITLAB_APM_PAT"] = _GITLAB_PAT
+    if token:
+        world.env["GITLAB_APM_PAT"] = _GITLAB_PAT
+    else:
+        world.env.pop("GITLAB_APM_PAT", None)
     world.env.pop("APM_GITHUB_AUTH_FIRST", None)
     world.services.script(git_host, prefix, status)
 

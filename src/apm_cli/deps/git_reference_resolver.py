@@ -208,7 +208,9 @@ _RETRY = "the API rate limit is exhausted; retry after the rate limit resets"
 
 
 _LISTING_MEMO = "commit-resolution-listings"
-_ANONYMOUS_FIRST = "anonymous-first"
+# The identity of every listing APM sends no credential with (anonymous
+# REST fallback, git with credential helpers only, SSH keys): one entry.
+_NO_CREDENTIAL = "none"
 
 
 def _listing_origin(dep_ref: DependencyReference, protocol_pref) -> tuple:
@@ -414,9 +416,10 @@ class GitReferenceResolver:
     ) -> list[RemoteRef]:
         """Enumerate remote tags, optionally including branch heads.
 
-        *presented*, when given, receives the token (or ``None``) the public
-        github.com anonymous-first attempt that answered actually sent, so the
-        run's listing memo keys the result by its producing credential.
+        *presented*, when given, receives the token (or ``None``) the chained
+        attempt that answered actually sent (public github.com anonymous-first,
+        Azure DevOps PAT -> bearer -> helper), so the run's listing memo keys
+        the result by its producing credential.
         """
         host = self._host
 
@@ -600,7 +603,10 @@ class GitReferenceResolver:
             def _ado_op(_token: str | None, git_env: dict[str, str]) -> tuple[str, str]:
                 # auth-delegated: try_with_fallback walks PAT -> az bearer ->
                 # path-scoped helper and classifies each failure.
-                return ("ok", _run_remote(remote_url, git_env))
+                output = _run_remote(remote_url, git_env)
+                if presented is not None:
+                    presented.append(_token)
+                return ("ok", output)
 
             try:
                 outcome = host.auth_resolver.try_with_fallback(
@@ -934,19 +940,21 @@ class GitReferenceResolver:
         self,
         dep_ref: DependencyReference,
         attempt: tuple[str | None, object] | None,
-    ) -> str:
-        """The credential a listing of *dep_ref* presents, as a memo identity (never the secret).
+    ) -> tuple[str, bool]:
+        """``(identity, chained)`` of the credential a listing of *dep_ref* would present first.
 
-        A reused attempt presents its own token (or none). A baseline listing
-        presents what :meth:`_list_remote_refs` would: SSH keys, the Azure
-        DevOps chain, the public github.com anonymous-first chain, the
-        dependency's resolved token, or git's own credential helpers. Two
-        listings share a result only when they present the same credential,
-        so a listing never answers another user or credential (#5552 M1).
+        The identity is a keyed digest of the token APM presents, or
+        :data:`_NO_CREDENTIAL` when APM presents none (credential-free REST
+        fallback, git with its own helpers only, SSH keys): it never depends
+        on the call path. *chained* is true when the listing may move to
+        another credential after a challenge (the public github.com
+        anonymous-first chain, the Azure DevOps PAT -> bearer -> helper
+        chain); the memo then keys the result by the credential that
+        actually produced it.
         """
         host = self._host
         if initial_transport_scheme(dep_ref, host._protocol_pref) == "ssh":
-            return "ssh"
+            return _NO_CREDENTIAL, False
         public_first = (
             not getattr(dep_ref, "is_insecure", False)
             and host.auth_resolver.uses_public_github_anonymous_first(
@@ -958,69 +966,61 @@ class GitReferenceResolver:
         )
         if attempt is not None:
             if attempt[0]:
-                return _token_identity(attempt[0])
-            # No token: public github.com keeps its anonymous-first chain;
-            # every other host lists with credential helpers suppressed.
-            return _ANONYMOUS_FIRST if public_first else "anonymous"
+                return _token_identity(attempt[0]), False
+            return _NO_CREDENTIAL, public_first
         if public_first:
-            return _ANONYMOUS_FIRST
+            return _NO_CREDENTIAL, True
         token = host._resolve_dep_token(dep_ref)
-        if dep_ref.is_azure_devops():
-            # The PAT -> bearer -> helper chain starts from the resolved
-            # credential: another starting credential is another chain.
-            return "ado-chain:" + (_token_identity(token) if token else "none")
-        return _token_identity(token) if token else "git-helpers"
+        identity = _token_identity(token) if token else _NO_CREDENTIAL
+        return identity, bool(dep_ref.is_azure_devops())
 
     def _memoized_listing(
         self,
         dep_ref: DependencyReference,
         attempt: tuple[str | None, object] | None,
     ) -> list[RemoteRef]:
-        """One listing per (repository, endpoint, producing credential) per run; successes only.
+        """One listing per (repository, endpoint, credential presented) per run; successes only.
 
         The memo is the command's invocation memo, shared by every downloader of
         the run (resolve, validation, install), or this resolver's own outside a
         command. The key holds the repository, its effective origin
-        (:func:`_listing_origin`) and the credential that PRODUCED the listing
-        (:meth:`_credential_identity`, a keyed digest), so a lookup hits only an
-        entry whose producer is what this request would present without any
-        new resolution. The public github.com anonymous-first chain is keyed by
-        what it actually sent: an anonymous answer is shared by every chain;
-        an answer obtained after an auth challenge is stored under the
-        escalated token's identity only and never answers an anonymous or
-        another token's request. An entry is never upgraded or overwritten. A
-        failure is not kept, so a later genuine auth challenge can still escalate.
+        (:func:`_listing_origin`) and the credential APM actually presented
+        (:meth:`_credential_identity`, a keyed digest, or one credential-free
+        identity), so a listing never answers another credential. A chained
+        listing (anonymous-first, Azure DevOps) is stored under the credential
+        that produced it: an answer obtained after a challenge with token A
+        answers only token A. An entry is never upgraded or overwritten. A
+        failure is not kept, so a later genuine auth challenge can still
+        escalate.
         """
         from ..core.invocation_memo import invocation_memo
 
         origin = _listing_origin(dep_ref, self._host._protocol_pref)
-        identity = self._credential_identity(dep_ref, attempt)
-        chain = identity == _ANONYMOUS_FIRST
-        # A chain request can only be answered by a genuinely anonymous listing.
-        key = (*origin, "anonymous" if chain else identity)
+        identity, chained = self._credential_identity(dep_ref, attempt)
+        key = (*origin, identity)
         memo = invocation_memo(_LISTING_MEMO)
         listings = self._listings if memo is None else memo
         with self._listing_lock:
             # dict.setdefault is atomic, so resolvers sharing the run's memo
             # agree on one lock per key.
-            key_lock = listings.setdefault(("lock", (*origin, identity)), threading.Lock())
+            key_lock = listings.setdefault(("lock", key), threading.Lock())
         with key_lock:
             cached = listings.get(key)
             if cached is not None:
                 return cached
             presented: list = []
-            kwargs = {"presented": presented} if chain else {}
+            kwargs = {"presented": presented} if chained else {}
             listed = (
                 self.list_remote_refs(dep_ref, **kwargs)
                 if attempt is None
                 else self.list_remote_refs_reusing(dep_ref, attempt, **kwargs)
             )
-            if chain:
+            if chained:
                 if not presented:
                     # The producing credential is unknown: keep nothing.
                     return listed
                 producer = presented[-1]
-                key = (*origin, _token_identity(producer) if producer else "anonymous")
+                key = (*origin, _token_identity(producer) if producer else _NO_CREDENTIAL)
             listings.setdefault(key, listed)
             return listed
 

@@ -29,7 +29,7 @@ from apm_cli.deps.github_downloader import GitHubPackageDownloader
 from apm_cli.models.apm_package import DependencyReference
 
 pytestmark = [
-    pytest.mark.component,
+    pytest.mark.unit,
     pytest.mark.promise(
         "P-OWN-github-api-throttle-classification",
         "P-LAW-auth.credentials_isolated",

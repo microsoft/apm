@@ -75,7 +75,7 @@ def test_memo_never_shares_anonymous_and_authenticated_listings() -> None:
         refs._credential_identity(dep, ("token-two", ctx)),
     }
     assert len(identities) == 3
-    assert not any("token-one" in i or "token-two" in i for i in identities)
+    assert not any("token-one" in i[0] or "token-two" in i[0] for i in identities)
 
 
 def test_unresolved_key_keeps_case_on_a_case_sensitive_host() -> None:
