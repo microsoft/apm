@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -521,8 +522,8 @@ def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
         assert rel in text, text
         # R94b: the stale-cleanup owner names it exactly once (I9). #5604 folds the
         # logger's second line into this one and rebinds the text pin.
-        skip_lines = text.count(f"Skipped removing {rel}:") + text.count(f"Kept {rel}:")
-        assert skip_lines == 1, text
+        owner_line = r"\[!\] (?:\[[^\]]+\] )?(?:Skipped removing|Kept) " + re.escape(rel) + ":"
+        assert len(re.findall(owner_line, text)) == 1, text  # R132r: one [!] line
         assert "Delete it manually" in text, text  # the line carries a remedy
     # The kept script's claim is unchanged, for retry or review (I1).
     assert _lock_paths(world).get(rel) == "antigravity"
