@@ -687,13 +687,16 @@ def require_wellformed_claude_event(event: str, entries: list) -> list:
     return entries
 
 
-# Merged targets whose documented hook formats hold only objects under an event (#5577).
+# Hook targets whose documented formats hold only objects under an event (#5577).
 _OBJECT_ENTRY_TARGETS: dict[str, str] = {
     "claude": "Claude Code",
     "codex": "Codex",
     "gemini": "Gemini CLI",
     "antigravity": "Antigravity",
     "windsurf": "Windsurf",
+    "cursor": "Cursor",
+    "copilot": "GitHub Copilot",
+    "kiro": "Kiro",
 }
 
 

@@ -1,7 +1,7 @@
 {
   "issue": 5577,
   "fixed_in": "Unreleased",
-  "summary": "A hook entry given as a bare string (for example \"${CLAUDE_PLUGIN_ROOT}/scripts/check.sh\") was copied verbatim into .agents/hooks.json, .claude/settings.json and the Codex, Gemini and Windsurf configs with the variable unexpanded; it is now skipped for that target with one warning naming the package, hook file, event and entry, and sibling entries still deploy.",
+  "summary": "A hook entry given as a bare string (for example \"${CLAUDE_PLUGIN_ROOT}/scripts/check.sh\") was copied verbatim into native hook configs with the variable unexpanded, or failed the whole install on Cursor and Copilot; on every hook target it is now skipped with one warning naming the package, hook file, event and entry, and sibling entries still deploy.",
   "failure_modes": [
     "routing",
     "outcome"

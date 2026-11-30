@@ -158,7 +158,16 @@ def test_a_kept_user_edited_hook_script_is_named_and_unclaimed(
     # its bytes are pinned above (script.read_bytes() == edited) and on disk here.
     assert rel in claimed_before and rel in {f.relative_path for f in before.files}
     assert rel in changed and script.is_file()
-    unowned = sorted(p for p in changed - {rel} if not any(c.endswith(p) for c in claimed_before))
+    # The target's shared hook config and sidecar may change only by losing this
+    # bundle's retired entries: afterwards they name neither the bundle nor its script.
+    configs = {p for p in changed - {rel} if p.endswith(("hooks.json", "settings.json"))}
+    for config in configs:
+        path = project / config
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        assert "agy-bundle" not in text and "x.sh" not in text, (config, text)
+    unowned = sorted(
+        p for p in changed - {rel} - configs if not any(c.endswith(p) for c in claimed_before)
+    )
     assert not unowned, unowned
     for stream in (second.stdout, second.stderr):
         assert stream.isascii(), _describe(second)

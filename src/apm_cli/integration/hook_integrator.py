@@ -1045,7 +1045,7 @@ class HookIntegrator(BaseIntegrator):
             ):
                 continue
 
-            hooks = rewritten.get("hooks", {})
+            hooks, _ = representable_hooks(rewritten, "copilot", {}, (package_name, hook_file))
             event_map = _HOOK_EVENT_MAP.get("copilot", {})
             _emit_hook_event_diagnostics(list(hooks.keys()), "copilot", event_map)
             if isinstance(hooks, dict):

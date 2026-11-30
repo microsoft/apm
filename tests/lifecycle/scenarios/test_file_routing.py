@@ -456,32 +456,56 @@ def _approved_scenario(world, name: str, root: Path, targets: tuple[str, ...]) -
     return scenario
 
 
-def test_bare_string_hook_entry_is_never_written_to_any_target(lifecycle_world) -> None:
-    """#5577: a bare-string entry is skipped per target with one [!] each; the sibling
-    entry deploys and no config holds an unexpanded ${CLAUDE_PLUGIN_ROOT}."""
+@pytest.mark.parametrize(
+    "target", sorted(n for n, t in KNOWN_TARGETS.items() if "hooks" in t.primitives)
+)
+def test_bare_string_hook_entry_is_never_written_to_any_target(lifecycle_world, target) -> None:
+    """#5577: on every hook target a bare-string entry is skipped with one [!] naming the
+    package and event; the sibling deploys and no file holds an unexpanded
+    ${CLAUDE_PLUGIN_ROOT}; the rerun is byte-identical (I2)."""
     use_policy(lifecycle_world, "allow")
     bare = "${CLAUDE_PLUGIN_ROOT}/scripts/check.sh"
     root = _hook_package(lifecycle_world, "f-bare", {"PreToolUse": [bare, _GUARD]})
-    scenario = _approved_scenario(lifecycle_world, "f-bare", root, ("antigravity", "claude"))
     project = lifecycle_world.project
-    configs = (project / ".agents" / "hooks.json", project / ".claude" / "settings.json")
+    tree = project / KNOWN_TARGETS[target].root_dir
+    tree.mkdir(parents=True, exist_ok=True)
+    scenario = _approved_scenario(lifecycle_world, "f-bare", root, (target,))
     outputs = []
     for _ in range(2):  # the second run is the I2 rerun
         step = scenario.run("install")
         assert step.result.returncode == 0, step.output
-        assert step.output.count(f"[!] {_ENTRY_NOTICE}") == 2, step.output  # one per target
-        for label in ("Antigravity", "Claude Code"):
-            start = step.output.index(f"{_ENTRY_NOTICE} {label}:")
-            notice = step.output[start : step.output.index("unaffected", start)]
-            assert "'f-bare'" in notice and "PreToolUse" in notice and "check.sh" in notice
-        agy = json.loads(configs[0].read_text(encoding="utf-8"))["apm"]["PreToolUse"]
-        assert [entry["matcher"] for entry in agy] == ["run_command"]
-        claude = json.loads(configs[1].read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
-        assert [entry["matcher"] for entry in claude] == ["Bash"]
-        for config in configs:
-            assert "CLAUDE_PLUGIN_ROOT" not in config.read_text(encoding="utf-8"), config
-        outputs.append(tuple(config.read_bytes() for config in configs))
+        assert step.output.count(f"[!] {_ENTRY_NOTICE}") == 1, step.output
+        start = step.output.index(_ENTRY_NOTICE)
+        notice = step.output[start : step.output.index("unaffected", start)]
+        assert "'f-bare'" in notice and "PreToolUse" in notice and "check.sh" in notice
+        files = {p: p.read_bytes() for p in sorted(tree.rglob("*")) if p.is_file()}
+        texts = [data.decode("utf-8", "replace") for data in files.values()]
+        assert not any("CLAUDE_PLUGIN_ROOT" in text for text in texts), target
+        assert any("check.sh" in text for text in texts), target  # the sibling deployed
+        outputs.append(files)
     assert outputs[0] == outputs[1]
+    scenario.finish()
+
+
+def test_unknown_claude_event_never_retires_the_deployed_entries(lifecycle_world) -> None:
+    """#5584 record, DEPLOYED=prior: adding PreToolUseX to a package already deployed for
+    Claude prints one [!], and settings.json and apm-hooks.json keep their bytes."""
+    use_policy(lifecycle_world, "allow")
+    root = _hook_package(lifecycle_world, "f-prior", {"PreToolUse": [_GUARD]})
+    scenario = _approved_scenario(lifecycle_world, "f-prior", root, ("claude",))
+    assert scenario.run("install").result.returncode == 0
+    claude = lifecycle_world.project / ".claude"
+    before = {name: (claude / name).read_bytes() for name in ("settings.json", "apm-hooks.json")}
+    hooks = {"PreToolUse": [_GUARD], "PreToolUseX": [_GUARD]}
+    (root / ".apm" / "hooks" / "guard.json").write_text(
+        json.dumps({"hooks": hooks}), encoding="ascii"
+    )
+    step = scenario.run("install")
+    assert step.result.returncode == 0, step.output
+    assert step.output.count(f"[!] {_ENTRY_NOTICE} Claude Code:") == 1, step.output
+    assert "event 'PreToolUseX'" in step.output
+    after = {name: (claude / name).read_bytes() for name in before}
+    assert after == before
     scenario.finish()
 
 

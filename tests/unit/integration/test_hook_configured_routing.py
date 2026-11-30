@@ -8,7 +8,6 @@ contains events Claude Code accepts.
 
 from __future__ import annotations
 
-import contextlib
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -410,18 +409,6 @@ def test_file_of_only_bare_strings_deploys_nothing_for_the_target(
     assert out.count(_SKIP_NOTICE) == 1 and "contributed no" not in out, out
 
 
-def test_cursor_bare_string_hook_entry_still_fails_closed(tmp_path: Path) -> None:
-    """Ruling 57 Q1: Cursor keeps refusing a non-object entry before any write."""
-    package_info = _package(tmp_path, {"hooks.json": {"hooks": {"preToolUse": [_BARE]}}})
-    project = tmp_path / "project"
-    (project / ".cursor").mkdir(parents=True)
-
-    with pytest.raises(HookContractError):
-        _install(package_info, project, ["cursor"])
-
-    assert not (project / ".cursor" / "hooks.json").exists()
-
-
 def test_every_documented_claude_event_is_written(tmp_path: Path) -> None:
     """#5584 record: each event the Claude Code reference documents is accepted."""
     hooks = {event: [_GUARD] for event in _DOCUMENTED_CLAUDE_EVENTS}
@@ -430,7 +417,8 @@ def test_every_documented_claude_event_is_written(tmp_path: Path) -> None:
 
     _install(package_info, project, ["claude"])
 
-    assert set(_claude_hooks(project)) == set(_DOCUMENTED_CLAUDE_EVENTS)
+    settings = (project / ".claude" / "settings.json").read_text(encoding="utf-8")
+    assert set(json.loads(settings)["hooks"]) == set(_DOCUMENTED_CLAUDE_EVENTS)
 
 
 @pytest.mark.parametrize("event", ["PreToolUseX", "PreTaskExecution", "BeforeTool"])
@@ -475,7 +463,7 @@ def test_refused_claude_event_never_retires_an_owned_entry(tmp_path: Path) -> No
 
     _install(second, project, ["claude"])
 
-    hooks = _claude_hooks(project)
+    hooks = json.loads(settings.read_text(encoding="utf-8"))["hooks"]
     assert len(hooks["PreToolUse"]) == 1
     assert len(hooks["PreToolUseX"]) == 1
 
@@ -485,18 +473,25 @@ def _hook_targets() -> list[str]:
 
 
 @pytest.mark.parametrize("target", _hook_targets())
-def test_no_target_config_holds_an_unexpanded_plugin_root(tmp_path: Path, target: str) -> None:
-    """#5577 record: a bare ${CLAUDE_PLUGIN_ROOT} entry is skipped or refused, never written."""
+def test_no_target_config_holds_an_unexpanded_plugin_root(
+    tmp_path: Path, target: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#5577 record: on every hook target the bare entry is skipped with one [!] naming
+    the package and event, the sibling deploys, and nothing holds ${CLAUDE_PLUGIN_ROOT}."""
     package_info = _package(tmp_path, {"hooks.json": {"hooks": {"PreToolUse": [_BARE, _GUARD]}}})
     project = tmp_path / "project"
     (project / KNOWN_TARGETS[target].root_dir).mkdir(parents=True)
 
-    # A target that refuses the whole file fails closed before any write.
-    with contextlib.suppress(HookContractError):
-        _install(package_info, project, [target])
+    _install(package_info, project, [target])
 
     written = [path for path in project.rglob("*") if path.is_file()]
-    assert all("CLAUDE_PLUGIN_ROOT" not in p.read_text(encoding="utf-8") for p in written)
+    texts = [path.read_text(encoding="utf-8") for path in written]
+    assert all("CLAUDE_PLUGIN_ROOT" not in text for text in texts), written
+    assert any("guard" in text for text in texts), written  # the sibling deployed
+    out = capsys.readouterr().out
+    assert out.count(_SKIP_NOTICE) == 1, out
+    notice = out[out.index(_SKIP_NOTICE) :]
+    assert "'pkg'" in notice and "PreToolUse" in notice, notice
 
 
 @pytest.mark.parametrize("target", sorted(t for t in _hook_targets() if native_hook_config(t)))
@@ -524,6 +519,9 @@ def test_only_antigravity_snapshots_the_merged_config(
     monkeypatch.setattr(hook_ownership, "copy", SimpleNamespace(deepcopy=spy))
     gated = install(tmp_path / "gated" / "project")
     assert len(copies) == (1 if target == "antigravity" else 0)
+    config = Path(KNOWN_TARGETS[target].root_dir, native_hook_config(target).config_filename)
+    project_config = tmp_path / "gated" / "project" / config
+    assert gated[str(config)] == project_config.read_bytes()
 
     # Negative control: a snapshot forced on every target is seen by the same spy (the
     # count assertion above would go red), and it changes no deployed byte.
@@ -582,7 +580,7 @@ def test_refused_claude_event_keeps_the_script_its_kept_entry_runs(tmp_path: Pat
     result = HookIntegrator().integrate_hooks_for_target(claude, package_info, project)
 
     assert any(Path(path).name == "x.sh" for path in result.target_paths), result.target_paths
-    hooks = _claude_hooks(project)
+    hooks = json.loads((project / ".claude" / "settings.json").read_text(encoding="utf-8"))["hooks"]
     assert "x.sh" in json.dumps(hooks["PreToolUseX"]) and set(hooks) == {
         "PreToolUse",
         "PreToolUseX",

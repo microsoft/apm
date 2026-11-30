@@ -14,6 +14,10 @@
     "tests/lifecycle/scenarios/test_file_routing.py::test_unknown_claude_event_is_skipped_and_other_targets_keep_their_bytes",
     "tests/unit/integration/test_hook_event_normalization.py::test_unknown_event_is_not_written_for_claude",
     "tests/unit/integration/test_hook_configured_routing.py::test_every_documented_claude_event_is_written",
-    "tests/unit/integration/test_hook_configured_routing.py::test_refused_claude_event_never_retires_an_owned_entry"
+    "tests/unit/integration/test_hook_configured_routing.py::test_refused_claude_event_never_retires_an_owned_entry",
+    "tests/lifecycle/scenarios/test_file_routing.py::test_unknown_claude_event_never_retires_the_deployed_entries",
+    "tests/unit/integration/test_hook_configured_routing.py::test_malformed_claude_event_name_fails_closed_before_any_write",
+    "tests/unit/integration/test_hook_configured_routing.py::test_refused_claude_event_keeps_the_script_its_kept_entry_runs",
+    "tests/unit/integration/test_hook_configured_routing.py::test_local_bundle_retire_keeps_entries_of_a_refused_claude_event"
   ]
 }

@@ -11,36 +11,7 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
-from apm_cli.install.local_bundle_hook_trust import (
-    _hooks_dir_prefix,
-    _hooks_prefixes,
-    contained_bundle_path,
-)
-
-
-def script_path(project_root: Path, value: str, targets: Any) -> tuple[Path, Path] | None:
-    """Return ``(path, root)`` for a bundle script row, or ``None`` when it is refused.
-
-    A Claude root relocated outside the deploy root (``CLAUDE_CONFIG_DIR``)
-    records absolute rows; they resolve under that target's hook cleanup root,
-    as install contained them, and nowhere else.
-    """
-    from apm_cli.integration.hook_bundle import hook_cleanup_root
-
-    for target in targets or ():
-        if not (callable(getattr(target, "supports", None)) and target.supports("hooks")):
-            continue
-        prefix = _hooks_dir_prefix(target.root_dir)
-        if not Path(prefix).is_absolute() or not value.startswith(prefix):
-            continue
-        root = hook_cleanup_root(target, project_root)
-        if root is None or root == project_root:
-            return None
-        path = contained_bundle_path(root, value, (_hooks_dir_prefix("."),))
-        return (path, root) if path is not None else None
-    prefixes = _hooks_prefixes(targets)
-    path = contained_bundle_path(project_root, value, prefixes)
-    return (path, project_root) if path is not None else None
+from apm_cli.install.local_bundle_hook_trust import _script_path
 
 
 def remove_unedited_scripts(
@@ -63,7 +34,7 @@ def remove_unedited_scripts(
     removed: dict[Path, list[Path]] = {}
     failed: set[str] = set()
     for value in rows:
-        found = script_path(project_root, value, targets)
+        found = _script_path(project_root, value, targets)
         if found is None:
             spelled = Path(value) if Path(value).is_absolute() else project_root / value
             if os.path.lexists(spelled):

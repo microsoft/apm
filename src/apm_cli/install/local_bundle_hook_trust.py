@@ -668,6 +668,31 @@ def _configs_still_running(
     return found
 
 
+def _script_path(project_root: Path, value: str, targets: Any) -> tuple[Path, Path] | None:
+    """Return ``(path, root)`` for a bundle script row, or ``None`` when it is refused.
+
+    A Claude root relocated outside the deploy root (``CLAUDE_CONFIG_DIR``)
+    records absolute rows; they resolve under that target's hook cleanup root,
+    as install contained them, and nowhere else.
+    """
+    from apm_cli.integration.hook_bundle import hook_cleanup_root
+
+    for target in targets or ():
+        if not (callable(getattr(target, "supports", None)) and target.supports("hooks")):
+            continue
+        prefix = _hooks_dir_prefix(target.root_dir)
+        if not Path(prefix).is_absolute() or not value.startswith(prefix):
+            continue
+        root = hook_cleanup_root(target, project_root)
+        if root is None or root == project_root:
+            return None
+        path = contained_bundle_path(root, value, (_hooks_dir_prefix("."),))
+        return (path, root) if path is not None else None
+    prefixes = _hooks_prefixes(targets)
+    path = contained_bundle_path(project_root, value, prefixes)
+    return (path, project_root) if path is not None else None
+
+
 def _bundle_hook_inputs(project_root: Path, targets: Any, slug: str, lock_paths):
     """``(state, hook files, script rows)`` one bundle's hook retirement acts on."""
     state = deployed_bundle_hook_keys(project_root, targets, lock_paths).get(slug)
