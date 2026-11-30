@@ -50,6 +50,8 @@ def _rt_send(self, request, **kwargs):
     resp.status_code = 404; resp._content = b'{"message":"Not Found"}'
     segs = [s for s in p.path.split("/") if s]
     mode = "n/a"
+    if host in cfg.get("api_v3_hosts", []) and segs[:2] == ["api", "v3"]:
+        segs = segs[2:]
     if host == "raw.githubusercontent.com" and len(segs) >= 4:
         key = segs[0] + "/" + segs[1]; ref = segs[2]; path = "/".join(segs[3:])
         bare = cfg["bare"].get(key)
@@ -59,7 +61,7 @@ def _rt_send(self, request, **kwargs):
             rc, out = _rt_git(bare, "show", ref + ":" + path)
             if rc == 0:
                 resp.status_code = 200; resp._content = out
-    elif host == "api.github.com" and len(segs) >= 3 and segs[0] == "repos":
+    elif (host == "api.github.com" or host in cfg.get("api_v3_hosts", [])) and len(segs) >= 3 and segs[0] == "repos":
         key = segs[1] + "/" + segs[2]
         bare = cfg["bare"].get(key)
         mode = cfg["modes"].get(key, cfg.get("default_mode", "ok"))
@@ -108,6 +110,10 @@ def _rt_send(self, request, **kwargs):
             resp._content = b'{"message":"forbidden"}'
         elif mode == "404":
             resp.status_code = 404
+        elif mode in ("403integration", "403saml"):
+            resp.status_code = 403
+            resp._content = (b'{"message":"Resource not accessible by integration"}' if mode == "403integration"
+                else b'{"message":"Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization."}')
         elif mode == "500":
             resp.status_code = 500; resp._content = b'{"message":"Server Error"}'
         elif mode == "garbage200":
@@ -148,6 +154,12 @@ class Result:
 
     def rows(self) -> list[dict]:
         return list((self.lock or {}).get("dependencies") or [])
+
+    def remote_null_rows(self) -> list[dict]:
+        """Rows of remote deps without resolved_commit (local-path deps carry none by nature)."""
+        return [r for r in self.rows() if r.get("repo_url") and not r.get("resolved_commit")
+                and r.get("source") != "local" and not r.get("local_path")
+                and not str(r.get("repo_url")).startswith("_local")]
 
     def api_auth(self) -> list[dict]:
         return [e for e in self.http if e["auth"]]
@@ -194,6 +206,11 @@ class Scenario:
         self.consumer = self.iso.work_root / "consumer"
         self.consumer.mkdir()
 
+    def gitconfig(self, text: str) -> None:
+        """Append to the isolated global git config (GIT_CONFIG_GLOBAL)."""
+        with open(self.iso.root / "gitconfig", "a", encoding="utf-8") as fh:
+            fh.write(text)
+
     def advance(self, name: str, files: dict[str, bytes]) -> str:
         obj = self.objs[name]
         for path, data in files.items():
@@ -215,7 +232,8 @@ class Scenario:
 
     def run(self, args: list[str], *, modes: dict | None = None, default_mode: str = "ok",
             tokens: bool = False, env_extra: dict | None = None, auth_ok: bool = True,
-            raw_mode: str = "ok", timeout: int = 240, path_modes: dict | None = None) -> Result:
+            raw_mode: str = "ok", timeout: int = 240, path_modes: dict | None = None,
+            api_v3_hosts: tuple = ()) -> Result:
         mapped = {r.name: r for r in self.repos if r.mapped}
         private = tuple(self.objs[r.name] for r in self.repos if r.private)
         fac = LocalGitHttpServerFactory(self.iso.repository_root, real_git=Path(self.git), env=self.base_env)
@@ -237,6 +255,7 @@ class Scenario:
                 "auth_ok": auth_ok,
                 "raw_mode": raw_mode,
                 "path_modes": path_modes or {},
+                "api_v3_hosts": list(api_v3_hosts),
             }
             env = {
                 **shim.environment,

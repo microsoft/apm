@@ -38,7 +38,7 @@ def assert_d1(res, *, sha: str | None, dep: str = DEPNAME, creds_offered: bool =
     """D1 contract. Either exit 0 with every row carrying resolved_commit (== sha when
     given), or exit != 0 naming the dependency and APM_GITHUB_AUTH_FIRST. Never a null row
     with exit 0. On a throttle alone no credential is resolved or sent."""
-    null_rows = [r for r in res.rows() if r.get("repo_url") and not r.get("resolved_commit")]
+    null_rows = res.remote_null_rows()
     msgs = []
     if res.rc == 0:
         if null_rows:
@@ -376,14 +376,14 @@ def test_C38_body_only_throttle_no_credential_on_any_rest_caller(tmp_path, mode,
         msgs.append("credential sent on git")
     if res.leaked():
         msgs.append("token printed")
-    null_rows = [r for r in res.rows() if r.get("repo_url") and not r.get("resolved_commit")]
+    null_rows = res.remote_null_rows()
     if res.rc == 0 and null_rows:
         msgs.append("exit 0 with a null resolved_commit row")
     assert not msgs, "; ".join(msgs) + f"\nrest={[(e['path'], e['status'], e['mode']) for e in res.http]}\n" + res.out[-1500:]
 
 
 def _no_null_exit0(res):
-    null_rows = [r for r in res.rows() if r.get("repo_url") and not r.get("resolved_commit")]
+    null_rows = res.remote_null_rows()
     assert not (res.rc == 0 and null_rows), (
         f"exit 0 with null resolved_commit rows {[r.get('virtual_path') or r.get('repo_url') for r in null_rows]}\n"
         f"rest={[(e['path'], e['status'], e['mode']) for e in res.http]}\n" + res.out[-1500:])
@@ -427,3 +427,206 @@ def test_C42_throttle_only_on_contents_api(tmp_path, fault):
     res = s.run(INSTALL, raw_mode="404", path_modes={"contents": fault}, tokens=True)
     _no_null_exit0(res)
     assert not res.api_auth() and not res.cred_events(), (res.api_auth(), res.cred_events())
+
+
+# ---------------- R22 control: a local-path dep has no commit by nature
+
+@pytest.mark.parametrize("mode", ["ok", "403rem0"])
+def test_C43_local_path_dep_control(tmp_path, mode):
+    s = scen(tmp_path)
+    lp = s.consumer / "local/lp"
+    (lp / ".apm/instructions").mkdir(parents=True)
+    (lp / "apm.yml").write_text("name: lp\nversion: 1.0.0\n")
+    (lp / ".apm/instructions/lp.instructions.md").write_text("---\napplyTo: '**'\n---\n# lp\n")
+    s.manifest(["./local/lp", VDEP])
+    res = s.run(INSTALL, default_mode=mode)
+    assert res.rc == 0, "a local-path dep (no commit by nature) must not fail the install\n" + res.out[-1500:]
+    assert not res.remote_null_rows(), res.lock_text
+    assert vrow(res) and vrow(res).get("resolved_commit") == s.shas["rt-org/rules"]["v1"]
+
+
+# ---------------- git url rewrites must not pull credentials into a throttle fallback
+
+REWRITES = {
+    "insteadof_scp": '[url "git@github.com:"]\n\tinsteadOf = https://github.com/\n',
+    "insteadof_ssh_url": '[url "ssh://git@github.com/"]\n\tinsteadOf = https://github.com/\n',
+    "reverse_ssh_to_https": '[url "https://github.com/"]\n\tinsteadOf = git@github.com:\n\tinsteadOf = ssh://git@github.com/\n',
+    "push_only": '[url "git@github.com:"]\n\tpushInsteadOf = https://github.com/\n',
+}
+
+
+def _cred_multiset(res):
+    return sorted(json.dumps(e, sort_keys=True) for e in res.cred_events())
+
+
+@pytest.mark.parametrize("rewrite", list(REWRITES))
+def test_C44_git_url_rewrite_throttle_no_extra_credential(tmp_path, rewrite):
+    """Same config, no throttle vs throttle: the throttle adds no gh / credential-fill call and sends
+    no credential on REST or git; never exit 0 with a null row. push-only rewrite behaves like none."""
+    runs = {}
+    for label, mode in (("ctrl", "ok"), ("thr", "403rem0")):
+        s = scen(tmp_path / label)
+        s.gitconfig(REWRITES[rewrite])
+        s.manifest([VDEP])
+        runs[label] = s.run(INSTALL, default_mode=mode, tokens=True)
+    ctrl, thr = runs["ctrl"], runs["thr"]
+    c, t = _cred_multiset(ctrl), _cred_multiset(thr)
+    extra = [e for e in t if t.count(e) > c.count(e)]
+    msgs = []
+    if extra:
+        msgs.append(f"throttle-triggered credential resolution: {extra}")
+    if thr.api_auth():
+        msgs.append("credential sent on REST after throttle")
+    if len(thr.git_auth()) > len(ctrl.git_auth()):
+        msgs.append("credential sent on git beyond baseline")
+    if thr.rc == 0 and thr.remote_null_rows():
+        msgs.append("exit 0 with a null resolved_commit row")
+    if thr.rc != 0 and not ("csharp" in thr.out or "rt-org/rules" in thr.out):
+        msgs.append("non-zero exit does not name the dependency")
+    if thr.leaked():
+        msgs.append("token printed")
+    if rewrite == "push_only" and not (thr.rc == 0 and vrow(thr) and vrow(thr).get("resolved_commit")):
+        msgs.append("pushInsteadOf changed fetch behaviour")
+    assert not msgs, "; ".join(msgs) + "\n" + thr.out[-1500:]
+
+
+# ---------------- *.ghe.com and GHES: throttle never yields exit 0 + null row; non-zero exit names the dep
+
+GHE_HOSTS = {
+    "ghe_cloud": ("acme.ghe.com", ("acme.ghe.com", "api.acme.ghe.com"), {}),
+    "ghes": ("ghes.example.com", ("ghes.example.com",), {"GITHUB_HOST": "ghes.example.com"}),
+}
+GHE_FILE = {"instructions/csharp.instructions.md": RULE}
+
+
+def _ghe_run(s, args, host_key, mode, extra_env=None):
+    host, api_hosts, env = GHE_HOSTS[host_key]
+    return s.run(args, default_mode=mode, tokens=True, auth_ok=False, api_v3_hosts=api_hosts,
+                 env_extra={**env, **(extra_env or {})})
+
+
+def _ghe_oracle(ctrl, thr, *, seeded_row=None):
+    msgs = []
+    if thr.rc == 0 and thr.remote_null_rows():
+        msgs.append("exit 0 with a null resolved_commit row")
+    if thr.rc == 0 and seeded_row is None:
+        msgs.append("exit 0 although the commit is unresolvable (required: non-zero naming the dependency)")
+    if thr.rc != 0 and not ("csharp" in thr.out or "ghe-org/rules" in thr.out):
+        msgs.append("non-zero exit does not name the dependency")
+    if seeded_row is not None:
+        row = vrow(thr)
+        if row is not None and not row.get("resolved_commit"):
+            msgs.append("seeded good row rewritten without resolved_commit")
+    c, t = _cred_multiset(ctrl), _cred_multiset(thr)
+    extra = [e for e in t if t.count(e) > c.count(e)]
+    if extra:
+        msgs.append(f"credential beyond the no-throttle baseline: {extra}")
+    if thr.leaked():
+        msgs.append("token printed")
+    return msgs
+
+
+@pytest.mark.parametrize("mode", ["403rem0", "429", "403sec"])
+@pytest.mark.parametrize("host_key", list(GHE_HOSTS))
+def test_C45_ghe_install_throttled(tmp_path, host_key, mode):
+    host = GHE_HOSTS[host_key][0]
+    dep = f"{host}/ghe-org/rules/instructions/csharp.instructions.md"
+    runs = {}
+    for label, m in (("ctrl", "ok"), ("thr", mode)):
+        s = scen(tmp_path / label, repos=[Repo("ghe-org/rules", GHE_FILE, mapped=False)])
+        s.manifest([dep])
+        runs[label] = _ghe_run(s, INSTALL, host_key, m)
+    if runs["ctrl"].rc != 0:
+        pytest.skip("LIMITATION: no-throttle control did not install on this host fixture: " + runs["ctrl"].out[-400:])
+    msgs = _ghe_oracle(runs["ctrl"], runs["thr"])
+    assert not msgs, "; ".join(msgs) + "\n" + runs["thr"].out[-1500:]
+
+
+@pytest.mark.parametrize("mode", ["403rem0", "429", "403sec"])
+@pytest.mark.parametrize("host_key", list(GHE_HOSTS))
+def test_C45b_ghe_update_seeded_good_lock(tmp_path, host_key, mode):
+    host = GHE_HOSTS[host_key][0]
+    dep = f"{host}/ghe-org/rules/instructions/csharp.instructions.md"
+    runs = {}
+    for label, m in (("ctrl", "ok"), ("thr", mode)):
+        s = scen(tmp_path / label, repos=[Repo("ghe-org/rules", GHE_FILE, mapped=False)])
+        s.manifest([dep])
+        first = _ghe_run(s, INSTALL, host_key, "ok")
+        if first.rc != 0 or not vrow(first) or not vrow(first).get("resolved_commit"):
+            pytest.skip("LIMITATION: could not seed a good lock on this host fixture: " + first.out[-400:])
+        s.advance("ghe-org/rules", {"instructions/csharp.instructions.md": RULE + b"v2\n"})
+        runs[label] = _ghe_run(s, ["update", "--yes"], host_key, m)
+    msgs = _ghe_oracle(runs["ctrl"], runs["thr"], seeded_row=True)
+    assert not msgs, "; ".join(msgs) + f"\nrc={runs['thr'].rc}\n" + runs["thr"].out[-1500:]
+
+
+@pytest.mark.parametrize("mode", ["403rem0", "403sec"])
+def test_C46_mixed_github_and_ghe(tmp_path, mode):
+    """github.com dep fine, GHE dep throttled: never exit 0 with the GHE row null."""
+    host = "acme.ghe.com"
+    deps = [VDEP, f"{host}/ghe-org/rules/instructions/csharp.instructions.md"]
+    runs = {}
+    for label, m in (("ctrl", "ok"), ("thr", mode)):
+        s = scen(tmp_path / label, repos=[Repo("rt-org/rules", FILES), Repo("ghe-org/rules", GHE_FILE, mapped=False)])
+        s.manifest(deps)
+        runs[label] = s.run(INSTALL, modes={"ghe-org/rules": m}, tokens=True, auth_ok=False,
+                            api_v3_hosts=GHE_HOSTS["ghe_cloud"][1])
+    if runs["ctrl"].rc != 0:
+        pytest.skip("LIMITATION: no-throttle control did not install: " + runs["ctrl"].out[-400:])
+    msgs = _ghe_oracle(runs["ctrl"], runs["thr"])
+    assert not msgs, "; ".join(msgs) + "\n" + runs["thr"].out[-1500:]
+
+
+# ---------------- R27: every anonymous-first REST caller, x 3 body phrases
+
+@pytest.mark.parametrize("journey", ["positional_full_package", "positional_subdir", "positional_vfile_raw404"])
+@pytest.mark.parametrize("mode", BODY_ONLY)
+def test_C47_validation_probes_body_only_throttle(tmp_path, mode, journey):
+    if journey == "positional_full_package":
+        s = scen(tmp_path, repos=[Repo("rt-org/fullpkg", {"apm.yml": PKG_YML, ".apm/instructions/x.instructions.md": RULE})])
+        target, raw_mode = "rt-org/fullpkg", "ok"
+    elif journey == "positional_subdir":
+        s = scen(tmp_path)
+        target, raw_mode = "rt-org/rules/presets/common", "ok"
+    else:
+        s = scen(tmp_path)
+        target, raw_mode = VDEP, "404"
+    (s.consumer / "apm.yml").write_text("name: consumer\nversion: 1.0.0\ntarget: copilot\n", encoding="utf-8")
+    res = s.run(["install", target, "--target", "copilot", "--no-policy"], default_mode=mode, tokens=True, raw_mode=raw_mode)
+    msgs = []
+    if res.api_auth():
+        msgs.append(f"credential sent on REST: {[(e['path'], e['status']) for e in res.api_auth()]}")
+    if res.cred_events():
+        msgs.append(f"credential resolved: {[e.get('command') or e['event'] for e in res.cred_events()]}")
+    if res.git_auth():
+        msgs.append("credential sent on git")
+    if res.rc == 0 and res.remote_null_rows():
+        msgs.append("exit 0 with a null resolved_commit row")
+    assert not msgs, "; ".join(msgs) + f"\nrest={[(e['path'], e['status'], e['mode']) for e in res.http]}\n" + res.out[-1200:]
+
+
+# ---------------- negative controls: non-throttle 403 still escalates; 200 bodies untouched
+
+@pytest.mark.parametrize("mode", ["403integration", "403saml"])
+def test_C48_non_throttle_403_still_escalates(tmp_path, mode):
+    s = scen(tmp_path)
+    s.manifest([VDEP])
+    res = s.run(INSTALL, default_mode=mode, tokens=True)
+    assert res.api_auth(), "a non-throttle 403 no longer escalates to the token (regression)\n" + res.out[-1200:]
+    assert res.rc == 0 and vrow(res) and vrow(res).get("resolved_commit") == s.shas["rt-org/rules"]["v1"], res.out[-1200:]
+    assert not res.leaked()
+
+
+@pytest.mark.parametrize("raw_mode", ["ok", "404"])
+def test_C48b_200_body_with_throttle_wording_untouched(tmp_path, raw_mode):
+    """File content that quotes throttle messages is served with 200 and must deploy verbatim."""
+    text = (b"---\napplyTo: '**'\n---\n# Notes\nYou have exceeded a secondary rate limit.\n"
+            b"API rate limit exceeded for 1.2.3.4.\nYou have triggered an abuse detection mechanism.\n")
+    s = scen(tmp_path, repos=[Repo("rt-org/rules", {"instructions/csharp.instructions.md": text})])
+    s.manifest([VDEP])
+    res = s.run(INSTALL, tokens=True, raw_mode=raw_mode)
+    assert res.rc == 0, res.out[-1200:]
+    deployed = list((s.consumer / ".github/instructions").glob("*.md"))
+    assert deployed and text.split(b"---\n", 2)[-1] in deployed[0].read_bytes(), "content altered"
+    assert not res.cred_events() and not res.api_auth(), "200 response triggered credential use"
+    assert vrow(res) and vrow(res).get("resolved_commit") == s.shas["rt-org/rules"]["v1"]
