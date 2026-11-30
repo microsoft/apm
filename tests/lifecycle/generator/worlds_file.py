@@ -124,7 +124,7 @@ _PROV_OUTCOMES: Mapping[tuple[str, str, bool], tuple[int, str, str]] = {
     ("uninstall", "none", False): (0, "uninstall-entry-deleted-by-user-silent", "R94-S3"),
     ("uninstall", "proven", False): (0, "uninstall-removes-proven-entry", "R94-S1"),
     ("write", "unprovable", True): (0, "drop-keeps-unprovable-named-once", "R94b"),
-    ("write", "unprovable", False): (0, "merge-keeps-unprovable-named-once", "R106-3"),
+    ("write", "unprovable", False): (0, "merge-keeps-unprovable-named-once", "R106-3a"),
     ("write", "proven", True): (0, "drop-removes-proven-entry", "R94-S1"),
     ("write", "proven", False): (0, "merge-writes-new-command", "R94-S1"),
 }
@@ -153,11 +153,12 @@ def _link_expect(kind: str, scope: str, phase: str, base: Expected) -> Expected:
         return Expected(None, 0, "compile-retains-link-named", ruling="R106-6(i)")
     if kind == "cache":
         return _cache_expect(phase)
+    if kind == "lock":
+        # APM's own files are never written through a link, at any scope.
+        return _refused(phase, "lock-link-refused-by-name", "R111")
     if scope == "user":
-        ruling = "R106-5" if kind == "lock" else "R101/R104"
-        return Expected(base.fails_at, base.exit, f"{base.verdict}+write-through", ruling=ruling)
-    ruling = "R106-5" if kind == "lock" else "R83/R101"
-    return _refused(phase, f"{kind}-link-refused-by-name", ruling)
+        return Expected(base.fails_at, base.exit, f"{base.verdict}+write-through", ruling="R104")
+    return _refused(phase, "hook-link-refused-by-name", "R83/R101")
 
 
 def _special_expect(kind: str, phase: str) -> Expected:
@@ -618,13 +619,13 @@ def _check_merge(world: FileWorld, result, text: str) -> list[str]:
     prov, problems = world.cell["PROV"], []
     if prov in UNPROVABLE:
         old, new = text.count(_hook_command(1)), text.count(_hook_command(2))
-        if old != 1 or new > 1:
+        if old != 1 or new != 1:
             problems.append(
-                f"R106-3: the unprovable entry must stay exactly once and the new command "
-                f"at most once; found old x{old}, new x{new}"
+                f"R106-3a: the unprovable entry must stay exactly once and the new command "
+                f"deploy exactly once; found old x{old}, new x{new}"
             )
         if len(_warn_lines(result, world.hook_file.name)) != 1:
-            problems.append("R106-3: the kept entry is not named exactly once")
+            problems.append("R106-3a: the kept entry is not named exactly once")
     elif _hook_command(2) not in text or _hook_command(1) in text:
         problems.append("merge did not replace the APM entry with the new command")
     return problems
