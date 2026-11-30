@@ -891,10 +891,15 @@ class AuthResolver:
             """Outcome-reported failures escalate only on a classified auth failure.
 
             Arbitrary operation exceptions keep the historical escalate-on-any
-            behavior for GitHub-class, GitLab, and generic hosts.
+            behavior for GitHub-class, GitLab, and generic hosts, except a
+            classified throttle: a rate limit never unlocks a credential
+            (#3185, #5552).
             """
             if not isinstance(exc, AuthAttemptFailed):
-                return True
+                return (
+                    classify_auth_outcome(host_info=host_info, error=exc).kind
+                    is not AuthOutcomeKind.THROTTLED
+                )
             return classify_auth_outcome(
                 host_info=host_info,
                 error=exc,
