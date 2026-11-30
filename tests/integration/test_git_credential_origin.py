@@ -25,6 +25,7 @@ from apm_cli.utils.git_env import git_network_env, git_remote_refs
 
 pytestmark = [
     pytest.mark.component,
+    pytest.mark.lifecycle_smoke,
     pytest.mark.promise("P-LAW-auth.credentials_isolated"),
 ]
 
