@@ -1350,8 +1350,8 @@ def test_uninstall_bundle_refuses_an_unreadable_pending_record(
 def test_uninstall_reports_a_kept_hook_when_another_bundle_record_update_fails(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#4992 review: one bundle keeps an undeletable hook while another's record
-    update fails; both failures are reported, each with its recovery step."""
+    """#4992 review, R94b: a linked hook file of one bundle refuses the uninstall of
+    both bundles before any change, so the other bundle's record is never touched."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     _producer, bundle, key = _packed_bundle(world, tmp_path)
     consumer = world.consumer("two-failures-consumer", targets=("copilot",))
@@ -1364,6 +1364,7 @@ def test_uninstall_reports_a_kept_hook_when_another_bundle_record_update_fails(
     elsewhere.write_bytes(hook.read_bytes())
     hook.unlink()
     hook.symlink_to(elsewhere)
+    before = tree_bytes(consumer)
 
     failed = _source_apm(
         world, consumer, "uninstall", "hookpkg", "team-hooks", expect=1, locked="team-hooks"
@@ -1371,12 +1372,13 @@ def test_uninstall_reports_a_kept_hook_when_another_bundle_record_update_fails(
 
     text = " ".join(output(failed).split())
     assert "Traceback" not in failed.stderr, failed.stderr
-    assert "Hooks from local bundle 'hookpkg' could not all be removed" in text, text
-    assert f".github/hooks/{kept_name}" in text, text
-    assert "Removed hooks from local bundle 'team-hooks', but" in text, text
-    assert "run 'apm uninstall team-hooks' again" in text, text
+    assert (
+        f"Cannot remove hook file .github/hooks/{kept_name}: it is no longer a regular file" in text
+    ), text
+    assert "managed hook cleanup is incomplete" in text, text
+    assert "Removed hooks from local bundle" not in text, text
     assert hook.is_symlink() and elsewhere.is_file()
-    assert "hooks" in _pending_types(consumer)["team-hooks"]
+    assert tree_bytes(consumer) == before
 
 
 def test_uninstall_bundle_keeps_a_script_an_edited_hook_still_runs(
@@ -2135,7 +2137,11 @@ def _edit_bundle_entry(project: Path) -> tuple[Path, str]:
         for hook in entry.get("hooks", []):
             hook["command"] = f"{hook['command']} --edited"
     settings.write_text(json.dumps(data, indent=2))
-    return settings, "Cannot remove a hook entry in .claude/settings.json that "
+    # The edited entry still runs the bundle's script, so the in-use check refuses first.
+    return (
+        settings,
+        "Hooks from local bundle 'hookpkg' could not all be removed (.claude/settings.json)",
+    )
 
 
 @pytest.mark.parametrize("edit", [_edit_bundle_script, _edit_bundle_entry], ids=["script", "entry"])
@@ -2155,7 +2161,8 @@ def test_uninstall_bundle_refuses_an_edited_hook_before_any_change(
         refused = world.apm(consumer, "uninstall", str(bundle), *preview, expect=1)
         text = output(refused)
         assert line in text, text
-        assert "managed hook cleanup is incomplete" in text, text
+        if edit is _edit_bundle_script:
+            assert "managed hook cleanup is incomplete" in text, text
         assert "Removed hooks from local bundle" not in text, text
         assert refused.stdout.isascii() and refused.stderr.isascii()
         assert tree_bytes(consumer) == edited

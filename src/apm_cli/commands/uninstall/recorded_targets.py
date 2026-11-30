@@ -160,7 +160,10 @@ def refuse_refused_hook_cleanup(
 
         stop_refused_uninstall(
             logger,
-            [f"Preserved MCP config: {shown}" for shown in linked],
+            [
+                f"Preserved MCP config {shown}: APM does not write MCP config through symlinks"
+                for shown in linked
+            ],
             UNINSTALL_MCP_CONFIG_REFUSED.bind(packages=packages).sentence(),
             cleanup="MCP config",
         )

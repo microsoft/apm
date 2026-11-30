@@ -221,7 +221,10 @@ def sidecar_records_nothing(sidecar_path: Path) -> bool:
 
     Then its config holds nothing APM must clean or re-merge, so a config
     cleanup cannot read (a link the user made, say) is no reason to stop.
+    A sidecar behind a linked directory cannot be judged, so it is not proof.
     """
+    if sidecar_path.parent.is_symlink():
+        return False
     try:
         return not _sidecar_owners(sidecar_path)[1]
     except (OSError, ValueError):
@@ -1477,14 +1480,18 @@ def retire_unshipped_hooks(
         sidecar, owners, unreadable = {}, Counter(), True
     name = integrator._get_package_name(package_info, project_root)
     markers = {name, integrator._get_hook_source_marker(package_info, project_root, name)}
-    scripts = f"{hook_scripts_parent(config.target_key, target.root_dir)}{name}/"
+    parent = hook_scripts_parent(config.target_key, target.root_dir)
+    scripts = f"{parent}{name}/"
     shown = f"{target.root_dir}/{config.config_filename}"
     if not sum(owners[marker] for marker in markers):
         # No record of this package (missing, unreadable, or recreated by a
         # sibling): only one whose last install deployed scripts here is read.
         if diagnostics is not None and scripts in _hook_script_claims(managed_files):
             kept = kept_unproven_entries(
-                _owned_view(json_path, root, config, sidecar, user_scope), {}, markers, (scripts,)
+                _owned_view(json_path, root, config, sidecar, user_scope),
+                {},
+                markers,
+                _script_prefixes(config.target_key, parent, name),
             )
             if kept:
                 state = _record_state(json_path, sidecar, unreadable)
@@ -1549,6 +1556,18 @@ def unproven_hook_files(project_root: Path, lockfile: Any, keys: Any, targets: A
     return lines
 
 
+def _script_prefixes(target_key: str, parent: str, name: str) -> tuple[str, ...]:
+    """How a hook command names *name*'s deployed scripts below *parent*.
+
+    Antigravity commands run from the hooks.json folder, so they name
+    ``./hooks/<pkg>/`` rather than the project-relative path (#5551).
+    """
+    prefixes = (f"{parent}{name}/",)
+    if target_key == "antigravity":
+        prefixes += (f"./{parent.partition('/')[2]}{name}/",)
+    return prefixes
+
+
 def edited_entries_left_by_removal(
     project_root: Path, targets, lockfile, removed_files=frozenset(), *, refusing: bool = False
 ) -> list[str]:
@@ -1608,9 +1627,10 @@ def edited_entries_left_by_removal(
                 notices += _edited_notice(kept, owner, shown, refusing=refusing)
         parent = hook_scripts_parent(config.target_key, target.root_dir)
         for name in sorted(_claimed_packages(removed_files, parent)):
+            scripts = _script_prefixes(config.target_key, parent, name)
             kept = [
                 pair
-                for pair in kept_unproven_entries(hooks, {}, {name}, (f"{parent}{name}/",))
+                for pair in kept_unproven_entries(hooks, {}, {name}, scripts)
                 if pair not in reported
             ]
             if kept:
