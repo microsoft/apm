@@ -25,6 +25,7 @@ pattern.
 from __future__ import annotations
 
 import re
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -109,6 +110,32 @@ class _DownloaderContext(Protocol):
     def _sort_remote_refs(self, refs: list[RemoteRef]) -> list[RemoteRef]: ...
     def _parse_artifactory_base_url(self) -> tuple | None: ...
     def _should_use_artifactory_proxy(self, dep_ref: DependencyReference) -> bool: ...
+
+
+class NotAGitEndpointError(RuntimeError):
+    """A clone that answered but holds no commit (#5620).
+
+    Git falls back to the dumb-HTTP protocol when ``info/refs`` answers 200
+    with a body that is not a ref advertisement (an HTML login or proxy
+    page), and the clone comes back empty.
+    """
+
+
+def _require_cloned_commit(host: _DownloaderContext, temp_dir: Path, dep_ref) -> str:
+    """The HEAD commit of a fresh clone, or a named error when it holds none."""
+    from ..utils.git_env import git_worktree_head
+
+    try:
+        return git_worktree_head(temp_dir, env=host.git_env)
+    except subprocess.CalledProcessError:
+        from .git_remote_ops import not_git_endpoint_message
+
+        where = dep_ref.host or default_host()
+        if dep_ref.port:
+            where = f"{where}:{dep_ref.port}"
+        raise NotAGitEndpointError(
+            not_git_endpoint_message(str(dep_ref), where, dep_ref.repo_url)
+        ) from None
 
 
 # ---------------------------------------------------------------------------
@@ -624,11 +651,14 @@ class GitReferenceResolver:
                     host._clone_with_fallback(
                         dep_ref.repo_url, temp_dir, progress_reporter=None, dep_ref=dep_ref
                     )
+                    _require_cloned_commit(host, temp_dir, dep_ref)
                     from ..utils.git_env import git_resolve_commit
 
                     ref_type = GitReferenceType.COMMIT
                     resolved_commit = git_resolve_commit(temp_dir, ref, env=host.git_env)
                     ref_name = ref
+                except NotAGitEndpointError:
+                    raise
                 except Exception as e:
                     sanitized_error = host._sanitize_git_error(git_subprocess_error_text(e))
                     raise ValueError(  # noqa: B904
@@ -640,6 +670,8 @@ class GitReferenceResolver:
                 if not (ref or "").startswith("refs/"):
                     try:
                         shallow = self._resolve_shallow(dep_ref, ref, temp_dir)
+                    except NotAGitEndpointError:
+                        raise
                     except (git_command_error(), RuntimeError):
                         # The clone engine reports a failed plan as RuntimeError.
                         shallow = None
@@ -650,6 +682,7 @@ class GitReferenceResolver:
                         host._clone_with_fallback(
                             dep_ref.repo_url, temp_dir, progress_reporter=None, dep_ref=dep_ref
                         )
+                        _require_cloned_commit(host, temp_dir, dep_ref)
                         try:
                             ref_type, resolved_commit = self._resolve_in_clone(
                                 temp_dir, ref, dep_ref
@@ -696,7 +729,7 @@ class GitReferenceResolver:
 
     def _resolve_shallow(self, dep_ref, ref, temp_dir):
         """Resolve a short name (or the default branch) with a shallow ``clone --branch``."""
-        from ..utils.git_env import git_current_branch, git_worktree_head
+        from ..utils.git_env import git_current_branch
 
         host = self._host
         clone_kwargs = {"depth": 1}
@@ -705,7 +738,7 @@ class GitReferenceResolver:
         host._clone_with_fallback(
             dep_ref.repo_url, temp_dir, progress_reporter=None, dep_ref=dep_ref, **clone_kwargs
         )
-        resolved_commit = git_worktree_head(temp_dir, env=host.git_env)
+        resolved_commit = _require_cloned_commit(host, temp_dir, dep_ref)
         ref_name = ref if ref else git_current_branch(temp_dir, env=host.git_env)
         return GitReferenceType.BRANCH, resolved_commit, ref_name
 

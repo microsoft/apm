@@ -10,6 +10,22 @@ from collections.abc import Iterable
 
 from ..models.apm_package import GitReferenceType, RemoteRef
 
+_DUMB_HTTP_REFUSAL = "is this a git repository?"
+
+
+def is_not_git_endpoint_error(text: str) -> bool:
+    """Whether a git failure says the server's ``info/refs`` was no ref listing (#5620)."""
+    return _DUMB_HTTP_REFUSAL in (text or "")
+
+
+def not_git_endpoint_message(dependency: str, host: str, repo_url: str) -> str:
+    """The named error for a Git host that answered without a ref listing (#5620)."""
+    return (
+        f"Could not resolve {dependency}: {host} returned no Git refs for {repo_url}; "
+        "the server did not answer as a Git smart-HTTP endpoint (for example an HTML "
+        f"login or proxy page). Check the repository URL and any proxy in front of {host}."
+    )
+
 
 class RemoteRefParseError(RuntimeError):
     """Raised when git ls-remote output cannot be safely interpreted."""
