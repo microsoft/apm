@@ -993,6 +993,13 @@ UNINSTALL_HOOK_CONFIG_REFUSED = _entry(
     before="replace the linked hook config with a regular file or repair it",
 )
 
+UNINSTALL_HOOK_ENTRY_UNPROVEN = _entry(
+    "uninstall-hook-entry-unproven",
+    "apm uninstall {packages}",
+    "remove the packages",
+    before="restore or delete each hook entry or file named above",
+)
+
 UNINSTALL_NEW_TARGET_UNDEPLOYED = _entry(
     "uninstall-new-target-undeployed",
     "apm install",
