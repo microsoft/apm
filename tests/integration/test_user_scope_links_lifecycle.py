@@ -318,3 +318,29 @@ def test_user_scope_twin_writes_through_the_same_link(
 
     assert link.is_symlink() and os.readlink(link) == pointer
     assert real.is_file() and "p.sh" not in real.read_text(encoding="utf-8")
+
+
+def test_user_scope_writes_through_a_linked_user_manifest(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A dotfiles-linked ~/.apm/apm.yml is updated in place by install -g PKG; the link stays."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    package = world.isolated.package_root / "p"
+    write(package / "apm.yml", "name: p\nversion: 1.0.0\n")
+    write(package / ".apm" / "instructions" / "keep.instructions.md", "---\n---\nKeep.\n")
+    real = home / "dotfiles" / "apm.yml"
+    real.parent.mkdir(parents=True)
+    dump_yaml(
+        {"name": "user", "version": "1.0.0", "targets": ["claude"], "dependencies": {"apm": []}},
+        real,
+    )
+    manifest = world.isolated.config_root / "apm.yml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.symlink_to(real)
+    pointer = os.readlink(manifest)
+
+    world.apm("install", "-g", str(package), cwd=home)
+
+    assert manifest.is_symlink() and os.readlink(manifest) == pointer
+    assert str(package) in real.read_text(encoding="utf-8")
