@@ -120,6 +120,18 @@ def test_refused_uninstall_keeps_the_package_and_a_retry_removes_it(
     tree = _tree(consumer.root)
     assert str(package.root) in before["apm.yml"].decode("utf-8")
 
+    # The dry run asks the same question and reports the same refusal.
+    preview = runner.run(
+        ("uninstall", str(package.root), "--dry-run"),
+        scenario_id="dry-run",
+        cwd=consumer.root,
+        env=environment,
+    )
+    assert preview.returncode == 1, _describe(preview)
+    shown = " ".join(preview.stdout.split())
+    assert "Preserved managed hook path:" in shown and ".claude/settings.json" in shown, shown
+    assert _tree(consumer.root) == tree, _describe(preview)
+
     # Half 1: the refused uninstall is a no-op on durable state.
     for attempt in ("uninstall", "uninstall-again"):  # a blind retry changes nothing either
         removed = runner.run(
@@ -162,3 +174,64 @@ def test_refused_uninstall_keeps_the_package_and_a_retry_removes_it(
     again = runner.run(_INSTALL, scenario_id="converge", cwd=consumer.root, env=environment)
     assert again.returncode == 0, _describe(again)
     assert _state(consumer.root) | {"settings": config.read_bytes()} == converged
+
+
+def test_uninstall_of_a_merged_hook_package_completes_and_restores_the_config(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A regular merged hook config: uninstall exits 0 and leaves the pre-install state."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "plain", base_env=dict(os.environ))
+    environment = isolated.subprocess_env()
+    sources = LocalPackageFactory(isolated.package_root)
+    package = sources.create("hooked", targets=("claude",))
+    sources.add_hook(
+        package,
+        "gate",
+        {
+            "hooks": {
+                "PreToolUse": [
+                    {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo pkg"}]}
+                ]
+            }
+        },
+    )
+    consumer = LocalPackageFactory(isolated.work_root).create("consumer", targets=("claude",))
+    config = consumer.root / ".claude" / "settings.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        json.dumps({"hooks": {"PostToolUse": [_USER_ENTRY]}}, indent=2) + "\n", encoding="utf-8"
+    )
+    before = _tree(consumer.root)
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    installed = runner.run(
+        ("install", str(package.root), "--parallel-downloads", "0"),
+        scenario_id="install",
+        cwd=consumer.root,
+        env=environment,
+    )
+    assert installed.returncode == 0, _describe(installed)
+    assert "echo pkg" in _commands(config)
+
+    removed = runner.run(
+        ("uninstall", str(package.root)),
+        scenario_id="uninstall",
+        cwd=consumer.root,
+        env=environment,
+    )
+
+    assert removed.returncode == 0, _describe(removed)
+    assert _commands(config) == ["echo user"], config.read_text(encoding="utf-8")
+    after = _tree(consumer.root)
+    # Full state: everything install added is gone; only apm.yml (its emptied
+    # apm list), apm.lock.yaml, .gitignore and the rewritten config may differ.
+    changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
+    sidecar = consumer.root / ".claude" / "apm-hooks.json"
+    allowed = {"apm.yml", "apm.lock.yaml", ".gitignore", ".claude/settings.json"}
+    if sidecar.exists():
+        assert "_apm_source" not in sidecar.read_text(encoding="utf-8")
+        allowed.add(".claude/apm-hooks.json")
+    assert changed <= allowed, changed
+    assert not [name for name in after if name.startswith(("apm_modules/", ".claude/hooks/"))]
+    assert str(package.root) not in (consumer.root / "apm.yml").read_text(encoding="utf-8")
+    for stream in (removed.stdout, removed.stderr):
+        assert stream.isascii(), _describe(removed)

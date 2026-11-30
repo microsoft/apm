@@ -2330,7 +2330,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="contracts-tooling-lock-commit-backstop",
         rule_id="contracts-tooling-lock-commit-backstop",
         path="src/apm_cli/install/phases/lockfile.py",
-        old="            refuse_throttle_unresolved_rows(self.ctx)\n",
+        old="            commit_guard.refuse_throttle_unresolved_rows(self.ctx)\n",
         new="",
         intent="The lockfile is built without refusing a row a throttle left without its commit.",
     ),

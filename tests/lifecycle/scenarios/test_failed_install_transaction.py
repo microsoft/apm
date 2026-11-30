@@ -121,6 +121,16 @@ def test_a_refused_lock_restores_what_the_install_deployed(lifecycle_world) -> N
     _assert_refused_unchanged(world, result, before)
     assert not (world.project / DEPLOYED).exists()
 
+    # Once the commit resolves again, rerunning the same install completes and converges (I2).
+    world.services.reset()
+    rerun = driver.run(world, "install --target copilot")
+    assert rerun.returncode == 0, _out(rerun)
+    assert (world.project / DEPLOYED).is_file()
+    converged = _tree(world.project)
+    again = driver.run(world, "install --target copilot")
+    assert again.returncode == 0, _out(again)
+    assert _tree(world.project) == converged
+
 
 def test_a_refused_update_restores_the_earlier_file(lifecycle_world) -> None:
     """A converged install, then a refresh that cannot learn the new commit: v1 bytes stay."""

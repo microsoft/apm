@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 
@@ -52,3 +53,54 @@ def reconciled_targets(targets: list[Any], lockfile: Any, logger: Any) -> list[A
             + UNINSTALL_NEW_TARGET_UNDEPLOYED.bind(targets=shown).sentence()
         )
     return kept
+
+
+def uninstall_hook_targets(
+    deploy_root: Path, manifest_path: Path, lockfile: Any, *, user_scope: bool
+) -> list[Any]:
+    """The targets whose merged hook configs uninstall cleans, as the engine resolves them."""
+    from apm_cli.integration.skill_layout import resolve_reintegration_targets
+    from apm_cli.models.apm_package import APMPackage
+
+    try:
+        declared = list(APMPackage.from_apm_yml(manifest_path).canonical_targets)
+    except Exception:
+        # An unparseable manifest skips integration cleanup entirely.
+        return []
+    targets = resolve_reintegration_targets(
+        deploy_root, user_scope=user_scope, explicit_target=declared or None
+    )
+    return lock_recorded_targets(targets, lockfile)[0]
+
+
+def refuse_refused_hook_cleanup(
+    deploy_root: Path, manifest_path: Path, lockfile: Any, removed_keys: Any, logger: Any, **scope
+) -> None:
+    """Exit 1 before any change when hook cleanup would refuse a removed package's config.
+
+    Uninstall would write apm.yml and drop lock rows before its hook sync met
+    the refusal (#5593). Asked first, a refusal changes nothing, so the package
+    keeps its declaration and lock row and a rerun retries; ``--dry-run``
+    reports the same refusal. *scope* carries ``user_scope`` and ``packages``.
+    """
+    from apm_cli.core.remediation import UNINSTALL_HOOK_CONFIG_REFUSED
+    from apm_cli.integration.hook_ownership import lock_hook_markers, refused_uninstall_hook_configs
+
+    user_scope = scope["user_scope"]
+    targets = uninstall_hook_targets(deploy_root, manifest_path, lockfile, user_scope=user_scope)
+    refused = refused_uninstall_hook_configs(
+        deploy_root, targets, lock_hook_markers(lockfile, removed_keys)
+    )
+    if not refused:
+        return
+    for shown in refused:
+        logger.warning(f"Preserved managed hook path: {shown}")
+    logger.error(
+        "Uninstall stopped: managed hook cleanup is incomplete; apm.yml, apm.lock.yaml "
+        "and deployed files were not changed."
+    )
+    packages = " ".join(scope["packages"]) or "<package>"
+    logger.progress(UNINSTALL_HOOK_CONFIG_REFUSED.bind(packages=packages).sentence())
+    import sys
+
+    sys.exit(1)
