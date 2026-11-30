@@ -707,8 +707,9 @@ def _gitlab_dep() -> DependencyReference:
     (
         _response(200, body=b'{"id": "' + _SHA.encode() + b'", "short_id": "0123456"}'),
         _response(500),
+        _response(429),
     ),
-    ids=("json-commit", "500"),
+    ids=("json-commit", "500", "429"),
 )
 def test_gitlab_unpinned_file_keeps_warn_and_lock(response) -> None:
     """R49(a): only GitHub-class hosts get the strict backstop; GitLab keeps today's row."""
@@ -723,3 +724,31 @@ def test_gitlab_unpinned_file_keeps_warn_and_lock(response) -> None:
 
     # The stub token manager answers every host, so GitLab is asked with it.
     _assert_requests(get, authorized=True, hosts=frozenset({"gitlab.com"}))
+
+
+@pytest.mark.parametrize(
+    "failure",
+    (
+        requests.exceptions.ChunkedEncodingError("Connection broken: IncompleteRead"),
+        requests.exceptions.ContentDecodingError("Received response with content-encoding: gzip"),
+    ),
+    ids=("chunked", "decoding"),
+)
+def test_broken_commits_body_is_refused_at_lock_write(failure: Exception) -> None:
+    """A truncated or undecodable commits answer is indeterminate, not "no commit"."""
+    from apm_cli.install.phases.lockfile_commit_guard import refuse_throttle_unresolved_rows
+
+    resolver, _manager = _resolver()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("requests.get", side_effect=failure) as get,
+        _no_credential(resolver),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        assert downloader._resolve_commit_sha_for_ref(_dep(), "main") is None
+    ctx = MagicMock()
+    ctx.downloader = downloader
+    ctx.installed_packages = [MagicMock(dep_ref=_dep(), resolved_commit=None)]
+    with pytest.raises(RuntimeError, match=r"acme/widgets.*unreadable answer; retry later"):
+        refuse_throttle_unresolved_rows(ctx)
+    _assert_requests(get, authorized=False)

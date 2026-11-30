@@ -153,26 +153,30 @@ def _throttle_recovery_host(dep_ref: DependencyReference, throttle: GitHubThrott
     return (throttle.host or "").lower() == "github.com" and not dep_ref.port
 
 
-def _indeterminate_cause(exc: BaseException, host: str) -> str | None:
+def _indeterminate_cause(exc: BaseException, host: str, *, github_family: bool) -> str | None:
     """Why a commits-API failure says nothing about the ref, or ``None`` when it does.
 
     Only on a GitHub-class host, whose commits API APM relies on: a server
     error or no answer at all (connection reset, unreachable, timeout). Other
     hosts keep today's unpinned row and its cache-pin warning (the #5525
-    negative control). A 404 is an answer.
+    negative control). A 404 is an answer; a body cut short or undecodable
+    (``ChunkedEncodingError``, ``ContentDecodingError``) is not.
     """
     import requests
 
-    if not is_github_hostname(host):
+    if not github_family:
         return None
     status = getattr(exc, "status_code", None)
     if isinstance(status, int):
         return f"GitHub returned HTTP {status}; retry later" if status >= 500 else None
+    chain = (exc, exc.__cause__, exc.__context__)
     if any(
         isinstance(current, (requests.exceptions.ConnectionError, requests.exceptions.Timeout))
-        for current in (exc, exc.__cause__, exc.__context__)
+        for current in chain
     ):
         return f"could not reach the {host} API; check proxy access to {host}"
+    if any(isinstance(current, requests.exceptions.RequestException) for current in chain):
+        return "GitHub returned an unreadable answer; retry later"
     return None
 
 
@@ -659,7 +663,7 @@ class GitReferenceResolver:
             body = (response.text or "").strip()
             if not re.match(r"^[a-f0-9]{40}$", body.lower()):
                 # GitHub answers a bare SHA; other hosts (GitLab JSON) keep None.
-                if is_github_hostname(target_host):
+                if backend.is_github_family:
                     self._record_unresolved(
                         dep_ref, "GitHub returned an unreadable answer; retry later"
                     )
@@ -693,14 +697,18 @@ class GitReferenceResolver:
             auth_first_ctx.append(file_ctx)
             return _request(file_ctx.token, file_ctx.git_env)
         except GitHubThrottleError as throttle:
-            # #5552: a throttle is indeterminate, never "no commit". On
-            # github.com resolve through the ref listing (not the REST quota)
-            # or fail closed.
+            # #5552: on a GitHub-class host a throttle is indeterminate, never
+            # "no commit": resolve through the ref listing (not the REST quota)
+            # or fail closed. Other backends keep today's warn-and-lock.
             return self._resolve_after_throttle(
-                dep_ref, ref, throttle, attempt=attempts[-1] if attempts else (None, None)
+                dep_ref,
+                ref,
+                throttle,
+                attempt=attempts[-1] if attempts else (None, None),
+                github_family=backend.is_github_family,
             )
         except Exception as exc:
-            cause = _indeterminate_cause(exc, target_host)
+            cause = _indeterminate_cause(exc, target_host, github_family=backend.is_github_family)
             if cause:
                 self._record_unresolved(dep_ref, cause)
             return None
@@ -716,15 +724,19 @@ class GitReferenceResolver:
         throttle: GitHubThrottleError,
         *,
         attempt: tuple[str | None, object],
-    ) -> str:
+        github_family: bool = True,
+    ) -> str | None:
         """The commit *ref* names, from ``git ls-remote`` after a commits-API throttle.
 
         The listing goes through :meth:`list_remote_refs`, the owner of its
         auth: anonymous first on public github.com, a credential only after a
         classified Git auth challenge (#3185). A throttle alone never resolves
-        one. Never returns ``None``: an unresolved ref raises
-        :class:`CommitResolutionThrottledError`.
+        one. On a GitHub-class host never returns ``None``: an unresolved ref
+        raises :class:`CommitResolutionThrottledError`. Another backend's 429
+        keeps ``None`` (today's warn-and-lock).
         """
+        if not github_family:
+            return None
 
         def unresolved(reason: str) -> CommitResolutionThrottledError:
             self._record_unresolved(dep_ref, _THROTTLE_REMEDY if attempt[0] is None else _RETRY)
