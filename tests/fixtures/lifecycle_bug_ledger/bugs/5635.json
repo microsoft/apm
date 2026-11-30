@@ -1,0 +1,18 @@
+{
+  "issue": 5635,
+  "fixed_in": "Unreleased",
+  "summary": "A marketplace remote source with a falsy non-string path (0, false, [], {}) installed the repository root or failed with an unnamed AttributeError, and legacy routes accepted an empty segment (packages//tool); one validator now refuses each by name with exit 1 and nothing installed.",
+  "failure_modes": [
+    "reference"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_marketplace_source_path_validation_lifecycle.py::test_malformed_source_path_is_refused_by_name",
+    "tests/integration/test_marketplace_source_path_validation_lifecycle.py::test_valid_legacy_subdirectory_still_installs",
+    "tests/unit/marketplace/test_marketplace_resolver.py::TestOneRemoteSourcePathValidator::test_packed_falsy_non_string_path_is_refused_by_name",
+    "tests/unit/marketplace/test_marketplace_resolver.py::TestOneRemoteSourcePathValidator::test_legacy_falsy_non_string_path_is_refused_by_name",
+    "tests/unit/marketplace/test_marketplace_resolver.py::TestOneRemoteSourcePathValidator::test_legacy_ambiguous_segment_is_refused"
+  ]
+}

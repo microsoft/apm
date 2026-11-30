@@ -1,6 +1,7 @@
 """Tests for marketplace resolver -- regex and source type resolution."""
 
 from types import SimpleNamespace
+from typing import ClassVar
 from unittest.mock import Mock, patch
 from urllib.parse import urlparse
 
@@ -2586,3 +2587,72 @@ class TestMarketplaceRegisteredRefPropagation:
         assert dep.reference == "v2.0.0"
         assert result.canonical.endswith("#v2.0.0")
         assert "feat/my-feature" not in result.canonical
+
+
+class TestOneRemoteSourcePathValidator:
+    """#5635: one validator refuses malformed remote source paths on every route."""
+
+    SHA = "0123456789abcdef0123456789abcdef01234567"
+    FALSY: ClassVar[list] = [0, False, [], {}]
+    LEGACY: ClassVar[dict] = {
+        "github": {"source": "github", "repo": "acme/mono"},
+        "git-subdir": {"source": "git-subdir", "repo": "acme/mono"},
+        "gitlab": {"source": "gitlab", "repo": "acme/mono"},
+    }
+    PACKED: ClassVar[dict] = {
+        "github": {"source": "github", "repo": "gitlab.example.com/acme/mono"},
+        "git-subdir": {"source": "git-subdir", "url": "https://gitlab.example.com/acme/mono"},
+        "gitlab": {"source": "gitlab", "repo": "gitlab.example.com/acme/mono"},
+        "url": {"source": "url", "url": "https://gitlab.example.com/acme/mono.git"},
+    }
+
+    @staticmethod
+    def _key(source: dict) -> str:
+        return "path" if source["source"] in ("github", "url") else "subdir"
+
+    @pytest.mark.parametrize("value", FALSY, ids=repr)
+    @pytest.mark.parametrize("kind", PACKED.keys())
+    def test_packed_falsy_non_string_path_is_refused_by_name(self, kind, value):
+        source = {**self.PACKED[kind], self._key(self.PACKED[kind]): value, "sha": self.SHA}
+        plugin = MarketplacePlugin(name="demo", source=source)
+        with pytest.raises(
+            ValueError, match=r"Plugin 'demo' has an invalid .* must be a non-empty"
+        ):
+            _dependency_reference_from_packed_source(plugin)
+
+    @pytest.mark.parametrize("value", FALSY, ids=repr)
+    @pytest.mark.parametrize("kind", LEGACY.keys())
+    def test_legacy_falsy_non_string_path_is_refused_by_name(self, kind, value):
+        source = {**self.LEGACY[kind], self._key(self.LEGACY[kind]): value}
+        plugin = MarketplacePlugin(name="demo", source=source)
+        with pytest.raises(
+            ValueError, match=r"Plugin 'demo' has an invalid .* must be a non-empty"
+        ):
+            resolve_plugin_source(plugin)
+        with pytest.raises(ValueError, match="Plugin 'demo' has an invalid"):
+            _extract_in_repo_path_and_ref(plugin)
+
+    @pytest.mark.parametrize("path", ["packages//tool", "packages/./tool", "packages/../../x"])
+    @pytest.mark.parametrize("kind", LEGACY.keys())
+    def test_legacy_ambiguous_segment_is_refused(self, kind, path):
+        source = {**self.LEGACY[kind], self._key(self.LEGACY[kind]): path}
+        plugin = MarketplacePlugin(name="demo", source=source)
+        with pytest.raises(ValueError, match="Plugin 'demo' has an invalid"):
+            resolve_plugin_source(plugin)
+        with pytest.raises(ValueError, match="Plugin 'demo' has an invalid"):
+            _extract_in_repo_path_and_ref(plugin)
+
+    @pytest.mark.parametrize("kind", LEGACY.keys())
+    def test_legacy_valid_subdirectory_still_resolves(self, kind):
+        source = {**self.LEGACY[kind], self._key(self.LEGACY[kind]): "/packages/tool/"}
+        plugin = MarketplacePlugin(name="demo", source=source)
+        assert resolve_plugin_source(plugin) == "acme/mono/packages/tool"
+        assert _extract_in_repo_path_and_ref(plugin) == ("packages/tool", None)
+
+    @pytest.mark.parametrize("value", [None, ""])
+    @pytest.mark.parametrize("kind", LEGACY.keys())
+    def test_legacy_absent_path_is_the_repository_root(self, kind, value):
+        source = {**self.LEGACY[kind], self._key(self.LEGACY[kind]): value}
+        plugin = MarketplacePlugin(name="demo", source=source)
+        assert resolve_plugin_source(plugin) == "acme/mono"
+        assert _extract_in_repo_path_and_ref(plugin) == (None, None)
