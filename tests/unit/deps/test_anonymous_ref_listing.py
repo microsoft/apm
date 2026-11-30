@@ -73,6 +73,29 @@ def test_empty_repository_lists_nothing():
     assert arl.parse_advertisement(data, ("refs/tags/", "refs/heads/")) == ""
 
 
+def test_head_listing_leads_with_the_head_symref():
+    data = _advertisement(*_REFS, first_caps="multi_ack symref=HEAD:refs/heads/main agent=git/2")
+
+    out = arl.parse_advertisement(data, ("refs/tags/", "refs/heads/"), head=True)
+
+    assert out.startswith(f"ref: refs/heads/main\tHEAD\n{_A}\tHEAD\n{_A}\trefs/heads/main\n")
+
+
+@pytest.mark.parametrize(
+    ("caps", "extra"),
+    [
+        ("symref=HEAD:refs/heads/main symref=refs/remotes/origin/HEAD:refs/heads/x", ()),
+        ("symref=HEAD:refs/heads/main", (f"{_B} refs/remotes/origin/HEAD",)),
+    ],
+    ids=["second-symref", "other-head-ref"],
+)
+def test_head_listing_git_would_print_differently_falls_back(caps, extra):
+    data = _advertisement(*_REFS, *extra, first_caps=caps)
+
+    with pytest.raises(arl._Fallback):
+        arl.parse_advertisement(data, ("refs/tags/", "refs/heads/"), head=True)
+
+
 @pytest.mark.parametrize(
     "line",
     [

@@ -97,7 +97,9 @@ def test_listing_memo_never_crosses_transport_or_ssh_user() -> None:
     """HTTPS, SSH as ``git`` and SSH as ``deploy`` each list; a second HTTPS file reuses."""
     urls: list[str] = []
 
-    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+    def ls_remote(
+        url: str, *_patterns: str, env: dict[str, str], options: tuple[str, ...]
+    ) -> MagicMock:
         urls.append(url)
         return _listing()
 
@@ -228,7 +230,9 @@ def test_enterprise_commits_api_5xx_recovers_through_one_listing(host: str, env)
     """D-a: a 5xx on the enterprise commits API lists the dependency's own Git host, once."""
     listed_hosts: list[str | None] = []
 
-    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+    def ls_remote(
+        url: str, *_patterns: str, env: dict[str, str], options: tuple[str, ...]
+    ) -> MagicMock:
         listed_hosts.append(urlparse(url).hostname)
         return _listing()
 
@@ -298,7 +302,9 @@ def _private_origin(public: bool = False):
     """``git ls-remote`` double: each token sees its own refs; anonymous is challenged."""
     seen: list[str | None] = []
 
-    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+    def ls_remote(
+        url: str, *_patterns: str, env: dict[str, str], options: tuple[str, ...]
+    ) -> MagicMock:
         who = _sender(env)
         seen.append(who)
         if who is None:
@@ -462,7 +468,9 @@ def test_an_ssh_rewritten_origin_lists_once() -> None:
     """(b) ``url.git@github.com:.insteadOf=https://github.com/``: 2 lookups, 1 SSH listing."""
     urls: list[str] = []
 
-    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+    def ls_remote(
+        url: str, *_patterns: str, env: dict[str, str], options: tuple[str, ...]
+    ) -> MagicMock:
         urls.append(url)
         return _listing()
 
@@ -491,7 +499,9 @@ def test_an_azure_devops_chain_lists_once_from_one_starting_credential() -> None
     provider.get_bearer_token.return_value = bearer
     calls: list[bool] = []
 
-    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+    def ls_remote(
+        url: str, *_patterns: str, env: dict[str, str], options: tuple[str, ...]
+    ) -> MagicMock:
         joined = "\n".join(f"{k}={v}" for k, v in env.items())
         ok = bearer in joined or "Bearer" in joined
         calls.append(ok)

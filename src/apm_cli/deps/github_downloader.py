@@ -1070,17 +1070,15 @@ class GitHubPackageDownloader:
                 f"Must end with one of: {', '.join(DependencyReference.VIRTUAL_FILE_EXTENSIONS)}"
             )
 
-        # Determine the ref to use
-        ref = dep_ref.reference or "main"
+        # No declared ref: the origin's default branch (HEAD), never a guessed name (#5560).
+        ref = dep_ref.reference or "HEAD"
 
-        # Resolve and admit the commit BEFORE the file download. A declared
-        # ref is fetched by its admitted commit, never by name, and the commit
+        # Resolve and admit the commit BEFORE the file download. A ref is
+        # fetched by its resolved commit, never by name (#5583), and the commit
         # is propagated into PackageInfo so the lockfile records it. A ref
         # that names no origin branch or tag, or an unreachable commit,
-        # raises CommitNotReachableError. An undeclared ref keeps the
-        # default-branch fallback and records the commit when the cheap
-        # commits API returns one.
-        from ..cache.commit_reachability import admit_ref_commit
+        # raises CommitNotReachableError.
+        from ..cache.commit_reachability import admit_ref_commit, fetched_at_commit
 
         fetch_ref, resolved_commit = admit_ref_commit(self, dep_ref, ref)
 
@@ -1109,7 +1107,9 @@ class GitHubPackageDownloader:
                 api_throttle,
             )
             file_content = fetched.content
-            resolved_commit = fetched.resolved_commit
+            resolved_commit = fetched_at_commit(
+                dep_ref, fetch_ref, resolved_commit, fetched.resolved_commit
+            )
 
         # Update progress - processing
         if progress_obj and progress_task_id is not None:

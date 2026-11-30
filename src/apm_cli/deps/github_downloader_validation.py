@@ -124,7 +124,7 @@ def validate_virtual_package_exists(
     if not dep_ref.is_virtual:
         raise ValueError("Can only validate virtual packages with this method")
 
-    ref: str = dep_ref.reference or "main"
+    ref: str = dep_ref.reference or _default_branch_probe_ref(downloader, dep_ref)
     vpath: str = dep_ref.virtual_path
 
     # SECURITY (round-2 finding 7 + round-3 finding 2): reject traversal
@@ -263,6 +263,24 @@ def validate_virtual_package_exists(
         return False
 
     return _probe(vpath)
+
+
+def _default_branch_probe_ref(downloader: GitHubPackageDownloader, dep_ref) -> str:
+    """The ref that names the origin's default branch for an unpinned probe (#5560).
+
+    A commits-API host (GitHub, GitLab) serves files at ``HEAD`` with no extra
+    request. Any other host probes the default branch commit, read from the
+    run's memoized ref listing that the download reuses. An Artifactory route
+    probes what its download fetches (``unpinned_artifactory_ref``).
+    """
+    from ..cache.commit_reachability import by_name_route
+
+    refs = getattr(downloader, "_refs", None)
+    if refs is not None and by_name_route(downloader, dep_ref):
+        return refs.unpinned_artifactory_ref(dep_ref)[0]
+    if refs is None or refs.commits_api_available(dep_ref):
+        return "HEAD"
+    return downloader._resolve_commit_sha_for_ref(dep_ref, "HEAD") or "HEAD"
 
 
 def _directory_exists_at_ref(
