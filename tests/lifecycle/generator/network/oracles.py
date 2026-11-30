@@ -43,10 +43,17 @@ def lock_rows(lockfile: Path) -> list[Mapping[str, Any]]:
     """The lock entries of the world's dependency."""
     if not lockfile.is_file():
         return []
-    data = yaml.safe_load(lockfile.read_text(encoding="utf-8")) or {}
+    try:
+        data = yaml.safe_load(lockfile.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, yaml.YAMLError):
+        return []
+    if not isinstance(data, Mapping):
+        return []
     return [
         entry
-        for entry in data.get("dependencies") or ()
+        for entry in (
+            data.get("dependencies") if isinstance(data.get("dependencies"), list) else ()
+        )
         if isinstance(entry, Mapping)
         and str(entry.get("repo_url") or "").lower().removesuffix(".git").endswith(REPO)
     ]
