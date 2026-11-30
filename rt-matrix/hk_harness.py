@@ -282,27 +282,30 @@ def tree_bytes_home(w: "World") -> dict[str, bytes]:
 
 
 def make_bundle(w: "World", targets: str = "claude"):
-    """Build a real APM bundle of pkga by packing the package itself.
+    """Build a real APM bundle of pkga by packing the package itself (pack refuses LOCAL dependencies).
 
-    The packer refuses LOCAL dependencies ("development only"), but packs a project's own primitives
-    (root hooks/, .apm/). So pkga becomes the packed project: license + targets, then
-    `apm pack --format apm --archive`, falling back to the default format. Returns (bundle or None,
-    [step results]) so a cell can log every step and mark N/A on a failed setup.
+    Bundles are target-agnostic, so the packed manifest always declares claude. Whatever pack writes
+    (an archive or a bundle dir, under --output or ./build) is found by diffing the world before/after.
+    Returns (bundle or None, [step results]).
     """
     m = w.pkgdir / "apm.yml"
-    text = m.read_text()
+    text = "\n".join(ln for ln in m.read_text().splitlines() if not ln.startswith("targets:")) + "\n"
     if "license:" not in text:
         text += "license: MIT\n"
-    if "targets:" not in text:
-        text += f"targets: [{targets}]\n"
-    m.write_text(text)
+    m.write_text(text + "targets: [claude]\n")
     steps = []
+
+    def snapshot():
+        return {p for p in w.iso.root.rglob("*") if "bundle" in p.name or p.suffix in (".zip", ".gz", ".tgz")
+                or p.parent.name == "build"}
+
     for n, args in enumerate((["--format", "apm", "--archive"], ["--archive"], [])):
         out = w.iso.work_root / f"bundle-out-{n}"
+        before = snapshot()
         steps.append(w.apm("pack", *args, "--output", str(out), cwd=w.pkgdir))
-        found = sorted(p for p in out.rglob("*") if p.is_file() and p.suffix in (".zip", ".gz", ".tgz")) \
-            if out.is_dir() else []
-        dirs = sorted(p for p in out.iterdir() if p.is_dir()) if out.is_dir() else []
-        if steps[-1].rc == 0 and (found or dirs):
-            return (found or dirs)[0], steps
+        new = sorted(snapshot() - before)
+        archives = [p for p in new if p.is_file() and p.suffix in (".zip", ".gz", ".tgz")]
+        dirs = [p for p in new if p.is_dir() and (p.parent == out or p.parent.name == "build")]
+        if steps[-1].rc == 0 and (archives or dirs):
+            return (archives or dirs)[0], steps
     return None, steps

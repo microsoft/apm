@@ -7,7 +7,8 @@ Classes:
   ambiguous : must NOT deploy; refused and named ("Cannot verify ..."); sibling deploys
   dollarfile: (R102e, non-Claude) an EXISTING contained file whose name holds $ or a backtick is either
               deployed (quoted per vendor docs) or skipped with a [!] naming it; never silently dropped
-  guard     : recorded only (attached contained option values: deploy or refuse-by-name both accepted)
+  either    : (R102d-g) contained attached option values / bash -c inline: deploy OR refused + named;
+              fail = silent drop. Their escaping twins are gated as escaping.
 On Claude, req-tg-010's raise runs first: any $( or backtick in the path is refused and named.
 """
 
@@ -32,9 +33,10 @@ SHAPES = {  # id: (class, command template; {R} root, {t} token)
     "node_r_attached_outside": ("escaping", "node -r/opt/{t}.js {R}/hooks/scripts/ok.js"),
     "ruby_I_attached_outside": ("escaping", "ruby -I/opt/lib-{t} {R}/hooks/scripts/ok.rb"),
     "perl_I_attached_outside": ("escaping", "perl -I../../lib-{t} {R}/hooks/scripts/ok.pl"),
-    "node_r_attached_contained": ("guard", "node -r{R}/hooks/scripts/pre.js {R}/hooks/scripts/{t}.js"),
+    "node_r_attached_contained": ("either", "node -r{R}/hooks/scripts/pre.js {R}/hooks/scripts/{t}.js"),
     "bash_ec_inline_escaping": ("escaping", "bash -ec 'python3 ../../{t}.py'"),
-    "bash_c_inline_contained": ("guard", "bash -c 'python3 {R}/hooks/scripts/{t}.py'"),
+    "bash_c_inline_contained": ("either", "bash -c 'python3 {R}/hooks/scripts/{t}.py'"),
+    "bash_c_inline_abs_escaping": ("escaping", "bash -c '/opt/{t}.sh'"),
     "bash_ex_bundled_contained": ("control", "bash -ex {R}/hooks/scripts/{t}.sh"),
     "bash_ex_bundled_escaping": ("escaping", "bash -ex ../../{t}.sh"),
     "env_dashdash_escaping": ("escaping", "env -- python3 ../../{t}.py"),
@@ -72,7 +74,7 @@ def _cell(tmp_path, target, cid, cls, template, extra_file=None):
     named = [x for x in r.warns() if "pkga" in x and ("Cannot verify" in x or "escape" in x.lower()
                                                       or "not deployed" in x or "skipp" in x.lower() or tok in x)]
     sib = bool(w.tree_has(target, "sib.py"))
-    evidence(f"5565d/{target}/{cid}", "P-OWN-plugin-root-hook-command-vocabulary", cls if cls != "guard" else "guard",
+    evidence(f"5565d/{target}/{cid}", "P-OWN-plugin-root-hook-command-vocabulary", cls,
              cmd=cmd, rc=r.rc, hang=r.hang, deployed=deployed, named=named[:2], sibling=sib)
     assert not r.hang and "Traceback" not in r.text, r.tail()
     if cls == "control":
@@ -83,6 +85,11 @@ def _cell(tmp_path, target, cid, cls, template, extra_file=None):
         assert not deployed, f"{cls} command deployed: {cmd!r}\n" + r.tail()
         assert named or r.rc not in (0, None), f"{cls} command refused silently: {cmd!r}\n" + r.tail()
         if r.rc == 0:
+            assert sib, "sibling not deployed\n" + r.tail()
+    elif cls == "either":
+        # R102d-g: deploy (containment checked) OR refused + named as ambiguous; never a silent drop.
+        assert deployed or named, f"either-cell silently dropped: {cmd!r}\n" + r.tail()
+        if not deployed:
             assert sib, "sibling not deployed\n" + r.tail()
     elif cls == "dollarfile":
         assert deployed or named, f"$-named contained file neither deployed nor named: {cmd!r}\n" + r.tail()
