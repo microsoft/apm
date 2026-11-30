@@ -103,7 +103,8 @@ def warn_skipped_antigravity_entry(
         f"({printable_ascii_text(hook_file)}) {printable_ascii_text(event)} matcher "
         f"{printable_ascii_text(str(matcher))!r} names no documented Antigravity tool, so "
         "this entry was not added to .agents/hooks.json. Other entries and targets are "
-        f"unaffected. See {ANTIGRAVITY_TARGETS_DOC}"
+        f"unaffected. See {ANTIGRAVITY_TARGETS_DOC}",
+        symbol="warning",
     )
 
 

@@ -664,22 +664,125 @@ def test_antigravity_untranslatable_matcher_skips_only_its_entry(
     hooks_file.write_text('{"mine": {"Stop": []}}', encoding="utf-8")
     package_dir = _seed_matcher_hook_package(tmp_path, {"PreToolUse": matchers})
 
-    with patch("apm_cli.utils.console._rich_warning") as warn:
-        HookIntegrator().integrate_hooks_for_target(
+    with (
+        patch("apm_cli.utils.console._rich_warning") as warn,
+        patch("apm_cli.integration.hook_command_warnings._rich_warning") as empty_warn,
+    ):
+        result = HookIntegrator().integrate_hooks_for_target(
             KNOWN_TARGETS["antigravity"], _make_package_info(package_dir, "pkg"), tmp_path
         )
 
     written = json.loads(hooks_file.read_text(encoding="utf-8"))
     assert written["mine"] == {"Stop": []}
+    # A file counts as registered only when one rendered entry survives; a refusal
+    # adds no redundant "contributed no entries" warning.
+    assert result.hooks_registered == (1 if kept else 0)
+    assert not empty_warn.called
     rendered = written.get("apm", {}).get("PreToolUse", [])
     assert [entry["matcher"] for entry in rendered] == kept
     notices = [str(c.args[0]) for c in warn.call_args_list if "Antigravity" in str(c.args[0])]
     assert len(notices) == len(skipped)
+    assert all(
+        c.kwargs.get("symbol") == "warning"
+        for c in warn.call_args_list
+        if "Antigravity" in str(c.args[0])
+    )  # the visible [!] prefix
     for matcher, notice in zip(skipped, notices, strict=True):
         assert notice.startswith("Hook entry not supported by Antigravity: package 'pkg'")
         assert f"(guard.json) PreToolUse matcher {matcher!r}" in notice
         assert "targets-matrix/#antigravity-hooks" in notice
         assert "remove" not in notice.lower()
+
+
+def _install_bundle(project: Path, bundle: Path):
+    from click.testing import CliRunner
+
+    from apm_cli.cli import cli
+
+    _approve_local_bundle(project, bundle)
+    return CliRunner().invoke(cli, ["install", str(bundle), "--target", "antigravity"])
+
+
+def _agy_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    project = tmp_path / "project"
+    (project / ".agents").mkdir(parents=True)
+    (project / "apm.yml").write_text("name: consumer\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(project)
+    return project
+
+
+def test_antigravity_all_unmappable_fresh_install_writes_no_hooks_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R63 b1: a package whose only entry is unmappable creates no .agents/hooks.json."""
+    project = _agy_project(tmp_path, monkeypatch)
+
+    result = _install_bundle(project, _agy_local_bundle(tmp_path / "v1", "NotebookEdit"))
+
+    assert result.exit_code == 0, result.output
+    notices = [
+        line for line in result.output.splitlines() if "not supported by Antigravity" in line
+    ]
+    assert len(notices) == 1, result.output
+    assert notices[0].lstrip().startswith("[!] "), notices
+    assert "contributed no entries" not in result.output
+    assert not (project / ".agents" / "hooks.json").exists()
+
+
+def test_antigravity_all_unmappable_keeps_user_hooks_json_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R63 b2: a user's own hooks.json (indent 1) stays byte-identical."""
+    project = _agy_project(tmp_path, monkeypatch)
+    hooks_json = project / ".agents" / "hooks.json"
+    user = {"mine": {"Stop": [{"type": "command", "command": "./mine.sh"}]}}
+    hooks_json.write_text(json.dumps(user, indent=1), encoding="utf-8")
+    before = hooks_json.read_bytes()
+
+    result = _install_bundle(project, _agy_local_bundle(tmp_path / "v1", "NotebookEdit"))
+
+    assert result.exit_code == 0, result.output
+    assert hooks_json.read_bytes() == before
+
+
+def test_antigravity_reinstall_with_all_entries_unmappable_retires_the_package_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R63: entries deployed earlier are retired when every new entry is refused;
+    APM's emptied "apm" group is removed and the user's own hook names are kept."""
+    project = _agy_project(tmp_path, monkeypatch)
+    hooks_json = project / ".agents" / "hooks.json"
+    hooks_json.write_text(json.dumps({"mine": {"Stop": []}}), encoding="utf-8")
+    first = _install_bundle(project, _agy_local_bundle(tmp_path / "v1", "Bash"))
+    assert first.exit_code == 0, first.output
+    assert json.loads(hooks_json.read_bytes())["apm"]["PreToolUse"][0]["matcher"] == "run_command"
+
+    second = _install_bundle(project, _agy_local_bundle(tmp_path / "v2", "NotebookEdit"))
+
+    assert second.exit_code == 0, second.output
+    assert json.loads(hooks_json.read_bytes()) == {"mine": {"Stop": []}}
+
+
+def test_antigravity_authored_path_after_a_rewritten_one_is_deployed(tmp_path: Path) -> None:
+    """A separator with no whitespace keeps the authored ./ path a reference of its own."""
+    (tmp_path / ".agents").mkdir()
+    package_dir = tmp_path / "pkg"
+    (package_dir / "hooks").mkdir(parents=True)
+    (package_dir / "scripts").mkdir()
+    (package_dir / "hooks" / "x.sh").write_text("# x\n", encoding="utf-8")
+    (package_dir / "scripts" / "check.sh").write_text("# check\n", encoding="utf-8")
+    command = "sh ${PLUGIN_ROOT}/hooks/x.sh;./scripts/check.sh"
+    hook = {"hooks": {"Stop": [{"type": "command", "command": command}]}}
+    (package_dir / "hooks" / "hooks.json").write_text(json.dumps(hook), encoding="utf-8")
+
+    HookIntegrator().integrate_hooks_for_target(
+        KNOWN_TARGETS["antigravity"], _make_package_info(package_dir, "pkg"), tmp_path
+    )
+
+    written = json.loads((tmp_path / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+    deployed = written["apm"]["Stop"][0]["command"]
+    assert deployed == "sh ./hooks/pkg/hooks/x.sh;./hooks/pkg/scripts/check.sh"
+    assert (tmp_path / ".agents" / "hooks" / "pkg" / "scripts" / "check.sh").is_file()
 
 
 def test_cursor_untranslatable_matcher_still_fails_closed(tmp_path: Path) -> None:

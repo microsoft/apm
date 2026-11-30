@@ -415,11 +415,12 @@ def test_antigravity_skips_an_untranslatable_hook_entry_and_keeps_claude(lifecyc
     for _ in range(2):  # the second run is the I2 rerun
         step = scenario.run("install")
         assert step.result.returncode == 0, step.output
-        notices = [line for line in step.output.splitlines() if _SKIP_NOTICE in line]
-        assert len(notices) == 1, step.output
-        assert "'f-skip'" in notices[0] and "PreToolUse" in notices[0], notices
-        assert "'NotebookEdit'" in notices[0] and "remove" not in notices[0].lower()
-        assert "reference/targets-matrix/#antigravity-hooks" in step.output, step.output
+        # One [!] notice per refused entry (P-INV-I7, I9), cut out of the step output.
+        assert step.output.count(_SKIP_NOTICE) == 1, step.output
+        start = step.output.index(f"[!] {_SKIP_NOTICE}")
+        notice = step.output[start : step.output.index("#antigravity-hooks", start)]
+        assert "'f-skip'" in notice and "PreToolUse" in notice, notice
+        assert "'NotebookEdit'" in notice and "remove" not in notice.lower(), notice
         entries = json.loads(hooks_json.read_text(encoding="utf-8"))["apm"]["PreToolUse"]
         assert [entry["matcher"] for entry in entries] == ["run_command"]
         assert settings.read_bytes() == _CLAUDE_V0392_GOLDEN.read_bytes()
