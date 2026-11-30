@@ -26,7 +26,11 @@ pytestmark = [
     pytest.mark.lifecycle_smoke,
     pytest.mark.skipif(os.name == "nt", reason="symlink creation needs privileges on Windows"),
     pytest.mark.e2e,
-    pytest.mark.promise("P-OWN-compiled-output-writes"),
+    pytest.mark.promise(
+        "P-OWN-compiled-output-writes",
+        "P-LAW-filesystem.regular_files_only",
+        "P-LAW-transaction.failed_command_preserves_state",
+    ),
 ]
 
 _GLOBAL_RULE = "---\ndescription: Global rule\n---\nGlobal body.\n"
@@ -264,17 +268,41 @@ def test_global_compile_refuses_a_fifo_user_root_context_without_blocking(
     assert _special_aware_snapshot(isolated.root) == before
 
 
+def _project_root_context_cells() -> list[tuple[str, str]]:
+    """(target, root file): one target per compile family that writes a project root file.
+
+    Derived from KNOWN_TARGETS and the compiler's own family-to-root map, so a
+    new family or root file is covered without editing this list (#5627).
+    """
+    from apm_cli.compilation.user_root_context import _ROOT_FILENAME
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    cells: dict[str, tuple[str, str]] = {}
+    for name in sorted(KNOWN_TARGETS):
+        family = KNOWN_TARGETS[name].compile_family
+        if family in _ROOT_FILENAME and family not in cells:
+            cells[family] = (name, _ROOT_FILENAME[family])
+    return [cells[family] for family in sorted(cells)]
+
+
+_PROJECT_ROOT_CELLS = _project_root_context_cells()
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO")
-@pytest.mark.parametrize("target", ["claude", "gemini"])
+@pytest.mark.parametrize(
+    ("target", "root_file"),
+    _PROJECT_ROOT_CELLS,
+    ids=[f"{target}-{root}" for target, root in _PROJECT_ROOT_CELLS],
+)
 def test_project_compile_refuses_a_fifo_root_context_without_blocking(
-    tmp_path: Path, apm_binary_path: Path, target: str
+    tmp_path: Path, apm_binary_path: Path, target: str, root_file: str
 ) -> None:
-    """Project scope: a FIFO at the CLAUDE.md / GEMINI.md root is refused by name (#5627)."""
+    """Project scope: a FIFO at any compiled root-context file is refused by name (#5627)."""
     from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 
     kit = build_containment_kit(tmp_path, apm_binary_path)
     _write_compile_project(kit.project)
-    fifo = kit.project / f"{target.upper()}.md"
+    fifo = kit.project / root_file
     os.mkfifo(fifo)
     before = _special_aware_snapshot(kit.project)
     env = kit.isolated.subprocess_env(overrides={"NO_COLOR": "1"})

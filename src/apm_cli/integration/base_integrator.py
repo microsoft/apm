@@ -159,7 +159,9 @@ def _read_bytes_no_follow(path: Path) -> bytes:
     caller's upfront ``is_symlink()`` check plus ``ensure_path_within``
     at the integrator call sites provide the containment guarantee.
     """
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    # Never blocking (#5626): a FIFO is opened non-blocking and refused on the
+    # descriptor instead of waited on, like path_security.open_regular_file.
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     flags |= nofollow
     try:
@@ -171,6 +173,10 @@ def _read_bytes_no_follow(path: Path) -> bytes:
             raise _SymlinkRaceError(exc.errno, f"Refused to follow symlink at {path}") from exc
         raise
     try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            from apm_cli.utils.path_security import NotRegularFileError
+
+            raise NotRegularFileError(errno.EINVAL, "not a regular file", str(path))
         chunks: list[bytes] = []
         while True:
             chunk = os.read(fd, 65536)

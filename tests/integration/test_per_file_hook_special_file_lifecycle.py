@@ -32,7 +32,12 @@ pytestmark = [
     pytest.mark.requires_apm_binary,
     pytest.mark.lifecycle_smoke,
     pytest.mark.skipif(sys.platform == "win32", reason="needs mkfifo"),
-    pytest.mark.promise("P-LAW-filesystem.regular_files_only", "P-INV-I7", "P-INV-I8"),
+    pytest.mark.promise(
+        "P-LAW-filesystem.regular_files_only",
+        "P-LAW-transaction.failed_command_preserves_state",
+        "P-INV-I7",
+        "P-INV-I8",
+    ),
 ]
 
 # Every hook target that writes one file per hook instead of merging a config.
@@ -53,17 +58,14 @@ def _deployed_hook_file(project: Path, target: str) -> Path:
     return files[0]
 
 
-def test_per_file_hook_targets_are_known() -> None:
-    """The cell covers the per-file writers; a new one joins it by construction."""
-    assert {"copilot", "kiro"} <= set(_PER_FILE_HOOK_TARGETS), _PER_FILE_HOOK_TARGETS
-
-
 @pytest.mark.parametrize("kind", ["fifo", "dir"])
 @pytest.mark.parametrize("target", _PER_FILE_HOOK_TARGETS)
 def test_install_refuses_a_special_per_file_hook_target(
     tmp_path: Path, apm_binary_path: Path, target: str, kind: str
 ) -> None:
     """A deployed per-file hook that became a FIFO or a directory is refused by name."""
+    # The per-file writers are derived from KNOWN_TARGETS; both known ones stay covered.
+    assert {"copilot", "kiro"} <= set(_PER_FILE_HOOK_TARGETS), _PER_FILE_HOOK_TARGETS
     world = _world(tmp_path, apm_binary_path)
     _hook_package(world.project / "vendor" / "p")
     _manifest(world.project / "apm.yml", "./vendor/p", target)
