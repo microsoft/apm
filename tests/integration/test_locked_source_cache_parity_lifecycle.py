@@ -329,6 +329,7 @@ def _despaced(text: str) -> str:
 
 
 @pytest.mark.lifecycle_smoke
+@pytest.mark.promise("P-INV-I6", "P-INV-I9", "P-LAW-outcome.status_matches_state")
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO")
 @pytest.mark.parametrize("planted", ["full", "full/.git/HEAD"], ids=["checkout", "git-head"])
 def test_an_unreadable_cached_checkout_is_refetched_with_one_console_notice(

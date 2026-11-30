@@ -415,9 +415,7 @@ def test_an_untrusted_checkout_is_evicted_only_under_its_shard_lock(tmp_path: Pa
     assert "fsmonitor" not in (rebuilt / ".git" / "config").read_text(encoding="utf-8")
 
 
-def test_a_refused_config_never_prints_a_credential(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_a_refused_config_never_prints_a_credential(tmp_path: Path) -> None:
     from apm_cli.cache.cached_repo import cached_repo_is_trusted
 
     origin, first, _second = _origin(tmp_path)
@@ -426,8 +424,7 @@ def test_a_refused_config_never_prints_a_credential(
         config.write('[http "https://user:s3cret-token@example.com/"]\n\tproxy = http://x\n')
 
     emitted_from = len(EMITTED)
-    with caplog.at_level("WARNING"):
-        assert not cached_repo_is_trusted(checkout, bare=False, origin_ok=lambda _url: True)
+    assert not cached_repo_is_trusted(checkout, bare=False, origin_ok=lambda _url: True)
 
     assert "s3cret-token" not in "\n".join(EMITTED[emitted_from:])
     assert "Discarding cached git repository" in "\n".join(EMITTED[emitted_from:])
