@@ -216,7 +216,6 @@ def expect(cell: Mapping[str, str]) -> Expected:
 def not_applicable(cell: Mapping[str, str]) -> str | None:
     """Why a row's world cannot exist (reported N/A, never PASS)."""
     target, prov, op = cell["TGT"], cell["PROV"], cell["OP"]
-    kind = obstacle_kind(cell["PHASE"], op)
     if op == "compile" and cell["SCOPE"] == "user" and not user_scope_compiles_root(target):
         return f"apm compile -g writes no root context file for {target}"
     if cell["SCOPE"] == "user" and not user_scope_deploys_hooks(target):
@@ -227,8 +226,6 @@ def not_applicable(cell: Mapping[str, str]) -> str | None:
         return f"{target} writes one hook file per package; it has no shared-config sidecar"
     if prov == "adopted":
         return f"{target} hook files are per package; no user file pre-exists at that path"
-    if prov == "none" and kind == "hook" and cell["FTYPE"] != "regular":
-        return f"{target} has no user file at a per-package hook path before APM writes it"
     return None
 
 
@@ -255,6 +252,8 @@ class FileWorld:
     outside_before: dict[str, bytes] = field(default_factory=dict)
     hook_bytes_before: dict[str, bytes | None] = field(default_factory=dict)
     seeded_user_key: bool = False
+    # An unowned file planted where APM writes or cleans its per-package hook file.
+    squatter: bool = False
 
     @property
     def kind(self) -> str:
@@ -441,6 +440,7 @@ def _plant(world: FileWorld, ctx: AxContext, path: Path) -> None:
     outside.mkdir(exist_ok=True)
     world.outside = outside
     exists = os.path.lexists(path)
+    world.squatter = not exists and world.kind == "hook" and ftype != "regular"
     if ftype in LINKS:
         inside_root = _scope_base(world.cell, ctx) / ".g3fw-real"
         holder = outside if ftype == "link-out" else inside_root
@@ -637,6 +637,16 @@ def _check_drop(world: FileWorld, result, text: str) -> list[str]:
     return ["R94-S1: the proven entry was not removed"] if MARK in text else []
 
 
+def _check_squatter(world: FileWorld) -> list[str]:
+    """P-LAW-ownership.preserve_unowned: cleanup never removes or rewrites a squatter."""
+    cleans = world.cell["OP"] == "uninstall" or world.cell["PHASE"] == "cleanup"
+    if not world.squatter or not cleans or world.cell["FTYPE"] in SPECIALS:
+        return []
+    if _read_regular(world.obstacle) != OUTSIDE_BYTES:
+        return [f"cleanup removed or rewrote the unowned file at {world.obstacle.name}"]
+    return []
+
+
 def _check_hook_state(world: FileWorld, ctx: AxContext, result) -> list[str]:
     cell, problems = world.cell, []
     if cell["OP"] == "compile":
@@ -686,4 +696,7 @@ def file_check(
     problems += _check_obstacle(world, result, effective)
     if world.hook_file is None:
         return problems + _check_no_user_hooks(world, ctx)
+    problems += _check_squatter(world)
+    if world.squatter:
+        return problems
     return problems + _check_hook_state(world, ctx, result)
