@@ -180,16 +180,19 @@ def other_scope_owner(target, json_path: Path, *, user_scope: bool) -> SharedSco
 def _declares_target(manifest_root: Path, name: str) -> bool:
     """Whether the other scope may deploy to *name*: false only for an explicit list without it."""
     from apm_cli.core.scope import manifest_file
+    from apm_cli.models.manifest_targets import ManifestTargetDeclaration
     from apm_cli.utils.yaml_io import load_yaml
 
     try:
-        data = load_yaml(manifest_file(manifest_root))
+        path = manifest_file(manifest_root)
+        declaration = ManifestTargetDeclaration.from_mapping(load_yaml(path), path)
+        restricted = declaration.restriction() is not None
+        declared = declaration.canonical
     except Exception:
         return True
-    declared = data.get("targets") if isinstance(data, dict) else None
-    if not isinstance(declared, list) or not all(isinstance(item, str) for item in declared):
-        return True  # auto-detected or unreadable targets: protect conservatively
-    return name in declared or "all" in declared
+    if not restricted:
+        return True  # auto-detected, legacy all or unreadable targets: protect conservatively
+    return name in declared
 
 
 def retirable_markers(target, json_path: Path, markers: frozenset[str]) -> frozenset[str] | None:
