@@ -180,9 +180,11 @@ class CompiledOutputWriter:
         mapping selects that behavior per output while preserving a single
         validate-then-write batch.
         """
-        if self._base_dir is not None:
-            for path in outputs:
+        for path in outputs:
+            if self._base_dir is not None:
                 _reject_linked_parent(self._base_dir, path)
+            # A FIFO, socket, device or directory is never replaced (#5627).
+            refuse_unsafe_output(path, self._base_dir or path.parent, managed=False)
         prepared, verdict = self.prepare(outputs)
         for path, final in prepared.items():
             if self._base_dir is not None:
