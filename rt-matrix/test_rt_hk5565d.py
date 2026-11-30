@@ -132,7 +132,7 @@ import os as _os  # noqa: E402
 import subprocess as _sp  # noqa: E402
 
 QUOTING_TARGETS = ("copilot", "cursor", "gemini", "windsurf")
-SKIP_TARGETS = ("codex", "antigravity")
+SKIP_TARGETS = ("codex", "kiro", "antigravity")
 NAMES = {"dollar": "a$b{t}.py", "backtick": "a`b`{t}.py"}
 
 
@@ -142,7 +142,7 @@ def _deployed_commands(w: World, target: str, tok: str) -> list[str]:
     found = []
     for dp, _dn, fn in _os.walk(w.base / ROOT[target]):
         for f in fn:
-            if not f.endswith(".json"):
+            if not f.endswith((".json", ".hook")):
                 continue
             try:
                 doc = _json.loads((w.base / dp / f).read_text())
@@ -211,3 +211,31 @@ def test_HK65D_quoted_name_skipped_or_rejected(tmp_path, target, name):
     assert not r.hang, r.tail()
     assert not cmds, f"{target} deployed a $/backtick-named script (must skip or reject): {cmds[:1]}"
     assert named or r.rc not in (0, None), f"{target} dropped the entry silently\n" + r.tail()
+
+
+@pytest.mark.parametrize("name", sorted(NAMES))
+def test_HK65D_cursor_quoted_name_runs_under_pwsh(tmp_path, name):
+    """Cursor's Windows form runs through PowerShell: the single-quoted $ / backtick name stays literal."""
+    import shutil as _shutil
+
+    if not _shutil.which("pwsh"):
+        pytest.skip("N/A: pwsh not installed on this runner")
+    tok = _tok(f"pwsh-cursor-{name}")
+    fname = NAMES[name].format(t=tok)
+    w = World(tmp_path, "project", targets=("cursor",))
+    w.pkg([SIB, f'python3 "{R}/hooks/scripts/{fname}"'], scripts=("hooks/scripts/sib.py",))
+    (w.pkgdir / "hooks/scripts" / fname).write_text(f"print('RAN-{tok}')\n")
+    (w.pkgdir / "hooks/scripts" / "a.py").write_text("print('DECOY-EXPANDED')\n")
+    (w.pkgdir / "hooks/scripts" / f"a{tok}.py").write_text("print('DECOY-EXPANDED')\n")
+    w.manifest()
+    r = w.install()
+    cmds = _deployed_commands(w, "cursor", tok)
+    ran = None
+    if cmds:
+        proc = _sp.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", cmds[0]], cwd=w.base, env=w.env,
+                       capture_output=True, text=True, timeout=60)
+        ran = (proc.returncode, (proc.stdout + proc.stderr)[-300:])
+    evidence(f"5613/pwsh/cursor/{name}", "P-OWN-plugin-root-hook-command-vocabulary", "gate", rc=r.rc,
+             deployed_cmd=cmds[:1], ran=ran)
+    assert r.rc == 0 and cmds, r.tail()
+    assert ran and f"RAN-{tok}" in ran[1] and "DECOY" not in ran[1], f"pwsh did not run it literally: {cmds[0]!r} -> {ran}"
