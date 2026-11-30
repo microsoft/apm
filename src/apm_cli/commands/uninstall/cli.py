@@ -586,6 +586,7 @@ def _preflight_uninstall_writes(
     lockfile,
     removed_keys,
     kept_paths=frozenset(),
+    packages=(),
 ):
     """Refuse before the first write; return the survivors' trust context (#4185).
 
@@ -596,9 +597,21 @@ def _preflight_uninstall_writes(
     from ...core.scope import InstallScope
     from ...security.executables import resolve_project_exec_allow_map
 
+    refusal_scope = {"user_scope": scope is InstallScope.USER, "packages": packages}
+    from .recorded_targets import refuse_refused_hook_cleanup
+
+    refuse_refused_hook_cleanup(  # dry run included (#5593)
+        deploy_root, manifest_path, lockfile, removed_keys, logger, **refusal_scope
+    )
     if dry_run:
         return (None, False)
     _refuse_unvalidated_paths(lockfile, removed_keys, deploy_root, scope, logger, kept_paths)
+    from ...integration.hook_shared_scope import refuse_unreadable_shared_lockfile
+
+    if refuse_unreadable_shared_lockfile(
+        deploy_root, logger, user_scope=scope is InstallScope.USER
+    ):
+        sys.exit(1)
     if not surviving_deps:
         return (None, False)
     try:
@@ -1337,6 +1350,9 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
     )
 
     scope = InstallScope.USER if global_ else InstallScope.PROJECT
+    from ...integration.targets import user_scope_link_policy
+
+    ctx.with_resource(user_scope_link_policy(global_))
 
     manifest_path = get_manifest_path(scope)
     apm_dir = require_current_cli(get_apm_dir(scope), command="apm uninstall")
@@ -1553,6 +1569,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             lockfile=lockfile,
             removed_keys=removed_keys | builtins.set(projected_orphans) | profile_keys,
             kept_paths=profile_survivors,
+            packages=tuple(packages),
         )
         if not dry_run:
             staged_local_refreshes = _stage_shared_local_survivors(

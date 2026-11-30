@@ -21,6 +21,7 @@ Design
 from __future__ import annotations
 
 import errno
+import functools
 import os
 import shutil
 import stat
@@ -31,6 +32,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from apm_cli.utils.realpath_win import release_held
+from apm_cli.utils.user_link_policy import strict_user_links
 
 T = TypeVar("T")
 
@@ -278,28 +280,114 @@ def _remove_link(path: str) -> None:
         pass
 
 
-def _on_readonly_retry(func: Callable, path: str, _exc_info: Any) -> None:
-    """``onerror`` callback: clear the read-only bit and retry the failing removal.
+def _chmod_no_follow(path: str, mode: int) -> None:
+    """Set *path*'s mode without following a link; refuse where that cannot be guaranteed."""
+    try:
+        os.chmod(path, mode, follow_symlinks=False)
+    except NotImplementedError:
+        # Windows before Python 3.13 changes a link's own attribute and
+        # offers no follow_symlinks; elsewhere the path became a link.
+        if os.name != "nt":
+            raise OSError(errno.ELOOP, "refusing to change a link's mode", path) from None
+        os.chmod(path, mode)
 
-    A link is removed itself, never made writable: changing its mode would
-    change its target's. The mode change never follows a link; where the
-    platform cannot guarantee that, the error stands.
+
+def _grant_owner_access(path: str) -> bool:
+    """Add the owner bits removal needs (``rw`` on a file, ``rwx`` on a directory).
+
+    The other bits are kept, so a directory never becomes write-only.
+    Returns whether the mode changed.
+    """
+    info = os.lstat(path)
+    wanted = stat.S_IRWXU if stat.S_ISDIR(info.st_mode) else stat.S_IRUSR | stat.S_IWUSR
+    mode = stat.S_IMODE(info.st_mode)
+    if mode & wanted == wanted:
+        return False
+    _chmod_no_follow(path, mode | wanted)
+    return True
+
+
+def _is_walk_lookup(func: Callable) -> bool:
+    """Whether *func* is a call the rmtree walk reports that cannot be retried with a path alone.
+
+    Read at call time: a wrapped ``os.unlink`` (an audit hook, a test probe)
+    is still a removal and is retried as one.
+    """
+    return func in (os.open, os.scandir, os.lstat, os.stat, os.close)
+
+
+def _reached_through_link(root: str, path: str) -> bool:
+    """Whether *path* lies outside *root* or its directory is reached through a link.
+
+    The final component is not judged here: a link there is removed itself.
+    """
+    # Function-local: path_security imports this module.
+    from apm_cli.utils.path_security import has_symlink_component
+
+    if os.path.normcase(path) == os.path.normcase(root):
+        return False
+    return has_symlink_component(Path(root), Path(os.path.dirname(path)))
+
+
+def _on_readonly_retry(
+    func: Callable,
+    path: str,
+    exc_info: Any,
+    *,
+    root: str | None = None,
+    onerror: Callable | None = None,
+) -> None:
+    """``onerror`` callback: make a read-only entry removable and retry.
+
+    A failed unlink or rmdir is retried once the entry, and its directory when
+    that lies inside *root* (the tree being removed), grant the owner access.
+    A directory the walk could not open or list (a copy of a read-only source,
+    ``d-w-------`` left by an earlier APM) is made searchable and removed again
+    with *onerror*. A link is removed itself, never made writable: changing
+    its mode would change its target's. The retry never follows links below
+    the removal root: an entry reached through one is refused.
     """
     try:
+        if root is not None and _reached_through_link(root, path):
+            # A directory replaced by a link mid-walk: never change a mode or remove through it.
+            raise OSError(errno.ELOOP, "refusing to follow a link below the removal root", path)
         if func is os.path.islink or _is_link(path):
             _remove_link(path)
             return
-        try:
-            os.chmod(path, stat.S_IWRITE, follow_symlinks=False)
-        except NotImplementedError:
-            # Windows before Python 3.13 changes a link's own attribute and
-            # offers no follow_symlinks; elsewhere the path became a link.
-            if os.name != "nt":
-                raise OSError(errno.ELOOP, "refusing to change a link's mode", path) from None
-            os.chmod(path, stat.S_IWRITE)
-        func(path)
+        if not _is_walk_lookup(func):
+            parent = os.path.dirname(path)
+            if root is not None and parent and os.path.normcase(path) != os.path.normcase(root):
+                _grant_owner_access(parent)
+            _grant_owner_access(path)
+            func(path)
+            return
+        error = exc_info[1] if exc_info else None
+        if os.path.isdir(path) and _grant_owner_access(path):
+            # Without a known root, the directory being entered bounds the recovery.
+            retry = functools.partial(_on_readonly_retry, root=path if root is None else root)
+            release_held(path)
+            shutil.rmtree(path, onerror=onerror or retry)
+            return
+        if isinstance(error, OSError):
+            if getattr(error, "winerror", None) is not None or error.filename == path:
+                raise error  # a Windows lock keeps its winerror for the retry classifier
+            raise OSError(error.errno, error.strerror, path) from error
+        raise OSError(errno.EACCES, os.strerror(errno.EACCES), path)
     except FileNotFoundError:
         pass
+
+
+def _removal_error(error: OSError) -> OSError:
+    """Name the permission problem an unremovable entry hit, keeping errno and path."""
+    if not isinstance(error, PermissionError) or getattr(error, "winerror", None):
+        return error  # a Windows lock keeps its winerror for the retry classifier
+    detail = (
+        f"{error.strerror or 'Permission denied'} (cannot remove it: make it and its "
+        "parent directory writable by the current user)"
+    )
+    removal = PermissionError(error.errno, detail, error.filename)
+    removal.__cause__ = error
+    return removal
 
 
 # ---------------------------------------------------------------------------
@@ -340,14 +428,16 @@ def robust_rmtree(
 
         def recover_or_record(func: Callable, failed_path: str, exc_info: Any) -> None:
             try:
-                _on_readonly_retry(func, failed_path, exc_info)
+                _on_readonly_retry(
+                    func, failed_path, exc_info, root=path_s, onerror=recover_or_record
+                )
             except OSError as exc:
                 failures.append(exc)
 
         shutil.rmtree(path_s, onerror=recover_or_record)
         if failures:
             # Finish independent removals, but never report a partial tree as removed.
-            raise failures[0]
+            raise _removal_error(failures[0])
 
     try:
         _retry_on_lock(_do_rmtree, f"rmtree {path_s}", max_retries=max_retries)
@@ -551,3 +641,9 @@ def robust_replace(
         f"replace {src_p} -> {dst_p}",
         max_retries=max_retries,
     )
+
+
+# Every rmtree callback, including robust_copytree's partial cleanup that
+# calls shutil.rmtree directly, sees links strictly: deletion never goes
+# through a -g user link (S113). Bound here so callers resolve it at call time.
+_on_readonly_retry = strict_user_links(_on_readonly_retry)

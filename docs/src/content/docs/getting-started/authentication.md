@@ -83,7 +83,9 @@ export GITHUB_APM_PAT_CONTOSO_LABS=github_pat_...
 
 **GitHub Enterprise Cloud with data residency** (`*.ghe.com`) has no public
 repositories, so APM goes straight to credentials. Write the host in the
-reference: `apm install contoso.ghe.com/platform/review-skills`.
+reference: `apm install contoso.ghe.com/platform/review-skills`. APM calls the
+REST API at `https://api.contoso.ghe.com` (and Git at `contoso.ghe.com`), so
+allow both hosts through your proxy or firewall.
 
 **GitHub Enterprise Server**: make shorthand resolve to your server with
 `default_host:` in `apm.yml` (committed) or `GITHUB_HOST` (per machine), and
@@ -273,6 +275,31 @@ apm install --auth-first
 Make it permanent with `APM_GITHUB_AUTH_FIRST=1` or
 `apm config set github-auth-first true`. Other hosts are not affected.
 
+### Batch and CI runs hit the anonymous rate limit
+
+Anonymous GitHub API calls share a small hourly quota per IP address. When it
+runs out, APM resolves each unpinned ref with `git ls-remote` instead, which
+that quota does not cover; the rate limit does not make APM send your
+credential for that lookup. If `git ls-remote` also fails, the command exits
+non-zero, names the dependency, and writes no lock entry without its commit.
+A server error, an unreadable answer, or an unreachable GitHub API (for
+example a proxy that blocks `api.github.com`) fails the same way.
+A dependency whose commit APM cannot learn by design (a host without a commits
+API, Artifactory, an Azure DevOps branch) is still locked without one, with a
+warning.
+
+GitHub Enterprise Cloud (`*.ghe.com`) and GitHub Enterprise Server recover the
+same way: a throttled commits API falls back to `git ls-remote` on the same
+host, with the credential that API call already used and no other. If that also
+fails, the command exits non-zero and names the dependency.
+
+For batch updates across many repositories, and for CI, authenticate GitHub
+API calls up front:
+
+```bash frame="terminal"
+export APM_GITHUB_AUTH_FIRST=1
+```
+
 ## Verify
 
 ```bash frame="terminal"
@@ -287,7 +314,9 @@ source each host used, for example `token from ADO_APM_PAT`.
 
 - **404 for a repository you can open in the browser.** The token cannot see
   it: check the token's owner, repository access and SSO authorization.
-- **Rate limited on `github.com`.** Set any valid `GITHUB_TOKEN`.
+- **Rate limited on `github.com`.** Set any valid `GITHUB_TOKEN` and
+  `APM_GITHUB_AUTH_FIRST=1`; see
+  [Batch and CI runs](#batch-and-ci-runs-hit-the-anonymous-rate-limit).
 - **Credential helper times out.** Raise `APM_GIT_CREDENTIAL_TIMEOUT` (seconds,
   default 60, maximum 180).
 - **SSH hangs on a corporate network.** Port 22 is blocked; use `--https`.

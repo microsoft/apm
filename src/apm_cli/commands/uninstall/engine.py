@@ -1648,7 +1648,9 @@ def _sync_integrations_after_uninstall(
                 display_path = path.as_posix()
         else:
             display_path = path.as_posix()
-        logger.warning(f"Preserved managed hook path: {display_path}")
+        from apm_cli.integration.hook_ownership import named_link
+
+        logger.warning(f"Preserved managed hook path: {named_link(path, display_path)}")
 
     # Phase 2: Re-integrate from remaining installed packages.
     #

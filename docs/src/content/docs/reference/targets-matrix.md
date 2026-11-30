@@ -140,8 +140,12 @@ mode no longer gets MCP servers; use the Copilot harness.
   `~/.github/`; hook script commands (`~/.copilot/hooks/`) resolve from any
   working directory (see the per-harness `$HOME` rule in
   [Hooks and commands](../../producer/write-primitives/#hooks-and-commands)).
-- **Global compile.** `apm compile -g` can also render global instructions to
-  `~/.copilot/AGENTS.md` for root-context readers that honor `AGENTS.md`.
+- **Global compile.** `apm compile -g` writes no Copilot root file: Copilot
+  reads user-scope instructions from `~/.copilot/instructions/`, not
+  `~/.copilot/AGENTS.md`. `apm compile -g --clean` removes an unchanged
+  APM-generated `~/.copilot/AGENTS.md` left by earlier versions; hand-authored
+  or edited copies, and a copy whose directory `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`
+  lists, are kept.
 - **Prompt harness limitation.** In VS Code, only Local harness sessions load
   `.github/prompts/` files; the Copilot harness and Copilot CLI do not. See
   [VS Code prompt files](https://code.visualstudio.com/docs/agent-customization/prompt-files).
