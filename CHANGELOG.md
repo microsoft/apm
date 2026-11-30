@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.39.3] - 2026-11-30
+
+### Breaking changes and upgrade notes
+
+- Antigravity installs now fail (exit 1, `.agents/hooks.json` unchanged) when a `PreToolUse` or `PostToolUse` hook matcher is not a documented Antigravity tool name, a mapped Claude tool name (`Bash`, `Read`, `Write`, `Edit`, `MultiEdit`, `LS`, `Grep`, `WebFetch`, `WebSearch`, `Task`) or a match-all (`""`, `*`, `.*`), for example the regex `run_.*` or `mcp__.*`; replace it with literal alternatives such as `run_command|view_file`. (#5563)
+- Hook cleanup applies merge's link policy: `apm uninstall` exits 1 on a linked project hook config; replace the link with a regular file and rerun (#5569)
+
+### Changed
+
+- Behavior change: on GitHub, GHE.com and GitHub Enterprise Server, `apm install` no longer exits 0 with an unpinned lock entry when the commits API is rate-limited. It resolves the commit with `git ls-remote`, or exits non-zero and names `APM_GITHUB_AUTH_FIRST`; other hosts keep the previous warn-and-lock behavior (#5566)
+
+### Fixed
+
+- `apm compile -g` no longer writes `~/.copilot/AGENTS.md`, which no Copilot reader loads; `--clean` removes an unchanged generated copy (#5558)
+- `apm install <pkg>` configures only the MCP servers the named packages add; unconfigured root servers wait for a plain `apm install` (#5562)
+- Antigravity renders `applyTo: "**"` rules as always-on, translates hook matchers to Antigravity tool names, and writes hook commands relative to `.agents/` (#5563)
+- `apm install` now installs local packages from read-only sources such as the Nix store instead of failing with a TypeError (closes #5544, #5564)
+- A throttled GitHub API no longer locks an unpinned dependency without its commit; APM uses `git ls-remote` or fails naming `APM_GITHUB_AUTH_FIRST` (#5566)
+- `apm install` removes a package's merged hook entries from shared configs such as `.claude/settings.json` once it stops shipping those hooks (#5569)
+- A throttled commits API on `*.ghe.com` or GitHub Enterprise Server now resolves the commit with `git ls-remote` on the same host (#5573)
+- GHE.com (`*.ghe.com`) API requests now go to `https://api.<subdomain>.ghe.com`, as GitHub documents, instead of `/api/v3` (#5581)
+
 ## [0.39.2] - 2026-11-30
 
 ### Breaking changes and upgrade notes
