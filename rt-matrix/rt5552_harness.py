@@ -252,6 +252,8 @@ class Scenario:
                 "NO_COLOR": "1",
                 "COLUMNS": "200",
             }
+            for ci_var in ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILDKITE", "GITLAB_CI"):
+                env.pop(ci_var, None)  # a CI runner would switch install to implicit --frozen
             if tokens:
                 env["GITHUB_APM_PAT"] = ENV_TOKEN
             env.update(env_extra or {})

@@ -230,6 +230,8 @@ class Proj:
     def __init__(self, tmp: Path):
         self.iso = IsolatedApmEnvironment.create(tmp / "s", base_env=dict(os.environ))
         self.env = self.iso.subprocess_env(overrides={"NO_COLOR": "1", "COLUMNS": "200"})
+        for ci_var in ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILDKITE", "GITLAB_CI"):
+            self.env.pop(ci_var, None)  # a CI runner would switch install to implicit --frozen
         self.proj = self.iso.work_root / "proj"; self.proj.mkdir()
 
     def pkg(self, d: Path):
