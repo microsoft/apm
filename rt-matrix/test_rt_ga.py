@@ -526,7 +526,10 @@ def test_GA_zero_ls_remote(tmp_path, path):
     n = sum(_ls_remote_count(res).values())
     print("EVIDENCE " + json.dumps({"cell": f"GAzero-{path}", "exit": res.rc, "ls_remote": n}))
     assert res.rc == 0, res.out[-800:]
-    assert n == 0, f"{n} ls-remote on the {path} path"
+    # QL 20:xx: a pinned SHA is admitted by one by-design reachability listing (require_reachable_commit, #5199);
+    # the D-a budget is 0 throttle-fallback listings, so the pinned path allows exactly that one.
+    budget = 1 if path == "pinned" else 0
+    assert n <= budget, f"{n} ls-remote on the {path} path (budget {budget})"
 
 
 # ---------------- Copilot threads on #5591
