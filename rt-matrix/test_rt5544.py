@@ -305,3 +305,55 @@ def test_R11_symlinked_local_modules_dir(area):
     after = snap(ext)
     lost = {k: v for k, v in before.items() if k not in after or after[k][:2] != v[:2]}
     assert not lost, f"outside entries changed through a linked _local: {lost}\n" + _out(cp)
+
+
+RETRY = r"""
+import json, os, sys
+from apm_cli.utils import file_ops
+func_name, path, root = sys.argv[1], sys.argv[2], sys.argv[3]
+base = {"unlink": os.unlink, "rmdir": os.rmdir}[func_name]
+def wrapped(p):  # a removal the dispatch does not know by identity
+    return base(p)
+try:
+    exc = PermissionError(13, "Permission denied", path)
+    file_ops._on_readonly_retry(wrapped, path, (type(exc), exc, None), root=root)
+    print("RETURNED")
+except OSError as e:
+    print("ERROR", type(e).__name__, e)
+"""
+
+
+def retry(func_name: str, path: Path, root: Path) -> str:
+    cp = subprocess.run([sys.executable, "-c", RETRY, func_name, str(path), str(root)],
+                        capture_output=True, text=True, timeout=30)
+    return cp.stdout.strip() + (" STDERR:" + cp.stderr[-400:] if cp.returncode else "")
+
+
+@pytest.mark.parametrize("kind", ["file", "dir"])
+def test_R15_wrapped_unlink_on_link_entry(area, kind):
+    """A wrapped removal on a link entry removes the link only: no chmod, no delete through it."""
+    o, before = outside_dir(area)
+    t = area / "tree"; ro = t / "ro"; ro.mkdir(parents=True)
+    link = ro / "lnk"
+    os.symlink(o / "keep.txt" if kind == "file" else o, link)
+    os.chmod(ro, 0o555)
+    res = retry("unlink", link, t)
+    assert snap(o) == before, f"outside changed through a link entry: {res}"
+
+
+def test_R16_wrapped_unlink_path_through_linked_parent(area):
+    """The failing path's PARENT is a link to an outside read-only dir (as after a swap).
+    The retry must not chmod the outside dir or file, nor unlink the outside file."""
+    o, before = outside_dir(area)
+    t = area / "tree"; t.mkdir()
+    os.symlink(o, t / "swapped")
+    res = retry("unlink", t / "swapped" / "keep.txt", t)
+    assert snap(o) == before, f"chmod or delete reached outside through a linked parent: {res}"
+
+
+def test_R17_wrapped_rmdir_path_through_linked_parent(area):
+    o, before = outside_dir(area)
+    t = area / "tree"; t.mkdir()
+    os.symlink(o, t / "swapped")
+    res = retry("rmdir", t / "swapped" / "sub", t)
+    assert snap(o) == before, f"chmod or rmdir reached outside through a linked parent: {res}"
