@@ -1549,30 +1549,57 @@ def name_merge_kept_entries(
     managed_files,
     diagnostics,
 ) -> None:
-    """Name each unproven entry an install or update merge kept (#5642, R94 S4).
+    """Name what an install or update merge kept without proof (#5642, R133).
 
-    Install and update keep every unmarked entry. Like the drop path
-    (:func:`retire_unshipped_hooks`), only an entry still running the
-    package's former script, under a scripts directory its last install
-    deployed, is named: once per run, with a ``[!]`` line, never a
-    logger-only warning. A user's own entry in the same slot, or a sibling
-    package's, runs no script of this package and is not named.
+    Install and update keep every unmarked entry. Like the drop path, an
+    entry still running the package's former script (R94 S4) is named per
+    entry. Otherwise, when APM has evidence it wrote entries in the config
+    (an unreadable record, or a missing one for a config this machine
+    recorded APM writing), one file-level line names the config, with no
+    package attribution. With no evidence (a missing record, no claim), the
+    entries are the user's as far as APM can tell: kept silently.
     """
+    from apm_cli.integration.config_file_provenance import config_file_origin
     from apm_cli.integration.hook_command_paths import hook_scripts_parent
 
     if diagnostics is None or not isinstance(hooks, dict):
         return
-    scripts = f"{hook_scripts_parent(config.target_key, root_dir)}{name}/"
-    if scripts not in _hook_script_claims(managed_files):
-        return
-    kept = kept_unproven_entries(hooks, {}, markers, (scripts,))
-    if not kept:
-        return
-    unreadable = bool(sidecar_path.exists() and not sidecar)
-    state = _record_state(sidecar_path, sidecar, unreadable)
     shown = f"{root_dir}/{config.config_filename}"
-    for line in _unrecorded_notice(kept, name, shown, root_dir, state):
-        diagnostics.warn(line, package=name)
+    exists = os.path.lexists(sidecar_path)
+    state = _record_state(sidecar_path, sidecar, bool(exists and not sidecar))
+    scripts = f"{hook_scripts_parent(config.target_key, root_dir)}{name}/"
+    claimed = scripts in _hook_script_claims(managed_files)
+    if claimed:
+        kept = kept_unproven_entries(hooks, {}, markers, (scripts,))
+        if kept:
+            for line in _unrecorded_notice(kept, name, shown, root_dir, state):
+                diagnostics.warn(line, package=name)
+            return
+    if sidecar or not _holds_unmarked(hooks):
+        return
+    if exists or claimed or config_file_origin(sidecar_path.parent / config.config_filename):
+        diagnostics.warn(_unattributed_notice(shown, root_dir, state))
+
+
+def _holds_unmarked(hooks: dict) -> bool:
+    return any(
+        isinstance(entry, dict) and not isinstance(entry.get("_apm_source"), str)
+        for entries in hooks.values()
+        if isinstance(entries, list)
+        for entry in entries
+    )
+
+
+def _unattributed_notice(shown: str, root_dir: str, state: str) -> str:
+    """The one file-level line for entries APM cannot attribute in *shown* (R133)."""
+    from apm_cli.core.remediation import kept_note
+
+    return kept_note(
+        f"the unattributed hook entries in {shown}",
+        f"{root_dir}/apm-hooks.json {state}, so APM cannot prove which hook entries it wrote "
+        "there; all are kept",
+        "Remove any you no longer need; APM manages only the entries it writes from now on.",
+    )
 
 
 def _claimed_packages(files, parent: str) -> set[str]:
