@@ -112,6 +112,12 @@ class NetWorld:
     def disarm(self) -> None:
         self.faults.disarm()
         self.when_requests = len(self.observations)
+        # Runs even when the measured command timed out: the request trail of a hang.
+        trail = [
+            f"{o.status} {o.method} {o.host}{o.path}"
+            for o in self.observations[: self.when_requests]
+        ]
+        print("TRAIL " + json.dumps({"host": self.spec.name, "requests": trail[-40:]}))
 
     def ssh_invocations(self) -> list[dict[str, object]]:
         if not self.ssh_log.is_file():
