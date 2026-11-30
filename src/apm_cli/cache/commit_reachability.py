@@ -298,9 +298,13 @@ def _at_origin(downloader, dep_ref, fn) -> None:
 
 
 def _require_at_origin(downloader, dep_ref, sha: str) -> None:
+    from ..deps.git_reference_resolver import listed_origin_commits
     from .url_normalize import cache_shard_key
 
     root, origin = _origin(downloader, dep_ref)
+    # A tip this run's commit resolution already listed at the same origin
+    # and transport needs no second listing (one ls-remote per repo per run).
+    known = listed_origin_commits(dep_ref, getattr(downloader, "_protocol_pref", None))
     _at_origin(
         downloader,
         dep_ref,
@@ -312,6 +316,7 @@ def _require_at_origin(downloader, dep_ref, sha: str) -> None:
             env=env,
             origin=origin,
             persist=_persists(downloader),
+            known_commits=known,
         ),
     )
 
@@ -993,8 +998,12 @@ def require_reachable_commit(
     env: dict[str, str] | None = None,
     origin: str | None = None,
     persist: bool = True,
+    known_commits: frozenset[str] = frozenset(),
 ) -> None:
     """Refuse *sha* unless an origin branch or tag reaches it.
+
+    *known_commits* are branch and tag tips a listing of this origin already
+    named in this run: *sha* among them is admitted without listing again.
 
     *url* is the remote contacted, under the env a clone of it gets; *origin* (default *url*) is the remote
     the verdict is recorded for. With *persist* false (a read-only cache)
@@ -1027,6 +1036,10 @@ def require_reachable_commit(
     canonical = _verdict_key(origin or url, url, env)
     marker = _marker(cache_root, shard_key, sha)
     if canonical is not None and _recorded(marker, canonical):
+        return
+    if sha in known_commits:
+        if canonical is not None and persist:
+            _record(marker, canonical)
         return
     try:
         listing = branch_and_tag_refs(

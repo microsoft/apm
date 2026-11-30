@@ -111,6 +111,8 @@ class _DownloaderContext(Protocol):
         headers: dict[str, str],
         timeout: int = ...,
         max_retries: int = ...,
+        *,
+        allow_netrc: bool = ...,
     ) -> requests.Response: ...
     def _parse_ls_remote_output(self, output: str) -> list[RemoteRef]: ...
     def _sort_remote_refs(self, refs: list[RemoteRef]) -> list[RemoteRef]: ...
@@ -205,6 +207,43 @@ _RETRY = "the API rate limit is exhausted; retry after the rate limit resets"
 
 
 _LISTING_MEMO = "commit-resolution-listings"
+
+
+def _listing_origin(dep_ref: DependencyReference, protocol_pref) -> tuple:
+    """``(repository key, effective origin)`` a listing answers for.
+
+    The same repository over another transport, SSH user or provider is
+    another endpoint, with its own listing.
+    """
+    origin = (
+        initial_transport_scheme(dep_ref, protocol_pref),
+        getattr(dep_ref, "ssh_user", None) or "",
+        bool(getattr(dep_ref, "is_insecure", False)),
+        str(getattr(dep_ref, "host_type", None) or ""),
+    )
+    return throttle_repository_key(dep_ref), origin
+
+
+def listed_origin_commits(dep_ref: DependencyReference, protocol_pref) -> frozenset[str]:
+    """Commits this run's commit-resolution listings saw at *dep_ref*'s origin.
+
+    Branch and tag tips of successful listings of the same repository and
+    effective origin (any credential state), from the command's invocation
+    memo; empty outside a command or before any listing. Commit admission
+    reads it so one run lists one origin once (#5552).
+    """
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_LISTING_MEMO)
+    if not memo:
+        return frozenset()
+    prefix = _listing_origin(dep_ref, protocol_pref)
+    commits: set[str] = set()
+    for key, listed in list(memo.items()):
+        if key[0] == "lock" or tuple(key[:2]) != prefix or not isinstance(listed, list):
+            continue
+        commits.update(ref.commit_sha.lower() for ref in listed if ref.commit_sha)
+    return frozenset(commits)
 
 
 def _reuse_state(attempt: tuple[str | None, object]) -> str:
@@ -718,11 +757,14 @@ class GitReferenceResolver:
             else:
                 headers = {"Accept": "application/vnd.github.sha"}
                 headers.update(AuthResolver.github_rest_headers(token))
+            # A token-bearing request uses the credential-scoped session, so
+            # the credential never follows a redirect to another origin.
             response = host._resilient_get(
                 api_url,
                 headers=headers,
                 timeout=10,
                 max_retries=1,
+                allow_netrc=not token,
             )
             if response.status_code != 200:
                 # A body-only secondary limit is a throttle too: it must not
@@ -771,10 +813,16 @@ class GitReferenceResolver:
             )
         except Exception as exc:
             cause = _indeterminate_cause(exc, target_host)
-            if cause is None and not dep_ref.reference and getattr(exc, "status_code", None) == 404:
+            status = getattr(exc, "status_code", None)
+            if cause is None and not dep_ref.reference and status == 404:
                 # The default branch is not ``main`` (for example ``master``):
                 # the listing names the branch the file download falls back to.
                 cause = f"{target_host} has no commit for the default branch; check the repository"
+            if cause is None and status in (401, 403):
+                # The API refused the request, yet Git may still fetch the
+                # file with its own credentials: the listing names the commit
+                # or the repository is recorded (#5552 every host).
+                cause = f"{target_host} refused the commits API (HTTP {status}); check access"
             if cause is None:
                 return None
             # No usable API answer: the host's own listing, with the
@@ -858,7 +906,7 @@ class GitReferenceResolver:
         """
         from ..core.invocation_memo import invocation_memo
 
-        key = (throttle_repository_key(dep_ref), state)
+        key = (*_listing_origin(dep_ref, self._host._protocol_pref), state)
         memo = invocation_memo(_LISTING_MEMO)
         listings = self._listings if memo is None else memo
         with self._listing_lock:
