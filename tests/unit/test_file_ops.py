@@ -560,6 +560,18 @@ class TestOnReadonlyRetry:
         # Pass a path that doesn't exist -- should silently fail
         _on_readonly_retry(os.unlink, str(tmp_path / "nonexistent"), None)
 
+    def test_a_windows_lock_on_a_lookup_keeps_its_winerror(self, tmp_path):
+        """The retry classifier needs ``winerror``: a held directory error is re-raised as is."""
+
+        class SharingViolation(PermissionError):
+            winerror = 32
+
+        held = SharingViolation(errno.EACCES, "being used by another process", "held")
+        with pytest.raises(SharingViolation) as raised:
+            _on_readonly_retry(os.scandir, str(tmp_path), (type(held), held, None))
+
+        assert raised.value is held
+
 
 _SYMLINKS = pytest.mark.skipif(
     sys.platform == "win32", reason="symlink creation needs a privilege on Windows"

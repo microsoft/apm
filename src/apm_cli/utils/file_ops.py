@@ -375,6 +375,8 @@ def _on_readonly_retry(
             shutil.rmtree(path, onerror=onerror or retry)
             return
         if isinstance(error, OSError):
+            if getattr(error, "winerror", None) is not None or error.filename == path:
+                raise error  # a Windows lock keeps its winerror for the retry classifier
             raise OSError(error.errno, error.strerror, path) from error
         raise OSError(errno.EACCES, os.strerror(errno.EACCES), path)
     except FileNotFoundError:
