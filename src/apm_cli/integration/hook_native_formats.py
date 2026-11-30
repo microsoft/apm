@@ -48,7 +48,7 @@ ANTIGRAVITY_TOOL_NAMES: frozenset[str] = frozenset(
     }
 )
 
-# Claude tool names with a documented Antigravity equivalent (same doc).
+# Claude tool names mapped by APM to tools whose semantics the same doc documents.
 _ANTIGRAVITY_CLAUDE_TOOLS: dict[str, tuple[str, ...]] = {
     "Bash": ("run_command",),
     "Read": ("view_file",),
