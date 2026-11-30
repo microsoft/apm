@@ -224,3 +224,41 @@ def test_every_github_url_reader_sees_the_normalised_url(github_url: str, normal
     else:
         assert installer.startswith(f"{normalised}/acme/apm/raw/")
         assert "secret" not in installer
+
+
+@pytest.mark.parametrize("strict", ["", "1"])
+def test_host_port_credential_routing_matches_v0_39_2(strict: str) -> None:
+    """Port parity: with GITHUB_HOST=host:port the env token reaches the same hosts as v0.39.2.
+
+    v0.39.2 classified ``ghes.example.com`` as generic when GITHUB_HOST carried a
+    port, so the env token reached no GHES origin, and strict mode withheld it
+    from github.com and *.ghe.com. Both hold unchanged.
+    """
+    from apm_cli.core.auth import AuthResolver
+    from apm_cli.models.apm_package import DependencyReference
+
+    env = {
+        "GITHUB_HOST": "ghes.example.com:8443",
+        "GITHUB_APM_PAT": "tok-port-parity",
+        "APM_STRICT_HOST_CREDENTIALS": strict,
+    }
+    with patch.dict(os.environ, env, clear=True):
+        dependency = DependencyReference.parse("acme/repo")
+        resolver = AuthResolver(allow_external_fallback=False)
+        reached = {
+            f"{host}:{port}": resolver.resolve(host, port=port).token is not None
+            for host, port in (
+                (dependency.host, dependency.port),
+                ("ghes.example.com", 8443),
+                ("ghes.example.com", None),
+                ("github.com", None),
+                ("acme.ghe.com", None),
+            )
+        }
+    assert reached == {
+        "ghes.example.com:8443:None": False,
+        "ghes.example.com:8443": False,
+        "ghes.example.com:None": False,
+        "github.com:None": not strict,
+        "acme.ghe.com:None": not strict,
+    }

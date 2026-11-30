@@ -9,9 +9,10 @@ normalised server host (source: tests/fixtures/lifecycle_bug_ledger/).
 PROMISE: P-INV-I2 / P-INV-I3 -- a converged reinstall changes no bytes, and
 ``audit --ci`` agrees with ``install --frozen``.
 PROMISE (#5608): a lock and manifest written by v0.39.2 with a mixed-case
-host (``Lifecycle.GHE.com/...``) converge on reinstall to one dependency
-identity: one lock row, no case-twin ``apm_modules`` directory, and a
-no-op rerun.
+host (``Lifecycle.GHE.com/...``) replay under ``audit --ci`` and
+``install --frozen`` without churn, and converge on reinstall to one
+dependency identity: one lock row, no case-twin ``apm_modules`` directory,
+and a no-op rerun.
 
 Egress over the valid ENV shapes: each GITHUB_HOST spelling of the GHES
 server (trailing dot, scheme, case, trailing slash) installs a shorthand and
@@ -145,6 +146,28 @@ def _module_dirs(scenario: Scenario) -> set[str]:
     }
 
 
+def _write_v0_39_2_host_spelling(scenario: Scenario, written: str) -> None:
+    """Rewrite manifest and lock as v0.39.2 wrote them for a mixed-case host."""
+    for name in ("apm.yml", "apm.lock.yaml"):
+        path = scenario.manifest_root / name
+        path.write_text(path.read_text(encoding="utf-8").replace(GHE, written), encoding="utf-8")
+
+
+def test_v0_39_2_mixed_case_lock_replays_frozen_without_churn(ghe_cloud):
+    """AUD (#5608): a mixed-case v0.39.2 lock passes audit --ci and install --frozen as is."""
+    world = ghe_cloud
+    spec = f"{GHE}/{SLUG}/{SUBPATHS['dot-alpha']}#{TAG}"
+    scenario = Scenario(world, {"dot-alpha": spec}, kinds={"dot-alpha": ("skill",)})
+    install = scenario.run(f"install {spec}")
+    assert_changes(install.changed, (*INSTALL_WRITES, SKILLS[0]), label="install")
+    _write_v0_39_2_host_spelling(scenario, "Lifecycle.GHE.com")
+
+    frozen = scenario.pair()
+    assert_changes(frozen.changed, (), label="frozen replay of a v0.39.2 lock")
+    scenario.assert_deployed()
+    scenario.finish()
+
+
 def test_mixed_case_host_from_v0_39_2_converges_to_one_identity(ghe_cloud):
     world = ghe_cloud
     spec = f"{GHE}/{SLUG}/{SUBPATHS['dot-alpha']}#{TAG}"
@@ -153,11 +176,7 @@ def test_mixed_case_host_from_v0_39_2_converges_to_one_identity(ghe_cloud):
     assert_changes(install.changed, (*INSTALL_WRITES, SKILLS[0]), label="install")
     modules = _module_dirs(scenario)
 
-    # The shape v0.39.2 wrote for a manifest entry spelled with a mixed-case host.
-    written = "Lifecycle.GHE.com"
-    for name in ("apm.yml", "apm.lock.yaml"):
-        path = scenario.manifest_root / name
-        path.write_text(path.read_text(encoding="utf-8").replace(GHE, written), encoding="utf-8")
+    _write_v0_39_2_host_spelling(scenario, "Lifecycle.GHE.com")
 
     upgrade = scenario.run("install")
     lock = scenario.lock()
