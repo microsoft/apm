@@ -122,7 +122,9 @@ def test_HKQ1_reference_through_linked_root(tmp_path, scope, layout, form):
     cfg_text = (read_bytes(w.cfg()) or b"").decode("utf-8", "replace")
     raw_cmd = f"sec{tok}" in cfg_text
     after_dot = _snap(w.dot)
-    changed = sorted(k for k in before_dot if after_dot.get(k) != before_dot[k])
+    apm_owned = ("settings.json", "apm-hooks.json")
+    changed = sorted(k for k in before_dot if after_dot.get(k) != before_dot[k]
+                     and Path(k).name not in apm_owned and "/hooks/" not in f"/{k}" and "/skills/" not in f"/{k}")
     ru = w.uninstall()
     survived = read_bytes(user_file) == before_file
     link_kept = (w.base / ".claude").is_symlink() if layout == "rootlink" else (w.base / ".claude/stash").is_symlink()
@@ -134,6 +136,7 @@ def test_HKQ1_reference_through_linked_root(tmp_path, scope, layout, form):
     assert not lock_claims, "the lock claims a file outside the package\n" + r.tail()
     assert not changed, f"user bytes changed under the link target: {changed}\n" + r.tail()
     assert survived and link_kept, "the user's file or link did not survive uninstall\n" + ru.tail()
+    assert not raw_cmd, "a reference outside the package was deployed into the hook config\n" + r.tail()
 
 
 def _sudo(*args: str) -> None:
