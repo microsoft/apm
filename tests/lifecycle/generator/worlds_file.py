@@ -312,8 +312,26 @@ def _manifest_root(cell: Mapping[str, str], ctx: AxContext) -> Path:
     return {"project": ctx.project, "user": ctx.home / ".apm", "home-root": ctx.home}[cell["SCOPE"]]
 
 
+def _setup_env(ctx: AxContext) -> dict[str, str]:
+    """The row env with the host variable spelled bare.
+
+    ENV is the network world's factor and applies to the measured command only;
+    the file world's setup must reach its PHASE on refs that predate the R107
+    host normalisation (#5606).
+    """
+    env = dict(ctx.env)
+    try:
+        from tests.lifecycle.generator.network.hosts import HOSTS
+    except ImportError:
+        return env
+    spec = HOSTS.get(ctx.row.cell.get("HOST", ""))
+    if spec is not None and spec.host_variable is not None:
+        env[spec.host_variable] = spec.git_host
+    return env
+
+
 def _apm(ctx: AxContext, *argv: str, step: str) -> None:
-    result = run_apm(ctx, (*argv, *ctx.scope_flags))
+    result = run_apm(ctx, (*argv, *ctx.scope_flags), _setup_env(ctx))
     if result.returncode != 0:
         blocked = "BLOCKED-BY-NETWORK " if _NETWORK_FAILURE.search(_output(result)) else ""
         raise AssertionError(
@@ -500,7 +518,7 @@ def _pack(world: FileWorld, ctx: AxContext, version: int) -> Path:
         ("pack", "--archive", "--output", str(out)),
         scenario_id=f"{ctx.row.id}-pack",
         cwd=world.package.root,
-        env=dict(ctx.env),
+        env=_setup_env(ctx),
     )
     archives = sorted(out.rglob("*.zip")) if out.is_dir() else []
     if result.returncode != 0 or len(archives) != 1:
