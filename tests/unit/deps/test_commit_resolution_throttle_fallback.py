@@ -1164,7 +1164,7 @@ def test_throttle_on_the_retry_after_an_anonymous_404_never_escalates(throttle) 
     _assert_requests(get, authorized=None)
 
 
-@pytest.mark.parametrize("status", (401, 403))
+@pytest.mark.parametrize("status", (401, 403, 410, 422))
 @pytest.mark.parametrize(
     ("listing", "resolved"), (("ok", _SHA), ("fails", None)), ids=("listed", "unlisted")
 )

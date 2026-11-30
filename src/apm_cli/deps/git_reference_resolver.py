@@ -818,10 +818,11 @@ class GitReferenceResolver:
                 # The default branch is not ``main`` (for example ``master``):
                 # the listing names the branch the file download falls back to.
                 cause = f"{target_host} has no commit for the default branch; check the repository"
-            if cause is None and status in (401, 403):
-                # The API refused the request, yet Git may still fetch the
-                # file with its own credentials: the listing names the commit
-                # or the repository is recorded (#5552 every host).
+            if cause is None and isinstance(status, int) and 400 <= status < 500 and status != 404:
+                # A refusal (401, 403, 410, 422, ...) names no commit, yet Git
+                # may still fetch the file with its own credentials: the
+                # listing names the commit or the repository is recorded, so
+                # no row locks without it (#5552 every host).
                 cause = f"{target_host} refused the commits API (HTTP {status}); check access"
             if cause is None:
                 return None
