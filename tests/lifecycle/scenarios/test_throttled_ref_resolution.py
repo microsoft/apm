@@ -644,6 +644,10 @@ def test_package_and_file_of_one_repository_list_once_per_run(lifecycle_world, s
     (repo.repository.worktree / "apm.yml").write_text(
         "name: rules\nversion: 1.0.0\n", encoding="ascii"
     )
+    # A package needs a primitive under .apm/ to install (QL 19:20: the oracle must run).
+    primitive = repo.repository.worktree / ".apm" / "instructions" / "pkg.instructions.md"
+    primitive.parent.mkdir(parents=True)
+    primitive.write_text(RULE.format("pkg"), encoding="ascii")
     repo.head = repo.factory.commit(repo.repository, message="package").sha
     git_host, prefix = EVERY_HOST["gitlab"]
     manifest = {

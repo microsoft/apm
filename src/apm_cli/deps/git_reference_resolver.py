@@ -208,6 +208,7 @@ _RETRY = "the API rate limit is exhausted; retry after the rate limit resets"
 
 
 _LISTING_MEMO = "commit-resolution-listings"
+_ANONYMOUS_FIRST = "anonymous-first"
 
 
 def _listing_origin(dep_ref: DependencyReference, protocol_pref) -> tuple:
@@ -319,7 +320,9 @@ class GitReferenceResolver:
 
     # -- list_remote_refs ----------------------------------------------
 
-    def list_remote_refs(self, dep_ref: DependencyReference) -> list[RemoteRef]:
+    def list_remote_refs(
+        self, dep_ref: DependencyReference, *, presented: list | None = None
+    ) -> list[RemoteRef]:
         """Enumerate remote tags and branches without cloning.
 
         Uses ``git ls-remote --tags --heads`` for all git hosts (GitHub,
@@ -327,10 +330,14 @@ class GitReferenceResolver:
         an empty list (no git repo), as do all dependencies when
         registry-only mode (``PROXY_REGISTRY_ONLY``) is active.
         """
-        return self._list_remote_refs(dep_ref, include_heads=True)
+        return self._list_remote_refs(dep_ref, include_heads=True, presented=presented)
 
     def list_remote_refs_reusing(
-        self, dep_ref: DependencyReference, attempt: tuple[str | None, object]
+        self,
+        dep_ref: DependencyReference,
+        attempt: tuple[str | None, object],
+        *,
+        presented: list | None = None,
     ) -> list[RemoteRef]:
         """Enumerate branches and tags with a prior attempt's credential state, resolving none.
 
@@ -342,7 +349,9 @@ class GitReferenceResolver:
         after a classified Git auth challenge, #3185) and every other
         transport (an ``insteadOf`` SSH rewrite) runs credential-free.
         """
-        return self._list_remote_refs(dep_ref, include_heads=True, reuse_attempt=attempt)
+        return self._list_remote_refs(
+            dep_ref, include_heads=True, reuse_attempt=attempt, presented=presented
+        )
 
     def list_remote_tag_refs(self, dep_ref: DependencyReference) -> list[RemoteRef]:
         """Enumerate remote tags only, preserving annotated-tag metadata."""
@@ -401,8 +410,14 @@ class GitReferenceResolver:
         *,
         include_heads: bool,
         reuse_attempt: tuple[str | None, object] | None = None,
+        presented: list | None = None,
     ) -> list[RemoteRef]:
-        """Enumerate remote tags, optionally including branch heads."""
+        """Enumerate remote tags, optionally including branch heads.
+
+        *presented*, when given, receives the token (or ``None``) the public
+        github.com anonymous-first attempt that answered actually sent, so the
+        run's listing memo keys the result by its producing credential.
+        """
         host = self._host
 
         if dep_ref.is_artifactory():
@@ -558,8 +573,13 @@ class GitReferenceResolver:
                         public_url, include_heads=include_heads, env=git_env
                     )
                     if listed is not None:
+                        if presented is not None:
+                            presented.append(None)
                         return ("ok", listed)
-                return ("ok", _run_remote(public_url, git_env))
+                output = _run_remote(public_url, git_env)
+                if presented is not None:
+                    presented.append(token)
+                return ("ok", output)
 
             org = repository_owner(repo_url_base)
             try:
@@ -941,12 +961,14 @@ class GitReferenceResolver:
                 return _token_identity(attempt[0])
             # No token: public github.com keeps its anonymous-first chain;
             # every other host lists with credential helpers suppressed.
-            return "anonymous-first" if public_first else "anonymous"
-        if dep_ref.is_azure_devops():
-            return "ado-chain"
+            return _ANONYMOUS_FIRST if public_first else "anonymous"
         if public_first:
-            return "anonymous-first"
+            return _ANONYMOUS_FIRST
         token = host._resolve_dep_token(dep_ref)
+        if dep_ref.is_azure_devops():
+            # The PAT -> bearer -> helper chain starts from the resolved
+            # credential: another starting credential is another chain.
+            return "ado-chain:" + (_token_identity(token) if token else "none")
         return _token_identity(token) if token else "git-helpers"
 
     def _memoized_listing(
@@ -954,39 +976,52 @@ class GitReferenceResolver:
         dep_ref: DependencyReference,
         attempt: tuple[str | None, object] | None,
     ) -> list[RemoteRef]:
-        """One listing per (repository, endpoint, credential identity) per run; successes only.
+        """One listing per (repository, endpoint, producing credential) per run; successes only.
 
         The memo is the command's invocation memo, shared by every downloader of
         the run (resolve, validation, install), or this resolver's own outside a
         command. The key holds the repository, its effective origin
-        (:func:`_listing_origin`) and the credential presented
-        (:meth:`_credential_identity`, a digest), so a credential-free listing
-        never answers an authenticated request and one token never answers
-        another. A failure is not kept, so a later genuine auth challenge can
-        still escalate.
+        (:func:`_listing_origin`) and the credential that PRODUCED the listing
+        (:meth:`_credential_identity`, a keyed digest), so a lookup hits only an
+        entry whose producer is what this request would present without any
+        new resolution. The public github.com anonymous-first chain is keyed by
+        what it actually sent: an anonymous answer is shared by every chain;
+        an answer obtained after an auth challenge is stored under the
+        escalated token's identity only and never answers an anonymous or
+        another token's request. An entry is never upgraded or overwritten. A
+        failure is not kept, so a later genuine auth challenge can still escalate.
         """
         from ..core.invocation_memo import invocation_memo
 
-        key = (
-            *_listing_origin(dep_ref, self._host._protocol_pref),
-            self._credential_identity(dep_ref, attempt),
-        )
+        origin = _listing_origin(dep_ref, self._host._protocol_pref)
+        identity = self._credential_identity(dep_ref, attempt)
+        chain = identity == _ANONYMOUS_FIRST
+        # A chain request can only be answered by a genuinely anonymous listing.
+        key = (*origin, "anonymous" if chain else identity)
         memo = invocation_memo(_LISTING_MEMO)
         listings = self._listings if memo is None else memo
         with self._listing_lock:
             # dict.setdefault is atomic, so resolvers sharing the run's memo
             # agree on one lock per key.
-            key_lock = listings.setdefault(("lock", key), threading.Lock())
+            key_lock = listings.setdefault(("lock", (*origin, identity)), threading.Lock())
         with key_lock:
             cached = listings.get(key)
             if cached is not None:
                 return cached
+            presented: list = []
+            kwargs = {"presented": presented} if chain else {}
             listed = (
-                self.list_remote_refs(dep_ref)
+                self.list_remote_refs(dep_ref, **kwargs)
                 if attempt is None
-                else self.list_remote_refs_reusing(dep_ref, attempt)
+                else self.list_remote_refs_reusing(dep_ref, attempt, **kwargs)
             )
-            listings[key] = listed
+            if chain:
+                if not presented:
+                    # The producing credential is unknown: keep nothing.
+                    return listed
+                producer = presented[-1]
+                key = (*origin, _token_identity(producer) if producer else "anonymous")
+            listings.setdefault(key, listed)
             return listed
 
     # -- resolve (clone-and-introspect) --------------------------------

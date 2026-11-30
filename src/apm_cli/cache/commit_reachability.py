@@ -495,15 +495,15 @@ def admit_pinned_commit(downloader, dep_ref, sha: str | None, resolved=None) -> 
     # which observes no Git destination: its commit is verified where Git fetches.
     # A tip this run's ref listing of the same origin named is fresh too, so one
     # run lists one origin once (#5552).
-    if not hex_name and (fresh_tip or _listed_this_run(downloader, dep_ref, commit)):
-        _record_tip(downloader, dep_ref, commit)
-        return
-    if not sha:
+    if not sha and not fresh_tip:
         # A commit this run cloned (no declared ref): list its origin once
         # through the run's listing memo, in place of admission's own listing,
         # so a file of the same repository resolved later lists nothing (#5552).
         # A commit replayed from the lockfile never lists here.
         _list_origin_once(downloader, dep_ref)
+    if not hex_name and (fresh_tip or _listed_this_run(downloader, dep_ref, commit)):
+        _record_tip(downloader, dep_ref, commit)
+        return
     _require_at_origin(downloader, dep_ref, commit.lower())
 
 

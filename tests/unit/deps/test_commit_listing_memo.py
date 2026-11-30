@@ -270,3 +270,117 @@ def test_a_replayed_commit_only_looks_at_the_runs_listing() -> None:
         assert downloader._refs.memoized_remote_refs(dep)
         assert listed_origin_commits(dep, downloader._protocol_pref) == {_SHA}
         assert ls_remote.call_count == 1
+
+
+# -- M1 (QL 19:20, regent): the memo keys the credential that PRODUCED a listing --
+_TOKEN_A = "ghp_" + "ListingOwnerA".ljust(36, "0")
+_TOKEN_B = "ghp_" + "ListingOwnerB".ljust(36, "0")
+_SHA_A = "a" * 40
+_SHA_B = "b" * 40
+_SHA_PUBLIC = "c" * 40
+_CHALLENGE = "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+
+
+def _sender(env: dict[str, str]) -> str | None:
+    """Which test token a git env presents (raw, Basic or bare base64), or None."""
+    import base64
+
+    joined = "\n".join(f"{k}={v}" for k, v in env.items())
+    for name, token in (("A", _TOKEN_A), ("B", _TOKEN_B)):
+        forms = {token, base64.b64encode(token.encode()).decode()}
+        forms.update(
+            base64.b64encode(f"{user}:{token}".encode()).decode()
+            for user in ("x-access-token", "oauth2", "")
+        )
+        if any(form in joined for form in forms):
+            return name
+    return None
+
+
+def _private_origin(public: bool = False):
+    """``git ls-remote`` double: each token sees its own refs; anonymous is challenged."""
+    seen: list[str | None] = []
+
+    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+        who = _sender(env)
+        seen.append(who)
+        if who is None:
+            if public:
+                return _listing(_SHA_PUBLIC)
+            return MagicMock(returncode=128, stdout="", stderr=_CHALLENGE)
+        return _listing(_SHA_A if who == "A" else _SHA_B)
+
+    return ls_remote, seen
+
+
+def _github_file() -> DependencyReference:
+    return DependencyReference(
+        repo_url="acme/private", virtual_path="prompts/p.prompt.md", is_virtual=True
+    )
+
+
+def _resolve_as(token: str | None) -> str | None:
+    downloader = GitHubPackageDownloader(auth_resolver=_resolver(token))
+    return downloader._resolve_commit_sha_for_ref(_github_file(), "main")
+
+
+@pytest.mark.parametrize(
+    ("second", "expected"),
+    ((None, None), (_TOKEN_B, _SHA_B)),
+    ids=("A-then-anonymous", "A-then-B"),
+)
+def test_a_challenged_listing_never_answers_another_credential(second, expected) -> None:
+    """A listing obtained with token A after a challenge serves only token A."""
+    ls_remote, seen = _private_origin()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        _http(return_value=_response(500)),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
+        invocation_scope(),
+    ):
+        assert _resolve_as(_TOKEN_A) == _SHA_A
+        first = list(seen)
+        assert _resolve_as(second) == expected
+
+    assert first == [None, "A"], first
+    later = seen[len(first) :]
+    # The second downloader ran its own chain: anonymous first, then its own token.
+    assert later[0] is None, seen
+    assert "A" not in later, seen
+
+
+def test_an_anonymous_entry_is_never_upgraded_by_a_token_listing() -> None:
+    """Anonymous, then token A, then anonymous: A lists under its own identity only."""
+    ls_remote, seen = _private_origin(public=True)
+    file = _github_file()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
+        invocation_scope(),
+    ):
+        anonymous = GitHubPackageDownloader(auth_resolver=_resolver(None))._refs
+        assert {r.commit_sha for r in anonymous.memoized_remote_refs(file)} == {_SHA_PUBLIC}
+        holder = GitHubPackageDownloader(auth_resolver=_resolver(_TOKEN_A))._refs
+        listed = holder._memoized_listing(file, (_TOKEN_A, None))
+        assert {r.commit_sha for r in listed} == {_SHA_A}
+        again = GitHubPackageDownloader(auth_resolver=_resolver(None))._refs
+        assert {r.commit_sha for r in again.memoized_remote_refs(file)} == {_SHA_PUBLIC}
+        repeat = GitHubPackageDownloader(auth_resolver=_resolver(_TOKEN_A))._refs
+        assert {r.commit_sha for r in repeat._memoized_listing(file, (_TOKEN_A, None))} == {_SHA_A}
+
+    assert seen == [None, "A"], seen
+
+
+def test_an_anonymous_answer_is_shared_by_every_anonymous_first_chain() -> None:
+    """A genuinely anonymous listing answers every chain, with or without a token: 1 listing."""
+    ls_remote, seen = _private_origin(public=True)
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        _http(return_value=_response(500)),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
+        invocation_scope(),
+    ):
+        assert _resolve_as(None) == _SHA_PUBLIC
+        assert _resolve_as(_TOKEN_A) == _SHA_PUBLIC
+
+    assert seen == [None], seen
