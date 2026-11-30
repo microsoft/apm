@@ -34,6 +34,8 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.lifecycle_smoke,
     pytest.mark.promise(
+        "P-LAW-lockfile.no_commitless_git_row",
+        "P-LAW-auth.throttle_never_unlocks_credential",
         "P-LAW-outcome.status_matches_state",
         "P-LAW-source.ref_cache_coherent",
         "P-LAW-auth.credentials_isolated",
@@ -53,6 +55,8 @@ THROTTLES = {
     "403-remaining-0": (403, {"X-RateLimit-Remaining": "0"}),
     "429": (429, {}),
 }
+# R1: a 403 whose only throttle evidence is its body (no rate-limit headers).
+BODY_ONLY_403 = b'{"message":"API rate limit exceeded for 127.0.0.1."}'
 RULE = "---\napplyTo: '**'\ndescription: csharp\n---\n# C# rules {}\n"
 
 
@@ -87,8 +91,8 @@ def _project(world, *, auth_first: bool = False) -> None:
         world.env.pop("APM_GITHUB_AUTH_FIRST", None)
 
 
-def _throttle(world, status: int, headers: dict[str, str]) -> None:
-    world.services.script(API_HOST, f"/repos/{SLUG}/commits", status, headers)
+def _throttle(world, status: int, headers: dict[str, str], body: bytes = b"") -> None:
+    world.services.script(API_HOST, f"/repos/{SLUG}/commits", status, headers, body)
 
 
 def _break_ls_remote(world) -> None:
@@ -174,6 +178,32 @@ def test_throttle_and_failed_ls_remote_fail_without_a_null_row(lifecycle_world, 
     assert after == before, "a failed command must leave the lockfile bytes unchanged"
     assert not _null_rows(world)
     assert world.services.proxy.hosts_receiving(TOKEN) == set()
+
+
+def test_body_only_throttle_sends_no_credential_and_locks_the_commit(lifecycle_world) -> None:
+    """R1: a body-only 403 is a throttle, never an auth challenge (#3185).
+
+    PROMISE: P-LAW-auth.throttle_never_unlocks_credential -- no credential is
+    resolved or sent because of a throttle, whatever its response shape; the
+    listing recovers the commit anonymously.
+    """
+    world = lifecycle_world
+    repo = _Repo(world)
+    _project(world)
+    _throttle(world, 403, {}, BODY_ONLY_403)
+
+    result = _install(world)
+
+    assert world.services.proxy.hosts_receiving(TOKEN) == set(), _out(result)
+    assert [
+        e
+        for e in world.services.egress_log()
+        if e["host"] == API_HOST and e["path"].startswith(f"/repos/{SLUG}/commits")
+    ], "the scripted body-only 403 was never requested"
+    assert result.returncode == 0, _out(result)
+    row = _row(world)
+    assert row is not None and row.get("resolved_commit") == repo.head, row
+    assert not _null_rows(world)
 
 
 def test_auth_first_presents_the_credential_to_the_api_only(lifecycle_world) -> None:

@@ -31,6 +31,7 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.lifecycle_smoke,
     pytest.mark.promise(
+        "P-LAW-lockfile.no_commitless_git_row",
         "P-LAW-outcome.status_matches_state",
         "P-LAW-source.ref_cache_coherent",
         "P-LAW-auth.credentials_isolated",
@@ -233,3 +234,35 @@ def test_enterprise_update_keeps_the_good_row_until_the_listing_recovers(
     assert (_row(world) or {}).get("resolved_commit") == repo.head
     assert not _null_rows(world)
     _token_hosts_ok(world, alias)
+
+
+def test_ghe_cloud_install_calls_the_api_subdomain_and_scopes_the_token(lifecycle_world) -> None:
+    """An unthrottled GHE.com install resolves through ``api.<subdomain>.ghe.com`` (#5575).
+
+    PROMISE: P-LAW-auth.credentials_isolated / P-OWN-host-credential-resolution --
+    the credentialed REST call goes to the documented GHE.com API host, never to
+    ``<subdomain>.ghe.com/api/v3``, and the token reaches only the tenant hosts.
+    """
+    world = lifecycle_world
+    repo = _Repo(world)
+    _project(world, "ghe")
+
+    result = _install(world)
+
+    git_host, api_host, prefix = HOSTS["ghe"]
+    egress = world.services.egress_log()
+    assert not [e for e in egress if e["host"] == git_host and e["path"].startswith("/api/")], [
+        (e["host"], e["path"], e["status"]) for e in egress
+    ]
+    assert [e for e in egress if e["host"] == api_host and e["path"].startswith(prefix)], [
+        (e["host"], e["path"], e["status"]) for e in egress
+    ]
+    assert result.returncode == 0, _out(result)
+    row = _row(world)
+    assert row is not None and row.get("resolved_commit") == repo.head, row
+    assert not _null_rows(world)
+    assert world.services.proxy.hosts_receiving(TOKEN) <= {git_host, api_host}
+    lock = (world.project / "apm.lock.yaml").read_bytes()
+    again = _install(world)
+    assert again.returncode == 0, _out(again)
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock

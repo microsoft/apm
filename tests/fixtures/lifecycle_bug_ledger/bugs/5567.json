@@ -9,7 +9,8 @@
   "properties": [
     "outcome.status_matches_state",
     "source.ref_cache_coherent",
-    "auth.credentials_isolated"
+    "auth.credentials_isolated",
+    "lockfile.no_commitless_git_row"
   ],
   "regression_tests": [
     "tests/lifecycle/scenarios/test_throttled_ref_resolution_enterprise.py::test_enterprise_throttle_locks_the_commit_through_ls_remote",

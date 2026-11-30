@@ -10,12 +10,15 @@
   "properties": [
     "outcome.status_matches_state",
     "source.ref_cache_coherent",
-    "auth.credentials_isolated"
+    "auth.credentials_isolated",
+    "lockfile.no_commitless_git_row",
+    "auth.throttle_never_unlocks_credential"
   ],
   "regression_tests": [
     "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_throttled_unpinned_file_locks_the_served_commit",
     "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_throttle_and_failed_ls_remote_fail_without_a_null_row",
     "tests/unit/deps/test_commit_resolution_throttle_fallback.py::test_body_only_throttle_never_unlocks_a_credential",
-    "tests/unit/install/test_lockfile_commit_guard.py::test_refuses_a_null_row_for_a_throttled_repository"
+    "tests/unit/install/test_lockfile_commit_guard.py::test_refuses_a_null_row_for_a_throttled_repository",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_body_only_throttle_sends_no_credential_and_locks_the_commit"
   ]
 }
