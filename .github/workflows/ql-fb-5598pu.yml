@@ -1,0 +1,53 @@
+name: QL fail-before
+
+# QL VF2 per-use strict_user_links mutants, #5598 d3eb9968d019 x #5601 ed3b54fa (never merged).
+on:
+  push:
+    branches: ['ql-fb/**']
+permissions:
+  contents: read
+jobs:
+  run:
+    name: QL ${{ matrix.v }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [control, mut-L675]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - run: uv sync --frozen --extra dev
+      - name: Probe
+        env:
+          V: ${{ matrix.v }}
+          APM_E2E_TESTS: "1"
+        run: |
+          export APM_BINARY_PATH="$GITHUB_WORKSPACE/.venv/bin/apm"
+          python - "$V" <<'PY'
+          import pathlib,re,sys
+          v=sys.argv[1]
+          if v.startswith("mut-L"):
+              n=int(v[5:]); p=pathlib.Path("src/apm_cli/utils/file_ops.py"); lines=p.read_text().splitlines(keepends=True)
+              s=lines[n-1]
+              if s.strip().startswith("@strict_user_links"): lines[n-1]=""
+              else:
+                  m=re.match(r"(\s*)(\w+) = strict_user_links\((\w+)\)\s*$", s); assert m and m.group(2)==m.group(3), s
+                  lines[n-1]=""
+              p.write_text("".join(lines))
+          PY
+          git diff --stat
+          set +e
+          uv run --frozen --no-sync python -m pytest -p no:cacheprovider -q -rfEx -n 4 --dist loadgroup \
+            tests/unit/utils/test_user_link_policy.py tests/unit/test_file_ops.py \
+            "tests/lifecycle/scenarios/test_platform.py" 2>&1 | tee out.txt
+          echo "pytest exit ${PIPESTATUS[0]}"
+          exit 0
