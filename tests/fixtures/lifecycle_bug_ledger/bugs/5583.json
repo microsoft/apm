@@ -10,6 +10,7 @@
   ],
   "regression_tests": [
     "tests/lifecycle/scenarios/test_unpinned_file_content_identity.py::test_unpinned_file_bytes_match_the_locked_commit_when_the_branch_moves",
+    "tests/lifecycle/scenarios/test_unpinned_file_content_identity.py::test_branch_moving_after_ls_remote_resolution_installs_the_locked_commit",
     "tests/lifecycle/scenarios/test_unpinned_file_content_identity.py::test_every_host_installs_the_locked_commit_when_the_branch_moves",
     "tests/lifecycle/scenarios/test_unpinned_file_content_identity.py::test_pinned_file_control_installs_its_pinned_commit",
     "tests/unit/deps/test_github_downloader_single_file_sha.py::TestFetchAtResolvedCommitOnEveryHost::test_fetch_ref_is_the_locked_commit",

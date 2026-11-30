@@ -106,7 +106,7 @@ def _resolves(request, *, commits: bool) -> bool:
 
 def _advance_on_first_fetch(
     world, repo: _Repo, hosts=_CONTENT_HOSTS, *, api_throttled: bool = False
-) -> None:
+) -> list[str]:
     """Move the branch to B right after the commit is resolved, then serve the request.
 
     The resolution is the commits-API answer, or the ref listing when the API
@@ -115,16 +115,20 @@ def _advance_on_first_fetch(
     """
     seen: list[str] = []
     moved: list[str] = []
+    events: list[str] = []
 
     def advance_then_pass(request) -> bool:
         if seen and not moved:
             moved.append(repo.advance())
+            events.append(f"moved:{request.host}{unquote(request.path)}")
         if _resolves(request, commits=not api_throttled):
             seen.append(request.host)
+            events.append(f"resolved:{request.host}")
         return False
 
     for host in hosts:
         world.services.script(host, "/", 200, when=advance_then_pass)
+    return events
 
 
 def _project(world, dep) -> None:
@@ -239,3 +243,33 @@ def _ssh_via_https(world) -> None:
     world.env["GIT_CONFIG_COUNT"] = str(count + 1)
     world.env[f"GIT_CONFIG_KEY_{count}"] = f"url.https://{GITLAB}/{SLUG}.git.insteadOf"
     world.env[f"GIT_CONFIG_VALUE_{count}"] = f"git@{GITLAB}:{SLUG}.git"
+
+
+def test_branch_moving_after_ls_remote_resolution_installs_the_locked_commit(
+    lifecycle_world,
+) -> None:
+    """QL X3 oracle: the commits API is throttled, the listing resolves A, and only then
+    (before the content fetch) the branch moves to B. The lock records A and the
+    installed bytes are A's blob, never B's."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    _project(world, f"{SLUG}/{FILE}")
+    world.services.script(API_HOST, f"/repos/{SLUG}/commits", 429)
+    events = _advance_on_first_fetch(
+        world, repo, (*_CONTENT_HOSTS, GITHUB_HOST), api_throttled=True
+    )
+
+    result = driver.run(world, "install --target copilot")
+
+    assert result.returncode == 0, _out(result)
+    resolved = [i for i, event in enumerate(events) if event.startswith("resolved:")]
+    moved = [i for i, event in enumerate(events) if event.startswith("moved:")]
+    assert resolved and moved and resolved[0] < moved[0], events
+    assert repo.head != repo.first, events
+    blob_b = subprocess.run(
+        ["git", "--git-dir", str(repo.repository.origin), "show", f"{repo.head}:{FILE}"],
+        capture_output=True,
+        check=True,
+    ).stdout
+    assert (world.project / DEPLOYED).read_bytes() != blob_b
+    _assert_content_matches_lock(world, repo)
