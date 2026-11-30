@@ -73,6 +73,17 @@ def user_link_target(json_path: Path, root: Path | None) -> Path:
         return json_path
 
 
+def cleanup_config_target(json_path: Path, root: Path | None) -> tuple[Path, Path | None]:
+    """The file cleanup rewrites and the root an emptied file may be deleted under.
+
+    A user-scope link is followed to its target, which is rewritten in place
+    and never deleted: removing it would leave the user's link dangling
+    (#5541). So a followed link yields no deletion root.
+    """
+    target = user_link_target(json_path, root)
+    return target, (root if target == json_path else None)
+
+
 def read_cleanup_hook_configs(
     json_path: Path, sidecar_path: Path | None, root: Path | None
 ) -> tuple[dict[str, Any], dict[str, Any]]:
