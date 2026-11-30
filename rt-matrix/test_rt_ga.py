@@ -682,14 +682,18 @@ SAME_HOST = {
 }
 
 
+@pytest.mark.parametrize("access", ["public", "private"])
 @pytest.mark.parametrize("kind", ["file", "package"])
 @pytest.mark.parametrize("status", ["301", "302", "307"])
 @pytest.mark.parametrize("host_key", list(SAME_HOST))
-def test_GA_same_host_redirect_on_listing(tmp_path, host_key, status, kind):
+def test_GA_same_host_redirect_on_listing(tmp_path, host_key, status, kind, access):
     """API throttled (or no API) and the git listing answers a SAME-HOST 3xx (a renamed repository).
     D1: exit 0 with resolved_commit, or non-zero with no lock change; never a row without resolved_commit."""
     repo, https, kw, env = SAME_HOST[host_key]
-    s = Scenario(tmp_path, [Repo(repo, FILES)])
+    env = dict(env)
+    if access == "private":  # AUD 20:1x: the private repo + token variant (git needs the credential)
+        env.update({"GITLAB_APM_PAT": ENV_TOKEN, "ADO_APM_PAT": ENV_TOKEN})
+    s = Scenario(tmp_path, [Repo(repo, FILES, private=(access == "private"))])
     if host_key == "generic":
         url = "https://git.example.com/gx/rules.git"
         dep = {"git": url, "path": "instructions/x.instructions.md"} if kind == "file" else {"git": url}
@@ -700,10 +704,10 @@ def test_GA_same_host_redirect_on_listing(tmp_path, host_key, status, kind):
     if host_key == "ado":
         extra["remote_aliases"] = {"adoorg/proj/_git/rules": repo}
     res = s.run(INSTALL, tokens=True, auth_ok=False, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, env_extra=env,
-                git_fault={repo: status + "same"}, **extra)
+                git_fault={repo: status + "same"}, server_password=ENV_TOKEN, **extra)
     rows = [r for r in res.rows() if r.get("repo_url")]
     hits = [h for h in getattr(res, "status_hits", [])]
-    print("EVIDENCE " + json.dumps({"cell": f"GAsamehost-{host_key}-{status}-{kind}", "exit": res.rc,
+    print("EVIDENCE " + json.dumps({"cell": f"GAsamehost-{host_key}-{status}-{kind}-{access}", "exit": res.rc,
           "redirects": len(hits), "proxied": len(getattr(res, "proxy_hits", [])),
           "rows": [(r.get("virtual_path"), r.get("resolved_commit")) for r in rows]}))
     if not hits:

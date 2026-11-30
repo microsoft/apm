@@ -545,7 +545,10 @@ def flush_evidence() -> list[str]:
             line["rule1_causal"] = "PASS"
         print("EVIDENCE " + json.dumps(line))
         # Gate reading: RULE1=causal (default, pending the regent) or literal; both are printed per run.
-        for m in (lit if os.environ.get("RULE1", "causal") == "literal" else cau):
+        gate = lit if os.environ.get("RULE1", "causal") == "literal" else cau
+        if line.get("rule1_causal") == "PENDING":  # resolutions without a paired control: reported, not gated
+            gate = [m for m in gate if "resolutions" not in m]
+        for m in gate:
             violations.append(f"{line['cell']}: {m}")
     THROTTLE_VIOLATIONS.extend(violations)
     return violations
