@@ -1,0 +1,20 @@
+{
+  "issue": 5544,
+  "fixed_in": "Unreleased",
+  "summary": "Installing a local package whose source is read-only copied its read-only modes into apm_modules and then failed with a TypeError from the read-only retry, hiding the permission error and leaving a copy nobody could remove; the copy is now writable and a real failure names the path.",
+  "failure_modes": [
+    "outcome",
+    "portability",
+    "transaction"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_platform.py::test_read_only_local_source_installs_reinstalls_and_uninstalls",
+    "tests/unit/install/test_resolution_staging_relocate.py::test_rollback_after_a_failure_removes_a_read_only_published_copy",
+    "tests/unit/test_file_ops.py::TestReadOnlyTreeRemoval::test_an_entry_it_cannot_remove_raises_an_oserror_naming_it",
+    "tests/unit/test_file_ops.py::TestReadOnlyTreeRemoval::test_an_unreadable_directory_is_removed_without_a_type_error"
+  ]
+}
