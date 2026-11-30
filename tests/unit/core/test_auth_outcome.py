@@ -372,3 +372,41 @@ def test_catalog_html_page_after_redirect_is_a_sign_in() -> None:
     assert classify_auth_outcome(host_kind=CATALOG_HOST_KIND, response=redirected).is_auth_failure
     assert not classify_auth_outcome(host_kind=CATALOG_HOST_KIND, response=direct).is_auth_failure
     assert not classify_auth_outcome(host_kind="generic", response=redirected).is_auth_failure
+
+
+class _ThrottleProbeError(Exception):
+    def __init__(self, response: SimpleNamespace) -> None:
+        self.response = response
+        super().__init__(f"HTTP {response.status_code}")
+
+
+@pytest.mark.parametrize(
+    ("body", "headers", "expected"),
+    (
+        ("You have exceeded a secondary rate limit.", {}, "THROTTLED"),
+        ("", {"X-RateLimit-Remaining": "0"}, "THROTTLED"),
+        ('{"message":"Resource not accessible by integration"}', {}, "AUTH_REQUIRED"),
+        ('{"message":"Bad credentials"}', {}, "AUTH_REQUIRED"),
+        (
+            "Resource protected by organization SAML enforcement. You must grant your "
+            "Personal Access token access to this organization.",
+            {},
+            "AUTH_REQUIRED",
+        ),
+        ("Rate this repository", {}, "AUTH_REQUIRED"),
+    ),
+    ids=("secondary", "remaining-0", "integration", "bad-credentials", "saml", "rate-word"),
+)
+def test_github_403_is_a_throttle_only_on_documented_signals(
+    body: str, headers: dict[str, str], expected: str
+) -> None:
+    """#5552 mutation partner: a non-throttle 403 still escalates exactly as before."""
+    from apm_cli.core.auth_outcome import AuthOutcomeKind, classify_auth_outcome
+
+    response = SimpleNamespace(status_code=403, headers=headers, text=body)
+    outcome = classify_auth_outcome(
+        host_kind="github",
+        public_github_anonymous=True,
+        error=_ThrottleProbeError(response),
+    )
+    assert outcome.kind is AuthOutcomeKind[expected]

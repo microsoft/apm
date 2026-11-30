@@ -1117,7 +1117,8 @@ class InstructionIntegrator(BaseIntegrator):
         ``trigger: glob`` plus ONE double-quoted, comma-separated ``globs``
         string (Antigravity rejects a YAML sequence). Each segment is
         re-escaped before joining to preserve APM's literal-comma and
-        backslash boundaries. Instructions without ``applyTo`` become
+        backslash boundaries. Instructions without ``applyTo``, or whose
+        ``applyTo`` is exactly ``**`` or ``**/*``, become
         ``trigger: always_on`` rules, since Antigravity discards rule files
         lacking a valid ``trigger``.
 
@@ -1127,6 +1128,9 @@ class InstructionIntegrator(BaseIntegrator):
         apply_to = normalize_apply_to(metadata.get("applyTo"), default="")
         safe_apply_to = apply_to.replace("\n", " ").replace("\r", " ").strip()
         globs = parse_apply_to(safe_apply_to)
+        # A pattern matching every path is an always-on rule, not a glob rule (#5551).
+        if _is_universal_glob(globs) or globs == ["**/*"]:
+            globs = []
 
         parts = ["---"]
         if globs:

@@ -300,19 +300,11 @@ def _directory_exists_at_ref(
     encoded_path = quote(path, safe="/")
     encoded_ref = quote(ref, safe="")
 
-    host_lc = host.lower()
-    if host_lc == "github.com":
-        api_url = (
-            f"https://api.github.com/repos/{owner}/{repo}/contents/{encoded_path}?ref={encoded_ref}"
-        )
-    elif host_lc.endswith(".ghe.com"):
-        api_url = (
-            f"https://api.{host}/repos/{owner}/{repo}/contents/{encoded_path}?ref={encoded_ref}"
-        )
-    else:
-        api_url = (
-            f"https://{host}/api/v3/repos/{owner}/{repo}/contents/{encoded_path}?ref={encoded_ref}"
-        )
+    from ..core.host_providers import github_api_base
+
+    api_url = (
+        f"{github_api_base(host)}/repos/{owner}/{repo}/contents/{encoded_path}?ref={encoded_ref}"
+    )
 
     def _request(token: str | None, _git_env: dict[str, str]) -> bool:
         headers: dict[str, str] = {"Accept": "application/vnd.github+json"}
@@ -325,7 +317,7 @@ def _directory_exists_at_ref(
             timeout=30,
             retry_throttles=False,
         )
-        raise_for_github_throttle(response, host)
+        raise_for_github_throttle(response, host, read_body=True)
         if response.status_code == 200:
             try:
                 entries = response.json()
