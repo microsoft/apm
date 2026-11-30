@@ -360,18 +360,29 @@ def test_canonical_dependency_key_rewrites_only_the_host_segment(key: str, canon
 
 
 @pytest.mark.parametrize(
-    "github_url", ["https://github.com:443", "https://github.com/prefix", "HTTPS://GitHub.com./"]
+    ("github_url", "public"),
+    [
+        ("https://github.com:443", True),
+        ("https://github.com/prefix", True),
+        ("HTTPS://GitHub.com./", True),
+        ("github.com", True),
+        ("https://www.github.com", True),
+        ("https://api.github.com", True),
+        ("https://github.com.evil.test", False),
+        ("https://notgithub.com", False),
+        ("https://ghes.example.com", False),
+    ],
 )
-def test_no_direct_mode_blocks_every_public_github_alias(github_url: str) -> None:
-    """Copilot review: an alias that routes to api.github.com is public for the no-direct gate."""
+def test_no_direct_mode_blocks_every_public_github_alias(github_url: str, public: bool) -> None:
+    """Every alias that reaches public GitHub is blocked in no-direct mode; lookalikes are not."""
     from apm_cli.bootstrap_mirror import (
         installer_public_download_blocked,
         release_metadata_public_lookup_blocked,
     )
 
     with patch.dict(os.environ, {"APM_NO_DIRECT_FALLBACK": "1"}, clear=True):
-        assert release_metadata_public_lookup_blocked(github_url)
-        assert installer_public_download_blocked(github_url)
+        assert release_metadata_public_lookup_blocked(github_url) is public
+        assert installer_public_download_blocked(github_url) is public
 
 
 def test_self_update_installer_receives_the_normalised_github_url() -> None:

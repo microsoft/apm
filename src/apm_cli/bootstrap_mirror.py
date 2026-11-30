@@ -70,19 +70,26 @@ def get_pypi_index_url() -> str | None:
 
 
 def is_public_github_url(github_url: str | None) -> bool:
-    """Return True when the configured GitHub URL names the public host (#5592).
+    """Return True when the configured GitHub URL reaches public GitHub (#5592).
 
-    Compares the normalised hostname, as release routing does: any port or path
-    on github.com still reaches api.github.com.
+    Classifies the hostname of the URL release routing contacts (a schemeless
+    value is ``https://``): github.com, any ``*.github.com`` host and the
+    ``githubusercontent.com`` hosts are public, whatever the port or path.
     """
     from urllib.parse import urlsplit
 
     from apm_cli.core.host_providers import normalize_github_url
 
+    text = (github_url or "").strip()
+    if text and "://" not in text:
+        text = f"https://{text}"
     try:
-        return urlsplit(normalize_github_url(github_url)).hostname == "github.com"
+        host = urlsplit(normalize_github_url(text)).hostname or ""
     except ValueError:
         return False
+    return host in {"github.com", "githubusercontent.com"} or host.endswith(
+        (".github.com", ".githubusercontent.com")
+    )
 
 
 def release_metadata_public_lookup_blocked(github_url: str | None = None) -> bool:
