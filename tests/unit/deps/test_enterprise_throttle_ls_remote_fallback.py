@@ -34,6 +34,25 @@ pytestmark = [
 
 _SHA = "0123456789abcdef0123456789abcdef01234567"
 _SECRET = "ghp_" + "Enterprise5567Sentinel".ljust(36, "0")
+
+
+def _carries_credential(env: dict[str, str]) -> bool:
+    """The token in any form git could send: raw, base64 Basic, or any Authorization header."""
+    import base64
+
+    joined = "\n".join(f"{k}={v}" for k, v in env.items())
+    encoded = {
+        base64.b64encode(f"{user}:{_SECRET}".encode()).decode()
+        for user in ("x-access-token", "oauth2", "")
+    }
+    encoded.add(base64.b64encode(_SECRET.encode()).decode())
+    return (
+        _SECRET in joined
+        or any(token in joined for token in encoded)
+        or "authorization" in joined.lower()
+    )
+
+
 _THROTTLES = {
     "403-remaining-0": (403, {"X-RateLimit-Remaining": "0"}, b""),
     "429": (429, {}, b""),
@@ -175,6 +194,8 @@ def test_enterprise_throttle_resolves_the_commit_through_ls_remote(name, throttl
     for url, env in calls:
         assert urlparse(url).hostname == _HOSTS[name][0]
         assert env.items() >= expected_env.items(), "the listing env is the REST attempt's"
+    # Positive control for the credential oracle: the same-host listing carries it.
+    assert all(_carries_credential(env) for _url, env in calls)
 
 
 @pytest.mark.parametrize(("name", "throttle"), _CELLS)
@@ -230,7 +251,7 @@ def test_https_insteadof_to_another_origin_never_carries_the_token() -> None:
     assert "acme/widgets" in str(error)
     assert all(urlparse(url).hostname != "mirror.example" for url, _env in calls)
     assert all(
-        _SECRET not in "".join(env.values())
+        not _carries_credential(env)
         for url, env in calls
         if urlparse(url).hostname != "acme.ghe.com"
     )
@@ -252,7 +273,7 @@ def test_ssh_insteadof_clears_the_token_and_resolves_nothing() -> None:
     result, _ = _run("ghe-cloud", _THROTTLES["429"], ls_remote, extra_env=rewrite)
 
     assert result == _SHA
-    assert envs and all(_SECRET not in "".join(env.values()) for env in envs)
+    assert envs and not any(_carries_credential(env) for env in envs)
 
 
 @pytest.mark.parametrize(
@@ -309,6 +330,6 @@ def test_github_auth_first_https_insteadof_to_another_origin_never_carries_the_t
             downloader._resolve_commit_sha_for_ref(dep, "main")
 
     assert all(urlparse(url).hostname != "mirror.example" for url, _env in calls)
-    assert all(_SECRET not in "".join(e.values()) for url, e in calls if "mirror" in url)
+    assert not any(_carries_credential(e) for url, e in calls if "mirror" in url)
     manager.resolve_credential_from_gh_cli.assert_not_called()
     manager.resolve_credential_from_git.assert_not_called()
