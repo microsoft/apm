@@ -52,6 +52,23 @@ def _rt_send(self, request, **kwargs):
     mode = "n/a"
     if host in cfg.get("api_v3_hosts", []) and segs[:2] == ["api", "v3"]:
         segs = segs[2:]
+    if host in cfg.get("gitlab_hosts", []) and segs[:3] == ["api", "v4", "projects"] and len(segs) >= 6:
+        from urllib.parse import unquote as _rtunq
+        key = _rtunq(segs[3]); bare = cfg["bare"].get(key)
+        gmode = cfg.get("gitlab_mode", "ok"); mode = "gitlab-" + gmode
+        if bare and segs[4:6] == ["repository", "commits"] and len(segs) >= 7:
+            if gmode == "500":
+                resp.status_code = 500; resp._content = b'{"message":"500 Internal Server Error"}'
+            else:
+                rc, out = _rt_git(bare, "rev-parse", _rtunq(segs[6]) + "^{commit}")
+                if rc == 0:
+                    resp.status_code = 200; resp._content = _rtjson.dumps({"id": out.decode().strip()}).encode()
+        elif bare and segs[4:6] == ["repository", "files"] and len(segs) >= 8 and segs[-1] == "raw":
+            ref = _rtqs(p.query).get("ref", ["HEAD"])[0]
+            rc, out = _rt_git(bare, "show", ref + ":" + _rtunq(segs[6]))
+            if rc == 0:
+                resp.status_code = 200; resp._content = out
+        segs = []
     if host == "raw.githubusercontent.com" and len(segs) >= 4:
         key = segs[0] + "/" + segs[1]; ref = segs[2]; path = "/".join(segs[3:])
         bare = cfg["bare"].get(key)
@@ -66,6 +83,8 @@ def _rt_send(self, request, **kwargs):
         bare = cfg["bare"].get(key)
         mode = cfg["modes"].get(key, cfg.get("default_mode", "ok"))
         kind = segs[3] if len(segs) > 3 else ""
+        if cfg.get("port_modes", {}).get(str(p.port)):
+            mode = cfg["port_modes"][str(p.port)]
         if cfg.get("path_modes", {}).get(kind):
             mode = cfg["path_modes"][kind]
         if auth and cfg.get("auth_ok", True):
@@ -244,7 +263,8 @@ class Scenario:
             tokens: bool = False, env_extra: dict | None = None, auth_ok: bool = True,
             raw_mode: str = "ok", timeout: int = 240, path_modes: dict | None = None,
             api_v3_hosts: tuple = (), insteadof_to_server: tuple = (),
-            git_hosts: tuple = ("github.com",)) -> Result:
+            git_hosts: tuple = ("github.com",), gitlab_hosts: tuple = (), gitlab_mode: str = "ok",
+            port_modes: dict | None = None) -> Result:
         mapped = {r.name: r for r in self.repos if r.mapped}
         private = tuple(self.objs[r.name] for r in self.repos if r.private)
         fac = LocalGitHttpServerFactory(self.iso.repository_root, real_git=Path(self.git), env=self.base_env)
@@ -270,6 +290,8 @@ class Scenario:
                 "raw_mode": raw_mode,
                 "path_modes": path_modes or {},
                 "api_v3_hosts": list(api_v3_hosts),
+                "gitlab_hosts": list(gitlab_hosts), "gitlab_mode": gitlab_mode,
+                "port_modes": port_modes or {},
             }
             env = {
                 **shim.environment,

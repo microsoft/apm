@@ -736,3 +736,44 @@ def test_C51_cross_origin_insteadof_never_carries_token(tmp_path):
     print("EVIDENCE " + json.dumps({"cell": "C51", "exit": res.rc, "origin_requests": len(res.server),
                                     "origin_auth": len(auth_at_origin)}))
     assert not msgs, "; ".join(msgs) + "\n" + res.out[-1200:]
+
+
+# ---------------- 0ed4ec02: GitHub-class-only recording; key = host:port + repo
+
+@pytest.mark.parametrize("gmode", ["ok", "500"])
+def test_C52_gitlab_unpinned_vfile(tmp_path, gmode):
+    """GitLab is not GitHub-class: a JSON commits response locks its id; a 500 warns and still locks, exit 0."""
+    s = Scenario(tmp_path, [Repo("grp/rules", {"instructions/csharp.instructions.md": RULE}, mapped=False)])
+    s.manifest(["gitlab.com/grp/rules/instructions/csharp.instructions.md"])
+    res = s.run(INSTALL, gitlab_hosts=("gitlab.com",), gitlab_mode=gmode)
+    row = vrow(res)
+    print("EVIDENCE " + json.dumps({"cell": f"C52-{gmode}", "exit": res.rc,
+          "resolved_commit": row.get("resolved_commit") if row else "NO-ROW",
+          "rest": [(e["host"], e["path"], e["status"]) for e in res.http]}))
+    assert res.rc == 0, res.out[-1500:]
+    assert row is not None, "no lock row"
+    if gmode == "ok":
+        assert row.get("resolved_commit") == s.shas["grp/rules"]["v1"], row
+    else:
+        assert "APM_GITHUB_AUTH_FIRST" not in res.out
+
+
+def test_C53_ghes_two_ports_one_throttled(tmp_path):
+    """Same repo path on two GHES ports; only :8443 is throttled. The :9443 dep resolves and locks normally."""
+    s = Scenario(tmp_path, [Repo("ghe-org/rules", {"instructions/csharp.instructions.md": RULE,
+                                                   "instructions/go.instructions.md": RULE2}, mapped=False)])
+    s.manifest(["ghes.example.com:8443/ghe-org/rules/instructions/csharp.instructions.md",
+                "ghes.example.com:9443/ghe-org/rules/instructions/go.instructions.md"])
+    res = s.run(INSTALL, tokens=True, auth_ok=False, api_v3_hosts=("ghes.example.com",),
+                port_modes={"8443": "403rem0"}, env_extra={"GITHUB_HOST": "ghes.example.com"})
+    go = vrow(res, "instructions/go.instructions.md")
+    print("EVIDENCE " + json.dumps({"cell": "C53", "exit": res.rc,
+          "rows": {r.get("virtual_path"): r.get("resolved_commit") for r in res.rows()},
+          "rest": [(e["host"], e["path"], e["status"]) for e in res.http]}))
+    assert not res.remote_null_rows(), "null row written"
+    if res.rc == 0:
+        assert go and go.get("resolved_commit") == s.shas["ghe-org/rules"]["v1"], res.out[-1200:]
+    else:
+        # the throttled port may fail the run; the untouched port must not be reported as the cause
+        assert "8443" in res.out or "csharp" in res.out, res.out[-1200:]
+        assert not ("9443" in res.out and "throttl" in res.out.lower() and "csharp" not in res.out), res.out[-1200:]

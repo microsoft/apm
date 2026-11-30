@@ -119,6 +119,8 @@ def test_G04_github_com_unchanged(tmp_path):
 @pytest.mark.parametrize("env", [
     {"GITHUB_HOST": "acme.ghe.com"},
     {"GITHUB_HOST": "https://acme.ghe.com"},
+    {"GITHUB_HOST": "https://acme.ghe.com/"},
+    {"GITHUB_HOST": "HTTPS://acme.ghe.com"},
     {"GITHUB_HOST": "acme.ghe.com", "GH_ENTERPRISE_TOKEN": ENV_TOKEN},
     {"GH_HOST": "acme.ghe.com"},
 ])
@@ -129,7 +131,9 @@ def test_G05_enterprise_env_paths_follow_rule(tmp_path, env):
         "acme.ghe.com/ghe-org/rules/instructions/csharp.instructions.md"
     s.manifest([dep])
     res = s.run(INSTALL, tokens=True, api_v3_hosts=SERVE, env_extra=env)
-    msgs = routing_msgs(res, {"api.acme.ghe.com"}, require_any=False)
+    msgs = routing_msgs(res, {"api.acme.ghe.com"}, require_any=True)  # R50: scheme forms must reach the API
+    if any("https:" in e["host"] or e["host"].startswith("https") for e in res.http):
+        msgs.append("double-scheme host")
     assert not msgs, "; ".join(msgs) + detail(res)
 
 
