@@ -68,6 +68,9 @@ def user_link_policy_active() -> bool:
 
 def _owner_uid(path: str, *, follow: bool) -> int:
     """The uid owning *path*; ``APM_TEST_FOREIGN_OWNED`` fakes a foreign owner in tests."""
+    # TEST-ONLY seam (QL R117): it can only make a path look foreign, so a set
+    # variable fails safe (more refusals, never fewer). A real chown cell runs
+    # on Linux CI (test_user_scope_install_refuses_a_target_chowned_to_nobody).
     faked = os.environ.get("APM_TEST_FOREIGN_OWNED")
     if faked and any(
         path == root or path.startswith(root.rstrip(os.sep) + os.sep)
