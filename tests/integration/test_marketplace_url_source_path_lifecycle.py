@@ -95,7 +95,8 @@ def _install(world: MarketplacePackWorld, name: str, catalog: str, plugin: str, 
     world.apm(
         project, "marketplace", "add", remote_url("market"), "--name", "mk", "--path", catalog
     )
-    world.apm(project, "install", f"{plugin}@mk", "--no-policy", **kw)
+    # Default policy discovery: admission runs under the policy a user gets.
+    world.apm(project, "install", f"{plugin}@mk", **kw)
     return project
 
 
@@ -134,9 +135,9 @@ def test_copilot_url_source_installs_only_its_subdirectory(
         assert row["resolved_commit"] == sha, row
     # I3: a frozen reinstall is byte-stable and audit --ci is clean.
     settled = LifecycleStateSnapshot.capture(copilot, targets=("copilot",))
-    world.apm(copilot, "install", "--frozen", "--no-policy")
+    world.apm(copilot, "install", "--frozen")
     assert LifecycleStateSnapshot.capture(copilot, targets=("copilot",)) == settled
-    audit = world.apm(copilot, "audit", "--ci", "--no-policy")
+    audit = world.apm(copilot, "audit", "--ci")
     assert audit.returncode == 0, output(audit)
     assert _deployed(copilot) == _deployed(claude)
     assert len(_deployed(copilot)) == len(_TOOL), sorted(_deployed(copilot))
@@ -165,7 +166,7 @@ def test_copilot_url_source_with_an_escaping_path_is_refused(
     )
     before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
 
-    result = world.apm(project, "install", "tool@mk", "--no-policy", expect=None)
+    result = world.apm(project, "install", "tool@mk", expect=None)
 
     assert result.returncode == 1, output(result)
     assert "url source path" in output(result), output(result)
