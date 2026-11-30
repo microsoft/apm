@@ -22,6 +22,7 @@ from apm_cli.core.token_manager import GitHubTokenManager
 from apm_cli.deps.github_downloader import GitHubPackageDownloader
 from apm_cli.deps.github_rate_limit import CommitResolutionThrottledError, GitHubThrottleError
 from apm_cli.models.apm_package import DependencyReference
+from apm_cli.utils.git_credential_origin import GitCredentialOriginError
 
 pytestmark = [
     pytest.mark.component,
@@ -1586,8 +1587,9 @@ def test_cross_host_listing_refusal_reaches_the_user_in_full() -> None:
     ):
         GitHubPackageDownloader(auth_resolver=resolver)._resolve_commit_sha_for_ref(_dep(), "main")
 
-    assert (
-        f"[x] github.com redirected to {other}; credentials are not sent across hosts. "
-        "Pin the dependency to the repository's final URL."
-    ) in str(error.value)
+    line = (
+        f"[x] github.com redirected to {other}; not following with credentials. Pin the final URL."
+    )
+    assert line in str(error.value)
+    assert isinstance(error.value.__cause__, GitCredentialOriginError)
     assert _SECRET not in str(error.value)

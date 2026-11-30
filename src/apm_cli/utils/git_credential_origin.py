@@ -173,21 +173,19 @@ class GitCredentialOriginError(RuntimeError):
 def _refusal(remote_url: str, target: str) -> str:
     return (
         f"[x] {_host_label(remote_url)} redirected to {_host_label(target)}; "
-        "credentials are not sent across hosts. Pin the dependency to the "
-        "repository's final URL."
+        "not following with credentials. Pin the final URL."
     )
 
 
 _REFUSAL_RE = re.compile(
-    r"\[x\] \S+ redirected to \S+; credentials are not sent across hosts\. "
-    r"Pin the dependency to the repository\\?'s final URL\."
+    r"\[x\] \S+ redirected to \S+; not following with credentials\. Pin the final URL\."
 )
 
 
 def refusal_in(text: str) -> str | None:
     """The full cross-host refusal line inside *text* (a git error), if any."""
     match = _REFUSAL_RE.search(text)
-    return match.group(0).replace("\\'", "'") if match else None
+    return match.group(0) if match else None
 
 
 def moved_on_credential_origin(
