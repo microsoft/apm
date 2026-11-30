@@ -1396,6 +1396,7 @@ class GitCache:
         partial: bool = False,
     ) -> None:
         """Fetch *sha* into a bare repository the caller already vetted."""
+        from ..utils.git_credential_origin import run_moved_once
         from ..utils.git_env import get_git_executable, git_network_env
 
         git_exe = get_git_executable()
@@ -1404,15 +1405,27 @@ class GitCache:
         fetch_args = [git_exe, *_safe_git_args(), "--git-dir", str(bare_dir), "fetch"]
         if is_partial:
             fetch_args += ["--filter=blob:none"]
-        fetch_args += [url, sha]
-        try:
+
+        def _fetch(remote_url: str) -> tuple[str, dict[str, str]]:
+            # A credentialed move on the same host is fetched once at its new URL.
+            fetch_env = (
+                subprocess_env
+                if remote_url == url
+                else cached_repo_env(git_network_env(remote_url, env, git_dir=bare_dir))
+            )
             run_git_text(
-                fetch_args,
+                [*fetch_args, remote_url, sha],
                 capture_output=True,
                 timeout=120,
-                env=subprocess_env,
+                env=fetch_env,
                 stdin=subprocess.DEVNULL,
                 check=True,
+            )
+            return remote_url, fetch_env
+
+        try:
+            url, subprocess_env = run_moved_once(
+                _fetch, url, lambda moved: git_network_env(moved, env, git_dir=bare_dir)
             )
         except subprocess.CalledProcessError:
             # Some servers do not allow fetching by SHA. Broaden the explicit

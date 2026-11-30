@@ -18,10 +18,12 @@ from __future__ import annotations
 import re
 import subprocess
 from collections.abc import Callable, Mapping
+from typing import TypeVar
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 _REDIRECT_ERROR_RE = re.compile(r"returned error: 30[12378]\b")
 _INFO_REFS = "/info/refs"
+T = TypeVar("T")
 
 
 def _origin(url: str) -> tuple[str, str, int | None]:
@@ -121,7 +123,7 @@ def moved_on_credential_origin(
         return None
     if target is None:
         return None
-    if _origin(target) != _origin(remote_url):
+    if _origin(target) != _origin(remote_url) or urlsplit(target).username is not None:
         raise GitCredentialOriginError(_refusal(remote_url, target))
     return _repository_url(target)
 
@@ -142,6 +144,45 @@ def run_on_credential_origin(
     except GitCredentialOriginError as refused:
         return subprocess.CompletedProcess(result.args, 128, stdout="", stderr=str(refused))
     return result if moved is None else run(moved)
+
+
+def run_moved_once(
+    run: Callable[[str], T],
+    remote_url: str,
+    child_env: Callable[[str], Mapping[str, str]],
+    *,
+    timeout: float = 30,
+) -> T:
+    """Run *run(remote_url)*; once more at the same-origin URL a credentialed move names.
+
+    *run* either raises :class:`subprocess.CalledProcessError` or returns a
+    ``CompletedProcess``. A move to another origin raises (or returns) a
+    failure carrying the ``[x]`` refusal, so callers keep their error paths.
+    """
+    from apm_cli.utils.git_env import git_subprocess_error_text
+
+    try:
+        result = run(remote_url)
+    except subprocess.CalledProcessError as exc:
+        failure: subprocess.CalledProcessError | None = exc
+        stderr: object = git_subprocess_error_text(exc)
+    else:
+        if getattr(result, "returncode", 0) == 0:
+            return result
+        failure, stderr = None, getattr(result, "stderr", "")
+    try:
+        moved = moved_on_credential_origin(remote_url, stderr, child_env, timeout=timeout)
+    except GitCredentialOriginError as refused:
+        if failure is not None:
+            raise subprocess.CalledProcessError(
+                128, failure.cmd, output=failure.output, stderr=str(refused)
+            ) from None
+        return subprocess.CompletedProcess(result.args, 128, stdout="", stderr=str(refused))
+    if moved is None:
+        if failure is not None:
+            raise failure
+        return result
+    return run(moved)
 
 
 def git_remote_refs(
