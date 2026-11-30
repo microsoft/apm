@@ -86,7 +86,8 @@ NAME_FORMS = {
     # id: (command template, file name template)  {R} root, {t} token, {f} file name
     "brace_var_root": ("python3 {R}/hooks/scripts/{f}", "a${{HKV}}b{t}.py"),
     "brace_var_rel": ("python3 ./scripts/{f}", "a${{HKV}}b{t}.py"),
-    "brace_var_rel_root": ("python3 hooks/scripts/{f}", "a${{HKV}}b{t}.py"),
+    # A bare "hooks/scripts/..." operand is cwd-relative author text, not a package reference (only ./ is):
+    # deployed verbatim by design, so it is out of #5613's scope and not a cell.
     "bash_c_dq_dollar": ('bash -c "python3 {R}/hooks/scripts/{f}"', "a$b{t}.py"),
     "sh_c_sq_dollar": ("sh -c 'python3 {R}/hooks/scripts/{f}'", "a$b{t}.py"),
     "bash_c_dq_backtick": ('bash -c "python3 {R}/hooks/scripts/{f}"', "a`b`{t}.py"),
