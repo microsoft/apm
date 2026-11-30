@@ -25,8 +25,10 @@ URLS = {
     "prefix": "https://github.com/prefix", "api": "https://api.github.com", "userinfo": "https://user@github.com",
     "schemeless": "github.com", "www": "https://www.github.com",
     "dslash": "//github.com", "tslash": "///github.com", "bslash": "\\\\github.com",
+    "ftp": "ftp://github.com",
     "lookalike_suffix": "https://github.com.evil.test", "lookalike_prefix": "https://notgithub.com",
 }
+R119 = {"dslash", "tslash", "bslash", "ftp"}  # refused at GITHUB_URL parse: exit 1, zero lookups
 OPS = {"check": ["self-update", "--check"], "update": ["self-update"]}
 HOOK = r'''
 import json, os, socket
@@ -62,13 +64,19 @@ def test_ND_no_direct(tmp_path, url_key, op):
     hosts = [json.loads(x)["host"] for x in log.read_text().splitlines()] if log.exists() else []
     out = cp.stdout + cp.stderr
     refused = "APM_NO_DIRECT_FALLBACK" in out
+    parse_refused = "GITHUB_URL" in out
     public_hits = sorted({h for h in hosts if h in PUBLIC})
     print("EVIDENCE " + json.dumps({"cell": f"ND-{url_key}-{op}", "exit": cp.returncode, "hosts": sorted(set(hosts)),
                                     "public_hits": public_hits, "no_direct_refusal": refused,
+                                    "parse_refusal": parse_refused,
                                     "tail": out.strip().splitlines()[-1][:200] if out.strip() else ""}))
     if url_key.startswith("lookalike"):
         assert not refused or public_hits, "a lookalike host was treated as public GitHub (no-direct refusal)"
         assert not public_hits, f"lookalike config reached public GitHub: {public_hits}"
+    elif url_key in R119:
+        assert cp.returncode == 1, f"R119 shape not exit 1 (exit {cp.returncode}): {out[-400:]}"
+        assert parse_refused, f"R119 refusal does not name GITHUB_URL: {out[-400:]}"
+        assert not hosts, f"R119 shape made network lookups: {hosts}"
     else:
         assert not public_hits, f"public GitHub contacted under APM_NO_DIRECT_FALLBACK=1: {public_hits}"
-        assert cp.returncode != 0 and refused, f"no documented no-direct refusal (exit {cp.returncode}): {out[-400:]}"
+        assert cp.returncode != 0 and (refused or parse_refused), f"no named no-direct refusal (exit {cp.returncode}): {out[-400:]}"
