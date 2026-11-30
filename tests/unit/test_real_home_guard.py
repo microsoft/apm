@@ -182,6 +182,36 @@ def test_reading_the_real_config_does_not_trip_the_guard(pytester, tmp_path) -> 
     assert "changed the real home" not in result.stdout.str()
 
 
+_LEAK = """
+def test_leaks():
+    (HOME / ".copilot" / "mcp-config.json").write_text("{}", encoding="ascii")
+"""
+
+
+def test_the_local_opt_out_turns_the_guard_off(pytester, tmp_path, monkeypatch) -> None:
+    home = _fake_home(tmp_path)
+    monkeypatch.setenv("APM_REAL_HOME_GUARD", "0")
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+
+    result = _run_inner(pytester, home, _LEAK)
+
+    result.assert_outcomes(passed=1)
+    assert result.ret == 0, _output(result)
+    result.stdout.fnmatch_lines(["*real-home guard disabled by APM_REAL_HOME_GUARD=0*"])
+
+
+def test_ci_ignores_the_opt_out(pytester, tmp_path, monkeypatch) -> None:
+    home = _fake_home(tmp_path)
+    monkeypatch.setenv("APM_REAL_HOME_GUARD", "0")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+
+    result = _run_inner(pytester, home, _LEAK)
+
+    result.assert_outcomes(passed=1)
+    assert result.ret == 1, _output(result)
+    result.stdout.fnmatch_lines(["*~/.copilot/mcp-config.json (changed)*"])
+
+
 @pytest.mark.parametrize("key", ["numStartups", "projects"])
 def test_claude_rewriting_its_own_state_does_not_trip_the_guard(pytester, tmp_path, key) -> None:
     """~/.claude.json is Claude Code's live state: only its mcpServers section is watched."""

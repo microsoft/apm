@@ -253,6 +253,21 @@ def changes(before: Mapping[str, tuple], after: Mapping[str, tuple]) -> list[str
     return found
 
 
+OPT_OUT = "APM_REAL_HOME_GUARD"
+
+
+def opted_out(config: pytest.Config | None = None) -> bool:
+    """``APM_REAL_HOME_GUARD=0`` turns the guard off for a local run; CI ignores it."""
+    if os.environ.get(OPT_OUT) != "0" or os.environ.get("GITHUB_ACTIONS") == "true":
+        return False
+    if config is not None and not getattr(config, "_apm_real_home_opt_out_said", False):
+        config._apm_real_home_opt_out_said = True
+        reporter = config.pluginmanager.get_plugin("terminalreporter")
+        if reporter is not None:
+            reporter.write_line(f"[!] real-home guard disabled by {OPT_OUT}=0 (local run)")
+    return True
+
+
 class RealHomeGuard:
     """pytest plugin: fail the session if it changed *home*'s harness directories."""
 
@@ -268,7 +283,9 @@ class RealHomeGuard:
         self.before: Snapshot | None = None
 
     def _active(self, config: pytest.Config) -> bool:
-        return self.home is not None and not hasattr(config, "workerinput")
+        return (
+            self.home is not None and not hasattr(config, "workerinput") and not opted_out(config)
+        )
 
     def _dirs(self) -> tuple[str, ...]:
         if self.dirs is None:
