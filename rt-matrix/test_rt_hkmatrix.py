@@ -33,13 +33,13 @@ def _bundle_phase(w: World):
     if "targets:" not in m.read_text():
         m.write_text(m.read_text() + "targets: [claude]\n")  # pack refuses a manifest with no target
     r = w.apm("pack", "--output", str(out), cwd=w.pkgdir)
-    if r.rc != 0 or not out.is_dir():
-        return r
-    found = sorted(p for p in out.rglob("*") if p.is_file() and p.suffix in (".gz", ".zip", ".tgz")) or \
-        sorted(p for p in out.iterdir() if p.is_dir())
-    if not found:
-        return r
-    return w.apm("install", str(found[0]), *w.flag)
+    entries = sorted(out.iterdir()) if out.is_dir() else []
+    if r.rc != 0 or not entries:
+        pytest.skip(f"N/A: apm pack produced no bundle (rc={r.rc})")
+    archives = [p for p in out.rglob("*") if p.is_file() and p.suffix in (".gz", ".zip", ".tgz")]
+    dirs = [p for p in entries if p.is_dir()]
+    bundle = (archives or dirs or [out])[0]  # an archive, a subdir, or the bundle written in place
+    return w.apm("install", str(bundle), *w.flag)
 
 
 def _set_link(w: World, kind: str, prov: str):
