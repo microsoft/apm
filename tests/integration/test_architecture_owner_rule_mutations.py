@@ -3563,12 +3563,19 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="install-deployment-user-config-parse-routing",
         rule_id="install-deployment-user-config-parse-routing",
-        path="src/apm_cli/integration/hook_ownership.py",
-        old="    return parse_user_json(text, json_path, shown=shown, require_object=True)\n",
-        new=(
-            "    try:\n        return json.loads(text)\n    except ValueError:\n        return {}\n"
+        path="src/apm_cli/adapters/client/cursor.py",
+        old=(
+            "        return read_user_json_view(\n"
+            "            Path(config_path), None if self.user_scope else self.project_root\n"
+            "        )\n"
         ),
-        intent="An unparseable merged hook config reads as empty and is overwritten.",
+        new=(
+            "        try:\n"
+            "            return json.loads(Path(config_path).read_text())\n"
+            "        except ValueError:\n"
+            "            return {}\n"
+        ),
+        intent="A new MCP reader parses a user config itself and reads a broken one as empty.",
     ),
     MutationCase(
         guard_id="marketplace-catalog-origin-fetch-pin",
