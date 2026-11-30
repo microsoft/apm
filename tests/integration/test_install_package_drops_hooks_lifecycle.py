@@ -451,3 +451,57 @@ def test_home_rooted_project_cleanup_refuses_a_linked_config(
     assert f".claude/settings.json -> {os.readlink(link)}" in text, text
     assert "Preserved managed hook path:" in text, text
     assert "managed hook cleanup is incomplete" in text, text
+
+
+def _entries(node: object, needle: str) -> list:
+    """The outermost list items under *node* whose JSON mentions *needle* (hook entries)."""
+    found: list = []
+    if isinstance(node, dict):
+        for value in node.values():
+            found += _entries(value, needle)
+    elif isinstance(node, list):
+        for item in node:
+            if isinstance(item, dict) and needle in json.dumps(item):
+                found.append(item)
+            else:
+                found += _entries(item, needle)
+    return found
+
+
+@pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))
+def test_uninstall_keeps_the_projects_root_local_hooks(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """#5655: uninstalling a dependency retires only its entries; the project's own
+    .apm/hooks entry and ownership row stay byte-identical, and the next install
+    changes nothing."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    root = world.project / KNOWN_TARGETS[target].root_dir
+    root.mkdir(parents=True, exist_ok=True)
+    p = world.project / "vendor" / "p"
+    _hook_package(p, "p", matcher="Bash")
+    _hook_package(world.project, "own", matcher="Bash")  # the project's root-local hook
+    _manifest(world, ["./vendor/p"], ["./vendor/p"], (target,))
+    world.apm("install")
+    config = root / _MERGE_HOOK_TARGETS[target].config_filename
+    sidecar = root / "apm-hooks.json"
+
+    def state() -> tuple[list, list]:
+        documents = [json.loads(path.read_text(encoding="utf-8")) for path in (config, sidecar)]
+        return _entries(documents[0], "own.sh"), _entries(documents[1], '_local/proj"')
+
+    own_before = state()
+    assert own_before[0] and own_before[1], "the project's own hook did not deploy"
+    assert "p.sh" in config.read_text(encoding="utf-8")
+
+    result = world.apm("uninstall", "./vendor/p", expect=None)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "p.sh" not in config.read_text(encoding="utf-8"), "the dependency's entry stayed"
+    assert state() == own_before, "the project's own hook entry or row changed"
+    before = (config.read_bytes(), sidecar.read_bytes())
+
+    again = world.apm("install", expect=None)
+
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (config.read_bytes(), sidecar.read_bytes()) == before, "the next install changed it"

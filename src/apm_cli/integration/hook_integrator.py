@@ -96,6 +96,7 @@ from apm_cli.integration.hook_ownership import require_hook_event_lists as _hook
 from apm_cli.integration.hook_shared_scope import (
     NO_SHARED_OWNER,
     SharedScopeOwner,
+    _root_local_markers,
     drop_other_scope_files,
     other_scope_owner,
     retirement_keep,
@@ -1867,6 +1868,8 @@ class HookIntegrator(BaseIntegrator):
         # Clean APM entries from merged-hook JSON configs, scoped to
         # `targets` when supplied -- matches the rebuild phase (#2250).
         merge_source = targets if targets is not None else list(KNOWN_TARGETS.values())
+        # The project's own .apm/hooks entries are no dependency's: uninstall keeps them (#5655).
+        root_markers = frozenset(_root_local_markers(project_root))
         for t in merge_source:
             config = _MERGE_HOOK_TARGETS.get(t.name)
             if config is not None:
@@ -1880,6 +1883,7 @@ class HookIntegrator(BaseIntegrator):
                     root=hook_cleanup_root(t, project_root),
                     user_scope=target_user_scope(t),
                     shared=other_scope_owner(t, json_path, user_scope=target_user_scope(t)),
+                    root_local=root_markers,
                 )
 
         return stats
@@ -2000,6 +2004,7 @@ class HookIntegrator(BaseIntegrator):
         root: Path | None = None,
         user_scope: bool = False,
         shared: SharedScopeOwner = NO_SHARED_OWNER,
+        root_local: frozenset[str] = frozenset(),
     ) -> None:
         """Remove externally-owned entries from a native hooks JSON file.
 
@@ -2033,7 +2038,10 @@ class HookIntegrator(BaseIntegrator):
 
             # Local-bundle hooks are not dependency-owned; keep them (#3700).
             # Another scope's entries in a shared config stay, with the file (#5595).
-            modified = drop_dependency_owned_entries(data[container], shared.keeps)
+            modified = drop_dependency_owned_entries(
+                data[container],
+                lambda e: shared.keeps(e) or e.get("_apm_source") in root_local,
+            )
             kept = _extract_apm_source_sidecar(data[container]) if had_sidecar else {}
             if not data[container]:
                 del data[container]
