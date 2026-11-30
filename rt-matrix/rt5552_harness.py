@@ -141,7 +141,7 @@ def _rt_send(self, request, **kwargs):
         elif mode == "garbage200":
             resp.status_code = 200; resp._content = b"<html>maintenance</html>"
     with open(_rtos.environ["APM_RT_HTTP_LOG"], "a", encoding="utf-8") as fh:
-        fh.write(_rtjson.dumps({"host": host, "path": p.path,
+        fh.write(_rtjson.dumps({"host": host, "port": p.port, "path": p.path,
             "status": mode if mode in ("reset", "unreachable", "timeout") else resp.status_code,
             "mode": mode, "auth": auth}) + "\n")
     if mode == "reset":
