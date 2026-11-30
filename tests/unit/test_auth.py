@@ -96,7 +96,7 @@ class TestClassifyHost:
         hi = AuthResolver.classify_host("contoso.ghe.com")
         assert hi.kind == "ghe_cloud"
         assert hi.has_public_repos is False
-        assert hi.api_base == "https://contoso.ghe.com/api/v3"
+        assert hi.api_base == "https://api.contoso.ghe.com"
 
     def test_ado(self):
         hi = AuthResolver.classify_host("dev.azure.com")
