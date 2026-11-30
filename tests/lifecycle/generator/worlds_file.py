@@ -19,6 +19,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import re
 import shutil
 import stat
 from collections.abc import Mapping
@@ -314,8 +315,9 @@ def _manifest_root(cell: Mapping[str, str], ctx: AxContext) -> Path:
 def _apm(ctx: AxContext, *argv: str, step: str) -> None:
     result = run_apm(ctx, (*argv, *ctx.scope_flags))
     if result.returncode != 0:
+        blocked = "BLOCKED-BY-NETWORK " if _NETWORK_FAILURE.search(_output(result)) else ""
         raise AssertionError(
-            f"arrange step {step!r} failed: exit={result.returncode}\n"
+            f"{blocked}arrange step {step!r} failed: exit={result.returncode}\n"
             f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
         )
 
@@ -711,6 +713,25 @@ def _is_mine(world: FileWorld, effective: Expected | None) -> bool:
     return effective == world.expected or effective in world.expected.alt
 
 
+# Failures of the network dependency that stop a command before it reaches the
+# file PHASE (resolve, fetch, host parse, lock commit). Matched on the command's
+# own output; a row whose output names its file obstacle is never excused.
+_NETWORK_FAILURE = re.compile(
+    r"Failed to clone|Failed to download|Invalid Git host|GITHUB_HOST is set to"
+    r"|CONNECT tunnel failed|Connection reset|kex_exchange_identification"
+    r"|returned error: \d{3}|HTTP \d{3}|Authentication failed|throttle"
+    r"|has no resolved commit|rev-parse",
+    re.IGNORECASE,
+)
+
+
+def _network_failed_first(world: FileWorld, result) -> bool:
+    """True when a non-zero exit came from the network dependency, not the file obstacle."""
+    if result.returncode == 0 or _names_a_cause(world, result):
+        return False
+    return bool(_NETWORK_FAILURE.search(_output(result)))
+
+
 def _names_a_cause(world: FileWorld, result) -> bool:
     """A refusal names one of the row's refusal causes: the obstacle or the unprovable hook file.
 
@@ -740,7 +761,11 @@ def _check_obstacle(world: FileWorld, result, effective: Expected | None) -> lis
         mode = stat.S_IMODE(path.stat().st_mode)
         if mode != world.mode_before:
             problems.append(f"read-only mode changed {oct(world.mode_before)} -> {oct(mode)}")
-    refused_here = result.returncode != 0 and _is_mine(world, effective)
+    refused_here = (
+        result.returncode != 0
+        and _is_mine(world, effective)
+        and not _network_failed_first(world, result)
+    )
     if refused_here and world.expected.exit == 0 and not world.expected.alt:
         return problems
     if refused_here and not _names_a_cause(world, result):
@@ -897,7 +922,13 @@ def file_check(
         return problems + _check_no_user_hooks(world, ctx)
     problems += _check_squatter(world)
     partial_matched = effective is None or effective.partial
-    if world.expected.partial and result.returncode != 0 and partial_matched:
+    if world.expected.partial and _network_failed_first(world, result):
+        # R115 condition 4: any other failure leaves nothing behind (the executor
+        # skipped R93 because the partial primary matched).
+        root, _ = _state_root(world, ctx)
+        if before[root] != after[root]:
+            problems.append("R115(4): a network failure before integrate changed state")
+    elif world.expected.partial and result.returncode != 0 and partial_matched:
         problems += _check_r115(world, ctx, before, after, result)
     elif not world.squatter:
         problems += _check_hook_state(world, ctx, result)
