@@ -1,0 +1,113 @@
+"""Network worlds of the AX rows: HOST x RESP x OP x REFMOVE x ENV (GEN brief, G2).
+
+The executor (``tests/lifecycle/generator/axes_exec.py``) imports four names:
+
+- ``net_world(host, tmp_root)``: build the shared world of one HOST
+  (``world.py``); the executor caches one per HOST per session;
+- ``net_prepare(row, ctx)``: the row's ``Contribution``: env (proxy, CA,
+  sentinels, the ENV-spelled host variable), the dependency, GIVEN steps,
+  ``arrange`` (a new upstream revision before ``update``), ``arm``/``disarm``
+  (the RESP and REFMOVE fault, around the measured command only) and the
+  ``Expected`` outcome taken from the rulings below;
+- ``net_check(row, ctx, before, after, result)``: the network oracles
+  (``oracles.py``);
+- ``net_cache_path(row, ctx)``: the git cache entry of the dependency.
+
+Expectations (QL rulings, never observed output):
+
+- R63-D-a: on an API host (github, ghe.com, ghes, gitlab) a commits answer of
+  429, 5xx or reset, and on a GitHub-family host a throttle 403, falls back to
+  one same-host listing that locks the commit: exit 0;
+- R81 + the S-REDIR design: ``3xx-cross-origin`` on every channel fails at
+  resolve, exit 1, full state unchanged;
+- R107: every ENV spelling of the host variable succeeds with the bare
+  identity;
+- LAW (R107 LAW clause): ADO and generic faults, any ``200-non-sha`` and
+  GitLab 403s have no ruled exit: exit 0 must satisfy D1 and content
+  identity, a failure must leave state unchanged and name the dependency.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from apm_cli.cache.paths import get_git_db_path
+from apm_cli.cache.url_normalize import cache_shard_key
+from apm_cli.models.dependency.reference import DependencyReference
+from tests.lifecycle.generator.axes_exec import Contribution, Expected
+from tests.lifecycle.generator.network import oracles
+from tests.lifecycle.generator.network.faults import THROTTLES
+from tests.lifecycle.generator.network.hosts import HOSTS, HostSpec
+from tests.lifecycle.generator.network.world import NetWorld, build_world
+
+_RECOVERED = frozenset({"429", "5xx", "reset"})
+_GITHUB_403 = frozenset({"403-remaining0", "403-body-only"})
+
+
+def net_world(host: str, tmp_root: Path) -> NetWorld:
+    return build_world(host, Path(tmp_root) / "world")
+
+
+def expected_for(spec: HostSpec, cell: dict[str, str]) -> Expected:
+    op, resp = cell["OP"], cell["RESP"]
+    if op in ("uninstall", "compile") or resp == "200-sha":
+        return Expected(ruling="R107") if cell["ENV"] != "bare" else Expected()
+    if resp == "3xx-cross-origin":
+        return Expected(fails_at="resolve", exit=1, verdict="refused", ruling="R81")
+    if (resp in _RECOVERED and spec.api_host) or (resp in _GITHUB_403 and spec.github_family):
+        return Expected(verdict="recovered", ruling="R63-D-a")
+    if resp in THROTTLES or resp in _RECOVERED or resp == "200-non-sha":
+        return Expected(exit=None, verdict="law", ruling="R107-LAW")
+    raise ValueError(f"no expectation for RESP={resp} on HOST={spec.name}")
+
+
+def _uninstall_name(spec: HostSpec) -> str:
+    dependency = spec.dependency()
+    if isinstance(dependency, str):
+        return dependency
+    return DependencyReference.parse_from_dict(dependency).to_canonical()
+
+
+def net_prepare(row: Any, ctx: Any) -> Contribution:
+    cell = row.cell
+    spec = HOSTS[cell["HOST"]]
+    if cell["ENV"] != "bare" and spec.host_variable is None:
+        return Contribution(na=f"HOST={spec.name} has no host variable to spell (ENV)")
+    world: NetWorld = ctx.net_world
+    world.reset()
+    op = cell["OP"]
+
+    def arrange(_ctx: Any) -> None:
+        if op == "update":
+            world.publish(1)
+
+    def arm(_ctx: Any) -> None:
+        world.arm(cell["RESP"], cell["REFMOVE"], next_revision=2 if op == "update" else 1)
+
+    def disarm(_ctx: Any) -> None:
+        world.disarm()
+
+    return Contribution(
+        expected=expected_for(spec, cell),
+        env=world.environment(cell["ENV"]),
+        deps=(spec.dependency(),),
+        given=() if op == "install" else (("install",),),
+        when_args=(_uninstall_name(spec),) if op == "uninstall" else (),
+        arrange=arrange,
+        arm=arm,
+        disarm=disarm,
+    )
+
+
+def net_check(row: Any, ctx: Any, before: Any, after: Any, result: Any) -> list[str]:
+    del before, after  # the executor's R93/I2 oracles own the full-state diff
+    return oracles.check(row, ctx, result)
+
+
+def net_cache_path(row: Any, ctx: Any) -> Path | None:
+    spec = HOSTS[row.cell["HOST"]]
+    return get_git_db_path(Path(ctx.cache)) / cache_shard_key(spec.repo_url)
+
+
+__all__ = ["expected_for", "net_cache_path", "net_check", "net_prepare", "net_world"]

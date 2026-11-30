@@ -1,0 +1,197 @@
+"""Oracles of the network rows (G2): D1 content identity, egress and credential origin.
+
+``net_check`` runs after the executor's own exit, R93, D1 and I2 oracles and
+adds what only the network world can see:
+
+- content identity (P-LAW-source.ref_cache_coherent, #5583 sharpened): on exit
+  0 the dependency's lock entry names a commit the world actually served
+  while armed, and every deployed copy carries that commit's content marker;
+- R107: an ENV-spelled host variable locks the same identity as bare;
+- egress: requests go only to the HOST's own origins;
+- P-OWN-credential-origin-scope: each sentinel reaches only its family's
+  origins and is never printed;
+- R63-REUSE: after a throttle answered without a credential, no later
+  request carries one;
+- a failed command names the dependency.
+
+Each check prints one EVIDENCE line (fault hits, egress, rows) so a dispute is
+settled from the CI log alone.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from tests.lifecycle.generator.network.faults import (
+    MIRROR,
+    THROTTLES,
+    is_commits_request,
+)
+from tests.lifecycle.generator.network.hosts import HOSTS, MARKER_PREFIX, REPO, SENTINELS
+from tests.lifecycle.generator.network.world import NetWorld
+
+_MARKER = re.compile(re.escape(MARKER_PREFIX) + r"\d+")
+
+
+def lock_rows(lockfile: Path) -> list[Mapping[str, Any]]:
+    """The lock entries of the world's dependency."""
+    if not lockfile.is_file():
+        return []
+    data = yaml.safe_load(lockfile.read_text(encoding="utf-8")) or {}
+    return [
+        entry
+        for entry in data.get("dependencies") or ()
+        if isinstance(entry, Mapping)
+        and str(entry.get("repo_url") or "").lower().removesuffix(".git").endswith(REPO)
+    ]
+
+
+def _markers(path: Path) -> set[str]:
+    try:
+        return set(_MARKER.findall(path.read_text(encoding="utf-8", errors="replace")))
+    except OSError:
+        return set()
+
+
+def _copies(ctx: Any, entry: Mapping[str, Any]) -> list[Path]:
+    roots = {ctx.cwd, ctx.home, ctx.manifest.parent}
+    found = [
+        root / relative
+        for relative in entry.get("deployed_files") or ()
+        for root in roots
+        if (root / relative).is_file()
+    ]
+    modules = ctx.manifest.parent / "apm_modules"
+    if modules.is_dir():
+        found.extend(path for path in modules.rglob("net.instructions.md") if path.is_file())
+    return found
+
+
+def content_identity(world: NetWorld, ctx: Any, rows: list[Mapping[str, Any]]) -> list[str]:
+    """Exit 0: the lock names a served commit and deployed bytes come from it."""
+    problems = []
+    served = {world.armed_head, world.faults.advanced_to} - {None}
+    for entry in rows:
+        commit = entry.get("resolved_commit")
+        if commit not in served:
+            problems.append(
+                f"lock resolved_commit {commit!r} is not a commit the world served "
+                f"({sorted(served)})"
+            )
+            continue
+        blob = world.blob(str(commit)) or b""
+        wanted = set(_MARKER.findall(blob.decode("utf-8", errors="replace")))
+        for copy in _copies(ctx, entry):
+            markers = _markers(copy)
+            if markers and markers != wanted:
+                problems.append(
+                    f"P-LAW-source.ref_cache_coherent: {copy} carries {sorted(markers)}, "
+                    f"the blob at {commit} carries {sorted(wanted)}"
+                )
+    return problems
+
+
+def egress(world: NetWorld, resp: str) -> list[str]:
+    allowed = set(world.spec.origins) | ({MIRROR} if resp == "3xx-cross-origin" else set())
+    hosts = {observation.host for observation in world.observations}
+    extra = sorted(hosts - allowed)
+    return [f"egress to hosts outside HOST={world.spec.name}: {extra}"] if extra else []
+
+
+def credential_origin(world: NetWorld, output: str) -> list[str]:
+    problems = []
+    observations = world.observations
+    for variable, sentinel in SENTINELS.items():
+        reached = {o.host for o in observations if any(sentinel in v for v in o.header_values())}
+        outside = sorted(reached - world.spec.credential_origins(variable))
+        if outside:
+            problems.append(
+                f"P-OWN-credential-origin-scope: the {variable} sentinel reached {outside}"
+            )
+        if sentinel in output:
+            problems.append(f"the {variable} sentinel was printed")
+    return problems
+
+
+def _carries_sentinel(observation: Any) -> bool:
+    return any(s in v for s in SENTINELS.values() for v in observation.header_values())
+
+
+def throttle_reuse(world: NetWorld) -> list[str]:
+    """R63-REUSE: a throttle answered anonymously is never followed by a credential.
+
+    Judged on the measured command's requests only (the I2 rerun is unfaulted).
+    """
+    observations = list(world.observations[: world.when_requests])
+    first = next(
+        (
+            index
+            for index, o in enumerate(observations)
+            if is_commits_request(o) and o.status in (403, 429)
+        ),
+        None,
+    )
+    if first is None or _carries_sentinel(observations[first]):
+        return []
+    later = [o for o in observations[first + 1 :] if _carries_sentinel(o)]
+    if not later:
+        return []
+    shown = sorted({(o.host, o.method, o.path) for o in later})[:5]
+    return [f"R63-REUSE: a credential followed an anonymous throttle: {shown}"]
+
+
+def identity(world: NetWorld, rows: list[Mapping[str, Any]]) -> list[str]:
+    """R107: every ENV spelling locks the bare host."""
+    problems = []
+    for entry in rows:
+        host = str(entry.get("host") or "github.com").lower()
+        if host != world.spec.git_host:
+            problems.append(f"R107: lock host {host!r} != {world.spec.git_host!r}")
+    return problems
+
+
+def check(row: Any, ctx: Any, result: Any) -> list[str]:
+    cell = row.cell
+    world: NetWorld = ctx.net_world
+    resp, op = cell["RESP"], cell["OP"]
+    output = f"{result.stdout}\n{result.stderr}"
+    rows = lock_rows(ctx.lockfile)
+    problems = egress(world, resp)
+    if resp != "3xx-cross-origin":
+        problems += credential_origin(world, output)
+        if resp in THROTTLES:
+            problems += throttle_reuse(world)
+    if result.returncode == 0:
+        if op in ("install", "update"):
+            if not rows:
+                problems.append(f"exit 0 but no lock entry for {REPO}")
+            problems += content_identity(world, ctx, rows)
+        if op == "uninstall" and rows:
+            problems.append(f"uninstall exit 0 left {REPO} in the lock")
+        if cell["ENV"] != "bare":
+            problems += identity(world, rows)
+    elif REPO not in output:
+        problems.append(f"exit {result.returncode} does not name the dependency {REPO}")
+    evidence = {
+        "row": row.id,
+        "host": cell["HOST"],
+        "op": op,
+        "env": cell["ENV"],
+        "exit": result.returncode,
+        **world.faults.evidence(),
+        "ssh_invocations": len(world.ssh_invocations()),
+        "egress": sorted({o.host for o in world.observations}),
+        "rows": [(r.get("repo_url"), r.get("resolved_commit")) for r in rows],
+        "problems": len(problems),
+    }
+    print("EVIDENCE " + json.dumps(evidence, sort_keys=True))
+    return problems
+
+
+__all__ = ["HOSTS", "check", "lock_rows"]
