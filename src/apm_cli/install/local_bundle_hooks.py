@@ -154,6 +154,7 @@ def integrate_local_bundle_hooks(
         from .local_bundle_hook_trust import retire_merged_bundle_entries
 
         retire_merged_bundle_entries(project_root, targets, slug)
+        registered = 0
         for outcome in _integrate_hook_targets(
             integrator,
             hook_targets,
@@ -168,6 +169,7 @@ def integrate_local_bundle_hooks(
             scope=scope,
         ):
             result.hook_files += outcome.files_integrated
+            registered += outcome.hooks_registered
             for target_path in outcome.target_paths:
                 dest = Path(target_path)
                 record = _record_path(dest, project_root, user_scope=user_scope)
@@ -180,9 +182,29 @@ def integrate_local_bundle_hooks(
             for path in integrator.take_rendered_writes()
         }
         result.written = [record for record in result.scripts if record in written]
+        refused_all = _antigravity_refused_all(integrator, package_info, hook_targets)
+    if refused_all and not registered and not result.scripts:
+        # Antigravity refused every entry (#5551 R63), the only target: retire what an
+        # earlier version deployed, as when a bundle stops shipping hooks. A skip that
+        # kept a user's file is never a refusal, so it never reaches here.
+        _retire_bundle_hooks(project_root, targets, slug, scope=scope, diagnostics=diagnostics)
     if result.hook_files and logger is not None:
         logger.verbose_detail(f"Registered {result.hook_files} hook file(s) from bundle '{slug}'")
     return result
+
+
+def _antigravity_refused_all(integrator: Any, package_info: Any, hook_targets: Any) -> bool:
+    """Whether Antigravity, the only hook target, refused every staged entry (R63)."""
+    if [target.name for target in hook_targets] != ["antigravity"]:
+        return False
+    from ..integration.hook_integrator import _HOOK_EVENT_MAP
+    from ..integration.hook_native_formats import antigravity_refuses_every_entry
+
+    sources = integrator.select_deployable_hook_sources(package_info.install_path, ("antigravity",))
+    documents = [
+        integrator._parse_hook_json(path) for path in sources.descriptors_for("antigravity")
+    ]
+    return antigravity_refuses_every_entry(documents, _HOOK_EVENT_MAP.get("antigravity", {}))
 
 
 def _integrate_hook_targets(

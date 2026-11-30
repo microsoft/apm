@@ -1,7 +1,7 @@
 {
   "issue": 5551,
   "fixed_in": "Unreleased",
-  "summary": "For the antigravity target an applyTo \"**\" instruction rendered as a glob rule Antigravity never loads, and hooks kept Claude tool matchers and project-root-relative commands, so they never matched or could not find their scripts; universal globs now render always_on, matchers translate to Antigravity tool names or fail closed, and commands are relative to .agents/.",
+  "summary": "For the antigravity target an applyTo \"**\" instruction rendered as a glob rule Antigravity never loads, and hooks kept Claude tool matchers and project-root-relative commands, so they never matched or could not find their scripts; universal globs now render always_on, matchers translate to Antigravity tool names, or that one entry is skipped with a warning (R63), and commands are relative to .agents/.",
   "failure_modes": [
     "routing",
     "outcome"
@@ -12,7 +12,7 @@
   ],
   "regression_tests": [
     "tests/lifecycle/scenarios/test_file_routing.py::test_antigravity_renders_native_rules_and_hooks",
-    "tests/lifecycle/scenarios/test_file_routing.py::test_antigravity_refuses_an_untranslatable_hook_matcher",
+    "tests/lifecycle/scenarios/test_file_routing.py::test_antigravity_skips_an_untranslatable_hook_entry_and_keeps_claude",
     "tests/spec_conformance/test_manifest_reqs.py::test_consumer_emits_antigravity_rule_frontmatter_per_native_schema"
   ]
 }
