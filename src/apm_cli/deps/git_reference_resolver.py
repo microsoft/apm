@@ -27,7 +27,9 @@ from __future__ import annotations
 import re
 import tempfile
 import threading
+from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Protocol
 
 from ..core.auth_chain import AdoAuthChainExhaustedError
@@ -149,14 +151,32 @@ def _throttle_recovery_host(dep_ref: DependencyReference, throttle: GitHubThrott
     return (throttle.host or "").lower() == "github.com" and not dep_ref.port
 
 
-def _indeterminate(exc: BaseException) -> bool:
-    """A commits-API answer that says nothing about the ref: a server error.
+def _indeterminate_cause(exc: BaseException, host: str) -> str | None:
+    """Why a commits-API failure says nothing about the ref, or ``None`` when it does.
 
-    A host APM cannot reach keeps today's unpinned row and its cache-pin
-    warning (the #5525 negative control).
+    A server error, on any host. No answer at all (connection reset,
+    unreachable, timeout) only on a GitHub-class host, whose commits API APM
+    relies on; other hosts keep today's unpinned row and its cache-pin
+    warning (the #5525 negative control). A 404 is an answer.
     """
+    import requests
+
     status = getattr(exc, "status_code", None)
-    return isinstance(status, int) and status >= 500
+    if isinstance(status, int):
+        return f"GitHub returned HTTP {status}; retry later" if status >= 500 else None
+    if is_github_hostname(host) and any(
+        isinstance(current, (requests.exceptions.ConnectionError, requests.exceptions.Timeout))
+        for current in (exc, exc.__cause__, exc.__context__)
+    ):
+        return f"could not reach the {host} API; check proxy access to {host}"
+    return None
+
+
+_THROTTLE_REMEDY = (
+    "the GitHub API rate limit is exhausted; set APM_GITHUB_AUTH_FIRST=1 to "
+    "authenticate GitHub API calls up front, or retry after the rate limit resets"
+)
+_RETRY = "the GitHub API rate limit is exhausted; retry after the rate limit resets"
 
 
 def _diagnostic_reason(exc: BaseException) -> str:
@@ -173,15 +193,16 @@ class GitReferenceResolver:
     def __init__(self, host: _DownloaderContext) -> None:
         self._host = host
         # Repositories whose commits-API resolution failed indeterminately
-        # this run (throttle, 5xx, unreadable body, network). The lockfile
+        # this run (throttle, 5xx, unreadable body, unreachable GitHub API),
+        # with the remedy to print. The lockfile
         # owner refuses rows for them that lack ``resolved_commit`` (#5552).
-        self._unresolved: set[tuple[str, str]] = set()
+        self._unresolved: dict[tuple[str, str], str] = {}
         self._unresolved_lock = threading.Lock()
 
-    def unresolved_commit_repositories(self) -> frozenset[tuple[str, str]]:
-        """Repository keys (see :func:`throttle_repository_key`) left without a commit."""
+    def unresolved_commit_repositories(self) -> Mapping[tuple[str, str], str]:
+        """Repository key (see :func:`throttle_repository_key`) -> remedy, left without a commit."""
         with self._unresolved_lock:
-            return frozenset(self._unresolved)
+            return MappingProxyType(dict(self._unresolved))
 
     # -- list_remote_refs ----------------------------------------------
 
@@ -633,7 +654,9 @@ class GitReferenceResolver:
                 raise error
             body = (response.text or "").strip()
             if not re.match(r"^[a-f0-9]{40}$", body.lower()):
-                self._record_unresolved(dep_ref)
+                self._record_unresolved(
+                    dep_ref, "GitHub returned an unreadable answer; retry later"
+                )
                 return None
             return body.lower()
 
@@ -671,13 +694,14 @@ class GitReferenceResolver:
                 dep_ref, ref, throttle, attempt=attempts[-1] if attempts else (None, None)
             )
         except Exception as exc:
-            if _indeterminate(exc):
-                self._record_unresolved(dep_ref)
+            cause = _indeterminate_cause(exc, target_host)
+            if cause:
+                self._record_unresolved(dep_ref, cause)
             return None
 
-    def _record_unresolved(self, dep_ref: DependencyReference) -> None:
+    def _record_unresolved(self, dep_ref: DependencyReference, remedy: str) -> None:
         with self._unresolved_lock:
-            self._unresolved.add(throttle_repository_key(dep_ref))
+            self._unresolved.setdefault(throttle_repository_key(dep_ref), remedy)
 
     def _resolve_after_throttle(
         self,
@@ -697,7 +721,7 @@ class GitReferenceResolver:
         """
 
         def unresolved(reason: str) -> CommitResolutionThrottledError:
-            self._record_unresolved(dep_ref)
+            self._record_unresolved(dep_ref, _THROTTLE_REMEDY if attempt[0] is None else _RETRY)
             return CommitResolutionThrottledError(
                 str(dep_ref), ref, throttle, reason, anonymous=attempt[0] is None
             )

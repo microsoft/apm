@@ -26,6 +26,7 @@ from apm_cli.install.phases.lockfile_cache_pins import (
     sync_cache_pin_markers_from_disk,
     sync_cache_pin_markers_from_existing,
 )
+from apm_cli.install.phases.lockfile_commit_guard import refuse_throttle_unresolved_rows
 from apm_cli.install.phases.lockfile_deploy_records import (
     stage_deployed_file,
     stage_package_records,
@@ -35,35 +36,6 @@ from apm_cli.install.phases.lockfile_rekey import with_portable_local_keys
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.install.context import InstallContext
-
-
-def refuse_throttle_unresolved_rows(ctx: InstallContext) -> None:
-    """Refuse a lock row without ``resolved_commit`` for an unresolved repository.
-
-    #5552: a commits-API throttle, 5xx or unreadable answer is indeterminate, so a dependency of a repository whose commit resolution
-    failed that way must not be locked without its commit, whichever path
-    produced the row.
-
-    Raises:
-        RuntimeError: A row would be written without its commit.
-    """
-    downloader = ctx.downloader
-    unresolved = downloader.unresolved_commit_repositories() if downloader else frozenset()
-    if not unresolved:
-        return
-    from apm_cli.deps.git_reference_resolver import throttle_repository_key
-
-    for installed in ctx.installed_packages:
-        dep_ref = getattr(installed, "dep_ref", None)
-        if dep_ref is None or getattr(installed, "resolved_commit", None):
-            continue
-        if throttle_repository_key(dep_ref) in unresolved:
-            raise RuntimeError(
-                f"{dep_ref} has no resolved commit: the GitHub commits API failed; "
-                "APM does not lock a dependency without its commit. Set "
-                "APM_GITHUB_AUTH_FIRST=1 to authenticate GitHub API calls up front, "
-                "or retry after the rate limit resets."
-            )
 
 
 def compute_deployed_hashes(rel_paths, project_root: Path) -> dict:
@@ -121,11 +93,7 @@ class LockfileBuilder:
     ``build_and_save()`` is the single entry point -- it creates the
     lockfile from ``ctx.installed_packages``, attaches per-dependency
     metadata, selectively merges entries from a prior lockfile, and
-    writes when the semantic content has changed.
-
-    Each ``_attach_*`` / ``_merge_*`` helper mirrors one inline block
-    that previously lived inside ``_install_apm_dependencies``; the
-    logic is verbatim to preserve behaviour.
+    writes when the semantic content has changed (no indeterminate no-commit row, #5552).
     """
 
     def __init__(self, ctx: InstallContext) -> None:

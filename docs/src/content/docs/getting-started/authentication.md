@@ -280,7 +280,8 @@ runs out, APM resolves each unpinned ref with `git ls-remote` instead, which
 that quota does not cover; the rate limit does not make APM send your
 credential for that lookup. If `git ls-remote` also fails, the command exits
 non-zero, names the dependency, and writes no lock entry without its commit.
-A server error or unreadable answer from the commits API fails the same way.
+A server error, an unreadable answer, or an unreachable GitHub API (for
+example a proxy that blocks `api.github.com`) fails the same way.
 A dependency whose commit APM cannot learn by design (a host without a commits
 API, Artifactory, an Azure DevOps branch) is still locked without one, with a
 warning.

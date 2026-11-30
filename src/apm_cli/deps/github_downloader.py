@@ -862,8 +862,8 @@ class GitHubPackageDownloader:
         """Resolve *ref* via the commits API (delegates to :class:`GitReferenceResolver`)."""
         return self._refs.resolve_commit_sha_for_ref(dep_ref, ref)
 
-    def unresolved_commit_repositories(self) -> frozenset[tuple[str, str]]:
-        """Repositories whose commit this run could not resolve (#5552)."""
+    def unresolved_commit_repositories(self):
+        """Repository -> remedy for commits this run could not resolve (#5552)."""
         return self._refs.unresolved_commit_repositories()
 
     def download_raw_file(

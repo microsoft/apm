@@ -222,7 +222,7 @@ def test_throttle_with_listing_that_lacks_the_ref_never_returns_none(
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
         with pytest.raises(CommitResolutionThrottledError, match="APM_GITHUB_AUTH_FIRST"):
             downloader._resolve_commit_sha_for_ref(dep, query)
-        assert downloader.unresolved_commit_repositories() == {("github.com", "acme/widgets")}
+        assert set(downloader.unresolved_commit_repositories()) == {("github.com", "acme/widgets")}
 
 
 @pytest.mark.parametrize(
@@ -439,7 +439,7 @@ def test_body_only_throttle_never_unlocks_a_credential(body: bytes) -> None:
         assert _SECRET not in "".join(call.kwargs["env"].values())
 
 
-def _ctx(unresolved: frozenset, *rows: tuple[DependencyReference, str | None]) -> MagicMock:
+def _ctx(unresolved: dict, *rows: tuple[DependencyReference, str | None]) -> MagicMock:
     ctx = MagicMock()
     ctx.downloader.unresolved_commit_repositories.return_value = unresolved
     ctx.installed_packages = [MagicMock(dep_ref=dep, resolved_commit=sha) for dep, sha in rows]
@@ -448,9 +448,14 @@ def _ctx(unresolved: frozenset, *rows: tuple[DependencyReference, str | None]) -
 
 def test_lock_write_guard_refuses_a_null_row_for_a_throttled_repository() -> None:
     """Whatever path swallowed the typed error, the lock owner refuses the null row."""
-    from apm_cli.install.phases.lockfile import refuse_throttle_unresolved_rows
+    from apm_cli.install.phases.lockfile_commit_guard import refuse_throttle_unresolved_rows
 
-    throttled = frozenset({("github.com", "acme/widgets")})
+    throttled = {
+        (
+            "github.com",
+            "acme/widgets",
+        ): "the GitHub API rate limit is exhausted; set APM_GITHUB_AUTH_FIRST=1"
+    }
     with pytest.raises(RuntimeError, match="APM_GITHUB_AUTH_FIRST"):
         refuse_throttle_unresolved_rows(_ctx(throttled, (_dep(), None)))
 
@@ -458,16 +463,14 @@ def test_lock_write_guard_refuses_a_null_row_for_a_throttled_repository() -> Non
 @pytest.mark.parametrize(
     ("unresolved", "sha"),
     (
-        (frozenset({("github.com", "acme/widgets")}), _SHA),
-        (frozenset({("github.com", "other/repo")}), None),
-        (frozenset(), None),
+        ({("github.com", "acme/widgets"): "retry later"}, _SHA),
+        ({("github.com", "other/repo"): "retry later"}, None),
+        ({}, None),
     ),
     ids=("row-has-commit", "other-repository", "no-throttle"),
 )
-def test_lock_write_guard_admits_rows_it_does_not_own(
-    unresolved: frozenset, sha: str | None
-) -> None:
-    from apm_cli.install.phases.lockfile import refuse_throttle_unresolved_rows
+def test_lock_write_guard_admits_rows_it_does_not_own(unresolved: dict, sha: str | None) -> None:
+    from apm_cli.install.phases.lockfile_commit_guard import refuse_throttle_unresolved_rows
 
     refuse_throttle_unresolved_rows(_ctx(unresolved, (_dep(), sha)))
 
@@ -532,7 +535,7 @@ def test_ghe_throttle_fails_closed_without_a_listing(host: str) -> None:
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
         with pytest.raises(CommitResolutionThrottledError, match=r"acme/widgets"):
             downloader._resolve_commit_sha_for_ref(dep, "main")
-        assert downloader.unresolved_commit_repositories() == {(host, "acme/widgets")}
+        assert set(downloader.unresolved_commit_repositories()) == {(host, "acme/widgets")}
 
     ls_remote.assert_not_called()
 
@@ -551,7 +554,7 @@ def test_indeterminate_commits_failure_is_recorded_for_the_lock_guard(response) 
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
         assert downloader._resolve_commit_sha_for_ref(_dep(), "main") is None
-        assert downloader.unresolved_commit_repositories() == {("github.com", "acme/widgets")}
+        assert set(downloader.unresolved_commit_repositories()) == {("github.com", "acme/widgets")}
 
 
 def test_not_found_is_not_recorded() -> None:
@@ -563,12 +566,12 @@ def test_not_found_is_not_recorded() -> None:
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
         assert downloader._resolve_commit_sha_for_ref(_dep(), "main") is None
-        assert downloader.unresolved_commit_repositories() == frozenset()
+        assert not downloader.unresolved_commit_repositories()
 
 
 def test_lock_write_guard_reads_a_real_downloader() -> None:
     """Pins the accessor the guard depends on: a rename cannot silently disable it."""
-    from apm_cli.install.phases.lockfile import refuse_throttle_unresolved_rows
+    from apm_cli.install.phases.lockfile_commit_guard import refuse_throttle_unresolved_rows
 
     resolver, _manager = _resolver()
     with (
@@ -580,8 +583,9 @@ def test_lock_write_guard_reads_a_real_downloader() -> None:
     ctx = MagicMock()
     ctx.downloader = downloader
     ctx.installed_packages = [MagicMock(dep_ref=_dep(), resolved_commit=None)]
-    with pytest.raises(RuntimeError, match="APM_GITHUB_AUTH_FIRST"):
+    with pytest.raises(RuntimeError, match=r"acme/widgets.*HTTP 500; retry later") as error:
         refuse_throttle_unresolved_rows(ctx)
+    assert "APM_GITHUB_AUTH_FIRST" not in str(error.value)
 
 
 class _HTTPError(Exception):
@@ -675,3 +679,50 @@ def test_a_non_throttle_403_still_escalates_to_the_credential(body: bytes) -> No
 
     assert sent[0] is False and True in sent, sent
     ls_remote.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    (
+        requests.exceptions.ConnectionError("Connection reset by peer"),
+        requests.exceptions.Timeout("read timed out"),
+    ),
+    ids=("reset", "timeout"),
+)
+def test_unreachable_github_api_is_refused_at_lock_write(failure: Exception) -> None:
+    """R37: raw reachable, api.github.com reset -> no null row; the remedy names proxy access."""
+    from apm_cli.install.phases.lockfile_commit_guard import refuse_throttle_unresolved_rows
+
+    resolver, _manager = _resolver()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("requests.get", side_effect=failure),
+        _no_credential(resolver),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        assert downloader._resolve_commit_sha_for_ref(_dep(), "main") is None
+    ctx = MagicMock()
+    ctx.downloader = downloader
+    ctx.installed_packages = [MagicMock(dep_ref=_dep(), resolved_commit=None)]
+    with pytest.raises(RuntimeError, match=r"check proxy access to github\.com") as error:
+        refuse_throttle_unresolved_rows(ctx)
+    assert "acme/widgets/prompts/example.prompt.md" in str(error.value)
+    assert "APM_GITHUB_AUTH_FIRST" not in str(error.value)
+
+
+def test_unreachable_non_github_host_keeps_the_by_design_row() -> None:
+    """The #5525 split: a host without a GitHub commits API keeps warn-and-lock."""
+    resolver, _manager = _resolver()
+    dep = DependencyReference(
+        repo_url="acme/loose-prompts",
+        host="gitlab.com",
+        virtual_path="prompts/loose.prompt.md",
+        is_virtual=True,
+    )
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("requests.get", side_effect=requests.exceptions.ConnectionError("reset")),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        assert downloader._resolve_commit_sha_for_ref(dep, "main") is None
+        assert not downloader.unresolved_commit_repositories()
