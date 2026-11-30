@@ -58,8 +58,16 @@ class Expected:
     # Two-outcome cells (e.g. R106-1): the result may match any alternative;
     # each alternative carries its own ruling and its own full-state rule.
     alt: tuple[Expected, ...] = ()
+    # R115 (regent): a package updated with a kept user-edited file fails but
+    # legitimately writes its other files; the world check asserts R115's
+    # conditions instead of R93 "nothing changes". Only that ruling may set it.
+    partial: bool = False
 
     def __post_init__(self) -> None:
+        if self.partial and (self.ruling != "R115" or self.exit == 0):
+            raise ValueError(
+                f"Expected({self.verdict!r}): partial=True needs ruling R115, exit != 0"
+            )
         if self.alt and not self.ruling:
             raise ValueError(f"Expected({self.verdict!r}) has alternatives but no ruling id")
         for option in self.alt:
@@ -184,6 +192,7 @@ def _record(expected: Expected) -> dict[str, object]:
         "verdict": expected.verdict,
         "ruling": expected.ruling,
         "alt": [_record(option) for option in expected.alt],
+        "partial": expected.partial,
     }
 
 
@@ -364,7 +373,9 @@ def execute(
         )
     else:
         outcome.expected["matched"] = matched.verdict
-    if result.returncode != 0:
+    if result.returncode != 0 and matched is not None and matched.partial:
+        outcome.asserted.append("R115 partial update (asserted by the world check)")
+    elif result.returncode != 0:
         outcome.asserted.append("R93 project+home unchanged on failure")
         changed = _tree_diff(
             {k: before[k] for k in ("project", "home")}, {k: after[k] for k in ("project", "home")}

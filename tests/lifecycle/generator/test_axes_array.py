@@ -56,6 +56,7 @@ def test_shards_partition_the_rows() -> None:
         {"exit": None, "verdict": "law"},
         {"exit": None, "verdict": "refused", "ruling": "R81"},
         {"verdict": "two", "alt": (Expected("resolve", 1, "refused", ruling="R81"),)},
+        {"fails_at": "integrate", "exit": 1, "verdict": "kept", "ruling": "R93", "partial": True},
     ],
 )
 def test_a_failing_expectation_needs_a_ruling(fields) -> None:
