@@ -110,9 +110,58 @@ def _deployed_script(w: World, target: str) -> Path | None:
     return None
 
 
-@pytest.mark.parametrize("phase", ["drop_hooks", "uninstall"])
 @pytest.mark.parametrize("target", ["antigravity", "copilot", "claude"])
-def test_HK04_kept_edited_script_is_named_and_unclaimed(tmp_path, target, phase):
+def test_HK04_kept_edited_script_drop_is_named_and_unclaimed(tmp_path, target):
+    """R94b drop path: kept byte-identical, ONE [!] saying "no longer managed", unclaimed, exit 0."""
+    w, script, rel, before = _edited_script_world(tmp_path, target)
+    w.pkg(None, version="1.1.0")
+    r = w.install()
+    kept = read_bytes(script) == before
+    lines = [x for x in r.warns() if rel in x]
+    says = [x for x in lines if "no longer managed" in x.lower()]
+    claimed = rel in _lock_text(w)
+    evidence(f"5604/C/{target}/drop_hooks", "P-LAW-ownership.unproven_named", "gate", rc=r.rc, kept=kept,
+             lines=lines[:3], says_unmanaged=bool(says), claimed=claimed)
+    assert not r.hang and "Traceback" not in r.text, r.tail()
+    assert kept, "user-edited script changed or deleted\n" + r.tail()
+    assert r.rc == 0, r.tail()
+    assert len(lines) == 1, f"expected exactly one [!] naming {rel}, got {lines}\n" + r.tail()
+    assert says, "the kept script is not called 'no longer managed'\n" + r.tail()
+    assert not claimed, f"the lockfile still claims the kept script {rel}\n" + r.tail()
+
+
+@pytest.mark.parametrize("target", ["antigravity", "copilot", "claude"])
+def test_HK04_uninstall_of_an_edited_script_is_a_preflight_refusal(tmp_path, target):
+    """R94b uninstall: exit 1, one named line + remedy, apm.yml/lock/sidecar/deployed unchanged;
+    after the user resolves it (deletes the edited script) a rerun completes."""
+    from hk_harness import tree_bytes_home
+
+    w, script, rel, before = _edited_script_world(tmp_path, target)
+    state_before = tree_bytes_home(w)
+    r = w.uninstall()
+    state_after = tree_bytes_home(w)
+    named = [ln.strip() for ln in r.text.splitlines() if rel in ln]
+    remedy = any(v in r.text.lower() for v in ("delete", "remove", "move", "restore", "rerun", "re-run", "then run"))
+    changed = sorted(k for k in set(state_before) | set(state_after) if state_before.get(k) != state_after.get(k))
+    evidence(f"5604/C/{target}/uninstall", "P-LAW-transaction.failed_command_preserves_state", "gate", rc=r.rc,
+             named=named[:3], remedy=remedy, changed=changed[:6])
+    assert not r.hang and "Traceback" not in r.text, r.tail()
+    assert r.rc == 1, f"expected a preflight refusal (exit 1), got {r.rc}\n" + r.tail()
+    assert len(named) == 1, f"expected exactly one line naming {rel}, got {named}\n" + r.tail()
+    assert remedy, "the refusal gives no remedy\n" + r.tail()
+    assert not changed, f"the refused uninstall changed state: {changed}\n" + r.tail()
+    script.unlink()  # the user resolves it: drops the edited copy
+    rerun = w.uninstall()
+    declared = str(w.pkgdir) in (w.mroot / "apm.yml").read_text()
+    locked = "pkga" in _lock_text(w)
+    cfg_left = any(w.tree_has(target, "pkga.py"))
+    evidence(f"5604/C/{target}/uninstall_rerun", "P-LAW-transaction.failed_command_preserves_state", "gate",
+             rc=rerun.rc, declared=declared, locked=locked, cfg_left=cfg_left)
+    assert rerun.rc == 0, "rerun after resolving did not complete\n" + rerun.tail()
+    assert not declared and not locked and not cfg_left, "rerun left the package behind\n" + rerun.tail()
+
+
+def _edited_script_world(tmp_path, target):
     w = World(tmp_path, "project", targets=(target,))
     w.hooked()
     w.manifest()
@@ -123,24 +172,7 @@ def test_HK04_kept_edited_script_is_named_and_unclaimed(tmp_path, target, phase)
         pytest.skip(f"N/A: {target} deployed no script")
     rel = script.relative_to(w.base).as_posix()
     script.write_text("print('user edited')\n")
-    before = script.read_bytes()
-    if phase == "drop_hooks":
-        w.pkg(None, version="1.1.0")
-        r = w.install()
-    else:
-        r = w.uninstall()
-    kept = read_bytes(script) == before
-    lines = [x for x in r.warns() if rel in x or script.name in x and "hooks" in x]
-    says = [x for x in lines if "no longer managed" in x.lower()]
-    claimed = rel in _lock_text(w)
-    evidence(f"5604/C/{target}/{phase}", "P-LAW-ownership.unproven_named", "gate", rc=r.rc, kept=kept,
-             lines=lines[:3], says_unmanaged=bool(says), claimed=claimed)
-    assert not r.hang and "Traceback" not in r.text, r.tail()
-    assert kept, "user-edited script changed or deleted\n" + r.tail()
-    assert r.rc == 0, r.tail()
-    assert len(lines) == 1, f"expected exactly one [!] naming {rel}, got {lines}\n" + r.tail()
-    assert says, "the kept script is not called 'no longer managed'\n" + r.tail()
-    assert not claimed, f"the lockfile still claims the kept script {rel}\n" + r.tail()
+    return w, script, rel, script.read_bytes()
 
 
 def test_HK04_all_refused_retire_never_leaves_a_silent_orphan(tmp_path):
