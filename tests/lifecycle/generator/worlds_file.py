@@ -46,6 +46,10 @@ USER_CMD = "echo g3fw-user"
 USER_MATCHER = "g3fwUserMatcher"
 OUTSIDE_BYTES = b"g3fw outside target\n"
 
+# A real bundle (QL bundle ruling, RT-HK recipe): the package packed with
+# `apm pack --archive`, then `apm install <zip>`. The executor maps this OP to install.
+BUNDLE_OP = "bundle-install"
+WRITE_OPS = frozenset({"install", "update", BUNDLE_OP})
 _CACHE_PHASES = frozenset({"resolve", "download"})
 _LOCK_PHASES = frozenset({"lock-build", "lock-write"})
 # Directories that are never a deployed hook or compiled file.
@@ -255,6 +259,8 @@ class FileWorld:
     hook_bytes_before: dict[str, bytes | None] = field(default_factory=dict)
     user_token: str | None = None
     lock_seed: bytes | None = None
+    # What install/uninstall name: the package root, or the packed bundle archive.
+    install_target: str = ""
     # An unowned file planted where APM writes or cleans its per-package hook file.
     squatter: bool = False
 
@@ -397,7 +403,7 @@ def _uninstall_keep_manifest(world: FileWorld, ctx: AxContext, step: str) -> Non
     """Remove the package's deployed state but keep its declaration for the measured OP."""
     manifest = _manifest_root(world.cell, ctx) / "apm.yml"
     declared = manifest.read_bytes()
-    _apm(ctx, "uninstall", str(world.package.root), step=step)
+    _apm(ctx, "uninstall", world.install_target, step=step)
     manifest.write_bytes(declared)
 
 
@@ -406,7 +412,7 @@ def _shape_provenance(world: FileWorld, ctx: AxContext, install: tuple[str, ...]
     prov, op, merged = cell["PROV"], cell["OP"], merged_config(cell["TGT"])
     assert hook is not None
     deployed = json.loads(hook.read_text(encoding="utf-8")) if merged else None
-    if prov == "none" and op in ("install", "update"):
+    if prov == "none" and op in WRITE_OPS:
         _uninstall_keep_manifest(world, ctx, "probe-uninstall")
         if merged:
             _seed_user_content(world, hook, deployed)
@@ -437,13 +443,41 @@ def _bump_package(world: FileWorld) -> None:
     if cell["OP"] == "compile":
         text = world.instruction_source.read_text(encoding="utf-8")
         world.instruction_source.write_text(text + f"{INSTR_MARK}-v2\n", encoding="utf-8")
-    elif cell["OP"] in ("install", "update"):
+    elif cell["OP"] in WRITE_OPS:
         if cell["PHASE"] == "cleanup":
             world.hook_source.unlink()
         else:
             world.hook_source.write_text(
                 json.dumps(_hook_document(2), indent=2, sort_keys=True) + "\n", encoding="utf-8"
             )
+
+
+def bundle_archive(ctx: AxContext, version: int) -> Path:
+    return ctx.tmp / f"g3fw-bundle-v{version}.zip"
+
+
+def _pack(world: FileWorld, ctx: AxContext, version: int) -> Path:
+    """Pack the package itself as a Claude-plugin archive at a fixed path (RT-HK recipe)."""
+    manifest = world.package.manifest_path
+    data = load_yaml(manifest)
+    data.update(license="MIT", dependencies={})
+    dump_yaml(data, manifest)
+    out = ctx.tmp / f"g3fw-pack-v{version}"
+    result = ctx.runner.run(
+        ("pack", "--archive", "--output", str(out)),
+        scenario_id=f"{ctx.row.id}-pack",
+        cwd=world.package.root,
+        env=dict(ctx.env),
+    )
+    archives = sorted(out.rglob("*.zip")) if out.is_dir() else []
+    if result.returncode != 0 or len(archives) != 1:
+        raise AssertionError(
+            f"arrange: pack v{version} exit={result.returncode} archives={archives}\n"
+            f"stdout={result.stdout[-800:]!r}\nstderr={result.stderr[-800:]!r}"
+        )
+    target = bundle_archive(ctx, version)
+    os.replace(archives[0], target)
+    return target
 
 
 def _cache_entry(world: FileWorld, ctx: AxContext) -> Path:
@@ -547,7 +581,11 @@ def _read_regular(path: Path) -> bytes | None:
 
 def _arrange(world: FileWorld, ctx: AxContext) -> None:
     cell = world.cell
-    install = ("install", "--parallel-downloads", "0")
+    world.install_target = str(world.package.root)
+    install: tuple[str, ...] = ("install", "--parallel-downloads", "0")
+    if cell["OP"] == BUNDLE_OP:
+        world.install_target = str(_pack(world, ctx, 1))
+        install = ("install", world.install_target, "--parallel-downloads", "0")
     _apm(ctx, *install, step="prior-install")
     lock = _manifest_root(cell, ctx) / LOCK
     world.lock_seed = lock.read_bytes() if lock.is_file() else None
@@ -573,6 +611,8 @@ def _arrange(world: FileWorld, ctx: AxContext) -> None:
     if world.hook_file is not None:
         _shape_provenance(world, ctx, install)
     _bump_package(world)
+    if cell["OP"] == BUNDLE_OP:
+        _pack(world, ctx, 2)
     path = _obstacle_path(world, ctx)
     if path is not None:
         world.obstacle = path
@@ -607,10 +647,11 @@ def file_prepare(row, ctx: AxContext) -> Contribution:
     )
     world = FileWorld(row, cell, expect(cell), package, hook_source, instruction)
     _WORLDS[id(ctx)] = world
+    bundle = cell["OP"] == BUNDLE_OP
     return Contribution(
         expected=world.expected,
-        deps=({"path": str(package.root)},),
-        when_args=_when_args(cell, package),
+        deps=() if bundle else ({"path": str(package.root)},),
+        when_args=(str(bundle_archive(ctx, 2)),) if bundle else _when_args(cell, package),
         arrange=lambda c: _arrange(world, c),
     )
 
