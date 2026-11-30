@@ -1127,6 +1127,7 @@ def test_two_files_of_one_gitlab_repo_share_one_listing(answer) -> None:
 
     assert get.call_count == 2
     assert ls_remote.call_count == 1
+    _assert_requests(get, authorized=True, hosts=frozenset({"gitlab.com"}))
 
 
 @pytest.mark.parametrize("throttle", _THROTTLES.values(), ids=_THROTTLES.keys())
