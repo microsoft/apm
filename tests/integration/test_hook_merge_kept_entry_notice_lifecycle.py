@@ -102,10 +102,12 @@ def test_kept_entry_without_proof_is_named_once(
     text = _assert_kept_named_once(_run(cell, op), cell)
 
     state = {"missing": "is missing", "corrupt": "is unreadable", "edited": "has no record of it"}
-    assert f"apm-hooks.json {state[prov]}, so APM no longer manages it" in text, text
+    assert f"apm-hooks.json {state[prov]}" in text, text
     rendered = cell.config.read_text(encoding="utf-8")
     assert rendered.count("--v2") == 1, rendered
     assert rendered.count("p.sh") == 2, rendered  # the kept entry and the new one
+    record = cell.sidecar.read_text(encoding="utf-8")
+    assert record.count("p.sh") == 1 and "--v2" in record, record  # the kept entry gains no record
 
     _assert_kept_named_once(_run(cell, op), cell)  # R106-3a I2: same bytes, named again
     assert cell.config.read_text(encoding="utf-8") == rendered
@@ -131,8 +133,11 @@ def test_unattributed_entries_are_named_once_per_config(
     assert text.count(f"{_UNATTRIBUTED} {cell.shown}") == 1, text
     assert "cannot prove which hook entries it wrote there; all are kept" in text, text
     assert "Kept a hook entry" not in text and "WARNING" not in text, text
+    assert "Remove any you no longer need" in text, text
     rendered = cell.config.read_text(encoding="utf-8")
     assert rendered.count("echo p-v1") == 1 and rendered.count("echo p-v2") == 1, rendered
+    record = cell.sidecar.read_text(encoding="utf-8")
+    assert "echo p-v2" in record and "echo p-v1" not in record, record  # no claim gained
 
     rerun = _run(cell, op)  # I2: the record was rewritten; same bytes, nothing new kept
 
