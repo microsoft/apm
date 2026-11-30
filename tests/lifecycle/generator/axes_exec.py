@@ -302,6 +302,33 @@ def check_d1(ctx: AxContext) -> list[str]:
     return problems
 
 
+PINS_CLAIM = "apm.lock.yaml pins the resolved commit"
+
+
+def check_r127(ctx: AxContext, result: CommandResult) -> list[str]:
+    """R127 (regent): no "pins the resolved commit" claim unless a commit is pinned."""
+    output = result.stdout + result.stderr
+    if PINS_CLAIM not in output:
+        return []
+    entries = []
+    if ctx.lockfile.is_file():
+        try:
+            data = yaml.safe_load(ctx.lockfile.read_text(encoding="utf-8")) or {}
+        except (yaml.YAMLError, UnicodeDecodeError):
+            data = {}
+        if isinstance(data, Mapping):
+            entries = [
+                e
+                for e in data.get("dependencies") or ()
+                if isinstance(e, Mapping) and e.get("repo_url") and e.get("source") != "local"
+            ]
+    unpinned = [str(e.get("repo_url")) for e in entries if not e.get("resolved_commit")]
+    if unpinned or not entries:
+        named = ", ".join(unpinned) or "no remote lock entry"
+        return [f"R127: output claims '{PINS_CLAIM}' but no commit is pinned ({named})"]
+    return []
+
+
 WorldCheck = Callable[..., list[str]]
 # The only cell where a rerun may move state by design (G2, 20:50).
 I2_WAIVABLE = frozenset({("update", "advance-between-resolve-and-fetch")})
@@ -402,6 +429,8 @@ def execute(
         )
         if changed:
             outcome.problems.append("R93 failed command changed state: " + ", ".join(changed[:20]))
+    outcome.asserted.append("R127 no pinned-commit claim without a pinned commit")
+    outcome.problems.extend(check_r127(ctx, result))
     if result.returncode == 0:
         outcome.asserted.append("D1 resolved_commit on every remote lock entry")
         outcome.problems.extend(check_d1(ctx))
