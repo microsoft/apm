@@ -124,8 +124,10 @@ class _DownloaderContext(Protocol):
 
 
 def throttle_repository_key(dep_ref: DependencyReference) -> tuple[str, str]:
-    """``(host, repository)`` identity a throttled commit resolution is recorded under."""
+    """``(host[:port], repository)`` identity an unresolved commit is recorded under."""
     host = (dep_ref.host or default_host() or "").lower()
+    if dep_ref.port:
+        host = f"{host}:{dep_ref.port}"
     return host, str(dep_ref.repo_url or "").lower().removesuffix(".git")
 
 
@@ -154,17 +156,19 @@ def _throttle_recovery_host(dep_ref: DependencyReference, throttle: GitHubThrott
 def _indeterminate_cause(exc: BaseException, host: str) -> str | None:
     """Why a commits-API failure says nothing about the ref, or ``None`` when it does.
 
-    A server error, on any host. No answer at all (connection reset,
-    unreachable, timeout) only on a GitHub-class host, whose commits API APM
-    relies on; other hosts keep today's unpinned row and its cache-pin
-    warning (the #5525 negative control). A 404 is an answer.
+    Only on a GitHub-class host, whose commits API APM relies on: a server
+    error or no answer at all (connection reset, unreachable, timeout). Other
+    hosts keep today's unpinned row and its cache-pin warning (the #5525
+    negative control). A 404 is an answer.
     """
     import requests
 
+    if not is_github_hostname(host):
+        return None
     status = getattr(exc, "status_code", None)
     if isinstance(status, int):
         return f"GitHub returned HTTP {status}; retry later" if status >= 500 else None
-    if is_github_hostname(host) and any(
+    if any(
         isinstance(current, (requests.exceptions.ConnectionError, requests.exceptions.Timeout))
         for current in (exc, exc.__cause__, exc.__context__)
     ):
@@ -654,9 +658,11 @@ class GitReferenceResolver:
                 raise error
             body = (response.text or "").strip()
             if not re.match(r"^[a-f0-9]{40}$", body.lower()):
-                self._record_unresolved(
-                    dep_ref, "GitHub returned an unreadable answer; retry later"
-                )
+                # GitHub answers a bare SHA; other hosts (GitLab JSON) keep None.
+                if is_github_hostname(target_host):
+                    self._record_unresolved(
+                        dep_ref, "GitHub returned an unreadable answer; retry later"
+                    )
                 return None
             return body.lower()
 

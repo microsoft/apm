@@ -47,3 +47,13 @@ def test_refuses_a_null_row_for_a_throttled_repository() -> None:
 )
 def test_admits_rows_it_does_not_own(unresolved: dict, sha: str | None) -> None:
     assert refuse_throttle_unresolved_rows(_ctx(unresolved, (_dep(), sha))) is None
+
+
+def test_unresolved_key_carries_the_port() -> None:
+    """R49(e): the record follows the identity contract, so a port is part of the key."""
+    from apm_cli.deps.git_reference_resolver import throttle_repository_key
+
+    plain = DependencyReference(repo_url="acme/widgets", host="ghes.example.com")
+    ported = DependencyReference(repo_url="acme/widgets", host="ghes.example.com", port=8443)
+    assert throttle_repository_key(plain) == ("ghes.example.com", "acme/widgets")
+    assert throttle_repository_key(ported) == ("ghes.example.com:8443", "acme/widgets")

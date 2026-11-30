@@ -691,3 +691,35 @@ def test_unreachable_non_github_host_keeps_the_by_design_row() -> None:
 
     # The stub token manager answers every host, so GitLab is asked with it.
     _assert_requests(get, authorized=True, hosts=frozenset({"gitlab.com"}))
+
+
+def _gitlab_dep() -> DependencyReference:
+    return DependencyReference(
+        repo_url="acme/loose-prompts",
+        host="gitlab.com",
+        virtual_path="prompts/loose.prompt.md",
+        is_virtual=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "response",
+    (
+        _response(200, body=b'{"id": "' + _SHA.encode() + b'", "short_id": "0123456"}'),
+        _response(500),
+    ),
+    ids=("json-commit", "500"),
+)
+def test_gitlab_unpinned_file_keeps_warn_and_lock(response) -> None:
+    """R49(a): only GitHub-class hosts get the strict backstop; GitLab keeps today's row."""
+    resolver, _manager = _resolver()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("requests.get", return_value=response) as get,
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        assert downloader._resolve_commit_sha_for_ref(_gitlab_dep(), "main") is None
+        assert not downloader.unresolved_commit_repositories()
+
+    # The stub token manager answers every host, so GitLab is asked with it.
+    _assert_requests(get, authorized=True, hosts=frozenset({"gitlab.com"}))
