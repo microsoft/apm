@@ -113,7 +113,6 @@ def test_head_listing_is_byte_identical_to_git_ls_remote_symref(tmp_path):
         ["git", "upload-pack", "--stateless-rpc", "--advertise-refs", str(bare)],
         check=True,
         capture_output=True,
-        env={"PATH": __import__("os").environ["PATH"]},
     ).stdout
     data = _pkt("# service=git-upload-pack\n") + b"0000" + advertised
     listed = arl_subprocess.run(
@@ -127,7 +126,7 @@ def test_head_listing_is_byte_identical_to_git_ls_remote_symref(tmp_path):
 
     assert out == listed
     tip = arl_subprocess.run(
-        ["git", "-C", str(bare), "rev-parse", "refs/heads/trunk"],
+        ["git", "--git-dir", str(bare), "rev-parse", "refs/heads/trunk"],
         check=True,
         capture_output=True,
         text=True,

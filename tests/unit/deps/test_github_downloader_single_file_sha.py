@@ -195,7 +195,7 @@ class TestSingleFileShaResolution:
             pkg_info = downloader.download_virtual_file_package(dep, tmp_path / "vpkg")
 
         assert pkg_info.resolved_reference.resolved_commit == self.SHA
-        fallback.assert_called_once_with(dep, dep.virtual_path, "main", throttle)
+        fallback.assert_called_once_with(dep, dep.virtual_path, "HEAD", throttle)
 
     def test_unpinned_file_is_fetched_at_its_resolved_commit(
         self, tmp_path: Path, downloader: GitHubPackageDownloader
@@ -264,7 +264,7 @@ class TestShaResolutionFallback:
         rr = pkg_info.resolved_reference
         assert rr is not None
         assert rr.resolved_commit is None
-        assert rr.ref_name == "main"
+        assert rr.ref_name == "HEAD"
 
     def test_network_exception_swallowed_resolved_commit_is_none(
         self, tmp_path: Path, downloader: GitHubPackageDownloader
@@ -297,7 +297,9 @@ class TestShaResolutionFallback:
             patch.object(downloader._strategies, "download_github_file") as mock_dl,
             patch(
                 "apm_cli.utils.git_env.git_remote_refs",
-                return_value=_ls_remote(f"{sha}\trefs/heads/main\n"),
+                return_value=_ls_remote(
+                    f"ref: refs/heads/main\tHEAD\n{sha}\tHEAD\n{sha}\trefs/heads/main\n"
+                ),
             ) as ls_remote,
         ):
             mock_get.return_value = _fake_response(200, '{"sha": "...."}')
@@ -435,7 +437,7 @@ class TestUnpinnedResolvesTheDefaultBranch:
     def test_rest_path_resolves_head(
         self, tmp_path: Path, downloader: GitHubPackageDownloader, branch: str
     ) -> None:
-        def commits(url, **_kwargs):
+        def commits(url, *_args, **_kwargs):
             if url.endswith("/commits/HEAD"):
                 return _fake_response(200, self.SHA)
             return _fake_response(404, "Not Found")
@@ -469,8 +471,7 @@ class TestUnpinnedResolvesTheDefaultBranch:
                 return_value=self._listing(branch, self.SHA),
             ) as listing,
         ):
-            api.return_value = _fake_response(429, "")
-            api.return_value.headers = {"Retry-After": "60"}
+            api.side_effect = GitHubThrottleError(GitHubThrottle(429, "http-429"), "github.com")
             dl.side_effect = self._serve(branch)
             pkg_info = downloader.download_virtual_file_package(
                 _make_virtual_file_dep(ref=None), tmp_path / "vpkg"

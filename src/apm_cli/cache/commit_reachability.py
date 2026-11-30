@@ -781,7 +781,9 @@ def admit_ref_commit(downloader, dep_ref, ref: str) -> tuple[str, str | None]:
         and downloader._should_use_artifactory_proxy(dep_ref)
     )
     if by_name_route:
-        return ref, downloader._resolve_commit_sha_for_ref(dep_ref, ref)
+        # No Git origin to read HEAD from: the route's branch name, as before.
+        name = ref if dep_ref.reference else "main"
+        return name, downloader._resolve_commit_sha_for_ref(dep_ref, name)
     if not dep_ref.reference or (dep_ref.is_azure_devops() and not full):
         sha = downloader._resolve_commit_sha_for_ref(dep_ref, ref)
         if isinstance(sha, str) and len(sha) in (40, 64) and _COMMIT_RE.match(sha.lower()):

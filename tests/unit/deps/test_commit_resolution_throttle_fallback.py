@@ -170,7 +170,9 @@ def test_throttled_unpinned_file_resolves_commit_through_ls_remote(
         envs.append(dict(env))
         assert urlparse(url).hostname == "github.com"
         assert urlparse(url).username is None and urlparse(url).password is None
-        return _ls_remote(f"{_SHA}\trefs/heads/main\n{_OTHER}\trefs/tags/v1\n")
+        return _ls_remote(
+            f"ref: refs/heads/main\tHEAD\n{_SHA}\tHEAD\n{_SHA}\trefs/heads/main\n{_OTHER}\trefs/tags/v1\n"
+        )
 
     with (
         patch.dict(os.environ, {"GITHUB_TOKEN": _SECRET}, clear=True),
@@ -220,18 +222,14 @@ def test_throttle_and_failed_ls_remote_raise_actionable_error(
     manager.resolve_credential_from_git.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    ("listing", "expected"),
-    (
-        (f"{_SHA}\trefs/heads/master\n", _SHA),
-        (f"{_SHA}\trefs/heads/main\n{_OTHER}\trefs/heads/master\n", _SHA),
-    ),
-)
-def test_throttled_undeclared_ref_mirrors_the_main_then_master_download(
-    listing: str, expected: str
-) -> None:
-    """The default branch resolves like the file download: ``main``, then ``master``."""
+@pytest.mark.parametrize("branch", ("master", "trunk"))
+def test_throttled_undeclared_ref_resolves_the_head_symref(branch: str) -> None:
+    """The default branch is the origin's HEAD symref, never a guessed ``main`` (#5560)."""
     resolver, _manager = _resolver()
+    listing = (
+        f"ref: refs/heads/{branch}\tHEAD\n{_SHA}\tHEAD\n"
+        f"{_OTHER}\trefs/heads/main\n{_SHA}\trefs/heads/{branch}\n"
+    )
     with (
         patch.dict(os.environ, {}, clear=True),
         _patch_get(side_effect=_http(_THROTTLES["429"])) as get,
@@ -239,7 +237,7 @@ def test_throttled_undeclared_ref_mirrors_the_main_then_master_download(
         _no_credential(resolver),
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
-        assert downloader._resolve_commit_sha_for_ref(_dep(), "main") == expected
+        assert downloader._resolve_commit_sha_for_ref(_dep(), "HEAD") == _SHA
 
     _assert_requests(get, authorized=False)
 
