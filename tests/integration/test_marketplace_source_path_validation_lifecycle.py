@@ -80,11 +80,24 @@ COLLAPSED = {
 }
 
 # Blank and whitespace-only values are absent (regent ruling): the root, one [!].
+# A source without a path names its repository root, so each names the world's
+# own host: an unqualified ``acme/market`` root would be github.com.
 BLANK = {
     "packed-url-spaces": {"source": "url", "url": remote_url("market"), "path": "   "},
-    "legacy-gitlab-tab": {"source": "gitlab", "repo": _IN_MARKET, "subdir": " \t "},
-    "legacy-github-blank": {"source": "github", "repo": _IN_MARKET, "path": ""},
+    "qualified-gitlab-tab": {"source": "gitlab", "repo": _PACKED_REPO, "subdir": " \t "},
+    "qualified-github-blank": {"source": "github", "repo": _PACKED_REPO, "path": ""},
 }
+
+# Every cell runs sealed: git rewrites serve the world's repositories, and any
+# HTTP(S) egress (github.com included) hits a dead proxy and fails the cell.
+_DEAD_PROXY = "http://127.0.0.1:9"
+
+
+def _sealed(world: MarketplacePackWorld) -> None:
+    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY"):
+        world.env[name] = _DEAD_PROXY
+    for name in ("NO_PROXY", "no_proxy"):
+        world.env.pop(name, None)
 
 
 def _catalog(source: dict, others: dict) -> str:
@@ -106,6 +119,7 @@ def _market(world: MarketplacePackWorld, source: dict, **others: dict):
     write(tool / ".apm" / "skills" / "tool-skill" / "SKILL.md", skill_md("tool-skill"))
     write(tree / _CATALOG, _catalog(source, others) + "\n")
     repository, _ = world.publish("market", tree)
+    _sealed(world)  # publish rebuilt the env
     return repository
 
 
@@ -209,13 +223,15 @@ def test_a_v0392_root_lock_for_a_legacy_subdir_entry_moves_on_update(
 ) -> None:
     """Upgrade note: v0.39.2 ignored a legacy github ``subdir`` and locked the root.
 
-    The first catalog stands in for that resolution (the repository root); the
-    second is the entry as written, with ``subdir``. A plain install replays the
-    v0.39.2 lock unchanged (lock-first replay, #3911). ``apm update`` re-resolves
-    the entry: ``packages/tool`` deploys, the root's files go, one lock key stays.
+    The first catalog stands in for that resolution: the repository root, named
+    on the world's host (an unqualified root would be github.com). The second is
+    the entry as written, an unqualified legacy ``subdir`` served from the
+    marketplace repository. A plain install replays the v0.39.2 lock unchanged
+    (lock-first replay, #3911). ``apm update`` re-resolves the entry:
+    ``packages/tool`` deploys, the root's files go, one lock key stays.
     """
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
-    repository = _market(world, {"source": "github", "repo": _IN_MARKET})
+    repository = _market(world, {"source": "github", "repo": _PACKED_REPO})
     project = _consumer(world, "upgrade")
     world.apm(project, "install", "tool@mk")
     assert any(rel.endswith("/root-skill/SKILL.md") for rel in _skills(project))
