@@ -133,8 +133,19 @@ def test_HK90_user_file_survives(tmp_path, target, prov, phase):
     user_owned_before = USER_BYTES if prov == "user_owned_cfg" else None
     r = _run_phase(w, phase) if not (pre_first and phase == "install") else w.install()
     after = {str(p): read_bytes(p) for p in protected}
-    named = lambda p: os.path.basename(str(p)) in r.text  # noqa: E731
-    changed = [p for p in before if after[p] != before[p] and not named(p)]
+    def named(p):  # the run names the exact file (relative or absolute), not just a basename
+        rel = os.path.relpath(str(p), w.base)
+        return rel in r.text or str(p) in r.text or os.path.relpath(str(p), w.iso.root) in r.text
+    raw_changed = [os.path.relpath(p, w.iso.root) for p in before if after[p] != before[p]]
+    merged_edit = prov == "edited_cfg"  # APM may remove its own entry from a merged config it shares
+    changed = [p for p in before if after[p] != before[p] and not named(p) and not merged_edit]
+    uk = None
+    if merged_edit:
+        b = read_bytes(cfg)
+        try:
+            uk = b is not None and json.loads(b).get("userKey") == 1
+        except ValueError:
+            uk = False
     deleted_targets = [str(link_target)] if link_target and not os.path.lexists(link_target) else []
     link_changed = link is not None and lstate(link) != link_before
     uo = None
@@ -146,7 +157,7 @@ def test_HK90_user_file_survives(tmp_path, target, prov, phase):
             uo = False
     script_left = script is not None and os.path.lexists(script)
     evidence(f"5590/{target}/{prov}/{phase}", PROMISE, "gate", rc=r.rc, hang=r.hang,
-             changed=changed, deleted_targets=deleted_targets, link_changed=link_changed,
+             changed=changed, raw_changed=raw_changed, edited_user_key_kept=uk, deleted_targets=deleted_targets, link_changed=link_changed,
              user_owned_kept=uo, cfg_identical_user_owned=(read_bytes(cfg) == USER_BYTES) if uo is not None else None,
              script_left=script_left, warns=r.warns()[:3])
     assert not r.hang, "HANG " + r.tail()
@@ -154,6 +165,8 @@ def test_HK90_user_file_survives(tmp_path, target, prov, phase):
     assert not deleted_targets, f"link target deleted: {deleted_targets}\n" + r.tail()
     assert not link_changed, f"link replaced {link_before} -> {lstate(link)}\n" + r.tail()
     assert not changed, f"protected file changed without being named: {changed}\n" + r.tail()
+    if uk is not None:
+        assert uk or named(cfg), "user edit lost from the merged config without naming it\n" + r.tail()
     if uo is not None:
         assert uo, "user-owned config lost its user key\n" + r.tail()
     if phase in ("retire", "uninstall") and prov == "edited_script":
