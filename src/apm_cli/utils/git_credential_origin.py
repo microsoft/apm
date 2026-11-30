@@ -178,7 +178,8 @@ def _refusal(remote_url: str, target: str) -> str:
 
 
 _REFUSAL_RE = re.compile(
-    r"\[x\] \S+ redirected to \S+; not following with credentials\. Pin the final URL\."
+    # Never a server-echoed ``remote:`` line: only APM's own refusal is typed.
+    r"(?<!remote: )\[x\] \S+ redirected to \S+; not following with credentials\. Pin the final URL\."
 )
 
 
