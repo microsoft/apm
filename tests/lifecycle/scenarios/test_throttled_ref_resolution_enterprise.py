@@ -51,10 +51,10 @@ THROTTLES = {
 RULE = "---\napplyTo: '**'\ndescription: csharp\n---\n# C# rules {}\n"
 GHE = HOST_ALIASES["ghe"][0]
 GHES = HOST_ALIASES["ghes"][0]
-# alias -> (git host, commits API host, commits API path prefix); APM calls
-# <host>/api/v3 for both GHE Cloud and GHES.
+# alias -> (git host, commits API host, commits API path prefix): GHE Cloud
+# serves its API at api.<host> (#5575), GHES at <host>/api/v3.
 HOSTS = {
-    "ghe": (GHE, GHE, f"/api/v3/repos/{SLUG}/commits"),
+    "ghe": (GHE, f"api.{GHE}", f"/repos/{SLUG}/commits"),
     "ghes": (GHES, GHES, f"/api/v3/repos/{SLUG}/commits"),
 }
 

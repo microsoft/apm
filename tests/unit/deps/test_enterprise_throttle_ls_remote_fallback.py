@@ -24,7 +24,7 @@ from apm_cli.deps.github_rate_limit import CommitResolutionThrottledError
 from apm_cli.models.apm_package import DependencyReference
 
 pytestmark = [
-    pytest.mark.component,
+    pytest.mark.unit,
     pytest.mark.promise(
         "P-OWN-github-api-throttle-classification",
         "P-OWN-host-credential-resolution",
@@ -45,7 +45,7 @@ _THROTTLES = {
 }
 # host -> (environment that makes APM classify it, commits API host, API path prefix)
 _HOSTS = {
-    "ghe-cloud": ("acme.ghe.com", {}, "acme.ghe.com", "/api/v3/repos/"),
+    "ghe-cloud": ("acme.ghe.com", {}, "api.acme.ghe.com", "/repos/"),
     "ghes": (
         "ghes.example.com",
         {"GITHUB_HOST": "ghes.example.com"},
@@ -170,7 +170,7 @@ def test_enterprise_throttle_resolves_the_commit_through_ls_remote(name, throttl
     result, (downloader, expected_env) = _run(name, throttle, ls_remote)
 
     assert result == _SHA
-    assert downloader.unresolved_commit_repositories() == frozenset()
+    assert not downloader.unresolved_commit_repositories()
     assert calls
     for url, env in calls:
         assert urlparse(url).hostname == _HOSTS[name][0]
@@ -192,7 +192,7 @@ def test_enterprise_throttle_and_failed_listing_raise_naming_the_dependency(name
     assert "APM_GITHUB_AUTH_FIRST" not in message
     assert _SECRET not in message
     host = _HOSTS[name][0]
-    assert downloader.unresolved_commit_repositories() == {(host, "acme/widgets")}
+    assert set(downloader.unresolved_commit_repositories()) == {(host, "acme/widgets")}
 
 
 def test_tokenless_ghes_throttle_lists_without_any_credential() -> None:
@@ -272,3 +272,43 @@ def test_non_enterprise_throttle_hosts_still_fail_closed_without_a_listing(host,
     throttle.host = "ghes.example.com" if host == "acme.ghe.com" else host
     with patch.dict(os.environ, env, clear=True):
         assert _throttle_recovery_host(_dep(host), throttle) is False
+
+
+def test_github_auth_first_https_insteadof_to_another_origin_never_carries_the_token() -> None:
+    """C4: github.com auth-first throttle + cross-origin HTTPS rewrite -> typed error, no mirror."""
+    resolver, manager = _resolver()
+    env = {
+        "APM_GITHUB_AUTH_FIRST": "1",
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "url.https://mirror.example/.insteadOf",
+        "GIT_CONFIG_VALUE_0": "https://github.com/",
+    }
+    calls: list[tuple[str, dict[str, str]]] = []
+
+    def get(url: str, **kwargs: object) -> MagicMock:
+        assert urlparse(url).hostname == "api.github.com", url
+        assert (kwargs.get("headers") or {}).get("Authorization"), "auth-first sends the token"
+        return _response(403, {"X-RateLimit-Remaining": "0"}, b"")
+
+    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+        calls.append((url, dict(env)))
+        return MagicMock(returncode=0, stdout=f"{_SHA}\trefs/heads/main\n", stderr="")
+
+    dep = DependencyReference(
+        repo_url="acme/widgets",
+        virtual_path="prompts/example.prompt.md",
+        is_virtual=True,
+    )
+    with (
+        patch.dict(os.environ, env, clear=True),
+        patch("requests.get", side_effect=get),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        with pytest.raises(CommitResolutionThrottledError, match=r"acme/widgets"):
+            downloader._resolve_commit_sha_for_ref(dep, "main")
+
+    assert all(urlparse(url).hostname != "mirror.example" for url, _env in calls)
+    assert all(_SECRET not in "".join(e.values()) for url, e in calls if "mirror" in url)
+    manager.resolve_credential_from_gh_cli.assert_not_called()
+    manager.resolve_credential_from_git.assert_not_called()
