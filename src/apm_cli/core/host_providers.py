@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 import urllib.parse
 from collections.abc import Callable
@@ -11,6 +10,7 @@ from types import MappingProxyType
 from typing import Any
 
 from apm_cli.utils.github_host import (
+    configured_github_host,
     is_azure_devops_hostname,
     is_gitlab_hostname,
     is_valid_fqdn,
@@ -73,7 +73,7 @@ def _api_v3(host: str) -> str:
     return f"https://{host}/api/v3"
 
 
-def _bare_host(host: str) -> str:
+def bare_host(host: str) -> str:
     """Lowercase hostname without a scheme (``GITHUB_HOST`` may carry one) or trailing dot."""
     if "://" in host:
         host = urllib.parse.urlsplit(host).hostname or ""
@@ -91,7 +91,7 @@ def _ghe_cloud_api(host: str) -> str:
     first. Only a single-label ``<subdomain>.ghe.com`` derives a base; any other
     ``*.ghe.com`` name (``api.<subdomain>.ghe.com``, nested labels) fails closed.
     """
-    host = _bare_host(host)
+    host = bare_host(host)
     if not _GHE_CLOUD_HOST.fullmatch(host):
         raise ValueError(f"Invalid GHE.com host: {host!r}")
     return f"https://api.{host}"
@@ -114,7 +114,7 @@ def _matches_ado(host: str) -> bool:
 
 
 def _matches_ghes(host: str) -> bool:
-    configured = os.environ.get("GITHUB_HOST", "").lower()
+    configured = configured_github_host()
     return bool(
         configured
         and configured == host
@@ -191,7 +191,7 @@ def github_api_base(host: str, port: int | None = None) -> str:
     ``*.ghe.com`` name); every other host (GitHub Enterprise Server) ->
     ``https://<host>[:port]/api/v3``.
     """
-    normalized = _bare_host(host)
+    normalized = bare_host(host)
     if _matches_github(normalized):
         return HOST_PROVIDERS["github"].build_api_base(normalized, port)
     if _matches_ghe_cloud(normalized):

@@ -23,6 +23,7 @@ from ..core.invocation_memo import memoized_per_invocation
 from ..utils.file_ops import robust_replace
 from ..utils.github_host import (
     build_ado_api_url,
+    configured_github_host,
     is_azure_devops_hostname,
     is_gitlab_hostname,
     is_visualstudio_legacy_hostname,
@@ -1593,8 +1594,8 @@ def _is_github_host(host: str) -> bool:
         return True
     if host.endswith(".ghe.com"):
         return True
-    gh_host = os.environ.get("GITHUB_HOST", "")
-    if gh_host and host == gh_host:  # noqa: SIM103
+    gh_host = configured_github_host()
+    if gh_host and host.lower() == gh_host:  # noqa: SIM103
         return True
     return False
 

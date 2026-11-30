@@ -65,22 +65,31 @@ def _build_releases_list_api_url(github_url: str, repo: str) -> str:
 
 
 def _releases_api_root(github_url: str) -> str:
-    """API root for *github_url*: the host-provider owner decides GitHub.com and GHE.com."""
+    """API root for *github_url*, derived through the host-provider owner (#5592).
+
+    The hostname is normalised (case, trailing dot) by ``bare_host`` before the
+    owner decides: github.com -> api.github.com, ``<sub>.ghe.com`` ->
+    ``https://api.<sub>.ghe.com``. GHES keeps the configured scheme, port and
+    path prefix with ``/api/v3``.
+    """
     if github_url == _PUBLIC_GITHUB_URL:
         return _PUBLIC_API_BASE
-    from ..core.host_providers import github_api_base
+    from ..core.host_providers import bare_host, github_api_base
 
     try:
-        host = (urlparse(github_url).hostname or "").lower()
-        if host.endswith(".ghe.com"):
+        parsed = urlparse(github_url)
+        host = bare_host(parsed.hostname or "")
+        if host == "github.com" or host.endswith(".ghe.com"):
             return github_api_base(host)
+        port = parsed.port
     except ValueError:
         raise ReleaseMetadataError(
             "configuration",
             "Invalid release metadata host configuration. Check GITHUB_URL for a valid HTTPS URL.",
         ) from None
-    # GHES keeps the configured URL (scheme, port and any path prefix).
-    return f"{github_url}/api/v3"
+    netloc = f"{host}:{port}" if port else host
+    path = parsed.path.rstrip("/")
+    return f"{parsed.scheme.lower() or 'https'}://{netloc}{path}/api/v3"
 
 
 def _get_version_check_auth_resolver() -> AuthResolver:

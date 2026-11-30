@@ -164,9 +164,13 @@ def _strict_configured_host() -> str:
     ``GITHUB_HOST`` may carry a scheme (``https://ghe.example.com``); only its
     hostname counts. Unset or unparsable means ``github.com``.
     """
-    raw = os.environ.get("GITHUB_HOST", "").strip()
-    host = urlsplit(raw).hostname if "://" in raw else raw.split("/")[0].split(":")[0]
-    return (host or "").lower() or "github.com"
+    from ..utils.github_host import InvalidGitHubHostError, configured_github_host
+
+    try:
+        return configured_github_host() or "github.com"
+    except InvalidGitHubHostError:
+        # Strict mode then lets GitHub-class tokens reach no configured host.
+        return ""
 
 
 # ---------------------------------------------------------------------------

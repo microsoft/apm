@@ -16,9 +16,44 @@ _ADO_SERVER_BASE_PATH_ERROR = (
 )
 
 
+GITHUB_HOST_BARE_HINT = (
+    "GITHUB_HOST takes a bare host name such as ghe.example.com: a leading "
+    "https:// and a trailing slash or dot are accepted and ignored; a port, "
+    "path, query or credentials are not supported."
+)
+
+
+class InvalidGitHubHostError(ValueError):
+    """``GITHUB_HOST`` names no usable host; never silently replaced by github.com."""
+
+
+def configured_github_host() -> str:
+    """Return ``GITHUB_HOST`` as a bare lowercase host, or ``""`` when unset (#5585).
+
+    The single reader of ``GITHUB_HOST``. An ``http(s)://`` scheme, one
+    trailing slash and a trailing dot are stripped. A port, path, query,
+    fragment, credentials or any other unparseable value raises
+    :class:`InvalidGitHubHostError`; the message never repeats the raw value.
+    """
+    raw = os.environ.get("GITHUB_HOST", "").strip()
+    if not raw:
+        return ""
+    value = raw
+    if "://" in value:
+        scheme, _, value = value.partition("://")
+        if scheme.lower() not in {"http", "https"}:
+            raise InvalidGitHubHostError(GITHUB_HOST_BARE_HINT)
+    if value.endswith("/"):
+        value = value[:-1]
+    host = value.lower().rstrip(".")
+    if not host or any(ch in host for ch in "/@?#:\\ ") or not is_valid_fqdn(host):
+        raise InvalidGitHubHostError(GITHUB_HOST_BARE_HINT)
+    return host
+
+
 def _get_ghes_host() -> str:
     """Return the normalised GITHUB_HOST env value."""
-    return os.environ.get("GITHUB_HOST", "").strip().lower().split("/")[0]
+    return configured_github_host()
 
 
 def _get_gitlab_single_host() -> str:
@@ -68,8 +103,12 @@ def _is_valid_ado_server_fqdn(hostname: str) -> bool:
 
 
 def default_host() -> str:
-    """Return the default Git host (can be overridden via GITHUB_HOST env var)."""
-    return os.environ.get("GITHUB_HOST", "github.com")
+    """Return the default Git host: the normalised ``GITHUB_HOST``, else github.com.
+
+    Raises :class:`InvalidGitHubHostError` for an unusable ``GITHUB_HOST``;
+    callers must not swallow it into a github.com default.
+    """
+    return configured_github_host() or "github.com"
 
 
 # ``default_host:`` of the manifest whose dependency entries are being read or
@@ -330,7 +369,7 @@ def is_github_hostname(hostname: str | None) -> bool:
     # GHES: GITHUB_HOST env var points to a custom GitHub Enterprise Server.
     # Use the same normalization as AuthResolver.classify_host() (.lower()
     # only, no .split("/")[0]) so both stages agree on which env values match.
-    ghes_host = os.environ.get("GITHUB_HOST", "").lower()
+    ghes_host = configured_github_host()
     return bool(
         ghes_host
         and ghes_host == h
@@ -364,7 +403,7 @@ def is_supported_git_host(hostname: str | None) -> bool:
         return True
 
     # Accept the configured default host (supports custom Azure DevOps Server, etc.)
-    configured_host = os.environ.get("GITHUB_HOST", "").lower()
+    configured_host = configured_github_host()
     if configured_host and hostname.lower() == configured_host:
         return True
 
@@ -382,7 +421,10 @@ def unsupported_host_error(hostname: str, context: str | None = None) -> str:
     Returns:
         str: A user-friendly error message with fix instructions
     """
-    current_host = os.environ.get("GITHUB_HOST", "")
+    try:
+        current_host = configured_github_host()
+    except InvalidGitHubHostError:
+        current_host = "<not a bare host name>"
 
     msg = ""
     if context:
