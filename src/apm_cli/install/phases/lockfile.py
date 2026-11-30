@@ -37,6 +37,35 @@ if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
 
 
+def refuse_throttle_unresolved_rows(ctx: InstallContext) -> None:
+    """Refuse a lock row without ``resolved_commit`` for a throttle-unresolved repository.
+
+    #5552: a commits-API throttle is indeterminate, so a dependency of a
+    repository whose commit resolution ended in an unrecovered throttle must
+    not be locked without its commit, whichever path produced the row.
+
+    Raises:
+        RuntimeError: A row would be written without its commit.
+    """
+    unresolved_of = getattr(ctx.downloader, "throttle_unresolved_repositories", None)
+    unresolved = unresolved_of() if callable(unresolved_of) else frozenset()
+    if not unresolved:
+        return
+    from apm_cli.deps.git_reference_resolver import throttle_repository_key
+
+    for installed in ctx.installed_packages:
+        dep_ref = getattr(installed, "dep_ref", None)
+        if dep_ref is None or getattr(installed, "resolved_commit", None):
+            continue
+        if throttle_repository_key(dep_ref) in unresolved:
+            raise RuntimeError(
+                f"{dep_ref} has no resolved commit after a GitHub API rate limit; "
+                "APM does not lock a dependency without its commit. Set "
+                "APM_GITHUB_AUTH_FIRST=1 to authenticate GitHub API calls up front, "
+                "or retry after the rate limit resets."
+            )
+
+
 def compute_deployed_hashes(rel_paths, project_root: Path) -> dict:
     """Hash currently-on-disk deployed files for provenance.
 
@@ -173,6 +202,7 @@ class LockfileBuilder:
                 promote_content_hashes,
             )
 
+            refuse_throttle_unresolved_rows(self.ctx)
             lockfile = _LF.from_installed_packages(
                 self.ctx.installed_packages, self.ctx.dependency_graph
             )

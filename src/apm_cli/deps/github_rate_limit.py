@@ -73,20 +73,65 @@ def _positive_retry_after_seconds(headers: Mapping[str, str]) -> float | None:
     return delay if math.isfinite(delay) and delay > 0 else None
 
 
-def github_throttle_error(response: object, host: str) -> GitHubThrottleError | None:
-    """Create the typed throttle error for a response, or return ``None``."""
+def github_throttle_error(
+    response: object, host: str, *, read_body: bool = False
+) -> GitHubThrottleError | None:
+    """Create the typed throttle error for a response, or return ``None``.
+
+    *read_body* opts a call site into GitHub's documented body signals (a
+    secondary limit may carry neither rate-limit header). A false positive
+    only withholds a credential; other callers keep the header-only contract.
+    """
     status_code = getattr(response, "status_code", None)
     if not isinstance(status_code, int):
         return None
     headers = getattr(response, "headers", None)
     if not isinstance(headers, Mapping):
         headers = None
-    throttle = classify_github_throttle(status_code, headers)
+    body = getattr(response, "text", None) if read_body else None
+    throttle = classify_github_throttle(
+        status_code, headers, message=body if isinstance(body, str) else None
+    )
     return GitHubThrottleError(throttle, host) if throttle is not None else None
 
 
-def raise_for_github_throttle(response: object, host: str) -> None:
+class CommitResolutionThrottledError(RuntimeError):
+    """A ref could not resolve to a commit: the API throttled and ``git ls-remote`` failed.
+
+    Deliberately not a ``GitHubThrottleError``: the download throttle fallback
+    must not treat it as a retryable file-API throttle. APM never locks the
+    dependency without its commit.
+    """
+
+    def __init__(
+        self,
+        dependency: str,
+        ref: str,
+        throttle: GitHubThrottleError,
+        reason: str,
+        *,
+        anonymous: bool = True,
+    ) -> None:
+        self.dependency = dependency
+        self.ref = ref
+        self.throttle = throttle
+        kind = "anonymous " if anonymous else ""
+        remedy = (
+            "Set APM_GITHUB_AUTH_FIRST=1 to authenticate GitHub API calls up front "
+            "(recommended for batch and CI runs), or retry after the rate limit resets."
+            if anonymous
+            else "Retry after the rate limit resets."
+        )
+        super().__init__(
+            f"Could not resolve {dependency} (ref {ref}) to a commit: the {kind}"
+            f"GitHub API rate limit for {throttle.host} is exhausted "
+            f"(HTTP {throttle.throttle.status_code}) and git ls-remote also failed "
+            f"({reason}). APM does not lock a dependency without its commit. {remedy}"
+        )
+
+
+def raise_for_github_throttle(response: object, host: str, *, read_body: bool = False) -> None:
     """Raise ``GitHubThrottleError`` when *response* is conclusively throttled."""
-    error = github_throttle_error(response, host)
+    error = github_throttle_error(response, host, read_body=read_body)
     if error is not None:
         raise error

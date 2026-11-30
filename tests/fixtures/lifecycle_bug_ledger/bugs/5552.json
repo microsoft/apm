@@ -1,0 +1,21 @@
+{
+  "issue": 5552,
+  "fixed_in": "Unreleased",
+  "summary": "When the anonymous GitHub commits API was throttled, ref resolution swallowed the error and an unpinned dependency was locked without resolved_commit while the command exited 0; a throttle now falls back to git ls-remote, and if that fails the command exits non-zero naming the dependency and APM_GITHUB_AUTH_FIRST, without sending a credential.",
+  "failure_modes": [
+    "reference",
+    "outcome",
+    "auth"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "source.ref_cache_coherent",
+    "auth.credentials_isolated"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_throttled_unpinned_file_locks_the_served_commit",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_throttle_and_failed_ls_remote_fail_without_a_null_row",
+    "tests/unit/deps/test_commit_resolution_throttle_fallback.py::test_body_only_throttle_never_unlocks_a_credential",
+    "tests/unit/deps/test_commit_resolution_throttle_fallback.py::test_lock_write_guard_refuses_a_null_row_for_a_throttled_repository"
+  ]
+}

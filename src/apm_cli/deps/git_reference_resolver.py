@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import re
 import tempfile
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
@@ -52,8 +53,12 @@ from ..utils.github_host import (
     is_github_hostname,
 )
 from .git_lazy import git_command_error, loaded_git_module, new_git_command_error
-from .git_remote_ops import validate_ls_remote_tag_output
-from .github_rate_limit import raise_for_github_throttle
+from .git_remote_ops import exact_branch_or_tag_sha, validate_ls_remote_tag_output
+from .github_rate_limit import (
+    CommitResolutionThrottledError,
+    GitHubThrottleError,
+    raise_for_github_throttle,
+)
 from .transport_selection import ProtocolPreference, initial_transport_scheme
 
 if TYPE_CHECKING:
@@ -116,11 +121,49 @@ class _DownloaderContext(Protocol):
 # ---------------------------------------------------------------------------
 
 
+def throttle_repository_key(dep_ref: DependencyReference) -> tuple[str, str]:
+    """``(host, repository)`` identity a throttled commit resolution is recorded under."""
+    host = (dep_ref.host or default_host() or "").lower()
+    return host, str(dep_ref.repo_url or "").lower().removesuffix(".git")
+
+
+def _throttle_fallback_names(ref: str, *, declared: bool) -> tuple[str, ...]:
+    """Listing names that answer the commits-API query *ref* (``heads/x`` -> ``refs/heads/x``).
+
+    An undeclared ref is the default branch, which the file download reaches
+    as ``main`` then ``master``; the listing mirrors that order.
+    """
+    for namespace in ("heads", "tags"):
+        if ref.startswith(f"{namespace}/"):
+            return (f"refs/{ref}",)
+    if not declared and ref in ("main", "master"):
+        return (ref, "master" if ref == "main" else "main")
+    return (ref,)
+
+
+def _diagnostic_reason(exc: BaseException) -> str:
+    """One sanitized line for an error message: no token, no URL userinfo."""
+    from ..utils.git_env import redact_git_diagnostic
+
+    text = " ".join(redact_git_diagnostic(str(exc) or type(exc).__name__).split())
+    return text if len(text) <= 300 else f"{text[:297]}..."
+
+
 class GitReferenceResolver:
     """Resolve and enumerate Git references for an APM dependency."""
 
     def __init__(self, host: _DownloaderContext) -> None:
         self._host = host
+        # Repositories whose commit resolution ended in an unrecovered API
+        # throttle this run. The lockfile owner refuses rows for them that
+        # lack ``resolved_commit`` (#5552).
+        self._throttle_unresolved: set[tuple[str, str]] = set()
+        self._throttle_lock = threading.Lock()
+
+    def throttle_unresolved_repositories(self) -> frozenset[tuple[str, str]]:
+        """Repository keys (see :func:`throttle_repository_key`) a throttle left unresolved."""
+        with self._throttle_lock:
+            return frozenset(self._throttle_unresolved)
 
     # -- list_remote_refs ----------------------------------------------
 
@@ -499,7 +542,10 @@ class GitReferenceResolver:
 
         org = dependency_repository_owner(dep_ref)
 
+        attempt_tokens: list[str | None] = []
+
         def _request(token: str | None, _git_env: dict[str, str]) -> str | None:
+            attempt_tokens.append(token)
             headers: dict[str, str] = {"Accept": "application/vnd.github.sha"}
             from ..core.auth import AuthResolver
 
@@ -511,7 +557,9 @@ class GitReferenceResolver:
                 max_retries=1,
             )
             if response.status_code != 200:
-                raise_for_github_throttle(response, target_host)
+                # A body-only secondary limit is a throttle too: it must not
+                # read as an auth challenge that unlocks a credential (#5552).
+                raise_for_github_throttle(response, target_host, read_body=True)
                 error = RuntimeError(f"GitHub commits API returned HTTP {response.status_code}")
                 error.status_code = response.status_code
                 raise error
@@ -543,8 +591,72 @@ class GitReferenceResolver:
                 host_type=dep_ref.host_type,
             )
             return _request(file_ctx.token, file_ctx.git_env)
+        except GitHubThrottleError as throttle:
+            # #5552: a throttle is indeterminate, never "no commit". On
+            # github.com resolve through the ref listing (not the REST quota)
+            # or fail closed.
+            return self._resolve_after_throttle(
+                dep_ref,
+                ref,
+                throttle,
+                anonymous=not attempt_tokens or attempt_tokens[-1] is None,
+            )
         except Exception:
             return None
+
+    def _resolve_after_throttle(
+        self,
+        dep_ref: DependencyReference,
+        ref: str,
+        throttle: GitHubThrottleError,
+        *,
+        anonymous: bool,
+    ) -> str | None:
+        """The commit *ref* names, from ``git ls-remote`` after a commits-API throttle.
+
+        The listing goes through :meth:`list_remote_refs`, the owner of its
+        auth: anonymous first on public github.com, a credential only after a
+        classified Git auth challenge (#3185). A throttle alone never resolves
+        one. On github.com never returns ``None``: an unresolved ref raises
+        :class:`CommitResolutionThrottledError`. Other hosts keep ``None``.
+        """
+        if (throttle.host or "").lower() != "github.com" or dep_ref.port:
+            return None
+
+        def unresolved(reason: str) -> CommitResolutionThrottledError:
+            with self._throttle_lock:
+                self._throttle_unresolved.add(throttle_repository_key(dep_ref))
+            return CommitResolutionThrottledError(
+                str(dep_ref), ref, throttle, reason, anonymous=anonymous
+            )
+
+        try:
+            listed = self.list_remote_refs(dep_ref)
+        except Exception as exc:
+            raise unresolved(_diagnostic_reason(exc)) from exc
+        records = [
+            (
+                remote.commit_sha,
+                f"refs/{'heads' if remote.ref_type == GitReferenceType.BRANCH else 'tags'}/"
+                f"{remote.name}",
+            )
+            for remote in listed
+        ]
+        known = {name for _sha, name in records}
+        names = _throttle_fallback_names(ref, declared=bool(dep_ref.reference))
+        for name in names:
+            wanted = (
+                {name} if name.startswith("refs/") else {f"refs/heads/{name}", f"refs/tags/{name}"}
+            )
+            if not wanted & known:
+                continue
+            try:
+                sha = exact_branch_or_tag_sha(records, name, str(dep_ref.repo_url))
+            except RuntimeError as exc:
+                raise unresolved(_diagnostic_reason(exc)) from exc
+            if re.match(r"^[a-f0-9]{40}$", (sha or "").lower()):
+                return sha.lower()
+        raise unresolved(f"it lists no branch or tag named {' or '.join(names)}")
 
     # -- resolve (clone-and-introspect) --------------------------------
 

@@ -51,6 +51,13 @@ including an existing `gh` login, without requiring a new PAT. The API throttle
 alone never rotates credentials or retries the API with authentication. If Git
 also fails, diagnostics retain both failures.
 
+Resolving a ref to a commit works the same way: when the anonymous commits API
+is throttled, APM reads the commit from `git ls-remote` (not the REST quota). If
+that also fails, the command exits non-zero naming the dependency and
+`APM_GITHUB_AUTH_FIRST`; it never locks a dependency without `resolved_commit`.
+`APM_GITHUB_AUTH_FIRST=1` is the supported setting for batch and CI runs, not
+only for TLS-inspecting proxies.
+
 Managed GitHub, GitLab, and Azure DevOps credentials use process-scoped
 Authorization headers. They are never embedded in Git URL userinfo.
 

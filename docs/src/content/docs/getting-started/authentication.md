@@ -273,6 +273,21 @@ apm install --auth-first
 Make it permanent with `APM_GITHUB_AUTH_FIRST=1` or
 `apm config set github-auth-first true`. Other hosts are not affected.
 
+### Batch and CI runs hit the anonymous rate limit
+
+Anonymous GitHub API calls share a small hourly quota per IP address. When it
+runs out, APM resolves each unpinned ref with `git ls-remote` instead, which
+that quota does not cover. A rate limit alone never makes APM send your
+credential. If `git ls-remote` also fails, the command exits non-zero, names
+the dependency, and writes no lock entry without its commit.
+
+For batch updates across many repositories, and for CI, authenticate GitHub
+API calls up front:
+
+```bash frame="terminal"
+export APM_GITHUB_AUTH_FIRST=1
+```
+
 ## Verify
 
 ```bash frame="terminal"
@@ -287,7 +302,9 @@ source each host used, for example `token from ADO_APM_PAT`.
 
 - **404 for a repository you can open in the browser.** The token cannot see
   it: check the token's owner, repository access and SSO authorization.
-- **Rate limited on `github.com`.** Set any valid `GITHUB_TOKEN`.
+- **Rate limited on `github.com`.** Set any valid `GITHUB_TOKEN` and
+  `APM_GITHUB_AUTH_FIRST=1`; see
+  [Batch and CI runs](#batch-and-ci-runs-hit-the-anonymous-rate-limit).
 - **Credential helper times out.** Raise `APM_GIT_CREDENTIAL_TIMEOUT` (seconds,
   default 60, maximum 180).
 - **SSH hangs on a corporate network.** Port 22 is blocked; use `--https`.
