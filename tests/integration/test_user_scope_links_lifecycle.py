@@ -274,10 +274,26 @@ def test_home_rooted_project_refuses_a_linked_config(
     assert _home_state(home) == before, f"state changed after a refused {op}: {text}"
 
 
-@pytest.mark.parametrize(
-    "op", ["install-drop", pytest.param("uninstall", marks=_DECLARATION_DROPPED.mark())]
-)
-@pytest.mark.parametrize("kind", ["regular", "dangling", "directory", "fifo", "loop"])
+# The uninstall preflight refuses a link to a non-regular config before any
+# change (#5622), so those uninstall cells hold; the others still drop the
+# declaration first (#5593).
+_LINK_KIND_CELLS = [
+    pytest.param(
+        op,
+        kind,
+        id=f"{kind}-{op}",
+        marks=(
+            _DECLARATION_DROPPED.mark()
+            if op == "uninstall" and kind not in ("directory", "fifo")
+            else ()
+        ),
+    )
+    for kind in ("regular", "dangling", "directory", "fifo", "loop")
+    for op in ("install-drop", "uninstall")
+]
+
+
+@pytest.mark.parametrize(("op", "kind"), _LINK_KIND_CELLS)
 def test_home_rooted_project_cleanup_refuses_every_link_kind(
     tmp_path: Path, apm_binary_path: Path, op: str, kind: str
 ) -> None:
@@ -398,9 +414,7 @@ def test_user_scope_refuses_a_linked_user_lockfile(tmp_path: Path, apm_binary_pa
     assert _home_state(home) == before, f"state changed after a refused install: {text}"
 
 
-@pytest.mark.parametrize(
-    "op", ["install-drop", pytest.param("uninstall", marks=_DECLARATION_DROPPED.mark())]
-)
+@pytest.mark.parametrize("op", ["install-drop", "uninstall"])
 def test_home_rooted_project_refuses_a_directory_settings_json(
     tmp_path: Path, apm_binary_path: Path, op: str
 ) -> None:
