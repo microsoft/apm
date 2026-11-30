@@ -767,7 +767,7 @@ class Scenario:
             server_password: str | None = None, tls: tuple | None = None, redirect: dict | None = None,
             ssh_faults: dict | None = None, probe_redirect: dict | None = None,
             server_username: str = "x-access-token", hostile_git: str | None = None,
-            insteadof_fault: tuple = (), py_code: str | None = None) -> Result:
+            insteadof_fault: tuple = (), py_code: str | None = None, before_spawn=None) -> Result:
         mapped = {r.name: r for r in self.repos if r.mapped}
         private = tuple(self.objs[r.name] for r in self.repos if r.private)
         fac = LocalGitHttpServerFactory(self.iso.repository_root, real_git=Path(self.git), env=self.base_env)
@@ -875,6 +875,8 @@ class Scenario:
             env.update(env_extra or {})
             if hostile_git:
                 self._hostile_git(hostile_git, env, status_srv, git_hosts)
+            if before_spawn is not None:
+                before_spawn(self, status_srv)
             cp = subprocess.run(
                 [sys.executable, "-c", py_code] if py_code else [sys.executable, "-m", "apm_cli.cli", *args],
                 cwd=self.consumer, env=env, capture_output=True, text=True, timeout=timeout,

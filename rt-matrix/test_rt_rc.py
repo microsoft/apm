@@ -8,6 +8,7 @@ exit non-zero naming that host, no lock row. Control: the same cell without host
 from __future__ import annotations
 
 import json
+import subprocess
 
 import pytest
 from rt5552_harness import ENV_TOKEN, Repo, Scenario
@@ -59,7 +60,7 @@ def _bares(s):
     return [p for p in s.iso.root.rglob("db_v1/*") if p.is_dir()]
 
 
-@pytest.mark.parametrize("record", ["none", "forged_cross_host", "forged_legacy"])
+@pytest.mark.parametrize("record", ["none", "forged_cross_host", "forged_legacy", "promisor_origin_3xx"])
 @pytest.mark.parametrize("resolve", ["rest", "listing"])
 @pytest.mark.parametrize("kind", list(PC_DEPS))
 def test_RC_partial_cache_missing_commit_cross_host(tmp_path, kind, resolve, record):
@@ -76,7 +77,15 @@ def test_RC_partial_cache_missing_commit_cross_host(tmp_path, kind, resolve, rec
     rows0 = [r for r in first.rows() if r.get("repo_url")]
     if first.rc != 0 or not rows0 or not bares:
         pytest.skip(f"LIMITATION: no seeded cache (exit {first.rc}, bares {len(bares)}): " + first.out[-300:].replace("\n", " "))
-    if record != "none":
+    rewire = None
+    if record == "promisor_origin_3xx":
+        # The partial bare's own origin (its promisor) answers the cross-host 3xx: a lazy fetch would go there.
+        def rewire(scn, srv):
+            for b in bares:
+                subprocess.run([scn.git, "--git-dir", str(b), "config", "remote.origin.url",
+                                f"http://127.0.0.1:{srv.port}/301/{scn.objs[repo].origin.name}"],
+                               env=scn.base_env, check=True, capture_output=True)
+    elif record != "none":
         for b in bares:
             evil = "https://evil.example.net/rt-org/rules.git"
             text = evil if record == "forged_legacy" else f"https://github.com/rt-org/rules.git\n{evil}"
@@ -88,7 +97,7 @@ def test_RC_partial_cache_missing_commit_cross_host(tmp_path, kind, resolve, rec
         kw["auth_ok"] = True  # the commits API names v2; the cache must fetch it from the origin
     else:
         kw.update(auth_ok=False, default_mode="429")
-    res = s.run(["update", "--yes"], **kw)
+    res = s.run(["update", "--yes"], before_spawn=rewire, **kw)
     git_hits = [o for o in res.server if isinstance(o, tuple) and str(o[1][1]).startswith("/301/")]
     other_host = [o for o in res.server if not isinstance(o, tuple)]
     evil_git = [u for e in res.shim if e.get("event") == "git" for u in e.get("argv_urls", []) if "evil.example.net" in u]
