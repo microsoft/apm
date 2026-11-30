@@ -505,8 +505,8 @@ def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
         assert _lock_paths(world).get(rel) == "legacy"
 
     _drop_hooks(world.project / "vendor" / "p")
-    # Stale cleanup keeps what it cannot prove APM's and the install succeeds.
-    result = world.apm("install")
+    # R132: a kept script is named and exits 1; the rest of the install commits.
+    result = world.apm("install", expect=1)
 
     lines = [line.strip() for line in (result.stdout + result.stderr).splitlines() if line.strip()]
     assert len(lines) == len(set(lines)), lines  # I9: no repeated line
