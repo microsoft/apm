@@ -241,10 +241,10 @@ def _expanding_reference(command: str, *, quotable: bool) -> str | None:
 
     Claude rejects such a path itself (req-tg-010). On a target whose runner
     uses only bash, POSIX sh or PowerShell (SINGLE_QUOTE_SAFE_HOOK_TARGETS) an
-    unquoted project-scope reference is rendered single-quoted, which every one
-    of those shells keeps literal. Elsewhere (Codex runs cmd.exe on Windows;
-    Kiro and Antigravity document no shell) or when the reference is already
-    quoted, the entry is skipped (#5613).
+    unquoted project-scope operand is rendered single-quoted, which every one of
+    those shells keeps literal. Elsewhere (Codex runs cmd.exe on Windows; Kiro
+    and Antigravity document no shell), for a program word, or when the
+    reference is already quoted, the entry is skipped (#5613).
     """
     command = strip_comments(normalize_quoted_plugin_root(command))
     matches = [(match, match.group(0)) for match in iter_plugin_root_paths(command)]
@@ -253,9 +253,20 @@ def _expanding_reference(command: str, *, quotable: bool) -> str | None:
         if not any(char in ref.split("}", 1)[-1] for char in _SHELL_EXPANSION):
             continue
         if quotable and not wrapping_quote(command, match) and "'" not in ref:
-            continue
+            if not _command_word(command, match.start()):
+                continue  # an operand: 'path' is literal in bash, sh and PowerShell
         return ref
     return None
+
+
+def _command_word(command: str, start: int) -> bool:
+    """Whether the word at *start* is a segment's program (not an operand).
+
+    PowerShell evaluates a quoted program word as a string and runs nothing,
+    while bash rejects ``& 'path'``: no single rendering runs in both (#5613).
+    """
+    prefix = command[:start].rstrip()
+    return not prefix or prefix[-1] in ";|&\n("
 
 
 def refused_hook_script(

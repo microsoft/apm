@@ -339,8 +339,9 @@ background jobs, `env -S`, `ruby -e`/`perl -e` and unknown wrapper options.
 `npx`, `bunx`, `pnpm dlx` and `yarn dlx` running a registry package deploy; a
 path they run is checked like any script path.
 Name hook scripts without `$` or backticks: Claude rejects such a path;
-Copilot, Cursor, Gemini and Windsurf render it single-quoted; Codex, Kiro and
-Antigravity skip the entry with a warning.
+Copilot, Cursor, Gemini and Windsurf render it single-quoted after an
+interpreter (`bash '<path>'`); Codex, Kiro, Antigravity, user scope and a script
+run directly as the program skip the entry with a warning.
 
 Root hook JSON descriptors, symlinks, and `.apm-pin` markers are not
 deployed. JavaScript and TypeScript hook bundles get a minimal

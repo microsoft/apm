@@ -411,7 +411,10 @@ def _package_runner_program(
 
 def _segment_script(segment: str, outside: OutsideCheck) -> str | None:
     """Return the outside script one command segment runs, if any."""
-    words, script, decided = _unwrap(_words(segment), outside)
+    raw_words = _words(segment)
+    if raw_words and raw_words[0][:1] in ("{", "}"):
+        raise AmbiguousCommand("brace group or script block")
+    words, script, decided = _unwrap(raw_words, outside)
     if decided or not words:
         return script
     program, name = words[0], _program_name(words[0])

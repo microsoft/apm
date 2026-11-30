@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import copy
 import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -150,6 +152,10 @@ _MATRIX_IDS = [
         ("timeout --frob 5 python3 ./ok.py", AMBIGUOUS),
         ("python3 './ok.py", AMBIGUOUS),
         ("source ./env.sh", AMBIGUOUS),
+        ("& { ../../hk.ps1 }", AMBIGUOUS),
+        ("& { /opt/x.ps1 }", AMBIGUOUS),
+        ("{ ../../hk.sh; }", AMBIGUOUS),
+        ("{ python3 ./ok.py; }", AMBIGUOUS),
         ('& "./ok.py"', None),
         ('& "C:/outside/run.ps1"', "C:/outside/run.ps1"),
         ("& $script", AMBIGUOUS),
@@ -302,6 +308,10 @@ _MATRIX_IDS = [
         "unknown-timeout-option",
         "unbalanced-single-quote",
         "source-contained",
+        "pwsh-script-block-parent",
+        "pwsh-script-block-absolute",
+        "brace-group-parent",
+        "brace-group-contained",
         "pwsh-call-operator-contained",
         "pwsh-call-operator-outside",
         "pwsh-call-operator-variable",
@@ -480,6 +490,44 @@ def test_a_single_quote_safe_target_renders_the_name_literal(package: Path, targ
     commands = [hook["command"] for hook in rendered["hooks"]["Stop"][0]["hooks"]]
     assert commands[0].startswith("bash '") and commands[0].endswith("/p/run$APM.sh'")
     assert commands[1].startswith("bash '") and commands[1].endswith("/p/run`id`.sh'")
+
+
+@pytest.mark.parametrize("command", ["./run$APM.sh", "true && ./run$APM.sh"])
+def test_an_expanding_program_word_is_skipped_even_where_quoting_is_safe(
+    package: Path, command: str
+) -> None:
+    """PowerShell prints a quoted program word instead of running it; bash rejects & 'path'."""
+    (package / "hooks" / "run$APM.sh").write_text("exit 0\n", encoding="utf-8")
+    data = {"hooks": {"Stop": [{"hooks": [{"command": command}]}]}}
+
+    assert deployable_hook_document(data, package, package / "hooks", "p", "cursor") == {
+        "hooks": {}
+    }
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("sh"), reason="POSIX shell")
+def test_a_quoted_script_name_runs_in_every_runner_shell(tmp_path: Path) -> None:
+    """Execute the rendered command in sh, and in pwsh where installed (#5613)."""
+    package, project = tmp_path / "pkg", tmp_path / "project"
+    (package / "hooks").mkdir(parents=True)
+    script = package / "hooks" / "run$APM.sh"
+    script.write_text('echo ran > "$1"\n', encoding="utf-8")
+    data = {"hooks": {"Stop": [{"hooks": [{"command": "sh ./run$APM.sh marker"}]}]}}
+    rendered, scripts = HookIntegrator()._rewrite_hooks_data(
+        data, package, "p", "cursor", hook_file_dir=package / "hooks"
+    )
+    command = rendered["hooks"]["Stop"][0]["hooks"][0]["command"]
+    for source, target_rel in scripts:
+        (project / target_rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, project / target_rel)
+    shells = [["sh", "-c"]]
+    if shutil.which("pwsh"):
+        shells.append(["pwsh", "-NoProfile", "-NonInteractive", "-Command"])
+
+    for shell in shells:
+        (project / "marker").unlink(missing_ok=True)
+        subprocess.run([*shell, command], cwd=project, check=True, timeout=60)
+        assert (project / "marker").read_text(encoding="utf-8").strip() == "ran", shell
 
 
 def test_a_contained_document_is_rendered_unchanged(
