@@ -52,20 +52,15 @@ def _phase(w: World, phase: str):
         return w.install()
     if phase == "audit":
         return w.apm("audit", *w.flag)
-    # bundle_uninstall: install a packed bundle, then uninstall it. The bundle ships its own script name,
-    # so its deployment is told apart from the earlier direct install.
+    # bundle_uninstall: install a real bundle (built by a producer project) whose hook script has its own
+    # name, so its deployment is told apart from the earlier direct install; then uninstall it.
+    from hk_harness import make_bundle
+
     w.pkg(["python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/bundlehook.py"], version="1.2.0",
           scripts=("hooks/scripts/bundlehook.py",))
-    out = w.iso.work_root / "bundle-out"
-    m = w.pkgdir / "apm.yml"
-    if "targets:" not in m.read_text():
-        m.write_text(m.read_text() + "targets: [claude]\n")  # pack refuses a manifest with no target
-    r = w.apm("pack", "--output", str(out), cwd=w.pkgdir)
-    entries = sorted(out.iterdir()) if out.is_dir() else []
-    dirs = [p for p in entries if p.is_dir()]
-    bundle = dirs[0] if dirs else (out if entries else None)  # pack writes a subdir, or the bundle in place
-    if r.rc != 0 or bundle is None:
-        pytest.skip(f"N/A: apm pack produced no bundle (rc={r.rc}): {[p.name for p in entries]}")
+    bundle, steps = make_bundle(w)
+    if bundle is None:
+        pytest.skip(f"N/A: bundle build failed: {[(st.rc, st.text[-160:]) for st in steps]}")
     inst = w.apm("install", str(bundle), *w.flag)
     where = sorted({h for t in ("claude", "copilot", "cursor", "codex", "gemini", "antigravity")
                     for h in w.tree_has(t, "bundlehook.py")})

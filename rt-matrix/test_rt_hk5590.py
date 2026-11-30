@@ -72,9 +72,11 @@ def _run_phase(w: World, phase: str):
     if phase == "install":
         return w.install()
     if phase == "bundle":
-        r, b = _pack(w)
-        if r.rc != 0 or b is None:
-            pytest.skip(f"N/A: apm pack produced no bundle (rc={r.rc})")
+        from hk_harness import make_bundle
+
+        b, steps = make_bundle(w, targets=",".join(w.targets))
+        if b is None:
+            pytest.skip(f"N/A: bundle build failed: {[(s.rc, s.text[-160:]) for s in steps]}")
         return w.apm("install", str(b))
     if phase == "reinstall":
         w.pkg(V1 + ["python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pkga.py --v2"], version="1.1.0")

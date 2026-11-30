@@ -27,18 +27,12 @@ CELLS = [("regular", p) for p in REG_PROVS] + [(k, p) for k in NONREG for p in (
 
 
 def _bundle_phase(w: World):
-    """Pack pkga as a bundle and install it into the same root (merge through the link)."""
-    out = w.iso.work_root / "bundle-out"
-    m = w.pkgdir / "apm.yml"
-    if "targets:" not in m.read_text():
-        m.write_text(m.read_text() + "targets: [claude]\n")  # pack refuses a manifest with no target
-    r = w.apm("pack", "--output", str(out), cwd=w.pkgdir)
-    entries = sorted(out.iterdir()) if out.is_dir() else []
-    if r.rc != 0 or not entries:
-        pytest.skip(f"N/A: apm pack produced no bundle (rc={r.rc})")
-    archives = [p for p in out.rglob("*") if p.is_file() and p.suffix in (".gz", ".zip", ".tgz")]
-    dirs = [p for p in entries if p.is_dir()]
-    bundle = (archives or dirs or [out])[0]  # an archive, a subdir, or the bundle written in place
+    """Install a real bundle of pkga (built by a producer project) into the same root, through the link."""
+    from hk_harness import make_bundle
+
+    bundle, steps = make_bundle(w)
+    if bundle is None:
+        pytest.skip(f"N/A: bundle build failed: {[(s.rc, s.text[-160:]) for s in steps]}")
     return w.apm("install", str(bundle), *w.flag)
 
 

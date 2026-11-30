@@ -279,3 +279,23 @@ def tree_bytes_home(w: "World") -> dict[str, bytes]:
             elif os.path.isfile(p) and stat.S_ISREG(os.lstat(p).st_mode):
                 out[rel] = open(p, "rb").read()
     return out
+
+
+def make_bundle(w: "World", targets: str = "claude"):
+    """Build a real APM bundle of pkga: a producer PROJECT depends on pkga, installs it, then packs.
+
+    `apm pack` bundles a project's installed dependencies (a bare package packs nothing). Returns
+    (bundle_path or None, [step results]) so a cell can log every step and mark N/A on a failed setup.
+    """
+    prod = w.iso.work_root / "producer"
+    prod.mkdir(exist_ok=True)
+    (prod / "apm.yml").write_text(
+        f"name: producer\nversion: 1.0.0\nlicense: MIT\ntargets: [{targets}]\n"
+        f"dependencies:\n  apm:\n    - {json.dumps(str(w.pkgdir))}\n")
+    steps = [w.apm("install", "--no-policy", cwd=prod)]
+    out = w.iso.work_root / "bundle-out"
+    if steps[-1].rc == 0:
+        steps.append(w.apm("pack", "--format", "apm", "--archive", "--output", str(out), cwd=prod))
+    found = sorted(p for p in out.rglob("*") if p.is_file() and p.suffix in (".zip", ".gz", ".tgz")) \
+        if out.is_dir() else []
+    return (found[0] if found else None), steps
