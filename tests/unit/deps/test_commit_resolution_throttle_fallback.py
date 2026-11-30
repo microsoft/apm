@@ -1207,6 +1207,53 @@ def test_gitlab_api_refusal_resolves_through_the_listing(status, listing, resolv
     _assert_requests(get, authorized=True, hosts=frozenset({"gitlab.com"}))
 
 
+_GITHUB_FAMILY = {
+    "github-anonymous-first": ("github.com", {}),
+    "github-auth-first": ("github.com", {"APM_GITHUB_AUTH_FIRST": "1"}),
+    "ghe-cloud": ("acme.ghe.com", {}),
+    "ghes": ("ghes.example.com", {"GITHUB_HOST": "ghes.example.com"}),
+}
+
+
+@pytest.mark.parametrize("status", (401, 403, 410, 422))
+@pytest.mark.parametrize(
+    ("listing", "resolved"), (("ok", _SHA), ("fails", None)), ids=("listed", "unlisted")
+)
+@pytest.mark.parametrize(("host", "env"), _GITHUB_FAMILY.values(), ids=_GITHUB_FAMILY.keys())
+def test_github_family_api_refusal_resolves_through_the_listing(
+    host, env, status, listing, resolved
+) -> None:
+    """T2 twin on GitHub-class hosts: a non-throttle refusal locks the listed commit or
+    records the repository; never an unrecorded ``None`` (a row without its commit)."""
+    resolver, _manager = _resolver()
+    dep = DependencyReference(
+        repo_url="acme/widgets",
+        host=host,
+        virtual_path="prompts/example.prompt.md",
+        is_virtual=True,
+    )
+    listed = _listing() if listing == "ok" else _ls_remote(returncode=128, stderr="fatal: denied")
+    with (
+        patch.dict(os.environ, env, clear=True),
+        _patch_get(return_value=_response(status, body=b'{"message":"Bad credentials"}')) as get,
+        patch("apm_cli.utils.git_env.git_remote_refs", return_value=listed) as ls_remote,
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        assert downloader._resolve_commit_sha_for_ref(dep, "main") == resolved
+        unresolved = dict(downloader.unresolved_commit_repositories())
+
+    assert ls_remote.call_count >= 1
+    if resolved is None:
+        assert list(unresolved) == [(host, "acme/widgets")]
+        assert f"HTTP {status}" in next(iter(unresolved.values()))
+    else:
+        assert not unresolved
+    # Anonymous-first github.com escalates only an auth challenge (401/403).
+    anonymous_first = not env and host == "github.com"
+    authorized = (None if status in (401, 403) else False) if anonymous_first else True
+    _assert_requests(get, authorized=authorized, hosts=frozenset({f"api.{host}", host}))
+
+
 def test_listing_memo_keeps_each_transport_and_ssh_user_apart() -> None:
     """T3: the same repository over HTTPS, HTTP or another SSH user is another endpoint."""
     from apm_cli.core.invocation_memo import invocation_scope
@@ -1399,7 +1446,7 @@ _GITLAB_DEGRADED = {
 _HELPER_FILL = "glpat-" + "HelperFill5591".ljust(20, "0")
 
 
-def _gitlab_run(answer, *, fill: str | None, during=()):
+def _gitlab_run(answer, *, fill: str | None, during=(), refill: bool = False):
     """Resolve the GitLab file once while the git credential helper supplies *fill*.
 
     Returns ``(sha, credential_events, listing_envs, get)``; credential events
@@ -1418,6 +1465,9 @@ def _gitlab_run(answer, *, fill: str | None, during=()):
     def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
         assert urlparse(url).hostname == "gitlab.com"
         envs.append(dict(env))
+        if refill:
+            # Negative control: a listing that resolves a credential afresh.
+            manager.resolve_credential_from_git("gitlab.com")
         return _listing()
 
     get_kwargs = (
@@ -1451,7 +1501,7 @@ def test_gitlab_degraded_lookup_adds_no_credential_event(answer, fill) -> None:
     sha, events, envs, get = _gitlab_run(answer, fill=fill)
 
     assert sha == _SHA
-    assert events == control, f"{events - control} credential event(s) beyond the control"
+    _assert_credential_events(events, control, extra=False)
     if fill:
         assert control >= 1, "the oracle is live: the REST attempt consulted the helper"
     assert len(envs) == 1
@@ -1471,19 +1521,21 @@ def test_gitlab_degraded_lookup_adds_no_credential_event(answer, fill) -> None:
 
 def test_credential_event_oracle_sees_one_extra_fill() -> None:
     """Negative control: a listing that resolves afresh counts beyond the control."""
-    real = GitHubPackageDownloader._resolve_dep_token
-
-    def fresh(self, dep_ref=None):
-        self.auth_resolver.clear_cache()
-        return real(self, dep_ref)
-
     _sha, control, _envs, _get = _gitlab_run(_GITLAB_ID, fill=_HELPER_FILL)
     _sha, events, _envs, _get = _gitlab_run(
         _response(500),
         fill=_HELPER_FILL,
-        during=(patch.object(GitHubPackageDownloader, "_resolve_dep_token", fresh),),
+        refill=True,
     )
-    assert events > control, "the oracle must see a fresh credential resolution"
+    _assert_credential_events(events, control, extra=True)
+
+
+def _assert_credential_events(events: int, control: int, *, extra: bool) -> None:
+    """Credential oracle: fills and gh calls beyond the same command's 200 control."""
+    if extra:
+        assert events > control, "the oracle must see a fresh credential resolution"
+    else:
+        assert events == control, f"{events - control} credential event(s) beyond the control"
 
 
 @pytest.mark.parametrize("status", (401, 403))
