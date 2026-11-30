@@ -2185,7 +2185,7 @@ def test_reinstalling_a_bundle_rewrites_no_hook_config_or_receipt(
     changed on every rerun. Entries under the current key are merged in place.
     """
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
-    _producer, bundle, key = _packed_bundle(world, tmp_path)
+    producer, bundle, key = _packed_bundle(world, tmp_path)
     consumer = _approved_consumer(world, "rerun-consumer", key)
     world.apm(consumer, "install", str(bundle))
     receipts = world.isolated.config_root / "deployment-receipts"
@@ -2196,3 +2196,12 @@ def test_reinstalling_a_bundle_rewrites_no_hook_config_or_receipt(
 
     assert tree_bytes(consumer) == project
     assert tree_bytes(receipts) == recorded
+
+    # The skip is narrow: an entry under an earlier key is still retired on reinstall.
+    updated, new_key = _repack(world, producer, tmp_path, "1.0.1", "#!/bin/sh\necho v2\n")
+    _allow(consumer, key, new_key)
+    world.apm(consumer, "install", str(updated))
+    sidecar = (consumer / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
+    assert key not in sidecar and new_key in sidecar, sidecar
+    assert _hook_entries(consumer) == {"PreToolUse": ["Bash"]}
+    assert _run_hook(world, consumer, "Bash") == "v2\n"
