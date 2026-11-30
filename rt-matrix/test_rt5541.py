@@ -255,7 +255,8 @@ def test_H09_user_entry_identical_to_apm_entry_survives(tmp_path):
 
 
 def test_H10_hand_edited_apm_entry(tmp_path):
-    """User edits APM's entry (adds timeout). On drop: removed, or kept with a warning; never silent."""
+    """User edits APM's entry (adds timeout), then the package drops hooks.
+    R5: the edited entry is NEVER deleted, and a warning names the file."""
     p = P(tmp_path)
     p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
     p.manifest(["../../packages/pkga"])
@@ -267,9 +268,9 @@ def test_H10_hand_edited_apm_entry(tmp_path):
     p.pkg("pkga", None, version="1.1.0")
     cp = p.install(); assert cp.returncode == 0, out(cp)
     t = p.text(st)
-    stale = refs(t, "guard.py")
-    assert stale == 0 or "settings.json" in (cp.stdout + cp.stderr), "edited APM entry kept silently\n" + t + out(cp)
-
+    assert refs(t, "guard.py") == 1 and '"timeout": 30' in t, "user-edited entry deleted or altered\n" + t
+    o = cp.stdout + cp.stderr
+    assert "edited" in o.lower() and "settings.json" in o, "no warning naming the file for a kept edited entry\n" + out(cp)
 
 def test_H11_shared_event_other_package_kept(tmp_path):
     p = P(tmp_path)
@@ -485,3 +486,33 @@ def test_H03c_one_event_dropped_cursor(tmp_path):
     cp = p.install(); assert cp.returncode == 0, out(cp)
     t = p.text(p.proj / ".cursor/hooks.json")
     assert refs(t, "pre.py") == 0, "dropped event leaks\n" + t
+
+
+@pytest.mark.parametrize("target,root,fname", [
+    ("claude", ".claude", "settings.json"),
+    ("cursor", ".cursor", "hooks.json"),
+    ("codex", ".codex", "hooks.json"),
+    ("gemini", ".gemini", "settings.json"),
+    ("antigravity", ".agents", "hooks.json"),
+    ("windsurf", ".windsurf", "hooks.json"),
+])
+def test_H27_entry_vs_script_after_drop(tmp_path, target, root, fname):
+    """Separates the two outcomes per target: the config ENTRY (blocker if it survives) and the
+    deployed SCRIPT file (an orphan file is a residual). Reported in the assertion text."""
+    p = P(tmp_path)
+    if target != "claude":
+        (p.proj / root).mkdir(parents=True)
+    p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]},
+          filename="hooks-claude.json" if target == "claude" else "hooks.json")
+    p.manifest(["../../packages/pkga"], targets=(target,))
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    cfg = p.proj / root / fname
+    if refs(p.text(cfg), "guard.py") == 0:
+        pytest.skip(f"LIMITATION: {target} did not deploy the fixture hook")
+    scripts_before = [x for x in p.proj.rglob("guard.py")]
+    p.pkg("pkga", None, version="1.1.0", filename="hooks-claude.json" if target == "claude" else "hooks.json")
+    cp = p.install(); assert cp.returncode == 0, out(cp)
+    entry_left = refs(p.text(cfg), "guard.py")
+    scripts_left = [str(x.relative_to(p.proj)) for x in p.proj.rglob("guard.py")]
+    assert entry_left == 0, f"ENTRY survives in {root}/{fname} (blocker); scripts_left={scripts_left}"
+    assert not scripts_left, f"entry retired; ORPHAN script file(s) remain (residual): {scripts_left} (before: {len(scripts_before)})"
