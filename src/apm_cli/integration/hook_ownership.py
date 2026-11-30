@@ -174,6 +174,30 @@ def refused_hook_config_links(project_root: Path, targets: Any) -> list[str]:
     return named
 
 
+def read_per_file_hook(path: Path, project_root: Path, *, user_scope: bool = False) -> bytes | None:
+    """The bytes a per-file hook target (Copilot, Kiro) holds, or ``None`` when absent.
+
+    Never blocks: read only through ``open_regular_file``, so a FIFO, socket,
+    device or directory is refused by name instead of read or replaced
+    (#5561). A link is followed to the regular file it names, as before;
+    writing through it stays refused by the collision check.
+    """
+    try:
+        with open_regular_file(path, follow_links=True) as handle:
+            return handle.read()
+    except FileNotFoundError:
+        return None
+    except NotRegularFileError:
+        reason = "is not a regular file"
+    except OSError as exc:
+        reason = f"could not be read ({exc.strerror or exc})"
+    raise PathTraversalError(
+        special_hook_config_refusal(
+            path, project_root, reason, user_scope=user_scope, subject="write hooks to a file"
+        )
+    )
+
+
 def merge_config_target(json_path: Path, *, user_scope: bool) -> Path:
     """The file merge reads and writes for *json_path* (#5578).
 
@@ -286,12 +310,14 @@ def special_hook_config_refusal(
     reason: str = "is not a regular file",
     *,
     user_scope: bool = False,
+    subject: str = "merge hooks into a config",
 ) -> str:
-    """The one refusal of a merged hook config install cannot read safely (#5561).
+    """The one refusal of a hook config install cannot read safely (#5561).
 
     *reason* completes "a config that ...". The path is shown as the user
     spelled it: a user-scope link is named, not the FIFO or device it points
     at. The next step is the ``hook-config-not-regular`` catalog entry.
+    *subject* names a per-file hook target's write instead of a merge.
     """
     from apm_cli.core.remediation import HOOK_CONFIG_NOT_REGULAR
     from apm_cli.utils.diagnostics import printable_ascii_text
@@ -304,7 +330,7 @@ def special_hook_config_refusal(
         else HOOK_CONFIG_NOT_REGULAR
     )
     return (
-        f"Refusing to merge hooks into a config that {printable_ascii_text(reason)}: "
+        f"Refusing to {subject} that {printable_ascii_text(reason)}: "
         f"{printable_ascii_text(shown)}. {remedy.sentence()}"
     )
 
