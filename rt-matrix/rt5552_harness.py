@@ -699,11 +699,19 @@ class Scenario:
         body = "[http]\n\tfollowRedirects = true\n" + scoped
         if source == "url_scoped":
             self.gitconfig(scoped)
-        elif source == "include_if":
+        elif source in ("include_if", "include_plain"):
             inc = self.iso.root / "hostile-include.gitconfig"
             inc.write_text(body, encoding="utf-8")
-            self.gitconfig("".join(f'[includeIf "{c}"]\n\tpath = {inc}\n'
-                                   for c in ("gitdir:**", "gitdir/i:**", "onbranch:**", "hasconfig:remote.*.url:**")))
+            if source == "include_plain":
+                self.gitconfig(f"[include]\n\tpath = {inc}\n")
+            else:
+                # A real project is usually a git repo: the conditions match in the consumer's worktree.
+                subprocess.run([self.git, "init", "-q", "-b", "main", str(self.consumer)], env=self.base_env,
+                               check=True, capture_output=True)
+                gitdir = f"{self.consumer.resolve()}/.git"
+                self.gitconfig("".join(f'[includeIf "{c}"]\n\tpath = {inc}\n'
+                                       for c in (f"gitdir:{gitdir}", "gitdir:**", "onbranch:main",
+                                                 "hasconfig:remote.*.url:**")))
         elif source == "env_count":
             keys = [("http.followRedirects", "true")] + [(f"http.{u}.followRedirects", "true") for u in urls]
             n = int(env.get("GIT_CONFIG_COUNT", "0") or "0")
