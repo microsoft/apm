@@ -69,3 +69,23 @@ def test_other_links_stay_refused(home: Path, tmp_path: Path, kind: str) -> None
         assert first_symlink_component(home, link / "x") == link
         with pytest.raises((PathTraversalError, OSError, RuntimeError)):
             ensure_path_within(link / "x", home)
+
+
+def test_a_home_harness_root_follows_only_its_deployment_destinations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.integration.targets import user_scope_link_policy
+
+    home = tmp_path / "home"
+    (tmp_path / "out").mkdir()
+    (home / ".apm" / "apm_modules").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+    skills = home / "skills"
+    skills.symlink_to(tmp_path / "out", target_is_directory=True)
+    source = home / ".apm" / "apm_modules" / "pkg"
+    source.symlink_to(tmp_path / "out", target_is_directory=True)
+
+    with user_scope_link_policy(True):
+        assert first_symlink_component(home, skills / "demo" / "SKILL.md") is None
+        assert first_symlink_component(home, source / "SKILL.md") == source

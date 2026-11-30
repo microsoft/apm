@@ -1561,8 +1561,11 @@ def user_scope_link_policy(user_scope: bool) -> AbstractContextManager[None]:
 
     At user scope (``-g``) the links a user owns at or below each harness root
     (a dotfiles-managed ``~/.claude``, ``~/.cursor``, or a link inside one)
-    are written through and kept. Project scope, including a project rooted
-    at HOME, keeps refusing every link.
+    are written through and kept. A harness root that is HOME itself
+    (``CLAUDE_CONFIG_DIR=$HOME``) contributes only its deployment
+    destinations, never HOME as a whole, so package sources under HOME keep
+    their link refusal. Project scope, including a project rooted at HOME,
+    keeps refusing every link.
     """
     from contextlib import nullcontext
 
@@ -1580,8 +1583,23 @@ def user_scope_link_policy(user_scope: bool) -> AbstractContextManager[None]:
             except PathTraversalError:
                 scoped = None
         if scoped is not None:
-            roots.append(home / scoped.root_dir)
+            roots.extend(_user_link_roots(home, scoped))
     return following_user_links(roots)
+
+
+def _user_link_roots(home: Path, scoped: TargetProfile) -> list[Path]:
+    """The deployment destinations of *scoped* whose user links ``-g`` writes through."""
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+
+    root = home / scoped.root_dir
+    if Path(posixpath.normpath(root.as_posix())) != home:
+        return [root]
+    names = {mapping.subdir.split("/")[0] for mapping in scoped.primitives.values()}
+    names |= {"hooks"}
+    merged = _MERGE_HOOK_TARGETS.get(scoped.name)
+    if merged is not None:
+        names.add(merged.config_filename)
+    return [home / name for name in sorted(names) if name and name != "."]
 
 
 def scoped_profile_or_none(profile: TargetProfile, *, user_scope: bool) -> TargetProfile | None:
