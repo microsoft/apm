@@ -39,10 +39,14 @@ def _same_file(left: Path, right: Path) -> bool:
 
 
 def _other_scope_config(target, json_path: Path, *, user_scope: bool) -> Path | None:
-    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.integration.targets import KNOWN_TARGETS, scoped_profile_or_none
+    from apm_cli.utils.path_security import PathTraversalError
 
     base = KNOWN_TARGETS.get(getattr(target, "name", ""))
-    other = base.for_scope(user_scope=not user_scope) if base is not None else None
+    try:
+        other = scoped_profile_or_none(base, user_scope=not user_scope) if base else None
+    except PathTraversalError:
+        return None  # an unresolvable other-scope root shares nothing with this one
     if other is None:
         return None
     return Path.home() / other.root_dir / json_path.name
@@ -50,10 +54,11 @@ def _other_scope_config(target, json_path: Path, *, user_scope: bool) -> Path | 
 
 def _lockfile_owner(lock_root: Path) -> SharedScopeOwner:
     """Hook markers of every dependency the lockfile at *lock_root* records."""
-    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.deps.lockfile import LockFile, resolve_lockfile_path_for_read
     from apm_cli.deps.lockfile_write_authority import lockfile_exists
 
-    lockfile_path = get_lockfile_path(lock_root)
+    # Read-only: the other scope's legacy ``apm.lock`` still counts, unmigrated.
+    lockfile_path = resolve_lockfile_path_for_read(lock_root, read_only=True)
     if not lockfile_exists(lockfile_path):
         return NO_SHARED_OWNER
     try:
