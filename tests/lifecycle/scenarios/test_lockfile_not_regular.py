@@ -1,5 +1,7 @@
 """A non-regular apm.lock.yaml is refused by name, never waited on (#5619).
 
+PROMISE: P-LAW-filesystem.regular_files_only -- APM never blocks on, reads
+through or writes a non-regular lockfile; it refuses within bounded time.
 PROMISE: P-OWN-read-only-lockfile-path -- every disk read of a lockfile goes
 through one reader that never blocks: a FIFO, socket or device at
 apm.lock.yaml is refused (source: src/apm_cli/deps/lockfile_regular.py).
@@ -29,9 +31,11 @@ from tests.lifecycle import driver
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 
 pytestmark = [
+    pytest.mark.e2e,
     pytest.mark.lifecycle_smoke,
     pytest.mark.platform_sensitive,
     pytest.mark.promise(
+        "P-LAW-filesystem.regular_files_only",
         "P-OWN-read-only-lockfile-path",
         "P-LAW-outcome.status_matches_state",
         "P-LAW-transaction.failed_command_preserves_state",
@@ -42,7 +46,8 @@ _TIMEOUT = 45.0
 _SAYS = "apm.lock.yaml is not a regular file"
 # Files a command may touch before its entry gate (version check, receipts).
 _BOOKKEEPING = ("last_version_check", ".apm-lifecycle.lock", "device-id")
-_BOOKKEEPING_DIRS = (".cache", ".local", "deployment-receipts")
+# Deployment receipts are durable state: a refused command must not write them.
+_BOOKKEEPING_DIRS = (".cache", ".local")
 
 _needs_fifo = pytest.mark.skipif(
     sys.platform == "win32" or not hasattr(os, "mkfifo"),
@@ -93,6 +98,7 @@ _CELLS = [
     ("install", "project"),
     ("install", "user"),
     ("update", "project"),
+    ("update", "user"),
     ("uninstall", "project"),
     ("uninstall", "user"),
     ("bundle-install", "project"),

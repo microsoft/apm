@@ -9,11 +9,12 @@ the writer refuses through :func:`refuse_non_regular`.
 from __future__ import annotations
 
 import errno
+import io
 import os
 import stat
 from pathlib import Path
 
-from ..utils.path_security import open_regular_file
+from ..utils.path_security import NotRegularFileError, open_regular_file
 from .lockfile import LockfileRefusal
 
 
@@ -57,12 +58,9 @@ def read_lockfile_text(path: Path) -> str:
     ``FileNotFoundError``.
     """
     try:
-        with open_regular_file(path, follow_links=True) as handle:
-            data = handle.read()
-    except FileNotFoundError:
-        raise
-    except OSError as exc:
-        if _not_regular(path):
-            raise LockfileNotRegularError(path) from exc
-        raise
-    return data.decode("utf-8")
+        handle = open_regular_file(path, follow_links=True)
+    except NotRegularFileError as exc:
+        raise LockfileNotRegularError(path) from exc
+    # Universal newlines, like Path.read_text: a CRLF lockfile reads as LF.
+    with io.TextIOWrapper(handle, encoding="utf-8") as text:
+        return text.read()

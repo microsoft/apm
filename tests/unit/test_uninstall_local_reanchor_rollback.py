@@ -192,6 +192,17 @@ def test_an_unreadable_committed_lock_rolls_the_reanchor_back(
         return real_read(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "read_text", unreadable_lock)
+    # Lockfiles are read through the non-blocking regular-file reader (#5619).
+    from apm_cli.deps import lockfile_regular
+
+    real_open = lockfile_regular.open_regular_file
+
+    def unreadable_open(path, *args, **kwargs):
+        if Path(path) == lock:
+            raise OSError(5, "Input/output error", str(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(lockfile_regular, "open_regular_file", unreadable_open)
     logger = MagicMock()
 
     with pytest.raises(SystemExit) as exc:
