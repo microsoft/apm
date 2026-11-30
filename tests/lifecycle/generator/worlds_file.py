@@ -24,10 +24,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from apm_cli.compilation.user_root_context import (
-    _NATIVE_ONLY_USER_ROOT_FAMILIES,
-    _ROOT_FILENAME,
-)
+from apm_cli.compilation import user_root_context as _user_root
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.lifecycle.generator.axes_exec import AxContext, Contribution, Expected, run_apm
@@ -96,11 +93,11 @@ def user_scope_compiles_root(target: str) -> bool:
         return False
     scoped = profile.for_scope(user_scope=True)
     family = None if scoped is None else scoped.compile_family
-    return (
-        family in _ROOT_FILENAME
-        and family not in _NATIVE_ONLY_USER_ROOT_FAMILIES
-        and family != "claude"
-    )
+    # Older code refs (lane heads, baselines) predate the native-only set; the
+    # copilot family has never written a user root there either.
+    roots = getattr(_user_root, "_ROOT_FILENAME", {})
+    native_only = getattr(_user_root, "_NATIVE_ONLY_USER_ROOT_FAMILIES", frozenset({"vscode"}))
+    return family in roots and family not in native_only and family != "claude"
 
 
 def obstacle_kind(phase: str, op: str) -> str:
@@ -721,6 +718,8 @@ def _evidence(world: FileWorld, result, problems: list[str]) -> None:
         "hook_entries": None if text is None else text.count(MARK),
         "hook_text": None if text is None else text[-1200:],
         "warnings": _warn_lines(result, "")[:8],
+        "stdout_tail": result.stdout[-1500:],
+        "stderr_tail": result.stderr[-1500:],
         "problems": problems,
     }
     print("EVIDENCE " + json.dumps(record, sort_keys=True))
