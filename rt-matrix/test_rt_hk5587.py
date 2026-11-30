@@ -52,16 +52,20 @@ def _phase(w: World, phase: str):
         return w.install()
     if phase == "audit":
         return w.apm("audit", *w.flag)
+    # bundle_uninstall: install a packed bundle, then uninstall it. The bundle ships its own script name,
+    # so its deployment is told apart from the earlier direct install.
+    w.pkg(["python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/bundlehook.py"], version="1.2.0",
+          scripts=("hooks/scripts/bundlehook.py",))
     out = w.iso.work_root / "bundle-out"
     m = w.pkgdir / "apm.yml"
     if "targets:" not in m.read_text():
-        m.write_text(m.read_text() + "targets: [claude]\n")  # pack refuses a manifest with no target  # bundle_uninstall: install a packed bundle, then uninstall it
+        m.write_text(m.read_text() + "targets: [claude]\n")  # pack refuses a manifest with no target
     r = w.apm("pack", "--output", str(out), cwd=w.pkgdir)
     dirs = sorted(p for p in out.iterdir() if p.is_dir()) if out.is_dir() else []  # pack output dir
     if r.rc != 0 or not dirs:
         return r
     inst = w.apm("install", str(dirs[0]), *w.flag)
-    if inst.rc != 0 or "pkga.py" not in w.text_of_hook_targets():
+    if inst.rc != 0 or "bundlehook.py" not in w.text_of_hook_targets():
         # The bundle's hooks never landed (refused by policy or not admitted): nothing to clean.
         pytest.skip(f"N/A: bundle install deployed no hook entry (rc={inst.rc}); uninstall has nothing to clean")
     return w.apm("uninstall", str(dirs[0]), *w.flag)
