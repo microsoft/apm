@@ -152,6 +152,8 @@ _SHAPES = {
     "here-document": "cat <<EOF\npython3 /opt/apm-escape/hd.py\nEOF",
     "eval": "eval python3 /opt/apm-escape/ev.py",
     "unknown-wrapper-option": "sudo --apm-escape python3 ./ok.py",
+    "ld-preload": f"LD_PRELOAD=/opt/apm-escape/x.so python3 {_OK}",
+    "node-options-attached": 'pnpm --node-options="--import /opt/apm-escape/x.mjs" dlx pkg',
     "keep-plugin-root": f"python3 {_OK}",
     "keep-compound": f"python3 {_OK} | jq . > /tmp/apm-hook.log",
     "keep-data-argument": f"python3 {_OK} /tmp/apm-input.json",
