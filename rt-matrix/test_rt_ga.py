@@ -166,6 +166,7 @@ def test_GA(tmp_path, host_key, transport, kind, fault):
                 msgs.append("null row written")
     if fault != "200":
         _b, base, _ = _run(tmp_path / "base", host_key, transport, kind, "200")
+        print("CREDS-FAULT", _creds(res)); print("CREDS-BASE", _creds(base))
         extra = [e for e in _creds(res) if _creds(res).count(e) > _creds(base).count(e)]
         if extra:
             msgs.append(f"R14: credential events beyond the no-fault baseline: {extra}")

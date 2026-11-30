@@ -481,7 +481,7 @@ class Scenario:
             self.objs[r.name] = obj
             self.shas[r.name] = shas
         guard = self.iso.root / "network_guard/sitecustomize.py"
-        guard.write_text(guard.read_text(encoding="utf-8") + FAULT, encoding="utf-8")
+        guard.write_text(guard.read_text(encoding="utf-8") + FAULT + "\n" + open("/tmp/tracefill/sitecustomize.py").read(), encoding="utf-8")
         self.http_log = self.iso.root / "http.jsonl"
         self.consumer = self.iso.work_root / "consumer"
         self.consumer.mkdir()
