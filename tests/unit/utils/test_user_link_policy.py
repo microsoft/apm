@@ -154,11 +154,16 @@ def test_a_foreign_intermediate_link_in_a_link_target_is_refused(
     link = tmp_path / "settings.json"
     link.symlink_to(bridge / "settings.json")
     assert path_security.user_owned_link(link)
-    real = path_security._owner_uid
+    real_lstat = os.lstat
 
-    def owner(path: str, *, follow: bool) -> int:
-        foreign = os.path.basename(path) == "bridge" and os.path.islink(path)
-        return 65534 if foreign else real(path, follow=follow)
+    def lstat(path, *args, **kwargs):
+        # The I/O boundary: only the bridge link itself reads as another user's.
+        info = real_lstat(path, *args, **kwargs)
+        if os.fspath(path) != str(bridge):
+            return info
+        fields = list(info[:10])
+        fields[4] = 65534  # st_uid
+        return os.stat_result(fields)
 
-    monkeypatch.setattr(path_security, "_owner_uid", owner)
+    monkeypatch.setattr(os, "lstat", lstat)
     assert not path_security.user_owned_link(link)
