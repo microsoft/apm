@@ -528,7 +528,9 @@ def flush_evidence() -> list[str]:
             # R73: rule (1) is causal; excess = resolutions beyond the same command's no-throttle control.
             line["control_present"] = bool(control)
             line["excess"] = len(judged["resolutions"])
-            line["rule1_causal"] = ("PENDING" if not control
+            # No post-throttle resolution at all: excess is 0 under any control (PASS). With resolutions and no
+            # paired control the reading is PENDING (R73 a).
+            line["rule1_causal"] = ("PASS" if not ptc["resolutions"] else "PENDING" if not control
                                     else "FAIL" if any("resolutions" in m for m in cau) else "PASS")
         else:
             line["rule1_causal"] = "PASS"

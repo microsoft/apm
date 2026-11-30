@@ -253,6 +253,11 @@ def test_GA_global_ls_remote_count(tmp_path, host):
                                                      "instructions/t.instructions.md": RULE})])
     s.manifest(deps)
     common = dict(tokens=True, auth_ok=False, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, **kw)
+    if "gitlab_mode" in kw:  # R73: paired no-throttle control of the same command (a no-op rerun is not one)
+        ctrl = Scenario(tmp_path / "ctrl", [Repo(x, FILES), Repo(y, {"apm.yml": b"name: two\nversion: 1.0.0\n",
+                                                                       "instructions/t.instructions.md": RULE})])
+        ctrl.manifest(deps)
+        ctrl.run(INSTALL, **dict(common, gitlab_mode="ok"))
     first = s.run(INSTALL, **common)
     c1, t1 = _ls_remote_all(first)
     again = s.run(INSTALL, **common)
