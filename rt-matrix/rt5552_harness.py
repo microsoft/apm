@@ -63,6 +63,9 @@ def _rt_send(self, request, **kwargs):
         key = segs[1] + "/" + segs[2]
         bare = cfg["bare"].get(key)
         mode = cfg["modes"].get(key, cfg.get("default_mode", "ok"))
+        kind = segs[3] if len(segs) > 3 else ""
+        if cfg.get("path_modes", {}).get(kind):
+            mode = cfg["path_modes"][kind]
         if auth and cfg.get("auth_ok", True):
             mode = "ok"
         if mode == "ok" and bare:
@@ -105,6 +108,10 @@ def _rt_send(self, request, **kwargs):
             resp._content = b'{"message":"forbidden"}'
         elif mode == "404":
             resp.status_code = 404
+        elif mode == "500":
+            resp.status_code = 500; resp._content = b'{"message":"Server Error"}'
+        elif mode == "garbage200":
+            resp.status_code = 200; resp._content = b"<html>maintenance</html>"
     with open(_rtos.environ["APM_RT_HTTP_LOG"], "a", encoding="utf-8") as fh:
         fh.write(_rtjson.dumps({"host": host, "path": p.path, "status": resp.status_code,
             "mode": mode, "auth": auth}) + "\n")
@@ -208,7 +215,7 @@ class Scenario:
 
     def run(self, args: list[str], *, modes: dict | None = None, default_mode: str = "ok",
             tokens: bool = False, env_extra: dict | None = None, auth_ok: bool = True,
-            raw_mode: str = "ok", timeout: int = 240) -> Result:
+            raw_mode: str = "ok", timeout: int = 240, path_modes: dict | None = None) -> Result:
         mapped = {r.name: r for r in self.repos if r.mapped}
         private = tuple(self.objs[r.name] for r in self.repos if r.private)
         fac = LocalGitHttpServerFactory(self.iso.repository_root, real_git=Path(self.git), env=self.base_env)
@@ -229,6 +236,7 @@ class Scenario:
                 "default_mode": default_mode,
                 "auth_ok": auth_ok,
                 "raw_mode": raw_mode,
+                "path_modes": path_modes or {},
             }
             env = {
                 **shim.environment,

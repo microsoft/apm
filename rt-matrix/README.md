@@ -1,6 +1,7 @@
 # rt-matrix (do not merge)
 
-Acceptance cells for #5552 (unpinned refs under GitHub API throttling) and #5541 (hook entries
+Acceptance cells for #5552 (unpinned refs under GitHub API throttling), #5544 (read-only local
+packages) and #5541 (hook entries
 after a package stops shipping hooks). They run the real CLI against loopback fixtures only:
 REST responses are faulted in-process, git remotes are rewritten to a local server, and
 https remotes are blocked. No external network and no real credentials.

@@ -72,18 +72,22 @@ jobs:
           OS_NAME: ${{ matrix.os }}
         run: |
           rt="$RUNNER_TEMP/rt"; mkdir -p "$rt"; cp harness/rt-matrix/*.py harness/rt-matrix/pytest.ini "$rt/"
-          files=""
-          case "$SUITES" in 5552) files="test_rt5552.py";; 5541) files="test_rt5541.py";; *) files="test_rt5552.py test_rt5541.py";; esac
-          sel=""
-          # macOS lane: only the cells that depend on a case- and normalization-insensitive filesystem.
-          if [ "$OS_NAME" = macos-latest ]; then
-            if [ "$SUITES" = 5552 ]; then echo "macOS lane: no filesystem-sensitive cells for 5552" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
-            files="test_rt5541.py"; sel="-k H20 or H23"
-          fi
+          suites="${SUITES//,/ }"; [ "$suites" = both ] && suites="5552 5541"
+          files=""; sel=""
+          for x in $suites; do
+            if [ "$OS_NAME" = macos-latest ]; then
+              # macOS lane: filesystem-sensitive cells only (case/normalization-insensitive FS, BSD chmod).
+              case "$x" in 5541) files="$files test_rt5541.py"; sel="H20 or H23 or rt5544";; 5544) files="$files test_rt5544.py";; esac
+            else
+              files="$files test_rt$x.py"
+            fi
+          done
+          if [ -z "$files" ]; then echo "no cells for this lane" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
           cd "$rt"
           set +e
+          if [ -n "$sel" ] && [ "$files" = " test_rt5541.py" ]; then sel="H20 or H23"; fi
           if [ -n "$sel" ]; then
-            "$RT_REPO/.venv/bin/python" -m pytest $files -p no:xdist -rA -q --junitxml=junit.xml -k "H20 or H23" > out.log 2>&1
+            "$RT_REPO/.venv/bin/python" -m pytest $files -p no:xdist -rA -q --junitxml=junit.xml -k "$sel" > out.log 2>&1
           else
             "$RT_REPO/.venv/bin/python" -m pytest $files -p no:xdist -rA -q --junitxml=junit.xml > out.log 2>&1
           fi

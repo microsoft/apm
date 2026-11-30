@@ -380,3 +380,50 @@ def test_C38_body_only_throttle_no_credential_on_any_rest_caller(tmp_path, mode,
     if res.rc == 0 and null_rows:
         msgs.append("exit 0 with a null resolved_commit row")
     assert not msgs, "; ".join(msgs) + f"\nrest={[(e['path'], e['status'], e['mode']) for e in res.http]}\n" + res.out[-1500:]
+
+
+def _no_null_exit0(res):
+    null_rows = [r for r in res.rows() if r.get("repo_url") and not r.get("resolved_commit")]
+    assert not (res.rc == 0 and null_rows), (
+        f"exit 0 with null resolved_commit rows {[r.get('virtual_path') or r.get('repo_url') for r in null_rows]}\n"
+        f"rest={[(e['path'], e['status'], e['mode']) for e in res.http]}\n" + res.out[-1500:])
+    assert not res.api_auth() or all(e["mode"] != "403rem0" for e in res.http), "credential sent after throttle"
+
+
+@pytest.mark.parametrize("cmd", ["install", "lock"])
+@pytest.mark.parametrize("fault", ["500", "garbage200"])
+def test_C39_non_throttle_commits_failure_never_null_row(tmp_path, cmd, fault):
+    """D1(c) is cause-independent: an unresolvable commit for ANY reason never yields exit 0 + null row."""
+    s = scen(tmp_path)
+    s.manifest([VDEP])
+    res = s.run(INSTALL if cmd == "install" else ["lock"], path_modes={"commits": fault})
+    _no_null_exit0(res)
+
+
+@pytest.mark.parametrize("fault", ["500", "403rem0"])
+def test_C40_update_existing_row_commits_only_fault(tmp_path, fault):
+    s = scen(tmp_path)
+    _locked(s)
+    s.advance("rt-org/rules", {"instructions/csharp.instructions.md": RULE + b"v2\n"})
+    res = s.run(["update", "--yes"], path_modes={"commits": fault})
+    _no_null_exit0(res)
+    row = vrow(res)
+    assert row and row.get("resolved_commit"), "existing row lost its commit\n" + res.out[-1200:]
+
+
+def test_C41_mixed_recorded_throttle_and_unrecorded_failure(tmp_path):
+    """Repo A throttled (recorded), repo B commits call 500 (not a throttle): no null row for either."""
+    s = scen(tmp_path, repos=[Repo("rt-org/rules", FILES), Repo("rt-org/other", {"instructions/go.instructions.md": RULE2})])
+    s.manifest([VDEP, VDEP2])
+    res = s.run(INSTALL, modes={"rt-org/rules": "403rem0", "rt-org/other": "500"})
+    _no_null_exit0(res)
+
+
+@pytest.mark.parametrize("fault", ["403rem0", "403sec"])
+def test_C42_throttle_only_on_contents_api(tmp_path, fault):
+    """Commits call fine, raw CDN 404, contents API throttled: the file comes from git, the row keeps its commit."""
+    s = scen(tmp_path)
+    s.manifest([VDEP])
+    res = s.run(INSTALL, raw_mode="404", path_modes={"contents": fault}, tokens=True)
+    _no_null_exit0(res)
+    assert not res.api_auth() and not res.cred_events(), (res.api_auth(), res.cred_events())
