@@ -458,6 +458,14 @@ def _url_only_env(env) -> dict[str, str]:
     return scrubbed
 
 
+def _listed_this_run(downloader, dep_ref, commit: str) -> bool:
+    """Whether this run's commit-resolution listing of *dep_ref*'s origin named *commit*."""
+    from ..deps.git_reference_resolver import listed_origin_commits
+
+    protocol_pref = getattr(downloader, "_protocol_pref", None)
+    return commit.lower() in listed_origin_commits(dep_ref, protocol_pref)
+
+
 def admit_pinned_commit(downloader, dep_ref, sha: str | None, resolved=None) -> None:
     """Admit a dependency's commit before any cache, bare or clone fetch.
 
@@ -485,7 +493,9 @@ def admit_pinned_commit(downloader, dep_ref, sha: str | None, resolved=None) -> 
         return
     # A hex-like name may have been expanded by the hosting service's commits API,
     # which observes no Git destination: its commit is verified where Git fetches.
-    if fresh_tip and not hex_name:
+    # A tip this run's ref listing of the same origin named is fresh too, so one
+    # run lists one origin once (#5552).
+    if not hex_name and (fresh_tip or _listed_this_run(downloader, dep_ref, commit)):
         _record_tip(downloader, dep_ref, commit)
         return
     _require_at_origin(downloader, dep_ref, commit.lower())

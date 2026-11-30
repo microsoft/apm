@@ -159,7 +159,8 @@ def _run(name: str, throttle, ls_remote, *, token: str | None = _SECRET, extra_e
     environment = {**env, **(extra_env or {})}
     with (
         patch.dict(os.environ, environment, clear=True),
-        patch("requests.get", side_effect=_commits_api(name, throttle, token=token)),
+        patch("requests.get", side_effect=_commits_api(name, throttle, token=token)) as get,
+        patch("requests.Session.get", get),
         patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
@@ -276,23 +277,27 @@ def test_ssh_insteadof_clears_the_token_and_resolves_nothing() -> None:
     assert envs and not any(_carries_credential(env) for env in envs)
 
 
-@pytest.mark.parametrize(
-    ("host", "env"),
-    [
-        ("git.example.com", {}),
-        ("acme.ghe.com", {"GITHUB_HOST": "ghes.example.com"}),
-    ],
-    ids=["generic-host", "dep-host-differs"],
-)
-def test_non_enterprise_throttle_hosts_still_fail_closed_without_a_listing(host, env) -> None:
-    """The gate is the enterprise kind on the dependency's own host; nothing else lists."""
+def test_generic_host_throttle_recovers_through_its_own_listing() -> None:
+    # R63 (regent 14:42): every-host lockfile; supersedes the enterprise-only
+    # gate (#5567) for a throttle on the dependency's own host.
     from apm_cli.deps.git_reference_resolver import _throttle_recovery_host
     from apm_cli.deps.github_rate_limit import GitHubThrottleError
 
     throttle = MagicMock(spec=GitHubThrottleError)
-    throttle.host = "ghes.example.com" if host == "acme.ghe.com" else host
-    with patch.dict(os.environ, env, clear=True):
-        assert _throttle_recovery_host(_dep(host), throttle) is False
+    throttle.host = "git.example.com"
+    with patch.dict(os.environ, {}, clear=True):
+        assert _throttle_recovery_host(_dep("git.example.com"), throttle) is True
+
+
+def test_a_throttle_on_another_host_still_fails_closed_without_a_listing() -> None:
+    """The same-host rule: a throttle recorded for another host never lists."""
+    from apm_cli.deps.git_reference_resolver import _throttle_recovery_host
+    from apm_cli.deps.github_rate_limit import GitHubThrottleError
+
+    throttle = MagicMock(spec=GitHubThrottleError)
+    throttle.host = "ghes.example.com"
+    with patch.dict(os.environ, {"GITHUB_HOST": "ghes.example.com"}, clear=True):
+        assert _throttle_recovery_host(_dep("acme.ghe.com"), throttle) is False
 
 
 def test_github_auth_first_https_insteadof_to_another_origin_never_carries_the_token() -> None:
@@ -322,7 +327,8 @@ def test_github_auth_first_https_insteadof_to_another_origin_never_carries_the_t
     )
     with (
         patch.dict(os.environ, env, clear=True),
-        patch("requests.get", side_effect=get),
+        patch("requests.get", side_effect=get) as http_get,
+        patch("requests.Session.get", http_get),
         patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
