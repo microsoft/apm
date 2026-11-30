@@ -457,3 +457,24 @@ def test_a_named_install_keeps_a_retained_root_server_in_a_legacy_destination(
     assert "pkg-srv" in chain.codex_servers()
     assert legacy.read_bytes() == seeded
     assert chain.lock()["mcp_target_servers"].get("copilot") == ["echo"]
+
+
+def test_a_named_dry_run_previews_exactly_what_the_named_install_configures(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5555: ``apm install <pkg> --dry-run`` lists and judges only the named package's servers."""
+    chain = Chain(tmp_path / "dry-run", apm_binary_path, dirs=(".codex",))
+    chain.write_manifest([stdio_server("root-srv", "root")])
+    owned = _skill_package(
+        chain.isolated.work_root / "pkgs" / "owned", "owned", [stdio_server("pkg-srv", "pkg")]
+    )
+    args = ("install", str(owned), "--target", "codex", "--trust-transitive-mcp")
+
+    preview = _checked(chain, *args, "--dry-run").stdout
+    listed = preview.split("MCP dependencies (", 1)[1].split("\n\n", 1)[0]
+    assert listed.startswith("1):"), preview
+    assert "pkg-srv" in listed and "root-srv" not in preview, preview
+    assert chain.codex_servers() == []
+
+    _checked(chain, *args)
+    assert chain.codex_servers() == ["pkg-srv"]

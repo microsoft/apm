@@ -226,9 +226,9 @@ def _prepare_merged_mcp(
         prospective_lock=prospective,
         dry_run=bool(ctx.dry_run),
     )
-    # A named install's MCP stage writes only the named packages' servers, so its
-    # preflight judges only those; apm update reconciles every root server (#5555).
-    if not getattr(getattr(ctx, "reconcile_services", None), "targeted", False):
+    # A named install (and its --dry-run preview) writes only the named packages'
+    # servers, so it judges only those; apm update reconciles every root (#5555).
+    if not getattr(ctx, "named_install", False):
         return prepared
     from dataclasses import replace
 

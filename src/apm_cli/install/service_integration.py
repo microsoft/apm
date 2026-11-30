@@ -283,7 +283,7 @@ def run_service_integrations(  # noqa: PLR0913
 def named_install(ctx: Any) -> bool:
     """Whether an install integrates only the named packages' MCP servers (#5555).
 
-    The one decision both the commit gate's preflight and this stage read.
+    The one decision this stage and the pipeline's preflight and preview read.
     """
     return bool(getattr(ctx, "only_packages", None))
 
@@ -333,11 +333,6 @@ class ServiceReconciliation:
         self._options = options
         self.result: ServiceIntegrationResult | None = None
         self.failure: Exception | None = None
-
-    @property
-    def targeted(self) -> bool:
-        """Whether this reconciliation narrows MCP to the named packages (#5555)."""
-        return named_install(self._ctx)
 
     def settle(self, install_result: InstallResult | None) -> ServiceIntegrationResult:
         """Return the reconciliation result, raising the failure the pipeline deferred."""

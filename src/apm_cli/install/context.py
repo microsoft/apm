@@ -96,6 +96,9 @@ class InstallContext:
     # The caller's MCP/LSP reconciliation, run before native Claude
     # registration commits the lockfile (install/phases/services.py, #4329).
     reconcile_services: Any = None
+    # apm install <pkg>: preflight, preview and the MCP stage integrate only the
+    # named packages' servers (service_integration.named_install, #5555).
+    named_install: bool = False
     service_failure: Exception | None = None
 
     dry_run: bool = False

@@ -159,6 +159,8 @@ def install_pipeline_options(
 
     The caller adds the frozen replay decision from ``InstallService.frozen_disposition``.
     """
+    from apm_cli.install.service_integration import named_install
+
     return dict(
         # Post-install scripts fire after MCP/LSP reconciliation (#4319).
         post_install_after_services=True,
@@ -186,6 +188,8 @@ def install_pipeline_options(
         trust_bin=ctx.trust_bin,
         transaction=ctx.transaction,
         lsp_preflight=lsp_preflight,
+        # The dry-run preview and the install judge the same MCP set (#5555).
+        named_install=named_install(ctx),
     )
 
 
