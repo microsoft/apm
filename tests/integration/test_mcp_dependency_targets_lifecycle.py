@@ -293,6 +293,17 @@ def _changed(before: dict[str, bytes], after: dict[str, bytes]) -> set[str]:
     return {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
 
 
+def _checked(chain: Chain, *args: str, exit_code: int = 0) -> CommandResult:
+    """Run with an exact exit code (I8), ASCII output (I6) and no duplicate status line (I9)."""
+    result = chain.run(*args)
+    assert result.returncode == exit_code, (args, result.stdout, result.stderr)
+    for stream in (result.stdout, result.stderr):
+        assert stream.isascii(), (args, stream)
+        status = [line.strip() for line in stream.splitlines() if line.lstrip().startswith("[")]
+        assert len(status) == len(set(status)), (args, stream)
+    return result
+
+
 @pytest.mark.parametrize("scope", ["user", "project"])
 def test_a_named_install_configures_only_the_named_package_servers(
     tmp_path: Path, apm_binary_path: Path, scope: str
@@ -324,13 +335,7 @@ def test_a_named_install_configures_only_the_named_package_servers(
         return (yaml.safe_load(lock_path.read_text("utf-8")) or {}) if lock_path.exists() else {}
 
     def ok(*args: str) -> CommandResult:
-        """chain.ok plus the I6 (ASCII) and I9 (no duplicate status line) output oracles."""
-        result = chain.ok(*args)
-        for stream in (result.stdout, result.stderr):
-            assert stream.isascii(), (args, stream)
-            status = [line.strip() for line in stream.splitlines() if line.lstrip().startswith("[")]
-            assert len(status) == len(set(status)), (args, stream)
-        return result
+        return _checked(chain, *args)
 
     def codex_names() -> set[str]:
         return set(re.findall(r"^\[mcp_servers\.([^\].]+)\]$", codex.read_text("utf-8"), re.M))
@@ -395,12 +400,11 @@ def test_a_named_install_leaves_a_foreign_entry_named_like_a_root_server(
     chain.write_manifest([stdio_server("root-srv", "root")])
     plain = _skill_package(chain.isolated.work_root / "pkgs" / "plain", "plain")
 
-    chain.ok("install", str(plain), "--target", "codex")
+    _checked(chain, "install", str(plain), "--target", "codex")
     assert codex.read_bytes() == seeded
     assert (chain.project / ".agents" / "skills" / "plain" / "SKILL.md").is_file()
     assert "mcp_servers" not in chain.lock()
 
     # The plain install that would write root-srv still refuses the foreign entry.
-    refused = chain.run("install", "--target", "codex")
-    assert refused.returncode != 0, refused.stdout + refused.stderr
+    _checked(chain, "install", "--target", "codex", exit_code=1)
     assert codex.read_bytes() == seeded
