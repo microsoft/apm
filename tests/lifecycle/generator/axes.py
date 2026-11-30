@@ -47,14 +47,14 @@ ENV_HOSTS = frozenset({"github", "ghe.com", "ghes", "gitlab"})
 PER_FILE_PROV = frozenset({"none", "created", "user-edited"})
 
 
+# Compile families that deploy instructions natively and write no root
+# context at any scope (user_root_context native-only families, plus claude's
+# native rules); the private product set is not importable on every ref.
+NATIVE_COMPILE_FAMILIES = frozenset({"claude", "vscode"})
+
+
 def compiles_root_context(target: str) -> bool:
-    """False for the claude compile family: it deploys instructions as native rules."""
-    return KNOWN_TARGETS[target].compile_family != "claude"
-
-
-def compiles_user_root(target: str) -> bool:
-    """False for the native-only vscode family: ``compile -g`` writes no user root."""
-    return compiles_root_context(target) and KNOWN_TARGETS[target].compile_family != "vscode"
+    return KNOWN_TARGETS[target].compile_family not in NATIVE_COMPILE_FAMILIES
 
 
 def shared_hooks_config(target: str) -> bool:
@@ -111,18 +111,11 @@ CONSTRAINTS: tuple[Constraint, ...] = (
         "ENV spells the GITHUB_HOST/GITLAB_HOST variable (R107); ado, generic and ssh have none",
     ),
     Constraint(
-        "AXC7-claude-family-compile-writes-no-root",
+        "AXC7-native-compile-family-writes-no-root",
         ("OP", "TGT"),
         lambda c: c["OP"] != "compile" or compiles_root_context(c["TGT"]),
-        "a target of compile_family claude (KNOWN_TARGETS) deploys native rules; compile "
-        "writes no root context to obstruct",
-    ),
-    Constraint(
-        "AXC8-native-only-family-compiles-no-user-root",
-        ("OP", "SCOPE", "TGT"),
-        lambda c: c["OP"] != "compile" or c["SCOPE"] != "user" or compiles_user_root(c["TGT"]),
-        "compile -g writes a user root only for a non-native compile family "
-        "(user_root_context); the vscode family has none",
+        "a target whose compile_family (KNOWN_TARGETS) is claude or vscode deploys "
+        "instructions natively; compile writes no root context to obstruct at any scope",
     ),
 )
 
