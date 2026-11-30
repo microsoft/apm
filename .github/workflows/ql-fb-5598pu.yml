@@ -46,8 +46,8 @@ jobs:
           PY
           git diff --stat
           set +e
-          uv run --frozen --no-sync python -m pytest -p no:cacheprovider -q -rfEx -n 4 --dist loadgroup \
-            tests/unit/utils/test_user_link_policy.py tests/unit/test_file_ops.py \
+          uv run --frozen --no-sync python -m pytest -p no:cacheprovider -q -rfExs -n 4 --dist loadgroup \
+            tests/unit/utils/test_user_link_rmtree_train.py tests/unit/utils/test_user_link_policy.py tests/unit/test_file_ops.py \
             "tests/lifecycle/scenarios/test_platform.py" 2>&1 | tee out.txt
           echo "pytest exit ${PIPESTATUS[0]}"
           exit 0
