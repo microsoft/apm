@@ -112,3 +112,64 @@ def test_RC_partial_cache_missing_commit_cross_host(tmp_path, kind, resolve, rec
         assert all(r.get("resolved_commit") == v1 for r in rows), "row moved to a commit fetched past a cross-host 3xx"
     else:
         assert named, "no [x] line naming the other host\n" + res.out[-600:]
+
+
+@pytest.mark.parametrize("status", ["301", "307"])
+def test_RC_insteadof_to_other_host_then_cross_host_3xx(tmp_path, status):
+    """QL 00:5x: the user's insteadOf maps the dependency onto a DIFFERENT host (127.0.0.1), which answers a 3xx to
+    yet another host (localhost). Nothing may reach localhost; a credential may only go to the mapped host."""
+    repo = "gx/rules"
+    s = Scenario(tmp_path, [Repo(repo, FILES, private=True)])
+    prefix = "https://git.corp.test/gx/rules.git"
+    s.manifest([{"git": prefix, "path": "instructions/x.instructions.md"}])
+    res = s.run(INSTALL, tokens=True, auth_ok=False, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS,
+                server_password=ENV_TOKEN, insteadof_fault=((prefix, repo, status),))
+    git_hits = [o for o in res.server if isinstance(o, tuple) and str(o[1][1]).startswith(f"/{status}/")]
+    other_host = [o for o in res.server if not isinstance(o, tuple)]
+    rows = [r for r in res.rows() if r.get("repo_url")]
+    named = any("[x]" in ln and "localhost" in ln for ln in res.out.splitlines())
+    print("EVIDENCE " + json.dumps({"cell": f"RCio-{status}", "exit": res.rc, "redirects_served": len(git_hits),
+                                    "requests_at_other_host": len(other_host), "other_host_named": named,
+                                    "lock_rows": len(rows), "tail": res.out.strip().splitlines()[-1][:160] if res.out.strip() else ""}))
+    assert not res.leaked(), "token printed"
+    assert not other_host, f"{len(other_host)} requests at the host the redirect named"
+    if not git_hits:
+        pytest.skip("LIMITATION: the rewrite target was not contacted (rewrite refused or not on this path)")
+    assert res.rc != 0 and not rows, f"exit {res.rc}, rows {len(rows)} after a cross-host 3xx"
+    assert named, "no [x] line naming the other host\n" + res.out[-600:]
+
+
+_MP_PROBE = r'''
+import json, os, sys
+from apm_cli.marketplace.ref_resolver import RefResolver
+r = RefResolver(host="github.com", token=os.environ.get("GITHUB_APM_PAT"), timeout_seconds=30)
+try:
+    ok = r.commit_exists("rt-org/rules", os.environ["RT_SHA"])
+except Exception as e:  # noqa: BLE001
+    print(f"RT_PROBE_RAISED {type(e).__name__}: {e}")
+    sys.exit(1)
+print(f"RT_PROBE_RESULT {ok}")
+'''
+
+
+@pytest.mark.parametrize("status", ["301", "302", "307"])
+def test_RC_marketplace_commit_probe_cross_host_3xx(tmp_path, status):
+    """QL 00:5x: the marketplace commit-presence probe meets a cross-host 3xx: refused by name, nothing at the
+    other host, never reported as a plain 'commit unavailable'."""
+    repo = "rt-org/rules"
+    s = Scenario(tmp_path, [Repo(repo, FILES, private=True)])
+    s.manifest([])
+    sha = s.shas[repo]["v1"]
+    res = s.run([], tokens=True, auth_ok=False, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, server_password=ENV_TOKEN,
+                git_fault={repo: status}, env_extra={"RT_SHA": sha}, py_code=_MP_PROBE)
+    git_hits = [o for o in res.server if isinstance(o, tuple) and str(o[1][1]).startswith(f"/{status}/")]
+    other_host = [o for o in res.server if not isinstance(o, tuple)]
+    refused = "RT_PROBE_RAISED" in res.out and "localhost" in res.out and "not following with credentials" in res.out
+    print("EVIDENCE " + json.dumps({"cell": f"RCmp-{status}", "exit": res.rc, "redirects_served": len(git_hits),
+                                    "requests_at_other_host": len(other_host), "refused_by_name": refused,
+                                    "result_line": next((ln[:160] for ln in res.out.splitlines() if ln.startswith("RT_PROBE")), "")}))
+    assert not res.leaked(), "token printed"
+    assert not other_host, f"{len(other_host)} requests at the other host"
+    if not git_hits:
+        pytest.skip("LIMITATION: the probe did not reach the redirecting origin")
+    assert refused, "probe not refused by name (a cross-host move read as an unavailable commit)"

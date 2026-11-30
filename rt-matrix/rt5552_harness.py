@@ -766,7 +766,8 @@ class Scenario:
             ssh: bool = False, ado_mode: str = "ok", art: tuple | None = None,
             server_password: str | None = None, tls: tuple | None = None, redirect: dict | None = None,
             ssh_faults: dict | None = None, probe_redirect: dict | None = None,
-            server_username: str = "x-access-token", hostile_git: str | None = None) -> Result:
+            server_username: str = "x-access-token", hostile_git: str | None = None,
+            insteadof_fault: tuple = (), py_code: str | None = None) -> Result:
         mapped = {r.name: r for r in self.repos if r.mapped}
         private = tuple(self.objs[r.name] for r in self.repos if r.private)
         fac = LocalGitHttpServerFactory(self.iso.repository_root, real_git=Path(self.git), env=self.base_env)
@@ -774,7 +775,8 @@ class Scenario:
             self.http_log.unlink()
         shim_root = self.iso.root / f"shim{len(list(self.iso.root.glob('shim*')))}"
         status_hits = []
-        status_srv = (_StatusServer() if any(str(v).isdigit() or str(v).endswith(("same", "rename")) for v in (git_fault or {}).values())
+        status_srv = (_StatusServer() if insteadof_fault or any(str(v).isdigit() or str(v).endswith(("same", "rename"))
+                                                               for v in (git_fault or {}).values())
                       else None)
         tls_kw = {"certfile": tls[0], "keyfile": tls[1]} if tls else {}
         with fac.start(tuple(self.objs.values()), private_repositories=private,
@@ -808,6 +810,10 @@ class Scenario:
             if tls:
                 # The user's global config trusts the loopback mirror's self-signed certificate.
                 self.gitconfig(f'[http "{server.proxy_url}/"]\n\tsslCAInfo = {tls[0]}\n')
+            for prefix, repo_name, fault in insteadof_fault:
+                # The user's own rewrite maps the dependency onto ANOTHER host, which answers a fault (e.g. 3xx).
+                self.gitconfig(f'[url "http://127.0.0.1:{status_srv.port}/{fault}/{self.objs[repo_name].origin.name}"]\n'
+                               f'\tinsteadOf = {prefix}\n')
             for prefix, repo_name in insteadof_to_server:
                 # Another origin (the loopback server) replaces the dependency's URL inside git itself.
                 self.gitconfig(f'[url "{server.remote_url(self.objs[repo_name])}"]\n\tinsteadOf = {prefix}\n')
@@ -870,7 +876,7 @@ class Scenario:
             if hostile_git:
                 self._hostile_git(hostile_git, env, status_srv, git_hosts)
             cp = subprocess.run(
-                [sys.executable, "-m", "apm_cli.cli", *args],
+                [sys.executable, "-c", py_code] if py_code else [sys.executable, "-m", "apm_cli.cli", *args],
                 cwd=self.consumer, env=env, capture_output=True, text=True, timeout=timeout,
             )
             observations = list(server.observations)
