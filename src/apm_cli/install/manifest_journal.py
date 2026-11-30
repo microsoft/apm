@@ -33,8 +33,6 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from apm_cli.utils.atomic_io import publish_target
-
 _FORMAT = "apm-manifest-journal"
 _VERSION = 1
 _PREFIX = "manifest-"
@@ -397,7 +395,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
 
 def restore_manifest_from_snapshot(manifest_path: Path, snapshot: bytes) -> None:
     """Atomically replace *manifest_path* with byte-exact *snapshot*."""
-    destination = publish_target(manifest_path)  # -g: through the user's link (#5578)
+    destination = manifest_path  # APM's own state is never written through a link (R105)
     fd, temporary_name = tempfile.mkstemp(
         prefix="apm-restore-",
         dir=str(destination.parent),
