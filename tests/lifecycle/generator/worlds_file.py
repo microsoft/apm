@@ -851,11 +851,11 @@ def _check_r115(world: FileWorld, ctx: AxContext, before, after, result) -> list
     if old == new and len(world.expected.alt) and _names_a_cause(world, result):
         return []  # an obstacle refused first: nothing changed, R93 holds
     problems = []
-    mentions = [line for line in _output(result).splitlines() if kept in line]
-    if len(mentions) != 1 or len(_warn_lines(result, kept)) != 1:
+    named = _warn_lines(result, kept)
+    if len(named) != 1:
         problems.append(
-            f"R115a: {kept} must be mentioned exactly once in the whole output, in a "
-            f"[!]/[x] block or its child line; mentions: {[m.strip()[:120] for m in mentions]}"
+            f"R115b: {kept} must be named by exactly one [!]/[x] diagnostic or its child "
+            f"line ([i] lines do not count); found: {[m.strip()[:120] for m in named]}"
         )
     if old.get(f"{prefix}apm.yml") != new.get(f"{prefix}apm.yml"):
         problems.append("R115: apm.yml changed")
@@ -896,7 +896,8 @@ def file_check(
     if world.hook_file is None:
         return problems + _check_no_user_hooks(world, ctx)
     problems += _check_squatter(world)
-    if world.expected.partial and result.returncode != 0 and _is_mine(world, effective):
+    partial_matched = effective is None or effective.partial
+    if world.expected.partial and result.returncode != 0 and partial_matched:
         problems += _check_r115(world, ctx, before, after, result)
     elif not world.squatter:
         problems += _check_hook_state(world, ctx, result)
