@@ -55,6 +55,11 @@ class R:
         """The output names the path (any line: refusals print the reason under the [x] header)."""
         return name in self.text
 
+    def not_deployed_at_user_scope(self, target: str) -> bool:
+        """The CLI states this target deploys no hooks at user scope: the cell is N/A, not a pass."""
+        return any("User scope does not deploy these primitives" in ln and target in ln
+                   for ln in self.text.splitlines())
+
     def tail(self) -> str:
         return f"rc={self.rc} hang={self.hang}\n{self.text[-1500:]}"
 

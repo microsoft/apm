@@ -117,6 +117,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           grep "^EVIDENCE" out.log || true
+          grep -E "^(PASSED|FAILED|ERROR|SKIPPED) " out.log || true
           tail -n 400 out.log
           echo "pytest exit $rc (RED cells are expected on a baseline commit)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

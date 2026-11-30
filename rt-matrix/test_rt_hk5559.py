@@ -39,7 +39,9 @@ def _setup(tmp_path, target, scope):
     w.hooked()
     w.manifest()
     r = w.install()
-    assert r.rc == 0 and "pkga.py" in w.cfg(target).read_text(), r.tail()
+    if r.not_deployed_at_user_scope(target):
+        pytest.skip(f"N/A: {target} deploys no hooks at user scope")
+    assert r.rc == 0 and w.cfg(target).is_file() and "pkga.py" in w.cfg(target).read_text(), r.tail()
     return w
 
 

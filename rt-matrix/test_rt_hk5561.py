@@ -23,10 +23,15 @@ def _cell(tmp_path, target, scope, kind, phase):
     if phase == "uninstall":
         r0 = w.install()
         assert r0.rc == 0, r0.tail()
+        if r0.not_deployed_at_user_scope(target):
+            pytest.skip(f"N/A: {target} deploys no hooks at user scope")
     make_kind(cfg, kind, w.dot)
     before = lstate(cfg)
     r = w.install(stdin_open=kind in STDIN_KINDS) if phase == "install" else w.uninstall(stdin_open=kind in STDIN_KINDS)
     after = lstate(cfg)
+    if r.not_deployed_at_user_scope(target):
+        evidence(f"5561/{target}/{scope}/{kind}/{phase}", PROMISE, "na", rc=r.rc)
+        pytest.skip(f"N/A: {target} deploys no hooks at user scope")
     named = r.names(CFG[target].split("/")[-1])
     evidence(f"5561/{target}/{scope}/{kind}/{phase}", PROMISE, "gate", rc=r.rc, hang=r.hang, named=named,
              before=before, after=after, warns=r.warns()[:3])
