@@ -99,8 +99,8 @@ def other_scope_owner(target, json_path: Path, *, user_scope: bool) -> SharedSco
     return _lockfile_owner(Path.home() if user_scope else get_apm_home())
 
 
-def unreadable_shared_lockfiles(project_root: Path, *, user_scope: bool) -> list[str]:
-    """Each existing merged hook config shared with a scope whose lockfile is unreadable.
+def unreadable_shared_lockfiles(project_root: Path, *, user_scope: bool) -> list[tuple[Path, Path]]:
+    """Each shared merged hook config whose other scope's lockfile is unreadable, and that lock.
 
     A command that would clean such a config refuses before any change: the
     other scope's entries cannot be told from its own (#5595).
@@ -119,20 +119,23 @@ def unreadable_shared_lockfiles(project_root: Path, *, user_scope: bool) -> list
             continue
         owner = other_scope_owner(target, json_path, user_scope=user_scope)
         if owner.unreadable is not None:
-            named.append(f"{json_path} (shared with the lockfile {owner.unreadable})")
+            named.append((json_path, owner.unreadable))
     return named
 
 
 def refuse_unreadable_shared_lockfile(project_root: Path, logger, *, user_scope: bool) -> bool:
     """Name every shared config :func:`unreadable_shared_lockfiles` finds; return whether any."""
     named = unreadable_shared_lockfiles(project_root, user_scope=user_scope)
-    for shown in named:
-        logger.warning(f"Refusing to clean a hook config another scope shares: {shown}")
+    for config, lockfile in named:
+        logger.warning(
+            f"Refusing to clean a hook config another scope shares: {config} "
+            f"(shared with the lockfile {lockfile})"
+        )
     if named:
         from apm_cli.core.remediation import SHARED_SCOPE_LOCKFILE_UNREADABLE
 
         # The other scope repairs its own lockfile: -g for user scope, plain for HOME.
-        remedy = SHARED_SCOPE_LOCKFILE_UNREADABLE
+        remedy = SHARED_SCOPE_LOCKFILE_UNREADABLE.bind(lockfile=named[0][1])
         if not user_scope:
             remedy = remedy.with_command("apm install -g")
         logger.error(

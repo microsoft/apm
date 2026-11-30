@@ -437,7 +437,7 @@ SHARED_SCOPE_LOCKFILE_UNREADABLE = _entry(
     "hook-shared-lockfile-unreadable",
     "apm install",
     "rebuild that scope's lockfile",
-    before="fix or remove the unreadable lockfile",
+    before="move {lockfile} aside",
 )
 # -- end W2 integration --
 # -- W2 marketplace --

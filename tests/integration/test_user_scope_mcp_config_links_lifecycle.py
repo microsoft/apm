@@ -197,25 +197,26 @@ def test_user_scope_mcp_cleanup_writes_through_a_linked_config(
     assert set(_servers(real, target)) == expected, real.read_text(encoding="utf-8")
 
 
-# Project configs: (target, config, harness dir the project opts in with).
+# Project configs: id -> (target, config, harness dir the project opts in with). VS Code
+# reads the workspace .mcp.json the copilot target writes once .vscode/ exists (#3866).
 _PROJECT_CONFIGS = {
-    "codex": (".codex/config.toml", ".codex"),
-    "cursor": (".cursor/mcp.json", ".cursor"),
-    "vscode": (".vscode/mcp.json", ".vscode"),
+    "codex": ("codex", ".codex/config.toml", ".codex"),
+    "cursor": ("cursor", ".cursor/mcp.json", ".cursor"),
+    "vscode": ("copilot", ".mcp.json", ".vscode"),
 }
 
 
-@pytest.mark.parametrize("target", sorted(_PROJECT_CONFIGS))
+@pytest.mark.parametrize("harness", sorted(_PROJECT_CONFIGS))
 def test_project_scope_mcp_cleanup_refuses_a_linked_config(
-    tmp_path: Path, apm_binary_path: Path, target: str
+    tmp_path: Path, apm_binary_path: Path, harness: str
 ) -> None:
     """At project scope a config linked after install is never cleaned through (A2)."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     package = world.isolated.package_root / "mcp-pkg"
     _mcp_package(package, [_KEEP])
+    target, relative, opt_in = _PROJECT_CONFIGS[harness]
     _package_manifest(world.project, target, package)
-    relative, harness = _PROJECT_CONFIGS[target]
-    (world.project / harness).mkdir()
+    (world.project / opt_in).mkdir()
     world.apm("install", "--trust-transitive-mcp")
     config = world.project / relative
     assert _KEEP in config.read_text(encoding="utf-8")
