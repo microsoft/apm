@@ -194,7 +194,7 @@ def test_auth_first_presents_the_credential_to_the_api_only(lifecycle_world) -> 
 def test_anonymous_not_found_still_escalates_to_the_credential(lifecycle_world) -> None:
     """Row D control: an anonymous 404 (a private repository) still escalates (unchanged)."""
     world = lifecycle_world
-    _Repo(world)
+    repo = _Repo(world)
     _project(world)
     world.services.script(
         API_HOST,
@@ -203,8 +203,10 @@ def test_anonymous_not_found_still_escalates_to_the_credential(lifecycle_world) 
         when=lambda request: TOKEN not in "".join(request.header_values()),
     )
 
-    _install(world)
+    result = _install(world)
 
+    assert result.returncode == 0, _out(result)
+    assert (_row(world) or {}).get("resolved_commit") == repo.head
     assert API_HOST in world.services.proxy.hosts_receiving(TOKEN)
 
 

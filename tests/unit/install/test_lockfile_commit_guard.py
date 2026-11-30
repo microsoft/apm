@@ -1,0 +1,49 @@
+"""The lock-write backstop refuses a no-commit row only for an indeterminate repository (#5552)."""
+
+from __future__ import annotations
+
+from unittest.mock import MagicMock
+
+import pytest
+
+from apm_cli.install.phases.lockfile_commit_guard import refuse_throttle_unresolved_rows
+from apm_cli.models.apm_package import DependencyReference
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-outcome.status_matches_state")]
+
+_SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+def _dep() -> DependencyReference:
+    return DependencyReference(
+        repo_url="acme/widgets",
+        virtual_path="prompts/example.prompt.md",
+        is_virtual=True,
+    )
+
+
+def _ctx(unresolved: dict, *rows: tuple[DependencyReference, str | None]) -> MagicMock:
+    ctx = MagicMock()
+    ctx.downloader.unresolved_commit_repositories.return_value = unresolved
+    ctx.installed_packages = [MagicMock(dep_ref=dep, resolved_commit=sha) for dep, sha in rows]
+    return ctx
+
+
+def test_refuses_a_null_row_for_a_throttled_repository() -> None:
+    """Whatever path swallowed the typed error, the lock owner refuses the null row."""
+    throttled = {("github.com", "acme/widgets"): "set APM_GITHUB_AUTH_FIRST=1"}
+    with pytest.raises(RuntimeError, match=r"acme/widgets.*APM_GITHUB_AUTH_FIRST"):
+        refuse_throttle_unresolved_rows(_ctx(throttled, (_dep(), None)))
+
+
+@pytest.mark.parametrize(
+    ("unresolved", "sha"),
+    (
+        ({("github.com", "acme/widgets"): "retry later"}, _SHA),
+        ({("github.com", "other/repo"): "retry later"}, None),
+        ({}, None),
+    ),
+    ids=("row-has-commit", "other-repository", "no-indeterminate-failure"),
+)
+def test_admits_rows_it_does_not_own(unresolved: dict, sha: str | None) -> None:
+    assert refuse_throttle_unresolved_rows(_ctx(unresolved, (_dep(), sha))) is None
