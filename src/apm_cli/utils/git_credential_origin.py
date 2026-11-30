@@ -82,14 +82,48 @@ def _repository_url(target: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
 
 
-def _refused(remote_url: str, target: str, command: object) -> subprocess.CompletedProcess[str]:
-    message = (
+class GitCredentialOriginError(RuntimeError):
+    """A credentialed git request was moved to another host; it was not followed."""
+
+
+def _refusal(remote_url: str, target: str) -> str:
+    return (
         f"[x] {_host_label(remote_url)} moved this Git repository to another host "
         f"({_host_label(target)}). APM sends Git credentials only to the dependency's "
         "own host, so it did not follow. Update the dependency to the repository's "
         "current URL."
     )
-    return subprocess.CompletedProcess(command, 128, stdout="", stderr=message)
+
+
+def moved_on_credential_origin(
+    remote_url: str,
+    stderr: object,
+    child_env: Callable[[str], Mapping[str, str]],
+    *,
+    timeout: float = 30,
+) -> str | None:
+    """The same-origin URL a credentialed git request was moved to, else ``None``.
+
+    *stderr* is the failed git command's error text; *child_env(url)* returns
+    the materialized git env for *url* (read for the managed credential only).
+
+    Raises:
+        GitCredentialOriginError: The move names another origin.
+    """
+    if not _REDIRECT_ERROR_RE.search(str(stderr or "")):
+        return None
+    authorization = managed_authorization(child_env(remote_url))
+    if authorization is None:
+        return None
+    try:
+        target = _redirect_target(remote_url, authorization, timeout)
+    except Exception:
+        return None
+    if target is None:
+        return None
+    if _origin(target) != _origin(remote_url):
+        raise GitCredentialOriginError(_refusal(remote_url, target))
+    return _repository_url(target)
 
 
 def run_on_credential_origin(
@@ -99,26 +133,15 @@ def run_on_credential_origin(
     *,
     timeout: float = 30,
 ) -> subprocess.CompletedProcess[str]:
-    """Run *run(remote_url)*; follow a credentialed redirect only on the same origin.
-
-    *child_env(url)* returns the materialized git env for *url* (read for the
-    managed credential only).
-    """
+    """Run *run(remote_url)*; follow a credentialed move only on the same origin, once."""
     result = run(remote_url)
-    if result.returncode == 0 or not _REDIRECT_ERROR_RE.search(str(result.stderr or "")):
-        return result
-    authorization = managed_authorization(child_env(remote_url))
-    if authorization is None:
+    if result.returncode == 0:
         return result
     try:
-        target = _redirect_target(remote_url, authorization, timeout)
-    except Exception:
-        return result
-    if target is None:
-        return result
-    if _origin(target) != _origin(remote_url):
-        return _refused(remote_url, target, result.args)
-    return run(_repository_url(target))
+        moved = moved_on_credential_origin(remote_url, result.stderr, child_env, timeout=timeout)
+    except GitCredentialOriginError as refused:
+        return subprocess.CompletedProcess(result.args, 128, stdout="", stderr=str(refused))
+    return result if moved is None else run(moved)
 
 
 def git_remote_refs(

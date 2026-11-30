@@ -186,3 +186,53 @@ def test_git_credential_stays_home_when_an_update_is_moved(lifecycle_world, alia
     assert result.returncode == 1, _out(result)
     assert (world.project / "apm.lock.yaml").read_bytes() == lock
     assert not _null_rows(world)
+
+
+OLD_SLUG = "hostscope/old-rules"
+
+
+def _rename_on_gitlab(world) -> None:
+    """The GitLab project moved from OLD_SLUG to SLUG on the same host."""
+    world.services.script(
+        GITLAB,
+        f"/{OLD_SLUG}",
+        301,
+        {"Location": f"https://{GITLAB}/{SLUG}.git/info/refs?service=git-upload-pack"},
+        when=lambda request: "/info/refs" in request.path,
+    )
+
+
+def _rows(world) -> list[dict]:
+    path = world.project / "apm.lock.yaml"
+    if not path.exists():
+        return []
+    return list((yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("dependencies") or ())
+
+
+@pytest.mark.parametrize("operation", ("install", "update"))
+def test_git_credential_still_reaches_its_own_host_after_a_same_host_move(
+    lifecycle_world, operation
+) -> None:
+    """Control: a repository renamed on its own host installs with its credential."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    manifest = {
+        "name": "hostscope-consumer",
+        "version": "1.0.0",
+        "dependencies": {"apm": [f"{GITLAB}/{OLD_SLUG}/{FILE}"]},
+    }
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    world.env["GITLAB_APM_PAT"] = GITLAB_TOKEN
+    _rename_on_gitlab(world)
+
+    result = driver.run(world, "install --target copilot")
+    if operation == "update":
+        assert result.returncode == 0, _out(result)
+        repo.advance()
+        result = driver.run(world, "install --update --target copilot")
+
+    assert result.returncode == 0, _out(result)
+    assert [r.get("resolved_commit") for r in _rows(world)] == [repo.head]
+    assert not _null_rows(world)
+    receiving = world.services.proxy.hosts_receiving(GITLAB_TOKEN)
+    assert GITLAB in receiving and OTHER not in receiving

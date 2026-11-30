@@ -113,6 +113,18 @@ def _rich_warning(message: str, *, symbol: str = "warning") -> None:
     _gd._rich_warning(message, symbol=symbol)
 
 
+def _credential_origin_move(url: str, env: dict[str, str], exc: BaseException) -> str | None:
+    """The same-host URL a credentialed git request moved to (see utils.git_credential_origin)."""
+    from ..utils.git_credential_origin import moved_on_credential_origin
+    from ..utils.git_env import git_network_env, git_subprocess_error_text
+
+    if urlsplit(url).scheme.lower() not in ("http", "https"):
+        return None
+    return moved_on_credential_origin(
+        url, git_subprocess_error_text(exc), lambda moved: git_network_env(moved, env)
+    )
+
+
 class _DownloaderContext(Protocol):
     """The slice of the downloader the clone engine needs."""
 
@@ -200,6 +212,12 @@ class CloneEngine:
             try:
                 clone_action(url, env, target)
             except (git_command_error(), subprocess.CalledProcessError) as exc:
+                moved = _credential_origin_move(url, env, exc)
+                if moved is not None:
+                    # A credentialed request moved on its own host (a renamed
+                    # repository): once, at the new URL. Another host raises.
+                    clone_action(moved, env, target)
+                    return
                 if not _is_connect_failure(exc, url):
                     raise
                 _debug("HTTPS connection failed; retrying the same Git action once in 1s")
