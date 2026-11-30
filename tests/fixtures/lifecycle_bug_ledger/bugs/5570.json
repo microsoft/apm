@@ -1,0 +1,16 @@
+{
+  "issue": 5570,
+  "fixed_in": "Unreleased",
+  "summary": "apm install recorded Antigravity hook scripts under .agents/hooks/ as unattributed, so stale cleanup never removed a package's script after it stopped shipping the hook; the scripts are now attributed to antigravity and swept, and rows already recorded as legacy are re-attributed.",
+  "failure_modes": [
+    "cleanup",
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_antigravity_hook_scripts_are_owned_and_swept",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_install_retires_hooks_in_every_merged_target"
+  ]
+}

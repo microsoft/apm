@@ -22,9 +22,8 @@ import pytest
 
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
-from apm_cli.utils.yaml_io import dump_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, lock_bytes, write
-from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -40,15 +39,6 @@ pytestmark = [
     ),
 ]
 
-_ANTIGRAVITY_SCRIPTS = KnownFailure(
-    "#5570",
-    "antigravity hook scripts are not swept by stale cleanup",
-    r"stale hook scripts",
-)
-_TARGETS = [
-    pytest.param(name, marks=_ANTIGRAVITY_SCRIPTS.mark()) if name == "antigravity" else name
-    for name in sorted(_MERGE_HOOK_TARGETS)
-]
 _USER_ENTRY = {"matcher": "Mine", "hooks": [{"type": "command", "command": "true"}]}
 _CLAUDE_FILES = (".claude/settings.json", ".claude/apm-hooks.json")
 
@@ -208,7 +198,7 @@ def test_install_retires_an_event_a_package_drops(tmp_path: Path, apm_binary_pat
     _assert_converged(world)
 
 
-@pytest.mark.parametrize("target", _TARGETS)
+@pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))
 def test_install_retires_hooks_in_every_merged_target(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
@@ -430,3 +420,46 @@ def test_home_rooted_project_cleanup_refuses_a_linked_config(
     assert f".claude/settings.json -> {os.readlink(link)}" in text, text
     assert "Preserved managed hook path:" in text, text
     assert "managed hook cleanup is incomplete" in text, text
+
+
+def _lock_paths(world: ReplayWorld) -> dict[str, str]:
+    """Every deployment row's path mapped to its recorded target."""
+    lock = load_yaml(world.project / "apm.lock.yaml") or {}
+    return {row["value"]: row.get("target") for row in lock.get("deployments") or []}
+
+
+@pytest.mark.parametrize("recorded", ["antigravity", "legacy"])
+def test_antigravity_hook_scripts_are_owned_and_swept(
+    tmp_path: Path, apm_binary_path: Path, recorded: str
+) -> None:
+    """#5570: the script is recorded under antigravity and goes when its package drops hooks."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    (world.project / ".agents").mkdir()
+    for name in ("p", "k"):
+        _hook_package(world.project / "vendor" / name, name, matcher="Bash")
+    deps = ["./vendor/p", "./vendor/k"]
+    _manifest(world, deps, deps, ("antigravity",))
+    world.apm("install")
+    user_file = write(world.project / ".agents" / "hooks" / "mine.sh", "#!/bin/sh\nexit 0\n")
+    script = ".agents/hooks/p/scripts/p.sh"
+    assert _lock_paths(world).get(script) == "antigravity"
+    if recorded == "legacy":  # a lock an earlier APM wrote
+        lock_path = world.project / "apm.lock.yaml"
+        lock_path.write_text(
+            lock_path.read_text(encoding="utf-8").replace(
+                f"target: antigravity\n  value: {script}\n", f"target: legacy\n  value: {script}\n"
+            ),
+            encoding="utf-8",
+        )
+        assert _lock_paths(world).get(script) == "legacy"
+
+    _drop_hooks(world.project / "vendor" / "p")
+    world.apm("install")
+
+    assert not (world.project / script).exists()
+    assert script not in _lock_paths(world)
+    assert (world.project / ".agents/hooks/k/scripts/k.sh").is_file()
+    assert _lock_paths(world).get(".agents/hooks/k/scripts/k.sh") == "antigravity"
+    assert user_file.is_file()
+    _assert_converged(world)
+    world.apm("audit", "--ci")
