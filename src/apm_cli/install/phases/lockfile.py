@@ -21,12 +21,12 @@ from typing import TYPE_CHECKING
 
 from apm_cli.core.scope import is_user_scope
 from apm_cli.install.package_resolution import effective_dependency_selection, is_implicit_local
+from apm_cli.install.phases import lockfile_commit_guard as commit_guard
 from apm_cli.install.phases.lockfile_cache_pins import (
     sync_cache_pin_markers,
     sync_cache_pin_markers_from_disk,
     sync_cache_pin_markers_from_existing,
 )
-from apm_cli.install.phases import lockfile_commit_guard as commit_guard
 from apm_cli.install.phases.lockfile_deploy_records import (
     stage_deployed_file,
     stage_package_records,
