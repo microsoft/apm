@@ -836,7 +836,9 @@ def test_consumer_deploys_antigravity_rules_with_expected_dedup():
         "emitted as a single YAML double-quoted string scalar",
         "`globs` MUST NOT be emitted as a YAML",
         "carry a frontmatter block declaring `trigger: always_on`",
-        "universal pattern (`**` or `**/*`), the emitted rule file MUST",
+        "universal pattern when it contains exactly one pattern and that pattern,",
+        "two or more patterns is never a sole universal pattern",
+        "compared before the re-encoding below, is exactly the string `**`",
         "names derive from the currently-resolved",
         "MUST NOT be treated as a deployed rule and MUST NOT",
     )
@@ -865,6 +867,12 @@ def test_consumer_deploys_antigravity_rules_with_expected_dedup():
         # A single universal pattern is an always-on rule (0.1.80, issue #5551).
         ("---\napplyTo: '**'\n---\n\nBody\n", {"trigger": "always_on"}),
         ("---\napplyTo: '**/*'\n---\n\nBody\n", {"trigger": "always_on"}),
+        ("---\napplyTo: ['**']\n---\n\nBody\n", {"trigger": "always_on"}),
+        ("---\napplyTo: '**,'\n---\n\nBody\n", {"trigger": "always_on"}),
+        ("---\napplyTo: ' **/* '\n---\n\nBody\n", {"trigger": "always_on"}),
+        # Two or more patterns are never a sole universal pattern (0.1.80).
+        ("---\napplyTo: '**, **'\n---\n\nBody\n", {"trigger": "glob", "globs": "**, **"}),
+        ("---\napplyTo: '**, **/*'\n---\n\nBody\n", {"trigger": "glob", "globs": "**, **/*"}),
         # A universal pattern beside another pattern stays a glob rule.
         ("---\napplyTo: '**, *.py'\n---\n\nBody\n", {"trigger": "glob", "globs": "**, *.py"}),
         # Zero-pattern boundary: separators-only and empty sequence.
