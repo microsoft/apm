@@ -3,10 +3,13 @@
 PROMISE: P-LAW-ownership.preserve_unowned -- in a config a HOME-rooted project
 and user scope share, retiring one scope removes only its own rendering of a
 package's hook and keeps the other scope's, whatever path separator the
-rendering uses (owner: integration/hook_shared_scope.py).
+rendering uses; an inline copy both scopes render alike stays only while the
+other scope still ships it (owner: integration/hook_shared_scope.py).
 """
 
 from __future__ import annotations
+
+import json
 
 import pytest
 
@@ -64,3 +67,36 @@ def test_each_scope_retires_only_its_own_rendering(form: str, retiring_user: boo
     assert owner.keeps(_entry(other, marker="pkgz")) is False
     # An inline entry both scopes render alike stays while the other scope owns it.
     assert owner.keeps(_entry("echo hi")) is True
+
+
+def _source(root, command: str) -> None:
+    hooks = {
+        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}]
+    }
+    (root / ".apm" / "hooks").mkdir(parents=True)
+    (root / ".apm" / "hooks" / "p.json").write_text(json.dumps({"hooks": hooks}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("retiring_user", [False, True], ids=["project-retires", "user-retires"])
+def test_an_inline_copy_stays_only_while_the_other_scope_still_ships_it(
+    tmp_path, retiring_user: bool
+) -> None:
+    """#5641: X is the other scope's while its installed package ships X; Y is not."""
+    other = tmp_path / "other" / "pkga"
+    _source(other, 'echo "x"')
+    owner = SharedScopeOwner(
+        markers=frozenset({"pkga"}),
+        retiring_user_scope=retiring_user,
+        root_dir=".claude",
+        sources=(("pkga", other),),
+    )
+    assert owner.keeps(_entry('echo "x"')) is True
+    assert owner.keeps(_entry('echo "y"')) is False
+
+
+def test_an_inline_entry_with_no_readable_source_is_kept(tmp_path) -> None:
+    """Fail closed: without the other scope's source, its marker's inline entry stays."""
+    owner = SharedScopeOwner(
+        markers=frozenset({"pkga"}), root_dir=".claude", sources=(("pkga", tmp_path / "gone"),)
+    )
+    assert owner.keeps(_entry("echo y")) is True

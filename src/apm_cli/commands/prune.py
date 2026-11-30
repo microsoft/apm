@@ -108,7 +108,7 @@ def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger) -> b
         return True
     except Exception:
         return False  # the reconciliation below reports an unresolvable target
-    refused = refused_hook_config_links(project_root, targets)
+    refused = refused_hook_config_links(project_root, targets, owned_only=True)
     for shown in refused:
         logger.warning(f"Refusing to rewrite a linked hook config: {shown}")
     if refused:

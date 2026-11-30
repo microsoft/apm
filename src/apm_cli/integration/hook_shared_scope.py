@@ -32,6 +32,8 @@ class SharedScopeOwner:
     # renderings of one package apart.
     retiring_user_scope: bool = False
     root_dir: str = ""
+    # Marker -> the other scope's installed sources of that marker (#5641).
+    sources: tuple[tuple[str, Path], ...] = ()
 
     def keeps(self, entry: object) -> bool:
         """Whether *entry* is the other scope's and stays when this scope retires (#5595).
@@ -46,7 +48,25 @@ class SharedScopeOwner:
         if marker not in self.markers:
             return False
         form = entry_scope_form(entry, self.root_dir)
-        return form is None or form != ("user" if self.retiring_user_scope else "project")
+        if form is None:
+            # Both scopes render an inline entry alike: it stays only while the other
+            # scope's installed package still ships it (#5641).
+            return self.claims_inline(entry, marker)
+        return form != ("user" if self.retiring_user_scope else "project")
+
+    def claims_inline(self, entry: dict, marker: str) -> bool:
+        """Whether the other scope's installed sources of *marker* still ship *entry*.
+
+        Every command of the entry must appear, JSON-escaped, in a hook file of
+        those sources. A marker with no readable source keeps the entry (fail
+        closed: an entry the other scope may still own is never removed).
+        """
+        roots = [root for owner, root in self.sources if owner == marker]
+        texts = [text for root in roots for text in _hook_texts(root)]
+        if not texts:
+            return True
+        commands = list(_commands(entry))
+        return all(any(json.dumps(command)[1:-1] in text for text in texts) for command in commands)
 
 
 NO_SHARED_OWNER = SharedScopeOwner()
@@ -67,6 +87,31 @@ def entry_scope_form(entry: dict, root_dir: str) -> str | None:
     # A project rendering references the target root relatively; a user one under a path.
     relative = re.search(r"(?<![\w/.~$}-])" + re.escape(root), text)
     return "project" if relative else "user"
+
+
+def _commands(value: object):
+    """Every hook ``command`` string inside a merged entry."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "command" and isinstance(item, str):
+                yield item
+            else:
+                yield from _commands(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _commands(item)
+
+
+def _hook_texts(root: Path) -> list[str]:
+    """The text of every hook JSON file an installed package (or ``.apm`` root) ships."""
+    texts = []
+    for hooks_dir in (root / ".apm" / "hooks", root / "hooks"):
+        try:
+            files = sorted(hooks_dir.glob("*.json")) if hooks_dir.is_dir() else []
+            texts.extend(path.read_text(encoding="utf-8") for path in files if path.is_file())
+        except (OSError, UnicodeError):
+            continue
+    return texts
 
 
 def _same_file(left: Path, right: Path) -> bool:
@@ -154,16 +199,19 @@ def _markers(lockfile, lock_root: Path) -> SharedScopeOwner:
     apm_modules = lock_root / "apm_modules"
     # The scope's own root-local hooks are its entries too (#5595).
     markers: set[str] = _root_local_markers(lock_root)
+    sources = [(marker, lock_root) for marker in markers]
     # The synthesized root-local self-entry has no dependency marker; the
     # root-local markers above cover it (#5595).
     dependencies = lockfile.get_package_dependencies()
     for locked in dependencies:
         dependency = locked.to_dependency_ref()
-        markers.add(dependency_hook_source_marker(dependency))
+        install_path = dependency.get_install_path(apm_modules)
         # Entries written before collision-resistant markers carry the leaf name.
-        markers.add(dependency.get_install_path(apm_modules).name)
+        for marker in (dependency_hook_source_marker(dependency), install_path.name):
+            markers.add(marker)
+            sources.append((marker, install_path))
     claims = bool(dependencies) or bool(lockfile.local_deployed_files)
-    return SharedScopeOwner(frozenset(markers), claims)
+    return SharedScopeOwner(frozenset(markers), claims, sources=tuple(sources))
 
 
 def _covered(path: str, claims: frozenset[str]) -> bool:

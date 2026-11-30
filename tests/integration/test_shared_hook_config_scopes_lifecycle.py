@@ -375,3 +375,85 @@ def test_other_scope_targeting_elsewhere_protects_nothing_here(
     assert result.returncode == 0, result.stdout + result.stderr
     assert shared.entries("pkga") == [] and shared.owned("pkga") == []
     assert shared.scope_state(user=True) == user_before
+
+
+def _inline_package(root: Path, command: str) -> None:
+    write(root / "apm.yml", "name: pkgc\nversion: 1.0.0\n")
+    hooks = {
+        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}]
+    }
+    write(root / ".apm" / "hooks" / "pkgc.json", json.dumps({"hooks": hooks}))
+
+
+@pytest.mark.parametrize("changing", ["project", "user"])
+def test_an_inline_copy_is_retired_only_when_no_scope_ships_it(
+    tmp_path: Path, apm_binary_path: Path, changing: str
+) -> None:
+    """#5641: both scopes hold inline X; one scope updates to Y -> {X (other), Y (changer)};
+    the other scope's uninstall then removes X and keeps Y."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    pkgc = shared.world.isolated.package_root / "pkgc"
+    _inline_package(pkgc, "echo pkgc-x")
+    shared._manifest(shared.home, "home", pkgc)
+    shared._manifest(shared.user_dir, "user", pkgc)
+    shared.install("project-first")
+
+    def commands() -> list[str]:
+        config = json.loads(shared.config.read_text(encoding="utf-8"))
+        entries = config.get("hooks", {}).get("PreToolUse", [])
+        found = [
+            h["command"] for e in entries for h in e.get("hooks", []) if "pkgc-" in json.dumps(h)
+        ]
+        return sorted(found)
+
+    def owned() -> list[str]:
+        if not shared.sidecar.exists():
+            return []
+        rows = json.loads(shared.sidecar.read_text(encoding="utf-8")).get("PreToolUse", [])
+        return sorted(
+            h["command"] for r in rows for h in r.get("hooks", []) if "pkgc-" in json.dumps(h)
+        )
+
+    assert commands() == ["echo pkgc-x"], "both scopes render X alike: one entry"
+
+    # The changing scope's installed copy moves to Y; the other scope keeps X installed.
+    _inline_package(pkgc, "echo pkgc-y")
+    changer_is_user = changing == "user"
+    shared.apm(*(("install", "-g") if changer_is_user else ("install",)))
+    assert commands() == ["echo pkgc-x", "echo pkgc-y"], "the other scope's X must stay"
+    assert owned() == ["echo pkgc-x", "echo pkgc-y"]
+    changer_before = shared.scope_state(user=changer_is_user)
+
+    # The other scope retires: X (only it still ships X) goes, Y (the changer's) stays.
+    shared.apm(*(("uninstall",) if changer_is_user else ("uninstall", "-g")), str(pkgc))
+
+    assert commands() == ["echo pkgc-y"], "X outlived every scope that ships it, or Y was lost"
+    assert owned() == ["echo pkgc-y"]
+    assert shared.scope_state(user=changer_is_user) == changer_before
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_noop_prune_ignores_a_linked_config_apm_never_wrote(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A project with no packages and a linked .claude/settings.json APM never wrote: prune
+    has nothing to rewrite there, so it succeeds and leaves the link and its target alone."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    dump_yaml(
+        {"name": "proj", "version": "1.0.0", "targets": [_TARGET], "dependencies": {"apm": []}},
+        world.project / "apm.yml",
+    )
+    real = world.isolated.work_root / "dotfiles" / "settings.json"
+    real.parent.mkdir(parents=True)
+    real.write_text('{"theme": "mine"}\n', encoding="utf-8")
+    config = world.project / ".claude" / "settings.json"
+    config.parent.mkdir()
+    os.symlink(real, config)
+    pointer, before = os.readlink(config), real.read_bytes()
+
+    result = world.apm("prune", expect=None)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, output
+    assert config.is_symlink() and os.readlink(config) == pointer
+    assert real.read_bytes() == before
