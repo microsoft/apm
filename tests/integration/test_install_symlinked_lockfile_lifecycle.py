@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
-from tests.utils.artifact_snapshot import ArtifactSnapshot
+from tests.utils.durable_tree import durable_tree
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_package import LocalPackageFactory
 
@@ -26,17 +26,6 @@ pytestmark = [
     pytest.mark.skipif(os.name == "nt", reason="symlink creation needs privileges on Windows"),
     pytest.mark.promise("P-LAW-transaction.failed_command_preserves_state"),
 ]
-
-
-def _durable(root: Path, skip: tuple[str, ...] = (".git",)) -> dict[str, tuple[str, str | None]]:
-    """Every path under *root* (kind and content hash; links as their target) outside *skip*."""
-    return {
-        entry.relative_path: (entry.kind, entry.fingerprint)
-        for entry in ArtifactSnapshot.capture(root).entries
-        if not any(
-            entry.relative_path == s or entry.relative_path.startswith(f"{s}/") for s in skip
-        )
-    }
 
 
 _SKILL = "---\nname: {name}\ndescription: {name} skill\n---\n# {name}\n"
@@ -97,7 +86,7 @@ def test_install_refuses_a_symlinked_lockfile_before_deploying(
     lock.replace(shared)
     lock.symlink_to(shared)
     before = _tree(*roots, shared.parent)
-    state_before = _durable(roots[0], skip=("cache",))
+    state_before = durable_tree(roots[0], exclude=("cache",))
 
     refused = run("install", *scope_args, str(second.root))
 
@@ -106,4 +95,4 @@ def test_install_refuses_a_symlinked_lockfile_before_deploying(
     assert "symbolic link" not in refused.stdout, _evidence(refused)
     assert lock.is_symlink() and os.readlink(lock) == str(shared)
     assert _tree(*roots, shared.parent) == before, _evidence(refused)
-    assert _durable(roots[0], skip=("cache",)) == state_before, _evidence(refused)
+    assert durable_tree(roots[0], exclude=("cache",)) == state_before, _evidence(refused)

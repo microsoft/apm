@@ -26,6 +26,7 @@ import pytest
 from apm_cli.deps.lockfile import LockFile
 from tests.integration._fault_injection_kit import FaultWorld, build_world, evidence
 from tests.utils.artifact_snapshot import ArtifactSnapshot, assert_unchanged
+from tests.utils.durable_tree import durable_tree
 from tests.utils.lifecycle_evidence import expect_output_violation
 from tests.utils.lockfile_write_counter import INOTIFY_AVAILABLE, count_lockfile_writes
 
@@ -40,17 +41,6 @@ pytestmark = [
     pytest.mark.requires_apm_binary,
     pytest.mark.skipif(os.name == "nt", reason="POSIX signals"),
 ]
-
-
-def _durable(root: Path, skip: tuple[str, ...] = (".git",)) -> dict[str, tuple[str, str | None]]:
-    """Every path under *root* (kind and content hash; links as their target) outside *skip*."""
-    return {
-        entry.relative_path: (entry.kind, entry.fingerprint)
-        for entry in ArtifactSnapshot.capture(root).entries
-        if not any(
-            entry.relative_path == s or entry.relative_path.startswith(f"{s}/") for s in skip
-        )
-    }
 
 
 _DELTA_SKILL = ".claude/skills/delta-skill-0/SKILL.md"
@@ -680,7 +670,7 @@ def test_a_recorded_native_plugin_mcp_collision_is_refused_and_converges(
         for path in world.isolated.home.rglob("*")
         if ".apm/cache" not in path.as_posix()
     )
-    bytes_before = _durable(world.isolated.home, skip=(".apm/cache",))
+    bytes_before = durable_tree(world.isolated.home, exclude=(".apm/cache",))
 
     failed = _user(world, "install", "-g", "--no-policy")
 
@@ -698,7 +688,9 @@ def test_a_recorded_native_plugin_mcp_collision_is_refused_and_converges(
         )
         == state_before
     ), evidence(failed)
-    assert _durable(world.isolated.home, skip=(".apm/cache",)) == bytes_before, evidence(failed)
+    assert durable_tree(world.isolated.home, exclude=(".apm/cache",)) == bytes_before, evidence(
+        failed
+    )
 
     claude_json.write_text("{}", encoding="utf-8")
     converged = _user(world, "install", "-g", "--no-policy")
@@ -719,7 +711,7 @@ def test_a_failed_mcp_reconcile_after_native_registration_keeps_the_lock_equal_t
     world = _native_plugin_with_colliding_mcp(tmp_path, apm_binary_path)
     claude_json = world.isolated.home / ".claude.json"
     original = claude_json.read_bytes()
-    bytes_before = _durable(world.isolated.home, skip=(".apm/cache",))
+    bytes_before = durable_tree(world.isolated.home, exclude=(".apm/cache",))
 
     failed = _user(world, "install", "-g", "--no-policy")
 
@@ -729,7 +721,9 @@ def test_a_failed_mcp_reconcile_after_native_registration_keeps_the_lock_equal_t
     assert f"MCP installation incomplete: {_COLLIDING_SERVER} (claude)" in output, evidence(failed)
     assert not (world.isolated.config_root / "apm.lock.yaml").exists(), evidence(failed)
     assert claude_json.read_bytes() == original, evidence(failed)
-    assert _durable(world.isolated.home, skip=(".apm/cache",)) == bytes_before, evidence(failed)
+    assert durable_tree(world.isolated.home, exclude=(".apm/cache",)) == bytes_before, evidence(
+        failed
+    )
 
     (world.isolated.home / ".claude.json").write_text("{}", encoding="utf-8")
     converged = _user(world, "install", "-g", "--no-policy")

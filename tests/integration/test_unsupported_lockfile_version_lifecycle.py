@@ -18,7 +18,7 @@ import pytest
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.integration._lockfile_compat_kit import assert_no_move_aside
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
-from tests.utils.artifact_snapshot import ArtifactSnapshot
+from tests.utils.durable_tree import durable_tree
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [
@@ -30,17 +30,6 @@ pytestmark = [
         "req-lk-004", "P-INV-I7", "P-INV-I8", "P-LAW-transaction.failed_command_preserves_state"
     ),
 ]
-
-
-def _durable(root: Path, skip: tuple[str, ...] = (".git",)) -> dict[str, tuple[str, str | None]]:
-    """Every path under *root* (kind and content hash; links as their target) outside *skip*."""
-    return {
-        entry.relative_path: (entry.kind, entry.fingerprint)
-        for entry in ArtifactSnapshot.capture(root).entries
-        if not any(
-            entry.relative_path == s or entry.relative_path.startswith(f"{s}/") for s in skip
-        )
-    }
 
 
 _FUTURE = "99"
@@ -67,7 +56,7 @@ def test_unsupported_lockfile_version_names_the_upgrade_remedy(
     dump_yaml({"name": "consumer", "version": "0.1.0", "target": ["claude"]}, project / "apm.yml")
     lock = project / "apm.lock.yaml"
     dump_yaml({"lockfile_version": _FUTURE, "dependencies": []}, lock)
-    before = _durable(project)
+    before = durable_tree(project)
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
 
     result = runner.run(args, cwd=project, env=env)
@@ -78,4 +67,4 @@ def test_unsupported_lockfile_version_names_the_upgrade_remedy(
     # The one remedy upgrades APM; it cannot run in a hermetic world, so its text is the proof.
     assert "apm self-update" in " ".join(output.split()), output
     assert_no_move_aside(result)
-    assert _durable(project) == before
+    assert durable_tree(project) == before

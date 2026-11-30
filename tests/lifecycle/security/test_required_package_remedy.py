@@ -10,7 +10,6 @@ then pass (no install-gate catch-22).
 from __future__ import annotations
 
 import subprocess
-from pathlib import Path
 
 import pytest
 import yaml
@@ -19,24 +18,13 @@ from apm_cli.core.remediation import REQUIRED_PACKAGE_UNLOCKED
 from tests.lifecycle import driver
 from tests.lifecycle.world import World
 from tests.lifecycle.world.services import ORG
-from tests.utils.artifact_snapshot import ArtifactSnapshot
+from tests.utils.durable_tree import durable_tree
 
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.promise("P-OWN-remediation-advice", "P-INV-I7"),
 ]
-
-
-def _durable(root: Path, skip: tuple[str, ...] = (".git",)) -> dict[str, tuple[str, str | None]]:
-    """Every path under *root* (kind and content hash; links as their target) outside *skip*."""
-    return {
-        entry.relative_path: (entry.kind, entry.fingerprint)
-        for entry in ArtifactSnapshot.capture(root).entries
-        if not any(
-            entry.relative_path == s or entry.relative_path.startswith(f"{s}/") for s in skip
-        )
-    }
 
 
 _POLICY_ORG = "policy-require-remedy"
@@ -98,7 +86,7 @@ def test_required_package_missing_from_the_lock_converges_with_plain_install(
         },
     )
     # Fail-fast (the default): the first failing check names the remedy.
-    state_before = _durable(world.project)
+    state_before = durable_tree(world.project)
     refused = driver.run(world, ["audit", "--ci"])
     assert refused.returncode == 1, _flat(refused)
     assert "1 ref mismatch -- run 'apm install' to update lockfile" in _flat(refused)
@@ -109,7 +97,7 @@ def test_required_package_missing_from_the_lock_converges_with_plain_install(
     expected = f"1 required package(s) absent from the lockfile. Hint: {REQUIRED_PACKAGE_UNLOCKED.sentence()}"
     assert expected in _flat(every), _flat(every)
     # Neither refused audit touched apm.yml, the lockfile or the deployed tree.
-    assert _durable(world.project) == state_before
+    assert durable_tree(world.project) == state_before
 
     remedy = driver.run(world, ["install"])
     assert remedy.returncode == 0, _flat(remedy)
