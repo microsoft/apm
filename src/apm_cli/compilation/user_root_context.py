@@ -243,7 +243,11 @@ def compile_user_root_contexts(
     from ..utils.path_security import PathTraversalError, ensure_path_within
     from .constants import AGENTS_MD_GENERATED_MARKER
     from .output_writer import CompiledOutputPolicyError, CompiledOutputWriter
-    from .root_context_protection import clean_redundant_user_root, protected_user_root_status
+    from .root_context_protection import (
+        clean_redundant_user_root,
+        protected_user_root_status,
+        read_compiled_root,
+    )
 
     log = logger or logging.getLogger(__name__)
 
@@ -375,7 +379,7 @@ def compile_user_root_contexts(
         # -- overwrite protection --
         if output_path.exists():
             try:
-                existing = output_path.read_text(encoding="utf-8")
+                existing = read_compiled_root(output_path)
             except (OSError, UnicodeError) as exc:
                 log.warning("user_root_context: cannot read %s: %s", output_path, exc)
                 results.append(UserRootCompileResult(scoped.name, output_path, f"error:{exc}"))
