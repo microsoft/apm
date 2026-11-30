@@ -48,7 +48,7 @@ def _commands(config: Path) -> list[str]:
 def test_uninstall_keeps_a_linked_hook_config_and_leaves_its_target_unchanged(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """The cleaned config becomes a regular file; the linked file keeps its bytes."""
+    """Uninstall keeps the linked config, reports incomplete cleanup and exits 1."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
     environment = isolated.subprocess_env()
     sources = LocalPackageFactory(isolated.package_root)
