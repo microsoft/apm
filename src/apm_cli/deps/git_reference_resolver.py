@@ -909,7 +909,7 @@ class GitReferenceResolver:
                     unauth_first=True,
                 )
             # The dependency's shared scope: one resolution per command (#5672).
-            file_ctx = host.auth_resolver.resolve_for_dep(dep_ref)
+            file_ctx = host.auth_resolver.credential_for_dep(dep_ref).context()
             auth_first_ctx.append(file_ctx)
             return _request(file_ctx.token, file_ctx.git_env)
         except GitHubThrottleError as throttle:
