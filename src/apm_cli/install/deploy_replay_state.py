@@ -223,9 +223,41 @@ def link_fields(units: Iterable[Any], unit: Any, base: str, apm_home: Path, root
     return fields
 
 
+def _link_below(path: Path, root: Path) -> bool:
+    """Whether a symlink lies on *path* below *root* (lstat; ancestors once per command).
+
+    A link at or above *root* resolves the same for the unit and the root, so it
+    cannot redirect the unit. A wrongly absent record fails closed: replay then
+    requires the lexical place and keeps a re-pointed unit (require_same_resolution).
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    try:
+        rel = Path(os.path.abspath(path)).relative_to(os.path.abspath(root))
+    except ValueError:
+        return True  # not lexically under the root: let realpath decide
+    if os.path.islink(path):
+        return True
+    memo = invocation_memo("deploy-link-ancestors")
+    current = Path(os.path.abspath(root))
+    for part in rel.parts[:-1]:
+        current = current / part
+        key = str(current)
+        linked = memo.get(key) if memo is not None else None
+        if linked is None:
+            linked = os.path.islink(current)
+            if memo is not None:
+                memo[key] = linked
+        if linked:
+            return True
+    return False
+
+
 def _through_link(path: Path, root: Path) -> bool:
     from apm_cli.core.invocation_memo import invocation_memo
 
+    if not _link_below(path, root):
+        return False  # no link on the chain: lexical replay re-verifies it (0 realpath)
     direct = _direct_relative(path, root, root)
     if not direct:
         return False
