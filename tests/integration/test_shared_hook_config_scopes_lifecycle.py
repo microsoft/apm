@@ -668,16 +668,13 @@ def test_a_no_op_prune_ignores_a_link_apm_never_wrote(
     assert real.read_bytes() == before
 
 
-def _mark_inline(value: object, marker: str) -> None:
-    """Put a legacy inline ``_apm_source`` on every hook dict running pkga's command."""
-    if isinstance(value, dict):
-        if "pkga-marker" in str(value.get("command", "")):
-            value["_apm_source"] = marker
-        for item in value.values():
-            _mark_inline(item, marker)
-    elif isinstance(value, list):
-        for item in value:
-            _mark_inline(item, marker)
+def _mark_inline(events: dict, marker: str) -> None:
+    """Put a legacy inline ``_apm_source`` where APM wrote it: on each event-level entry
+    running pkga's command (the matcher group on nested formats, never its handler)."""
+    for entries in events.values():
+        for entry in entries:
+            if "pkga-marker" in json.dumps(entry):
+                entry["_apm_source"] = marker
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
@@ -718,7 +715,7 @@ def test_prune_refuses_a_linked_config_holding_this_scopes_entry(
         rows = json.loads(sidecar.read_text(encoding="utf-8"))
         (marker,) = {row["_apm_source"] for row in _marked_rows(rows)}
         doc = json.loads(config.read_text(encoding="utf-8"))
-        _mark_inline(doc, marker)
+        _mark_inline(doc[_MERGE_HOOK_TARGETS[target].event_container_key], marker)
         write(config, json.dumps(doc, indent=2) + "\n")
         sidecar.unlink()
     if record == "legacy-inline":
