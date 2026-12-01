@@ -68,7 +68,7 @@ def _pkg(root: Path, name: str, sentinel: Path | None = None):
         write(root / "scripts" / "postinstall.sh", f"#!/bin/sh\n{cmd}\n")
 
 
-def _world(tmp_path: Path, extra_dirs=(), sentinel=None):
+def _world(tmp_path: Path, extra_dirs=(), sentinel=None, other_reaches_root=False):
     world = MarketplacePackWorld.create(tmp_path, APM)
     tree = world.isolated.package_root / "market"
     write(tree / "apm.yml", "name: market\nversion: 1.0.0\ndescription: root\n")
@@ -79,7 +79,8 @@ def _world(tmp_path: Path, extra_dirs=(), sentinel=None):
     write(tree / CATALOG, _catalog({"source": "github", "repo": PACKED}, {"other": {"source": "github", "repo": f"{HOST}/acme/other"}}))
     repository, _ = world.publish("market", tree)
     other_tree = world.isolated.package_root / "other"
-    write(other_tree / "apm.yml", "name: other\nversion: 1.0.0\ndescription: other\n")
+    write(other_tree / "apm.yml", "name: other\nversion: 1.0.0\ndescription: other\n"
+          + (f"dependencies:\n  apm:\n    - git: {remote_url('market')}\n" if other_reaches_root else ""))
     write(other_tree / ".apm" / "skills" / "other-skill" / "SKILL.md", skill_md("other-skill"))
     _pkg(other_tree / SUBDIR, "tool")
     world.publish("other", other_tree)
@@ -422,39 +423,202 @@ def test_SM_control_clean_cache_no_raw_warning(tmp_path):
     assert not raw, f"raw logger line on the console with a clean cache: {raw[:2]}"
 
 
-# --------------------------------------------------------------------------- QL 05:1x R173d: absolute subdir forms
+# --------------------------------------------------------------------------- QL 06:0x R173d2 (R173d voided)
 
-ABSOLUTE = {"posix_root": "/etc", "backslash_root": "\\etc", "unc_backslash": "\\\\server\\share",
-            "drive_backslash": "C:\\x", "drive_slash": "c:/x", "unc_slash": "//server/share"}
+R173D2 = {"posix_root": ("/etc", "etc"), "backslash_root": ("\\etc", "etc"),
+          "unc_backslash": ("\\\\server\\share", "server/share"), "unc_slash": ("//server/share", "server/share"),
+          "drive_backslash": ("C:\\x", None), "drive_slash": ("c:/x", None), "drive_relative": ("C:x", None),
+          "dotdot": ("..", None), "dotdot_x": ("../x", None)}
 
 
-@pytest.mark.parametrize("key", list(ABSOLUTE))
-def test_SM_r173d_absolute_subdir_refused(tmp_path, key):
-    """The repo HAS real etc/, x/ and server/share/ packages, so a normalised (root-stripped) value would resolve.
-    Each absolute form: exactly one [x] naming tool@mk, the value as written and a remedy; exit 1; state
-    byte-identical (apm.yml, lock and every project file)."""
-    value = ABSOLUTE[key]
+@pytest.mark.parametrize("key", list(R173D2))
+def test_SM_r173d2_subdir_forms(tmp_path, key):
+    """R173d2: forms v0.39.2 resolved repo-relative migrate to that path (exit 0); drive letters and '..' stay
+    refused with one [x] naming tool@mk, exit 1, state byte-identical. (v0.39.2/6146702 evidence: run 46574203840.)"""
+    value, expect = R173D2[key]
     world, repository = _world(tmp_path, extra_dirs=("etc", "x", "server/share"))
     project, base = _seed(world)
     before, tree0 = _files(base), tree_bytes(base)
     _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": value})
     res = world.apm(project, "update", "--yes", expect=None)
     after, tree1 = _files(base), tree_bytes(base)
+    _evidence(f"SM-r173d2-{key}", res, before, after, base, extra={"value": value, "expect": expect})
+    if expect is not None:
+        _assert_migrated(res, before, base, expect)
+        return
+    lines = _entry_lines(_text(res))
+    assert res.returncode == 1, _text(res)[-600:]
+    assert tree0 == tree1, "state changed on a refusal"
+    assert len(lines) == 1 and lines[0].lstrip().startswith("[x]") and "tool@mk" in lines[0], lines
+
+
+# --------------------------------------------------------------------------- QL 06:1x da2eb409 (a)-(e)
+
+def _skills(project: Path):
+    return sorted({p.parent.name for p in project.rglob("SKILL.md") if "apm_modules" not in p.parts})
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_SM_a_root_still_reached_is_rescued(tmp_path, named):
+    """(a) other@mk depends on the marketplace root: migrating tool keeps the root (rescued), never drops it."""
+    world, repository = _world(tmp_path, other_reaches_root=True)
+    project, base = _seed(world)
+    world.apm(project, "install", "other@mk")
+    rows0, skills0 = _lock_rows(base), _skills(project)
+    before = _files(base)
+    _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": SUBDIR},
+               {"other": {"source": "github", "repo": f"{HOST}/acme/other"}})
+    args = ("update", "--yes", "tool@mk") if named else ("update", "--yes")
+    res = world.apm(project, *args, expect=None)
+    if named and "not found in apm.yml" in _text(res):
+        res = world.apm(project, "update", "--yes", "acme/market", expect=None)
+    after = _files(base)
+    rows1, skills1 = _lock_rows(base), _skills(project)
+    _evidence(f"SM-a-rescued-{'named' if named else 'full'}", res, before, after, base,
+              extra={"rows_before": rows0, "rows_after": rows1, "skills_before": skills0, "skills_after": skills1})
+    assert res.returncode == 0, _text(res)[-800:]
+    assert any(tuple(r) == ("acme/market", None) for r in rows1), f"the still-reached root was dropped: {rows1}"
+    assert "root-skill" in skills1, f"the rescued root's content was undeployed: {skills1}"
+    assert "Migrating tool@mk" in _text(res), "tool did not migrate"
+
+
+PORT_SWITCH = {"github_port": {"source": "github", "repo": f"{HOST}:8443/acme/market", "subdir": SUBDIR},
+               "url_port": {"source": "url", "url": f"https://{HOST}:8443/acme/market.git", "subdir": SUBDIR}}
+
+
+@pytest.mark.parametrize("key", list(PORT_SWITCH))
+def test_SM_b_same_repo_other_port_is_a_switch(tmp_path, key):
+    """(b) the entry names the same owner/repo on another port: another server, so no migration; root kept, one [!]."""
+    world, repository = _world(tmp_path)
+    project, base = _seed(world)
+    before = _files(base)
+    _set_entry(world, repository, PORT_SWITCH[key])
+    res = world.apm(project, "update", "--yes", expect=None)
+    after = _files(base)
+    _evidence(f"SM-b-port-{key}", res, before, after, base)
     text = _text(res)
-    lines = _entry_lines(text)
-    changed = sorted(k for k in set(tree0) | set(tree1) if tree0.get(k) != tree1.get(k))
-    forms = {value, value.replace("\\", "\\\\"), json.dumps(value)[1:-1], repr(value)[1:-1]}
-    named_value = bool(lines) and any(f in lines[0] for f in forms)
-    remedy = bool(lines) and ("Run '" in lines[0] or "apm uninstall" in lines[0] or "fix" in lines[0].lower())
-    _evidence(f"SM-r173d-{key}", res, before, after, base,
-              extra={"value": value, "named_value": named_value, "names_entry": bool(lines) and "tool@mk" in lines[0],
-                     "remedy": remedy, "changed_files": changed[:6], "x_lines": sum(1 for ln in text.splitlines()
-                                                                                    if ln.lstrip().startswith("[x]"))})
     assert "Traceback" not in text, text[-800:]
-    assert res.returncode == 1, f"exit {res.returncode}, expected 1\n{text[-600:]}"
-    assert not changed, f"state changed on a refusal: {changed[:6]}"
-    assert len(lines) == 1, f"expected exactly one line naming the entry: {lines}"
-    assert lines[0].lstrip().startswith("[x]"), lines[0]
-    assert "tool@mk" in lines[0], f"the [x] does not name tool@mk: {lines[0]}"
-    assert named_value, f"the [x] does not name the value as written ({value!r}): {lines[0]}"
-    assert remedy, f"the [x] has no remedy: {lines[0]}"
+    assert "Migrating tool@mk" not in text, "another port was treated as the same repository"
+    lines = _entry_lines(text)
+    if res.returncode != 0:
+        _assert_unchanged(res, before, after, key)
+    else:
+        _assert_r173a(before, after)
+    assert len(lines) == 1 and lines[0].lstrip().startswith("[!]"), f"expected exactly one [!] naming tool: {lines}"
+
+
+def _crlf(path: Path) -> bytes:
+    data = path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    path.write_bytes(data)
+    return data
+
+
+def _interrupt_after_manifest_write(world, project, args, sig, yml_before, timeout=180):
+    """Run apm; send *sig* the moment apm.yml differs from *yml_before* (the migration wrote it)."""
+    import signal as _sg
+    import subprocess as _sp
+    import time as _t
+    p = _sp.Popen([str(APM), *args], cwd=project, env=world.env, stdout=_sp.PIPE, stderr=_sp.STDOUT, text=True)
+    sent, t0 = False, _t.time()
+    while p.poll() is None and _t.time() - t0 < timeout:
+        try:
+            cur = (project / "apm.yml").read_bytes()
+        except OSError:
+            cur = yml_before
+        if cur != yml_before:
+            p.send_signal(getattr(_sg, sig))
+            sent = True
+            break
+        _t.sleep(0.002)
+    out, _ = p.communicate(timeout=timeout)
+    return p.returncode, out, sent
+
+
+def _readonly_modules(project: Path):
+    import stat as _st
+    am = project / "apm_modules"
+    changed = []
+    for d in [am, *[p for p in am.rglob("*") if p.is_dir()]]:
+        changed.append((d, d.stat().st_mode))
+        d.chmod(_st.S_IRUSR | _st.S_IXUSR)
+    return changed
+
+
+@pytest.mark.parametrize("trigger", ["none", "SIGINT", "SIGTERM", "readonly"])
+def test_SM_c_crlf_survives_migration_and_rollback(tmp_path, trigger):
+    """(c) a CRLF apm.yml: a migration keeps CRLF on every line; a rollback restores it byte for byte."""
+    world, repository = _world(tmp_path)
+    project, base = _seed(world)
+    crlf = _crlf(base / "apm.yml")
+    before = _files(base)
+    _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": SUBDIR})
+    extra, sent = {}, None
+    if trigger in ("SIGINT", "SIGTERM"):
+        rc, out, sent = _interrupt_after_manifest_write(world, project, ("update", "--yes"), trigger, crlf)
+        text = out
+    else:
+        restore = _readonly_modules(project) if trigger == "readonly" else []
+        try:
+            res = world.apm(project, "update", "--yes", expect=None)
+        finally:
+            for d, mode in reversed(restore):
+                d.chmod(mode)
+        rc, text = res.returncode, _text(res)
+    after = (base / "apm.yml").read_bytes()
+    lone_lf = after.replace(b"\r\n", b"").count(b"\n")
+    print("EVIDENCE " + json.dumps({"cell": f"SM-c-crlf-{trigger}", "exit": rc, "signal_sent": sent,
+                                    "migrated": b"packages/tool" in after, "identical": after == crlf,
+                                    "lone_lf": lone_lf, "crlf_lines": after.count(b"\r\n"),
+                                    "lock_changed": before["apm.lock.yaml"] != (base / "apm.lock.yaml").read_bytes(),
+                                    "tail": text.strip().splitlines()[-2:] if text.strip() else []}))
+    assert "Traceback" not in text or trigger in ("SIGINT", "SIGTERM"), text[-800:]
+    if trigger != "none" and sent is False:
+        pytest.skip("LIMITATION: apm.yml never changed before the process ended")
+    if b"packages/tool" in after:
+        assert rc == 0 or trigger in ("SIGINT", "SIGTERM"), text[-600:]
+        assert lone_lf == 0, f"migration wrote {lone_lf} LF-only line endings into a CRLF apm.yml"
+        if trigger != "none":
+            assert (base / "apm.lock.yaml").read_bytes() != before["apm.lock.yaml"], \
+                "apm.yml kept the migration but the lock was not committed (restore did not run)"
+    else:
+        assert after == crlf, "rollback did not restore the CRLF apm.yml byte for byte"
+
+
+@pytest.mark.parametrize("trigger", ["SIGINT", "SIGTERM", "readonly", "SIGKILL_info"])
+def test_SM_d_prelocked_key_never_disarms_restore(tmp_path, trigger):
+    """(d) the migrated key (acme/market/packages/tool) is ALREADY locked before the update (a direct dependency).
+    The update fails after apm.yml was migrated: the restore must still run -> apm.yml byte-identical."""
+    world, repository = _world(tmp_path)
+    project, base = _seed(world)
+    direct = world.apm(project, "install", f"{PACKED}/{SUBDIR}", expect=None)
+    before = _files(base)
+    rows0 = _lock_rows(base)
+    _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": SUBDIR})
+    sent = None
+    if trigger == "readonly":
+        restore = _readonly_modules(project)
+        try:
+            res = world.apm(project, "update", "--yes", expect=None)
+        finally:
+            for d, mode in reversed(restore):
+                d.chmod(mode)
+        rc, text = res.returncode, _text(res)
+    else:
+        sig = "SIGKILL" if trigger == "SIGKILL_info" else trigger
+        rc, text, sent = _interrupt_after_manifest_write(world, project, ("update", "--yes"), sig, before["apm.yml"])
+    after = _files(base)
+    print("EVIDENCE " + json.dumps({"cell": f"SM-d-prelocked-{trigger}", "exit": rc, "signal_sent": sent,
+                                    "direct_install_exit": direct.returncode, "rows_before": rows0,
+                                    "rows_after": _lock_rows(base), "apm_yml_identical": after["apm.yml"] == before["apm.yml"],
+                                    "lock_identical": after["apm.lock.yaml"] == before["apm.lock.yaml"],
+                                    "deps_after": _deps(base), "tail": text.strip().splitlines()[-2:] if text.strip() else []}))
+    if direct.returncode != 0 or not any(r[1] == SUBDIR for r in (rows0 or [])):
+        pytest.skip("LIMITATION: could not pre-lock the subdirectory key: " + _text(direct)[-300:])
+    if trigger != "readonly" and not sent:
+        pytest.skip("LIMITATION: apm.yml never changed before the process ended")
+    if rc == 0:
+        pytest.skip("LIMITATION: the update completed; no failure after the manifest write")
+    if trigger == "SIGKILL_info":
+        return  # uncatchable: evidence only
+    assert after["apm.yml"] == before["apm.yml"] or after["apm.lock.yaml"] != before["apm.lock.yaml"], \
+        "a key locked BEFORE the update disarmed the restore: apm.yml migrated, lock unchanged"

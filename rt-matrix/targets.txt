@@ -1,2 +1,4 @@
 # label  commit-sha  suites
-tbimlf-8f85 8f8579c71dd9cb0e5099f492d800259d2757fd7f tb,im,lf
+sm-da2e da2eb409742b607cd6f8d09bba2cc060b06f56d1 sm
+b-5679 7dffcb72615ebf5b49be498515cc369af2af80aa lzr
+b-callers f4dc587b16399f8f6161cac7478e6262050ecd49 lzr

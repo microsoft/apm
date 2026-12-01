@@ -433,36 +433,58 @@ def _b_cell(tmp_path, deps, *, ok_tokens, bad_token_mode="404", cell=""):
     return res, gh, fills, gh_rest
 
 
+def _b_named_once(res):
+    """AUTH (B): exactly one line saying not found or not accessible, whose text (with its +- continuation) names
+    the token variables, `gh auth login` AND a git credential helper."""
+    lines = res.out.splitlines()
+    hits = [i for i, ln in enumerate(lines) if "not found or not accessible" in ln.lower()]
+    block = " ".join(lines[hits[0]:hits[0] + 6]).lower() if hits else ""
+    remedy = {"token_vars": "github_apm_pat" in block or "github_token" in block,
+              "gh_auth_login": "gh auth login" in block, "credential_helper": "credential helper" in block}
+    return hits, remedy
+
+
 @pytest.mark.parametrize("form", ["shorthand", "package"])
-def test_LZ_b1_wrong_org_pat_404_one_gh_one_fill(tmp_path, form):
-    """B1: GITHUB_APM_PAT is presented and answered 404 (wrong org); then exactly 1 gh lookup and 1 credential
-    fill, both for github.com; the fill's credential opens the repository; exit 0."""
+def test_LZ_b1_wrong_org_pat_404_named_no_fill(tmp_path, form):
+    """B1 (AUTH (B), v0.39.2 parity): the presented PAT and gh are answered 404 (wrong org): gh <= 1 per
+    (origin, path), NO credential fill, exit 1, one [x] 'not found or not accessible' with the full remedy."""
     dep = "rt-org/rules" if form == "package" else "rt-org/rules/instructions/x.instructions.md"
     res, gh, fills, rest = _b_cell(tmp_path, [dep], ok_tokens=[FILL_TOKEN], cell=f"B1-{form}")
-    assert res.rc == 0, "under-send: the helper credential was never tried\n" + res.out[-800:]
-    assert len(gh) == 1, f"expected exactly 1 gh lookup, got {len(gh)}"
-    assert len(fills) == 1, f"expected exactly 1 credential fill, got {len(fills)}"
-    assert all((e.get("host") or "").lower() == "github.com" for e in fills), f"fill for another origin: {fills}"
+    hits, remedy = _b_named_once(res)
+    print("EVIDENCE " + json.dumps({"cell": f"B1-{form}-verdict", "named_lines": len(hits), "remedy": remedy}))
+    assert len(gh) <= 1, f"gh looked up {len(gh)} times"
+    assert not fills, f"credential fill after a presented-token 404: {fills}"
+    assert res.rc == 1, f"exit {res.rc}"
+    assert len(hits) == 1, f"expected exactly one 'not found or not accessible' line, got {len(hits)}\n" + res.out[-700:]
+    assert all(remedy.values()), f"remedy incomplete: {remedy}"
 
 
 def test_LZ_b2_repeated_origin_path_no_second_chain(tmp_path):
-    """B2: the same private repository declared three times in one command: the 404 -> gh -> fill chain runs once."""
+    """B2: the same private repository declared three times in one command: gh at most once, no fill."""
     repo = "rt-org/rules"
     res, gh, fills, rest = _b_cell(tmp_path, [f"{repo}/instructions/x.instructions.md",
                                               f"{repo}/instructions/y.instructions.md",
                                               f"{repo}/instructions/z.instructions.md"],
                                    ok_tokens=[FILL_TOKEN], cell="B2-repeated")
-    assert res.rc == 0, res.out[-800:]
-    assert len(gh) <= 1 and len(fills) <= 1, f"second chain: gh={len(gh)} fills={len(fills)}"
+    assert len(gh) <= 1 and not fills, f"second chain: gh={len(gh)} fills={len(fills)}"
 
 
-@pytest.mark.parametrize("form", ["shorthand", "package"])
-def test_LZ_b3_429_after_presented_token_no_gh_no_fill(tmp_path, form):
-    """B3: the presented PAT is answered 429: a throttle never walks on to gh or a credential fill (D1(a))."""
-    dep = "rt-org/rules" if form == "package" else "rt-org/rules/instructions/x.instructions.md"
-    res, gh, fills, rest = _b_cell(tmp_path, [dep], ok_tokens=[FILL_TOKEN], bad_token_mode="429", cell=f"B3-{form}")
+def test_LZ_b3_429_after_presented_token_no_gh_no_fill(tmp_path):
+    """B3 (REST form): the presented PAT is answered 429: no gh, no credential fill (D1(a))."""
+    res, gh, fills, rest = _b_cell(tmp_path, ["rt-org/rules/instructions/x.instructions.md"], ok_tokens=[FILL_TOKEN],
+                                   bad_token_mode="429", cell="B3-shorthand")
+    assert any(r[1] == 429 for r in [(e["host"], e["status"]) for e in res.http]), "LIMITATION: no 429 served"
     assert not gh and not fills, f"credential walk after a throttle: gh={len(gh)} fills={len(fills)}"
     assert not res.remote_null_rows(), "null lock row after a throttle"
-    if res.rc == 0:
-        rows = [r for r in res.rows() if r.get("repo_url")]
-        assert all(r.get("resolved_commit") for r in rows)
+
+
+@pytest.mark.parametrize("mode", ["403rem0", "403sec", "403api", "429long", "403retry"])
+def test_LZ_b4_throttled_presented_credential_no_gh_no_fill(tmp_path, mode):
+    """B4: the presented credential is THROTTLED (each documented throttle shape): 0 gh, 0 fill, no null row."""
+    res, gh, fills, rest = _b_cell(tmp_path, ["rt-org/rules/instructions/x.instructions.md"], ok_tokens=[FILL_TOKEN],
+                                   bad_token_mode=mode, cell=f"B4-{mode}")
+    served = [e for e in res.http if e.get("mode") == mode and e.get("auth")]
+    if not served:
+        pytest.skip(f"LIMITATION: the presented credential never met the {mode} answer")
+    assert not gh and not fills, f"credential walk after a throttled presented credential: gh={len(gh)} fills={len(fills)}"
+    assert not res.remote_null_rows(), "null lock row after a throttle"

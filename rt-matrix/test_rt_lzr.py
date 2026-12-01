@@ -9,7 +9,8 @@ from test_rt_lz import (  # noqa: F401
     test_LZ_r185a_repeated_origin_path_escalates_at_most_once,
     test_LZ_r185d_hostless_ghes_validation,
     test_LZ_v9_gitlab_private,
-    test_LZ_b1_wrong_org_pat_404_one_gh_one_fill,
+    test_LZ_b1_wrong_org_pat_404_named_no_fill,
     test_LZ_b2_repeated_origin_path_no_second_chain,
     test_LZ_b3_429_after_presented_token_no_gh_no_fill,
+    test_LZ_b4_throttled_presented_credential_no_gh_no_fill,
 )
