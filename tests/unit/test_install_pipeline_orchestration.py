@@ -112,7 +112,9 @@ class TestRunInstallPipelineShortCircuit:
 class TestRunInstallPipelineDirectMcpDeps:
     """MCP policy preflight sees the same root MCP set that install restores."""
 
-    def test_policy_gate_receives_dev_mcp_dependencies(self, tmp_path):
+    @pytest.mark.parametrize("named_install", [False, True], ids=["plain", "named"])
+    def test_policy_gate_receives_dev_mcp_dependencies(self, tmp_path, named_install):
+        """A named install judges no root server here; the commit gate does (#5555)."""
         from apm_cli.install.pipeline import run_install_pipeline
 
         apm_dep = MagicMock()
@@ -149,9 +151,9 @@ class TestRunInstallPipelineDirectMcpDeps:
             patch("apm_cli.install.pipeline._run_phase", side_effect=_phase_runner),
         ):
             with pytest.raises(RuntimeError, match="stop after policy gate"):
-                run_install_pipeline(pkg, target="claude")
+                run_install_pipeline(pkg, target="claude", named_install=named_install)
 
-        assert seen_direct_mcp_deps == [prod_mcp, dev_mcp]
+        assert seen_direct_mcp_deps == ([] if named_install else [prod_mcp, dev_mcp])
 
 
 # ---------------------------------------------------------------------------
