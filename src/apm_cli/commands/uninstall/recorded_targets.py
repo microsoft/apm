@@ -112,8 +112,9 @@ def _refuse_invalid_manifest(
 ) -> None:
     """Name a manifest uninstall cannot resolve hook targets from; refuse before any write.
 
-    The real run exits 1 with nothing changed, where it used to raise after
-    editing apm.yml and the lock. A dry run names it once and keeps its exit code.
+    Only when locked rows are removed, where the engine used to raise after
+    editing apm.yml and the lock: the real run now exits 1 with nothing changed.
+    A dry run names it once and keeps its exit code (R132r).
     """
     from apm_cli.core.remediation import UNINSTALL_MANIFEST_INVALID
     from apm_cli.utils.diagnostics import printable_ascii_text
@@ -156,6 +157,8 @@ def refuse_refused_hook_cleanup(
             deploy_root, manifest_path, lockfile, user_scope=user_scope
         )
     except InvalidUninstallManifest as exc:
+        if not (lockfile and removed_keys):
+            return  # nothing locked to clean: uninstall goes on as before (R132r)
         _refuse_invalid_manifest(manifest_path, exc, logger, packages, scope.get("dry_run"))
         return
     refused = refused_uninstall_hook_configs(
