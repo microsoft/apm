@@ -791,15 +791,249 @@ def test_a_throttled_listing_and_clone_never_send_the_credential(
 
     result = _install(world)
 
-    assert result.returncode == 1, _out(result)
-    named = (SECOND,) if deps == "package" else (SLUG, SECOND, "csharp.instructions.md")
-    assert any(name in _out(result) for name in named), _out(result)
-    assert "APM_GITHUB_AUTH_FIRST" in _out(result)
+    out = _out(result)
+    assert result.returncode == 1, out
+    assert SECOND in out, out  # the package dependency fails in both variants
+    if deps == "file-and-package":
+        assert SLUG in out or "csharp.instructions.md" in out, out
+    assert "HTTP 403" in out and "rate limit" in out, out
+    # One remedy per failing dependency: exactly once when one dependency fails.
+    expected = (1,) if deps == "package" else (1, 2)
+    assert out.count("APM_GITHUB_AUTH_FIRST") in expected, out
     assert _row(world) is None and not _null_rows(world)
     assert world.services.proxy.hosts_receiving(TOKEN) == set()
-    authorized = [
-        observation.host
+    assert _authorized(world) == []
+
+
+def _authorized(world) -> list[tuple[str, str]]:
+    """``(host, path)`` of every request that carried an Authorization header."""
+    return [
+        (observation.host, observation.path)
         for observation in world.services.proxy.observations
         if any(name.lower() == "authorization" for name, _value in observation.headers)
     ]
-    assert authorized == []
+
+
+def _git_paths(world, prefix: str) -> list[str]:
+    """Git smart-HTTP requests on github.com under *prefix* (listing, clone, fetch)."""
+    return [
+        entry["path"]
+        for entry in world.services.egress_log()
+        if entry["host"] == GITHUB_HOST
+        and entry["path"].startswith(prefix)
+        and ("/info/refs" in entry["path"] or entry["path"].endswith("git-upload-pack"))
+    ]
+
+
+# -- R160: the probe asks the origin git contacts after url.insteadOf --
+
+MIRROR = "mirror5643/skills"
+
+
+def _mirror(world) -> None:
+    """``https://github.com/throttle5552/skills`` reaches ``github.com/mirror5643/skills``
+    through the user's url.insteadOf; the mirror serves the same repository."""
+    serve_repository(world, MIRROR, world.services.served_repository(SECOND))
+    count = int(world.env.get("GIT_CONFIG_COUNT", "0") or "0")
+    world.env["GIT_CONFIG_COUNT"] = str(count + 1)
+    world.env[f"GIT_CONFIG_KEY_{count}"] = f"url.https://{GITHUB_HOST}/{MIRROR}.insteadOf"
+    world.env[f"GIT_CONFIG_VALUE_{count}"] = f"https://{GITHUB_HOST}/{SECOND}"
+
+
+def _mirror_project(world) -> None:
+    _second_package(world)
+    _project(world)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"] = [SECOND]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    _mirror(world)
+
+
+def test_a_mirror_auth_challenge_gets_the_credential_on_its_own_origin_only(
+    lifecycle_world,
+) -> None:
+    """The mirror asks for credentials (401 to anonymous requests): the credential goes
+    to the mirror's repository, on its own origin; nothing is asked of the rewritten URL."""
+    world = lifecycle_world
+    _mirror_project(world)
+    world.services.script(
+        GITHUB_HOST,
+        f"/{MIRROR}",
+        401,
+        {"WWW-Authenticate": 'Basic realm="GitHub"'},
+        when=lambda request: TOKEN not in "".join(request.header_values()),
+    )
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    authorized = _authorized(world)
+    assert authorized, "the mirror's challenge was answered"
+    assert {host for host, _path in authorized} <= {GITHUB_HOST, API_HOST}
+    assert all(path.startswith(f"/{MIRROR}") for host, path in authorized if host == GITHUB_HOST), (
+        authorized
+    )
+    assert _git_paths(world, f"/{SECOND}") == []
+
+
+def test_a_throttled_mirror_never_receives_the_credential(lifecycle_world) -> None:
+    """The mirror answers the anonymous listing with a throttle git hides: exit 1 naming
+    the dependency and APM_GITHUB_AUTH_FIRST, no lock row, no Authorization anywhere."""
+    world = lifecycle_world
+    _mirror_project(world)
+    world.services.script(API_HOST, "/repos/", 403, {"X-RateLimit-Remaining": "0"})
+    world.services.script(
+        GITHUB_HOST,
+        f"/{MIRROR}",
+        403,
+        {"X-RateLimit-Remaining": "0", "Content-Type": "application/json"},
+        body=_THROTTLE_BODY,
+        when=lambda request: "/info/refs" in request.path,
+    )
+
+    result = _install(world)
+
+    out = _out(result)
+    assert result.returncode == 1, out
+    assert SECOND in out and out.count("APM_GITHUB_AUTH_FIRST") == 1, out
+    assert _row(world) is None and not _null_rows(world)
+    assert _authorized(world) == []
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+    assert _git_paths(world, f"/{SECOND}") == []
+
+
+def test_a_rewrite_to_another_host_is_refused_before_any_contact(lifecycle_world) -> None:
+    """A url.insteadOf to another host is refused before git contacts either host, and
+    no credential is sent."""
+    world = lifecycle_world
+    _second_package(world)
+    _project(world)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"] = [SECOND]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    other = HOST_ALIASES["generic"][0]
+    count = int(world.env.get("GIT_CONFIG_COUNT", "0") or "0")
+    world.env["GIT_CONFIG_COUNT"] = str(count + 1)
+    world.env[f"GIT_CONFIG_KEY_{count}"] = f"url.https://{other}/.insteadOf"
+    world.env[f"GIT_CONFIG_VALUE_{count}"] = f"https://{GITHUB_HOST}/"
+
+    result = _install(world)
+
+    assert result.returncode != 0, _out(result)
+    assert [e for e in world.services.egress_log() if e["host"] == other] == []
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+
+
+# -- R146: GHE Cloud and GHES under the same listing and clone throttle --
+
+
+@pytest.mark.parametrize("alias", ["ghe", "ghes"])
+def test_an_enterprise_listing_throttle_keeps_the_credential_on_its_host(
+    lifecycle_world, alias
+) -> None:
+    """Every listing and clone on the enterprise host answers a throttle git hides: exit
+    1 naming the dependency, no lock row, and the credential reaches no other host."""
+    world = lifecycle_world
+    _second_package(world)
+    host, _org = HOST_ALIASES[alias]
+    api = f"api.{host}" if alias == "ghe" else host
+    manifest = {
+        "name": "throttle-consumer",
+        "version": "1.0.0",
+        "dependencies": {"apm": [f"{host}/{SECOND}"]},
+    }
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    world.env["GITHUB_APM_PAT"] = TOKEN
+    world.env.pop("APM_GITHUB_AUTH_FIRST", None)
+    if alias == "ghes":
+        world.env["GITHUB_HOST"] = host
+    world.services.script(
+        api,
+        "/",
+        403,
+        {"X-RateLimit-Remaining": "0"},
+        when=lambda request: "/repos/" in request.path,
+    )
+    world.services.script(
+        host,
+        "/throttle5552/",
+        403,
+        {"X-RateLimit-Remaining": "0", "Content-Type": "application/json"},
+        body=_THROTTLE_BODY,
+        when=lambda request: "/info/refs" in request.path,
+    )
+
+    result = _install(world)
+
+    out = _out(result)
+    assert result.returncode == 1, out
+    assert SECOND in out, out
+    assert _row(world) is None and not _null_rows(world)
+    assert world.services.proxy.hosts_receiving(TOKEN) <= {host, api}
+    assert {h for h, _p in _authorized(world)} <= {host, api}
+
+
+# -- RT 46555712929: a throttle git shows as text while verifying a commit --
+
+_TEXT_THROTTLE = (
+    b"You have exceeded a secondary rate limit. Please wait a few minutes before you try again.\n"
+)
+
+
+def _text_throttle_after_first_listing(world) -> None:
+    """The first listing is served; every later info/refs on the origin answers 403
+    with a plain-text throttle body, which git prints as a ``remote:`` line."""
+    seen = {"listings": 0}
+
+    def later(request) -> bool:
+        if "/info/refs" not in request.path:
+            return False
+        seen["listings"] += 1
+        return seen["listings"] > 1
+
+    world.services.script(
+        GITHUB_HOST,
+        "/throttle5552/",
+        403,
+        {"Content-Type": "text/plain; charset=utf-8"},
+        body=_TEXT_THROTTLE,
+        when=later,
+    )
+
+
+@pytest.mark.parametrize("op", ["install", "update"])
+def test_a_text_throttle_while_verifying_a_commit_fails_naming_the_remedy(
+    lifecycle_world, op
+) -> None:
+    world = lifecycle_world
+    _second_package(world)
+    _project(world)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"] = [SECOND]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    if op == "update":
+        assert _install(world).returncode == 0
+        repo = world.services.served_repository(SECOND)
+        tree = world.root / "throttle-update"
+        subprocess.run(["git", "clone", "-q", str(repo), str(tree)], check=True, env=world.env)
+        (tree / ".apm" / "instructions" / "go.instructions.md").write_text(
+            RULE.format("go v2"), encoding="ascii"
+        )
+        ident = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run(["git", "-C", str(tree), "add", "."], check=True, env=world.env)
+        subprocess.run(
+            ["git", "-C", str(tree), *ident, "commit", "-q", "-m", "v2"], check=True, env=world.env
+        )
+        subprocess.run(["git", "-C", str(tree), "push", "-q"], check=True, env=world.env)
+    _text_throttle_after_first_listing(world)
+
+    result = _install(world) if op == "install" else _refresh_lock(world)
+
+    out = _out(result)
+    assert result.returncode == 1, out
+    assert (
+        "GitHub rate-limited the anonymous request to github.com while verifying that commit" in out
+    ), out
+    assert "is reachable (HTTP 403 rate limit)" in out, out
+    assert out.count("APM_GITHUB_AUTH_FIRST") == 1, out
+    assert _authorized(world) == []

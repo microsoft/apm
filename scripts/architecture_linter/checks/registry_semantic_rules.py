@@ -567,13 +567,13 @@ _HIDDEN_FORBIDDEN_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "src/apm_cli/core/auth.py",
         "AuthResolver.try_with_fallback",
         (
-            "routed = route_hidden_forbidden(host_info, path, exc, lambda: operation(None, unauth_env))",
+            "routed = route_hidden_forbidden(host_info, path, exc, lambda: operation(None, unauth_env), unauth_env)",
         ),
     ),
     (
         "src/apm_cli/core/listing_route.py",
         "route_hidden_forbidden",
-        ("probe = probe_listing(host_info.host, host_info.port, path)",),
+        ("probe = probe_listing_url(effective) if effective else ListingProbe.UNKNOWN",),
     ),
     (
         "src/apm_cli/cache/commit_reachability.py",

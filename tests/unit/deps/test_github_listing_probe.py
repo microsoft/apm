@@ -153,7 +153,7 @@ def test_a_non_challenge_probe_stands_for_a_typed_throttle(probe: ListingProbe) 
 @pytest.mark.parametrize(
     ("probe", "cause"),
     [
-        (ListingProbe.THROTTLED, "GitHub rate-limited the anonymous request to github.com"),
+        (ListingProbe.THROTTLED, "GitHub rate-limited the anonymous request to github.com (HTTP"),
         (ListingProbe.UNKNOWN, "GitHub refused the anonymous request to github.com (HTTP 403)"),
         (ListingProbe.OPEN, "GitHub refused the anonymous request to github.com (HTTP 403)"),
     ],
@@ -214,6 +214,26 @@ def test_a_hidden_403_on_the_reachability_listing_names_the_throttle(
     if not throttled:
         assert message is None
         return
-    assert message.startswith(f"Cannot verify that commit {sha} of {url} is reachable")
-    assert "Set APM_GITHUB_AUTH_FIRST=1" in message
+    assert message.startswith(
+        f"GitHub rate-limited the anonymous request to github.com while verifying that "
+        f"commit {sha} of {url} is reachable (HTTP 403 rate limit)"
+    )
+    assert message.count("APM_GITHUB_AUTH_FIRST") == 1
     assert "network access" not in message
+
+
+def test_a_throttle_git_printed_on_the_reachability_listing_needs_no_probe(
+    wire: SimpleNamespace,
+) -> None:
+    """RT: "remote: You have exceeded a secondary rate limit" is a throttle as printed."""
+    from apm_cli.cache.commit_reachability import _throttled_listing
+
+    url, sha = "https://github.com/o/r.git", "b" * 40
+    printed = _git_error("remote: You have exceeded a secondary rate limit\n" + _GIT_403)
+
+    message = _throttled_listing(sha, url, url, printed)
+
+    assert wire.sent == []
+    assert message.startswith("GitHub rate-limited the anonymous request to github.com")
+    assert f"commit {sha} of {url}" in message
+    assert message.count("APM_GITHUB_AUTH_FIRST") == 1
