@@ -1,0 +1,6 @@
+{
+  "id": "filesystem.regular_files_only",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "APM never blocks on, reads through or writes a non-regular config (FIFO, device, dir). It refuses within bounded time."
+}

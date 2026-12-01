@@ -55,6 +55,7 @@ from apm_cli.integration.hook_command_paths import (
     wrapping_quote,
 )
 from apm_cli.integration.hook_command_warnings import warn_unresolved_plugin_root
+from apm_cli.integration.hook_config_io import read_per_file_hook
 from apm_cli.integration.hook_cursor_preflight import preflight_cursor_hooks
 from apm_cli.integration.hook_file_routing import hook_package_label
 from apm_cli.integration.hook_native_formats import (
@@ -79,6 +80,7 @@ from apm_cli.integration.hook_ownership import (
     local_bundle_hook_source_marker,
     merge_config_target,
     read_cleanup_hook_configs,
+    read_merge_sidecar,
     read_merged_hook_config,
     remove_emptied_hook_file,
     remove_hook_sidecar,
@@ -1074,6 +1076,8 @@ class HookIntegrator(BaseIntegrator):
 
             target_path = copilot_hook_target(hooks_dir, package_name, hook_file)
             rel_path = portable_relpath(target_path, project_root)
+            # A FIFO or other special file is refused by name, never read (#5561).
+            read_per_file_hook(target_path, project_root, user_scope=user_scope)
 
             if self.check_collision(
                 target_path, rel_path, managed_files, force, diagnostics=diagnostics
@@ -1234,7 +1238,9 @@ class HookIntegrator(BaseIntegrator):
         )
         hook_files = hook_sources.descriptors_for(config.target_key)
         if not hook_files:  # An earlier release's entries must not outlive it (#5541).
-            return retire_unshipped_hooks(self, package_info, project_root, target, diagnostics)
+            return retire_unshipped_hooks(
+                self, package_info, project_root, target, diagnostics, managed_files
+            )
         if config.target_key == "claude":  # write-boundary re-check, as for Cursor
             require_claude_native_events(
                 hook_files, self._parse_hook_json, _HOOK_EVENT_MAP, hook_package_label(package_info)
@@ -1288,20 +1294,7 @@ class HookIntegrator(BaseIntegrator):
         sidecar_path = target_dir / _APM_HOOKS_SIDECAR
         sidecar_data: dict = {}
         if config.schema_strict and sidecar_path.exists():
-            try:
-                with open(sidecar_path, encoding="utf-8") as f:
-                    _raw = json.load(f)
-                if isinstance(_raw, dict):
-                    sidecar_data = _raw
-                else:
-                    _log.warning(
-                        "Sidecar file %s contains non-dict JSON; treating as empty.",
-                        sidecar_path,
-                    )
-                    sidecar_data = {}
-            except (json.JSONDecodeError, OSError) as exc:
-                _log.warning("Failed to read sidecar %s: %s; treating as empty.", sidecar_path, exc)
-                sidecar_data = {}
+            sidecar_data = read_merge_sidecar(sidecar_path)
 
             # Re-inject _apm_source from sidecar into matching in-memory entries
             if sidecar_data and container in json_config:
@@ -1402,7 +1395,7 @@ class HookIntegrator(BaseIntegrator):
                     kept_entries = [
                         e
                         for e in prior_entries
-                        if keeps(e)
+                        if keeps(e, event_name)
                         or not self._should_remove_prior_merged_entry(
                             e,
                             source_marker=source_marker,
@@ -1441,7 +1434,7 @@ class HookIntegrator(BaseIntegrator):
                             json_config[container][alias] = [
                                 e
                                 for e in json_config[container][alias]
-                                if keeps(e)
+                                if keeps(e, alias)
                                 or not self._should_remove_prior_merged_entry(
                                     e,
                                     source_marker=source_marker,
