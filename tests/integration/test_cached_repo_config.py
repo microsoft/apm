@@ -1075,3 +1075,22 @@ def test_a_promisor_url_only_resembling_the_origin_url_is_refused_with_one_conso
     assert emitted[0].startswith("Discarding cached git repository ")
     printed = capfd.readouterr()
     assert "s3cret-token" not in "".join(emitted) + printed.out + printed.err
+
+
+def test_a_discard_is_announced_once_per_command_run(tmp_path: Path) -> None:
+    from apm_cli.cache.cached_repo import cached_repo_is_trusted
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    bare = _bare_with_promisor(tmp_path, _OWN_URL + ".git")
+
+    def discards_in_one_run() -> list[str]:
+        emitted_from = len(EMITTED)
+        with invocation_scope():
+            for _ in range(2):
+                assert not cached_repo_is_trusted(
+                    bare, bare=True, origin_ok=lambda url: url == _OWN_URL
+                )
+        return EMITTED[emitted_from:]
+
+    assert len(discards_in_one_run()) == 1
+    assert len(discards_in_one_run()) == 1, "an earlier run silenced this run's notice"

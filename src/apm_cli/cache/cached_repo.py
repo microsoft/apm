@@ -305,8 +305,9 @@ def require_trusted_cached_repo(
         raise UntrustedCachedRepoError(f"unreadable git state: {error}") from error
 
 
-# Cache paths already announced as discarded in this process: one line each (#5639).
-_DISCARD_ANNOUNCED: set[str] = set()
+# Cache paths already announced as discarded in this command run: one line each
+# (#5639). Per invocation, so a long-lived process never silences a later run.
+_DISCARD_ANNOUNCED = "cached-repo-discard-announced"
 
 
 def cached_repo_is_trusted(
@@ -320,8 +321,8 @@ def cached_repo_is_trusted(
 
     A refused repository is never used: every caller discards it and fetches
     again (a read-only reader falls back to a fresh clone). It is announced
-    once per path through the console helpers, as one ``[!]`` line naming the
-    cache path; never as a raw logging line (#5639).
+    once per path per command run through the console helpers, as one ``[!]``
+    line naming the cache path; never as a raw logging line (#5639).
     """
     try:
         require_trusted_cached_repo(
@@ -334,14 +335,17 @@ def cached_repo_is_trusted(
 
 
 def _announce_discard(repo: Path, reason: str) -> None:
+    from ..core.invocation_memo import invocation_memo
     from ..utils.console import _rich_warning
     from ..utils.diagnostics import printable_ascii_text
     from ..utils.git_env import redact_git_diagnostic
 
     key = os.path.abspath(repo)
-    if key in _DISCARD_ANNOUNCED:
-        return
-    _DISCARD_ANNOUNCED.add(key)
+    announced = invocation_memo(_DISCARD_ANNOUNCED)
+    if announced is not None:
+        if key in announced:
+            return
+        announced[key] = True
     shown = printable_ascii_text(key)
     detail = printable_ascii_text(redact_git_diagnostic(reason))
     _rich_warning(
