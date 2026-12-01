@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 from pathlib import Path
 
 import pytest
@@ -187,11 +188,15 @@ def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
     elif state == "fifo":
         os.mkfifo(script)
     tree = _tree(project)
-    before = LifecycleStateSnapshot.capture(project, targets=(target,))
+    # The lifecycle snapshot reads regular files only; a FIFO cell relies on _tree, the
+    # manifest bytes and the FIFO's type instead (QL: the harness, not the CLI, refused it).
+    snapshot = state != "fifo"
+    manifest_before = (project / "apm.yml").read_bytes()
+    before = LifecycleStateSnapshot.capture(project, targets=(target,)) if snapshot else None
 
     second = install(v2)
 
-    after = LifecycleStateSnapshot.capture(project, targets=(target,))
+    after = LifecycleStateSnapshot.capture(project, targets=(target,)) if snapshot else None
     if state == "malformed":
         # R140 (ii): a corrupt lock refuses: exit 1, the key named once, nothing changed,
         # and no Kept line (nothing was kept: the install never started).
@@ -201,7 +206,9 @@ def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
         assert _tree(project) == tree and script.exists(), _describe(second)
         return
     assert second.returncode == 0, _describe(second)
-    assert after.manifest_bytes == before.manifest_bytes
+    assert (project / "apm.yml").read_bytes() == manifest_before
+    if before is not None and after is not None:
+        assert after.manifest_bytes == before.manifest_bytes
     named = _kept_lines(second, rel)
     for stream in (second.stdout, second.stderr):
         assert stream.isascii(), _describe(second)
@@ -235,6 +242,9 @@ def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
     again = _kept_lines(third, rel)
     assert again == named, _describe(third)
     assert rel in _claimed(project) and _tree(project) == tree, _describe(third)
+    if before is None or after is None:
+        assert stat.S_ISFIFO(script.lstat().st_mode), _describe(third)
+        return
     changed = {f.relative_path for f in set(before.files) ^ set(after.files)}
     assert not changed - {"apm.lock.yaml"}, sorted(changed)
 
