@@ -16,7 +16,7 @@ import pytest
 from apm_cli.utils.path_security import escapes_through_user_link, following_user_links
 
 pytestmark = [
-    pytest.mark.unit,
+    pytest.mark.component,
     pytest.mark.promise("P-LAW-links.scope_policy"),
     pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink"),
 ]
@@ -40,6 +40,7 @@ def test_a_link_nested_in_a_user_link_is_followed(tmp_path: Path) -> None:
 
     with following_user_links([claude]):
         assert escapes_through_user_link(path, scripts.resolve() / "p.sh", home.resolve())
+    assert (claude / "hooks").is_symlink()  # the check never replaces a link
 
 
 def test_a_nested_link_resolving_outside_its_own_target_is_refused(tmp_path: Path) -> None:
@@ -49,6 +50,7 @@ def test_a_nested_link_resolving_outside_its_own_target_is_refused(tmp_path: Pat
 
     with following_user_links([claude]):
         assert not escapes_through_user_link(path, elsewhere, home.resolve())
+    assert (claude / "hooks").is_symlink()  # the check never replaces a link
 
 
 def test_a_nested_link_without_user_links_active_is_refused(tmp_path: Path) -> None:
@@ -57,3 +59,4 @@ def test_a_nested_link_without_user_links_active_is_refused(tmp_path: Path) -> N
     assert not escapes_through_user_link(
         claude / "hooks" / "p.sh", scripts.resolve() / "p.sh", home.resolve()
     )
+    assert (claude / "hooks").is_symlink()  # the check never replaces a link

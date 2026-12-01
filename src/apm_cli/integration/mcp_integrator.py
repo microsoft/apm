@@ -25,6 +25,7 @@ import yaml
 from tomlkit.exceptions import TOMLKitError
 
 from apm_cli.adapters.client._remote_shapes import harness_label
+from apm_cli.core.conflict_detector import object_server_table
 from apm_cli.core.null_logger import NullCommandLogger
 from apm_cli.core.remediation import MCP_LOCKFILE_UNWRITABLE
 from apm_cli.deps.lockfile import (
@@ -233,9 +234,10 @@ def _clean_json_mcp_config(
         )
         if not isinstance(config, dict):
             raise ValueError(f"{label} root must be a mapping")
-        servers = config.get(servers_key, {})
-        if not isinstance(servers, dict):
+        # The one server-table rule (#5653): a null table holds no servers.
+        if object_server_table(config, servers_key) is None:
             raise ValueError(f"{label} {servers_key} must be a mapping")
+        servers = config.get(servers_key) or {}
         nested = nested_servers(config) if nested_servers else None
         if nested is None:
             removed = [n for n in stale_names if n in servers]
@@ -300,9 +302,9 @@ def _clean_hermes_mcp_config(
             config = {}
         if not isinstance(config, dict):
             raise ValueError("Hermes config root must be a mapping")
-        servers = config.get("mcp_servers", {})
-        if not isinstance(servers, dict):
+        if object_server_table(config, "mcp_servers") is None:
             raise ValueError("Hermes mcp_servers must be a mapping")
+        servers = config.get("mcp_servers") or {}
         removed = [name for name in stale_names if name in servers]
         for name in removed:
             del servers[name]

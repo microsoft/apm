@@ -374,6 +374,33 @@ def inert_git_args() -> list[str]:
     return [*git_no_hooks_args(), "-c", "core.fsmonitor=false"]
 
 
+def remember_ceiling(parent: Path, real: str) -> None:
+    """Record *parent*'s real path, already resolved by a containment fence (S8)."""
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("cached-repo-ceiling")
+    if memo is not None:
+        memo[os.fspath(parent)] = real
+
+
+def _ceiling(parent: Path) -> str:
+    """The real path of a cache repository's parent, resolved once per command (S8).
+
+    A checkout is fenced more than once per command (fetch, then verify); its
+    parent's real path does not change within one command's cache layout.
+    """
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("cached-repo-ceiling")
+    key = os.fspath(parent)
+    if memo is None:
+        return os.path.realpath(parent)
+    real = memo.get(key)
+    if real is None:
+        real = memo[key] = os.path.realpath(parent)
+    return real
+
+
 def cached_repo_env(
     env: dict[str, str], repo: Path | None = None, *, offline: bool = False
 ) -> dict[str, str]:
@@ -385,7 +412,7 @@ def cached_repo_env(
     """
     fenced = dict(env)
     if repo is not None:
-        fenced["GIT_CEILING_DIRECTORIES"] = os.path.realpath(Path(repo).parent)
+        fenced["GIT_CEILING_DIRECTORIES"] = _ceiling(Path(repo).parent)
     from apm_cli.utils.git_env import set_non_answering_prompts
 
     set_non_answering_prompts(fenced)

@@ -1054,8 +1054,10 @@ def edited_owned_entry_pointers(config_path: Path, event_container_key: str) -> 
 
     The sidecar still records the entry APM wrote; the user's edit makes the
     config entry stop matching it, so the owner (``apm_owned_hook_entry_pointers``)
-    no longer marks it. The unmarked entry under that row's event with the same
-    matcher is that edited, APM-owned entry, never an untracked one.
+    no longer marks it. An unmarked entry under that row's event with the same
+    matcher is that edited, APM-owned entry only when it still runs a path the
+    row ran (provenance). A row whose entry was deleted claims no other entry:
+    a user's own entry that merely shares the event and matcher stays untracked.
     """
     from apm_cli.integration.hook_ownership import apm_owned_hook_entry_pointers, read_hook_object
 
@@ -1079,13 +1081,64 @@ def edited_owned_entry_pointers(config_path: Path, event_container_key: str) -> 
         unmatched = max(
             0, len([r for r in rows if isinstance(r, dict)]) - (len(native) - len(spare))
         )
-        matchers = [r.get("matcher") for r in rows if isinstance(r, dict)]
+        unclaimed = [r for r in rows if isinstance(r, dict)]
         for i in spare:
             item = native[i]
-            if unmatched and isinstance(item, dict) and item.get("matcher") in matchers:
+            if not unmatched or not isinstance(item, dict):
+                continue
+            row = next((r for r in unclaimed if edited_copy_of(event, item, r)), None)
+            if row is not None:
                 edited.add(f"{at}{i}")
+                unclaimed.remove(row)
                 unmatched -= 1
     return frozenset(edited)
+
+
+def edited_copy_of(event: str, entry: dict, record: dict) -> bool:
+    """Whether unmarked *entry* is an edited copy of the APM *record* in its slot (S13b, S27).
+
+    The one provenance rule, shared by audit's inventory and the uninstall refusal:
+    the same matcher AND the entry still runs a path the record ran (an inline
+    record: its whole command is a prefix of the entry's). An added argument keeps
+    the script; a user's own entry that merely shares the event and matcher is
+    never APM's.
+    """
+    if not isinstance(record, dict) or record.get("matcher") != entry.get("matcher"):
+        return False
+    theirs = _executed_paths_of(event, record)
+    if theirs:
+        return bool(_executed_paths_of(event, entry) & theirs)
+    # A record that runs no path (an inline command): an edit keeps its command and
+    # adds arguments, so the record's shell tokens are a prefix of the entry's.
+    from apm_cli.install.hook_script_refs import hook_commands
+
+    recorded = [_tokens(c) for c in hook_commands({"hooks": {event: [record]}})]
+    return any(
+        base and tokens[: len(base)] == base
+        for tokens in map(_tokens, hook_commands({"hooks": {event: [entry]}}))
+        for base in recorded
+    )
+
+
+def _tokens(command: str) -> list[str]:
+    """*command*'s shell words; an unparseable command yields none (never a prefix)."""
+    import shlex
+
+    try:
+        return shlex.split(command)
+    except ValueError:
+        return []
+
+
+def _executed_paths_of(event: str, entry: dict) -> frozenset[str]:
+    """Every path any command of a merged *entry* executes."""
+    from apm_cli.install.hook_script_refs import executed_paths, hook_commands
+
+    return frozenset(
+        path
+        for command in hook_commands({"hooks": {event: [entry]}})
+        for path in executed_paths(command)
+    )
 
 
 def retire_user_scope_root_local(project_root: Path, targets, dependency_claimed=frozenset()):
@@ -1248,7 +1301,7 @@ def _entry_commands(value: object):
             yield from _entry_commands(item)
 
 
-def _script_paths(command: str, project_root: Path) -> list[str] | None:
+def _script_paths(command: str, project_root: Path, base: Path | None = None) -> list[str] | None:
     """The resolved path of the script *command* executes; ``None`` when undecidable.
 
     Only the executed position counts (R135 anchoring): the command itself, or
@@ -1296,7 +1349,8 @@ def _script_paths(command: str, project_root: Path) -> list[str] | None:
         executed = home + executed[1:]
     if "$" in executed:
         return None  # a variable this owner cannot resolve: never decide by guess
-    path = Path(executed) if os.path.isabs(executed) else Path(project_root) / executed
+    # A relative script runs from *base*: Antigravity's hooks.json folder (#5551).
+    path = Path(executed) if os.path.isabs(executed) else Path(base or project_root) / executed
     return [os.path.realpath(path)]
 
 
@@ -1422,7 +1476,7 @@ def unreadable_root(integrator, package_info, project_root: Path) -> bool:
     return warn_unreadable_root_hooks(Path(package_info.install_path))
 
 
-def root_local_keep(project_root: Path, *, user_scope: bool = False):
+def root_local_keep(project_root: Path, *, user_scope: bool = False, base: Path | None = None):
     """The predicate a dependency wipe keeps the project's own root-local entries by (#5655).
 
     A marker alone never keeps an entry: a local-path dependency's
@@ -1430,6 +1484,7 @@ def root_local_keep(project_root: Path, *, user_scope: bool = False):
     when EVERY command it runs is the root's own (R138): an inline command the
     root's hook files ship verbatim, or a script whose resolved path is a file
     the root's lock rows (``local_deployed_files``) claim, never a file name.
+    A relative script resolves from *base* (the config's folder for Antigravity).
     An unreadable root falls back to the wipe and is named once; the next
     install restores its entries (no entry outlives a deleted script). A
     root-local entry under a marker the root no longer spells (its manifest
@@ -1452,7 +1507,7 @@ def root_local_keep(project_root: Path, *, user_scope: bool = False):
     deployed = _root_deployed_scripts(project_root, user_scope=evidence_user)
 
     def ships(command: str, *, scripts_only: bool = False) -> bool:
-        paths = _script_paths(command, Path(project_root))
+        paths = _script_paths(command, Path(project_root), base)
         if paths is None:
             return False
         if not paths:
@@ -1483,8 +1538,17 @@ def wipe_owner(target, json_path: Path, project_root: Path, targets) -> SharedSc
     from apm_cli.integration.hook_ownership import target_user_scope
 
     owner = other_scope_owner(target, json_path, user_scope=target_user_scope(target))
-    keep = root_local_keep(project_root, user_scope=any(map(target_user_scope, targets)))
+    keep = root_local_keep(
+        project_root,
+        user_scope=any(map(target_user_scope, targets)),
+        base=_command_base(target, json_path),
+    )
     return replace(owner, root_keep=keep)
+
+
+def _command_base(target, json_path: Path) -> Path | None:
+    """Where *target* resolves a relative hook script: Antigravity's config folder (#5551)."""
+    return json_path.parent if getattr(target, "name", "") == "antigravity" else None
 
 
 def merge_owner(integrator, package_info, target, json_path: Path, project_root: Path, user_scope):
@@ -1503,7 +1567,10 @@ def merge_owner(integrator, package_info, target, json_path: Path, project_root:
     if target is None or marker not in root_local_markers(Path(project_root)):
         return owner
     if not integrator._is_root_local_package(package_info, project_root):
-        return replace(owner, root_keep=root_local_keep(project_root, user_scope=user_scope))
+        base = _command_base(target, json_path)
+        return replace(
+            owner, root_keep=root_local_keep(project_root, user_scope=user_scope, base=base)
+        )
     keep = _colliding_dependency_keep(
         Path(project_root), Path(package_info.install_path), marker, name, target, user_scope
     )

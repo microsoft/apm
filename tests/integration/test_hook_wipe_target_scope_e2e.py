@@ -73,8 +73,12 @@ _TARGET_LAYOUT = {
 _CALLERS = ["uninstall", "prune"]
 
 
-def _stub_download_package(hook_commands: dict[str, str]):
-    """Build a ``download_package`` stub that materializes a hooked fixture package."""
+def _stub_download_package(hook_commands: dict[str, str], *, scripts: bool = False):
+    """Build a ``download_package`` stub that materializes a hooked fixture package.
+
+    With *scripts*, each ``./scripts/<name>`` a command runs ships beside the hook
+    file, so the package deploys it.
+    """
 
     def _download(
         _self: GitHubPackageDownloader,
@@ -106,6 +110,10 @@ def _stub_download_package(hook_commands: dict[str, str]):
         if command is not None:
             hooks_dir = install_path / ".apm" / "hooks"
             hooks_dir.mkdir(parents=True, exist_ok=True)
+            if scripts:
+                script = hooks_dir / command.split()[-1]
+                script.parent.mkdir(parents=True, exist_ok=True)
+                script.write_text(f"#!/bin/sh\necho {pkg_name}\n", encoding="utf-8")
             (hooks_dir / "pre.json").write_text(
                 json.dumps(
                     {
@@ -181,13 +189,17 @@ def _run_cli(project: Path, monkeypatch: pytest.MonkeyPatch, args: list[str]) ->
 
 
 def _run_install(
-    project: Path, monkeypatch: pytest.MonkeyPatch, hook_commands: dict[str, str]
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    hook_commands: dict[str, str],
+    *,
+    scripts: bool = False,
 ) -> object:
     with patch.object(
         GitHubPackageDownloader,
         "download_package",
         autospec=True,
-        side_effect=_stub_download_package(hook_commands),
+        side_effect=_stub_download_package(hook_commands, scripts=scripts),
     ):
         return _run_cli(project, monkeypatch, ["install", "--no-policy"])
 
@@ -240,13 +252,16 @@ def _pre_tool_use_commands(config_path: Path) -> list[str]:
     return commands
 
 
-def _install_two_packages_two_targets(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _install_two_packages_two_targets(
+    project: Path, monkeypatch: pytest.MonkeyPatch, *, scripts: bool = False
+) -> None:
     """Install pkg-a + pkg-b under [claude, codex], both with merged hooks."""
     _write_project(project, ["acme/pkg-a", "acme/pkg-b"], ["claude", "codex"])
     result = _run_install(
         project,
         monkeypatch,
         {"acme/pkg-a": "./scripts/pkg-a-hook.sh", "acme/pkg-b": "./scripts/pkg-b-hook.sh"},
+        scripts=scripts,
     )
     assert result.exit_code == 0, result.output
 
@@ -346,9 +361,11 @@ def test_a_dropped_target_keeps_an_unproven_entry_of_the_removed_package(
     the removed package are retired. An entry marked inline with no ownership record, or
     one the user edited, is kept and named once; removal still succeeds (exit 0)."""
     project = tmp_path / f"proj-{kind}-{caller}"
-    _install_two_packages_two_targets(project, monkeypatch)
+    _install_two_packages_two_targets(project, monkeypatch, scripts=True)
     codex_settings = project / ".codex" / "hooks.json"
     codex_sidecar = project / ".codex" / "apm-hooks.json"
+    script = project / ".codex" / "hooks" / "pkg-b" / "scripts" / "pkg-b-hook.sh"
+    script_bytes = script.read_bytes()
     config, sidecar, entry = _pkg_b_codex_entry(codex_settings, codex_sidecar)
     if kind == "unrecorded":
         entry["_apm_source"] = "acme/pkg-b"  # a legacy inline marker, no record
@@ -378,6 +395,9 @@ def test_a_dropped_target_keeps_an_unproven_entry_of_the_removed_package(
     assert named == 1, output
     if kind == "edited":
         assert "acme/pkg-b" in _sidecar_sources(codex_sidecar), "the edit lost its claim (R134)"
+    if caller == "uninstall":
+        # The kept entry still runs its script: never left pointing at a deleted file (R189c).
+        assert script.is_file() and script.read_bytes() == script_bytes, output
 
 
 @pytest.mark.parametrize("caller", _CALLERS)
@@ -534,3 +554,60 @@ def test_scope_symmetry_is_load_bearing_mutation_break(
         "proving the real scoped call is what actually preserves it in "
         "test_narrowing_targets_preserves_sibling_hooks_in_dropped_target"
     )
+
+
+def _state_digest(project: Path) -> dict[str, object]:
+    """Every path under *project*: bytes of a regular file, a link's target, else its kind."""
+    import os
+    import stat as _stat
+
+    digest: dict[str, object] = {}
+    for path in sorted(project.rglob("*")):
+        mode = path.lstat().st_mode
+        rel = path.relative_to(project).as_posix()
+        if _stat.S_ISLNK(mode):
+            digest[rel] = ("link", os.readlink(path))
+        elif _stat.S_ISREG(mode):
+            digest[rel] = path.read_bytes()
+        else:
+            digest[rel] = ("dir" if _stat.S_ISDIR(mode) else "special", _stat.S_IFMT(mode))
+    return digest
+
+
+@pytest.mark.parametrize("kind", ["fifo", "linked", "unparseable"])
+def test_uninstall_refuses_an_unreadable_dropped_target_config_before_any_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """R1 (QL, #5717): a config on a target dropped from targets: whose sidecar still
+    records the removed package, but which is a FIFO, a link or not JSON, is refused by
+    the one preflight owner: exit 1, the config named on one line, one refusal line, and
+    apm.yml, the lock, the config and the scripts are unchanged. It was left silently."""
+    import os
+
+    if kind == "fifo" and not hasattr(os, "mkfifo"):
+        pytest.skip("FIFOs need POSIX")
+    project = tmp_path / f"proj-{kind}"
+    _install_two_packages_two_targets(project, monkeypatch, scripts=True)
+    codex_settings = project / ".codex" / "hooks.json"
+    assert "acme/pkg-b" in _sidecar_sources(project / ".codex" / "apm-hooks.json")
+    _narrow_targets(project, ["claude"])
+    if kind == "unparseable":
+        codex_settings.write_text("{not json", encoding="utf-8")
+    else:
+        real = tmp_path / "outside-hooks.json"
+        real.write_bytes(codex_settings.read_bytes())
+        codex_settings.unlink()
+        if kind == "fifo":
+            os.mkfifo(codex_settings)
+        else:
+            codex_settings.symlink_to(real)
+    before = _state_digest(project)
+
+    result = _remove_package("uninstall", project, monkeypatch, "acme/pkg-b")
+
+    output = " ".join(result.output.split())
+    assert result.exit_code == 1, result.output
+    named = [line for line in result.output.splitlines() if ".codex/hooks.json" in line]
+    assert len(named) == 1, output  # one line names it (I9)
+    assert output.count("Uninstall refused before any change.") == 1, output
+    assert _state_digest(project) == before, output

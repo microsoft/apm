@@ -3392,3 +3392,43 @@ def test_a_kept_journal_names_one_executable_next_step(tmp_path: Path, apm_home:
     assert not kept.value.store.exists()
     assert _replay(apm_home, project).restored == 0
     assert outside.read_text(encoding="utf-8") == "x = 2\n"  # never replaced unproven
+
+
+def test_a_link_free_journal_never_rescans_its_units(tmp_path: Path, apm_home: Path) -> None:
+    """#5713 review (S13a): persisting a path asks only the journal's symlink units which
+    link reaches it, so N link-free writes cost O(N), not O(N^2); a link still keys its
+    target by the link."""
+    from apm_cli.install import deploy_replay_state
+    from apm_cli.install.deploy_snapshot import DeployJournal
+
+    asked: list[tuple[int, str]] = []
+    original = deploy_replay_state.journal_relative
+
+    def spy(path, apm_home, root, links):
+        base = original(path, apm_home, root, links)
+        asked.append((len(list(links)), base[0]))
+        return base
+
+    root = tmp_path / "proj"
+    root.mkdir()
+    target = tmp_path / "dotfiles" / "settings.json"
+    target.parent.mkdir()
+    target.write_text("{}\n", encoding="utf-8")
+    journal = DeployJournal(apm_home / "install-snapshots", root=root)
+    deploy_replay_state.journal_relative = spy
+    try:
+        for index in range(20):
+            journal.record(root / f"f{index}.txt")
+        link_free = list(asked)
+        (root / "settings.json").symlink_to(target)
+        journal.record(root / "settings.json")
+        journal.record(target)
+        manifest = (journal.store / "journal.jsonl").read_text(encoding="utf-8")
+    finally:
+        deploy_replay_state.journal_relative = original
+        journal.discard()
+
+    rows = [json.loads(line) for line in manifest.splitlines()]
+    assert [r["base"] for r in rows if "base" in r] == ["root"] * 21 + ["link"], rows
+    assert link_free and {count for count, _ in link_free} == {0}, link_free
+    assert asked[-1] == (1, "link"), asked  # the target is keyed by its one journaled link

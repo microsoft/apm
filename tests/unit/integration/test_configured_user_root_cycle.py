@@ -17,7 +17,7 @@ from apm_cli.integration.targets import _resolve_configured_root
 from apm_cli.utils.path_security import SymlinkedDeployError
 
 pytestmark = [
-    pytest.mark.unit,
+    pytest.mark.component,
     pytest.mark.promise("P-LAW-links.scope_policy"),
     pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink"),
 ]

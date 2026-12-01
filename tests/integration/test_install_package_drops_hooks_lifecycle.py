@@ -520,11 +520,21 @@ def test_uninstall_keeps_the_projects_root_local_hooks(
 
 
 def _missing_scripts(project: Path, config: Path) -> list[str]:
-    """Script paths the merged config runs that do not exist (resolved, not by name)."""
+    """Script paths the merged config runs that do not exist (resolved, not by name).
+
+    Antigravity runs a ``./`` path from its ``.agents/hooks.json`` folder (#5551).
+    """
     text = config.read_text(encoding="utf-8").replace("\\\\", "/") if config.exists() else ""
     tokens = re.findall(r"(?:\$\{CLAUDE_PROJECT_DIR\}/)?[\w./-]+\.sh\b", text)
     paths = {token.replace("${CLAUDE_PROJECT_DIR}/", "") for token in tokens}
-    return sorted(path for path in paths if not (project / path).is_file())
+    return sorted(
+        path
+        for path in paths
+        if not (
+            (config.parent if config.name == "hooks.json" and path.startswith("./") else project)
+            / path
+        ).is_file()
+    )
 
 
 @pytest.mark.parametrize("op", ["uninstall", "prune"])

@@ -5,7 +5,7 @@ import os
 import stat
 from collections.abc import Collection
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from apm_cli.install.cache_pin import MARKER_FILENAME as _APM_PIN_MARKER
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
@@ -118,6 +118,13 @@ def compute_package_hash(
     return framed_digest if framed else legacy
 
 
+def _excluded_payload_path(
+    rel: PurePath, excluded: Collection[str], skip_roots: tuple[str, ...]
+) -> bool:
+    """Whether a relative path lies in a directory the payload never covers."""
+    return any(part in excluded for part in rel.parts) or rel.parts[0] in skip_roots
+
+
 def _package_files(
     package_path: Path, *, native: bool = False, skip_roots: tuple[str, ...] = ()
 ) -> list[Path]:
@@ -126,7 +133,7 @@ def _package_files(
     excluded = {".git"} if native else _EXCLUDED_DIRS
     for item in package_path.rglob("*"):
         rel = relative_to(item, package_path)
-        if any(part in excluded for part in rel.parts) or rel.parts[0] in skip_roots:
+        if _excluded_payload_path(rel, excluded, skip_roots):
             continue
         if item.is_symlink():
             if native:
@@ -159,6 +166,18 @@ def native_plugin_files(plugin_root: Path) -> list[Path]:
     which legacy-plugin normalization synthesizes under ``apm_modules``.
     """
     return _package_files(plugin_root, native=True, skip_roots=_APM_NORMALIZATION_ROOTS)
+
+
+def in_native_plugin_files(rel: PurePath) -> bool:
+    """Whether a regular file at *rel* belongs to :func:`native_plugin_files`.
+
+    The same filter without walking the tree: a file under ``.git/``, APM's
+    root ``apm.yml`` or ``.apm/``, or a root pin marker is never deployed.
+    """
+    return not (
+        _excluded_payload_path(rel, {".git"}, _APM_NORMALIZATION_ROOTS)
+        or (len(rel.parts) == 1 and rel.name in _EXCLUDED_ROOT_FILES)
+    )
 
 
 def compute_native_plugin_hash(plugin_root: Path) -> str:

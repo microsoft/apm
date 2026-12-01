@@ -14,9 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from apm_cli.cache.commit_reachability import open_verdict_stage
 from apm_cli.core.scope import manifest_file
 from apm_cli.install.locking import acquire_lifecycle_lock
-from apm_cli.install.manifest_journal import (
-    register_manifest_owner,
-)
+from apm_cli.install.manifest_journal import manifest_link_identity, register_manifest_owner
 from apm_cli.install.manifest_journal import (  # noqa: F401 -- historical import path
     restore_manifest_from_snapshot as _restore_manifest_from_snapshot,
 )
@@ -372,6 +370,7 @@ class InstallTransaction:
                 self._replay_abandoned_deploys()
             self._manifest_existed = manifest_path.exists()
             self._manifest_snapshot = manifest_path.read_bytes() if self._manifest_existed else None
+            self._manifest_link = manifest_link_identity(manifest_path)
             self._resolution = ResolutionStagingSession(apm_modules_dir)
             # Marketplace ref pins resolved by this attempt; written on commit only.
             self._ref_pins = open_ref_pin_stage(accept_changes=accept_ref_changes)
@@ -431,8 +430,7 @@ class InstallTransaction:
         lifecycle lock, where nothing can be journaled.
         """
         if self._manifest_journal is None and not self._rolled_back:
-            # Only `apm update` rewrites apm.yml after consent; its replay advice
-            # repeats that exact update (scope, packages), never a blank install (#5676).
+            # Only `apm update` rewrites apm.yml: replay repeats that update (#5676).
             from apm_cli.install.manifest_journal import journaled_command_args
 
             command, packages, options = journaled_command_args()
@@ -713,8 +711,7 @@ class InstallTransaction:
         if not moved:
             return
         if not self._lock_keeps_legacy_keys():
-            # Native registration flushed the re-keyed lock before this attempt
-            # ended: the slots stay where the lock on disk names them.
+            # Native registration flushed the re-keyed lock: slots stay where it names them.
             self._remove_emptied_parents(moved)
             return
         from apm_cli.core.deployment_reanchor import restore_materializations
@@ -791,11 +788,9 @@ class InstallTransaction:
             self._journal_released = True
             if self._journal_held_until_commit:
                 return
-        # Mark the journal with the lockfile about to commit, so a kill after
-        # the write settles it instead of rolling it back (#4863).
+        # Mark the journal with the lockfile about to commit: a kill then settles (#4863).
         before_lockfile_commit(self._mark_deploy_commit)
-        # Settle at the durable commit, before receipt binding or any other
-        # fallible post-commit action: the lockfile then records the deploys.
+        # Settle at the durable commit, before any fallible post-commit action.
         after_lockfile_commit(self._settle_deploy_journal, first=True)
 
     def _settle_at_lockfile_commit(self) -> bool:
@@ -852,8 +847,7 @@ class InstallTransaction:
         journal = self._take_deploy_journal()
         if journal is None:
             return
-        # Even with nothing deployed (a lockfile-only attempt) the staged
-        # lockfile of a rolled-back attempt must not be published.
+        # A rolled-back attempt never publishes its staged lockfile, even lockfile-only.
         discard_staged_lockfile_writes()
         if not journal.units:
             journal.discard()
@@ -923,6 +917,7 @@ class InstallTransaction:
             self._manifest_snapshot,
             self._logger,
             self._manifest_existed,
+            link=getattr(self, "_manifest_link", None),
         )
 
     def _release_workspace_lock(self) -> None:

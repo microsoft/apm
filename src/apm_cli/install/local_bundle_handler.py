@@ -79,8 +79,7 @@ def install_local_bundle(  # noqa: PLR0913
     )
     from ..integration.targets import resolve_targets
 
-    # Reject incompatible flags in one consolidated error, in dict insertion
-    # order (the CLI declaration order), not alphabetised -- M-cli-3.
+    # One consolidated error, in CLI declaration order (not alphabetised) -- M-cli-3.
     bad = [name for name, value in rejected_flags.items() if value]
     if bad:
         raise click.UsageError(
@@ -529,12 +528,13 @@ def _refuse_corrupt_bundle_hashes(global_: bool, logger) -> None:
     from ..deps.lockfile import LockFile, get_lockfile_path
     from .errors import InstallFailureAlreadyRendered
 
+    lock_path = get_lockfile_path(_bundle_lock_root(global_))
     try:
-        lockfile = LockFile.read(get_lockfile_path(_bundle_lock_root(global_)))
+        lockfile = LockFile.read(lock_path)
         if lockfile is not None:
             DeploymentLedgerCodec.local_bundle_paths(lockfile)
     except MalformedBundleHashError as exc:
-        logger.error(str(exc))
+        logger.error(exc.at(lock_path))
         raise InstallFailureAlreadyRendered("corrupt local bundle hash") from None
 
 

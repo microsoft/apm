@@ -2059,20 +2059,25 @@ def test_a_replacement_installed_for_one_target_retires_the_old_entries_elsewher
     assert "old/pkgr" not in lock and "new/pkgr" in lock, lock
 
 
-@pytest.mark.parametrize("touched", ["unrelated", "related"])
+@pytest.mark.parametrize("touched", ["unrelated", "related", "dropped"])
 def test_uninstall_judges_the_other_lock_only_for_configs_it_cleans(
     tmp_path: Path, apm_binary_path: Path, touched: str
 ) -> None:
     """The shared-lockfile refusal reads only the targets this uninstall cleans: with the
     user lockfile corrupt, a HOME project whose package touches only an unshared target
     uninstalls (rc 0, the shared config unchanged); one that touches the shared config
-    refuses once, naming the config and the lockfile, and changes nothing."""
+    refuses once, naming the config and the lockfile, and changes nothing. A shared
+    config whose target the project dropped without a reinstall still holds the
+    package's entries, so uninstall cleans it (R149) and refuses up front too."""
     shared = SharedWorld(tmp_path, apm_binary_path)
     shared.apm("install", "-g")  # pkgb writes the shared ~/.claude/settings.json
     if touched == "unrelated":
         _set_targets(shared.home, ["windsurf"])  # its user config lives elsewhere
         (shared.home / KNOWN_TARGETS["windsurf"].root_dir).mkdir(exist_ok=True)
     shared.apm("install")
+    if touched == "dropped":
+        _set_targets(shared.home, ["windsurf"])  # claude dropped, no reinstall
+        (shared.home / KNOWN_TARGETS["windsurf"].root_dir).mkdir(exist_ok=True)
     other_lock = shared.user_dir / "apm.lock.yaml"
     corrupt = _corrupt(other_lock)
     config_before = shared.config.read_bytes()
@@ -2239,6 +2244,52 @@ def test_classification_sees_the_shared_script_before_any_unlink(
     assert all(p.is_file() for p in scripts), "a script the other scope records was unlinked"
     other_lock = shared.scope_state(user=not retiring_user)["apm.lock.yaml"] or b""
     assert b"pkga.sh" in other_lock, "the other scope's script claim was dropped"
+
+
+def test_an_edited_entry_is_refused_when_the_other_scope_deploys_elsewhere(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R143a negative control (#5717 review): a HOME project whose -g scope has a lockfile but
+    deploys no codex hooks does NOT share ~/.codex/hooks.json, so an edited pkga entry there is
+    refused before any change (rc 1, named once), never kept as if the other scope used the file."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home, user_dir = world.isolated.home, world.isolated.config_root
+    pkga, pkgb = (world.isolated.package_root / name for name in ("pkga", "pkgb"))
+    _inline_package(pkga, "pkga", "echo pkga-marker")
+    _inline_package(pkgb, "pkgb", "echo pkgb-marker")
+    for directory, name, target, package in (
+        (home, "home", "codex", pkga),
+        (user_dir, "user", "claude", pkgb),
+    ):
+        dump_yaml(
+            {
+                "name": name,
+                "version": "1.0.0",
+                "targets": [target],
+                "dependencies": {"apm": [str(package)]},
+                "executables": {"allow": {str(package): {"hooks": True}}},
+            },
+            directory / "apm.yml",
+        )
+    config = home / KNOWN_TARGETS["codex"].root_dir / _MERGE_HOOK_TARGETS["codex"].config_filename
+    config.parent.mkdir(parents=True, exist_ok=True)
+    world.apm("install", cwd=home)
+    world.apm("install", "-g", cwd=home)
+    assert (user_dir / "apm.lock.yaml").exists()
+    assert _runs(config, "pkga-marker") and not _runs(config, "pkgb-marker")
+    config.write_text(
+        config.read_text(encoding="utf-8").replace("echo pkga-marker", "echo pkga-marker --mine"),
+        encoding="utf-8",
+    )
+    before = tree_digest(home)
+
+    result = world.apm("uninstall", str(pkga), cwd=home, expect=None)
+
+    flat = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, flat
+    assert flat.count("APM cannot prove it wrote it") == 1, flat
+    assert flat.count("Uninstall refused before any change.") == 1, flat
+    assert tree_digest(home) == before, "uninstall changed state before refusing"
 
 
 @pytest.mark.parametrize("op", ["uninstall", "install-drop"])

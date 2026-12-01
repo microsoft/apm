@@ -226,19 +226,16 @@ def _holds_apm_hook_entries(project_root: Path, target) -> bool:
 def _refuse_unreadable_pruned_hooks(project_root: Path, targets, pruned_keys, logger) -> None:
     """Exit 1, naming each config once, when one holding pruned entries cannot be read."""
     from ..core.remediation import PRUNE_HOOK_CONFIG_REFUSED
-    from ..integration.hook_ownership import lock_hook_markers, refused_uninstall_hook_configs
+    from ..integration.hook_ownership import refused_uninstall_hook_configs
     from .uninstall.recorded_targets import stop_refused_uninstall
 
-    lockfile = LockFile.read(get_lockfile_path(project_root))
-    unreadable = refused_uninstall_hook_configs(
-        project_root, targets, lock_hook_markers(lockfile, pruned_keys)
-    )
-    if unreadable:
-        step = PRUNE_HOOK_CONFIG_REFUSED.sentence()  # on each line: one line per item (R171c)
+    unparseable: list[str] = []  # the parse owner's own line names that config once (#5609)
+    unreadable = refused_uninstall_hook_configs(project_root, targets, unparseable)
+    if unparseable or unreadable:  # uninstall's block: each config named once, one remedy
         stop_refused_uninstall(
             logger,
-            [f"Preserved managed hook path: {shown}. {step}" for shown in unreadable],
-            None,
+            [*unparseable, *(f"Preserved managed hook path: {shown}" for shown in unreadable)],
+            PRUNE_HOOK_CONFIG_REFUSED.sentence(),
             command="Prune",
         )
 
@@ -303,13 +300,14 @@ def _prune_may_rewrite_hooks(apm_package, decision, lockfile, ledger) -> bool:
     """
     if decision.removed_keys or decision.stale_keys:
         return True
+    bundle_paths: frozenset[str] = frozenset()
     if lockfile is not None:
         if ledger is None:
             return True
         if DeploymentLedgerCodec.owner_reference_violations(lockfile, ledger=ledger):
             return True
-        if DeploymentLedgerCodec.local_bundle_values(ledger):
-            return True
+        # Only a bundle's deployed hooks are rechecked; a skill-only bundle rewrites none.
+        bundle_paths = DeploymentLedgerCodec.local_bundle_values(ledger)
     from ..install.local_bundle_hook_trust import (
         bundle_hook_recheck_targets,
         deployed_bundle_hook_keys,
@@ -321,7 +319,7 @@ def _prune_may_rewrite_hooks(apm_package, decision, lockfile, ledger) -> bool:
             InstallScope.PROJECT, apm_package, no_policy=True, logger=None
         )
         targets = bundle_hook_recheck_targets(targets, root=root, user_scope=False)
-        return bool(deployed_bundle_hook_keys(root, targets))
+        return bool(deployed_bundle_hook_keys(root, targets, bundle_paths))
     except Exception:
         return True
 

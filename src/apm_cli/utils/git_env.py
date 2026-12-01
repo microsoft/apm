@@ -48,6 +48,7 @@ from .git_env_support import (
     _url_origin,
     git_long_paths_args,  # noqa: F401
     remove_no_answer_askpass,
+    without_askpass_noise,
     write_no_answer_askpass,
 )
 
@@ -574,7 +575,7 @@ def redact_git_diagnostic(text: str) -> str:
     without_env = _SECRET_ENV_ASSIGNMENT_RE.sub(r"\1=***", without_headers)
     without_tokens = _BARE_PLATFORM_TOKEN_RE.sub("***", without_env)
     without_labelled = _LABELLED_SECRET_RE.sub(r"\1\2***", without_tokens)
-    return _SSH_KEY_PATH_RE.sub(r"\1'[REDACTED]'", without_labelled)
+    return without_askpass_noise(_SSH_KEY_PATH_RE.sub(r"\1'[REDACTED]'", without_labelled))
 
 
 def _redact_git_diagnostic_url(match: re.Match[str]) -> str:
