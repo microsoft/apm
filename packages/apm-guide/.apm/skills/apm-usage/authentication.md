@@ -122,13 +122,20 @@ and transport behavior. Azure DevOps Services uses `ADO_APM_PAT`, then `az`
 bearer, then path-scoped `git credential fill`. Azure DevOps Server uses
 `ADO_APM_PAT` then fill.
 
-Wherever a request is tried anonymously first (`github.com`, and GHES or GitLab
+Wherever a request is tried anonymously first (`github.com`, and GitLab
 operations that start anonymously), no credential source above is consulted
 until that same host challenges it: HTTP 401, a 403 that is not a rate limit,
 git's "Authentication failed" / "could not read Username", or a 404 that may
 hide a private repository (never on Azure DevOps). Network, TLS, timeout, proxy
 and 5xx errors resolve nothing; a rate limit (403 throttle or 429) never
 resolves or sends a credential; an anonymous success resolves nothing.
+
+GHES is auth-first: every credentialed GHES request (commits API, ref
+listing, validation, clone, sparse checkout, file download, cache key)
+resolves the credential exactly once, up front, per repository origin. The
+one GHES request that starts anonymously is the raw `owner/repo` validation
+probe used when a package string does not parse; it follows the challenge rule
+above.
 
 For multi-account Git Credential Manager setups, see the [Multi-account Git Credential Manager](https://microsoft.github.io/apm/getting-started/authentication/#multi-account-git-credential-manager) section in the main authentication guide.
 
