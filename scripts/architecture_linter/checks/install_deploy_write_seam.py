@@ -10,7 +10,8 @@ would leave it on disk. This guard keeps the seam closed-world:
   and ``os`` copies, moves and removals, ``open`` for writing, or a writer
   helper imported from ``utils`` instead of the seam;
 * every seam writer records its path before it writes and reports the
-  finished write after it (the journal's post-write seal, #4863);
+  finished write after it (the journal's post-write seal, #4863), and each
+  recorder first refuses a ``-g`` link another user owns (#5578);
 * only a closed list of functions outside the seam records a path itself,
   and each of them also reports its finished write;
 * the transaction listens at the seam;
@@ -91,6 +92,8 @@ _WRITE_MODE = re.compile(r"""(?:,\s*|mode\s*=\s*)["'][rbt]*[wax+][rbt+]*["']""")
 _WRITE_MODE_TEXT = re.compile(r"^[rbt]*[wax+][rbt+]*$")
 _WRITE_FLAGS = re.compile(r"\bos\.O_(?:WRONLY|RDWR|CREAT|TRUNC|APPEND)\b")
 _RECORDERS = frozenset({"record_before_write", "record_before_mkdir"})
+# The -g foreign-link refusal every recorder runs first (#5578, R193).
+_FOREIGN_LINK_CHECK = "_refuse_foreign_link"
 _AFTER = "record_after_write"
 _SEAM_CONTROL = frozenset(
     {
@@ -253,12 +256,43 @@ def _bypass_violations(
     return found
 
 
+def _foreign_link_violations(tree: ast.Module, rule_id: str) -> list[Violation]:
+    """Each seam recorder refuses a -g link another user owns before anything else (#5578).
+
+    Every seam writer records first, so this one check covers copies, text,
+    directories and removals alike: no -g write lands behind a foreign link.
+    """
+    found: list[Violation] = []
+    defined = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    for name in sorted(_RECORDERS):
+        node = defined.get(name)
+        calls = (
+            [
+                item.func.id
+                for item in ast.walk(node)
+                if isinstance(item, ast.Call) and isinstance(item.func, ast.Name)
+            ]
+            if node is not None
+            else []
+        )
+        if _FOREIGN_LINK_CHECK not in calls:
+            found.append(
+                violation(
+                    rule_id,
+                    _SEAM,
+                    f"seam recorder {name} must call {_FOREIGN_LINK_CHECK} before it records",
+                    line=node.lineno if node is not None else 1,
+                )
+            )
+    return found
+
+
 def _seam_violations(provider: FactsProvider, rule_id: str) -> list[Violation]:
     """Every seam writer records its path before its first other call."""
     text, _error = provider.source_cache.read(_SEAM)
     if not text:
         return [_summary(rule_id, _SEAM, "the deploy write seam is missing")]
-    found: list[Violation] = []
+    found: list[Violation] = _foreign_link_violations(ast.parse(text), rule_id)
     for node in ast.parse(text).body:
         if (
             not isinstance(node, ast.FunctionDef)

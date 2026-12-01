@@ -5448,6 +5448,21 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         intent="The install transaction listens at the write seam without its journal token.",
     ),
     MutationCase(
+        guard_id="install-deployment-deploy-write-seam",
+        rule_id="install-deployment-deploy-write-seam",
+        path="src/apm_cli/integration/write_seam.py",
+        old=(
+            '        raise PlannedWriteError(f"Install planned a write to {path} before its '
+            'preflight passed")\n'
+            "    _refuse_foreign_link(path)\n"
+        ),
+        new=(
+            '        raise PlannedWriteError(f"Install planned a write to {path} before its '
+            'preflight passed")\n'
+        ),
+        intent="A -g seam write stops refusing a link another user owns (#5578, R193).",
+    ),
+    MutationCase(
         guard_id="transport-platform-url-path-security",
         rule_id="transport-platform-url-path-security",
         path="src/apm_cli/utils/git_env.py",
