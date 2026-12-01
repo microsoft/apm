@@ -1759,7 +1759,12 @@ class HookIntegrator(BaseIntegrator):
         return self._retire_source_markers(project_root, targets, LocalBundleMarkers(bundle_id))
 
     def _retire_source_markers(
-        self, project_root: Path, excluded_targets, source_markers: frozenset[str], dry_run=False
+        self,
+        project_root: Path,
+        excluded_targets,
+        source_markers: frozenset[str],
+        dry_run=False,
+        spare=None,
     ) -> HookTargetReconcileStats:
         stats: HookTargetReconcileStats = {
             "files_removed": 0,
@@ -1777,6 +1782,8 @@ class HookIntegrator(BaseIntegrator):
             errors_before, existed = stats["errors"], json_path.exists()
             # The other scope sharing this config keeps what it owns (#5595).
             keep = retirement_keep(target, json_path, source_markers)
+            if keep is not None and spare is not None:  # a caller-proven owner keeps more
+                keep = (lambda base: lambda entry: base(entry) or spare(entry))(keep)
             if keep is None:
                 stats["errors"] += 1
             else:
