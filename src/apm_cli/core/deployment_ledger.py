@@ -62,6 +62,15 @@ _LEGACY_USER_TARGET_PREFIXES = {
     ".copilot/": "copilot",
 }
 _LOCAL_BUNDLE_OWNER = "local-bundle"
+
+
+def _unrecorded_local(lockfile: Any, path: str) -> bool:
+    """A flat local claim whose hash the lock never recorded (R140: older locks)."""
+    return path in (lockfile.local_deployed_files or ()) and path not in (
+        lockfile.local_deployed_file_hashes or {}
+    )
+
+
 UNATTRIBUTED_TARGET = "legacy"
 _SHA256_PREFIX = "sha256:"
 DEPLOYMENT_OWNER_REMEDIATION = DEPLOYMENT_OWNERS_INVALID.sentence()
@@ -1391,7 +1400,8 @@ class DeploymentLedgerCodec(RowProjection):
         for record in ledger.records.values():
             if record.active_owner == _LOCAL_BUNDLE_OWNER:
                 path = DeploymentLedgerCodec.legacy_value(record.locator)
-                require_local_bundle_hash(path, record.content_hash)
+                unrecorded = _unrecorded_local(lockfile, path)
+                require_local_bundle_hash(path, record.content_hash, unrecorded_ok=unrecorded)
                 paths.add(path)
         return frozenset(paths)
 
@@ -1645,7 +1655,8 @@ class DeploymentLedgerCodec(RowProjection):
             path = DeploymentLedgerCodec.legacy_value(record.locator)
             if path not in bundle_paths:
                 continue
-            require_local_bundle_hash(path, record.content_hash)
+            unrecorded = _unrecorded_local(lockfile, path)
+            require_local_bundle_hash(path, record.content_hash, unrecorded_ok=unrecorded)
             owners = tuple(owner for owner in record.owners if owner != _LOCAL_BUNDLE_OWNER)
             scope = (scopes or {}).get(path, record.locator.scope)
             target = (targets or {}).get(path, record.locator.target)
