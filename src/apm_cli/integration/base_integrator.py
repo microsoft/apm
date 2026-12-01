@@ -20,6 +20,7 @@ from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
+    escapes_through_user_link,
     has_symlink_component,
 )
 from apm_cli.utils.paths import is_within, relative_to, stored_alias
@@ -1139,7 +1140,10 @@ class BaseIntegrator:
                 return False
             root = resolved_project_root or resolve_path(project_root)
             containment_target = target.parent if allow_final_symlink else target
-            if not is_within(resolve_path(containment_target), root):
+            resolved = resolve_path(containment_target)
+            if not is_within(resolved, root) and not escapes_through_user_link(
+                containment_target, resolved, root
+            ):
                 return False
         except (ValueError, OSError):
             return False

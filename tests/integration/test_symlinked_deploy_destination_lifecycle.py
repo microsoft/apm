@@ -1,13 +1,13 @@
 """A deploy destination reached through a symlinked directory is refused before any write.
 
 ``apm install`` refuses to deploy through a symlinked skills directory (#5156).
-The existing cells cover a link that points outside the root (project scope in
-tests/lifecycle/scenarios/test_platform.py, user scope in
-test_claude_config_dir_home_skill_lifecycle.py). These cells add the link kinds
-that resolve nowhere: a dangling link and a link loop, at project and user
-scope. Each install exits 1, writes nothing through the link and leaves the
-project, the user root and the lockfile unchanged. Every scope and link kind
-prints the same refusal, naming the link and the next step (#5287).
+A project link that points outside the root is covered in
+tests/lifecycle/scenarios/test_platform.py. These cells add the link kinds that
+resolve nowhere: a dangling link and a link loop, at project and user scope.
+Each install exits 1, writes nothing through the link and leaves the project,
+the user root and the lockfile unchanged. Every scope and link kind prints the
+same refusal, naming the link and the next step (#5287). At user scope a
+healthy link the user owns is written through instead (#5578 R45).
 Owners: integration/targets.py (_validate_project_target_root) and
 install/deployed_paths.py (deployed_path_entry).
 """
@@ -27,7 +27,7 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.e2e,
     pytest.mark.requires_apm_binary,
-    pytest.mark.promise("P-INV-I7"),
+    pytest.mark.promise("P-INV-I7", "P-LAW-links.scope_policy"),
     pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink"),
 ]
 
@@ -87,6 +87,8 @@ def test_install_refuses_a_broken_project_skills_link_before_any_write(
     assert link.is_symlink() and os.readlink(link) == target
 
 
+# R76 (regent 17:47): -g writes through a user's healthy link (R45), but a link
+# that resolves nowhere has no target to write: it stays refused and named.
 @pytest.mark.parametrize("kind", ["dangling", "loop"])
 def test_install_g_refuses_a_broken_skills_link_before_any_write(
     kind: str, tmp_path: Path, apm_binary_path: Path
@@ -127,3 +129,21 @@ def test_a_symlinked_deploy_refusal_names_the_link_and_next_step(
     standard = f"Refusing deployment through a symlinked path component: {link}. {_REMEDY}"
     assert result.returncode == 1, text
     assert standard in text, f"nonstandard symlink refusal: {text}"
+
+
+@pytest.mark.lifecycle_smoke
+def test_install_g_writes_through_a_skills_link_the_user_owns(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R45: a -g skills link to a directory outside HOME is written through and kept."""
+    world, outside = _user(tmp_path, apm_binary_path, "outside")
+    link = world.home / "skills"
+    target = os.readlink(link)
+
+    result = world.install()
+    text = _squeezed(result)
+
+    assert result.returncode == 0, text
+    assert link.is_symlink() and os.readlink(link) == target
+    assert (outside / "demo" / "SKILL.md").is_file(), text
+    assert "skills/demo/SKILL.md" in world.claims(), text

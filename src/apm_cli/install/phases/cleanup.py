@@ -462,6 +462,7 @@ def _unsafe_hook_config(target, project_root: Path) -> str | None:
     """The merged hook config of *target* when its path is linked or escapes; else None."""
     from apm_cli.integration.hook_bundle import hook_cleanup_root
     from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
+    from apm_cli.integration.hook_ownership import project_hook_config, target_user_scope
     from apm_cli.utils.path_security import has_symlink_component
 
     config = _MERGE_HOOK_TARGETS.get(target.name)
@@ -469,7 +470,17 @@ def _unsafe_hook_config(target, project_root: Path) -> str | None:
         return None
     json_path = project_root / target.root_dir / config.config_filename
     root = hook_cleanup_root(target, project_root)
-    for path in (json_path, json_path.parent / _APM_HOOKS_SIDECAR):
+    # User scope writes through a user's linked config, as merge does (#5578).
+    project = project_hook_config(root, json_path, user_scope=target_user_scope(target))
+    if not project and json_path.is_symlink():
+        try:
+            regular = json_path.resolve(strict=True).is_file()
+        except (OSError, RuntimeError):
+            regular = False
+        if not regular:  # never read through a link to a FIFO, device or nothing
+            return portable_relpath(json_path, project_root)
+    checked = json_path if project else json_path.parent
+    for path in (checked, json_path.parent / _APM_HOOKS_SIDECAR):
         if root is None or not path.is_relative_to(root) or has_symlink_component(root, path):
             return portable_relpath(json_path, project_root)
     return None
@@ -526,6 +537,19 @@ def _warn_kept_hook(ctx: InstallContext, dependency, subject: str, reason: str, 
     ctx.diagnostics.warn(kept_note(f"{subject} of {key}", reason, step), package=key)
 
 
+def _declared_hook_markers(ctx: InstallContext) -> frozenset[str]:
+    """The hook source markers of every dependency this install still deploys."""
+    from apm_cli.integration.hook_ownership import dependency_hook_source_marker
+
+    markers = set()
+    for dep in ctx.deps_to_install or ():
+        try:
+            markers.add(dependency_hook_source_marker(dep))
+        except (AttributeError, TypeError, ValueError):
+            continue
+    return frozenset(markers)
+
+
 def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
     """Retire the merged hook entries APM recorded for an undeclared dependency (#5057).
 
@@ -550,6 +574,10 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
             install_path=ref.get_install_path(apm_modules_dir), dependency_ref=ref
         )
         marker = dependency_hook_source_marker(ref)
+        # A still-declared dependency that renders the same marker (the same
+        # local package name moved to a new path) just wrote these entries (#5641).
+        if marker in _declared_hook_markers(ctx):
+            return True
     except (ValueError, TypeError) as exc:
         _warn_kept_hook(
             ctx,

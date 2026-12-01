@@ -22,20 +22,230 @@ Design
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import urllib.parse as _up
+from collections.abc import Iterable, Iterator
 from pathlib import Path
-from stat import S_ISLNK, S_ISREG
+from stat import S_ISDIR, S_ISLNK, S_ISREG
 from typing import BinaryIO
 
 from .file_ops import robust_rmtree
 from .paths import is_within, relative_posix, relative_to
 from .realpath import proven_link_free, resolve_path
+from .user_link_policy import APM_OWN_STATE_NAMES, USER_LINK_ROOTS
 
 
 class PathTraversalError(ValueError):
     """Raised when a computed path escapes its expected base directory."""
+
+
+# The -g link allowance lives in user_link_policy, shared with deletion (S113).
+_USER_LINK_ROOTS = USER_LINK_ROOTS
+
+
+@contextlib.contextmanager
+def following_user_links(roots: Iterable[Path]) -> Iterator[None]:
+    """Write through the links the user owns under *roots* for one user-scope command.
+
+    A dotfiles-managed ``~/.claude`` or ``~/.cursor``, or a link inside such a
+    root, is followed by the link walk and containment checks; the link is
+    never replaced or deleted. Windows keeps the existing refusal.
+    """
+    active = () if os.name == "nt" else tuple(os.path.abspath(root) for root in roots)
+    token = _USER_LINK_ROOTS.set(active)
+    try:
+        yield
+    finally:
+        _USER_LINK_ROOTS.reset(token)
+
+
+def user_link_policy_active() -> bool:
+    """Whether the running command is user scope (``-g``) and writes through user links."""
+    return bool(_USER_LINK_ROOTS.get())
+
+
+def _owner_uid(path: str, *, follow: bool) -> int:
+    """The uid owning *path*; ``APM_TEST_FOREIGN_OWNED`` fakes a foreign owner in tests."""
+    # TEST-ONLY seam (QL R117): it can only make a path look foreign, so a set
+    # variable fails safe (more refusals, never fewer). A real chown cell runs
+    # on Linux CI (test_user_scope_install_refuses_a_target_chowned_to_nobody).
+    faked = os.environ.get("APM_TEST_FOREIGN_OWNED")
+    if faked and any(
+        path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+        for root in faked.split(os.pathsep)
+        if root
+    ):
+        return 65534
+    return (os.stat(path) if follow else os.lstat(path)).st_uid
+
+
+def _expansion_links_owned(path: str, uid: int, budget: list[int]) -> bool:
+    """Whether every link on *path*, a link target's directory, is the user's or root's.
+
+    Each link met is followed recursively, within the shared hop *budget*.
+    Root-owned links (``/var``, ``/tmp`` on macOS) are trusted system links.
+    """
+    parts = Path(path).parts
+    if not parts:
+        return True
+    current = parts[0]
+    for part in parts[1:]:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            current = os.path.dirname(os.path.realpath(current))
+            continue
+        current = os.path.join(current, part)
+        if not os.path.islink(current):
+            continue
+        budget[0] -= 1
+        if budget[0] < 0 or _owner_uid(current, follow=False) not in (uid, 0):
+            return False
+        target = os.path.join(os.path.dirname(current), os.readlink(current))
+        if not _expansion_links_owned(target, uid, budget):
+            return False
+        current = os.path.realpath(current)
+    return True
+
+
+def user_owned_link(link: Path) -> bool:
+    """Whether the current user owns *link*, every link it chains through and its target.
+
+    The one owner check of a user-scope write through a link (#5578): each
+    link hop, the final target and, for a regular file replaced atomically,
+    the directory holding it must belong to ``getuid()``. The target must be
+    a directory or a regular file; anything foreign or special is refused.
+    """
+    getuid = getattr(os, "getuid", None)
+    uid = getuid() if getuid else None
+    current = os.path.abspath(link)
+    budget = [40]
+    try:
+        for _ in range(40):
+            if uid is not None and _owner_uid(current, follow=False) != uid:
+                return False
+            if not os.path.islink(current):
+                break
+            current = os.path.join(os.path.dirname(current), os.readlink(current))
+            # A hop's target may route through further links (a "bridge" directory).
+            if uid is not None and not _expansion_links_owned(
+                os.path.dirname(current), uid, budget
+            ):
+                return False
+        else:
+            return False
+        real = os.path.realpath(link)
+        mode = os.stat(real).st_mode
+        if uid is not None and _owner_uid(real, follow=True) != uid:
+            return False
+        if S_ISDIR(mode):
+            return True
+        if not S_ISREG(mode):
+            return False
+        parent = os.path.dirname(real)
+        return uid is None or _owner_uid(parent, follow=True) == uid
+    except OSError:
+        return False
+
+
+def followed_user_link(link: Path) -> bool:
+    """Whether *link* is one a user-scope command writes through (#5578).
+
+    It lies at or below an active harness root and :func:`user_owned_link`
+    holds: the user owns the link, every hop and the target, which is a
+    directory or a regular file. A dangling link, a loop, a FIFO, a device or
+    anything another user owns is never followed, so it stays refused.
+    """
+    roots = _USER_LINK_ROOTS.get()
+    if not roots:
+        return False
+    text = os.path.abspath(link)
+    if not any(text == root or text.startswith(root.rstrip(os.sep) + os.sep) for root in roots):
+        return False
+    if os.path.basename(text) in APM_OWN_STATE_NAMES:
+        return False
+    return user_owned_link(Path(text))
+
+
+def foreign_user_link(path: Path) -> Path | None:
+    """The first link on *path*, under a user-scope root, that ``-g`` must not follow.
+
+    ``None`` outside a user-scope command or when every such link is one the
+    user owns (:func:`followed_user_link`). A write that resolves its
+    destination first would never meet the link again, so every ``-g`` write
+    asks here with the path as configured (#5578).
+    """
+    roots = _USER_LINK_ROOTS.get()
+    if not roots:
+        return None
+    current = Path(os.path.abspath(path))
+    for candidate in reversed((current, *current.parents)):
+        text = str(candidate)
+        if not any(text == r or text.startswith(r.rstrip(os.sep) + os.sep) for r in roots):
+            continue
+        if candidate.is_symlink() and not followed_user_link(candidate):
+            return candidate
+    return None
+
+
+def refuse_foreign_user_link(path: Path) -> None:
+    """Raise :class:`PathTraversalError` naming ``link -> target`` for :func:`foreign_user_link`."""
+    link = foreign_user_link(path)
+    if link is None:
+        return
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    try:
+        shown = printable_ascii_text(f"{link} -> {os.readlink(link)}")
+    except OSError:
+        shown = printable_ascii_text(str(link))
+    raise PathTraversalError(
+        f"Refusing to write through the link {shown}: -g writes through only links "
+        "you own whose target and directory are yours. Replace the link, then retry."
+    )
+
+
+def user_link_logical_path(path: Path) -> Path | None:
+    """*path* resolved up to the first followed user link, spelled as written after it (#5578).
+
+    Lockfile rows and hook commands keep naming the path the user configured
+    (``~/.claude/...``), not the link's target, so they stay valid when the
+    dotfiles move. ``None`` when no followed link lies on *path*.
+    """
+    if not _USER_LINK_ROOTS.get():
+        return None
+    current = Path(os.path.abspath(path))
+    if ".." in current.parts:
+        return None
+    for candidate in reversed((current, *current.parents)):
+        if candidate.is_symlink() and followed_user_link(candidate):
+            parent = _strip_extended_prefix(resolve_path(candidate.parent))
+            return parent / current.relative_to(candidate.parent)
+    return None
+
+
+def escapes_through_user_link(path: Path, resolved: Path, resolved_base: Path) -> bool:
+    """Whether *path* leaves *resolved_base* only through a link the user owns (#5578).
+
+    The deepest followed link on *path* must itself sit inside the base (its
+    directory resolves under *resolved_base*), and *resolved* must stay inside
+    that link's own target. A path that leaves the base first (a package
+    reference climbing into ``~/.claude``) is never admitted. Consulted only
+    after a containment check fails, so the common path pays nothing.
+    """
+    if not _USER_LINK_ROOTS.get():
+        return False
+    current = Path(os.path.abspath(path))
+    for candidate in (current, *current.parents):
+        if candidate.is_symlink() and followed_user_link(candidate):
+            parent = _strip_extended_prefix(resolve_path(candidate.parent))
+            if not is_within(parent, _strip_extended_prefix(resolved_base)):
+                return False
+            target = _strip_extended_prefix(resolve_path(candidate))
+            return is_within(_strip_extended_prefix(resolved), target)
+    return False
 
 
 def symlinked_deploy_refusal(link: str) -> str:
@@ -271,7 +481,9 @@ def ensure_path_within_resolved(path: Path, resolved_base: Path) -> Path:
     resolved = _strip_extended_prefix(resolve_path(path))
     resolved_base = _strip_extended_prefix(resolved_base)
     try:
-        if not is_within(resolved, resolved_base):
+        if not is_within(resolved, resolved_base) and not escapes_through_user_link(
+            path, resolved, resolved_base
+        ):
             raise PathTraversalError(
                 f"Path '{path}' resolves to '{resolved}' which is outside "
                 f"the allowed base directory '{resolved_base}'"
@@ -375,7 +587,7 @@ def first_symlink_component(base_dir: Path, path: Path) -> Path | None:
         # command (utils/realpath.py); only the leaf can be a link.
         leaf = base_dir.joinpath(*parts)
         try:
-            return leaf if _is_link(leaf) else None
+            return leaf if _is_link(leaf) and not followed_user_link(leaf) else None
         except FileNotFoundError:
             return None
     current = base_dir
@@ -385,7 +597,7 @@ def first_symlink_component(base_dir: Path, path: Path) -> Path | None:
             linked = _is_link(current)
         except FileNotFoundError:
             return None
-        if linked:
+        if linked and not followed_user_link(current):
             return current
     return None
 

@@ -1,9 +1,9 @@
-"""Hook cleanup replaces a linked merged hook config instead of writing through it (#5181).
+"""Hook cleanup never reads or writes through a linked merged hook config (#5181, #5541).
 
-PROMISE: P-INV-I5 -- each command writes only its declared write set: removing a
-package's hooks rewrites the project's merged hook config by replacing that
-file, so a config path that is a link leaves the link's target unchanged
-(source: #5181 scope record; install refuses a linked config in hook_ownership).
+PROMISE: P-INV-I5 -- each command writes only its declared write set: cleanup
+applies the same link policy as merge, so a project config path that is a link
+is kept, named and reported as incomplete cleanup, and the link's target is
+unchanged (source: #5181 scope record; #5541 cleanup link policy).
 CELL: OP=uninstall SRC=local PRIM=hook(merged) SCOPE=project TGT=claude
       CONFIG=link-to-outside-file
 """
@@ -45,10 +45,10 @@ def _commands(config: Path) -> list[str]:
     ]
 
 
-def test_uninstall_replaces_a_linked_hook_config_and_leaves_its_target_unchanged(
+def test_uninstall_keeps_a_linked_hook_config_and_leaves_its_target_unchanged(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """The cleaned config becomes a regular file; the linked file keeps its bytes."""
+    """Uninstall keeps the linked config, reports incomplete cleanup and exits 1."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
     environment = isolated.subprocess_env()
     sources = LocalPackageFactory(isolated.package_root)
@@ -89,12 +89,11 @@ def test_uninstall_replaces_a_linked_hook_config_and_leaves_its_target_unchanged
         env=environment,
     )
 
-    assert removed.returncode == 0, _describe(removed)
+    assert removed.returncode == 1, _describe(removed)
     assert outside.read_bytes() == outside_before
-    assert not config.is_symlink(), _describe(removed)
-    assert config.is_file(), _describe(removed)
-    commands = _commands(config)
-    assert "echo pkg" not in commands, commands
-    assert "echo user" in commands, commands
+    assert config.is_symlink(), _describe(removed)
+    text = " ".join(removed.stdout.split())
+    assert "Preserved managed hook path:" in text and ".claude/settings.json" in text, text
+    assert "managed hook cleanup is incomplete" in text, text
     for stream in (removed.stdout, removed.stderr):
         assert stream.isascii(), _describe(removed)

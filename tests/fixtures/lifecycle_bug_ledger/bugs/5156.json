@@ -9,7 +9,7 @@
     "outcome.status_matches_state"
   ],
   "regression_tests": [
-    "tests/integration/test_claude_config_dir_home_skill_lifecycle.py::test_a_symlinked_skills_dir_under_a_home_claude_root_is_refused",
+    "tests/integration/test_claude_config_dir_home_skill_lifecycle.py::test_a_symlinked_skills_dir_under_a_home_claude_root_is_written_through",
     "tests/unit/install/test_deployed_path_symlink_refusal.py::test_a_symlinked_component_is_refused_with_the_standard_message"
   ]
 }

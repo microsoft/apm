@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 from collections import Counter, deque
 from collections.abc import Callable
 from pathlib import Path
@@ -14,6 +16,7 @@ from apm_cli.integration import write_seam
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
+    first_symlink_component,
     has_symlink_component,
     open_regular_file,
     validate_path_segments,
@@ -42,6 +45,199 @@ def read_hook_object(path: Path, *, regular_only: bool = False) -> dict[str, Any
     if not isinstance(data, dict):
         raise TypeError("native hook document must contain an object")
     return data
+
+
+def target_user_scope(target: Any) -> bool:
+    """The declared install scope a scoped target carries (``TargetProfile.user_scope``).
+
+    The caller resolved *target* for its command's scope (install, uninstall,
+    audit or bundle uninstall), so hook cleanup applies that scope's policy
+    and never infers it from the project root being HOME (#5587).
+    """
+    return getattr(target, "user_scope", False) is True
+
+
+def project_hook_config(root: Path | None, json_path: Path, *, user_scope: bool) -> bool:
+    """Whether *json_path* is read under merge's project-scope link policy.
+
+    The declared scope decides, as for merge (``read_merged_hook_config``): a
+    project rooted at HOME without ``-g`` is project scope (#5587). At user
+    scope, or with no containment root, a config is read as merge reads it.
+    """
+    return not user_scope and root is not None and json_path.is_relative_to(root)
+
+
+def user_link_target(json_path: Path, root: Path | None, *, user_scope: bool) -> Path:
+    """At user scope, the file a linked merged hook config points at (#5541).
+
+    Cleanup reads and writes there, so a dotfiles-managed link stays a link
+    and its target is updated in place; project scope refuses links instead.
+    """
+    if project_hook_config(root, json_path, user_scope=user_scope) or not json_path.is_symlink():
+        return json_path
+    from apm_cli.utils.path_security import user_link_policy_active, user_owned_link
+
+    if not user_owned_link(json_path):
+        # Another user's link or target is never rewritten or deleted (#5578).
+        if user_link_policy_active() and os.path.exists(json_path):
+            raise foreign_link_refusal(json_path)
+        return json_path
+    try:
+        return json_path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return json_path
+
+
+def foreign_link_refusal(json_path: Path) -> PathTraversalError:
+    """The user-scope refusal of a config link another user owns, naming ``link -> target``."""
+    shown = named_link(json_path, f"{json_path.parent.name}/{json_path.name}")
+    return PathTraversalError(
+        f"Refusing to write hooks through a link you do not own: {shown}. "
+        "The link, its target and the target's directory must be yours; "
+        "replace the link with a file you own, then retry."
+    )
+
+
+def named_link(path: Path, shown: str) -> str:
+    """*shown*, followed by `` -> <target>`` when *path* is a link (printable ASCII).
+
+    A link refusal names both the link and where it points (#5587, #5578).
+    """
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    try:
+        return printable_ascii_text(f"{shown} -> {os.readlink(path)}")
+    except OSError:
+        return printable_ascii_text(shown)
+
+
+def linked_config_refusal(root: Path, json_path: Path) -> PathTraversalError:
+    """The project-scope refusal of a linked hook config, naming ``link -> target`` (#5587).
+
+    Merge and cleanup raise the same refusal, so a HOME-rooted project fails
+    the same way whichever of them meets the link.
+    """
+    try:
+        link = first_symlink_component(root, json_path) or json_path
+    except (OSError, ValueError):
+        link = json_path
+    try:
+        shown = link.relative_to(root).as_posix()
+    except ValueError:
+        shown = link.name
+    return PathTraversalError(
+        f"Refusing to merge hooks through a symlinked config file: {named_link(link, shown)}. "
+        "Replace the symlink with a regular file or remove it, then retry."
+    )
+
+
+def refused_hook_config_links(project_root: Path, targets: Any) -> list[str]:
+    """The merged hook configs a project-scope command must refuse, each ``link -> target``.
+
+    A config, or a directory above it below the project root, that is a link
+    is refused at project scope, HOME-rooted projects included (#5587). A
+    command checks this before any change so a refusal changes nothing.
+    Targets resolved at user scope yield nothing: ``-g`` writes through.
+    """
+    from apm_cli.integration.hook_bundle import hook_cleanup_root
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+
+    named = []
+    for target in targets or ():
+        config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+        if config is None:
+            continue
+        json_path = project_root / target.root_dir / config.config_filename
+        root = hook_cleanup_root(target, project_root)
+        if not project_hook_config(root, json_path, user_scope=target_user_scope(target)):
+            continue
+        try:
+            link = first_symlink_component(root, json_path)
+        except (OSError, ValueError):
+            link = json_path
+        if link is not None:
+            try:
+                shown = link.relative_to(project_root).as_posix()
+            except ValueError:
+                shown = link.name
+            named.append(named_link(link, shown))
+    return named
+
+
+def merge_config_target(json_path: Path, *, user_scope: bool) -> Path:
+    """The file merge reads and writes for *json_path* (#5578).
+
+    At user scope a config the user linked (a dotfiles-managed
+    ``~/.claude/settings.json``) is written through: the link's target is
+    rewritten in place and the link stays a link. A link that resolves to no
+    regular file (dangling, a loop, a directory or a FIFO) is refused and
+    named; it is never replaced with a regular file. Project scope refuses
+    every link in ``read_merged_hook_config``.
+    """
+    if not json_path.is_symlink():
+        if os.path.lexists(json_path) and not json_path.is_file():
+            from apm_cli.utils.diagnostics import printable_ascii_text
+
+            shown = printable_ascii_text(f"{json_path.parent.name}/{json_path.name}")
+            raise PathTraversalError(
+                f"Refusing to merge hooks into a config that is not a regular file: {shown}. "
+                "Replace it with a regular file or remove it, then retry."
+            )
+        return json_path
+    if not user_scope:
+        return json_path
+    try:
+        target = json_path.resolve(strict=True)
+        usable = target.is_file()
+    except (OSError, RuntimeError):
+        usable = False
+    if usable:
+        from apm_cli.utils.path_security import user_owned_link
+
+        if not user_owned_link(json_path):
+            raise foreign_link_refusal(json_path)
+    if not usable:
+        shown = named_link(json_path, f"{json_path.parent.name}/{json_path.name}")
+        raise PathTraversalError(
+            f"Refusing to merge hooks through a linked config that is not a regular file: "
+            f"{shown}. Point the link at a regular file or remove it, then retry."
+        )
+    return target
+
+
+def cleanup_config_target(
+    json_path: Path, root: Path | None, *, user_scope: bool
+) -> tuple[Path, Path | None]:
+    """The file cleanup rewrites and the root an emptied file may be deleted under.
+
+    A user-scope link is followed to its target, which is rewritten in place
+    and never deleted: removing it would leave the user's link dangling
+    (#5541). So a followed link yields no deletion root.
+    """
+    target = user_link_target(json_path, root, user_scope=user_scope)
+    return target, (root if target == json_path else None)
+
+
+def read_cleanup_hook_configs(
+    json_path: Path, sidecar_path: Path | None, root: Path | None, *, user_scope: bool
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Read a merged hook config and its sidecar for cleanup, as merge reads them (#5541).
+
+    Cleanup applies the same link policy as merge. At project scope no
+    directory below *root* may be a link (one verdict for both files) and
+    neither file is read through a final link or as a non-regular file;
+    ``OSError`` reports a refusal, so the caller keeps and names the file.
+    At user scope a final link is followed to its target, which must be a
+    regular file. The sidecar is APM's own record, always a regular file.
+    """
+    project = project_hook_config(root, json_path, user_scope=user_scope)
+    if project and has_symlink_component(root, json_path.parent):
+        raise OSError(errno.ELOOP, "refusing a linked hook config directory", str(json_path))
+    sidecar = read_hook_object(sidecar_path, regular_only=True) if sidecar_path else {}
+    # A user-scope link was resolved by user_link_target: the file read is never
+    # a link, FIFO or device, so a special target raises instead of blocking.
+    config = user_link_target(json_path, root, user_scope=user_scope)
+    return read_hook_object(config, regular_only=True), sidecar
 
 
 def require_hook_event_lists(
@@ -119,10 +315,7 @@ def read_merged_hook_config(json_path: Path, project_root: Path, *, user_scope: 
     entries are never merged into (or read from) a file outside the project.
     """
     if not user_scope and has_symlink_component(project_root, json_path):
-        raise PathTraversalError(
-            f"Refusing to merge hooks through a symlinked config file: {json_path.name}. "
-            "Replace the symlink with a regular file or remove it, then retry."
-        )
+        raise linked_config_refusal(project_root, json_path)
     if not json_path.exists():
         return {}
     try:
@@ -136,8 +329,11 @@ def drop_source_entries(
     hooks: dict,
     markers: frozenset[str] | set[str],
     keep_events: frozenset[str] | set[str] = frozenset(),
+    keep: Callable[[Any], bool] = lambda _entry: False,
 ) -> None:
     """Remove entries owned by *markers* from every event outside *keep_events*.
+
+    An entry *keep* accepts (another scope's rendering, #5595) stays.
 
     An event this call empties is deleted; user and sibling entries are kept.
     Merged targets keep the events a source re-declared this run, so a hook
@@ -147,7 +343,11 @@ def drop_source_entries(
         entries = hooks[event_name]
         if event_name in keep_events or not isinstance(entries, list):
             continue
-        kept = [e for e in entries if not (isinstance(e, dict) and e.get("_apm_source") in markers)]
+        kept = [
+            e
+            for e in entries
+            if keep(e) or not (isinstance(e, dict) and e.get("_apm_source") in markers)
+        ]
         if len(kept) == len(entries):
             continue
         if kept:
@@ -190,9 +390,12 @@ def canonical_hook_order(hooks: dict) -> None:
         hooks.update(reordered)
 
 
-def drop_dependency_owned_entries(hooks: dict) -> bool:
+def drop_dependency_owned_entries(
+    hooks: dict, keep: Callable[[Any], bool] = lambda _entry: False
+) -> bool:
     """Remove APM-owned entries except local-bundle ones and drop emptied events.
 
+    Entries *keep* accepts (another scope's, #5595) also stay.
     Return whether any entry was removed.
     """
     modified = False
@@ -207,6 +410,7 @@ def drop_dependency_owned_entries(hooks: dict) -> bool:
                 isinstance(entry, dict)
                 and "_apm_source" in entry
                 and not is_local_bundle_hook_source(entry["_apm_source"])
+                and not keep(entry)
             )
         ]
         modified = modified or len(kept) != len(entries)
@@ -931,6 +1135,7 @@ def write_hook_sidecar(
         if project_root is not None
         else provenance.recorded_config_write(path)
     )
+    _forget_sidecar(path)
     with record:
         write_seam.atomic_write_text(path, json.dumps(data, indent=2) + "\n")
 
@@ -939,6 +1144,7 @@ def remove_hook_sidecar(path: Path) -> None:
     """Remove APM's hook ownership sidecar and forget the record of its writes (#5009)."""
     from apm_cli.integration.config_file_provenance import forget_config_file
 
+    _forget_sidecar(path)
     write_seam.unlink(path)
     forget_config_file(path)
 
@@ -971,4 +1177,229 @@ def hook_file_emptied(data: dict, defaults: dict[str, Any]) -> bool:
     return all(
         key in defaults and type(defaults[key]) is type(value) and defaults[key] == value
         for key, value in data.items()
+    )
+
+
+def clean_source_entries(
+    json_path: Path,
+    source_markers: frozenset[str],
+    stats: dict[str, Any],
+    *,
+    container: str,
+    sidecar_path: Path,
+    dry_run: bool = False,
+    defaults: dict[str, Any] | None = None,
+    root: Path | None = None,
+    user_scope: bool,
+    keep: Callable[[Any], bool] | None = None,
+) -> None:
+    """Remove one package owner while preserving user and sibling entries.
+
+    Cleanup applies merge's link policy for the declared scope (#5587). An
+    entry *keep* accepts (the other scope's in a shared config, #5595) stays.
+    """
+    from apm_cli.integration import config_file_provenance as provenance
+
+    def retired(entry: Any) -> bool:
+        owned = isinstance(entry, dict) and entry.get("_apm_source") in source_markers
+        return owned and not (keep is not None and keep(entry))
+
+    if not os.path.lexists(json_path) and not sidecar_path.exists():
+        return
+    json_path, root = cleanup_config_target(json_path, root, user_scope=user_scope)
+    try:
+        data, sidecar_data = read_cleanup_hook_configs(
+            json_path, sidecar_path, root, user_scope=user_scope
+        )
+
+        hooks = data.get(container)
+        native_modified = False
+        if isinstance(hooks, dict):
+            if sidecar_data:
+                reinject_apm_source_from_sidecar(hooks, sidecar_data)
+            for event_name in list(hooks):
+                entries = hooks[event_name]
+                if not isinstance(entries, list):
+                    continue
+                filtered = [entry for entry in entries if not retired(entry)]
+                if len(filtered) == len(entries):
+                    continue
+                native_modified = True
+                if filtered:
+                    hooks[event_name] = filtered
+                else:
+                    del hooks[event_name]
+            if not hooks:
+                data.pop(container, None)
+
+        sidecar_had_source = any(
+            retired(entry)
+            for entries in sidecar_data.values()
+            if isinstance(entries, list)
+            for entry in entries
+        )
+        if isinstance(hooks, dict):
+            sidecar_out = extract_apm_source_sidecar(hooks)
+        else:
+            sidecar_out = {
+                event_name: [entry for entry in entries if not retired(entry)]
+                for event_name, entries in sidecar_data.items()
+                if isinstance(entries, list)
+            }
+            sidecar_out = {
+                event_name: entries for event_name, entries in sidecar_out.items() if entries
+            }
+
+        if dry_run:
+            # Match the config and sidecar writes that a real cleanup would make.
+            stats["files_removed"] += int(native_modified) + int(
+                native_modified or sidecar_had_source
+            )
+            return
+        if native_modified:
+            if not remove_emptied_hook_file(json_path, data, defaults or {}, root, stats):
+                with provenance.recorded_config_write(json_path, skeleton=defaults or {}):
+                    write_seam.atomic_write_text(json_path, json.dumps(data, indent=2) + "\n")
+            stats["files_removed"] += 1
+        if native_modified or sidecar_had_source:
+            if sidecar_out:
+                write_hook_sidecar(sidecar_path, sidecar_out)
+            elif sidecar_path.exists():
+                remove_hook_sidecar(sidecar_path)
+            stats["files_removed"] += 1
+    except (json.JSONDecodeError, OSError, TypeError):
+        stats["errors"] += 1
+
+
+def retire_unshipped_hooks(integrator, package_info, project_root: Path, target, diagnostics):
+    """Retire a package's merged entries for *target* once it ships no hooks there (#5541).
+
+    Left in place, they keep running a script this install deletes. The
+    uninstall owner removes only entries carrying the package's marker. Only
+    a config whose ``apm-hooks.json`` sidecar records the package is
+    rewritten, so a package that never shipped hooks costs one sidecar open.
+    An entry the user edited no longer matches its record: it stays, named.
+    Returns the empty integration result of a package without hooks.
+    """
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS, HookIntegrationResult
+
+    empty = HookIntegrationResult(
+        files_integrated=0, files_updated=0, files_skipped=0, target_paths=[]
+    )
+    config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+    if config is None:
+        return empty
+    from apm_cli.integration.hook_bundle import hook_cleanup_root
+
+    json_path = project_root / target.root_dir / config.config_filename
+    root = hook_cleanup_root(target, project_root)
+    user_scope = target_user_scope(target)
+    project = project_hook_config(root, json_path, user_scope=user_scope)
+    try:
+        # No ownership record, or one APM cannot read safely: nothing is proven
+        # APM's to remove; ``apm audit --ci`` reports an unreadable record.
+        if project and has_symlink_component(root, json_path.parent):
+            if os.path.lexists(json_path.parent / "apm-hooks.json"):
+                raise linked_config_refusal(root, json_path)
+            return empty
+        sidecar, owners = _sidecar_owners(json_path.parent / "apm-hooks.json")
+    except (OSError, ValueError, TypeError):
+        return empty
+    name = integrator._get_package_name(package_info, project_root)
+    markers = {name, integrator._get_hook_source_marker(package_info, project_root, name)}
+    recorded = sum(owners[marker] for marker in markers)
+    if not recorded:
+        return empty
+    if project and json_path.is_symlink():
+        # Merge refuses this link at project scope; cleanup fails the same way.
+        raise linked_config_refusal(root, json_path)
+    # A directory, FIFO or unusable -g link refuses as merge does (R94 S6).
+    merge_config_target(json_path, user_scope=user_scope)
+    matched = recorded
+    try:
+        config_file = user_link_target(json_path, root, user_scope=user_scope)
+        hooks = read_hook_object(config_file, regular_only=True).get(config.event_container_key)
+        if isinstance(hooks, dict):
+            reinject_apm_source_from_sidecar(hooks, sidecar)
+            matched = _count_owned(hooks, markers)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass  # the retirement below reports an unreadable config
+    stats = integrator.reconcile_package_target_restriction(package_info, project_root, [target])
+    if diagnostics is None:
+        return empty
+    shown = f"{target.root_dir}/{config.config_filename}"
+    if stats["failed_paths"]:
+        diagnostics.warn(
+            kept_note(
+                f"hook entries of {name} in {shown}",
+                "the file could not be rewritten safely",
+                "Replace a linked or special file with a regular one; "
+                "the next install retries the removal.",
+            ),
+            package=name,
+        )
+    elif matched < recorded:
+        diagnostics.warn(
+            kept_note(
+                f"an edited hook entry of {name} in {shown}",
+                "it no longer matches what APM deployed",
+                "Remove the entry manually if it is no longer needed.",
+            ),
+            package=name,
+        )
+    return empty
+
+
+_SIDECAR_MEMO = "hook-ownership-sidecars"
+
+
+def _sidecar_owners(path: Path) -> tuple[dict[str, Any], Counter]:
+    """A sidecar and its per-owner entry counts, parsed once per command (#5541).
+
+    Every package without hooks probes each target's sidecar, so the parse
+    is shared through the invocation memo; the sidecar writers drop it.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_SIDECAR_MEMO)
+    key = str(path)
+    if memo is not None and key in memo:
+        cached = memo[key]
+        if isinstance(cached, Exception):
+            raise cached
+        return cached
+    try:
+        sidecar = read_hook_object(path, regular_only=True)
+        owners = Counter(
+            entry["_apm_source"]
+            for entries in sidecar.values()
+            if isinstance(entries, list)
+            for entry in entries
+            if _owned_entry(entry)
+        )
+    except (OSError, ValueError, TypeError) as exc:
+        if memo is not None:
+            memo[key] = exc
+        raise
+    if memo is not None:
+        memo[key] = (sidecar, owners)
+    return sidecar, owners
+
+
+def _forget_sidecar(path: Path) -> None:
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_SIDECAR_MEMO)
+    if memo is not None:
+        memo.pop(str(path), None)
+
+
+def _count_owned(events: dict, markers: set[str]) -> int:
+    return sum(
+        1
+        for entries in events.values()
+        if isinstance(entries, list)
+        for entry in entries
+        if _owned_entry(entry) and entry["_apm_source"] in markers
     )

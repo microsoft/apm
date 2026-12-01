@@ -1585,10 +1585,10 @@ def remove_stale_deployed_files(
         for path, content_hash in (recorded_hashes or {}).items()
     }
 
-    # Materialise stale_paths so we can iterate twice: once for the main
-    # file-deletion loop and once as a lookup set for the deferred
-    # directory pass.
-    _stale_list = sorted(stale_paths)
+    # Materialise stale_paths, minus what the scope sharing HOME records (#5595).
+    from apm_cli.integration.hook_shared_scope import drop_other_scope_files
+
+    _stale_list = sorted(drop_other_scope_files(stale_paths, project_root, user_scope=user_scope))
     _stale_set: set[str] = set(_stale_list)
 
     # Skill directory entries are deferred to a second pass so individual

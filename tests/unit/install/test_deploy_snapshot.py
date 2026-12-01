@@ -2998,3 +2998,29 @@ def test_a_complete_staging_file_is_forgiven_only_when_it_holds_the_pending_byte
     assert skill.exists() is not restored
     if not restored:
         assert (skill / _STAGED).read_bytes() == content
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+def test_rollback_restores_a_user_link_target_written_through(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """#5578: a -g write through the user's linked config journals the target's bytes."""
+    from apm_cli.utils.path_security import following_user_links
+
+    project = tmp_path / "project"
+    claude = project / ".claude"
+    claude.mkdir(parents=True)
+    real = tmp_path / "dotfiles" / "settings.json"
+    real.parent.mkdir()
+    real.write_bytes(b'{"user": 1}\n')
+    (claude / "settings.json").symlink_to(real)
+    transaction = _transaction(project)
+
+    with following_user_links([claude]):
+        transaction.journal_deploy_writes()
+        write_seam.atomic_write_text(claude / "settings.json", '{"apm": 2}\n')
+        assert real.read_bytes() == b'{"apm": 2}\n'
+        transaction.rollback()
+
+    assert (claude / "settings.json").is_symlink()
+    assert real.read_bytes() == b'{"user": 1}\n'
