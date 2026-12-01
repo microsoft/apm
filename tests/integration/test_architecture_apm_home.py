@@ -69,3 +69,65 @@ def test_apm_home_guard_rejects_module_level_call() -> None:
         "get_apm_home must not be called at module level" in item.message
         for item in result.violations
     )
+
+
+def test_apm_home_guard_rejects_eager_default_and_class_body_calls() -> None:
+    source = (_ROOT / "src/apm_cli/config.py").read_text(encoding="utf-8")
+    mutated = (
+        source
+        + "\ndef _reader(home=get_apm_home()):\n    return home\n\n"
+        + "class _Settings:\n    CONFIG_DIR = get_apm_home()\n"
+    )
+
+    result = run_selected_rules(
+        _ROOT,
+        {_RULE_ID},
+        source_overrides={"src/apm_cli/config.py": mutated},
+    )
+
+    eager_violations = [
+        item
+        for item in result.violations
+        if "get_apm_home must not be called at module level" in item.message
+    ]
+    assert len(eager_violations) == 2
+
+
+def test_apm_home_guard_allows_deferred_calls_in_conditional_blocks() -> None:
+    source = (_ROOT / "src/apm_cli/config.py").read_text(encoding="utf-8")
+    mutated = (
+        source
+        + "\nif True:\n    def _deferred_helper():\n        return get_apm_home()\n\n"
+        + "try:\n    _deferred_lambda = lambda: get_apm_home()\nexcept Exception:\n    pass\n"
+    )
+
+    result = run_selected_rules(
+        _ROOT,
+        {_RULE_ID},
+        source_overrides={"src/apm_cli/config.py": mutated},
+    )
+
+    assert not [
+        item
+        for item in result.violations
+        if "get_apm_home must not be called at module level" in item.message
+    ]
+
+
+def test_apm_home_guard_requires_canonical_resolver_in_config() -> None:
+    source = (_ROOT / "src/apm_cli/config.py").read_text(encoding="utf-8")
+    mutated = source.replace(
+        "return os.fspath(get_apm_home())",
+        'return os.path.expanduser("~/.apm")',
+    )
+
+    result = run_selected_rules(
+        _ROOT,
+        {_RULE_ID},
+        source_overrides={"src/apm_cli/config.py": mutated},
+    )
+
+    assert any(
+        "APM-owned user metadata path must route through get_apm_home" in item.message
+        for item in result.violations
+    )

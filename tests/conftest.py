@@ -257,6 +257,48 @@ def _reset_config_cache():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_apm_home(tmp_path_factory):
+    """Isolate ``APM_HOME`` per test and clear legacy attribute overrides."""
+    from apm_cli import config
+
+    config_vars = vars(config)
+    config_vars.pop("CONFIG_DIR", None)
+    config_vars.pop("CONFIG_FILE", None)
+    prev_apm_home = os.environ.pop("APM_HOME", None)
+    prev_home = os.environ.get("HOME")
+    prev_userprofile = os.environ.get("USERPROFILE")
+    isolated_home = tmp_path_factory.mktemp("apm-home")
+    (isolated_home / ".apm").mkdir(exist_ok=True)
+    cache_dir = (
+        isolated_home / "AppData" / "Local" / "apm" / "cache"
+        if os.name == "nt"
+        else isolated_home / ".cache" / "apm"
+    )
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / "last_version_check").touch()
+    home_str = str(isolated_home)
+    os.environ["HOME"] = home_str
+    os.environ["USERPROFILE"] = home_str
+    try:
+        yield
+    finally:
+        config_vars.pop("CONFIG_DIR", None)
+        config_vars.pop("CONFIG_FILE", None)
+        if prev_apm_home is None:
+            os.environ.pop("APM_HOME", None)
+        else:
+            os.environ["APM_HOME"] = prev_apm_home
+        if prev_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = prev_home
+        if prev_userprofile is None:
+            os.environ.pop("USERPROFILE", None)
+        else:
+            os.environ["USERPROFILE"] = prev_userprofile
+
+
+@pytest.fixture(autouse=True)
 def _reset_verdict_stage():
     """Discard a commit-reachability verdict stage a test left open.
 

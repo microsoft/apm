@@ -418,3 +418,37 @@ def test_config_cache_keyed_by_resolved_path(tmp_path, monkeypatch):
     # Switch to dir2 WITHOUT invalidating the cache explicitly
     monkeypatch.setenv("APM_HOME", str(dir2))
     assert config_mod.get_config()["env_name"] == "second"
+
+
+def test_autouse_apm_home_isolation_and_override(tmp_path, monkeypatch):
+    """Root autouse fixture isolates APM_HOME per test while allowing overrides (#5420)."""
+    from tests.conftest import _TMP_HOME
+
+    default_dir = Path(config_mod.CONFIG_DIR)
+    assert default_dir.parent != _TMP_HOME
+    assert default_dir.name == ".apm"
+    config_mod.update_config({"isolated": True})
+    assert (default_dir / "config.json").is_file()
+
+    custom = tmp_path / "custom_home"
+    monkeypatch.setenv("APM_HOME", str(custom))
+    assert Path(config_mod.CONFIG_DIR) == custom
+    assert config_mod.get_config() == {}
+
+    monkeypatch.delenv("APM_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    assert Path(config_mod.CONFIG_DIR) == tmp_path / ".apm"
+
+
+def test_legacy_flat_cache_and_config_dir_override_compatibility(tmp_path, monkeypatch):
+    """Flat _config_cache injections and legacy CONFIG_DIR patches stay compatible (#5420)."""
+    monkeypatch.setattr(config_mod, "_config_cache", {"experimental": {"verbose_version": True}})
+    assert config_mod.get_config_if_exists() == {"experimental": {"verbose_version": True}}
+
+    legacy_dir = tmp_path / "legacy_dir"
+    legacy_dir.mkdir()
+    monkeypatch.setattr(config_mod, "_config_cache", {})
+    monkeypatch.setattr(config_mod, "CONFIG_DIR", str(legacy_dir))
+    config_mod.update_config({"legacy": 1})
+    assert json.loads((legacy_dir / "config.json").read_text(encoding="utf-8"))["legacy"] == 1

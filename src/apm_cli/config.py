@@ -24,11 +24,17 @@ _config_cache: dict[str, dict] = {}
 
 def get_config_dir() -> str:
     """Return the resolved APM configuration directory path."""
+    override = globals().get("CONFIG_DIR")
+    if override is not None:
+        return os.fspath(override)
     return os.fspath(get_apm_home())
 
 
 def get_config_file() -> str:
     """Return the resolved path to config.json."""
+    override = globals().get("CONFIG_FILE")
+    if override is not None:
+        return os.fspath(override)
     return os.path.join(get_config_dir(), "config.json")
 
 
@@ -109,12 +115,24 @@ def _get_cache_dict() -> dict[str, dict]:
     return _config_cache
 
 
+def _is_path_cache(cache: dict) -> bool:
+    """Return True when cached entries are keyed by config file paths."""
+    return any(
+        isinstance(key, str)
+        and key.endswith(".json")
+        and ("/" in key or "\\" in key or os.path.isabs(key) or key == "config.json")
+        for key in cache
+    )
+
+
 def get_config_if_exists() -> dict:
     """Read the existing configuration without creating a user config file."""
     config_file = get_config_file()
     cache = _get_cache_dict()
     if config_file in cache:
         return cache[config_file]
+    if cache and not _is_path_cache(cache):
+        return cache
     if not os.path.isfile(config_file):
         return {}
     with open(config_file, encoding="utf-8") as f:
