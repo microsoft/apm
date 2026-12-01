@@ -634,6 +634,50 @@ def test_a_schema_invalid_manifest_is_refused_before_any_change(
     assert not config.exists(), config.read_text(encoding="utf-8")
 
 
+def test_an_unrelated_linked_config_does_not_block_a_skill_only_prune(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5653 review: pruning an orphan that deployed no hook never stops on a linked
+    .claude/settings.json APM recorded nothing in; the link and its target stay as is."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "prune", base_env=dict(os.environ))
+    environment = isolated.subprocess_env()
+    sources = LocalPackageFactory(isolated.package_root)
+    package = sources.create("plain", targets=("claude",))
+    sources.add_instruction(package, "plain", '---\napplyTo: "**"\n---\nPlain.\n')
+    consumer = LocalPackageFactory(isolated.work_root).create(
+        "consumer", dependencies=({"path": str(package.root)},), targets=("claude",)
+    )
+    (consumer.root / ".claude").mkdir(parents=True, exist_ok=True)
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    installed = runner.run(_INSTALL, scenario_id="install", cwd=consumer.root, env=environment)
+    assert installed.returncode == 0, _describe(installed)
+    outside = isolated.root / "dotfiles" / "settings.json"
+    outside.parent.mkdir()
+    outside.write_text(json.dumps({"hooks": {"PostToolUse": [_USER_ENTRY]}}) + "\n", "utf-8")
+    config = consumer.root / ".claude" / "settings.json"
+    assert not (consumer.root / ".claude" / "apm-hooks.json").exists()
+    if os.path.lexists(config):
+        config.unlink()
+    config.symlink_to(outside)
+    pointer, kept = os.readlink(config), outside.read_bytes()
+    manifest = consumer.root / "apm.yml"
+    import yaml
+
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"] = {"apm": []}
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+    pruned = runner.run(("prune",), scenario_id="prune", cwd=consumer.root, env=environment)
+
+    text = " ".join((pruned.stdout + pruned.stderr).split())
+    assert pruned.returncode == 0, _describe(pruned)
+    assert "Refusing to rewrite a linked hook config" not in text, text
+    assert config.is_symlink() and os.readlink(config) == pointer
+    assert outside.read_bytes() == kept
+    lock = consumer.root / "apm.lock.yaml"
+    assert not lock.exists() or "plain" not in lock.read_text(encoding="utf-8"), _describe(pruned)
+
+
 def test_an_unrelated_linked_config_does_not_block_uninstall(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

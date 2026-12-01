@@ -141,7 +141,9 @@ def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger, deci
     # Only the configs prune reconciles: another target's shared file never blocks it (#5595).
     if refuse_unreadable_shared_lockfile(project_root, logger, user_scope=False, targets=names):
         return True
-    refused = refused_hook_config_links(project_root, targets)
+    # A link holding nothing APM recorded is left alone by cleanup too (#5653 review).
+    owned = [target for target in targets if _holds_apm_hook_entries(project_root, target)]
+    refused = refused_hook_config_links(project_root, owned)
     for shown in refused:
         logger.warning(f"Refusing to rewrite a linked hook config: {shown}")
     if refused:
@@ -155,6 +157,30 @@ def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger, deci
         if pruned:
             _refuse_unreadable_pruned_hooks(project_root, targets, pruned, logger)
     return False
+
+
+def _holds_apm_hook_entries(project_root: Path, target) -> bool:
+    """Whether *target*'s merged hook config may hold an entry prune's cleanup rewrites.
+
+    The cleanup's own rule (``sidecar_records_nothing``): a config whose
+    ``apm-hooks.json`` records nothing, and whose readable bytes carry no inline
+    ``_apm_source`` marker, is never touched, so a link there never blocks.
+    """
+    from ..integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
+    from ..integration.hook_ownership import sidecar_records_nothing
+    from ..utils.path_security import open_regular_file
+
+    config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+    if config is None:
+        return False
+    root = project_root / target.root_dir
+    if not sidecar_records_nothing(root / _APM_HOOKS_SIDECAR):
+        return True
+    try:  # never blocks: a FIFO or other special file raises (#5561)
+        with open_regular_file(root / config.config_filename, follow_links=True) as handle:
+            return b'"_apm_source"' in handle.read()
+    except OSError:
+        return False
 
 
 def _refuse_unreadable_pruned_hooks(project_root: Path, targets, pruned_keys, logger) -> None:
