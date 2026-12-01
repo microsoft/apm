@@ -24,13 +24,33 @@ _REASONS = {
 }
 
 
-def kept_file_line(path: str, verdict: str, *, predicted: bool = False) -> str:
-    """Render the kept line for *path* refused with *verdict*; *predicted* for a dry run."""
+def kept_file_line(
+    path: str, verdict: str, *, predicted: bool = False, shared_entry: str | None = None
+) -> str:
+    """Render the kept line for *path* refused with *verdict*; *predicted* for a dry run.
+
+    *shared_entry* names the hook entry (its ownership marker) APM kept in a
+    config another install scope also uses (R143a): the next step is about
+    that entry, never about moving or deleting the shared file.
+    """
     from apm_cli.core.remediation import KEPT_UNPROVEN_REASON, kept_note, would_keep_note
 
     reason = _REASONS.get(verdict, KEPT_UNPROVEN_REASON)
     render = would_keep_note if predicted else kept_note
-    return render(path, reason, KEPT_FILE_NEXT_STEP)
+    step = (
+        KEPT_FILE_NEXT_STEP if shared_entry is None else shared_entry_next_step(shared_entry, path)
+    )
+    return render(path, reason, step)
+
+
+def shared_entry_next_step(marker: str, path: str) -> str:
+    """The next step for an entry kept in a config both install scopes use (R143a)."""
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    return (
+        f"Remove or restore the entry {printable_ascii_text(marker)} in {path} yourself; "
+        "the other install scope still uses this file, so keep the file."
+    )
 
 
 def predicted_keeps(
