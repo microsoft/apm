@@ -62,6 +62,7 @@ from .engine import (
     gate_retired_hook_survivors,
     manifest_dependency_entries,
     project_shrunk_selections,
+    retire_dropped_approvals,
 )
 from .hook_absence import absence_proven, held_hook_scripts, root_identity
 from .local_bundle import uninstall_selected_local_bundles
@@ -1709,8 +1710,9 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             )
             return
 
-        # Step 4: Remove from apm.yml
+        # Step 4: Remove from apm.yml, with each dropped package's own approval (#5694)
         printed: builtins.set[str] = builtins.set()
+        dropped: list = []
         for section, declarations in (
             ("dependencies.apm", prod_deps),
             ("devDependencies.apm", dev_deps),
@@ -1719,12 +1721,15 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
                 declarations, [*packages_to_remove, *still_needed_packages]
             ):
                 declarations.remove(declaration)
+                dropped.append(declaration)
                 package_label = _dependency_public_label(declaration)
                 _progress_once(
                     logger, printed, f"Removed {package_label} from {section} in apm.yml"
                 )
         data["dependencies"]["apm"] = prod_deps
         data["devDependencies"]["apm"] = dev_deps
+        survivors = [*prod_deps, *dev_deps]
+        retire_dropped_approvals(data, dropped, packages_to_remove, survivors, logger, lockfile)
         # Drop empty devDependencies wrappers so the manifest stays clean
         # for projects that never used --dev.
         if not data["devDependencies"]["apm"]:

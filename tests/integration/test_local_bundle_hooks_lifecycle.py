@@ -209,8 +209,12 @@ def test_bundle_hooks_park_then_register_like_a_source_install(
     assert _run_hook(world, consumer, "Bash") == "hookpkg\n"
     assert (consumer / ".claude" / "skills" / "hs" / "SKILL.md").is_file()
     world.apm(consumer, "audit", "--ci", "--no-policy")
+    # R126 (#5694): the uninstall retired dep's own approval and kept the bundle's.
+    allow = (load_yaml(consumer / "apm.yml").get("executables") or {}).get("allow") or {}
+    assert sorted(allow) == [key], allow
 
     # A newer bundle whose hooks are not approved retires only this bundle's entries.
+    _allow(consumer, key, f"{dep}#1.0.0")  # reinstalling dep needs a fresh approval
     world.apm(consumer, "install", str(dep), "--no-policy")
     unapproved, new_key = _repack(world, producer, tmp_path, "1.0.1", "#!/bin/sh\necho v2\n")
     text = output(world.apm(consumer, "install", str(unapproved), "--no-policy"))
