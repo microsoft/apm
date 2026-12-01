@@ -39,9 +39,14 @@ def name_merge_kept_entries(
     if target is None or not isinstance(hooks, dict):
         return
     scripts = f"{hook_scripts_parent(config.target_key, target.root_dir)}{name}/"
-    if scripts in _ho._hook_script_claims(managed_files):
-        _adopt_identical_twins(hooks, marker, scripts)
+    adopted = scripts in _ho._hook_script_claims(managed_files) and _adopt_identical_twins(
+        hooks, marker, scripts
+    )
     if diagnostics is None or not _holds_unmarked(hooks):
+        return
+    if adopted and not _ho.kept_unproven_entries(hooks, {}, set(markers), (scripts,)):
+        # The on-disk view still shows the adopted twin unmarked; with it adopted and no
+        # other entry running the package's script, nothing of this package is kept.
         return
     json_path = project_root / target.root_dir / config.config_filename
     for line in _ho.unrecorded_entry_notices(
@@ -57,10 +62,11 @@ def name_merge_kept_entries(
         diagnostics.warn(line)
 
 
-def _adopt_identical_twins(hooks: dict, marker: str, scripts: str) -> None:
+def _adopt_identical_twins(hooks: dict, marker: str, scripts: str) -> int:
     def body(entry: dict) -> str:
         return json.dumps({k: v for k, v in entry.items() if k != "_apm_source"})
 
+    adopted = 0
     for event, entries in hooks.items():
         if not isinstance(entries, list):
             continue
@@ -79,6 +85,8 @@ def _adopt_identical_twins(hooks: dict, marker: str, scripts: str) -> None:
             if twin is not None:
                 twin["_apm_source"] = marker
                 del entries[next(i for i, e in enumerate(entries) if e is fresh)]
+                adopted += 1
+    return adopted
 
 
 def _holds_unmarked(hooks: dict) -> bool:

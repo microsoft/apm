@@ -109,13 +109,23 @@ def _assert_silent_rerun(result, cell: _Scoped, rendered: str) -> None:
     assert cell.config.read_text(encoding="utf-8") == rendered
 
 
+_ADOPT_CELLS = [
+    *((target, "project", prov) for target, prov in _TARGET_PROVS),
+    *(
+        (target, "user", "corrupt")
+        for target in _USER_TARGETS
+        if (target, "corrupt") not in _REFUSED
+    ),
+]
+
+
 @pytest.mark.parametrize("op", _OPS)
-@pytest.mark.parametrize(("target", "prov"), _TARGET_PROVS)
+@pytest.mark.parametrize(("target", "scope", "prov"), _ADOPT_CELLS)
 def test_same_version_reinstall_adopts_its_exact_twin(
-    tmp_path: Path, apm_binary_path: Path, target: str, prov: str, op: str
+    tmp_path: Path, apm_binary_path: Path, target: str, scope: str, prov: str, op: str
 ) -> None:
     """R135: the exact entry, its script claimed in the lock, is adopted: one entry, no notice."""
-    cell = _Scoped.create(tmp_path, apm_binary_path, target, "project")
+    cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
     _break_record(cell, prov)  # missing: the lock still claims p's script
 
     result = _run(cell, op)
@@ -159,6 +169,14 @@ def test_exact_twin_with_unclaimed_script_is_not_adopted(
 
     rendered = cell.config.read_text(encoding="utf-8")
     assert rendered.count("p.sh") == 2, rendered  # kept beside the fresh entry, not adopted
+
+    # The first run recorded the claim, so a rerun adopts the twin (R135) silently;
+    # from then on the state is a fixed point (I2).
+    rerun = cell.apm("install")
+    assert "Kept " not in _text(rerun), _text(rerun)
+    converged = cell.config.read_text(encoding="utf-8")
+    assert converged.count("p.sh") == 1, converged
+    _assert_silent_rerun(cell.apm("install"), cell, converged)
 
 
 @pytest.mark.parametrize(("target", "scope", "prov", "op"), _CELLS)
@@ -327,25 +345,44 @@ def test_cursor_refuses_an_unreadable_record(tmp_path: Path, apm_binary_path: Pa
     assert tree_digest(cell.world.project) == before
 
 
-def test_exact_claimed_twin_in_another_scope_is_not_adopted(
+def test_exact_twin_claimed_only_by_the_other_scope_is_not_adopted(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """R135 (3): a lock-claimed exact twin in the user scope's config is outside the project merge.
+    """R135 (3): the claim must be in THIS scope's lock; the -g lock's claim never adopts here."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    lock = cell.world.project / "apm.lock.yaml"
+    text = lock.read_text(encoding="utf-8")
+    lines = [line for line in text.splitlines(keepends=True) if ".claude/hooks/p/" not in line]
+    assert len(lines) < len(text.splitlines()), text
+    lock.write_text("".join(lines), encoding="utf-8")  # the project lock no longer claims it
+    cell.sidecar.write_text("{not json", encoding="utf-8")
+    home = cell.world.isolated.package_root / "p"
+    _hook_package(home)
+    user = _Scoped(cell.world, "claude", True, home, str(home))
+    user.config.parent.mkdir(parents=True, exist_ok=True)
+    user.manifest([user.spec])
+    user.apm("install")  # the -g lock claims .claude/hooks/p/ under $HOME
+    assert "p.sh" in user.config.read_text(encoding="utf-8")
 
-    The project install neither adopts, records nor names it: the user config and its record
-    keep every byte, and the project config gets its own single entry.
-    """
-    user = _Scoped.create(tmp_path, apm_binary_path, "claude", "user")
-    user.sidecar.write_text("{not json", encoding="utf-8")  # the user twin is now unmarked
-    home_before = (user.config.read_bytes(), user.sidecar.read_bytes())
-    project = _Scoped(user.world, "claude", False, user.package, str(user.package))
-    project.config.parent.mkdir(parents=True, exist_ok=True)
-    project.manifest([project.spec])
+    _assert_kept_named_once(cell.apm("install"), cell, "is unreadable")
 
-    result = project.apm("install")
+    rendered = cell.config.read_text(encoding="utf-8")
+    assert rendered.count("p.sh") == 2, rendered  # not adopted: kept beside the fresh entry
 
-    text = _text(result)
-    assert "Kept " not in text, text
-    assert (user.config.read_bytes(), user.sidecar.read_bytes()) == home_before
-    rendered = project.config.read_text(encoding="utf-8")
-    assert rendered.count("p.sh") == 1, rendered
+
+def test_adopted_twin_beside_a_user_entry_names_nothing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """AUD: once the exact twin is adopted, the user's own entry alone triggers no line."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    doc["hooks"].setdefault("PostToolUse", []).append(_bash("echo mine")[0])
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    cell.sidecar.unlink()  # missing, while the lock still claims p's script
+
+    result = cell.apm("install")
+
+    assert "Kept " not in _text(result), _text(result)
+    rendered = cell.config.read_text(encoding="utf-8")
+    assert rendered.count("p.sh") == 1 and "echo mine" in rendered, rendered
+    _assert_silent_rerun(cell.apm("install"), cell, rendered)
