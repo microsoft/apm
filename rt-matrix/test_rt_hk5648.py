@@ -102,33 +102,99 @@ def test_HK48_nested_stow_chain_deploys(tmp_path, phase):
         assert b"pkga.py" not in (read_bytes(dc / "settings.json") or b""), "the hook entry was left\n" + r.tail()
 
 
-@pytest.mark.parametrize("where", ["source"])  # apm_modules is APM-owned and rewritten by install; not a clean oracle
+@pytest.mark.parametrize("where", ["hooks_dir"])
 def test_HK48_inner_link_to_package_path_refused(tmp_path, where):
+    """~/.claude/hooks -> the package's own hooks/ dir: a deploy would write new files into the package."""
     w = World(tmp_path, "user")
     w.hooked()
     w.manifest()
-    if where == "apm_modules":
-        r0 = w.install()
-        assert r0.rc == 0, r0.tail()
-        cands = [p for p in (w.mroot / "apm_modules").rglob("skills") if p.is_dir() and "pkga" in str(p)]
-        assert cands, "setup: no apm_modules copy"
-        tgt = cands[0]
-        shutil.rmtree(w.base / ".claude/skills", ignore_errors=True)
-    else:
-        tgt = w.pkgdir / ".apm/skills"
-    skills = w.base / ".claude/skills"
-    if skills.exists() or skills.is_symlink():
-        shutil.rmtree(skills) if skills.is_dir() and not skills.is_symlink() else skills.unlink()
-    os.symlink(tgt, skills)
-    w.pkg(["python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pkga.py"], version="1.1.0")
-    (w.pkgdir / ".apm/skills/s2").mkdir(parents=True, exist_ok=True)
-    (w.pkgdir / ".apm/skills/s2/SKILL.md").write_text("---\nname: s2\ndescription: a\n---\nb\n")
+    tgt = w.pkgdir / "hooks"
+    link = w.base / ".claude/hooks"
+    if link.is_dir() and not link.is_symlink():
+        shutil.rmtree(link)
+    os.symlink(tgt, link)
     before = _snap(tgt)
     r = w.install()
     after = _snap(tgt)
-    named = str(skills) in r.text or ".claude/skills" in r.text
+    named = [ln for ln in r.text.splitlines() if ("[!]" in ln or "[x]" in ln) and ".claude/hooks" in ln]
     evidence(f"5648/pkgpath/{where}", "P-LAW-links.preserve_user_links", "gate", rc=r.rc, hang=r.hang,
-             named=named, unchanged=after == before, link=skills.is_symlink(), warns=r.warns()[:3])
+             named=named[:2], new=sorted(set(after) - set(before))[:3], unchanged=after == before,
+             link=link.is_symlink(), warns=r.warns()[:3])
     assert not r.hang, r.tail()
-    assert after == before, f"wrote into a package path through an inner link: {sorted(set(after) ^ set(before))}\n" + r.tail()
+    assert after == before, f"wrote into the package through an inner link: {sorted(set(after) ^ set(before))}\n" + r.tail()
+    assert link.is_symlink(), "the user's link was replaced\n" + r.tail()
     assert r.rc not in (0, None) and named, "an inner link to a package path was not refused by name\n" + r.tail()
+
+
+@pytest.mark.parametrize("change", ["changed", "removed"])
+def test_HK48_same_named_manifests_no_stale_root_local_pin(tmp_path, change):
+    """HOME project and -g manifests share name 'p': -g never re-pins the project's stale root-local hook."""
+    tok = _tok(f"pin-{change}")
+    s = Shared(tmp_path, "inline", tok)
+    home = s.w.home
+    hooks = home / ".apm/hooks"
+    hooks.mkdir(parents=True)
+    hj = hooks / "home.json"
+
+    def own(cmd):
+        hj.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": cmd}]}]}}))
+
+    own(f"echo own1-{tok}")
+    g = _mkpkg(s.w.iso.root, "pkgg", [f"echo g-{tok}"])
+    s.manifest("project", [])
+    s.manifest("user", [str(g)])
+    r1, r2 = s.install("project"), s.install("user")
+    assert r1.rc == 0 and r2.rc == 0, r1.tail() + r2.tail()
+    if change == "changed":
+        own(f"echo own2-{tok}")
+    else:
+        hj.unlink()
+    r3, r4 = s.install("project"), s.install("user")
+    cmds = _commands(s)
+    evidence(f"5648/pin/{change}", "P-OWN-install-scope-authority", "gate", rcs=[r3.rc, r4.rc], cmds=cmds,
+             warns=(r3.warns() + r4.warns())[:4])
+    assert r3.rc == 0 and r4.rc == 0, r3.tail() + r4.tail()
+    assert not any(f"own1-{tok}" in c for c in cmds), f"stale root-local hook pinned: {cmds}\n" + r4.tail()
+    if change == "changed":
+        assert sum(f"own2-{tok}" in c for c in cmds) == 1, f"the new own hook not deployed once: {cmds}"
+    assert any(f"g-{tok}" in c for c in cmds), f"the -g entry was lost: {cmds}\n" + r4.tail()
+
+
+@pytest.mark.parametrize("form", ["sidecar", "legacy_inline"])
+def test_HK48_legacy_inline_retirement(tmp_path, form):
+    """-g pkga; optionally rewritten to the legacy sidecar-less inline-marker form; upgrade gives exactly 1
+    entry; uninstall removes it; a user-authored entry survives both."""
+    w = World(tmp_path, "user")
+    w.hooked()
+    w.manifest()
+    cfg = w.cfg()
+    cfg.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+        {"type": "command", "command": "echo user-own"}]}]}}, indent=2))
+    r0 = w.install()
+    assert r0.rc == 0, r0.tail()
+    if form == "legacy_inline":
+        side = json.loads(w.sidecar().read_text())
+        marker = next(row.get("_apm_source") for rows in side.values() if isinstance(rows, list) for row in rows
+                      if isinstance(row, dict) and row.get("_apm_source"))
+        doc = json.loads(cfg.read_text())
+        for row in doc["hooks"]["PreToolUse"]:
+            if "pkga.py" in json.dumps(row):
+                row["_apm_source"] = marker
+        cfg.write_text(json.dumps(doc, indent=2))
+        w.sidecar().unlink()
+    w.pkg(["python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pkga.py"], version="1.1.0")
+    r1 = w.install()
+
+    def rows(needle):
+        d = json.loads(cfg.read_text())
+        return [r for r in d.get("hooks", {}).get("PreToolUse", []) if needle in json.dumps(r)]
+
+    after_up = len(rows("pkga.py"))
+    ru = w.uninstall()
+    evidence(f"5648/legacy/{form}", "P-OWN-install-scope-authority", "gate", rc1=r1.rc, rcu=ru.rc,
+             after_up=after_up, after_un=len(rows("pkga.py")), user=len(rows("user-own")), warns=ru.warns()[:3])
+    assert r1.rc == 0 and ru.rc == 0, r1.tail() + ru.tail()
+    assert after_up == 1, f"upgrade left {after_up} pkga entries (expected exactly 1)\n" + r1.tail()
+    assert rows("pkga.py") == [], "uninstall left a pkga entry\n" + ru.tail()
+    assert len(rows("user-own")) == 1, "the user's own entry was lost\n" + ru.tail()

@@ -32,15 +32,17 @@ def _tok(s: str) -> str:
     return "x" + str(abs(hash(s)) % 10**9)
 
 
-def _write_pkg(d: Path, inline: str) -> None:
+def _write_pkg(d: Path, inline: str, inline_only: bool = False) -> None:
     (d / "hooks/scripts").mkdir(parents=True, exist_ok=True)
     (d / ".apm/skills/s").mkdir(parents=True, exist_ok=True)
     (d / "apm.yml").write_text("name: pkga\nversion: 1.0.0\n")
     (d / ".apm/skills/s/SKILL.md").write_text("---\nname: s\ndescription: a\n---\nb\n")
     (d / "hooks/scripts/pkga.py").write_text("print('ok')\n")
-    doc = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
-        {"type": "command", "command": inline},
-        {"type": "command", "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pkga.py"}]}]}}
+    rows = [{"matcher": "Bash", "hooks": [{"type": "command", "command": inline}]}]
+    if not inline_only:
+        rows.append({"matcher": "Read", "hooks": [
+            {"type": "command", "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pkga.py"}]})
+    doc = {"hooks": {"PreToolUse": rows}}
     (d / "hooks/hooks.json").write_text(json.dumps(doc, indent=2))
 
 
@@ -115,7 +117,7 @@ def test_HK45_unreadable_other_source_keeps_and_names(tmp_path, retiring, how):
     s = Shared(tmp_path, "inline", tok)
     other = "user" if retiring == "project" else "project"
     X = f"echo hkX-{tok}"
-    _write_pkg(s.w.pkgdir, X)
+    _write_pkg(s.w.pkgdir, X, inline_only=True)
     for sc in ("project", "user"):
         s.manifest(sc, [str(s.w.pkgdir)])
         r = s.install(sc)
@@ -127,6 +129,7 @@ def test_HK45_unreadable_other_source_keeps_and_names(tmp_path, retiring, how):
     locked = []
     for src in srcs:
         hj = src / "hooks" / "hooks.json"
+        assert hj.is_file() or how == "missing_root", f"setup: {hj} missing"
         if how == "corrupt":
             hj.write_text('{"hooks": {"PreToolUse": [ ')
         elif how == "chmod_file":
