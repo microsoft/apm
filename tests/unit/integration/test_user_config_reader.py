@@ -232,7 +232,7 @@ def test_write_receipt_check_reads_bom_files_like_the_adapters(tmp_path: Path, r
         ('{"mcpServers": {"s": {"command": "x"}}}', None),
         ("", None),
         ('{"mcpServers": [["s", {"command": "x"}]]}', "its 'mcpServers' table is not an object."),
-        ('{"mcpServers": {"s": 1},}', "is not valid JSON (line 1 column 24"),
+        ('{"mcpServers": {"s": 1},}', "is not valid JSON (line 1 column 25"),
     ],
     ids=["object", "blank", "list-table", "trailing-comma"],
 )

@@ -568,8 +568,10 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         from ...integration.user_config_reader import read_user_json_view
 
         data = read_user_json_view(path, None if self._is_user_scope() else self.project_root)
-        # The view lists entries only: a non-object table holds none (one rule, #5653).
-        return {"mcpServers": object_server_table(data, "mcpServers") or {}}
+        # A non-object table stays as read, so the one rule (object_server_table)
+        # reports it as not an object and no proof treats it as empty (#5653).
+        table = object_server_table(data, "mcpServers")
+        return {"mcpServers": data["mcpServers"] if table is None else table}
 
     def update_config(
         self, config_updates, enabled=True, *, managed_fields: set[str] | None = None

@@ -1146,6 +1146,8 @@ def test_an_array_server_table_is_never_retired_through(project: Path) -> None:
 
     assert _config(project).read_bytes() == before
     assert not logger.removed
+    # Unproven, not gone: the entry is kept and named once, its evidence retained.
+    assert len(logger.warnings) == 1 and f"Kept MCP server '{SERVER}'" in logger.warnings[0]
 
 
 def test_a_fifo_swapped_in_after_the_file_check_is_refused_without_blocking(
@@ -1236,9 +1238,9 @@ def test_the_detector_reads_a_non_object_server_table_as_no_servers(
 ) -> None:
     """#5653: the one rule both proofs share; a list never coerces into entries.
 
-    User-scope Copilot reads its config raw, so the detector sees the list and
-    reports the table as not an object (None). The project-scope Claude view
-    lists entries only and already reads that table as holding none.
+    Every view keeps a non-object table as read (user-scope Copilot raw, the
+    project-scope Claude view too), so the detector reports it as not an
+    object (None) and no proof treats it as empty.
     """
     from apm_cli.core.conflict_detector import MCPConflictDetector
     from apm_cli.factory import ClientFactory
@@ -1254,7 +1256,7 @@ def test_the_detector_reads_a_non_object_server_table_as_no_servers(
     assert detector.get_existing_server_configs() == {}
     view = ClientFactory.create_client("claude", project_root=project, user_scope=False)
     _config(project).write_text(json.dumps({"mcpServers": [[SERVER, ENTRY]]}) + "\n")
-    assert MCPConflictDetector(view).server_table() == {}
+    assert MCPConflictDetector(view).server_table() is None
 
 
 @pytest.mark.parametrize("runtime", ["copilot", "claude"])
