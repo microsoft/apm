@@ -223,9 +223,14 @@ def executed_paths(command: str) -> frozenset[str]:
     interpreter or launcher (``/bin/bash``, ``/usr/bin/env``) is anyone's too,
     even spelled as a path: only the script it runs counts.
     """
+    return frozenset(_normalized(word) for word in executed_script_words(command))
+
+
+def executed_script_words(command: str) -> tuple[str, ...]:
+    """:func:`executed_paths` as spelled (``/`` separators, case kept), for a resolver."""
     words = _words(command) or ()
-    return frozenset(
-        _normalized(word.replace("\\", "/"))
+    return tuple(
+        word.replace("\\", "/")
         for word in _executed_words(list(words))
         if "/" in word.replace("\\", "/")
         and posixpath.basename(word.replace("\\", "/")) not in _LAUNCHERS

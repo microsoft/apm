@@ -17,6 +17,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import posixpath
 import re
 from collections.abc import Collection
 from dataclasses import dataclass, replace
@@ -1131,13 +1132,19 @@ def _tokens(command: str) -> list[str]:
 
 
 def _executed_paths_of(event: str, entry: dict) -> frozenset[str]:
-    """Every path any command of a merged *entry* executes."""
-    from apm_cli.install.hook_script_refs import executed_paths, hook_commands
+    """Every script any command of a merged *entry* executes, resolved like R135.
+
+    ``$HOME``/``~`` expand and an absolute path is realpath'd by the one resolver
+    :func:`_script_paths` uses, so a ``-g`` entry spelling its deployed script as
+    ``$HOME/...``, ``~/...`` or an absolute path is the same script (N1).
+    """
+    from apm_cli.install.hook_script_refs import executed_script_words, hook_commands
+    from apm_cli.utils.paths import caseless
 
     return frozenset(
-        path
+        caseless(_resolved_script(word, None) or posixpath.normpath(word))
         for command in hook_commands({"hooks": {event: [entry]}})
-        for path in executed_paths(command)
+        for word in executed_script_words(command)
     )
 
 
@@ -1337,21 +1344,36 @@ def _script_paths(command: str, project_root: Path, base: Path | None = None) ->
         executed = operands[0]
     if not _SCRIPT_PATH.fullmatch(executed):
         return []
+    resolved = _resolved_script(executed, project_root, base)
+    return None if resolved is None else [resolved]
+
+
+def _resolved_script(executed: str, project_root, base: Path | None = None) -> str | None:
+    """The real path of one executed script word; ``None`` when a variable is unknown.
+
+    The one resolver for R135 and edited-entry provenance (N1). With no
+    *project_root* a relative path stays relative (normalized) and
+    ``$CLAUDE_PROJECT_DIR`` is unresolvable.
+    """
     home = str(Path.home())
-    for variable in (
-        "${env:CLAUDE_PROJECT_DIR}", "$env:CLAUDE_PROJECT_DIR", "${CLAUDE_PROJECT_DIR}",
-        "$CLAUDE_PROJECT_DIR",
-    ):  # fmt: skip
-        executed = executed.replace(variable, str(project_root))
+    if project_root is not None:
+        for variable in (
+            "${env:CLAUDE_PROJECT_DIR}", "$env:CLAUDE_PROJECT_DIR", "${CLAUDE_PROJECT_DIR}",
+            "$CLAUDE_PROJECT_DIR",
+        ):  # fmt: skip
+            executed = executed.replace(variable, str(project_root))
     for variable in ("${HOME}", "$HOME"):
         executed = executed.replace(variable, home)
-    if executed.startswith("~/"):
+    if executed == "~" or executed.startswith("~/"):
         executed = home + executed[1:]
     if "$" in executed:
         return None  # a variable this owner cannot resolve: never decide by guess
+    if os.path.isabs(executed):
+        return os.path.realpath(executed)
+    if project_root is None and base is None:
+        return posixpath.normpath(executed)
     # A relative script runs from *base*: Antigravity's hooks.json folder (#5551).
-    path = Path(executed) if os.path.isabs(executed) else Path(base or project_root) / executed
-    return [os.path.realpath(path)]
+    return os.path.realpath(Path(base or project_root) / executed)
 
 
 def _sidecar_names_local(project_root: Path, target) -> bool:
