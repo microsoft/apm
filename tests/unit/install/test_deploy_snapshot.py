@@ -3319,7 +3319,7 @@ def test_a_kept_journal_names_one_executable_next_step(tmp_path: Path, apm_home:
     journaled link) and prints one next step. Running that step verbatim clears the kept
     journal, and the next replay succeeds."""
     import shlex
-    import subprocess
+    import shutil
     from types import SimpleNamespace
 
     from apm_cli.install.deploy_snapshot import DeployJournal, JournalReplayError
@@ -3339,9 +3339,10 @@ def test_a_kept_journal_names_one_executable_next_step(tmp_path: Path, apm_home:
 
     remedy = errors[-1]
     assert str(outside) in "\n".join(errors), errors
-    command = remedy.split("'")[1]  # the one quoted step: rm -r <kept journal>
-    assert command.startswith("rm -r ") and remedy.endswith("run the command again."), remedy
-    subprocess.run(shlex.split(command), check=True)
+    argv = shlex.split(remedy.split("'")[1])  # the one quoted step: rm -r <kept journal>
+    assert argv[:2] == ["rm", "-r"] and len(argv) == 3, remedy
+    assert remedy.endswith("run the command again."), remedy
+    shutil.rmtree(argv[2])  # what `rm -r` does, in process (tests/unit spawns nothing)
     assert not kept.value.store.exists()
     assert _replay(apm_home, project).restored == 0
     assert outside.read_text(encoding="utf-8") == "x = 2\n"  # never replaced unproven
