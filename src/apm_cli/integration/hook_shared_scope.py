@@ -156,8 +156,8 @@ def _shipped_commands(root: Path) -> frozenset[str] | None:
         return memo[key]
     result: frozenset[str] | None
     try:
-        if not root.is_dir():
-            raise OSError(f"{root} is missing")
+        if not root.is_dir() or unreadable_hook_sources(root):
+            raise OSError(f"{root} is missing or unreadable")
         commands: set[str] = set()
         for path in HookIntegrator().find_hook_files(root):
             document = _read_hook_source(path)
@@ -634,33 +634,79 @@ def _root_deployed_scripts(project_root: Path, *, user_scope: bool) -> frozenset
     return frozenset(os.path.realpath(Path(project_root) / row) for row in rows)
 
 
-def _warn_unreadable_root(project_root: Path) -> None:
-    """Name the root hook file a dependency wipe could not read, once (R138, class 3)."""
-    from apm_cli.core.remediation import PROJECT_HOOK_FILE_UNREADABLE
+def unreadable_hook_sources(root: Path) -> list[Path]:
+    """The hook sources under *root* that exist but cannot be read (R138, class 3).
+
+    A hook directory (``.apm/hooks`` or ``hooks``) that cannot be listed, a
+    dangling link in its place, a ``.apm/hooks`` that is not a directory, and
+    every hook file that is not a readable, parseable regular file (a FIFO,
+    socket or device is judged without opening it). Never blocks.
+    """
     from apm_cli.integration.hook_integrator import HookIntegrator
+
+    found: list[Path] = []
+    for name in (".apm/hooks", "hooks"):
+        directory = Path(root) / name
+        if not os.path.lexists(directory):
+            continue
+        if not directory.is_dir():
+            if name == ".apm/hooks" or not directory.exists():
+                found.append(directory)  # a dangling link, or not a directory at all
+            continue
+        try:
+            os.listdir(directory)
+        except OSError:
+            found.append(directory)
+    if found:
+        return found
+    try:
+        hook_files = HookIntegrator().find_hook_files(Path(root))
+    except OSError:
+        return [Path(root) / ".apm" / "hooks"]
+    for path in hook_files:
+        try:
+            _read_hook_source(path)
+        except (OSError, UnicodeError, ValueError):
+            found.append(path)
+    return found
+
+
+def warn_unreadable_root_hooks(project_root: Path) -> bool:
+    """Name each unreadable root hook source once, with the remedy (R138, class 3).
+
+    Its merged entries cannot be refreshed or told apart, so install and the
+    dependency wipe remove them; fixing the source and running ``apm install``
+    restores them. Returns whether any source was unreadable.
+    """
+    from apm_cli.core.remediation import PROJECT_HOOK_FILE_UNREADABLE
     from apm_cli.utils.console import _rich_warning
     from apm_cli.utils.diagnostics import printable_ascii_text
 
-    unreadable = []
-    try:
-        for path in HookIntegrator().find_hook_files(Path(project_root)):
-            try:
-                _read_hook_source(path)
-            except (OSError, UnicodeError, ValueError):
-                unreadable.append(path)
-    except OSError:
-        return
+    unreadable = unreadable_hook_sources(Path(project_root))
     for path in unreadable:
         if str(path) in _UNREADABLE_ROOT_WARNED:
             continue
         _UNREADABLE_ROOT_WARNED.add(str(path))
         _rich_warning(
             printable_ascii_text(
-                f"Could not read the project hook file {path}, so its merged entries were "
-                f"removed with the dependency's. {PROJECT_HOOK_FILE_UNREADABLE.sentence()}"
+                f"Could not read the project hook source {path}, so its merged hook "
+                f"entries were removed. {PROJECT_HOOK_FILE_UNREADABLE.sentence()}"
             ),
             symbol="warning",
         )
+    return bool(unreadable)
+
+
+def unreadable_root(integrator, package_info, project_root: Path) -> bool:
+    """Whether *package_info* is the project's own root and a hook source of it is unreadable.
+
+    Its merged entries are then retired as if it shipped none (no entry
+    outlives its script, and nothing merges from a source that cannot be
+    read), and each source is named once with the remedy (R138, class 3).
+    """
+    if not integrator._is_root_local_package(package_info, project_root):
+        return False
+    return warn_unreadable_root_hooks(Path(package_info.install_path))
 
 
 def root_local_keep(project_root: Path, *, user_scope: bool = False):
@@ -682,7 +728,7 @@ def root_local_keep(project_root: Path, *, user_scope: bool = False):
 
         def wipe(entry: object) -> bool:
             if isinstance(entry, dict) and entry.get("_apm_source") in markers:
-                _warn_unreadable_root(project_root)  # named once, only when it matters
+                warn_unreadable_root_hooks(project_root)  # named once, only when it matters
             return False
 
         return wipe
@@ -726,3 +772,71 @@ def wipe_owner(target, json_path: Path, project_root: Path, targets) -> SharedSc
     owner = other_scope_owner(target, json_path, user_scope=target_user_scope(target))
     keep = root_local_keep(project_root, user_scope=any(map(target_user_scope, targets)))
     return replace(owner, root_keep=keep)
+
+
+def merge_owner(integrator, package_info, target, json_path: Path, project_root: Path, user_scope):
+    """The owner a merge of *package_info* into *json_path* keeps prior entries by.
+
+    The other scope's entries (:func:`other_scope_owner`) stay. A local-path
+    dependency whose directory name spells the project's own marker
+    (``_local/<name>``) shares it: the project's merge keeps the dependency's
+    entries and the dependency's merge keeps the project's, each told apart by
+    what its own source ships (a script by resolved path), never by marker.
+    """
+    owner = other_scope_owner(target, json_path, user_scope=user_scope) if target else None
+    owner = owner or NO_SHARED_OWNER
+    name = integrator._get_package_name(package_info, project_root)
+    marker = integrator._get_hook_source_marker(package_info, project_root, name)
+    if target is None or marker not in root_local_markers(Path(project_root)):
+        return owner
+    if not integrator._is_root_local_package(package_info, project_root):
+        return replace(owner, root_keep=root_local_keep(project_root, user_scope=user_scope))
+    keep = _colliding_dependency_keep(
+        Path(project_root), Path(package_info.install_path), marker, name, target, user_scope
+    )
+    return owner if keep is None else replace(owner, root_keep=keep)
+
+
+def _colliding_dependency_keep(project_root: Path, source_root: Path, marker, name, target, user):
+    """Keep the entries the local dependency sharing the root's *marker* ships (collision)."""
+    from apm_cli.core.scope import get_apm_home
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+
+    if not marker.startswith("_local/"):
+        return None
+    modules = [project_root / "apm_modules"] + ([get_apm_home() / "apm_modules"] if user else [])
+    dependency = next((m / marker for m in modules if (m / marker).is_dir()), None)
+    config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+    if dependency is None or config is None:
+        return None
+    dependency_ships, root_ships = _shipped_commands(dependency), _shipped_commands(source_root)
+    if dependency_ships is None or root_ships is None:
+        return None
+    scripts = project_root / (hook_scripts_parent(config.target_key, target.root_dir) + name)
+    base = os.path.realpath(scripts)
+
+    def ships_file(root: Path, rel: str) -> bool:
+        return any((root / sub / rel).is_file() for sub in (".apm/hooks", "hooks", "."))
+
+    def dependency_command(command: str) -> bool:
+        paths = _script_paths(command, project_root)
+        if paths is None:
+            return False
+        if not paths:
+            return command in dependency_ships and command not in root_ships
+        rels = [os.path.relpath(path, base) for path in paths]
+        return all(
+            not rel.startswith("..")
+            and ships_file(dependency, rel)
+            and not ships_file(source_root, rel)
+            for rel in rels
+        )
+
+    def keep(entry: object) -> bool:
+        if not isinstance(entry, dict) or entry.get("_apm_source") != marker:
+            return False
+        commands = list(_entry_commands(entry))
+        return bool(commands) and all(map(dependency_command, commands))
+
+    return keep

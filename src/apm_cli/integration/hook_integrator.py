@@ -96,9 +96,10 @@ from apm_cli.integration.hook_ownership import require_hook_event_lists as _hook
 from apm_cli.integration.hook_shared_scope import (
     NO_SHARED_OWNER,
     drop_other_scope_files,
-    other_scope_owner,
+    merge_owner,
     report_unverified_entries,
     retirement_keep,
+    unreadable_root,
     wipe_owner,
 )
 from apm_cli.integration.hook_source_selection import (
@@ -1233,7 +1234,7 @@ class HookIntegrator(BaseIntegrator):
             source_plan=source_plan,
         )
         hook_files = hook_sources.descriptors_for(config.target_key)
-        if not hook_files:  # An earlier release's entries must not outlive it (#5541).
+        if unreadable_root(self, package_info, project_root) or not hook_files:  # #5541, R138
             return retire_unshipped_hooks(self, package_info, project_root, target, diagnostics)
         if config.target_key == "claude":  # write-boundary re-check, as for Cursor
             require_claude_native_events(
@@ -1278,9 +1279,8 @@ class HookIntegrator(BaseIntegrator):
 
         # Read existing JSON config
         json_path = target_dir / config.config_filename
-        # The other scope sharing this config keeps its own renderings (#5595).
-        shared = other_scope_owner(target, json_path, user_scope=user_scope) if target else None
-        keeps = (shared or NO_SHARED_OWNER).keeps
+        shared = merge_owner(self, package_info, target, json_path, project_root, user_scope)
+        keeps = shared.keeps  # the other scope's and a same-marker neighbour's (#5595, #5671)
         config_file = merge_config_target(json_path, user_scope=user_scope)
         json_config = read_merged_hook_config(config_file, project_root, user_scope=user_scope)
 
