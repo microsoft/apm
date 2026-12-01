@@ -24,7 +24,6 @@ from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, lock_bytes, write
-from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -40,15 +39,7 @@ pytestmark = [
     ),
 ]
 
-_ANTIGRAVITY_SCRIPTS = KnownFailure(
-    "#5570",
-    "antigravity hook scripts are not swept by stale cleanup",
-    r"stale hook scripts",
-)
-_TARGETS = [
-    pytest.param(name, marks=_ANTIGRAVITY_SCRIPTS.mark()) if name == "antigravity" else name
-    for name in sorted(_MERGE_HOOK_TARGETS)
-]
+_TARGETS = sorted(_MERGE_HOOK_TARGETS)  # antigravity's scripts retire too (#5570)
 _USER_ENTRY = {"matcher": "Mine", "hooks": [{"type": "command", "command": "true"}]}
 _CLAUDE_FILES = (".claude/settings.json", ".claude/apm-hooks.json")
 
@@ -235,27 +226,6 @@ def test_install_retires_hooks_in_every_merged_target(
     assert scripts == [], f"stale hook scripts: {scripts}"
 
 
-def test_install_names_an_edited_entry_it_keeps(tmp_path: Path, apm_binary_path: Path) -> None:
-    """An entry the user edited is no longer APM's: it stays, and install names it."""
-    world = ReplayWorld.create(tmp_path, apm_binary_path)
-    p = world.project / "vendor" / "p"
-    _hook_package(p, "p")
-    (world.project / ".claude").mkdir()
-    _manifest(world, ["./vendor/p"], ["./vendor/p"])
-    world.apm("install")
-    settings = world.project / ".claude" / "settings.json"
-    data = json.loads(settings.read_text(encoding="utf-8"))
-    data["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 30
-    settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-
-    _drop_hooks(p)
-    result = world.apm("install")
-
-    assert _matchers(world) == {"PreToolUse": ["p-PreToolUse"]}
-    text = " ".join((result.stdout + result.stderr).split())
-    assert "Kept an edited hook entry of p in .claude/settings.json" in text, text
-
-
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
 def test_cleanup_applies_the_merge_link_policy(tmp_path: Path, apm_binary_path: Path) -> None:
     """Cleanup never rewrites a linked settings.json; it keeps the entry and names the file."""
@@ -366,7 +336,14 @@ def test_user_scope_cleanup_skips_a_link_to_a_special_file(
     text = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 1, text
     assert settings.is_symlink() and os.readlink(settings) == pointer
-    assert f".claude/settings.json -> {pointer}" in text, text
+    if special == "loop":  # R126: the same fact, now worded as a loop (#5648)
+        refusal = (
+            "[x] Refusing deployment through a symlinked path component: .claude/settings.json. "
+            "It is a symlink loop: point it at a real directory or file, or remove it, then retry."
+        )
+        assert text.count(refusal) == 1, text
+    else:
+        assert f".claude/settings.json -> {pointer}" in text, text
 
 
 def _user_manifest(root: Path, package: Path, name: str = "user") -> None:

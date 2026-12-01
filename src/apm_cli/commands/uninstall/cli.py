@@ -599,11 +599,17 @@ def _preflight_uninstall_writes(
     if dry_run:
         return (None, False)
     _refuse_unvalidated_paths(lockfile, removed_keys, deploy_root, scope, logger, kept_paths)
-    from ...integration.hook_shared_scope import refuse_unreadable_shared_lockfile
+    from ...integration.hook_shared_scope import (
+        refuse_special_merged_hook_configs,
+        refuse_unreadable_shared_lockfile,
+    )
+    from .recorded_targets import cleanup_target_names
 
-    if refuse_unreadable_shared_lockfile(
-        deploy_root, logger, user_scope=scope is InstallScope.USER
-    ):
+    user_scope = scope is InstallScope.USER
+    names = cleanup_target_names(deploy_root, manifest_path, lockfile, user_scope=user_scope)
+    if refuse_special_merged_hook_configs(
+        deploy_root, logger, user_scope=user_scope, targets=names
+    ) or refuse_unreadable_shared_lockfile(deploy_root, logger, user_scope=user_scope):
         sys.exit(1)
     if not surviving_deps:
         return (None, False)

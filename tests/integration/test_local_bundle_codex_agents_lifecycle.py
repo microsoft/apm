@@ -191,15 +191,17 @@ def _symlinked_user_agents(tmp_path: Path, apm_binary_path: Path, kind: str):
 def test_codex_bundle_agent_through_a_user_agents_link_loop_is_refused(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """A looping ~/.codex/agents fails the install with the standard refusal (#5287)."""
+    """A looping ~/.codex/agents fails the install with the standard refusal (#5287),
+    worded as a loop (#5648)."""
     world, install, outside = _symlinked_user_agents(tmp_path, apm_binary_path, "loop")
 
     text = _output(world.apm(world.root, *install, expect=1))
 
-    assert (
+    refusal = (
         "Refusing deployment through a symlinked path component: .codex/agents. "
-        "Replace the symlink with a regular directory or remove it, then retry."
-    ) in text, text
+        "It is a symlink loop: point it at a real directory or file, or remove it, then retry."
+    )
+    assert text.count(refusal) == 1, text  # R126: the one owner's loop wording (#5648)
     assert "Symlink loop" not in text, text
     assert not any(outside.iterdir())
     assert not (world.isolated.config_root / "apm.lock.yaml").exists()

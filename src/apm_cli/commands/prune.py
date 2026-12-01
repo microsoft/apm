@@ -83,6 +83,55 @@ def _orphan_decision(
     )
 
 
+def _retire_on_dropped_targets(hook_stats: dict, apm_package, project_root: Path, logger) -> dict:
+    """Retire the pruned packages' proven entries on targets dropped from targets: (R149).
+
+    An unproven entry left there is named once (R161a).
+    """
+    from ..core.invocation_memo import invocation_memo
+    from ..integration._hook_dropped_targets import retire_removed_on_dropped_targets
+    from ..integration.targets import resolve_targets
+
+    explicit = list(apm_package.canonical_targets) or None
+    targets = resolve_targets(project_root, user_scope=False, explicit_target=explicit)
+    markers = frozenset(invocation_memo("hook_retiring_markers") or ())
+    return retire_removed_on_dropped_targets(
+        hook_stats, project_root, None, targets, user_scope=False, markers=markers, logger=logger
+    )
+
+
+def _kept_hook_files(hook_stats: dict, project_root: Path, hook_errors: int) -> str:
+    """One kept line naming each hook config or sidecar prune could not reconcile (R133)."""
+    from ..core.remediation import kept_file_message
+
+    root = project_root.resolve().as_posix().rstrip("/") + "/"
+    shown = sorted(
+        {
+            path[len(root) :] if path.startswith(root) else path
+            for path in (Path(p).resolve().as_posix() for p in hook_stats.get("failed_paths", []))
+        }
+    )
+    subject = ", ".join(shown) or f"hook entries of {hook_errors} pruned dependency(ies)"
+    reason = "it could not be read or rewritten safely, so its hook entries stay"
+    return kept_file_message(subject, reason, HOOK_CONFIG_STALE)
+
+
+def _drop_pruned_rows(lockfile: LockFile, pruned_keys, project_root: Path) -> None:
+    """Drop the pruned rows, noting their hook markers first (#5595).
+
+    Hook reconciliation runs after the lock commit; a config shared with the
+    other install scope still tells this scope's retired entries apart.
+    """
+    from ..integration.hook_shared_scope import note_retiring_dependencies
+
+    note_retiring_dependencies(
+        [lockfile.dependencies[key] for key in pruned_keys if key in lockfile.dependencies],
+        project_root,
+    )
+    for dep_key in pruned_keys:
+        lockfile.dependencies.pop(dep_key, None)
+
+
 def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger) -> bool:
     """Refuse before any change when a merged hook config prune would rewrite is linked (#5587).
 
@@ -558,8 +607,7 @@ def prune(ctx, dry_run):
                         "manually if it is no longer needed."
                     )
 
-            for dep_key in pruned_keys:
-                lockfile.dependencies.pop(dep_key, None)
+            _drop_pruned_rows(lockfile, pruned_keys, project_root)
             _reparent_survivors(lockfile, decision)
             lockfile.retire_local_staging([*removed_packages, *absent_staging])
             DeploymentLedgerCodec.apply_to_lockfile(reconciled.ledger, lockfile)
@@ -620,13 +668,12 @@ def prune(ctx, dry_run):
                 hook_stats = HookIntegrator().reconcile_after_removal(
                     apm_package, project_root, lockfile=lockfile
                 )
+                hook_stats = _retire_on_dropped_targets(
+                    hook_stats, apm_package, project_root, logger
+                )
                 hook_errors = hook_stats.get("errors", 0)
                 if hook_errors:
-                    logger.warning(
-                        f"Hook reconciliation incomplete for {hook_errors} "
-                        "dependency(ies) -- some hook entries may be stale. "
-                        f"{HOOK_CONFIG_STALE.sentence()}"
-                    )
+                    logger.warning(_kept_hook_files(hook_stats, project_root, hook_errors))
                 elif hook_stats.get("merged_hooks_changed"):
                     logger.progress("Reconciled merged hook ownership for pruned package(s)")
             except Exception as e:

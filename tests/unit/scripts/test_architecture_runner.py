@@ -613,6 +613,7 @@ contracts-tooling-dependency-identity
 contracts-tooling-frontmatter-yaml
 contracts-tooling-generation-footer
 contracts-tooling-governance-evidence
+contracts-tooling-kept-note-owner
 contracts-tooling-lifecycle-script-gate
 contracts-tooling-lifecycle-policy-errors
 contracts-tooling-linter-cache-content-key
@@ -622,6 +623,7 @@ contracts-tooling-local-path-anchor
 contracts-tooling-lockfile-generator-gate
 contracts-tooling-lockfile-generator-stamp
 contracts-tooling-lockfile-read
+contracts-tooling-lockfile-regular-read
 contracts-tooling-lockfile-symlink-write-guard
 contracts-tooling-lockfile-timestamp
 contracts-tooling-lockfile-timestamp-constructor
@@ -704,6 +706,7 @@ install-deployment-lifecycle-serialization
 install-deployment-lifecycle-serialization-closed-world
 install-deployment-mcp-admission
 install-deployment-mcp-native-comparison
+install-deployment-user-config-parse-routing
 install-deployment-mcp-ownership-migration
 install-deployment-mcp-registry-resolution
 install-deployment-orphan-selection
@@ -721,6 +724,7 @@ install-deployment-primitive-classification
 install-deployment-prospective-dry-run-plan
 install-deployment-install-entry-routing
 install-deployment-install-commit-order
+install-deployment-install-transactional-pipeline
 install-deployment-deploy-write-seam
 install-deployment-provenance-state
 install-deployment-ref-recheck-ownership

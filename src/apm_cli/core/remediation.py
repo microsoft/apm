@@ -118,6 +118,11 @@ def kept_note(subject: str, reason: str, next_step: str | None = None) -> str:
     return f"{text} {next_step}" if next_step else text
 
 
+def would_keep_note(subject: str, reason: str, next_step: str) -> str:
+    """Render a dry run's predicted keep: ``Would keep <subject>: <reason>. <next step>``."""
+    return f"Would keep {subject}: {reason}. {next_step}"
+
+
 def kept_file_message(
     path: str, reason: str, remedy: Remediation, *alternatives: Remediation
 ) -> str:
@@ -293,11 +298,29 @@ HOOK_EVENT_MALFORMED = _entry(
     "merge the package's hooks into it",
     before="fix or remove the event",
 )
+HOOK_CONFIG_NOT_REGULAR = _entry(
+    "hook-config-not-regular",
+    "apm install",
+    "merge the package's hooks into it",
+    before="replace it with a regular file or remove it",
+)
 HOOK_PATH_ESCAPES_PACKAGE = _entry(
     "hook-path-escapes-package",
     "apm install",
     "redeploy the hook",
     before="keep the path inside the package",
+)
+HOOK_SCRIPT_UNVERIFIABLE = _entry(
+    "hook-script-unverifiable",
+    "apm install",
+    "redeploy the hook",
+    before="write the script path plainly",
+)
+HOOK_SCRIPT_SHELL_EXPANSION = _entry(
+    "hook-script-shell-expansion",
+    "apm install",
+    "redeploy the hook",
+    before="rename the script without '$' or backticks",
 )
 CODEX_AGENT_CLAUDE_MODEL = _entry(
     "codex-agent-claude-model",

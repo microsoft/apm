@@ -44,7 +44,7 @@
     {
       "id": "neutral-hook-contract",
       "decision": "Neutral hook source grammar, per-target native shape, shared-config APM-owned drift projection, ownership-sidecar comparison, and local-bundle hook ownership markers",
-      "owner": "hook_contract.py (HOOK_COMMAND_KEYS, parse_hook_source, _entries_to_ir), per-target renderers, hook_ownership.py (project_apm_owned_hook_entries, canonicalize_hook_sidecar, local_bundle_hook_source_marker); which entries of a merged config two install scopes share belong to the other scope is integration/hook_shared_scope.py (other_scope_owner, #5595); local bundle hooks register through HookIntegrator via install/local_bundle_hooks.py; Copilot hook file names come from integration/copilot_hook_paths.py (copilot_hook_target)",
+      "owner": "hook_contract.py (HOOK_COMMAND_KEYS, parse_hook_source, _entries_to_ir), per-target renderers, hook_ownership.py (project_apm_owned_hook_entries, canonicalize_hook_sidecar, local_bundle_hook_source_marker); which entries of a merged config two install scopes share belong to the other scope is integration/hook_shared_scope.py (other_scope_owner, #5595); local bundle hooks register through HookIntegrator via install/local_bundle_hooks.py; Copilot hook file names come from integration/copilot_hook_paths.py (copilot_hook_target); whether an install or update merge adopts an exact unrecorded twin (R135) is integration/hook_merge_keeps.py (name_merge_kept_entries; an edited entry a merge keeps, merge_edited_keeps), which names what it keeps only through hook_ownership.unrecorded_entry_notices",
       "selectors": [
         "src/apm_cli/hook_contract.py",
         "src/apm_cli/integration/hook_ir.py",
@@ -53,17 +53,21 @@
         "src/apm_cli/integration/hook_integrator.py",
         "src/apm_cli/integration/copilot_hook_paths.py",
         "src/apm_cli/integration/hook_ownership.py",
+        "src/apm_cli/integration/hook_merge_keeps.py",
+        "src/apm_cli/integration/hook_config_io.py",
         "src/apm_cli/integration/hook_shared_scope.py",
+        "src/apm_cli/integration/hook_config_ownership.py",
         "src/apm_cli/install/local_bundle_hooks.py"
       ],
-      "guards": ["hooks-integrations-neutral-hook-contract"]
+      "guards": ["contracts-tooling-hook-target-regular-read", "hooks-integrations-neutral-hook-contract"]
     },
     {
       "id": "plugin-root-hook-command-vocabulary",
-      "decision": "Plugin-root hook command vocabulary, parsing and contained source resolution",
+      "decision": "Plugin-root hook command vocabulary, parsing and contained source resolution, and which script a hook command runs (hook_script_operands.py)",
       "owner": "integration/hook_command_paths.py; integration/hook_source_selection.py (resolve_plugin_root_hook_script)",
       "selectors": [
         "src/apm_cli/integration/hook_command_paths.py",
+        "src/apm_cli/integration/hook_script_operands.py",
         "src/apm_cli/integration/hook_source_selection.py",
         "src/apm_cli/bundle/plugin_hooks.py"
       ],

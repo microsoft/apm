@@ -90,4 +90,11 @@ def test_shared_hook_config_drift_gets_local_edit_advice_only_for_user_edits(ret
             assert advice not in text
         assert "Run 'apm install' to re-sync deployed files with the lockfile." in text
     else:
-        assert "1 local edit(s) to managed files" in text
+        # R191b/c: a merged hook config gets the entry-level remedy, never an export
+        # hint or a whole-file move (the file holds other entries).
+        for advice in ("local edit", "export-patch", "Move the edited files aside"):
+            assert advice not in text
+        assert (
+            "  [i] Remove or restore the entry edited in .claude/settings.json yourself; "
+            "keep the file. Then run 'apm install' to restore a removed entry.\n"
+        ) in text + "\n"

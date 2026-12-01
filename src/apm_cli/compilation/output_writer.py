@@ -95,10 +95,15 @@ def refuse_unsafe_output(path: Path, base_dir: Path, *, managed: bool) -> None:
         # Named as spelled: a link's own name, never the file it points to.
         parent = portable_relpath(path.parent, base_dir)
         shown = printable_ascii_text(path.name if parent == "." else f"{parent}/{path.name}")
-        raise CompiledOutputSpecialFileError(
-            f"Refusing to compile: {shown} is not a regular file "
-            "(a FIFO, socket, device or directory), so it was not read."
-        )
+        raise CompiledOutputSpecialFileError(special_file_refusal(shown))
+
+
+def special_file_refusal(shown: str) -> str:
+    """The refusal every compiled output path that is not a regular file shows (#5187)."""
+    return (
+        f"Refusing to compile: {shown} is not a regular file "
+        "(a FIFO, socket, device or directory), so it was not read."
+    )
 
 
 def output_error_message(action: str, path: Path, exc: Exception) -> str:
@@ -179,9 +184,11 @@ class CompiledOutputWriter:
         mapping selects that behavior per output while preserving a single
         validate-then-write batch.
         """
-        if self._base_dir is not None:
-            for path in outputs:
+        for path in outputs:
+            if self._base_dir is not None:
                 _reject_linked_parent(self._base_dir, path)
+            # A FIFO, socket, device or directory is never replaced (#5627).
+            refuse_unsafe_output(path, self._base_dir or path.parent, managed=False)
         prepared, verdict = self.prepare(outputs)
         for path, final in prepared.items():
             if self._base_dir is not None:

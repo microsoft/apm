@@ -226,7 +226,7 @@ def test_update_on_receipt_less_clone_removes_only_locked_render_bytes(
     assert (clone / _FORGED).read_bytes() == user_bytes
     assert f"Kept {_FORGED}: {_NO_EVIDENCE}" in output, output
     assert output.count(f"Kept {_FORGED}:") == 1, output
-    assert f"Kept user-edited file {_EDITED}" in output, output
+    assert output.count(f"Kept {_EDITED}: edited since APM deployed it.") == 1, output
 
 
 def test_install_orphan_cleanup_on_receipt_less_clone(
@@ -523,3 +523,45 @@ def test_render_evidence_is_per_package(
     assert deployed.is_file()
     # The render failure is flushed before uninstall stops.
     assert "Could not render the locked version of" in output, output
+
+
+def test_root_apm_edited_stale_file_is_named_once(tmp_path: Path, apm_binary_path: Path) -> None:
+    """R143: a local .apm/ file whose source is gone but that the user edited is kept,
+    named exactly once, with a non-destructive next step first (no second logger line)."""
+    environment = IsolatedApmEnvironment.create(
+        tmp_path / "lifecycle", base_env=dict(os.environ)
+    ).subprocess_env()
+    project = tmp_path / "project"
+    (project / ".apm" / "instructions").mkdir(parents=True)
+    (project / ".claude" / "rules").mkdir(parents=True)
+    (project / "apm.yml").write_text("name: local-only\nversion: 1.0.0\n", encoding="utf-8")
+    source = project / ".apm" / "instructions" / "local-rules.instructions.md"
+    source.write_text("---\napplyTo: '**/*.md'\n---\n# Local Rules\n", encoding="utf-8")
+
+    def install() -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [str(apm_binary_path), "install"],
+            cwd=project,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+    first = install()
+    assert first.returncode == 0, first.stdout + first.stderr
+    deployed = project / ".claude" / "rules" / "local-rules.md"
+    deployed.write_text(deployed.read_text(encoding="utf-8") + "\nmine\n", encoding="utf-8")
+    edited = deployed.read_bytes()
+    source.unlink()
+
+    result = install()
+
+    combined = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, combined
+    assert deployed.read_bytes() == edited
+    assert combined.count(".claude/rules/local-rules.md") == 1, combined
+    assert (
+        "Kept .claude/rules/local-rules.md: edited since APM deployed it. "
+        "Move it aside or restore it, or delete it if you no longer need it."
+    ) in combined, combined

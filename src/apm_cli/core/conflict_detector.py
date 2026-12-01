@@ -118,7 +118,8 @@ class MCPConflictDetector:
         Returns:
             Dictionary of existing server configurations keyed by server name.
         """
-        existing_config = self.adapter.get_current_config()
+        # None: the adapter refused an unparseable config and already named it (#5596).
+        existing_config = self.adapter.get_current_config() or {}
         key = self.adapter.mcp_servers_key
         if not key:
             return {}

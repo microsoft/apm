@@ -238,6 +238,25 @@ def scope_manifest_path(project_root: Path, *, user_scope: bool) -> Path:
     return manifest_file(manifest_root(project_root, user_scope=user_scope))
 
 
+def home_project_owns_root_local(scope: object) -> bool:
+    """Whether a user-scope command must leave ``~/.apm/`` primitives to a HOME project (#5646).
+
+    User scope reads its root-local primitives from ``$HOME/.apm/``. When HOME
+    is also a project root (``~/apm.yml`` beside it, distinct from the user
+    manifest), that directory is the project's ``.apm/``: its content belongs
+    to project scope only, so ``-g`` neither duplicates nor replaces it.
+    """
+    if not is_user_scope(scope):
+        return False
+    home = Path.home()
+    try:
+        if get_apm_home().resolve() == home.resolve():
+            return False  # ~/apm.yml is the user manifest itself
+        return manifest_file(home).is_file()
+    except (OSError, ValueError):
+        return False
+
+
 def is_user_scope_root(root: Path) -> bool:
     """Return whether *root* is the user-scope manifest directory (``$APM_HOME``).
 
