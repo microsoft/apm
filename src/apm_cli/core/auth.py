@@ -832,18 +832,20 @@ class AuthResolver:
             unauth_first and host_info.kind == "github" and not lazy_public_github
         )
         attempt_unauthenticated = unauth_first and not github_auth_first_opted_out
+        # Opted-out github.com and GitLab keep the path-scoped credential lookup
+        # the anonymous-first retry uses, so credential.useHttpPath helpers
+        # (e.g. GCM multi-account) still select the per-repository account.
+        resolve_path = (
+            path
+            if lazy_public_github or github_auth_first_opted_out or host_info.kind == "gitlab"
+            else None
+        )
         auth_ctx: AuthContext | None = None
-        if not lazy_public_github:
-            # Opted-out github.com keeps the path-scoped credential lookup the
-            # anonymous-first retry uses, so credential.useHttpPath helpers
-            # (e.g. GCM multi-account) still select the per-repository account.
-            auth_ctx = self.resolve(
-                host,
-                org,
-                port=port,
-                host_type=host_type,
-                path=(path if host_info.kind == "gitlab" or github_auth_first_opted_out else None),
-            )
+        if not lazy_public_github and not attempt_unauthenticated:
+            # Only an attempt that carries a credential first resolves one up
+            # front; an anonymous-first attempt resolves nothing until the same
+            # origin challenges it (#5672).
+            auth_ctx = self.resolve(host, org, port=port, host_type=host_type, path=resolve_path)
             host_info = auth_ctx.host_info
         if lazy_public_github:
             unauth_env = self.build_public_github_anonymous_git_env(base_env=base_env)
@@ -862,11 +864,7 @@ class AuthResolver:
             nonlocal auth_ctx
             if auth_ctx is None:
                 auth_ctx = self.resolve(
-                    host,
-                    org,
-                    port=port,
-                    host_type=host_type,
-                    path=path if lazy_public_github else None,
+                    host, org, port=port, host_type=host_type, path=resolve_path
                 )
             return auth_ctx
 
