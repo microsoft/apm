@@ -154,6 +154,10 @@ class SourceBin(StepRunner):
             self.root_files = self._root_files()
             assert not self.root_files, f"withheld install deployed {sorted(self.root_files)}"
             assert not self._declarations(), f"withheld install declared {self._declarations()}"
+            # I7: the parking is named once, never silent.
+            output = f"{step.result.stdout}\n{step.result.stderr}".splitlines()
+            parked = [ln for ln in output if ln.lstrip().startswith("[!]") and PLUGIN in ln]
+            assert len(parked) == 1, f"want one [!] line naming the parked plugin: {output}"
             return
         if op == "install":
             self.root_files = self._root_files()

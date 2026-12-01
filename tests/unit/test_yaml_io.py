@@ -244,6 +244,52 @@ class TestLoadYamlRoundtrip:
         assert b"\r" not in raw
         assert b"# note\n" in raw
 
+    def test_a_kill_mid_rewrite_leaves_the_manifest_byte_identical(self, tmp_path, monkeypatch):
+        """#5699 (RT-HK row iv): a process killed while apm.yml is rewritten (an
+        uninstall dropping a dependency and its approval) never leaves it torn."""
+        import os
+        import pathlib
+
+        p = tmp_path / "apm.yml"
+        p.write_text("# keep\nname: demo\ndependencies:\n  apm: [a, b]\n", encoding="utf-8")
+        before = p.read_bytes()
+        data = load_yaml_roundtrip(p)
+        data["dependencies"]["apm"] = ["a"]
+
+        def torn_write(self, text, *args, **kwargs):  # truncate, half the bytes, killed
+            with open(self, "w", encoding="utf-8", newline="") as handle:
+                handle.write(text[: len(text) // 2])
+            raise SystemExit(137)
+
+        def killed_publish(source, destination):  # the rename never happens
+            raise SystemExit(137)
+
+        monkeypatch.setattr(pathlib.Path, "write_text", torn_write)
+        monkeypatch.setattr(os, "replace", killed_publish)
+        with pytest.raises(SystemExit):
+            dump_yaml_roundtrip(data, p)
+
+        assert p.read_bytes() == before
+        assert sorted(child.name for child in tmp_path.iterdir()) == ["apm.yml"]
+
+    def test_a_linked_manifest_is_rewritten_at_its_referent(self, tmp_path):
+        """The atomic rewrite keeps a linked apm.yml a link (#5699)."""
+        real = tmp_path / "dotfiles" / "apm.yml"
+        real.parent.mkdir()
+        real.write_text("name: demo\n", encoding="utf-8")
+        link = tmp_path / "apm.yml"
+        try:
+            link.symlink_to(real)
+        except OSError:
+            pytest.skip("symlinks are not available")
+        data = load_yaml_roundtrip(link)
+        data["version"] = "1.0.0"
+
+        dump_yaml_roundtrip(data, link)
+
+        assert link.is_symlink()
+        assert real.read_text(encoding="utf-8") == "name: demo\nversion: 1.0.0\n"
+
     def test_alias_expansion_bomb_fails_closed(self, tmp_path):
         """The round-trip path keeps the bounded-loader expansion guard."""
         p = tmp_path / "apm.yml"
