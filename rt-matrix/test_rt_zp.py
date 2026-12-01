@@ -309,6 +309,7 @@ def test_ZP_T1_codex_dropped_from_targets_linked_withdrawn(tmp_path):
         digests_equal=after == before, changed=_changed(before, after))
     assert "Traceback" not in text, out(cp)
     assert cp.returncode == 1, out(cp)
+    assert "permission" not in text.lower(), "T1 refused through the re-check failure, not the link refusal: " + text
     assert text.count(refuse) == 1 and text.count("Prune stopped") == 1, text
     assert after == before, [k for k in set(before) | set(after) if before.get(k) != after.get(k)]
 
