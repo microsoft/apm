@@ -179,19 +179,34 @@ def _covered(path: str, claims: tuple[frozenset[str], frozenset[str]]) -> bool:
     return any("/".join(parts[:depth]) + "/" in dirs for depth in range(1, len(parts)))
 
 
+def _lock_identity(lock_root: Path):
+    """``(resolved lock path, stat signature)``; the signature is ``None`` when absent."""
+    from apm_cli.deps.lockfile import resolve_lockfile_path_for_read
+
+    path = os.path.realpath(resolve_lockfile_path_for_read(lock_root, read_only=True))
+    try:
+        info = os.stat(path)
+    except OSError:
+        return path, None
+    return path, (info.st_ino, info.st_size, info.st_mtime_ns)
+
+
 def _other_scope_claims(lock_root: Path):
     """The other scope's claim index (files, directory prefixes); ``None`` when no lockfile.
 
     Built once per invocation (#5622 perf): every package's stale cleanup in a
-    bulk install asks it, and this command never writes the other scope's lock.
-    ``_UNREADABLE`` when its lockfile cannot be read (callers fail closed).
+    bulk install asks it. Keyed by the resolved lock path and revalidated by
+    one ``stat``, so a symlinked HOME never aliases and a lock rewritten during
+    the command is read again. ``_UNREADABLE`` when it cannot be read (callers
+    fail closed).
     """
     from apm_cli.core.invocation_memo import invocation_memo
 
     memo = invocation_memo("hook-shared-scope-claims")
-    key = os.fspath(lock_root)
-    if memo is not None and key in memo:
-        return memo[key]
+    key, signature = _lock_identity(lock_root)
+    cached = memo.get(key) if memo is not None else None
+    if cached is not None and cached[0] == signature:
+        return cached[1]
     try:
         _path, lockfile = _read_other_lockfile(lock_root)
     except Exception:
@@ -205,7 +220,7 @@ def _other_scope_claims(lock_root: Path):
             dirs = frozenset(path for path in paths if path.endswith("/"))
             index = (frozenset(paths) - dirs, dirs)
     if memo is not None:
-        memo[key] = index
+        memo[key] = (signature, index)
     return index
 
 

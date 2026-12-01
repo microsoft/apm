@@ -63,15 +63,8 @@ def test_claims_cover_exact_files_and_directory_descendants_only(shared_home: Pa
 def test_many_packages_read_the_other_lock_once(
     shared_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    reads: list[Path] = []
-    real_read = LockFile.read.__func__
-
-    def counting(cls, path, *args, **kwargs):
-        reads.append(Path(path))
-        return real_read(cls, path, *args, **kwargs)
-
     # Counted at the lockfile I/O seam; the claim index itself runs unpatched.
-    monkeypatch.setattr(LockFile, "read", classmethod(counting))
+    reads = _counting_reads(monkeypatch)
     with invocation_scope():
         for _ in range(25):
             hook_shared_scope.drop_other_scope_files(_MANAGED, shared_home, user_scope=False)
@@ -79,11 +72,60 @@ def test_many_packages_read_the_other_lock_once(
     assert len(reads) == 1, reads
 
 
-def test_an_unreadable_other_lock_keeps_every_file(shared_home: Path) -> None:
-    (shared_home / ".apm" / "apm.lock.yaml").write_text("version: [broken\n", encoding="utf-8")
+def _counting_reads(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    reads: list[Path] = []
+    real_read = LockFile.read.__func__
 
+    def counting(cls, path, *args, **kwargs):
+        reads.append(Path(path))
+        return real_read(cls, path, *args, **kwargs)
+
+    monkeypatch.setattr(LockFile, "read", classmethod(counting))
+    return reads
+
+
+def test_a_linked_apm_home_shares_one_cached_index(
+    shared_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The memo is keyed by the resolved lock path: a link to APM_HOME never aliases."""
+    link = tmp_path / "apm-home-link"
+    link.symlink_to(shared_home / ".apm", target_is_directory=True)
+    reads = _counting_reads(monkeypatch)
     with invocation_scope():
         first = hook_shared_scope.drop_other_scope_files(_MANAGED, shared_home, user_scope=False)
-        again = hook_shared_scope.drop_other_scope_files(_MANAGED, shared_home, user_scope=False)
+        monkeypatch.setenv("APM_HOME", str(link))
+        second = hook_shared_scope.drop_other_scope_files(_MANAGED, shared_home, user_scope=False)
 
-    assert first == again == set()
+    assert first == second
+    assert len(reads) == 1, reads
+
+
+def test_a_lock_rewritten_mid_command_is_read_again(
+    shared_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rewrite of the other scope's lock during the command invalidates the cached index."""
+    reads = _counting_reads(monkeypatch)
+    with invocation_scope():
+        before = hook_shared_scope.drop_other_scope_files(_MANAGED, shared_home, user_scope=False)
+        (shared_home / ".apm" / "apm.lock.yaml").write_text(
+            _LOCK + "      - .claude/hooks/mine/scripts/run.sh\n", encoding="utf-8"
+        )
+        after = hook_shared_scope.drop_other_scope_files(_MANAGED, shared_home, user_scope=False)
+
+    assert ".claude/hooks/mine/scripts/run.sh" in before
+    assert ".claude/hooks/mine/scripts/run.sh" not in after
+    assert len(reads) == 2, reads
+
+
+def test_an_unreadable_other_lock_keeps_every_package_file(shared_home: Path) -> None:
+    """Fail closed for every package of the run, not only the first (cached verdict)."""
+    (shared_home / ".apm" / "apm.lock.yaml").write_text("version: [broken\n", encoding="utf-8")
+    packages = [{f".claude/hooks/p{i}/scripts/run.sh", f".claude/skills/p{i}/"} for i in range(3)]
+
+    with invocation_scope():
+        left = [
+            hook_shared_scope.drop_other_scope_files(files, shared_home, user_scope=False)
+            for files in packages
+        ]
+
+    assert left == [set(), set(), set()]
