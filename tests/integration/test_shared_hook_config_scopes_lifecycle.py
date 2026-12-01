@@ -1627,7 +1627,8 @@ def test_an_edited_entry_in_a_shared_config_names_an_entry_level_remedy(
     named = [s for s in segments if s.startswith("[!]") and ".codex/hooks.json" in s]
     assert len(named) == 1, text
     # The owner's entry-level step (R143a), whatever the entry's marker spelling.
-    head, tail = shared_entry_next_step("\0", ".codex/hooks.json").split("\0")
+    # A printable sentinel: the owner sanitizes control characters (printable_ascii_text).
+    head, tail = shared_entry_next_step("@ENTRY@", ".codex/hooks.json").split("@ENTRY@")
     assert head in named[0] and " ".join(tail.split()) in named[0], named[0]
     assert KEPT_FILE_NEXT_STEP not in named[0], named[0]
     if op == "install-drop":
