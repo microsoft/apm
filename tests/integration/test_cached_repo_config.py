@@ -415,6 +415,32 @@ def test_an_untrusted_checkout_is_evicted_only_under_its_shard_lock(tmp_path: Pa
     assert "fsmonitor" not in (rebuilt / ".git" / "config").read_text(encoding="utf-8")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_a_linked_sha_dir_leaving_the_cache_is_refused_before_any_eviction(
+    tmp_path: Path,
+) -> None:
+    """#5622 review: a SHA directory linked outside the cache is refused before the
+    obstruction preflight locks or evicts, so a same-named file there and its directory
+    stay byte-identical and no lock file is created outside the cache."""
+    import shutil
+
+    from apm_cli.utils.path_security import PathTraversalError
+
+    origin, first, _second = _origin(tmp_path)
+    checkout = GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / checkout.name).write_text("not the cache's\n", encoding="utf-8")
+    before = {p.name: p.read_bytes() for p in outside.iterdir()}
+    shutil.rmtree(checkout.parent)
+    checkout.parent.symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(PathTraversalError):
+        GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
+
+    assert {p.name: p.read_bytes() for p in outside.iterdir()} == before
+
+
 def test_a_refused_config_never_prints_a_credential(
     tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:

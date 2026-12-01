@@ -24,6 +24,7 @@
     "tests/integration/test_uninstall_special_hook_config_lifecycle.py::test_an_unreadable_user_lock_keeps_only_shared_files_and_names_them_once",
     "tests/unit/integration/test_hook_shared_scope_claims.py::test_a_moved_user_root_still_keeps_files_below_its_default",
     "tests/unit/integration/test_hook_shared_scope_claims.py::test_a_retiring_directory_holding_a_claimed_file_is_kept",
+    "tests/unit/integration/test_hook_shared_scope_claims.py::test_a_slashless_directory_spelling_still_meets_the_other_scopes_claim",
     "tests/unit/integration/test_hook_shared_scope_claims.py::test_an_unreadable_other_lock_keeps_every_package_file",
     "tests/unit/integration/test_hook_shared_scope_claims.py::test_an_unreadable_other_lock_keeps_every_path_the_other_scope_can_deploy",
     "tests/unit/integration/test_hook_shared_scope_claims.py::test_every_packages_kept_files_are_named_once_with_one_repair_step",
