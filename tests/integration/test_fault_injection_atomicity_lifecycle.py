@@ -176,6 +176,9 @@ def test_interrupted_fresh_install_rolls_back_manifest_lock_and_staging(
     assert "interrupted" in output.lower(), output
     assert (world.project / "apm.yml").read_bytes() == manifest
     assert world.lockfile_bytes() is None
+    # The pipeline's rollback wrapper removes every skill deployed before the
+    # interrupt (I7): without @transactional_pipeline they would stay (#5645).
+    assert not list(skills_root.glob("*/SKILL.md")), output
     modules = world.project / "apm_modules"
     assert not (modules / ".apm-resolution-staging").exists()
     assert not list(world.project.glob("apm-atomic-*"))

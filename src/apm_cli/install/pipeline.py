@@ -365,7 +365,6 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
             _trace(f"Preflight: {host_display} -- accepted")
 
 
-@transactional_pipeline
 def _refuse_unreadable_shared_scope(scope, logger, *, dry_run: bool) -> None:
     """Refuse before any write when a shared hook config's other scope is unreadable.
 
@@ -384,6 +383,7 @@ def _refuse_unreadable_shared_scope(scope, logger, *, dry_run: bool) -> None:
         raise SystemExit(1)
 
 
+@transactional_pipeline
 def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     apm_package: APMPackage,
     update_refs: bool = False,
