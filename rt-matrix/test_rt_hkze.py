@@ -195,16 +195,17 @@ def test_HKZW_withdrawn_vs_denied(tmp_path, op, sc, tgt, ed, mode):
             assert len(rec["dis"]) >= 1 and sum("Moved hook" in x for x in lines) == 1, f"edited not moved once: {lines}"
 
 
+@pytest.mark.parametrize("var", ["plain", "edited", "foreign"])
 @pytest.mark.parametrize("sc", ["project", "user"])
 @pytest.mark.parametrize("op", ["x", "i", "u", "p"])
-def test_HKZL_linked_parent_dir(tmp_path, op, sc):
+def test_HKZL_linked_parent_dir(tmp_path, op, sc, var):
     """The bundle script's parent dir replaced by a user link to an outside copy; withdraw -> rc 1, one [x]
     'Kept hook script ... a user link replaced ...', no 'Moved hook script', link and outside files unchanged."""
     if op == "p" and sc == "user":
         pytest.skip("N/A")
     w = World(tmp_path, sc, targets=("claude",))
     b, key = _bundle(w)
-    rec = {"zl": "parent", "op": op, "sc": sc}
+    rec = {"zl": "parent", "op": op, "sc": sc, "var": var}
     if not b:
         _z(rec)
         pytest.skip("N/A: no bundle")
@@ -220,6 +221,10 @@ def test_HKZL_linked_parent_dir(tmp_path, op, sc):
     shutil.copytree(script.parent, out)
     shutil.rmtree(script.parent)
     script.parent.symlink_to(out, target_is_directory=True)
+    if var == "edited":
+        (out / script.name).write_bytes((out / script.name).read_bytes() + b"echo ZMARK-EDITED\n")
+    if var == "foreign":
+        w.env["APM_TEST_FOREIGN_OWNED"] = os.pathsep.join(sorted({str(out), os.path.realpath(out)}))
     snap = {p.name: p.read_bytes() for p in out.iterdir()}
     _manifest(w, {})
     r = _op(w, op, b)
@@ -230,6 +235,17 @@ def test_HKZL_linked_parent_dir(tmp_path, op, sc):
                zmark=_zmark_cmds(w), o=r.text[-1500:])
     _z(rec)
     assert not r.hang and "Traceback" not in r.text, r.tail()
-    assert rec["link"] and rec["out_same"], "the link or the outside files changed\n" + r.tail()
+    asides = [p for root in (w.base / ".apm/disabled-hooks", _state(w) / "disabled-hooks") if root.is_dir()
+              for p in root.rglob("*") if p.is_file() and "x.sh" in p.name]
+    rec.update(asides=len(asides), aside_same=[read_bytes(p) == snap.get(script.name) for p in asides][:2])
+    assert rec["link"], "the user's link was replaced\n" + r.tail()
+    if sc == "user" and var == "plain":
+        assert r.rc == 0 and not rec["zmark"], r.tail()  # #5578: unedited script retired through a user-owned link
+        return
+    if sc == "user" and var == "edited":
+        assert rec["asides"] == 1 and rec["aside_same"] == [True] and rec["moved"] == 1, \
+            f"-g edited script behind a user link must be moved aside once: {rec}\n" + r.tail()
+        return
+    assert rec["out_same"], "the outside files changed\n" + r.tail()
     assert r.rc == 1 and len(kept) == 1 and rec["moved"] == 0, f"rc {r.rc} kept {len(kept)} moved {rec['moved']}: {x}"
     assert not any(ln.startswith("Error") for ln in x), "bare click Error line"
