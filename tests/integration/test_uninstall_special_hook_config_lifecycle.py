@@ -235,7 +235,7 @@ def test_an_unreadable_other_scope_lock_never_blocks_a_target_uninstall_does_not
 
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    assert "another scope shares" not in output, output
+    assert "another install scope shares" not in output, output
     manifest = yaml.safe_load((home / "apm.yml").read_text(encoding="utf-8"))
     assert not (manifest.get("dependencies") or {}).get("apm"), manifest
     lock_path = home / "apm.lock.yaml"
