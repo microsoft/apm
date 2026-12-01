@@ -249,8 +249,17 @@ class TestResolveCommitShaForRef:
         # Use a generic-host dep -- generic backend returns None for commits API
         assert resolver.resolve_commit_sha_for_ref(_dep(host="git.example.com"), "main") is None
 
-    def test_best_effort_rate_limit_falls_through_without_retry_wait(self):
-        """The optional commits-API tier must not stall the git fallback."""
+    @pytest.mark.parametrize("listing", ("lists-main", "fails"))
+    def test_best_effort_rate_limit_falls_through_without_retry_wait(self, listing):
+        """The optional commits-API tier must not stall the git fallback.
+
+        A throttle is not "no commit" (D1, #5566): the commit comes from the
+        ref listing, or resolution fails closed. Neither waits on the API.
+        """
+        from apm_cli.deps.github_rate_limit import CommitResolutionThrottledError
+        from apm_cli.models.apm_package import GitReferenceType, RemoteRef
+
+        sha = "deadbeef" + "0" * 32
         downloader = GitHubPackageDownloader()
         dep = _dep(host="github.com", reference="main")
         responses = [
@@ -260,13 +269,20 @@ class TestResolveCommitShaForRef:
                 b"rate limited",
             )
         ]
+        listed = (
+            {"return_value": [RemoteRef("main", GitReferenceType.BRANCH, sha)]}
+            if listing == "lists-main"
+            else {"side_effect": RuntimeError("git ls-remote failed")}
+        )
 
         with (
             _loopback_http_stub(responses) as (server, api_url),
             patch(
                 "apm_cli.deps.host_backends.backend_for",
                 return_value=types.SimpleNamespace(
-                    build_commits_api_url=lambda dep_ref, ref: api_url
+                    build_commits_api_url=lambda dep_ref, ref: api_url,
+                    is_github_family=True,
+                    kind="github",
                 ),
             ),
             patch.object(
@@ -274,12 +290,16 @@ class TestResolveCommitShaForRef:
                 "resolve",
                 return_value=types.SimpleNamespace(token=None),
             ),
+            patch.object(downloader._refs, "list_remote_refs_reusing", **listed),
             patch("apm_cli.deps.download_strategies._backoff_sleep") as backoff,
             _competing_sleeper(),
         ):
-            result = downloader._refs.resolve_commit_sha_for_ref(dep, "main")
+            if listing == "lists-main":
+                assert downloader._refs.resolve_commit_sha_for_ref(dep, "main") == sha
+            else:
+                with pytest.raises(CommitResolutionThrottledError, match="main"):
+                    downloader._refs.resolve_commit_sha_for_ref(dep, "main")
 
-        assert result is None
         assert server.hits == 1
         backoff.assert_not_called()
 

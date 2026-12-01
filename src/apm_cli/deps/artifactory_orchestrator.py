@@ -250,6 +250,18 @@ class ArtifactoryOrchestrator:
             return GitReferenceType.COMMIT, ref
         return GitReferenceType.BRANCH, None
 
+    def _ref_for(self, dep_ref: DependencyReference) -> str:
+        """The declared ref, or the owner's answer for an unpinned route (#5560)."""
+        if dep_ref.reference:
+            return dep_ref.reference
+        from .git_reference_resolver import GitReferenceResolver
+
+        host = getattr(self._archive_downloader, "_host", None)
+        refs = getattr(host, "_refs", None)
+        if not isinstance(refs, GitReferenceResolver):
+            refs = self._own_refs = getattr(self, "_own_refs", None) or GitReferenceResolver(host)
+        return refs.unpinned_artifactory_ref(dep_ref)[0]
+
     # -- public surface -------------------------------------------------
 
     def download_package(
@@ -264,7 +276,7 @@ class ArtifactoryOrchestrator:
         from ..utils.file_ops import robust_rmtree
         from .github_downloader import _debug, _rmtree
 
-        ref = dep_ref.reference or "main"
+        ref = self._ref_for(dep_ref)
         owner, repo = self._split_owner_repo(dep_ref)
         host, prefix, scheme = self._resolve_host_prefix(dep_ref, proxy_info)
 
@@ -318,7 +330,7 @@ class ArtifactoryOrchestrator:
         from ..config import get_apm_temp_dir
         from ..utils.file_ops import robust_copy2, robust_copytree, robust_rmtree
 
-        ref = dep_ref.reference or "main"
+        ref = self._ref_for(dep_ref)
         subdir_path = dep_ref.virtual_path
         repo_parts = repository_path_segments(dep_ref.repo_url)
         owner = repo_parts[0]

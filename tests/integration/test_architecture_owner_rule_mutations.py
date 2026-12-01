@@ -134,6 +134,50 @@ def test_archive_member_reads_cannot_bypass_the_limits_owner(
     ("path", "original", "replacement"),
     [
         pytest.param(
+            "src/apm_cli/deps/download_strategies.py",
+            "        configured = configured_github_host()\n",
+            '        configured = os.getenv("GITHUB_HOST", "").lower()\n',
+            id="github-host-getenv",
+        ),
+        pytest.param(
+            "src/apm_cli/deps/clone_engine.py",
+            "            configured_github_host=configured_github_host(),\n",
+            '            configured_github_host=os.environ["GITHUB_HOST"],\n',
+            id="github-host-environ-index",
+        ),
+        pytest.param(
+            "src/apm_cli/core/auth.py",
+            '            and (host_info.host or "").lower() != strict_credential_host()\n',
+            '            and (host_info.host or "").lower()\n'
+            '            != (strict_credential_host() if "GITHUB_HOST" in os.environ else "")\n',
+            id="github-host-membership",
+        ),
+        pytest.param(
+            "src/apm_cli/commands/self_update.py",
+            '        return configured_github_url(default="")\n',
+            '        return os.environ.get("GITHUB_URL", "").rstrip("/")\n',
+            id="github-url-raw-read",
+        ),
+    ],
+)
+def test_github_host_env_reads_cannot_bypass_the_owner(
+    path: str, original: str, replacement: str
+) -> None:
+    """Every read form of GITHUB_HOST / GITHUB_URL outside its owner is refused (#5585)."""
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "transport-platform-github-host-env-owner"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule for item in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("path", "original", "replacement"),
+    [
+        pytest.param(
             "src/apm_cli/install/drift.py",
             "deployment_modules_dir, deployment_frame = replay_deployment_frame(",
             "deployment_modules_dir, deployment_frame = private_deployment_frame(",
@@ -369,6 +413,25 @@ def test_dependency_unique_key_cannot_drop_the_port(
     )
     assert report.failures == ()
     assert any(item.rule_id == rule for item in report.violations)
+
+
+def test_lock_commit_backstop_catches_a_lockfile_build_without_the_backstop() -> None:
+    """R63: the deletion mutant the single MutationCase no longer targets stays caught."""
+    path = "src/apm_cli/install/phases/lockfile.py"
+    original = "            refuse_throttle_unresolved_rows(self.ctx)\n"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "contracts-tooling-lock-commit-backstop"
+    clean = run_selected_rules(ROOT, (rule,))
+    assert not [item for item in clean.violations if item.rule_id == rule]
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, "")}
+    )
+    assert report.failures == ()
+    assert any(
+        item.rule_id == rule and "build_and_save must call the backstop" in item.message
+        for item in report.violations
+    )
 
 
 @pytest.mark.parametrize(
@@ -934,7 +997,7 @@ def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: st
     ("path", "old", "new"),
     [
         pytest.param(
-            "src/apm_cli/integration/cleanup.py",
+            "src/apm_cli/integration/cleanup_support.py",
             "        write_seam.unlink(target)\n",
             "        target.unlink()\n",
             id="raw-path-unlink",
@@ -954,7 +1017,7 @@ def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: st
             id="raw-write-text",
         ),
         pytest.param(
-            "src/apm_cli/integration/cleanup.py",
+            "src/apm_cli/integration/cleanup_support.py",
             "        write_seam.unlink(target)\n",
             '        target.open("w").close()\n',
             id="raw-path-open-for-write",
@@ -1016,7 +1079,7 @@ def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: st
             id="transaction-not-listening",
         ),
         pytest.param(
-            "src/apm_cli/integration/cleanup.py",
+            "src/apm_cli/integration/cleanup_support.py",
             "        write_seam.unlink(target)\n",
             "        with write_seam.private_scratch():\n            write_seam.unlink(target)\n",
             id="scratch-outside-the-locked-render",
@@ -2325,6 +2388,18 @@ MUTATIONS: tuple[MutationCase, ...] = (
             " or Path(dep_ref.local_path).is_absolute()) and dict("
         ),
         intent="Local sources re-decide the user-scope anchor instead of calling the owner.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-lock-commit-backstop",
+        rule_id="contracts-tooling-lock-commit-backstop",
+        path="src/apm_cli/deps/git_reference_resolver.py",
+        old="        backend = backend_for(dep_ref, host.auth_resolver, fallback_host=target_host)\n",
+        new=(
+            "        backend = backend_for(dep_ref, host.auth_resolver, fallback_host=target_host)\n"
+            "        if not backend.is_github_family:\n"
+            "            return None\n"
+        ),
+        intent="A non-GitHub host's indeterminate commit is again locked without a commit (R63).",
     ),
     MutationCase(
         guard_id="contracts-tooling-lockfile-generator-gate",
@@ -4460,6 +4535,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old='return host.endswith(".ghe.com")',
         new='return host.endswith((".ghe.com", ".github.io"))',
         intent="The GitHub token chain widens beyond github.com, *.ghe.com and GITHUB_HOST.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-github-host-env-owner",
+        rule_id="transport-platform-github-host-env-owner",
+        path="src/apm_cli/policy/_github_family.py",
+        old="    gh_host = predicate_github_host()\n",
+        new='    gh_host = os.environ.get("GITHUB_HOST", "").lower()\n',
+        intent="A policy host check reads GITHUB_HOST raw via os.environ.get, bypassing the owner.",
     ),
     MutationCase(
         guard_id="transport-platform-github-throttle",

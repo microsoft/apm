@@ -1,0 +1,29 @@
+{
+  "issue": 5552,
+  "fixed_in": "Unreleased",
+  "summary": "When the anonymous GitHub commits API was throttled, ref resolution swallowed the error and an unpinned dependency was locked without resolved_commit while the command exited 0; a throttle now falls back to git ls-remote, and if that fails the command exits non-zero naming the dependency and APM_GITHUB_AUTH_FIRST, without sending a credential.",
+  "failure_modes": [
+    "reference",
+    "outcome",
+    "auth"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "source.ref_cache_coherent",
+    "auth.credentials_isolated"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_throttled_unpinned_file_locks_the_served_commit",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_throttle_and_failed_ls_remote_fail_without_a_null_row",
+    "tests/unit/deps/test_commit_resolution_throttle_fallback.py::test_body_only_throttle_never_unlocks_a_credential",
+    "tests/unit/install/test_lockfile_commit_guard.py::test_refuses_a_null_row_for_a_throttled_repository",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_gitlab_commits_api_id_locks_the_served_commit",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_gitlab_degraded_api_locks_the_commit_through_one_listing",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_gitlab_throttle_and_failed_listing_fail_naming_the_dependency",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_host_without_a_commits_api_locks_the_listed_commit",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_ssh_remote_on_an_api_host_locks_through_one_listing",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_azure_devops_unpinned_ref_locks_the_listed_commit",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_azure_devops_failed_listing_fails_naming_the_dependency",
+    "tests/unit/deps/test_host_backends.py::test_commits_api_sha_reads_each_backends_answer"
+  ]
+}

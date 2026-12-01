@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ...cache.url_normalize import SCP_LIKE_RE
+from .identity import canonical_dependency_key
 from .object_fields import apply_optional_dependency_fields
 from .subsets import EdgeSelection, merge_edge_selections
 
@@ -300,7 +301,8 @@ class ReplacementBinding:
                 raise ReplacementConfigError(f"Invalid replacement selection: {exc}") from exc
             if not binding.requests:
                 binding.original = replace(edge, alias=original.alias)
-            binding.record(edge, request["parent"], request["dev"])
+            parent = request["parent"] and canonical_dependency_key(request["parent"])
+            binding.record(edge, parent, request["dev"])
         if len(binding.requests) > 1:
             # The node carries the merged selection of every incoming edge (#3735).
             binding._select_from_requests()
