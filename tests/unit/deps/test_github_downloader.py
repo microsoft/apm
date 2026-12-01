@@ -369,6 +369,45 @@ class TestGitHubPackageDownloader:
         assert "fake-pat-5672" not in anon_wire
         assert "authorization" not in anon_wire.lower()
 
+    def test_the_token_retry_presents_the_credential_the_anonymous_fetch_withheld(self):
+        """AUTH D1 oracle: presented == [False, True]. The double answers by what the
+        wire carries, not by call order, so a retry without the PAT cannot reach the
+        not-found answer."""
+        target_path = self.temp_dir / "test_package"
+        resolved = ResolvedReference(
+            original_ref="user/repo#main",
+            ref_type=GitReferenceType.BRANCH,
+            resolved_commit="abc123",
+            ref_name="main",
+        )
+        presented = []
+
+        def _git(cmd, *args, **kwargs):
+            if "fetch" not in cmd:
+                return subprocess.CompletedProcess(cmd, 0, b"", b"")
+            wire = [*map(str, cmd), *(str(v) for v in (kwargs.get("env") or {}).values())]
+            presented.append(any("authorization" in value.lower() for value in wire))
+            stderr = _REPO_NOT_FOUND if presented[-1] else _ANON_CHALLENGE
+            raise subprocess.CalledProcessError(128, cmd, stderr=stderr)
+
+        with (
+            patch.dict(os.environ, {"GITHUB_APM_PAT": "fake-pat-5672"}, clear=True),
+            _CRED_FILL_PATCH,
+            _GH_CLI_PATCH,
+            patch("subprocess.run", side_effect=_git),
+        ):
+            downloader = GitHubPackageDownloader()
+            with (
+                patch.object(downloader, "resolve_git_reference", return_value=resolved),
+                pytest.raises(RuntimeError) as raised,
+            ):
+                downloader.download_package("user/repo#main", target_path)
+
+        assert presented == [False, True], presented
+        message = str(raised.value)
+        assert message.count("not found on github.com") == 1
+        assert "fake-pat-5672" not in message
+
     def test_an_authenticated_failure_never_quotes_the_askpass_line(self):
         """QL (c): "Last error:" never names APM's askpass temp path."""
         from apm_cli.utils.git_env import git_subprocess_error_text
