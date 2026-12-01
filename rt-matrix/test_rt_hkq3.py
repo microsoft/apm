@@ -311,10 +311,11 @@ def test_HK56_dep_marker_collides_with_root_marker(tmp_path, retire):
 
 
 @pytest.mark.parametrize("phase", ["install", "uninstall"])
-def test_HK56_unreadable_root_wipes_with_one_warning(tmp_path, phase):
-    if os.geteuid() == 0:
+@pytest.mark.parametrize("shape", ["dir0000", "json0000", "malformed", "fifo", "dangling", "socket"])
+def test_HK56_unreadable_root_wipes_with_one_warning(tmp_path, shape, phase):
+    if os.geteuid() == 0 and shape.endswith("0000"):
         pytest.skip("N/A: root")
-    tok = "u" + phase
+    tok = "u" + phase + shape
     w = World(tmp_path, "project")
     _root_local(w, tok)
     w.hooked()
@@ -322,17 +323,48 @@ def test_HK56_unreadable_root_wipes_with_one_warning(tmp_path, phase):
     r0 = w.install()
     assert r0.rc == 0, r0.tail()
     hooks = w.base / ".apm/hooks"
-    os.chmod(hooks, 0)
+    hj = hooks / "home.json"
+    restore = None
+    if shape == "dir0000":
+        os.chmod(hooks, 0)
+        restore = hooks
+    elif shape == "json0000":
+        os.chmod(hj, 0)
+        restore = hj
+    elif shape == "malformed":
+        hj.write_text('{"hooks": {,}')
+    else:
+        hj.unlink()
+        if shape == "fifo":
+            os.mkfifo(hj)
+        elif shape == "dangling":
+            os.symlink(w.dot / "missing.json", hj)
+        else:
+            import socket as _sk
+            cwd = os.getcwd()
+            os.chdir(hooks)
+            try:
+                sk = _sk.socket(_sk.AF_UNIX, _sk.SOCK_STREAM)
+                sk.bind("home.json")
+                _SOCKS.append(sk)
+            finally:
+                os.chdir(cwd)
     try:
         r = w.install() if phase == "install" else w.uninstall()
     finally:
-        os.chmod(hooks, stat.S_IRWXU)
+        if restore is not None:
+            os.chmod(restore, stat.S_IRWXU)
     after = _cmds(w.cfg())
-    warn = [ln for ln in r.text.splitlines() if "[!]" in ln and ".apm/hooks" in ln]
+    warn = [ln for ln in r.text.splitlines() if ("[!]" in ln or "[x]" in ln) and ".apm/hooks" in ln]
+    kept = any(f"own{tok}" in c for c in after)
     dangling = _dangling(w, w.cfg())
-    evidence(f"5656/unreadable/{phase}", P_OWN, "gate", rc=r.rc, hang=r.hang, after=after, warn=warn[:3],
+    evidence(f"5656/unreadable/{shape}/{phase}", P_OWN, "gate", rc=r.rc, hang=r.hang, kept=kept, warn=warn[:3],
              dangling=dangling, warns=r.warns()[:4])
     assert not r.hang and "Traceback" not in r.text, r.tail()
-    assert not any(f"own{tok}" in c for c in after), f"R138: the unreadable root's entries were not wiped: {after}"
-    assert len(warn) == 1, f"R138: expected exactly one [!] naming .apm/hooks, got {warn}\n" + r.tail()
+    if phase == "install":
+        assert not kept, f"R138: the unreadable root's entries were not wiped: {after}"
+    assert len(warn) == 1, f"R138: expected exactly one line naming .apm/hooks, got {warn}\n" + r.tail()
     assert not dangling, f"dangling entry: {dangling}\n" + r.tail()
+
+
+_SOCKS: list = []

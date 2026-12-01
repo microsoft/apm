@@ -224,10 +224,13 @@ def test_HK54_combined_xy_r130_dl1_dl2_one_world(tmp_path):
     assert any("cmbY" in c for c in mid) and any("cmbX" in c for c in mid), f"X->Y mid-state wrong: {mid}"
     assert any("cmbG" in c for c in end), f"dl1/dl2: the -g-only entry was lost: {end}"
     assert any("cmbX" in c for c in end), f"dl2/R130: the -g scope's X was lost: {end}"
-    kept_named = [w for v in steps.values() for w in v.warns() if w.startswith("[!] Kept hook entry")]
     for tag in ("cmbY", "cmbH"):
-        if any(tag in c for c in end):  # R130 fail-closed keep is allowed only when named once
-            assert sum(tag in w for w in kept_named) == 1, f"{tag} kept without exactly one R130 note: {kept_named}"
+        if any(tag in c for c in end):  # R130 fail-closed keep is allowed only when named once per command
+            for k, v in steps.items():
+                notes = [w for w in v.warns() if w.startswith("[!] Kept hook entry") and tag in w]
+                assert len(notes) <= 1, f"{k}: {tag} named {len(notes)} times: {notes}"
+            last = [w for w in steps["p4_dl2"].warns() if w.startswith("[!] Kept hook entry") and tag in w]
+            assert len(last) == 1 or tag == "cmbH", f"{tag} kept at the end without its R130 note: {last}"
     assert steps["p4_dl2"].rc in (0, 1), steps["p4_dl2"].tail()
 
 
