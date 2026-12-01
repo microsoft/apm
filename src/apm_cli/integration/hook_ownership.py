@@ -329,16 +329,14 @@ def reinject_apm_source_from_sidecar(hooks: dict, sidecar_data: dict) -> None:
         if not isinstance(sidecar_entries, list) or not isinstance(hooks.get(event_name), list):
             # A missing or malformed event on disk holds no entry to mark (#5137).
             continue
-        pool: dict[str, deque[str]] = {}
+        pool: dict[str, deque[str]] = {}  # an identical record repeated proves one entry (R163)
         for sidecar_entry in sidecar_entries:
             if isinstance(sidecar_entry, dict) and "_apm_source" in sidecar_entry:
-                comparable = {
-                    key: value
-                    for key, value in sorted(sidecar_entry.items())
-                    if key != "_apm_source"
-                }
+                comparable = {k: v for k, v in sidecar_entry.items() if k != "_apm_source"}
                 content_key = json.dumps(comparable, sort_keys=True)
-                pool.setdefault(content_key, deque()).append(sidecar_entry["_apm_source"])
+                sources = pool.setdefault(content_key, deque())
+                if (source := sidecar_entry["_apm_source"]) not in sources:
+                    sources.append(source)
 
         for disk_entry in hooks[event_name]:
             if not isinstance(disk_entry, dict) or "_apm_source" in disk_entry:

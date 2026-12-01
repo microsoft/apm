@@ -36,8 +36,9 @@ class MergeKeeps:
         """Write the merged sidecar, then put the kept entries' records back (R134).
 
         The merge rebuilt the sidecar from marked entries alone, so each kept
-        entry holds exactly one extra record, the same on every run (appended
-        even when the fresh entry's record is identical).
+        entry holds exactly one extra record, the same on every run. A record
+        identical to one already written is not repeated (R163): a duplicate
+        would let one record prove a user's byte-identical twin too.
         """
         from apm_cli.integration.hook_ownership import (
             extract_apm_source_sidecar,
@@ -49,7 +50,7 @@ class MergeKeeps:
         for event, records in self.retained.items():
             entries = data.setdefault(event, [])
             if isinstance(entries, list):
-                entries.extend(records)
+                entries.extend(record for record in records if record not in entries)
         if data:  # kept records alone still keep the file (an emptied descriptor)
             write_hook_sidecar(sidecar_path, data, project_root, user_scope)
         elif sidecar_path.exists():
@@ -235,13 +236,20 @@ def name_merge_kept_entries(
     if target is None or not isinstance(hooks, dict):
         return
     scripts = f"{hook_scripts_parent(config.target_key, target.root_dir)}{name}/"
+    json_path = project_root / target.root_dir / config.config_filename
     # Exact script files this package claims (lock rows, or this run's deployments);
     # scanned only when a twin exists, so a healthy merge never walks managed_files.
-    claimed = _has_twin(hooks, marker) and {
-        path
-        for path in (*map(str, managed_files or ()), *portable_relpaths(deployed, project_root))
-        if path.startswith(scripts)
-    }
+    # A readable record of the package already proved its entry (R163): a twin
+    # beside it is the user's, so only an unrecorded twin is adopted (R135).
+    claimed = (
+        _has_twin(hooks, marker)
+        and not _recorded(json_path, markers)
+        and {
+            path
+            for path in (*map(str, managed_files or ()), *portable_relpaths(deployed, project_root))
+            if path.startswith(scripts)
+        }
+    )
     if claimed:
         pattern = _claimed_script_pattern(
             claimed, _root_forms(target, project_root, user_scope), bare=not user_scope
@@ -249,7 +257,6 @@ def name_merge_kept_entries(
         _adopt_identical_twins(hooks, marker, pattern)
     if diagnostics is None or not _holds_unmarked(hooks):
         return  # a full adoption keeps nothing: silent
-    json_path = project_root / target.root_dir / config.config_filename
     lines = _ho.unrecorded_entry_notices(
         json_path,
         hook_cleanup_root(target, project_root),
@@ -333,6 +340,15 @@ def _claimed_script_pattern(
 
 def _body(entry: dict) -> str:
     return json.dumps({k: v for k, v in entry.items() if k != "_apm_source"})
+
+
+def _recorded(json_path: Path, markers) -> bool:
+    """Whether the config's readable apm-hooks.json holds a record of *markers* (R163)."""
+    try:
+        owners = _ho._sidecar_owners(json_path.parent / "apm-hooks.json")[1]
+    except (OSError, ValueError, TypeError):
+        return False  # unreadable: nothing is proven (R135)
+    return any(owners[marker] for marker in markers)
 
 
 def _has_twin(hooks: dict, marker: str) -> bool:

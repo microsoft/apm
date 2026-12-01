@@ -1,0 +1,125 @@
+"""Duplicate hook ownership records never prove a user's byte-identical twin (#5681, R163).
+
+PROMISE: P-LAW-ownership.preserve_unowned -- a record in ``apm-hooks.json``
+proves exactly one merged entry. After the user edits an APM entry and the
+same version is reinstalled (the edited entry's record equals the fresh
+entry's), APM writes that record once. A hook entry the user then adds,
+byte-identical to APM's, is the user's: a reinstall neither adopts nor removes
+it, and an uninstall removes only APM's entry. A legacy sidecar that repeats a
+record still proves one entry only: audit agrees, and the next merge writes it
+once (source: #5681 apm-scope:v1 record).
+CELL: OP={install(same version), uninstall, audit --ci} PRIM=hook(merged)
+SCOPE={project,user} TGT=_MERGE_HOOK_TARGETS PROV={user-edited + user twin,
+legacy duplicate record}.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+from tests.integration.test_hook_unproven_entry_notice_lifecycle import _Scoped
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.promise("P-LAW-ownership.preserve_unowned"),
+]
+
+_CELLS = [
+    *((target, "project") for target in sorted(_MERGE_HOOK_TARGETS)),
+    ("claude", "user"),
+]
+
+
+def _text(result) -> str:
+    return " ".join((result.stdout + result.stderr).split())
+
+
+def _entries(cell: _Scoped) -> list[tuple[str, str]]:
+    """Every merged entry as (event, canonical JSON), in file order."""
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    container = _MERGE_HOOK_TARGETS[cell.target].event_container_key
+    return [
+        (event, json.dumps(entry, sort_keys=True))
+        for event, entries in doc[container].items()
+        for entry in entries
+    ]
+
+
+def _deployed(cell: _Scoped) -> tuple[str, str]:
+    """APM's unedited p.sh entry: exactly one."""
+    found = [(e, j) for e, j in _entries(cell) if "p.sh" in j and "--strict" not in j]
+    assert len(found) == 1, found
+    return found[0]
+
+
+def _add_twin(cell: _Scoped, event: str, entry: str) -> None:
+    """The user adds an entry byte-identical to APM's, at the end of the same event."""
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    container = _MERGE_HOOK_TARGETS[cell.target].event_container_key
+    doc[container][event].append(json.loads(entry))
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+
+def _records(cell: _Scoped) -> int:
+    return cell.sidecar.read_text(encoding="utf-8").count("p.sh")
+
+
+@pytest.mark.parametrize(("target", "scope"), _CELLS)
+def test_a_user_twin_survives_reinstall_and_uninstall(
+    tmp_path: Path, apm_binary_path: Path, target: str, scope: str
+) -> None:
+    """R163: one record proves one entry; the user's byte-identical twin is never APM's."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
+    cell.edit_entry()
+    reinstall = cell.apm("install")  # same version: the edit is kept, the entry re-deployed
+    assert reinstall.returncode == 0, _text(reinstall)
+    assert _records(cell) == 1, cell.sidecar.read_text(encoding="utf-8")  # never duplicated
+    event, entry = _deployed(cell)
+    _add_twin(cell, event, entry)
+    edited = [j for _, j in _entries(cell) if "--strict" in j]
+    assert len(edited) == 1, _entries(cell)
+
+    again = cell.apm("install")
+
+    assert again.returncode == 0, _text(again)
+    after = _entries(cell)
+    assert after.count((event, entry)) == 2, after  # APM's entry and the user's twin
+    assert [j for _, j in after if "--strict" in j] == edited, after
+    assert _records(cell) == 1, cell.sidecar.read_text(encoding="utf-8")
+
+    removed = cell.apm("uninstall", cell.spec)
+
+    assert removed.returncode == 0, _text(removed)
+    left = _entries(cell)
+    assert left.count((event, entry)) == 1, left  # only APM's entry is retired
+    assert [j for _, j in left if "--strict" in j] == edited, left
+
+
+def test_a_legacy_duplicate_record_proves_one_entry(tmp_path: Path, apm_binary_path: Path) -> None:
+    """A sidecar repeating a record still audits clean, and the next merge writes it once."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    sidecar = json.loads(cell.sidecar.read_text(encoding="utf-8"))
+    for event, records in sidecar.items():
+        sidecar[event] = records + records
+    cell.sidecar.write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
+    assert _records(cell) == 2
+    config = cell.config.read_bytes()
+
+    audit = cell.apm("audit", "--ci", "--no-policy")
+
+    assert audit.returncode == 0, _text(audit)
+    assert cell.config.read_bytes() == config
+
+    install = cell.apm("install")
+
+    assert install.returncode == 0, _text(install)
+    assert "Kept " not in _text(install), _text(install)
+    assert cell.config.read_bytes() == config  # one entry, re-deployed in place
+    assert _records(cell) == 1, cell.sidecar.read_text(encoding="utf-8")

@@ -463,8 +463,14 @@ def _edited_entry(cell: _Scoped) -> str:
     return found[0]
 
 
-def _assert_merge_keep(cell: _Scoped, result, edited: str, fresh: str = "") -> None:
-    """Exit 0; edited kept as is and the fresh entry once; one [!]; both records held."""
+def _assert_merge_keep(
+    cell: _Scoped, result, edited: str, fresh: str = "", records: int = 2
+) -> None:
+    """Exit 0; edited kept as is and the fresh entry once; one [!]; the records held.
+
+    A same-version re-merge writes one record: the edited entry's record equals
+    the fresh entry's, and an identical record is never repeated (R163, #5681).
+    """
     subject = f"Kept an edited hook entry in {cell.shown} that matches p's "
     tail = _assert_named_once(result, subject, _MERGE_REMEDY)
     assert "--strict)" in tail.split(": it differs", 1)[0], _text(result)
@@ -474,7 +480,7 @@ def _assert_merge_keep(cell: _Scoped, result, edited: str, fresh: str = "") -> N
     assert not fresh or rendered.count(fresh) == 1, rendered
     # R134: the edited entry's record stays beside the fresh entry's.
     record = cell.sidecar.read_text(encoding="utf-8")
-    assert record.count("p.sh") == 2 and "--strict" not in record, record
+    assert record.count("p.sh") == records and "--strict" not in record, record
     _assert_no_dangling(cell)
 
 
@@ -495,7 +501,7 @@ def test_reinstall_keeps_an_edited_entry_and_writes_the_deployed_one(
 
     result = cell.apm("install")
 
-    _assert_merge_keep(cell, result, edited)
+    _assert_merge_keep(cell, result, edited, records=1)
     settled = cell.config.read_bytes()
     again = cell.apm("install")  # I2: no third entry; still claimed, so named again
     _assert_named_once(
