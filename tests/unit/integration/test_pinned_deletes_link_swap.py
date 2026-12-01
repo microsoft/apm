@@ -12,6 +12,7 @@ nothing outside HOME's verified tree, and leak no descriptor.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import sys
@@ -178,3 +179,66 @@ def test_without_dir_fd_the_per_delete_walk_still_refuses(
             with pytest.raises(PathTraversalError, match="skills"):
                 write_seam.unlink(skills / "b" / "SKILL.md")
     assert _tree(foreign) == before
+
+
+def test_a_verified_directory_renamed_mid_batch_loses_only_the_listed_files(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R-198u-moved (QL): the pinned skills directory is renamed mid-batch and a
+    foreign link takes its place. The batch removes only the files it was asked to
+    (the record-proven rows); a user file inside the moved directory stays, and
+    nothing outside it changes."""
+    skills = _skills(home)
+    (skills / "b" / "notes.md").write_text("mine\n", encoding="utf-8")
+    foreign = _foreign_tree(tmp_path)
+    _foreign(monkeypatch, foreign)
+    before = _tree(foreign)
+    moved = skills.with_name("skills.moved")
+    with invocation_scope(), following_user_links([home / ".claude"]):
+        with write_seam.pinned_deletes():
+            write_seam.unlink(skills / "a" / "SKILL.md")
+            skills.rename(moved)
+            skills.symlink_to(foreign, target_is_directory=True)
+            # The per-delete walk refuses; a pinned fd deletes inside the moved directory.
+            with contextlib.suppress(PathTraversalError):
+                write_seam.unlink(skills / "b" / "SKILL.md")
+    assert _tree(foreign) == before
+    assert (moved / "b" / "notes.md").read_text(encoding="utf-8") == "mine\n"
+    assert (moved / "c" / "SKILL.md").read_text(encoding="utf-8") == "c\n"
+    assert not (moved / "a" / "SKILL.md").exists()
+
+
+def test_a_link_retargeted_between_verdict_and_open_is_never_pinned(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R-198u fstat fold: ~/.claude -> dotfiles (user owned) is judged, then retargeted
+    to a foreign tree before the batch opens it. The opened fd's identity differs from
+    the verdict's, so the batch never deletes there; the walk refuses by name."""
+    dotfiles = tmp_path / "dotfiles" / "claude"
+    dotfiles.mkdir(parents=True)
+    claude = home / ".claude"
+    claude.symlink_to(dotfiles, target_is_directory=True)
+    _skills(home, ("a",))
+    foreign = tmp_path / "foreign-claude"
+    (foreign / "skills" / "a").mkdir(parents=True)
+    (foreign / "skills" / "a" / "SKILL.md").write_text("theirs\n", encoding="utf-8")
+    _foreign(monkeypatch, foreign)
+    before = _tree(foreign)
+    real_open = os.open
+
+    def swap_then_open(path, flags, *args, **kwargs):
+        following = not flags & os.O_NOFOLLOW  # the open after the verdict, never before
+        if path == ".claude" and following and kwargs.get("dir_fd") is not None:
+            if os.readlink(claude) != str(foreign):
+                claude.unlink()
+                claude.symlink_to(foreign, target_is_directory=True)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", swap_then_open)
+    if os.open not in os.supports_dir_fd:
+        os.supports_dir_fd.add(os.open)
+    with invocation_scope(), following_user_links([claude]):
+        with write_seam.pinned_deletes(), pytest.raises(PathTraversalError):
+            write_seam.unlink(claude / "skills" / "a" / "SKILL.md")
+    assert _tree(foreign) == before
+    assert (dotfiles / "skills" / "a" / "SKILL.md").read_text(encoding="utf-8") == "a\n"
