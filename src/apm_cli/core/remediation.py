@@ -118,24 +118,6 @@ def kept_note(subject: str, reason: str, next_step: str | None = None) -> str:
     return f"{text} {next_step}" if next_step else text
 
 
-def kept_edited_file_note(path: str, owner: str, reason: str = "edited") -> str:
-    """Render the bundle-path line for a hook script APM kept and still claims (R134).
-
-    Reuses the stale-cleanup reason strings; the remedy is non-destructive first
-    (R143) and the next install finishes the cleanup once the file is resolved.
-    """
-    why = (
-        "edited since APM deployed it"
-        if reason == "edited"
-        else "APM has no record of the bytes it deployed there"
-    )
-    return kept_note(
-        path,
-        f"{why} ({owner}), so APM did not remove it",
-        "Move it aside or restore it, then rerun `apm install` to finish cleanup.",
-    )
-
-
 def would_keep_note(subject: str, reason: str, next_step: str) -> str:
     """Render a dry run's predicted keep: ``Would keep <subject>: <reason>. <next step>``."""
     return f"Would keep {subject}: {reason}. {next_step}"
@@ -175,6 +157,8 @@ KEPT_UNPROVEN_REASON = (
     "no local deployment receipt or render of the locked package version proves APM deployed it"
 )
 KEPT_DELETE_MANUALLY = "Delete it manually if you no longer need it."
+# A kept file whose claim stays (R134): the next install finishes its cleanup.
+KEPT_CLAIM_NEXT_STEP = "Move it aside or restore it, then rerun `apm install` to finish cleanup."
 
 
 _CATALOG: dict[str, Remediation] = {}

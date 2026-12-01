@@ -667,11 +667,34 @@ def test_bundle_kept_script_note_names_path_owner_and_remedy(
 
     out = " ".join(capsys.readouterr().out.split())
     assert out.count("[!]") == 1 and ".claude/hooks/agy/x.sh" in out, out
-    assert "local bundle 'agy'" in out and "so APM did not remove it" in out, out
+    assert "local bundle 'agy'" in out and "proves APM deployed it" in out, out
     assert "no longer managed" not in out, out  # R94b: the claim is retained
     assert out.endswith(
         "Move it aside or restore it, then rerun `apm install` to finish cleanup."
     ), out  # R143: non-destructive first
+
+
+@pytest.mark.parametrize("reason", ["edited", "unprovable"])
+def test_bundle_kept_script_line_has_one_owner(reason: str) -> None:
+    """R143: the bundle path renders through kept_file_line, never its own wording."""
+    from apm_cli.core import remediation
+    from apm_cli.install.local_bundle_hook_scripts import note_kept_script
+    from apm_cli.integration.cleanup_verdict import kept_file_line
+
+    seen: list[str] = []
+
+    class _Logger:
+        def warning(self, message: str) -> None:
+            seen.append(message)
+
+    note_kept_script(".agents/hooks/agy/x.sh", "agy", _Logger(), None, reason)
+
+    verdict = "edited" if reason == "edited" else "unproven"
+    owned = kept_file_line(
+        ".agents/hooks/agy/x.sh", verdict, owner="local bundle 'agy'", claim_kept=True
+    )
+    assert seen == [owned], seen
+    assert not hasattr(remediation, "kept_edited_file_note")  # no second renderer
 
 
 def _with_legacy_unknown_event(tmp_path: Path, project: Path) -> PackageInfo:

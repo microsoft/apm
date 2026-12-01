@@ -85,11 +85,15 @@ def note_kept_script(
     path: str, slug: str, logger: Any, diagnostics: Any, reason: str = "edited"
 ) -> None:
     """Name one hook script a retirement kept; its claim stays (R85, R94b S2/S4)."""
-    from apm_cli.core.remediation import kept_edited_file_note
+    from apm_cli.integration.cleanup_verdict import kept_file_line
     from apm_cli.utils.diagnostics import printable_ascii_text
 
-    message = kept_edited_file_note(
-        printable_ascii_text(path), f"local bundle '{printable_ascii_text(slug)}'", reason
+    # One owner for the kept line (R143): this only supplies the bundle context.
+    message = kept_file_line(
+        printable_ascii_text(path),
+        "edited" if reason == "edited" else "unproven",
+        owner=f"local bundle '{printable_ascii_text(slug)}'",
+        claim_kept=True,
     )
     if diagnostics is not None:
         diagnostics.warn(message=message, package=slug)

@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -180,11 +181,7 @@ def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
         return
     assert second.returncode == 0, _describe(second)
     assert after.manifest_bytes == before.manifest_bytes
-    named = [
-        line.strip()
-        for line in (second.stdout + second.stderr).splitlines()
-        if rel in line and line.strip().startswith("[!]")
-    ]
+    named = _kept_lines(second, rel)
     for stream in (second.stdout, second.stderr):
         assert stream.isascii(), _describe(second)
     if state == "deleted":
@@ -198,26 +195,31 @@ def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
     # claim, its entries and configs stay, and one truthful line names it.
     assert rel in _claimed(project), _describe(second)
     assert len(named) == 1, _describe(second)
-    assert "so APM did not remove it" in named[0] and "no longer managed" not in named[0], named
+    assert "(local bundle '" in named[0] and "no longer managed" not in named[0], named
     # R143: the remedy is non-destructive first, pinned on the named line.
     assert named[0].endswith(
         "Move it aside or restore it, then rerun `apm install` to finish cleanup."
     ), named
-    reason = "edited since APM deployed it" if state == "edited" else "no record of the bytes"
+    reason = "edited since APM deployed it" if state == "edited" else "proves APM deployed it"
     assert reason in named[0], named
     assert _tree(project) == tree  # full state: script, configs, sidecar, skills
     # R134: until it is resolved, every later run names it once again; the claim stays.
     third = install(v2)
     assert third.returncode == 0, _describe(third)
-    again = [
-        line.strip()
-        for line in (third.stdout + third.stderr).splitlines()
-        if rel in line and line.strip().startswith("[!]")
-    ]
-    assert len(again) == 1 and "rerun install to finish cleanup" in again[0], _describe(third)
+    again = _kept_lines(third, rel)
+    assert again == named, _describe(third)
     assert rel in _claimed(project) and _tree(project) == tree, _describe(third)
     changed = {f.relative_path for f in set(before.files) ^ set(after.files)}
     assert not changed - {"apm.lock.yaml"}, sorted(changed)
+
+
+def _kept_lines(result: CommandResult, rel: str) -> list[str]:
+    """Each [!] line naming *rel*, as one logical line (a wrapped line is rejoined)."""
+    text = " ".join((result.stdout + result.stderr).split())
+    shape = r"\[!\] (?:\[[^\]]+\] )?(Kept " + re.escape(rel) + r":.*?)(?= \[[!xi+*>]\] |$)"
+    return re.findall(shape, text) + [
+        line for line in re.findall(r"\[!\] [^\[]*?" + re.escape(rel), text) if "Kept" not in line
+    ]
 
 
 def _key(bundle: Path) -> str:

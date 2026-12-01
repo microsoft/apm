@@ -24,13 +24,31 @@ _REASONS = {
 }
 
 
-def kept_file_line(path: str, verdict: str, *, predicted: bool = False) -> str:
-    """Render the kept line for *path* refused with *verdict*; *predicted* for a dry run."""
-    from apm_cli.core.remediation import KEPT_UNPROVEN_REASON, kept_note, would_keep_note
+def kept_file_line(
+    path: str,
+    verdict: str,
+    *,
+    predicted: bool = False,
+    owner: str | None = None,
+    claim_kept: bool = False,
+) -> str:
+    """Render the kept line for *path* refused with *verdict*; *predicted* for a dry run.
+
+    *owner* names who deployed it (a local bundle); *claim_kept* is a keep whose
+    lock claim stays (R134), so the next install finishes the cleanup.
+    """
+    from apm_cli.core.remediation import (
+        KEPT_CLAIM_NEXT_STEP,
+        KEPT_UNPROVEN_REASON,
+        kept_note,
+        would_keep_note,
+    )
 
     reason = _REASONS.get(verdict, KEPT_UNPROVEN_REASON)
+    if owner:
+        reason = f"{reason} ({owner})"
     render = would_keep_note if predicted else kept_note
-    return render(path, reason, KEPT_FILE_NEXT_STEP)
+    return render(path, reason, KEPT_CLAIM_NEXT_STEP if claim_kept else KEPT_FILE_NEXT_STEP)
 
 
 def predicted_keeps(
