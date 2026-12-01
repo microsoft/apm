@@ -643,17 +643,6 @@ def _holds_unmarked(hooks: dict) -> bool:
     )
 
 
-def former_twin_scripts(project_root: Path, targets, lockfile, keys, warn) -> set:
-    """:func:`name_former_twins` over the deployed files of *lockfile*'s *keys* rows."""
-    removed = {
-        path
-        for key in keys
-        if (row := lockfile.get_dependency(key)) is not None
-        for path in row.deployed_files
-    }
-    return name_former_twins(project_root, targets, removed, warn)
-
-
 def name_former_twins(project_root: Path, targets, removed_scripts, warn) -> set:
     """Name each unclaimed entry running a removed package's script once; return what it holds (R189c).
 
