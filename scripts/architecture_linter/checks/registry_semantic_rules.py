@@ -324,6 +324,7 @@ _USER_CONFIG_RAW_PARSE_ALLOWED = frozenset(
         ("src/apm_cli/integration/hook_bundle.py", "is_deployed_hook_module_metadata"),
         ("src/apm_cli/integration/hook_bundle.py", "_hook_module_type"),
         ("src/apm_cli/integration/hook_source_selection.py", "_parse_hook_json"),
+        ("src/apm_cli/integration/hook_shared_scope.py", "_read_hook_source"),
     }
 )
 
