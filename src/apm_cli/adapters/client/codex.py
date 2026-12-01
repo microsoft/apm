@@ -358,17 +358,32 @@ class CodexClientAdapter(MCPClientAdapter):
         if not os.path.exists(config_path):
             return {}
 
+        from ...integration.user_config_reader import (
+            UnparseableUserConfigError,
+            display_path,
+            parse_user_toml,
+            warn_unparseable_once,
+        )
+
+        path = Path(config_path)
         try:
-            with open(config_path, encoding="utf-8") as config_file:
-                return tomlkit.load(config_file)
-        except (TOMLKitError, UnicodeDecodeError) as exc:
+            with open(path, encoding="utf-8") as config_file:
+                text = config_file.read()
+            shown = display_path(path, None if self.user_scope else self.project_root)
+            return parse_user_toml(text, path, shown=shown, tables=("mcp_servers",))
+        except (UnparseableUserConfigError, TOMLKitError, UnicodeDecodeError) as exc:
             _log.debug("Failed to parse Codex config at %s", config_path, exc_info=True)
-            library_logger().warning(
-                f"Could not read or parse {config_path}: {exc} "
-                "-- skipping config write to avoid data loss; inspect the file "
-                "or delete it to reset Codex configuration",
-                symbol="warning",
+            next_step = (
+                "Skipping the config write (could not read or parse it) to avoid data "
+                "loss; inspect the file or delete it to reset Codex configuration"
             )
+            if isinstance(exc, UnparseableUserConfigError):
+                # One named line per file per run, however many readers ask (#5596).
+                warn_unparseable_once(exc, path, next_step)
+            else:
+                library_logger().warning(
+                    f"Could not read or parse {config_path}: {exc}. {next_step}", symbol="warning"
+                )
             return None
         except OSError:
             _log.debug("Failed to read Codex config at %s", config_path, exc_info=True)

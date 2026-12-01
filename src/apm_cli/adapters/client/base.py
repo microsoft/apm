@@ -649,12 +649,14 @@ class MCPClientAdapter(ABC):
                     symbol="warning",
                 )
             return None
-        if not raw.strip():
+        if not raw.lstrip("\ufeff").strip():
             return {}
-        try:
-            config = json.loads(raw)
-        except json.JSONDecodeError:
-            config = None
+        from ...integration.user_config_reader import REFUSED, parse_mcp_json_or_warn
+
+        root = None if self.user_scope else self.project_root
+        config = parse_mcp_json_or_warn(raw, config_path, root)
+        if config is REFUSED:
+            return None
         if not isinstance(config, dict):
             library_logger().warning(
                 f"Could not parse {config_path} as a JSON object -- skipping config "

@@ -19,7 +19,6 @@ reproducible team installs, which aligns with PROJECT (VCS-shared) and USER
 See https://code.claude.com/docs/en/mcp
 """
 
-import json
 import logging
 import os
 import re
@@ -559,13 +558,12 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         path = self._user_claude_json_path() if self._is_user_scope() else self._project_mcp_path()
         if not path.is_file():
             return {"mcpServers": {}}
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict):
-                return {"mcpServers": {}}
-            return {"mcpServers": dict(data.get("mcpServers") or {})}
-        except (json.JSONDecodeError, OSError):
-            return {"mcpServers": {}}
+        from ...integration.user_config_reader import read_user_json_view
+
+        # BOM-aware like the merge parser, so a same-name user server is seen (#5596).
+        data = read_user_json_view(path, None if self._is_user_scope() else self.project_root)
+        servers = data.get("mcpServers") if isinstance(data, dict) else None
+        return {"mcpServers": dict(servers) if isinstance(servers, dict) else {}}
 
     def update_config(
         self, config_updates, enabled=True, *, managed_fields: set[str] | None = None

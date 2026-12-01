@@ -8,8 +8,6 @@ adapter, this adapter emits Cursor-native transport discriminators
 At project scope APM only writes to ``.cursor/mcp.json`` when the ``.cursor/`` directory already exists -- Cursor support is opt-in.
 """
 
-import json
-import os
 from pathlib import Path
 from typing import ClassVar
 
@@ -147,14 +145,11 @@ class CursorClientAdapter(CopilotClientAdapter):
         """Read the current Cursor MCP config contents."""
         config_path = self.get_config_path()
 
-        if not os.path.exists(config_path):
-            return {}
+        from ...integration.user_config_reader import read_user_json_view
 
-        try:
-            with open(config_path, encoding="utf-8") as f:
-                return json.load(f)
-        except (OSError, json.JSONDecodeError):
-            return {}
+        return read_user_json_view(
+            Path(config_path), None if self.user_scope else self.project_root
+        )
 
     # ------------------------------------------------------------------ #
     # _format_server_config -- Cursor-native schema
