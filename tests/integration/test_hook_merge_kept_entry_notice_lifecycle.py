@@ -10,7 +10,7 @@ weaker is kept, and the config is named once by #5599's R133 file-level line
 a raw logger WARNING; the exit code is unchanged (R132r). A rerun changes no
 bytes (R106-3a I2) and is silent once the record is rewritten (QL). With no
 evidence (no record, no claim) the user's entries stay silently (R133 (2)).
-CELL: OP={install,update} PRIM=hook(merged) SCOPE={project,user} TGT=_MERGE_HOOK_TARGETS
+CELL: OP={install,update(git, moved commit)} PRIM=hook(merged) SCOPE={project,user} TGT=_MERGE_HOOK_TARGETS
 PROV={sidecar-missing,sidecar-corrupt} x {exact twin, near match (args, one byte, unclaimed)}.
 Copilot hooks are one file per package, not merged: out of this record (PGM ruling).
 """
@@ -42,15 +42,25 @@ pytestmark = [
 ]
 
 _PROVS = ("missing", "corrupt")
-_OPS = ("install", "update")
+# `apm update` of a local-path package is a no-op that never re-merges hooks; the
+# update cells publish a git package and move its commit instead.
+_OPS = ("install",)
+# Cursor refuses an unreadable apm-hooks.json before merging, shipped since v0.39.2
+# (7c7f7993 hook_cursor_preflight.py:26-37): pinned by its own cell below.
+_REFUSED = {("cursor", "corrupt")}
+_TARGET_PROVS = [
+    (target, prov)
+    for target in sorted(_MERGE_HOOK_TARGETS)
+    for prov in _PROVS
+    if (target, prov) not in _REFUSED
+]
 _CELLS = [
+    *((target, "project", prov, op) for target, prov in _TARGET_PROVS for op in _OPS),
     *(
-        (target, "project", prov, op)
-        for target in sorted(_MERGE_HOOK_TARGETS)
-        for prov in _PROVS
-        for op in _OPS
+        (target, "user", "corrupt", "install")
+        for target in _USER_TARGETS
+        if (target, "corrupt") not in _REFUSED
     ),
-    *((target, "user", "corrupt", "install") for target in _USER_TARGETS),
 ]
 _REMEDY = "Remove any hook entry you no longer want from it yourself."
 
@@ -100,8 +110,7 @@ def _assert_silent_rerun(result, cell: _Scoped, rendered: str) -> None:
 
 
 @pytest.mark.parametrize("op", _OPS)
-@pytest.mark.parametrize("prov", _PROVS)
-@pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))
+@pytest.mark.parametrize(("target", "prov"), _TARGET_PROVS)
 def test_same_version_reinstall_adopts_its_exact_twin(
     tmp_path: Path, apm_binary_path: Path, target: str, prov: str, op: str
 ) -> None:
@@ -174,8 +183,7 @@ def test_kept_entry_without_proof_is_named_once(
 
 
 @pytest.mark.parametrize("op", _OPS)
-@pytest.mark.parametrize("prov", ("missing", "corrupt"))
-@pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))
+@pytest.mark.parametrize(("target", "prov"), _TARGET_PROVS)
 def test_unattributed_entries_are_named_once_per_config(
     tmp_path: Path, apm_binary_path: Path, target: str, prov: str, op: str
 ) -> None:
@@ -271,3 +279,50 @@ def test_two_packages_kept_in_one_config_share_one_line(
     assert "q's former" not in text, text
     rendered = cell.config.read_text(encoding="utf-8")
     assert rendered.count("p.sh") == 2 and rendered.count("q.sh") == 2, rendered
+
+
+@pytest.mark.parametrize(("target", "prov"), _TARGET_PROVS)
+def test_update_to_a_new_commit_names_the_kept_entry_once(
+    tmp_path: Path, apm_binary_path: Path, target: str, prov: str
+) -> None:
+    """A real update (the package's commit moves) keeps the unproven entry and names it once."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    spec = world.publish("p", lambda root, _name: _hook_package(root))
+    repository = world.repos["p"]
+    cell = _Scoped(world, target, False, repository.worktree, spec)
+    cell.config.parent.mkdir(parents=True, exist_ok=True)
+    cell.manifest([spec])
+    cell.apm("install")
+    assert "p.sh" in cell.config.read_text(encoding="utf-8"), "the hook did not deploy"
+    lock = world.project / "apm.lock.yaml"
+    before = lock.read_text(encoding="utf-8")
+    _break_record(cell, prov)
+    _ship(repository.worktree, {"PreToolUse": _bash("bash ./scripts/p.sh --v2")})
+    head = world.factory.commit(repository, message="v2").sha
+
+    result = cell.apm("update", "--yes")
+
+    after = lock.read_text(encoding="utf-8")
+    assert head in after and head not in before, after  # the update moved the commit
+    state = {"missing": "is missing", "corrupt": "is unreadable"}
+    _assert_kept_named_once(result, cell, state[prov])
+    rendered = cell.config.read_text(encoding="utf-8")
+    assert rendered.count("--v2") == 1 and rendered.count("p.sh") == 2, rendered
+    record = cell.sidecar.read_text(encoding="utf-8")
+    assert record.count("p.sh") == 1 and "--v2" in record, record  # the kept entry gains no record
+    _assert_silent_rerun(cell.apm("update", "--yes"), cell, rendered)
+
+
+def test_cursor_refuses_an_unreadable_record(tmp_path: Path, apm_binary_path: Path) -> None:
+    """Shipped since v0.39.2: cursor refuses an unreadable apm-hooks.json; nothing changes."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "cursor", "project")
+    cell.sidecar.write_text("{not json", encoding="utf-8")
+    _ship(cell.package, {"PreToolUse": _bash("bash ./scripts/p.sh --v2")})
+    lock = cell.world.project / "apm.lock.yaml"
+    config, lock_text = cell.config.read_bytes(), lock.read_bytes()
+
+    result = cell.world.apm("install", expect=1)
+
+    assert "cannot read hook configuration apm-hooks.json" in _text(result), _text(result)
+    assert cell.config.read_bytes() == config and lock.read_bytes() == lock_text
+    assert cell.sidecar.read_text(encoding="utf-8") == "{not json"

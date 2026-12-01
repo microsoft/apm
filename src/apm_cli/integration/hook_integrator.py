@@ -57,6 +57,7 @@ from apm_cli.integration.hook_command_paths import (
 from apm_cli.integration.hook_command_warnings import warn_unresolved_plugin_root
 from apm_cli.integration.hook_cursor_preflight import preflight_cursor_hooks
 from apm_cli.integration.hook_file_routing import hook_package_label
+from apm_cli.integration.hook_merge_kept import name_merge_kept_entries
 from apm_cli.integration.hook_native_formats import (
     _legacy_hook_entries,
     _to_antigravity_hook_entries,
@@ -78,7 +79,6 @@ from apm_cli.integration.hook_ownership import (
     legacy_source_marker_is_unambiguous,
     local_bundle_hook_source_marker,
     merge_config_target,
-    name_merge_kept_entries,
     read_cleanup_hook_configs,
     read_merge_sidecar,
     read_merged_hook_config,

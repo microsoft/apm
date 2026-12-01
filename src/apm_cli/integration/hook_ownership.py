@@ -401,7 +401,6 @@ def read_merge_sidecar(path: Path) -> dict:
         with open_regular_file(path, follow_links=True) as handle:
             data = json.loads(handle.read().decode("utf-8"))
     except (ValueError, OSError) as exc:
-        # Named to the user by name_merge_kept_entries, never a raw logger line (#5642).
         _log.debug("Failed to read sidecar %s: %s; treating as empty.", path, exc)
         return {}
     if not isinstance(data, dict):
@@ -1686,84 +1685,6 @@ def restore_records(sidecar_path: Path, records: dict) -> None:
         if isinstance(entries, list):
             entries.extend(record for record in kept if record not in entries)
     write_hook_sidecar(sidecar_path, data)
-
-
-def name_merge_kept_entries(
-    hooks: dict,
-    marker: str,
-    markers: frozenset[str],
-    name: str,
-    config,
-    target,
-    project_root: Path,
-    managed_files,
-    user_scope: bool,
-    diagnostics,
-) -> None:
-    """Adopt an exact unrecorded twin, then name what an install merge kept (#5642).
-
-    R135 (amends R94c): an unmarked entry in this config that is
-    byte-identical to the entry this merge renders and runs a script this
-    package claims in the lock is APM's, so it is re-marked in place and the
-    fresh copy dropped, instead of duplicating it. Anything weaker is kept
-    and named through :func:`unrecorded_entry_notices` (R133), read before
-    the merge writes, so retire and merge paths share one line per config.
-    """
-    from apm_cli.integration.hook_bundle import hook_cleanup_root
-    from apm_cli.integration.hook_command_paths import hook_scripts_parent
-
-    if target is None or not isinstance(hooks, dict):
-        return
-    scripts = f"{hook_scripts_parent(config.target_key, target.root_dir)}{name}/"
-    if scripts in _hook_script_claims(managed_files):
-        _adopt_identical_twins(hooks, marker, scripts)
-    if diagnostics is None or not _holds_unmarked(hooks):
-        return
-    json_path = project_root / target.root_dir / config.config_filename
-    for line in unrecorded_entry_notices(
-        json_path,
-        hook_cleanup_root(target, project_root),
-        config,
-        target,
-        name=name,
-        markers=set(markers),
-        managed_files=managed_files,
-        user_scope=user_scope,
-    ):
-        diagnostics.warn(line)
-
-
-def _adopt_identical_twins(hooks: dict, marker: str, scripts: str) -> None:
-    def body(entry: dict) -> str:
-        return json.dumps({k: v for k, v in entry.items() if k != "_apm_source"})
-
-    for event, entries in hooks.items():
-        if not isinstance(entries, list):
-            continue
-        for fresh in [e for e in entries if isinstance(e, dict) and e.get("_apm_source") == marker]:
-            twin = next(
-                (
-                    e
-                    for e in entries
-                    if isinstance(e, dict)
-                    and "_apm_source" not in e
-                    and body(e) == body(fresh)
-                    and any(scripts in c for c in _entry_commands(event, e))
-                ),
-                None,
-            )
-            if twin is not None:
-                twin["_apm_source"] = marker
-                del entries[next(i for i, e in enumerate(entries) if e is fresh)]
-
-
-def _holds_unmarked(hooks: dict) -> bool:
-    return any(
-        isinstance(entry, dict) and "_apm_source" not in entry
-        for entries in hooks.values()
-        if isinstance(entries, list)
-        for entry in entries
-    )
 
 
 def _claimed_packages(files, parent: str) -> set[str]:
