@@ -168,7 +168,7 @@ def refuse_symlinked_deploy(target_path: Path, project_root: Path) -> None:
     """Raise the standard refusal when a directory below *project_root* is a link."""
     linked = _symlinked_component(target_path, project_root)
     if linked is not None:
-        raise SymlinkedDeployError(linked)
+        raise SymlinkedDeployError(linked, project_root)
 
 
 def _symlinked_component(target_path: Path, project_root: Path) -> str | None:

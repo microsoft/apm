@@ -277,7 +277,9 @@ still cleans up its managed files, subject to the usual user-edit protections.
   If the kept copies do not match the lockfile, it restores nothing; if a file
   cannot be restored, it restores the others. Either way it names each path,
   keeps the copies under `~/.apm/install-snapshots/retained-*` and exits 1.
-  Restore or remove the listed paths by hand, then run the command again.
+  Review the listed paths against those copies, remove the kept journal
+  directory it names (the printed `rm -r` command, or `Remove-Item -Recurse`
+  on Windows), then run the command again.
   A shared config file this machine's records cannot confirm is not restored
   either: its copy is kept and reported for you to restore by hand.
   A journal left by an earlier apm version, which did not record permissions,

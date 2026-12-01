@@ -79,6 +79,26 @@ def _project_has_root_primitives(project_root) -> bool:
     return (root / ".apm").is_dir()
 
 
+def scope_root_has_primitives(source_root, scope, logger=None) -> bool:
+    """Whether this install deploys *source_root*'s ``.apm/`` primitives (#714, #5646).
+
+    At user scope a HOME-rooted project's ``.apm/`` is also ``~/.apm/``; it
+    belongs to project scope only, so ``-g`` leaves it alone and says so once.
+    """
+    from apm_cli.core.scope import home_project_owns_root_local
+
+    if not _project_has_root_primitives(source_root):
+        return False
+    if not home_project_owns_root_local(scope):
+        return True
+    if logger and _populated_primitive_dirs(Path(source_root) / ".apm"):
+        logger.info(
+            "~/.apm/ primitives belong to the project rooted at your home directory "
+            "(~/apm.yml); `apm install -g` leaves them to `apm install` there."
+        )
+    return False
+
+
 _PRIMITIVE_DIRS = (
     "skills",
     "instructions",
@@ -120,10 +140,17 @@ def _root_holds_only_hook_primitives(root) -> bool:
     file, so installing such a root records no self-entry (#4837). Every
     other primitive claims files; a lock with no self-entry for a root that
     carries them predates user-root recording (#3772), so audit replay
-    leaves that root out exactly as released audits did.
+    leaves that root out exactly as released audits did. Only the user-scope
+    replay asks (project scope uses :func:`_project_has_root_primitives`), and
+    a HOME project's ``.apm/`` is never user-scope root content: install
+    leaves it to project scope, so the user replay does too (#5646).
     """
     from pathlib import Path as _Path
 
+    from apm_cli.core.scope import InstallScope, home_project_owns_root_local
+
+    if home_project_owns_root_local(InstallScope.USER):
+        return False
     return _populated_primitive_dirs(_Path(root) / ".apm") == {"hooks"}
 
 

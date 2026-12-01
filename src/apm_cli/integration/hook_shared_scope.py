@@ -251,11 +251,14 @@ def _root_local_markers(manifest_root: Path) -> set[str]:
 
 
 def _markers(lockfile, lock_root: Path) -> SharedScopeOwner:
+    from apm_cli.core.scope import InstallScope, home_project_owns_root_local, is_user_scope_root
     from apm_cli.integration.hook_ownership import dependency_hook_source_marker
 
     apm_modules = lock_root / "apm_modules"
-    # The scope's own root-local hooks are its entries too (#5595).
-    markers: set[str] = _root_local_markers(lock_root)
+    # The scope's own root-local hooks are its entries too (#5595), except at
+    # user scope when ~/.apm/ is a HOME project's: -g owns none of it (#5646).
+    user_skips = is_user_scope_root(lock_root) and home_project_owns_root_local(InstallScope.USER)
+    markers: set[str] = set() if user_skips else _root_local_markers(lock_root)
     sources = [(marker, lock_root) for marker in markers]
     # The synthesized root-local self-entry has no dependency marker; the
     # root-local markers above cover it (#5595).
@@ -400,6 +403,222 @@ def refuse_unreadable_shared_lockfile(project_root: Path, logger, *, user_scope:
             f"so its hook entries cannot be told apart; nothing was changed. {remedy.sentence()}"
         )
     return bool(named)
+
+
+def retire_user_scope_root_local(project_root: Path, targets, dependency_claimed=frozenset()):
+    """Retire ``-g``'s own earlier renderings of the HOME project's ``~/.apm/`` hooks (#5646).
+
+    Only an entry proven to be ``-g``'s earlier root-local deployment goes:
+    every command runs a script whose resolved path the user lock's own
+    root-local rows (``local_deployed_files``) claim. Inline commands render
+    alike in both scopes and a marker or text never decides, so a current
+    ``-g`` dependency spelling the project's marker, or a project hook whose
+    text mentions ``$HOME``, stays. A refused config link is a per-target
+    failure the caller names, never an install failure. A path a dependency of
+    this install now claims (*dependency_claimed*, rows relative to HOME) is
+    that dependency's, so its entry is never retired as the earlier copy.
+    """
+    from apm_cli.utils.path_security import PathTraversalError
+
+    markers = frozenset(_root_local_markers(Path.home()))
+    current = {os.path.realpath(Path(project_root) / row) for row in dependency_claimed}
+    claimed = _user_root_local_claims(Path(project_root)) - current
+    stats = {"files_removed": 0, "errors": 0, "failed_paths": [], "failed_targets": []}
+    stats["deleted_paths"] = []
+    if not claimed:
+        return stats
+
+    def earlier_copy(entry: object) -> bool:
+        commands = list(_entry_commands(entry))
+        for command in commands:
+            paths = _script_paths(command, Path(project_root))
+            if not paths or any(path not in claimed for path in paths):
+                return False
+        return bool(commands)
+
+    for target in targets:
+        if not _sidecar_names_local(project_root, target):
+            continue
+        try:
+            result = retire_marker_entries(project_root, [target], markers, retire=earlier_copy)
+        except (PathTraversalError, OSError):
+            config = _config_path_shown(target)
+            result = {"errors": 1, "failed_paths": [config], "failed_targets": [target.name]}
+        stats["errors"] += result.get("errors", 0)
+        stats["failed_paths"] += list(result.get("failed_paths", []))
+        stats["failed_targets"] += list(result.get("failed_targets", []))
+        stats["deleted_paths"] += list(result.get("deleted_paths", []))
+    return stats
+
+
+def _kept_by(owned, retire):
+    """An entry stays when the other scope owns it or *retire* declines it."""
+
+    def kept(entry: object) -> bool:
+        return owned(entry) or (retire is not None and not retire(entry))
+
+    return kept
+
+
+def retire_marker_entries(
+    project_root: Path, targets, markers: frozenset[str], *, dry_run=False, retire=None
+) -> dict:
+    """Remove *markers*' entries from each merged target config; the one retire loop.
+
+    The other scope's entries stay (:func:`retirement_keep`, #5595); with
+    *retire*, only the entries it accepts go (#5646). A config the removal
+    empties is reported in ``deleted_paths``; a target that fails names its
+    config and sidecar in ``failed_paths``.
+    """
+    from apm_cli.integration.hook_bundle import hook_cleanup_root
+    from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
+    from apm_cli.integration.hook_ownership import clean_source_entries, target_user_scope
+    from apm_cli.utils.paths import portable_relpath
+
+    stats: dict = {
+        "files_removed": 0, "errors": 0, "failed_targets": [], "failed_paths": [],
+        "deleted_paths": [],
+    }  # fmt: skip
+    for target in targets:
+        config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+        if config is None:
+            continue
+        json_path = project_root / target.root_dir / config.config_filename
+        sidecar = json_path.parent / _APM_HOOKS_SIDECAR
+        # (errors, parse refusals) so far: a refusal names its own paths (#5609, I7).
+        mark, existed = (stats["errors"], len(stats.get("refusals", []))), json_path.exists()
+        owned = retirement_keep(target, json_path, markers)
+        if owned is None:
+            stats["errors"] += 1
+        else:
+            kept = _kept_by(owned, retire)
+            clean_source_entries(
+                json_path, markers, stats, container=config.event_container_key,
+                sidecar_path=sidecar, dry_run=dry_run, defaults=config.top_level_defaults,
+                root=hook_cleanup_root(target, project_root),
+                user_scope=target_user_scope(target), keep=kept,
+            )  # fmt: skip
+        if existed and not dry_run and not json_path.exists():
+            stats["deleted_paths"].append(portable_relpath(json_path, project_root))
+        if stats["errors"] != mark[0]:
+            stats["failed_targets"].append(target.name)
+            for path in (json_path, sidecar):
+                stats["failed_paths"].append(portable_relpath(path, project_root))
+            if len(stats.get("refusals", [])) != mark[1]:
+                stats.setdefault("refused_paths", []).extend(stats["failed_paths"][-2:])
+    return stats
+
+
+def _config_path_shown(target) -> str:
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+
+    config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+    name = config.config_filename if config is not None else ""
+    return f"{target.root_dir}/{name}".strip("/")
+
+
+def _user_root_local_claims(project_root: Path) -> frozenset[str]:
+    """Resolved paths the user lock's root-local rows claim (an earlier ``-g`` deployment)."""
+    from apm_cli.core.scope import get_apm_home
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+
+    try:
+        lock = LockFile.read(get_lockfile_path(get_apm_home()))
+    except Exception:
+        return frozenset()
+    rows = lock.local_deployed_files if lock is not None else []
+    return frozenset(os.path.realpath(project_root / row) for row in rows)
+
+
+_SCRIPT_PATH = re.compile(
+    r"(?:\$\{?[A-Za-z_]\w*\}?|~)?[^\s\"'`]*\.(?:sh|bash|js|mjs|cjs|ts|py|ps1|cmd|bat)"
+)
+_INTERPRETERS = frozenset(
+    {"bash", "sh", "zsh", "dash", "node", "deno", "bun", "python", "python3", "py", "ruby",
+     "perl", "pwsh", "powershell", "cmd"}
+)  # fmt: skip
+_SHELL_OPERATORS = ("&&", "||", ";", "|", "`", "$(", "<", ">", "\n")
+_COMMAND_KEYS = frozenset({"command", "bash", "powershell"})
+
+
+def _entry_commands(value: object):
+    """Every command string inside a merged entry, whatever its command key."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in _COMMAND_KEYS and isinstance(item, str):
+                yield item
+            else:
+                yield from _entry_commands(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _entry_commands(item)
+
+
+def _script_paths(command: str, project_root: Path) -> list[str] | None:
+    """The resolved path of the script *command* executes; ``None`` when undecidable.
+
+    Only the executed position counts (R135 anchoring): the command itself, or
+    the first operand of a known interpreter (``bash x.sh``, ``pwsh -File
+    x.ps1``), as one whole shell token that ends exactly in a script
+    extension. A path merely mentioned (``echo .../own.sh``) or a longer name
+    (``own.sh.backup``) is no script. A compound command, inline code
+    (``-c``) or a variable this owner cannot resolve is undecidable.
+    """
+    import shlex
+
+    text = command.replace("\\", "/")
+    if any(operator in text for operator in _SHELL_OPERATORS):
+        return None
+    try:
+        tokens = shlex.split(text)
+    except ValueError:
+        return None
+    if not tokens:
+        return []
+    executed = tokens[0]
+    if os.path.basename(executed).lower().removesuffix(".exe") in _INTERPRETERS:
+        operands = tokens[1:]
+        lowered = [operand.lower() for operand in operands]
+        if any(flag in lowered for flag in ("-c", "-command", "/c", "-e", "--eval")):
+            return None
+        if "-file" in lowered:
+            position = lowered.index("-file") + 1
+            operands = operands[position : position + 1]
+        operands = [operand for operand in operands if not operand.startswith("-")]
+        if not operands:
+            return []
+        executed = operands[0]
+    if not _SCRIPT_PATH.fullmatch(executed):
+        return []
+    home = str(Path.home())
+    for variable in ("${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR"):
+        executed = executed.replace(variable, str(project_root))
+    for variable in ("${HOME}", "$HOME"):
+        executed = executed.replace(variable, home)
+    if executed.startswith("~/"):
+        executed = home + executed[1:]
+    if "$" in executed:
+        return None  # a variable this owner cannot resolve: never decide by guess
+    path = Path(executed) if os.path.isabs(executed) else Path(project_root) / executed
+    return [os.path.realpath(path)]
+
+
+def _sidecar_names_local(project_root: Path, target) -> bool:
+    """Whether *target*'s ownership sidecar records any root-local entry (cheap pre-check)."""
+    from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
+
+    config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+    if config is None:
+        return False
+    json_path = project_root / target.root_dir / config.config_filename
+    sidecar = json_path.parent / _APM_HOOKS_SIDECAR
+    if not os.path.lexists(sidecar):
+        # A config written before the sidecar carries its markers inline: let the owner read it.
+        return os.path.lexists(json_path)
+    try:
+        return not sidecar.is_file() or '"_local' in sidecar.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return True  # unreadable: let the owner refuse and name it
 
 
 def refuse_install_on_unreadable_lockfile(scope, logger, *, dry_run: bool) -> None:

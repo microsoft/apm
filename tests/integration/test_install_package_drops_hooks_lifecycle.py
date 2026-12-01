@@ -337,7 +337,14 @@ def test_user_scope_cleanup_skips_a_link_to_a_special_file(
     text = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 1, text
     assert settings.is_symlink() and os.readlink(settings) == pointer
-    assert f".claude/settings.json -> {pointer}" in text, text
+    if special == "loop":  # R126: the same fact, now worded as a loop (#5648)
+        refusal = (
+            "[x] Refusing deployment through a symlinked path component: .claude/settings.json. "
+            "It is a symlink loop: point it at a real directory or file, or remove it, then retry."
+        )
+        assert text.count(refusal) == 1, text
+    else:
+        assert f".claude/settings.json -> {pointer}" in text, text
 
 
 def _user_manifest(root: Path, package: Path, name: str = "user") -> None:

@@ -103,7 +103,7 @@ from apm_cli.integration.hook_shared_scope import (
     drop_other_scope_files,
     other_scope_owner,
     report_unverified_entries,
-    retirement_keep,
+    retire_marker_entries,
 )
 from apm_cli.integration.hook_source_selection import (
     HookSourceSelection,
@@ -1759,44 +1759,10 @@ class HookIntegrator(BaseIntegrator):
     def _retire_source_markers(
         self, project_root: Path, excluded_targets, source_markers: frozenset[str], dry_run=False
     ) -> HookTargetReconcileStats:
-        stats: HookTargetReconcileStats = {
-            "files_removed": 0,
-            "errors": 0,
-            "failed_targets": [],
-            "failed_paths": [],
-            "deleted_paths": [],
-        }
-        for target in excluded_targets:
-            config = _MERGE_HOOK_TARGETS.get(target.name)
-            if config is None:
-                continue
-            target_dir = project_root / target.root_dir
-            json_path = target_dir / config.config_filename
-            errors_before, existed = stats["errors"], json_path.exists()
-            # The other scope sharing this config keeps what it owns (#5595).
-            keep = retirement_keep(target, json_path, source_markers)
-            if keep is None:
-                stats["errors"] += 1
-            else:
-                self._clean_apm_source_from_json(
-                    json_path,
-                    source_markers,
-                    stats,
-                    container=config.event_container_key,
-                    sidecar_path=json_path.parent / _APM_HOOKS_SIDECAR,
-                    dry_run=dry_run,
-                    defaults=config.top_level_defaults,
-                    root=hook_cleanup_root(target, project_root),
-                    user_scope=target_user_scope(target),
-                    keep=keep,
-                )
-            if existed and not dry_run and not json_path.exists():
-                stats["deleted_paths"].append(portable_relpath(json_path, project_root))
-            if stats["errors"] != errors_before:
-                stats["failed_targets"].append(target.name)
-                for path in (json_path, json_path.parent / _APM_HOOKS_SIDECAR):
-                    stats["failed_paths"].append(portable_relpath(path, project_root))
-        return stats
+        # The one retire loop, shared with -g's root-local retirement (#5646).
+        return retire_marker_entries(
+            project_root, excluded_targets, source_markers, dry_run=dry_run
+        )
 
     _clean_apm_source_from_json = staticmethod(clean_source_entries)
 
