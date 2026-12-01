@@ -258,12 +258,12 @@ _USER_CONFIG_PARSE_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "src/apm_cli/integration/hook_ownership.py",
         "read_merged_hook_config",
-        ("return parse_user_json(text, json_path, shown=shown, require_object=True)",),
+        ("return user_config.parse_hook_document(raw, json_path, shown)",),
     ),
     (
         "src/apm_cli/integration/hook_ownership.py",
         "read_hook_object",
-        ("return parse_user_json(text, path, shown=shown, require_object=True)",),
+        ("return user_config.parse_hook_document(raw, path, shown)",),
     ),
     (
         "src/apm_cli/integration/hook_cursor_preflight.py",
