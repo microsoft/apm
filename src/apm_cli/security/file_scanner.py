@@ -179,31 +179,6 @@ def _regular_bytes(path: Path) -> bytes:
         return handle.read()
 
 
-def _hook_content_entries(
-    path: Path, surface: PrimitiveSurface, recorded_hash: str | None
-) -> tuple[HookContentEntry, ...]:
-    """Prompt-bearing entries of a (possibly user-shared) native hook config."""
-    config = native_hook_config(surface.target)
-    # Untranslated newlines: the canonical deployed-file hash alone normalizes them.
-    raw = _regular_bytes(path)
-    text = raw.decode("utf-8")
-    # A user-owned merged config may start with a BOM; parse it as merge does (#5596).
-    document = parse_strict_json(raw, path, object_pairs_hook=_reject_duplicate_keys)
-    if is_deployed_hook_module_metadata(
-        path, text, target_name=surface.target, recorded_hash=recorded_hash
-    ):
-        return (HookContentEntry(""),)
-    return inspect_native_hooks(
-        document,
-        surface.format_id,
-        container=config.event_container_key if config else "hooks",
-        prompt_types=config.prompt_handler_types if config else (),
-        named_containers=config.named_containers if config else False,
-        shared=surface.shared,
-        nested_handlers=config.nested_handlers if config else None,
-    )
-
-
 def _content_entries(
     path: Path, surface: PrimitiveSurface, recorded_hash: str | None = None
 ) -> tuple[HookContentEntry, ...]:
@@ -215,7 +190,25 @@ def _content_entries(
     if surface.kind == "executable":
         return (HookContentEntry(""),)
     if surface.kind == "hooks":
-        return _hook_content_entries(path, surface, recorded_hash)
+        config = native_hook_config(surface.target)
+        # Untranslated newlines: the canonical deployed-file hash alone normalizes them.
+        raw = _regular_bytes(path)
+        text = raw.decode("utf-8")
+        # A user-owned merged config may start with a BOM; parse it as merge does (#5596).
+        document = parse_strict_json(raw, path, object_pairs_hook=_reject_duplicate_keys)
+        if is_deployed_hook_module_metadata(
+            path, text, target_name=surface.target, recorded_hash=recorded_hash
+        ):
+            return (HookContentEntry(""),)
+        return inspect_native_hooks(
+            document,
+            surface.format_id,
+            container=config.event_container_key if config else "hooks",
+            prompt_types=config.prompt_handler_types if config else (),
+            named_containers=config.named_containers if config else False,
+            shared=surface.shared,
+            nested_handlers=config.nested_handlers if config else None,
+        )
     # Universal newlines, as read_text gave.
     text = _regular_bytes(path).decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     if surface.prompt_fields:

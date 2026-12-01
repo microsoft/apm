@@ -156,7 +156,7 @@ def read_user_json_view(
         if on_error is not None:
             on_error(exc)
         if isinstance(exc, UnparseableUserConfigError):
-            next_step = "APM reads it as holding no MCP servers until it is fixed."
+            next_step = "Until you fix the file, APM reads it as holding no MCP servers."
             warn_unparseable_once(exc, path, next_step)
     return {}
 
@@ -277,3 +277,23 @@ def warn_refusals(stats: dict, diagnostics: Any, package: str) -> bool:
     for refusal in refusals:
         diagnostics.warn(refusal, package=package)
     return bool(refusals)
+
+
+def cleanup_mark(stats: dict) -> tuple[int, int]:
+    """A point in cleanup *stats*: (errors, parse refusals) recorded so far."""
+    return stats["errors"], len(stats.get("refusals", []))
+
+
+def failed_since(stats: dict, mark: tuple[int, int]) -> bool:
+    """Whether cleanup recorded an error after *mark*."""
+    return stats["errors"] != mark[0]
+
+
+def mark_refused_paths(stats: dict, mark: tuple[int, int], count: int) -> None:
+    """Record the last *count* ``failed_paths`` as named by a refusal since *mark*.
+
+    They go to ``refused_paths``; callers skip only those paths' generic kept
+    warning, so a refusal never hides an unrelated cleanup failure (#5596).
+    """
+    if len(stats.get("refusals", [])) != mark[1]:
+        stats.setdefault("refused_paths", []).extend(stats["failed_paths"][-count:])

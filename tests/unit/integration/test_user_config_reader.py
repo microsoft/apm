@@ -211,3 +211,16 @@ def test_a_refusal_never_hides_another_cleanup_failure() -> None:
     assert messages[0][0].startswith("Refusing to change .claude/settings.json")
     assert len(messages) == 2
     assert ".cursor/hooks.json" in messages[1][1] and ".claude/settings.json" not in messages[1][1]
+
+
+@pytest.mark.parametrize("raw", [UTF8_BOM, UTF8_BOM + "  \n", UTF8_BOM + '{"mcpServers": {}}'])
+def test_write_receipt_check_reads_bom_files_like_the_adapters(tmp_path: Path, raw: str) -> None:
+    """A BOM-only or BOM-prefixed MCP config parses for receipt checks, as adapters read it."""
+    from apm_cli.install.mcp.write_receipts import _parses
+
+    config = tmp_path / "mcp.json"
+    config.write_text(raw, encoding="utf-8")
+
+    assert _parses(str(config)) is True
+    config.write_text(UTF8_BOM + "{,}", encoding="utf-8")
+    assert _parses(str(config)) is False
