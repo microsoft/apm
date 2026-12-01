@@ -36,6 +36,7 @@ GROUP = "contracts_tests"
 _READER = "src/apm_cli/deps/lockfile_regular.py"
 _LOCKFILE = "src/apm_cli/deps/lockfile.py"
 _HOOK_OWNER = "src/apm_cli/integration/hook_ownership.py"
+_HOOK_IO = "src/apm_cli/integration/hook_config_io.py"
 _BASE_INTEGRATOR = "src/apm_cli/integration/base_integrator.py"
 _ROOT_CONTEXT = "src/apm_cli/compilation/root_context_protection.py"
 # (file, function) pairs that read a lockfile's bytes from disk.
@@ -173,7 +174,7 @@ def check_lockfile_regular_read(provider: FactsProvider) -> tuple[Violation, ...
             )
         )
     # HOOK_GUARD: per-file hook targets.
-    _single_opener(provider, _HOOK_OWNER, "read_per_file_hook", findings, follow_links=True)
+    _single_opener(provider, _HOOK_IO, "read_per_file_hook", findings, follow_links=True)
     # R125 picks the opener's link mode per caller, so the shared config reader has two calls.
     _single_opener(
         provider, _HOOK_OWNER, "read_hook_object", findings, follow_links=False, one_call=False

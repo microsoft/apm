@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 from apm_cli.integration import write_seam
 from apm_cli.integration.hook_bundle import copy_deployed_hook_bundle
+from apm_cli.integration.hook_config_io import read_per_file_hook
 from apm_cli.integration.hook_integrator import (
     _HOOK_EVENT_MAP,
     HookIntegrationResult,
@@ -21,7 +22,6 @@ from apm_cli.integration.hook_integrator import (
 )
 from apm_cli.integration.hook_ir import HookBinding, HookHandler
 from apm_cli.integration.hook_native_formats import _entries_to_ir
-from apm_cli.integration.hook_ownership import read_per_file_hook
 from apm_cli.integration.write_seam import atomic_write_text
 from apm_cli.utils.path_security import ensure_path_within
 from apm_cli.utils.paths import portable_relpath

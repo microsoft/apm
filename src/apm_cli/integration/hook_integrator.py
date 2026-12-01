@@ -55,6 +55,7 @@ from apm_cli.integration.hook_command_paths import (
     wrapping_quote,
 )
 from apm_cli.integration.hook_command_warnings import warn_unresolved_plugin_root
+from apm_cli.integration.hook_config_io import read_per_file_hook
 from apm_cli.integration.hook_cursor_preflight import preflight_cursor_hooks
 from apm_cli.integration.hook_file_routing import hook_package_label
 from apm_cli.integration.hook_native_formats import (
@@ -81,7 +82,6 @@ from apm_cli.integration.hook_ownership import (
     read_cleanup_hook_configs,
     read_merge_sidecar,
     read_merged_hook_config,
-    read_per_file_hook,
     remove_emptied_hook_file,
     remove_hook_sidecar,
     retire_unshipped_hooks,

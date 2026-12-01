@@ -133,7 +133,7 @@ def _same_text(path: Path, content: str, root: Path, *, user_scope: bool = False
     Read through the per-file hook reader: a FIFO, socket or device is refused
     by name instead of waited on or overwritten (#5626).
     """
-    from apm_cli.integration.hook_ownership import read_per_file_hook
+    from apm_cli.integration.hook_config_io import read_per_file_hook
 
     return read_per_file_hook(path, root, user_scope=user_scope) == content.encode("utf-8")
 

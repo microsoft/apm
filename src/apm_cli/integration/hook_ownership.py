@@ -14,6 +14,7 @@ from typing import Any, NoReturn
 from apm_cli.core.scope import manifest_file
 from apm_cli.deps.lockfile_write_authority import lockfile_exists
 from apm_cli.integration import write_seam
+from apm_cli.integration.hook_config_io import regular_bytes, shown_config_path
 from apm_cli.utils.path_security import (
     NotRegularFileError,
     PathTraversalError,
@@ -25,12 +26,6 @@ from apm_cli.utils.path_security import (
 )
 
 _log = logging.getLogger(__name__)
-
-
-def _regular_bytes(path: Path) -> bytes:
-    """*path*'s bytes through the non-blocking owner: a FIFO raises instead of blocking."""
-    with open_regular_file(path, follow_links=True) as handle:
-        return handle.read()
 
 
 def read_hook_object(path: Path, *, regular_only: bool = False) -> dict[str, Any]:
@@ -75,26 +70,6 @@ def project_hook_config(root: Path | None, json_path: Path, *, user_scope: bool)
     scope, or with no containment root, a config is read as merge reads it.
     """
     return not user_scope and root is not None and json_path.is_relative_to(root)
-
-
-def shown_config_path(path: Path, project_root: Path | None, *, user_scope: bool) -> str:
-    """A hook config path as every refusal names it, in printable ASCII (R81).
-
-    The full path as the user spells it: ``~/...`` from the user deploy root
-    (core/scope.py) at user scope, relative to *project_root* otherwise, else
-    absolute. A link is named ``link -> target`` (#5587).
-    """
-    from apm_cli.core.scope import InstallScope, get_deploy_root
-    from apm_cli.utils.diagnostics import printable_ascii_text
-    from apm_cli.utils.paths import relative_posix
-
-    if user_scope:
-        rest = relative_posix(path, get_deploy_root(InstallScope.USER))
-        shown = f"~/{rest}" if rest else path.as_posix()
-    else:
-        rest = relative_posix(path, project_root) if project_root is not None else None
-        shown = rest or path.as_posix()
-    return named_link(path, shown) if path.is_symlink() else printable_ascii_text(shown)
 
 
 def user_link_target(json_path: Path, root: Path | None, *, user_scope: bool) -> Path:
@@ -198,30 +173,6 @@ def refused_hook_config_links(project_root: Path, targets: Any) -> list[str]:
                 shown = link.name
             named.append(named_link(link, shown))
     return named
-
-
-def read_per_file_hook(path: Path, project_root: Path, *, user_scope: bool = False) -> bytes | None:
-    """The bytes a per-file hook target (Copilot, Kiro) holds, or ``None`` when absent.
-
-    Never blocks: read only through ``open_regular_file``, so a FIFO, socket,
-    device or directory is refused by name instead of read or replaced
-    (#5561). A link is followed to the regular file it names, as before;
-    writing through it stays refused by the collision check.
-    """
-    try:
-        with open_regular_file(path, follow_links=True) as handle:
-            return handle.read()
-    except FileNotFoundError:
-        return None
-    except NotRegularFileError:
-        reason = "is not a regular file"
-    except OSError as exc:
-        reason = f"could not be read ({exc.strerror or exc})"
-    raise PathTraversalError(
-        special_hook_config_refusal(
-            path, project_root, reason, user_scope=user_scope, subject="write hooks to a file"
-        )
-    )
 
 
 def merge_config_target(json_path: Path, *, user_scope: bool) -> Path:
@@ -693,8 +644,8 @@ def apm_owned_hook_entries_remain(
 
     try:
         owned = project_apm_owned_hook_entries(
-            _normalize(_regular_bytes(config_path)),
-            _normalize(_regular_bytes(sidecar_path)) if sidecar_path.is_file() else b"{}",
+            _normalize(regular_bytes(config_path)),
+            _normalize(regular_bytes(sidecar_path)) if sidecar_path.is_file() else b"{}",
             event_container_key,
         )
     except (OSError, ValueError):
