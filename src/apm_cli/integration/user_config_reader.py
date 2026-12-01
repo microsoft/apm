@@ -161,6 +161,41 @@ def read_user_json_view(
     return {}
 
 
+def mcp_cleanup_refusal(client: Any, path: Path, shown: str) -> str | None:
+    """Why MCP cleanup could not rewrite *client*'s config at *path*, or ``None`` (#5593).
+
+    Judged before any uninstall change: an unparseable config is refused by
+    name and position, and a server table that is not an object
+    (``object_server_table``) cannot say which servers it holds. A missing or
+    non-regular file is left to the cleanup's own checks.
+    """
+    from apm_cli.core.conflict_detector import object_server_table
+    from apm_cli.utils.path_security import open_regular_file
+
+    try:
+        with open_regular_file(path, follow_links=True) as handle:
+            raw = handle.read()
+    except OSError:
+        return None
+    try:
+        text = decode_user_config(raw, path, kind="config", shown=shown)
+        parse = getattr(client, "config_from_text", None)
+        if parse is not None:
+            data = parse(text, path)
+        elif not text.lstrip(UTF8_BOM).strip():
+            data = {}
+        else:
+            data = parse_user_json(text, path, shown=shown, require_object=True)
+    except UnparseableUserConfigError as exc:
+        return str(exc)
+    except Exception as exc:  # an adapter's own parser: name the type, never the content
+        return f"Preserved MCP config {shown}: it cannot be parsed ({type(exc).__name__})."
+    key = client.mcp_servers_key
+    if object_server_table(data, key) is None:
+        return f"Preserved MCP config {shown}: its '{key}' table is not an object."
+    return None
+
+
 def decode_user_config(raw: bytes, path: Path, *, kind: str, shown: str | None = None) -> str:
     """Decode a user-owned config as UTF-8, refusing undecodable bytes by name."""
     try:

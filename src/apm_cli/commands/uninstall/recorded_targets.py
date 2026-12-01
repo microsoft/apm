@@ -186,6 +186,14 @@ def refuse_refused_hook_cleanup(
             remedy(UNINSTALL_MCP_CONFIG_REFUSED),
             cleanup="MCP config",
         )
+    if unreadable := unreadable_uninstall_mcp_configs(
+        deploy_root, lockfile, removed_keys, manifest_path, user_scope=user_scope
+    ):
+        from apm_cli.core.remediation import UNINSTALL_MCP_CONFIG_UNREADABLE
+
+        stop_refused_uninstall(
+            logger, unreadable, remedy(UNINSTALL_MCP_CONFIG_UNREADABLE), cleanup="MCP config"
+        )
 
 
 def _declared_mcp_servers(deploy_root: Path, rows: Any) -> set[str] | None:
@@ -252,6 +260,56 @@ def _project_mcp_config(deploy_root: Path, runtime: str) -> Path | None:
         return None
 
 
+def _cleaned_mcp_runtimes(
+    deploy_root: Path, lockfile: Any, removed_keys: Any, manifest_path: Path
+) -> list[str]:
+    """Runtimes whose MCP config this uninstall's stale cleanup rewrites.
+
+    Those whose recorded servers include one the removal leaves undeclared
+    (every recorded runtime when a removed package cannot be read).
+    """
+    recorded = getattr(lockfile, "mcp_target_servers", None) or {}
+    if not isinstance(recorded, dict) or not recorded:
+        return []
+    declared = _stale_mcp_servers(deploy_root, manifest_path, lockfile, removed_keys)
+    return [
+        runtime
+        for runtime, servers in sorted(recorded.items())
+        if declared is None or declared & set(servers or ())
+    ]
+
+
+def unreadable_uninstall_mcp_configs(
+    deploy_root: Path, lockfile: Any, removed_keys: Any, manifest_path: Path, *, user_scope: bool
+) -> list[str]:
+    """One line per MCP config cleanup would refuse after the removal (#5593, #5653).
+
+    Asked in the uninstall preflight, before apm.yml or the lock change: an
+    unparseable config, or a server table that is not an object, would stop
+    the cleanup only after the package was gone. Read-only. Prune reuses it.
+    """
+    from apm_cli.factory import ClientFactory
+    from apm_cli.integration.user_config_reader import display_path, mcp_cleanup_refusal
+
+    lines: list[str] = []
+    for runtime in _cleaned_mcp_runtimes(deploy_root, lockfile, removed_keys, manifest_path):
+        try:
+            client = ClientFactory.create_client(
+                runtime, project_root=deploy_root, user_scope=user_scope
+            )
+            path = (
+                deploy_root / ".vscode" / "mcp.json"
+                if runtime == "vscode"
+                else Path(client.peek_config_path())
+            )
+        except (ValueError, OSError):
+            continue
+        shown = display_path(path, None if user_scope else deploy_root)
+        if (refusal := mcp_cleanup_refusal(client, path, shown)) is not None:
+            lines.append(refusal)
+    return list(dict.fromkeys(lines))
+
+
 def refused_uninstall_mcp_configs(
     deploy_root: Path, lockfile: Any, removed_keys: Any, manifest_path: Path
 ) -> list[str]:
@@ -267,14 +325,8 @@ def refused_uninstall_mcp_configs(
     from apm_cli.integration.hook_ownership import named_link
     from apm_cli.utils.path_security import has_symlink_component
 
-    recorded = getattr(lockfile, "mcp_target_servers", None) or {}
-    if not isinstance(recorded, dict) or not recorded:
-        return []
-    declared = _stale_mcp_servers(deploy_root, manifest_path, lockfile, removed_keys)
     named: list[str] = []
-    for runtime, servers in sorted(recorded.items()):
-        if declared is not None and not declared & set(servers or ()):
-            continue
+    for runtime in _cleaned_mcp_runtimes(deploy_root, lockfile, removed_keys, manifest_path):
         path = _project_mcp_config(deploy_root, runtime)
         if path is None or not os.path.lexists(path) or not path.is_relative_to(deploy_root):
             continue

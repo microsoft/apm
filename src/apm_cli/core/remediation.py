@@ -1000,6 +1000,13 @@ UNINSTALL_MCP_CONFIG_REFUSED = _entry(
     before="replace the linked MCP config with a regular file",
 )
 
+UNINSTALL_MCP_CONFIG_UNREADABLE = _entry(
+    "uninstall-mcp-config-unreadable",
+    "apm uninstall {packages}",
+    "remove the packages and their MCP servers",
+    before="fix the named MCP config so APM can read its servers",
+)
+
 UNINSTALL_HOOK_ENTRY_UNPROVEN = _entry(
     "uninstall-hook-entry-unproven",
     "apm uninstall {packages}",

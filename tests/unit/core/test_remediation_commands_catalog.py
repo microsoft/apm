@@ -115,6 +115,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "tests/integration/test_uninstall_unproven_hook_refusal_lifecycle.py (R94b)",
     "uninstall-mcp-config-refused": "proved end to end by the rerun step of "
     "tests/integration/test_user_scope_mcp_config_links_lifecycle.py (#5625)",
+    "uninstall-mcp-config-unreadable": "proved end to end by the rerun step of "
+    "tests/lifecycle/scenarios/test_mcp_server_table_shape.py (#5593, #5653)",
     "user-instructions-missing": _OUTSIDE,
     "user-manifest-invalid": _OUTSIDE,
     "user-manifest-missing": "installs a user-scope package; covered by the global lifecycle tests",

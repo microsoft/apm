@@ -20,6 +20,7 @@
     "tests/unit/install/test_mcp_write_receipts.py::test_an_array_server_table_is_never_retired_through",
     "tests/unit/install/test_mcp_write_receipts.py::test_a_fifo_swapped_in_after_the_file_check_is_refused_without_blocking",
     "tests/unit/install/test_mcp_write_receipts.py::test_an_adapter_reads_a_list_server_table_as_no_entries",
-    "tests/unit/install/test_mcp_write_receipts.py::test_the_detector_reads_a_non_object_server_table_as_no_servers"
+    "tests/unit/install/test_mcp_write_receipts.py::test_the_detector_reads_a_non_object_server_table_as_no_servers",
+    "tests/unit/integration/test_user_config_reader.py::test_mcp_cleanup_refusal_judges_the_config_before_any_change"
   ]
 }

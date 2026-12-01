@@ -10,7 +10,8 @@ config APM cannot read (v0.39.2 7c7f7993 adapters/client/base.py:644-654;
 the MCP cleanup refusal at integration/mcp_integrator.py:436).
 PROMISE: P-LAW-transaction.failed_command_preserves_state -- the refusal comes
 from the uninstall preflight (#5593, R94b): the config bytes, the MCP write
-evidence, apm.yml and the lockfile are all unchanged.
+evidence, apm.yml and the lockfile are all unchanged; following the printed
+remedy (fix the config, rerun) removes the server.
 
 Observed at a55a638d and at this head (fail-before run 46561285877): the
 cleanup refuses the list, so no coerced entry is removed through it; the
@@ -43,8 +44,9 @@ pytestmark = [
     ),
 ]
 
-_REFUSAL = "Copilot CLI config mcpServers must be a mapping"
-_REMEDY = "Fix the reported target configs, then run 'apm install'"
+_REFUSAL = "its 'mcpServers' table is not an object."
+_REMEDY = "Fix the named MCP config so APM can read its servers, then run 'apm uninstall -g"
+_STOPPED = "Uninstall refused before any change."
 
 _SERVER = "o-mcp-mcp"
 _DECLARATION = {
@@ -88,9 +90,18 @@ def test_uninstall_refuses_a_list_server_table_by_name(lifecycle_world) -> None:
     output = _out(result)
     assert result.returncode == 1, output
     assert output.count(_REFUSAL) == 1, output
+    assert output.count(config.name) == 1, output
     assert output.count(_REMEDY) == 1, output
+    assert output.count(_STOPPED) == 1, output
     assert {path: path.read_bytes() for path in owned} == {path: before[path] for path in owned}
     after = {path: path.read_bytes() if path.exists() else None for path in declared}
     assert after == {path: before[path] for path in declared}, (
         "state changed after a refused uninstall"
     )
+
+    # The printed remedy: fix the config, rerun the same uninstall.
+    data["mcpServers"] = {_SERVER: data["mcpServers"][0][1]}
+    config.write_text(json.dumps(data, indent=2) + "\n", "utf-8")
+    retried = driver.run(world, ["uninstall", spec], scope="user")
+    assert retried.returncode == 0, _out(retried)
+    assert _SERVER not in json.loads(config.read_text("utf-8")).get("mcpServers", {})
