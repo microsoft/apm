@@ -26,7 +26,7 @@ import pytest
 
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
-from apm_cli.utils.yaml_io import dump_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, tree_digest, write
 from tests.integration.test_intellij_mcp_config_lifecycle import (
     _SERVER_URL,
@@ -269,6 +269,38 @@ def test_uninstall_refuses_an_unparseable_hook_config_by_name(
     text = _text(result)
     assert "Preserved managed hook path" not in text, text
     assert "linked hook config" not in text, text
+
+
+def test_uninstall_names_an_unparseable_and_a_linked_hook_config_in_one_refusal(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """One preflight block names each refused config once, whatever the reason (#5609)."""
+    world = _hook_world(tmp_path, apm_binary_path, "claude")
+    (world.project / KNOWN_TARGETS["cursor"].root_dir).mkdir(exist_ok=True)
+    manifest = load_yaml(world.project / "apm.yml")
+    manifest["targets"] = ["claude", "cursor"]
+    dump_yaml(manifest, world.project / "apm.yml")
+    world.apm("install")
+    (world.project / ".claude" / "settings.json").write_text(_TRAILING_COMMA, encoding="utf-8")
+    cursor = world.project / _HOOK_CONFIGS["cursor"]
+    outside = tmp_path / "outside-hooks.json"
+    outside.write_bytes(cursor.read_bytes())
+    cursor.unlink()
+    cursor.symlink_to(outside)
+    before = tree_digest(world.project)
+    kept = outside.read_bytes()
+
+    result = world.apm("uninstall", "./vendor/h", expect=None)
+
+    text = _text(result)
+    assert result.returncode == 1, text
+    assert text.count("Refusing to change .claude/settings.json: it is not ") == 1, text
+    assert text.count("Preserved managed hook path: ") == 1, text
+    assert _HOOK_CONFIGS["cursor"] in text, text
+    assert text.count("Uninstall refused before any change.") == 1, text
+    assert text.count("Repair each hook config named above") == 1, text
+    assert tree_digest(world.project) == before
+    assert outside.read_bytes() == kept
 
 
 def _user_state(home: Path, config_root: Path) -> dict[str, bytes]:

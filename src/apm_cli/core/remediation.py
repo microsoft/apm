@@ -990,7 +990,7 @@ UNINSTALL_HOOK_CONFIG_REFUSED = _entry(
     "uninstall-hook-config-refused",
     "apm uninstall {packages}",
     "remove the packages and their hook entries",
-    before="replace the linked hook config with a regular file or repair it",
+    before="repair each hook config named above (replace a linked one with a regular file)",
 )
 
 UNINSTALL_MCP_CONFIG_REFUSED = _entry(
