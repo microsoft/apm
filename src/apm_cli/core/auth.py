@@ -56,6 +56,7 @@ from apm_cli.core.auth_outcome import (  # noqa: F401 -- SecretRedactionFilter r
     sanitize_diagnostic_detail,
 )
 from apm_cli.core.catalog_credentials import CatalogCredential, resolve_catalog_credential
+from apm_cli.core.credential_handle import CredentialHandle, shared_handle
 from apm_cli.core.host_providers import (
     HOST_PROVIDERS,
     bare_host,
@@ -260,6 +261,7 @@ class AuthResolver:
             read_strict_host_credentials()
         )
         self._cache: dict[AuthCacheKey, AuthContext] = {}
+        self._handles: dict[AuthCacheKey, CredentialHandle] = {}
         self._lock = threading.Lock()
         # F2/F3 #852: optional logger lets the install command route the
         # verbose auth-source line through CommandLogger and the deferred
@@ -297,6 +299,7 @@ class AuthResolver:
         """Clear resolved auth contexts when a caller needs fresh env state."""
         with self._lock:
             self._cache.clear()
+            self._handles.clear()
         self._helper_cache.clear()
 
     def _helper_credential(self, host_info: HostInfo, path: str | None):
@@ -369,6 +372,30 @@ class AuthResolver:
             return compatibility_name if compatibility_token else None
         return compatibility_token or None
 
+    def _cache_key(self, host, org, port, host_type, path, remote_url) -> AuthCacheKey:
+        return AuthCacheKey(
+            host.lower() if host else host,
+            port,
+            self._cache_host_type(host, host_type),
+            org.lower() if org else "",
+            path or "",
+            git_transport_cache_key(remote_url),
+        )
+
+    def _handle(
+        self, host: str, org: str | None, *, port=None, host_type=None, path=None, remote_url=None
+    ) -> CredentialHandle:
+        """The one shared, unresolved-until-used handle for a ``resolve`` scope (#5672)."""
+        key = self._cache_key(host, org, port, host_type, path, remote_url)
+        return shared_handle(
+            self._handles,
+            self._lock,
+            key,
+            lambda: self.resolve(
+                host, org, port=port, host_type=host_type, path=path, remote_url=remote_url
+            ),
+        )
+
     def has_cached_resolution(
         self,
         host: str,
@@ -380,14 +407,7 @@ class AuthResolver:
         remote_url: str | None = None,
     ) -> bool:
         """Return whether credential resolution already ran for this scope."""
-        key = AuthCacheKey(
-            host.lower() if host else host,
-            port,
-            self._cache_host_type(host, host_type),
-            org.lower() if org else "",
-            path or "",
-            git_transport_cache_key(remote_url),
-        )
+        key = self._cache_key(host, org, port, host_type, path, remote_url)
         with self._lock:
             return key in self._cache
 
@@ -539,14 +559,7 @@ class AuthResolver:
         ``AuthContext``. Also flows into ``git credential fill`` so git's
         helpers can return port-specific credentials.
         """
-        key = AuthCacheKey(
-            host.lower() if host else host,
-            port,
-            self._cache_host_type(host, host_type),
-            org.lower() if org else "",
-            path or "",
-            git_transport_cache_key(remote_url),
-        )
+        key = self._cache_key(host, org, port, host_type, path, remote_url)
         with self._lock:
             cached = self._cache.get(key)
             if cached is not None:
@@ -603,16 +616,16 @@ class AuthResolver:
         host_type: str | None = None,
     ) -> AuthContext:
         """Resolve one context after applying its canonical remote policy."""
-        return self.resolve(
-            host,
-            org,
-            port=port,
-            host_type=host_type,
-            remote_url=remote_url,
-        )
+        return self._handle(
+            host, org, port=port, host_type=host_type, remote_url=remote_url
+        ).context()
 
     def resolve_for_dep(self, dep_ref: DependencyReference) -> AuthContext:
-        """Resolve auth from a ``DependencyReference``.
+        """Resolve auth from a ``DependencyReference`` (resolves its shared handle)."""
+        return self.credential_for_dep(dep_ref).context()
+
+    def credential_for_dep(self, dep_ref: DependencyReference) -> CredentialHandle:
+        """The dependency's shared credential handle; nothing resolves until ``context()``.
 
         Threads ``dep_ref.port`` through so the resolver (and any downstream
         git credential helper) can discriminate same-host multi-port setups.
@@ -629,13 +642,7 @@ class AuthResolver:
             and self._github_auth_first_enabled()
             else None
         )
-        return self.resolve(
-            host,
-            org,
-            port=dep_ref.port,
-            host_type=dep_ref.host_type,
-            path=path,
-        )
+        return self._handle(host, org, port=dep_ref.port, host_type=dep_ref.host_type, path=path)
 
     def uses_public_github_anonymous_first(
         self,
@@ -739,6 +746,7 @@ class AuthResolver:
         base_env: dict[str, str] | None = None,
         remote_url: str | None = None,
         attempts: AuthAttemptLog | None = None,
+        credential: CredentialHandle | None = None,
     ) -> T:
         """Execute *operation* with automatic auth/unauth fallback.
 
@@ -783,6 +791,9 @@ class AuthResolver:
         attempts:
             Optional :class:`AuthAttemptLog` the Azure DevOps chain records
             into, so callers can render what was tried.
+        credential:
+            Optional caller-shared :class:`CredentialHandle`; otherwise the
+            scope's shared handle. Resolved at most once, only when needed.
 
         Azure DevOps walks ``ADO_APM_PAT -> az bearer -> path-scoped git
         credential fill`` (Server skips az); each step runs only after the
@@ -799,7 +810,7 @@ class AuthResolver:
             host_type=host_type,
         )
         if host_info.kind == "ado":
-            ado_ctx = self.resolve(host, org, port=port, host_type=host_type)
+            ado_ctx = self._handle(host, org, port=port, host_type=host_type).context()
 
             def _ado_env(attempt_ctx: AuthContext) -> dict[str, str]:
                 if remote_url is not None:
@@ -840,13 +851,14 @@ class AuthResolver:
             if lazy_public_github or github_auth_first_opted_out or host_info.kind == "gitlab"
             else None
         )
-        auth_ctx: AuthContext | None = None
+        handle = credential or self._handle(
+            host, org, port=port, host_type=host_type, path=resolve_path
+        )
         if not lazy_public_github and not attempt_unauthenticated:
             # Only an attempt that carries a credential first resolves one up
             # front; an anonymous-first attempt resolves nothing until the same
             # origin challenges it (#5672).
-            auth_ctx = self.resolve(host, org, port=port, host_type=host_type, path=resolve_path)
-            host_info = auth_ctx.host_info
+            host_info = handle.context().host_info
         if lazy_public_github:
             unauth_env = self.build_public_github_anonymous_git_env(base_env=base_env)
         else:
@@ -861,12 +873,7 @@ class AuthResolver:
                 self._inherit_ambient_github_tls(unauth_env)
 
         def _auth_context() -> AuthContext:
-            nonlocal auth_ctx
-            if auth_ctx is None:
-                auth_ctx = self.resolve(
-                    host, org, port=port, host_type=host_type, path=resolve_path
-                )
-            return auth_ctx
+            return handle.context()
 
         def _git_env_for_context(ctx: AuthContext) -> dict[str, str]:
             if base_env is None:
