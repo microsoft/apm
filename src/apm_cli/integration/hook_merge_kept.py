@@ -45,13 +45,10 @@ def name_merge_kept_entries(
     claimed = scripts in _ho._hook_script_claims(managed_files) or any(
         rel.startswith(scripts) for rel in portable_relpaths(deployed, project_root)
     )
-    adopted = claimed and _adopt_identical_twins(hooks, marker, scripts)
+    if claimed:
+        _adopt_identical_twins(hooks, marker, scripts)
     if diagnostics is None or not _holds_unmarked(hooks):
-        return
-    if adopted and not _ho.kept_unproven_entries(hooks, {}, set(markers), (scripts,)):
-        # The on-disk view still shows the adopted twin unmarked; with it adopted and no
-        # other entry running the package's script, nothing of this package is kept.
-        return
+        return  # a full adoption keeps nothing: silent
     json_path = project_root / target.root_dir / config.config_filename
     for line in _ho.unrecorded_entry_notices(
         json_path,

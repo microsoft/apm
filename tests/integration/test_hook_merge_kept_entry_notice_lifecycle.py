@@ -345,21 +345,23 @@ def test_cursor_refuses_an_unreadable_record(tmp_path: Path, apm_binary_path: Pa
     assert tree_digest(cell.world.project) == before
 
 
-def test_adopted_twin_beside_a_user_entry_names_nothing(
-    tmp_path: Path, apm_binary_path: Path
+@pytest.mark.parametrize("prov", _PROVS)
+def test_adopted_twin_beside_a_user_entry_names_the_config_once(
+    tmp_path: Path, apm_binary_path: Path, prov: str
 ) -> None:
-    """AUD: once the exact twin is adopted, the user's own entry alone triggers no line."""
+    """R133 (QL ruling a): the twin is adopted, but an unattributable leftover entry still
+    gets ONE file-level [!] (exit 0); the rerun is silent because run 1 rewrote the record."""
     cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
     doc = json.loads(cell.config.read_text(encoding="utf-8"))
     doc["hooks"].setdefault("PostToolUse", []).append(_bash("echo mine")[0])
     cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-    cell.sidecar.unlink()  # missing, while the lock still claims p's script
+    _break_record(cell, prov)  # missing: the lock still claims p's script
 
-    result = cell.apm("install")
+    state = {"missing": "is missing", "corrupt": "is unreadable"}[prov]
+    _assert_kept_named_once(cell.apm("install"), cell, state)
 
-    assert "Kept " not in _text(result), _text(result)
     rendered = cell.config.read_text(encoding="utf-8")
-    assert rendered.count("p.sh") == 1 and "echo mine" in rendered, rendered
+    assert rendered.count("p.sh") == 1 and "echo mine" in rendered, rendered  # twin adopted
     _assert_silent_rerun(cell.apm("install"), cell, rendered)
 
 
