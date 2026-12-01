@@ -720,3 +720,29 @@ def test_user_scope_writes_hooks_through_an_inner_link_outside_home(
     lock = world.isolated.config_root / "apm.lock.yaml"
     assert lock.is_file() and not lock.is_symlink()
     _assert_logical_lock_rows(world)
+
+
+def test_user_scope_refuses_a_dotfiles_link_into_a_directory_holding_apm_yml(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5648, pinned for QL: a dotfiles repo that is itself an APM package (it holds an
+    apm.yml) is treated as a package source, as v0.39.2 refused every such link: exit
+    1, the link named once, nothing written, the link unchanged."""
+    world, _ = _user_world(tmp_path, apm_binary_path, "claude")
+    home = world.isolated.home
+    dotfiles = home / "dotfiles"
+    (dotfiles / "claude").mkdir(parents=True)
+    write(dotfiles / "apm.yml", "name: dotfiles\nversion: 1.0.0\n")
+    link = home / ".claude"
+    os.symlink(dotfiles / "claude", link, target_is_directory=True)
+    pointer = os.readlink(link)
+    before = _home_state(home)
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert _home_state(home) == before, text  # nothing written, checked first
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert not any((dotfiles / "claude").iterdir()), "wrote into the package"
+    assert text.count("Refusing deployment through a symlinked path component: .claude.") == 1
