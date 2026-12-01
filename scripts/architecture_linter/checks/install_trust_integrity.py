@@ -344,7 +344,7 @@ def check_bundle_user_scope_root(provider: FactsProvider) -> tuple[Violation, ..
                 )
     facts, failures = _facts_for(provider, _INSTALL_COMMAND, GUARD_BUNDLE_USER_SCOPE_ROOT)
     findings.extend(failures)
-    if not failures and not _present(facts, "user_scope=global_,"):
+    if not failures and not _allow_map_reads_user_scope(_lines(facts)):
         findings.append(
             _summary(
                 GUARD_BUNDLE_USER_SCOPE_ROOT,
@@ -353,6 +353,18 @@ def check_bundle_user_scope_root(provider: FactsProvider) -> tuple[Violation, ..
             )
         )
     return tuple(findings)
+
+
+def _allow_map_reads_user_scope(lines: list[str]) -> bool:
+    """Whether the bundle allow-map call itself passes ``user_scope=global_`` (R126).
+
+    Other calls in the bundle branch pass the same keyword, so the guard reads the
+    arguments of the ``_effective_bundle_allow_map(`` call, not any line.
+    """
+    for index, line in enumerate(lines):
+        if "_effective_bundle_allow_map(" in line:
+            return any("user_scope=global_," in arg for arg in lines[index + 1 : index + 4])
+    return False
 
 
 _BUNDLE_HOOK_TRUST_REQUIRED: dict[str, tuple[str, ...]] = {
