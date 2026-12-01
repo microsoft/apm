@@ -78,13 +78,15 @@ def test_a_hidden_403_that_is_not_an_auth_challenge_resolves_no_credential(host,
     with (
         patch.dict(os.environ, {}, clear=True),
         patch(_PROBE, return_value=probe) as probe_listing,
-        pytest.raises(GitHubThrottleError),
+        pytest.raises(GitHubThrottleError) as error,
     ):
         resolver.try_with_fallback(host, listing, path=_PATH, unauth_first=True)
 
     assert probe_listing.call_count == 1
     assert _resolutions(manager) == 0
     assert listing.tokens == [None]
+    assert error.value.args[0].startswith(f"{_PATH}: ")
+    assert "APM_GITHUB_AUTH_FIRST=1" in str(error.value)
 
 
 def test_an_open_repository_is_listed_again_anonymously() -> None:
@@ -105,6 +107,26 @@ def test_an_open_repository_that_still_refuses_reports_a_throttle() -> None:
     ):
         _run("github.com", listing)
 
+    assert listing.tokens == [None, None]
+
+
+def test_an_open_repository_whose_retry_fails_otherwise_reports_that_failure() -> None:
+    """A retry that fails for another reason (a missing ref) is not reported as a
+    rate limit."""
+    missing = subprocess.CalledProcessError(2, ["git", "ls-remote"], output="", stderr="")
+
+    def listing(token, _env):
+        listing.tokens.append(token)
+        raise _git_failure(403) if len(listing.tokens) == 1 else missing
+
+    listing.tokens = []
+    with (
+        patch(_PROBE, return_value=ListingProbe.OPEN),
+        pytest.raises(subprocess.CalledProcessError) as error,
+    ):
+        _run("github.com", listing)
+
+    assert error.value is missing
     assert listing.tokens == [None, None]
 
 
