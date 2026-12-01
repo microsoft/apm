@@ -284,6 +284,16 @@ class TestCurrentInstallGovernance:
 
         assert file_prefixes == {".stub/skills/", ".stub/index.json"}
 
+    def test_shared_root_governs_antigravity_hook_scripts(self):
+        """Antigravity's copied hook scripts are its rows, so a hook drop retires them."""
+        from apm_cli.install.manifest_reconcile import install_governance
+
+        file_prefixes, _ = install_governance([_known("antigravity")])
+
+        assert ".agents/hooks/" in file_prefixes
+        assert ".agents/" not in file_prefixes
+        assert ".agents/hooks/" not in install_governance([_known("copilot")])[0]
+
     def test_shared_root_filename_governance_requires_exact_match(self):
         from apm_cli.install.manifest_reconcile import union_preserving
 
