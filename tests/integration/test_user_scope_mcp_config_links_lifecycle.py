@@ -597,3 +597,45 @@ def test_uninstall_refuses_a_linked_config_directory_without_the_config(
     seam = output.count("symlinked path component: .cursor.")
     assert (named, seam) in {(1, 0), (0, 1)}, output
     assert tree_digest(world.project) == project_before, output
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_uninstall_refuses_an_unparseable_config_a_legacy_lock_owns(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """#5653 x #5602: a lock without ``mcp_target_servers`` (an older APM) still has its
+    unparseable cursor MCP config refused in the uninstall PREFLIGHT, at either scope:
+    the legacy adoption (``_cleanup_mcp_ownership``) feeds the readability leg too, so
+    the config is named once and nothing changes."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    package = world.isolated.package_root / "mcp-pkg"
+    _mcp_package(package, [_KEEP])
+    user = scope == "user"
+    home, user_dir = world.isolated.home, world.isolated.config_root
+    manifest_dir = user_dir if user else world.project
+    _package_manifest(manifest_dir, "cursor", package)
+    flags = ("-g",) if user else ()
+    cwd = home if user else world.project
+    if not user:
+        (world.project / ".cursor").mkdir()
+    world.apm("install", *flags, "--trust-transitive-mcp", cwd=cwd)
+    lock_path = manifest_dir / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
+    assert lock.pop("mcp_target_servers", None), lock
+    dump_yaml(lock, lock_path)
+    config = (home if user else world.project) / ".cursor" / "mcp.json"
+    assert _KEEP in json.loads(config.read_text(encoding="utf-8"))["mcpServers"]
+    config.write_text(config.read_text(encoding="utf-8").rstrip().rstrip("}") + ",}\n", "utf-8")
+    watched = [config, lock_path, manifest_dir / "apm.yml"]
+    before = {path: path.read_bytes() for path in watched}
+    project_before = tree_digest(world.project)
+
+    result = world.apm("uninstall", *flags, str(package), cwd=cwd, expect=None)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    assert output.count("Refusing to change ") == 1, output
+    assert ".cursor/mcp.json" in output and "is not valid JSON" in output, output
+    assert output.count("Uninstall refused before any change.") == 1, output
+    assert {path: path.read_bytes() for path in watched} == before, output
+    assert tree_digest(world.project) == project_before, output

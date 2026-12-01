@@ -20,6 +20,7 @@
     "tests/unit/install/test_mcp_write_receipts.py::test_an_array_server_table_is_never_retired_through",
     "tests/unit/install/test_mcp_write_receipts.py::test_an_adapter_reads_a_list_server_table_as_no_entries",
     "tests/unit/install/test_mcp_write_receipts.py::test_the_detector_reads_a_non_object_server_table_as_no_servers",
-    "tests/unit/integration/test_user_config_reader.py::test_mcp_cleanup_refusal_judges_the_config_before_any_change"
+    "tests/unit/integration/test_user_config_reader.py::test_mcp_cleanup_refusal_judges_the_config_before_any_change",
+    "tests/integration/test_user_scope_mcp_config_links_lifecycle.py::test_uninstall_refuses_an_unparseable_config_a_legacy_lock_owns"
   ]
 }
