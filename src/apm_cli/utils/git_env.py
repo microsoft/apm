@@ -45,7 +45,10 @@ from .git_env_support import (
     _is_scope_sensitive_network_config,
     _run_git_config,
     _url_origin,
+    askpass_is_private,
+    askpass_state_dir,
     git_long_paths_args,  # noqa: F401
+    write_no_answer_askpass,
 )
 
 # Module-level cached git executable path (successful resolutions only).
@@ -490,26 +493,32 @@ def non_answering_askpass() -> str:
 
     A 401 is then never answered with prompt text as credentials, and git
     fails with "could not read Username". Never empty: Windows drops an
-    empty variable and git would fall back to ``core.askPass``. The script
-    lives in a private (0700) per-process directory, so no other account can
-    replace it; no process is started to find it.
+    empty variable and git would fall back to ``core.askPass``. The script is
+    a shell script (``.cmd`` on Windows), never ``sys.executable`` (the apm
+    binary under PyInstaller). It lives in APM's own 0700 state directory,
+    written once per process and again if it goes missing or stops being
+    private; a private temporary directory is the fallback.
     """
     global _NO_ANSWER_ASKPASS
     with _NO_ANSWER_LOCK:
-        if _NO_ANSWER_ASKPASS is None or not os.path.isfile(_NO_ANSWER_ASKPASS):
-            import atexit
-            import tempfile
-
-            directory = tempfile.mkdtemp(prefix="apm-askpass-")
-            windows = sys.platform == "win32"
-            path = os.path.join(directory, "no-answer.cmd" if windows else "no-answer")
-            content = "@exit /b 1\r\n" if windows else "#!/bin/sh\nexit 1\n"
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700)
-            with os.fdopen(fd, "w", encoding="ascii", newline="") as script:
-                script.write(content)
-            atexit.register(shutil.rmtree, directory, True)
-            _NO_ANSWER_ASKPASS = path
+        if _NO_ANSWER_ASKPASS is None or not askpass_is_private(_NO_ANSWER_ASKPASS):
+            _NO_ANSWER_ASKPASS = _create_no_answer_askpass()
         return _NO_ANSWER_ASKPASS
+
+
+def _create_no_answer_askpass() -> str:
+    directory = askpass_state_dir()
+    if directory is not None:
+        try:
+            return write_no_answer_askpass(directory)
+        except OSError:
+            pass
+    import atexit
+    import tempfile
+
+    directory = tempfile.mkdtemp(prefix="apm-askpass-")
+    atexit.register(shutil.rmtree, directory, True)
+    return write_no_answer_askpass(directory)
 
 
 def set_non_answering_prompts(env: dict[str, str]) -> None:

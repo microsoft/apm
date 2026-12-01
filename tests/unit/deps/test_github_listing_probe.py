@@ -228,6 +228,52 @@ def test_a_hidden_403_on_the_reachability_listing_names_the_throttle(
     assert "network access" not in message
 
 
+@pytest.mark.parametrize(
+    ("url", "stderr", "remedy"),
+    [
+        (
+            "https://github.com/o/r.git",
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled\n",
+            "Provide a token for github.com (GITHUB_APM_PAT or a git credential helper)",
+        ),
+        (
+            "https://gitlab.example.com/o/r.git",
+            "fatal: Authentication failed for 'https://gitlab.example.com/o/r.git/'\n",
+            "Provide a token for gitlab.example.com (a git credential helper)",
+        ),
+    ],
+    ids=["github-401", "gitlab-401"],
+)
+def test_a_challenged_reachability_check_is_named_as_auth_not_network(
+    wire: SimpleNamespace, url: str, stderr: str, remedy: str
+) -> None:
+    """RT F-LF1: a private origin's 401 with no credential is an auth condition, worded
+    once with its remedy; the anonymous request is never repeated with a credential."""
+    from apm_cli.cache.commit_reachability import _unreachable_cause
+
+    sha = "c" * 40
+
+    message = _unreachable_cause(sha, url, url, _git_error(stderr), {})
+
+    assert message is not None
+    assert f"Cannot verify that commit {sha} of {url} is reachable" in message
+    assert message.count(remedy) == 1
+    assert "network access" not in message
+    assert wire.sent == []
+
+
+def test_a_transport_failure_on_the_reachability_check_keeps_the_network_wording(
+    wire: SimpleNamespace,
+) -> None:
+    from apm_cli.cache.commit_reachability import _unreachable_cause
+
+    url = "https://github.com/o/r.git"
+    failure = _git_error(f"fatal: unable to access '{url}/': Could not resolve host: github.com\n")
+
+    assert _unreachable_cause("d" * 40, url, url, failure, {}) is None
+    assert wire.sent == []
+
+
 def test_a_throttle_git_printed_on_the_reachability_listing_needs_no_probe(
     wire: SimpleNamespace,
 ) -> None:

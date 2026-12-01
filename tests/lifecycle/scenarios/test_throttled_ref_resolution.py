@@ -22,7 +22,9 @@ that received it.
 from __future__ import annotations
 
 import gzip
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import unquote
@@ -849,16 +851,43 @@ def _mirror_project(world) -> None:
     _mirror(world)
 
 
+_HELPER = """import sys
+from pathlib import Path
+
+if sys.argv[1:] == ["get"]:
+    sys.stdin.read()
+    with Path({log!r}).open("a", encoding="utf-8") as log:
+        log.write("get\\n")
+    sys.stdout.write("username=x-access-token\\npassword={token}\\n")
+"""
+
+
+def _counting_credential_helper(world) -> Path:
+    """The only credential source: a git credential helper that records each lookup."""
+    log = world.root / "credential-lookups.log"
+    script = world.root / "credential-helper.py"
+    script.write_text(_HELPER.format(log=str(log), token=TOKEN), encoding="utf-8")
+    world.env.pop("GITHUB_APM_PAT", None)
+    count = int(world.env.get("GIT_CONFIG_COUNT", "0") or "0")
+    world.env["GIT_CONFIG_COUNT"] = str(count + 1)
+    world.env[f"GIT_CONFIG_KEY_{count}"] = "credential.helper"
+    world.env[f"GIT_CONFIG_VALUE_{count}"] = (
+        f"!{shlex.quote(sys.executable)} {shlex.quote(str(script))}"
+    )
+    return log
+
+
 @pytest.mark.parametrize("rest", ["ok", "throttled"])
 def test_a_mirror_auth_challenge_gets_the_credential_on_its_own_origin_only(
     lifecycle_world, rest
 ) -> None:
-    """The mirror asks for credentials (401 to anonymous requests): the credential goes
-    to the mirror's repository, on its own origin; nothing is asked of the rewritten URL.
-    With the commits API throttled first, the listing that replaces it still answers the
-    mirror's own challenge (#3185); the throttle never masks it."""
+    """The mirror asks for credentials (401 to anonymous requests): the credential is
+    resolved once and goes only to the dependency's origin, on the mirror's repository;
+    nothing is asked of the rewritten URL. With the commits API throttled first, the
+    throttle resolves nothing and never masks the mirror's own challenge (#3185)."""
     world = lifecycle_world
     _mirror_project(world)
+    lookups = _counting_credential_helper(world)
     if rest == "throttled":
         world.services.script(API_HOST, "/repos/", 403, {"X-RateLimit-Remaining": "0"})
     world.services.script(
@@ -872,16 +901,18 @@ def test_a_mirror_auth_challenge_gets_the_credential_on_its_own_origin_only(
     result = _install(world)
 
     assert result.returncode == 0, _out(result)
+    # One resolution at the owner, for the mirror's challenge (the throttle adds none).
+    resolved = lookups.read_text(encoding="utf-8").splitlines() if lookups.exists() else []
+    assert resolved == ["get"], resolved
     authorized = _authorized(world)
     assert authorized, "the mirror's challenge was answered"
-    assert {host for host, _path in authorized} <= {GITHUB_HOST, API_HOST}
-    assert all(path.startswith(f"/{MIRROR}") for host, path in authorized if host == GITHUB_HOST), (
-        authorized
-    )
+    # Every credentialed request goes to the dependency's origin (github.com:443),
+    # on the mirror's repository; none anywhere else.
+    assert {host for host, _path in authorized} == {GITHUB_HOST}, authorized
+    assert all(path.startswith(f"/{MIRROR}") for _host, path in authorized), authorized
     assert _git_paths(world, f"/{SECOND}") == []
-    # Every Authorization sent is the managed credential, never prompt text: each
-    # credentialed request carries the token. (Each git operation of the install,
-    # the listing, the clone and the reachability check, answers the challenge itself.)
+    # Several git operations (listing, clone, reachability) may each carry the managed
+    # token; every Authorization sent is that token, never prompt text.
     junk = [
         (observation.host, observation.path)
         for observation in world.services.proxy.observations

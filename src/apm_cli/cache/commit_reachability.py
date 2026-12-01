@@ -292,6 +292,52 @@ def _throttled_listing(
     )
 
 
+def _challenged_listing(
+    sha: str, where: str, url: str, failure: BaseException, env: dict[str, str] | None = None
+) -> str | None:
+    """The auth message when the origin asked for credentials and got none it accepted.
+
+    A 401 (or git's "could not read Username") is an auth condition, never a
+    network one (#5643 F-LF1); the classifier owner decides. ``None`` otherwise.
+    """
+    from ..core.auth_outcome import AuthOutcomeKind, classify_auth_outcome
+    from ..core.host_providers import classify_host_provider
+    from ..utils.git_env import effective_git_url
+
+    try:
+        host = urllib.parse.urlsplit(url).hostname or ""
+    except ValueError:
+        return None
+    kind = classify_host_provider(host).kind
+    if classify_auth_outcome(host_kind=kind, error=failure).kind is not (
+        AuthOutcomeKind.AUTH_REQUIRED
+    ):
+        return None
+    try:
+        effective = effective_git_url(url, env)
+    except Exception:  # an unreadable config names the declared host
+        effective = None
+    answered = (urllib.parse.urlsplit(effective).hostname if effective else None) or host
+    token = "GITHUB_APM_PAT or " if kind in {"github", "ghe_cloud", "ghes"} else ""
+    return (
+        f"Cannot verify that commit {sha} of {where} is reachable from a branch or tag: "
+        f"{answered} requires authentication and no credential was accepted. "
+        f"Provide a token for {answered} ({token}a git credential helper), then re-run."
+    )
+
+
+def _unreachable_cause(
+    sha: str, where: str, url: str, failure: BaseException, env: dict[str, str] | None
+) -> str | None:
+    """A throttle is named first, then a challenge; ``None`` means a network failure."""
+    throttled = (
+        _throttled_listing(sha, where, url, failure, env)
+        if isinstance(failure, subprocess.CalledProcessError)
+        else None
+    )
+    return throttled or _challenged_listing(sha, where, url, failure, env)
+
+
 def _git_failure(listing, url: str) -> subprocess.CalledProcessError:
     return subprocess.CalledProcessError(
         listing.returncode, ["git", "ls-remote", url], listing.stdout, listing.stderr
@@ -1166,11 +1212,14 @@ def require_reachable_commit(
             url, env=env, timeout=60, git_args=_safe_git_args(), memo=_attempt_listings()
         )
     except (subprocess.SubprocessError, OSError) as exc:
-        raise _Unverified(unverifiable, exc) from exc
+        raise _Unverified(
+            _unreachable_cause(sha, where, url, exc, env) or unverifiable, exc
+        ) from exc
     if listing.returncode != 0:
         failure = _git_failure(listing, url)
-        throttled = _throttled_listing(sha, where, url, failure, env)
-        raise _Unverified(throttled or unverifiable, failure)
+        raise _Unverified(
+            _unreachable_cause(sha, where, url, failure, env) or unverifiable, failure
+        )
     records = []
     for line in (listing.stdout or "").splitlines():
         tip, _, name = line.partition("\t")
@@ -1286,14 +1335,10 @@ def _reached_by_refs(
                 stdin=subprocess.DEVNULL,
             )
     except (subprocess.SubprocessError, OSError) as exc:
-        # A reachability fetch git refused on a rate limit is named like the listing.
-        throttled = (
-            _throttled_listing(sha, _sanitize_url(url), url, exc, env)
-            if isinstance(exc, subprocess.CalledProcessError)
-            else None
-        )
+        # A reachability fetch git refused on a rate limit or a challenge is named
+        # like the listing.
         raise _Unverified(
-            throttled
+            _unreachable_cause(sha, _sanitize_url(url), url, exc, env)
             or f"Cannot verify that commit {sha} of {_sanitize_url(url)} is reachable from a "
             "branch or tag: the first install of a pinned commit needs network access once. "
             "Re-run with network access, or pin a branch or tag instead.",

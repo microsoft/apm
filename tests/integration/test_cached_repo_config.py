@@ -236,7 +236,11 @@ def test_an_unmodified_cached_bare_is_used_as_is(tmp_path: Path, server_url: str
 def test_an_upgraded_cache_without_a_verdict_fails_closed_offline(
     tmp_path: Path, server_url: str
 ) -> None:
-    """A cache from an older APM holds no verdict: the one verification needs the origin."""
+    """A cache from an older APM holds no verdict: the one verification needs the origin.
+
+    This origin answers 401 and no credential is configured: an auth condition, named
+    as one with its remedy, never as a network one (#5643 F-LF1).
+    """
     origin, first, _second = _origin(tmp_path)
     url = f"{server_url}/o/r.git"
     _cached_bare(tmp_path / "cache", origin, first, url, verified=False)
@@ -245,8 +249,10 @@ def test_an_upgraded_cache_without_a_verdict_fails_closed_offline(
         GitCache(tmp_path / "cache").get_checkout(url, None, locked_sha=first)
 
     message = " ".join(str(excinfo.value).split())
-    assert "needs network access once" in message
-    assert "pin a branch or tag" in message
+    assert f"Cannot verify that commit {first} of {url} is reachable" in message
+    assert "127.0.0.1 requires authentication and no credential was accepted" in message
+    assert message.count("Provide a token for 127.0.0.1") == 1
+    assert "network access" not in message
     assert not (tmp_path / "cache" / "reachability" / "verified-v2").exists()
     assert not list((tmp_path / "cache").rglob("verified-v2/*"))
 

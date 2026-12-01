@@ -5,8 +5,11 @@ Re-exported by :mod:`apm_cli.utils.git_env`; behaviour is unchanged.
 
 from __future__ import annotations
 
+import contextlib
 import os
+import stat
 import subprocess
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -144,3 +147,62 @@ def git_long_paths_args() -> list[str]:
     if os.name == "nt":
         return ["-c", "core.longpaths=true"]
     return []
+
+
+_NO_ANSWER_NAME = "no-answer.cmd" if sys.platform == "win32" else "no-answer"
+_NO_ANSWER_SCRIPT = "@exit /b 1\r\n" if sys.platform == "win32" else "#!/bin/sh\nexit 1\n"
+
+
+def askpass_is_private(path: str, *, directory: bool = False) -> bool:
+    """*path* is a real (unlinked) file or directory only this account can change."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    if not (stat.S_ISDIR if directory else stat.S_ISREG)(info.st_mode):
+        return False
+    if os.name == "nt":
+        return True
+    return info.st_uid == os.geteuid() and not info.st_mode & 0o077
+
+
+def askpass_state_dir() -> str | None:
+    """APM's own askpass directory (``APM_HOME/askpass``, 0700), or None if unusable.
+
+    Never under a project or the working directory.
+    """
+    from apm_cli.core.scope import ensure_apm_home
+
+    try:
+        directory = os.path.join(os.fspath(ensure_apm_home()), "askpass")
+        try:
+            os.mkdir(directory, 0o700)
+        except FileExistsError:
+            pass
+        else:
+            os.chmod(directory, 0o700)  # exact, whatever bits the umask cleared
+    except (OSError, ValueError):
+        return None
+    return directory if askpass_is_private(directory, directory=True) else None
+
+
+def write_no_answer_askpass(directory: str) -> str:
+    """The exit-1 askpass in *directory*: reused when intact, else written anew."""
+    path = os.path.join(directory, _NO_ANSWER_NAME)
+    if askpass_is_private(path):
+        with contextlib.suppress(OSError, UnicodeDecodeError):
+            with open(path, encoding="ascii", newline="") as script:
+                if script.read() == _NO_ANSWER_SCRIPT:
+                    return path
+    staged = os.path.join(directory, f".{_NO_ANSWER_NAME}.{os.urandom(8).hex()}")
+    fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700)
+    try:
+        with os.fdopen(fd, "w", encoding="ascii", newline="") as script:
+            script.write(_NO_ANSWER_SCRIPT)
+        os.chmod(staged, 0o700)
+        os.replace(staged, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(staged)
+        raise
+    return path
