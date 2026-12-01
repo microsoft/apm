@@ -415,30 +415,87 @@ def test_an_untrusted_checkout_is_evicted_only_under_its_shard_lock(tmp_path: Pa
     assert "fsmonitor" not in (rebuilt / ".git" / "config").read_text(encoding="utf-8")
 
 
+def _outside_state(root: Path) -> dict[str, object]:
+    """Every entry below *root*: file bytes, link text or "dir" (the outside-tree oracle)."""
+    state: dict[str, object] = {}
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            state[rel] = ("link", os.readlink(path))
+        elif path.is_file():
+            state[rel] = path.read_bytes()
+        else:
+            state[rel] = "dir"
+    return state
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize(
+    "case",
+    ["obstruction", "hit", "integrity", "miss", "linked-shard", "sibling-shard", "read-only"],
+)
 def test_a_linked_sha_dir_leaving_the_cache_is_refused_before_any_eviction(
-    tmp_path: Path,
+    tmp_path: Path, case: str
 ) -> None:
-    """#5622 review: a SHA directory linked outside the cache is refused before the
-    obstruction preflight locks or evicts, so a same-named file there and its directory
-    stay byte-identical and no lock file is created outside the cache."""
+    """#5622 review: a SHA (or shard) directory linked outside the cache is refused at the
+    single lookup entry, on every path: the obstruction preflight, a cache hit, an
+    integrity eviction and a miss. Nothing outside changes and no lock is created there.
+    A read-only lookup treats it as a miss and writes nothing."""
     import shutil
 
     from apm_cli.utils.path_security import PathTraversalError
 
-    origin, first, _second = _origin(tmp_path)
+    origin, first, second = _origin(tmp_path)
     checkout = GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
-    outside = tmp_path / "outside"
+    linked = checkout.parent.parent if case.endswith("shard") else checkout.parent
+    # A sibling shard is inside the cache root, yet still not this shard's directory.
+    outside = linked.parent / "zz-sibling" if case == "sibling-shard" else tmp_path / "outside"
     outside.mkdir()
-    (outside / checkout.name).write_text("not the cache's\n", encoding="utf-8")
-    before = {p.name: p.read_bytes() for p in outside.iterdir()}
-    shutil.rmtree(checkout.parent)
-    checkout.parent.symlink_to(outside, target_is_directory=True)
+    target = outside / linked.name
+    if case == "obstruction":
+        target.mkdir()
+        (target / checkout.name).write_text("not the cache's\n", encoding="utf-8")
+        shutil.rmtree(linked)
+    elif case == "miss":
+        target.mkdir()
+        shutil.rmtree(linked)
+    else:  # a real checkout at the link target
+        shutil.move(str(linked), str(target))
+        if case == "integrity":
+            head = target / checkout.name / ".git" / "HEAD"
+            head.write_text(second + "\n", encoding="utf-8")
+    linked.symlink_to(target, target_is_directory=True)
+    before = _outside_state(outside)
+    locks_before = sorted(outside.rglob("*.lock"))
 
-    with pytest.raises(PathTraversalError):
-        GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
+    if case == "read-only":
+        with pytest.raises(LookupError):
+            GitCache(tmp_path / "cache", read_only=True).get_checkout(
+                str(origin), None, locked_sha=first
+            )
+    else:
+        with pytest.raises(PathTraversalError):
+            GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
 
-    assert {p.name: p.read_bytes() for p in outside.iterdir()} == before
+    assert _outside_state(outside) == before
+    assert sorted(outside.rglob("*.lock")) == locks_before  # no lock created there
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_a_linked_cache_root_still_serves_its_checkouts(tmp_path: Path) -> None:
+    """A cache root that is itself a link is configuration: lookups below it resolve
+    through it, so a warm checkout is served again without a refusal."""
+    origin, first, _second = _origin(tmp_path)
+    real = tmp_path / "real-cache"
+    real.mkdir()
+    (tmp_path / "cache").symlink_to(real, target_is_directory=True)
+    checkout = GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
+
+    again = GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
+
+    assert again == checkout
+    assert (again / "AGENTS.md").read_text(encoding="ascii") == "one\n"
+    assert os.path.realpath(again).startswith(os.path.realpath(real))
 
 
 def test_a_refused_config_never_prints_a_credential(
