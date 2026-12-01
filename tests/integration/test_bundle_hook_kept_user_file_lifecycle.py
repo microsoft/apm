@@ -109,12 +109,12 @@ def _tree(project: Path) -> dict[str, bytes]:
     }
 
 
-@pytest.mark.parametrize("state", ["edited", "unprovable", "deleted"])
+@pytest.mark.parametrize("state", ["edited", "unprovable", "deleted", "malformed"])
 @pytest.mark.parametrize("target", sorted(_CELLS))
 def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
     tmp_path: Path, apm_binary_path: Path, target: str, state: str
 ) -> None:
-    """R94b S2 (edited), S4 (unprovable: the record no longer proves the bytes), S3 (deleted)."""
+    """R94b S2 (edited), S4 (unprovable: no recorded hash), S3 (deleted); R140 malformed twin."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
     env = isolated.subprocess_env()
     project = isolated.work_root / "project"
@@ -146,15 +146,20 @@ def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
     script = project / rel
     if state == "edited":
         script.write_text(_SCRIPT + "echo my-own-step\n", encoding="ascii")
-    elif state == "unprovable":
-        # The record no longer proves these bytes: a canonical hash APM never wrote
-        # (a local-bundle row must carry one, so an absent hash is not a real state).
+    elif state in ("unprovable", "malformed"):
+        # R140 (i) unprovable: the hash key is truly ABSENT (an older lock); (ii)
+        # malformed: a present, non-canonical hash, which the lock's integrity
+        # check refuses (#5602).
         lock_path = project / "apm.lock.yaml"
         text = lock_path.read_text(encoding="utf-8")
         recorded = yaml.safe_load(text)["local_deployed_file_hashes"][rel]
-        unknown = "sha256:" + hashlib.sha256(b"not what APM deployed").hexdigest()
-        assert recorded in text and recorded != unknown
-        lock_path.write_text(text.replace(recorded, unknown), encoding="utf-8")
+        if state == "malformed":
+            text = text.replace(recorded, "sha256:not-a-digest")
+        else:
+            lock = yaml.safe_load(text)
+            del lock["local_deployed_file_hashes"][rel]
+            text = yaml.safe_dump(lock)
+        lock_path.write_text(text, encoding="utf-8")
     else:
         script.unlink()
     tree = _tree(project)
@@ -163,6 +168,14 @@ def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
     second = install(v2)
 
     after = LifecycleStateSnapshot.capture(project, targets=(target,))
+    if state == "malformed":
+        # R140 (ii): a corrupt lock refuses: exit 1, the key named once, nothing changed,
+        # and no Kept line (nothing was kept: the install never started).
+        text = " ".join((second.stdout + second.stderr).split())
+        assert second.returncode == 1, _describe(second)
+        assert text.count(rel) == 1 and "Kept" not in text, text
+        assert _tree(project) == tree and script.exists(), _describe(second)
+        return
     assert second.returncode == 0, _describe(second)
     assert after.manifest_bytes == before.manifest_bytes
     named = [
@@ -185,8 +198,8 @@ def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
     assert len(named) == 1, _describe(second)
     assert "so APM did not remove it" in named[0] and "no longer managed" not in named[0], named
     assert "rerun install to finish cleanup" in named[0], named
-    # Both read as a mismatch against the record, so both name the file as edited.
-    assert "edited since APM deployed it" in named[0], named
+    reason = "edited since APM deployed it" if state == "edited" else "no record of the bytes"
+    assert reason in named[0], named
     assert _tree(project) == tree  # full state: script, configs, sidecar, skills
     # R134: until it is resolved, every later run names it once again; the claim stays.
     third = install(v2)

@@ -106,8 +106,8 @@ def test_a_kept_user_file_at_a_package_path_is_exempt(tmp_path: Path) -> None:
 _HOOK = ".github/hooks/p-exec-session.json"
 _CELL = "p-exec/hook/copilot"
 _KEPT = (
-    f"[!] [_local/p-exec] Kept user-edited file {_HOOK} of _local/p-exec: it was edited "
-    "since APM deployed it, so APM did not remove it. Delete or restore it, then rerun "
+    f"[!] [_local/p-exec] Kept {_HOOK}: it was edited since APM deployed it "
+    "(_local/p-exec), so APM did not remove it. Delete or restore it, then rerun "
     "install to finish cleanup."
 )
 _DETECTED = (1, f"[!] Drift detected: 1 file(s) orphaned (1):\n  - {_HOOK}")

@@ -131,8 +131,8 @@ def kept_edited_file_note(path: str, owner: str, reason: str = "edited") -> str:
         else "APM has no record of the bytes it deployed there"
     )
     return kept_note(
-        f"user-edited file {path} of {owner}",
-        f"{why}, so APM did not remove it",
+        path,
+        f"{why} ({owner}), so APM did not remove it",
         "Delete or restore it, then rerun install to finish cleanup.",
     )
 

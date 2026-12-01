@@ -530,9 +530,7 @@ def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
         # R94b: the stale-cleanup owner names it exactly once (I9). #5604 folds the
         # logger's second line into this one: one owner wording, the path printed once.
         owner_line = (
-            r"\[!\] (?:\[[^\]]+\] )?Kept (?:user-edited file )?"
-            + re.escape(rel)
-            + r"(?: of [^:]+)?:"
+            r"\[!\] (?:\[[^\]]+\] )?Kept " + re.escape(rel) + ":"
         )
         assert len(re.findall(owner_line, text)) == 1, text  # R132r: one [!] line
         assert text.count(rel) == 1 and "Skipped removing" not in text, text
