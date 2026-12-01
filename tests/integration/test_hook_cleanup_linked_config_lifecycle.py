@@ -492,6 +492,38 @@ def test_without_a_lock_a_manifest_missing_its_version_still_uninstalls(
     assert not (manifest.parent / "apm.lock.yaml").exists()
 
 
+def test_with_a_lock_an_unlocked_package_still_meets_the_invalid_manifest_refusal(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R132r control: with a lock, v0.39.2 parsed apm.yml late for any removal and exited 1.
+
+    A declared package with no lock row still makes a removal key, so the
+    refusal applies as before, now with apm.yml and the lock unchanged.
+    """
+    import yaml
+
+    runner, environment, consumer, _package = _hooked_consumer(tmp_path, apm_binary_path)
+    unlocked = LocalPackageFactory(tmp_path / "unlocked").create("unlocked", targets=("claude",))
+    manifest = consumer.root / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["apm"].append(str(unlocked.root))
+    del data["version"]
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    tree = _tree(consumer.root)
+
+    result = runner.run(
+        ("uninstall", str(unlocked.root)),
+        scenario_id="uninstall",
+        cwd=consumer.root,
+        env=environment,
+    )
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, _describe(result)
+    assert text.count("apm.yml is not valid:") == 1, text
+    assert _tree(consumer.root) == tree, _describe(result)
+
+
 def test_a_user_scope_invalid_manifest_remedy_keeps_g(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
