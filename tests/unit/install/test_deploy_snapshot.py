@@ -3026,9 +3026,12 @@ def test_rollback_restores_a_user_link_target_written_through(
     assert real.read_bytes() == b'{"user": 1}\n'
 
 
-def _killed_write_through_user_link(tmp_path: Path, apm_home: Path) -> tuple[Path, Path, Path]:
+def _killed_write_through_user_link(
+    tmp_path: Path, apm_home: Path, sibling: Path | None = None
+) -> tuple[Path, Path, Path]:
     """A -g install wrote through ~/.claude/settings.json -> a file outside HOME and APM
-    home, as the write seam journals it (the link, then its target), and died."""
+    home, as the write seam journals it (the link, then its target), and died; it had
+    first created *sibling* under the root, when given."""
     from apm_cli.install.deploy_snapshot import DeployJournal
     from apm_cli.integration.config_file_provenance import recorded_config_write
 
@@ -3042,6 +3045,9 @@ def _killed_write_through_user_link(tmp_path: Path, apm_home: Path) -> tuple[Pat
     from apm_cli.utils.path_security import following_user_links
 
     journal = DeployJournal(apm_home / "install-snapshots", root=project)
+    if sibling is not None:
+        journal.record(sibling)
+        sibling.write_bytes(b"killed\n")
     with following_user_links([project / ".claude"]):  # the -g command's link allowance
         journal.record(link)
         journal.record(Path(os.path.realpath(link)))
@@ -3088,6 +3094,48 @@ def test_a_repointed_link_keeps_the_journal_and_its_new_target(
     assert ".claude/settings.json" in {path for path, _ in kept.value.issues}
     assert kept.value.store.exists()
     assert other.read_bytes() == b"{}\n" and real.read_bytes() == _APM_MCP
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+def test_an_unreplayable_link_keeps_the_journal_named_and_restores_no_sibling(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """#5598 (#5685 review, rebound from 92d7cf15 by be91f630): the next install meets a
+    journaled link re-pointed after the kill. It fails closed: nothing is restored, not even
+    a sibling the journal could prove, and the error names the link, the kept journal
+    once and the way out."""
+    from apm_cli.install.errors import InstallFailureAlreadyRendered
+    from apm_cli.install.transaction import replay_abandoned_deploys
+
+    sibling = tmp_path / "home" / ".claude" / "rules.md"
+    project, link, real = _killed_write_through_user_link(tmp_path, apm_home, sibling)
+    (project / "apm_modules").mkdir()
+    other = tmp_path / "other.json"
+    other.write_bytes(b"{}\n")
+    link.unlink()
+    link.symlink_to(other)
+    stores = sorted((apm_home / "install-snapshots").glob("deploy-*"))
+    assert len(stores) == 1, stores  # the link and the sibling share one journal
+    before = (_tree(project), real.read_bytes(), other.read_bytes())
+    errors: list[str] = []
+    logger = type("Logger", (), {"error": lambda self, m: errors.append(m)})()
+    logger.warning = logger.progress = logger.error
+
+    with pytest.raises(InstallFailureAlreadyRendered):
+        replay_abandoned_deploys(project / "apm_modules", logger, project / "apm.yml")
+
+    assert (_tree(project), real.read_bytes(), other.read_bytes()) == before  # no partial restore
+    text = "\n".join(errors)
+    assert text.count("cannot be replayed safely; nothing was restored:") == 1, text
+    named = [line for line in errors if line.startswith("  .claude/settings.json: ")]
+    assert named and len(set(named)) == len(named), text  # the link is named, no line twice
+    kept = [line for line in errors if line.startswith("The journal is kept at ")]
+    assert len(kept) == 1, text
+    assert Path(kept[0].removeprefix("The journal is kept at ").split(". ")[0]).is_dir(), text
+    assert (
+        text.count("Restore or remove the listed paths by hand, then run the command again.") == 1
+    )
+    assert sibling.read_bytes() == b"killed\n"  # provable, yet not restored alone
 
 
 @pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
