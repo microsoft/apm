@@ -323,3 +323,38 @@ def test_LZ_r185a_cross_origin_mirror_404(tmp_path):
                                     "callers": sorted({e.get("callers", "") for e in resolves})[:3]}))
     assert not res.leaked()
     assert len(resolves) == 0, f"origin host resolved {len(resolves)} credentials for a mirror 404"
+
+
+# ---------------- QL R185d: host-less GHES shorthand through install validation (GITHUB_HOST=GHES)
+
+R185D = {  # mode: (private, rest default_mode, auth_ok, git fault, expected resolutions)
+    "ok200": (False, "ok", True, None, 0),
+    "challenge401": (True, "ok", True, None, 1),
+    "masked404": (True, "404", True, None, 1),
+    "throttle429": (False, "429", False, "429", 0),
+}
+
+
+@pytest.mark.parametrize("mode", list(R185D))
+def test_LZ_r185d_hostless_ghes_validation(tmp_path, mode):
+    private, rest_mode, auth_ok, git_mode, expected = R185D[mode]
+    repo = "ghes-org/rules"
+    s = Scenario(tmp_path, [Repo(repo, FILES, private=private)])
+    s.manifest([])
+    res = s.run(["install", repo, "--target", "copilot", "--no-policy"], tokens=True, api_v3_hosts=API_V3,
+                git_hosts=GIT_HOSTS, env_extra={"GITHUB_HOST": "ghes.example.com", **ALL_PATS},
+                server_password=ENV_TOKEN, auth_ok=auth_ok, default_mode=rest_mode,
+                git_fault={repo: git_mode} if git_mode else None, spy=True)
+    resolves, _s, _p, shim = _count(res, "ghes.example.com")
+    validation = [e for e in resolves if "validation.py" in (e.get("callers") or "")]
+    print("EVIDENCE " + json.dumps({"cell": f"R185d-ghes-hostless-{mode}", "exit": res.rc, "resolves": len(resolves),
+                                    "validation_resolves": len(validation),
+                                    "callers": sorted({e.get("callers", "") for e in resolves})[:4],
+                                    "rest": [(e["host"], e["status"], bool(e["auth"])) for e in res.http][:6]}))
+    assert not res.leaked()
+    pinned, scoped, _ = scope_verdict("ghes", "anon", resolves, False)
+    in_scope = len(scoped)
+    assert in_scope == expected, f"R185d {mode}: expected {expected} in-scope resolutions, got {in_scope}: " \
+        f"{sorted({e.get('callers', '') for e in scoped})[:3]}"
+    if mode in ("ok200", "challenge401", "masked404"):
+        assert res.rc == 0, "under-send: the host-less GHES package failed to install\n" + res.out[-600:]

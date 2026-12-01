@@ -86,8 +86,21 @@ if _spos.environ.get("APM_RT_SPY_LOG"):
                 _fh.write(_spjson.dumps({"fn": fn, **{k: (str(v) if v is not None else None) for k, v in kw.items()}}) + "\n")
 
         def _spwrap(cls, name, argnames):
-            orig = getattr(cls, name, None)
-            if orig is None:
+            import inspect as _spi
+            raw = _spi.getattr_static(cls, name, None)
+            if raw is None:
+                return
+            static = isinstance(raw, staticmethod)
+            orig = raw.__func__ if static else getattr(cls, name)
+            if static:
+                # A staticmethod: no self; wrap and re-bind as a staticmethod (an instance wrapper breaks the call).
+                def ws(*a, **k):
+                    info = {n: (a[i] if i < len(a) else k.get(n)) for i, n in enumerate(argnames)}
+                    try:
+                        return orig(*a, **k)
+                    finally:
+                        _splog(cls.__name__ + "." + name, **info)
+                setattr(cls, name, staticmethod(ws))
                 return
             def w(self, *a, **k):
                 info = {n: (a[i] if i < len(a) else k.get(n)) for i, n in enumerate(argnames)}
