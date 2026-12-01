@@ -1236,3 +1236,44 @@ def test_in_project_final_link_is_kept_as_replaced_by_link(project_root, diagnos
     assert rel in result.skipped_user_edit
     msgs = [d.message for d in diagnostics._diagnostics]
     assert any(rel in m and "replaced by a symlink" in m for m in msgs), msgs
+
+
+@pytest.mark.parametrize("other_claims", [True, False], ids=["other-scope-claims", "control"])
+def test_a_stale_skill_dir_keeps_the_member_the_other_home_scope_records(
+    project_root, diagnostics, monkeypatch, other_claims: bool
+) -> None:
+    """#5674 review (red at 90615bc8): a HOME-rooted project's stale skill-directory claim
+    never rmtrees a member user scope still records (#5595); without that claim the same
+    directory is removed, so the cell reaches the deletion path."""
+    from apm_cli.deps.lockfile import LockFile
+
+    member = ".claude/skills/demo/SKILL.md"
+    skill = _make_managed_file(project_root, member, "demo\n")
+    monkeypatch.setenv("HOME", str(project_root))
+    monkeypatch.setenv("USERPROFILE", str(project_root))
+    monkeypatch.setenv("APM_HOME", str(project_root / ".apm"))
+    # User scope's lockfile, sharing HOME with this project.
+    user_lock = LockFile(lockfile_version="1", generated_at="2025-01-01T00:00:00+00:00")
+    user_lock.local_deployed_files = [member] if other_claims else []
+    (project_root / ".apm").mkdir()
+    (project_root / ".apm" / "apm.lock.yaml").write_text(
+        user_lock.to_yaml(user_scope=True), encoding="utf-8"
+    )
+
+    result = remove_stale_deployed_files(
+        [".claude/skills/demo/", member],
+        project_root,
+        dep_key="pkg",
+        targets=None,
+        diagnostics=diagnostics,
+        evidence=receipted_evidence(project_root),
+        recorded_hashes=_recorded(project_root, member),
+        user_scope=False,
+    )
+
+    if other_claims:
+        assert skill.read_text(encoding="utf-8") == "demo\n"
+        assert ".claude/skills/demo/" not in result.deleted, result.deleted
+    else:
+        assert not skill.exists()
+        assert ".claude/skills/demo/" in result.deleted, result.deleted

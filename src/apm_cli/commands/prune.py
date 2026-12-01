@@ -112,21 +112,30 @@ def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger, deci
     """
     from ..integration.hook_ownership import refused_hook_config_links
     from ..integration.hook_shared_scope import refuse_unreadable_shared_lockfile
-    from ..integration.targets import resolve_targets
-    from ..utils.path_security import PathTraversalError
+    from ..integration.targets import active_targets, resolve_targets
+    from ..utils.path_security import PathTraversalError, SymlinkedDeployError
 
     if _rewrites_no_hook_config(project_root, decision):
         return False
     if refuse_unreadable_shared_lockfile(project_root, logger, user_scope=False):
         return True  # another scope's entries cannot be told apart (#5595)
+    explicit = list(apm_package.canonical_targets) or None
     try:
-        targets = resolve_targets(
-            project_root,
-            user_scope=False,
-            explicit_target=list(apm_package.canonical_targets) or None,
-        )
+        targets = resolve_targets(project_root, user_scope=False, explicit_target=explicit)
+    except SymlinkedDeployError:
+        # A linked primitive directory (.agents/skills, .claude/skills) is no
+        # hook config; v0.39.2 pruned past it. Only each merged config's own
+        # path, ancestors included, is judged below (#5674 review).
+        try:
+            targets = [
+                scoped
+                for target in active_targets(project_root, explicit, create_config=False)
+                if (scoped := target.for_scope(user_scope=False)) is not None
+            ]
+        except Exception:
+            return False
     except PathTraversalError as exc:
-        # A linked target directory (e.g. .claude) is the same refusal (#5587).
+        # A target root escaping the project is the same refusal (#5587).
         logger.error(f"Prune stopped: {exc} Nothing was changed.")
         return True
     except Exception:
@@ -166,8 +175,9 @@ def _refuse_lock_graph(lockfile: LockFile | None, removed: set[str], logger, not
 def _decide_before_any_change(apm_package, apm_modules_dir: Path, logger):
     """Read-only pre-pass: decide, and refuse a broken lock graph, before prune changes anything.
 
-    Returns ``(lockfile bytes, decision)`` for the main pass to reuse while the
-    lockfile is unchanged. Anything that stops the check refuses (fail closed).
+    Returns ``(lockfile bytes, decision, lockfile)`` for the main pass to reuse
+    while the lockfile is unchanged. Anything that stops the check refuses
+    (fail closed).
     """
     project_root = Path.cwd()
     lockfile_path = get_lockfile_path(project_root)
@@ -187,7 +197,51 @@ def _decide_before_any_change(apm_package, apm_modules_dir: Path, logger):
         sys.exit(1)
     removed = set(decision.removed_keys) | set(decision.stale_keys)
     _refuse_lock_graph(lockfile, removed, logger, "Nothing was changed.")
-    return before, decision
+    return before, decision, lockfile
+
+
+def _prune_may_rewrite_hooks(apm_package, decision, lockfile, ledger) -> bool:
+    """Whether this prune can rewrite a merged hook config, so the link preflight applies.
+
+    It can when it removes a package or a stale record, repairs a deployment
+    owner, or re-checks a local bundle's deployed hooks. A prune with nothing
+    to do writes no hook config, so a linked one never stops it (R132r).
+    *ledger* is *lockfile*'s ledger, read once for the whole command; anything
+    that cannot be checked counts as work (fail closed).
+    """
+    if decision.removed_keys or decision.stale_keys:
+        return True
+    if lockfile is not None:
+        if ledger is None:
+            return True
+        if DeploymentLedgerCodec.owner_reference_violations(lockfile, ledger=ledger):
+            return True
+        if DeploymentLedgerCodec.local_bundle_values(ledger):
+            return True
+    from ..install.local_bundle_hook_trust import (
+        bundle_hook_recheck_targets,
+        deployed_bundle_hook_keys,
+        scope_bundle_hook_inputs,
+    )
+
+    try:
+        root, targets, _allow = scope_bundle_hook_inputs(
+            InstallScope.PROJECT, apm_package, no_policy=True, logger=None
+        )
+        targets = bundle_hook_recheck_targets(targets, root=root, user_scope=False)
+        return bool(deployed_bundle_hook_keys(root, targets))
+    except Exception:
+        return True
+
+
+def _read_ledger(lockfile):
+    """*lockfile*'s deployment ledger, or ``None`` when absent or unreadable."""
+    if lockfile is None:
+        return None
+    try:
+        return DeploymentLedgerCodec.from_lockfile(lockfile)
+    except Exception:
+        return None
 
 
 def _preflight_prune_survivors(
@@ -270,8 +324,12 @@ def prune(ctx, dry_run):
 
         early = _decide_before_any_change(apm_package, apm_modules_dir, logger)
         # Before the first change, including the bundle-hook re-check below (#5587).
-        if not dry_run and pruned_hooks_preflight_refused(
-            apm_package, Path.cwd(), logger, early[1]
+        # Read once: the main pass reuses it while the lockfile is unchanged.
+        early_ledger = None if dry_run else _read_ledger(early[2])
+        if (
+            not dry_run
+            and _prune_may_rewrite_hooks(apm_package, early[1], early[2], early_ledger)
+            and pruned_hooks_preflight_refused(apm_package, Path.cwd(), logger)
         ):
             sys.exit(1)
 
@@ -357,7 +415,9 @@ def prune(ctx, dry_run):
         _warn_retained_rows(decision, lockfile, logger)
         missing_orphaned_keys = list(decision.stale_keys)
         deployment_ledger = (
-            DeploymentLedgerCodec.from_lockfile(lockfile) if lockfile is not None else None
+            early_ledger
+            if unchanged and early_ledger is not None
+            else (DeploymentLedgerCodec.from_lockfile(lockfile) if lockfile is not None else None)
         )
         owner_violations = (
             DeploymentLedgerCodec.owner_reference_violations(
