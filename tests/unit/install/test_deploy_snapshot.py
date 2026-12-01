@@ -3311,3 +3311,37 @@ def test_live_rollback_never_writes_through_a_repointed_link(
     assert (other / "s" / "SKILL.md").read_bytes() == b"sentinel\n"
     assert (dotfiles / "s" / "SKILL.md").read_bytes() == b"v2\n"
     assert journal.store is not None and journal.store.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the printed step is a POSIX shell command")
+def test_a_kept_journal_names_one_executable_next_step(tmp_path: Path, apm_home: Path) -> None:
+    """#5648: replay keeps a journal entry it cannot place (outside the root, reached by no
+    journaled link) and prints one next step. Running that step verbatim clears the kept
+    journal, and the next replay succeeds."""
+    import shlex
+    import subprocess
+    from types import SimpleNamespace
+
+    from apm_cli.install.deploy_snapshot import DeployJournal, JournalReplayError
+    from apm_cli.install.transaction import _report_kept_journal
+
+    project = tmp_path / "home"
+    project.mkdir()
+    outside = tmp_path / "elsewhere" / "config.toml"
+    outside.parent.mkdir()
+    outside.write_text("x = 1\n", encoding="utf-8")
+    DeployJournal(apm_home / "install-snapshots", root=project).record(outside)
+    outside.write_text("x = 2\n", encoding="utf-8")  # the write a killed install left
+    with pytest.raises(JournalReplayError) as kept:
+        _replay(apm_home, project)
+    errors: list[str] = []
+    _report_kept_journal(kept.value, SimpleNamespace(error=errors.append))
+
+    remedy = errors[-1]
+    assert str(outside) in "\n".join(errors), errors
+    command = remedy.split("'")[1]  # the one quoted step: rm -r <kept journal>
+    assert command.startswith("rm -r ") and remedy.endswith("run the command again."), remedy
+    subprocess.run(shlex.split(command), check=True)
+    assert not kept.value.store.exists()
+    assert _replay(apm_home, project).restored == 0
+    assert outside.read_text(encoding="utf-8") == "x = 2\n"  # never replaced unproven
