@@ -1,0 +1,32 @@
+name: QL H4 5705
+# Probe only (never merged): #5683's fixed H4 reader (916a4d2e) against #5705 a50ef396.
+on:
+  push:
+    branches: ['ql-fb/h4-5705']
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  h4:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: H4 at a50ef396
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch -q https://github.com/microsoft/apm.git main:refs/remotes/origin/main 916a4d2e4274290e0468053c4c66d3b6a5ce549c
+          git checkout 916a4d2e4274290e0468053c4c66d3b6a5ce549c -- tests/quality/known_cell_closing.py
+          pip install -q -e . markdown-it-py
+          N=$(gh api repos/microsoft/apm/pulls/5705 -q .commits)
+          gh api repos/microsoft/apm/pulls/5705 -q .body > "$RUNNER_TEMP/body.md"
+          echo "event commits=$N git=$(git rev-list --count origin/main..a50ef396dd6c777b09266629993592237260888a)"
+          python -m tests.quality.known_cell_closing "$RUNNER_TEMP/body.md" \
+            --head-sha a50ef396dd6c777b09266629993592237260888a --base-tip origin/main --commit-count "$N"
