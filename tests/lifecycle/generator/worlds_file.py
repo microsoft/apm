@@ -145,6 +145,18 @@ _PROV_OUTCOMES: Mapping[tuple[str, str, bool], tuple[int, str, str]] = {
 SIDECAR_PROVS = frozenset({"sidecar-missing", "corrupt"})
 
 
+# R132r-b: where v0.39.2 exits non-zero on a corrupt sidecar, that exit is the
+# settled behaviour (evidence: v0.39.2 7c7f7993, lifecycle-axes run 46541823196):
+# uninstall ("Preserved managed hook path ... cleanup incomplete", every target)
+# and the Cursor hook writer ("cannot read hook configuration apm-hooks.json").
+SHIPPED_CORRUPT_REFUSAL_TARGETS = frozenset({"cursor"})
+assert set(KNOWN_TARGETS) >= SHIPPED_CORRUPT_REFUSAL_TARGETS
+
+
+def _shipped_corrupt_refusal(cell: Mapping[str, str]) -> bool:
+    return cell["OP"] == "uninstall" or cell["TGT"] in SHIPPED_CORRUPT_REFUSAL_TARGETS
+
+
 def _sidecar_expect(cell: Mapping[str, str]) -> Expected | None:
     """R133 + R132r-a: exit 0 either way; the config file is named only with evidence.
 
@@ -155,6 +167,9 @@ def _sidecar_expect(cell: Mapping[str, str]) -> Expected | None:
     """
     if cell["PROV"] not in SIDECAR_PROVS or not merged_config(cell["TGT"]):
         return None
+    if cell["PROV"] == "corrupt" and _shipped_corrupt_refusal(cell):
+        phase = "cleanup" if cell["OP"] == "uninstall" else "integrate"
+        return _refused(phase, "sidecar-corrupt-shipped-refusal", "R132r-b")
     if cell["PROV"] == "corrupt":
         return Expected(None, 0, "sidecar-corrupt-config-named-once", ruling="R132r-a")
     return Expected(None, 0, "sidecar-missing-named-iff-lock-claim", ruling="R133")
@@ -239,7 +254,7 @@ def _cache_expect(phase: str) -> Expected:
 def expect(cell: Mapping[str, str]) -> Expected:
     """The ruled outcome of one AX row's file part."""
     base = _prov_expect(cell)
-    if base.ruling in ("R132r-a", "R133"):
+    if base.ruling in ("R132r-a", "R132r-b", "R133"):
         # The sidecar ruling decides the hook outcome; an obstacle that refuses
         # first (link, special, read-only, cache) is an alternative.
         shadow = _expect_over(cell, Expected(None, 0, "sidecar-shadow", ruling=base.ruling))
@@ -995,10 +1010,17 @@ def _lock_claims(raw: bytes | None, name: str) -> bool:
     return False
 
 
-def _check_r133(world: FileWorld, ctx: AxContext, before, result) -> list[str]:
-    """R133 + R132r-a (standing): exit 0; name the config file once iff there is evidence."""
+def _check_r133(
+    world: FileWorld, ctx: AxContext, before, result, effective: Expected | None
+) -> list[str]:
+    """R133 + R132r-a (standing): exit 0; name the config file once iff there is evidence.
+
+    R132r-b rows (a shipped non-zero exit) are judged by exit + R93 in the executor.
+    """
     if not _sidecar_row(world) or _network_failed_first(world, result):
         return []
+    if not _is_mine(world, effective) or world.expected.ruling == "R132r-b":
+        return []  # the network part's own expectation decided, or a ruled refusal
     out = _output(result)
     obstacle = world.obstacle
     if (
@@ -1063,7 +1085,7 @@ def file_check(
         problems += _check_r115(world, ctx, before, after, result)
     elif not world.squatter:
         problems += _check_hook_state(world, ctx, result)
-        problems += _check_r133(world, ctx, before, result)
+        problems += _check_r133(world, ctx, before, result, effective)
     _evidence(world, result, problems)
     return problems
 
