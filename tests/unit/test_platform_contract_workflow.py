@@ -199,7 +199,7 @@ def _assert_lane_selection(workflow: dict) -> None:
         assert step.get("if") == FULL
         assert effective_env(workflow, job, step)["PYTEST_MARK_EXPR"] == MACOS_SUBSETS[job_id]
         assert step["env"]["PYTEST_EXTRA_ARGS"] == "-n 4 --dist loadgroup"
-        assert step["timeout-minutes"] == 90
+        assert step["timeout-minutes"] == 150
         assert_exact_command(
             shell_commands(step), ["uv", "run", "./scripts/test-integration.sh"], label=job_id
         )
