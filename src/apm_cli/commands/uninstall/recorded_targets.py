@@ -55,6 +55,10 @@ def reconciled_targets(targets: list[Any], lockfile: Any, logger: Any) -> list[A
     return kept
 
 
+class InvalidUninstallManifest(ValueError):
+    """The manifest does not parse, so uninstall cannot resolve its hook targets."""
+
+
 def uninstall_hook_targets(
     deploy_root: Path, manifest_path: Path, lockfile: Any, *, user_scope: bool
 ) -> list[Any]:
@@ -64,9 +68,8 @@ def uninstall_hook_targets(
 
     try:
         declared = list(APMPackage.from_apm_yml(manifest_path).canonical_targets)
-    except Exception:
-        # An unparseable manifest skips integration cleanup entirely.
-        return []
+    except Exception as exc:
+        raise InvalidUninstallManifest(str(exc)) from exc  # refused before any change
     targets = resolve_reintegration_targets(
         deploy_root, user_scope=user_scope, explicit_target=declared or None
     )
@@ -104,6 +107,25 @@ def stop_refused_uninstall(
     sys.exit(1)
 
 
+def _refuse_invalid_manifest(
+    manifest_path: Path, exc: Exception, logger: Any, packages: str, dry_run: Any
+) -> None:
+    """Name a manifest uninstall cannot resolve hook targets from; refuse before any write.
+
+    The real run exits 1 with nothing changed, where it used to raise after
+    editing apm.yml and the lock. A dry run names it once and keeps its exit code.
+    """
+    from apm_cli.core.remediation import UNINSTALL_MANIFEST_INVALID
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    line = f"{manifest_path.name} is not valid: {printable_ascii_text(str(exc))}"
+    remedy = UNINSTALL_MANIFEST_INVALID.bind(packages=packages, manifest=manifest_path.name)
+    if dry_run:
+        logger.warning(f"{line}. Uninstall would stop before any change. {remedy.sentence()}")
+        return
+    stop_refused_uninstall(logger, [line], remedy.sentence())
+
+
 def refuse_refused_hook_cleanup(
     deploy_root: Path, manifest_path: Path, lockfile: Any, removed_keys: Any, logger: Any, **scope
 ) -> None:
@@ -129,7 +151,13 @@ def refuse_refused_hook_cleanup(
 
     user_scope = scope["user_scope"]
     packages = " ".join(scope["packages"]) or "<package>"
-    targets = uninstall_hook_targets(deploy_root, manifest_path, lockfile, user_scope=user_scope)
+    try:
+        targets = uninstall_hook_targets(
+            deploy_root, manifest_path, lockfile, user_scope=user_scope
+        )
+    except InvalidUninstallManifest as exc:
+        _refuse_invalid_manifest(manifest_path, exc, logger, packages, scope.get("dry_run"))
+        return
     refused = refused_uninstall_hook_configs(
         deploy_root, targets, lock_hook_markers(lockfile, removed_keys)
     )

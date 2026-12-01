@@ -113,6 +113,9 @@ COMPONENT_ONLY: dict[str, str] = {
     "tests/integration/test_hook_cleanup_linked_config_lifecycle.py (#5593)",
     "uninstall-hook-entry-unproven": "proved end to end by the rerun step of "
     "tests/integration/test_uninstall_unproven_hook_refusal_lifecycle.py (R94b)",
+    "uninstall-manifest-invalid": "the refusal before any change is proved end to end by "
+    "tests/integration/test_hook_cleanup_linked_config_lifecycle.py (AUD, #5604); the rerun "
+    "needs apm.yml fixed first",
     "uninstall-mcp-config-refused": "proved end to end by the rerun step of "
     "tests/integration/test_user_scope_mcp_config_links_lifecycle.py (#5625)",
     "user-instructions-missing": _OUTSIDE,

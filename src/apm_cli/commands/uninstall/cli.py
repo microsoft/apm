@@ -597,7 +597,11 @@ def _preflight_uninstall_writes(
     from ...core.scope import InstallScope
     from ...security.executables import resolve_project_exec_allow_map
 
-    refusal_scope = {"user_scope": scope is InstallScope.USER, "packages": packages}
+    refusal_scope = {
+        "user_scope": scope is InstallScope.USER,
+        "packages": packages,
+        "dry_run": dry_run,
+    }
     from .recorded_targets import refuse_refused_hook_cleanup
 
     refuse_refused_hook_cleanup(  # dry run included (#5593)

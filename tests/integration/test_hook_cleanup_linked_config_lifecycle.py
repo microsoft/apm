@@ -281,6 +281,56 @@ def test_a_non_object_hook_file_is_refused_by_name(
         assert _tree(consumer.root) == tree, _describe(result)
 
 
+def test_a_schema_invalid_manifest_is_refused_before_any_change(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """AUD (#5604): a YAML-valid apm.yml the schema rejects fails closed before any write.
+
+    It used to resolve no hook targets, refuse nothing, then raise after editing
+    apm.yml and the lock. Now: exit 1, one line naming apm.yml, nothing changed.
+    The dry run names it once without a write. The printed next step (fix
+    apm.yml, rerun uninstall) completes the removal.
+    """
+    runner, environment, consumer, package = _hooked_consumer(tmp_path, apm_binary_path)
+    manifest = consumer.root / "apm.yml"
+    valid = manifest.read_bytes()
+    manifest.write_bytes(valid + b"includes: 42\n")  # valid YAML, invalid schema
+    tree = _tree(consumer.root)
+
+    preview = runner.run(
+        ("uninstall", str(package.root), "--dry-run"),
+        scenario_id="dry-run",
+        cwd=consumer.root,
+        env=environment,
+    )
+    shown = " ".join((preview.stdout + preview.stderr).split())
+    assert "Traceback" not in shown and shown.count("apm.yml is not valid:") == 1, shown
+    assert "Uninstall would stop before any change." in shown, shown
+    assert _tree(consumer.root) == tree, _describe(preview)
+
+    for attempt in ("uninstall", "uninstall-again"):
+        refused = runner.run(
+            ("uninstall", str(package.root)),
+            scenario_id=attempt,
+            cwd=consumer.root,
+            env=environment,
+        )
+        text = " ".join((refused.stdout + refused.stderr).split())
+        assert refused.returncode == 1, _describe(refused)
+        assert "Traceback" not in text and text.count("apm.yml is not valid:") == 1, text
+        assert "'includes' must be 'auto' or a list of strings" in text, text
+        assert "Fix apm.yml, then run" in text and "Uninstall refused before any change." in text
+        assert _tree(consumer.root) == tree, _describe(refused)
+
+    manifest.write_bytes(valid)  # the printed next step
+    removed = runner.run(
+        ("uninstall", str(package.root)), scenario_id="retry", cwd=consumer.root, env=environment
+    )
+    assert removed.returncode == 0, _describe(removed)
+    assert str(package.root) not in manifest.read_text(encoding="utf-8")
+    assert "echo pkg" not in _commands(consumer.root / ".claude" / "settings.json")
+
+
 def test_an_unrelated_linked_config_does_not_block_uninstall(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

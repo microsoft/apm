@@ -1027,6 +1027,12 @@ UNINSTALL_HOOK_CONFIG_REFUSED = _entry(
     "remove the packages and their hook entries",
     before="replace the linked hook config with a regular file or repair it",
 )
+UNINSTALL_MANIFEST_INVALID = _entry(
+    "uninstall-manifest-invalid",
+    "apm uninstall {packages}",
+    "remove the packages and their hook entries",
+    before="fix {manifest}",
+)
 
 UNINSTALL_MCP_CONFIG_REFUSED = _entry(
     "uninstall-mcp-config-refused",
