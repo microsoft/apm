@@ -3572,6 +3572,18 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="An aliased json.loads in a new MCP reader bypasses the refusal owner.",
     ),
     MutationCase(
+        guard_id="install-deployment-user-config-parse-audit",
+        rule_id="install-deployment-user-config-parse-routing",
+        path="src/apm_cli/security/file_scanner.py",
+        old=(
+            "    document = parse_strict_json(raw, path, "
+            "object_pairs_hook=_reject_duplicate_keys)\n"
+        ),
+        new="    document = json.loads(text, object_pairs_hook=_reject_duplicate_keys)\n",
+        intent="The audit reads a BOM-prefixed user hook config with json.loads and cannot "
+        "interpret it.",
+    ),
+    MutationCase(
         guard_id="install-deployment-user-config-parse-routing",
         rule_id="install-deployment-user-config-parse-routing",
         path="src/apm_cli/adapters/client/intellij.py",

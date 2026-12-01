@@ -162,3 +162,52 @@ def test_strict_ownership_verification_reads_a_bom_config(tmp_path: Path) -> Non
     config.write_text(UTF8_BOM + '{"hooks": {}}', encoding="utf-8")
 
     assert _strict_object(tmp_path, config) == {"hooks": {}}
+
+
+@pytest.mark.parametrize(
+    "raw", [b"", b"  \n", UTF8_BOM.encode("utf-8")], ids=["empty", "ws", "bom"]
+)
+def test_read_only_view_reads_a_blank_file_as_empty_without_a_refusal(
+    tmp_path: Path, raw: bytes
+) -> None:
+    """The view and the MCP merge parser share one blank-file policy: {} and no [!]."""
+    from unittest.mock import patch
+
+    from apm_cli.adapters.client.cursor import CursorClientAdapter
+
+    config = tmp_path / ".cursor" / "mcp.json"
+    config.parent.mkdir()
+    config.write_bytes(raw)
+    adapter = CursorClientAdapter(project_root=tmp_path)
+
+    with patch("apm_cli.core.null_logger._rich_warning") as warn:
+        assert adapter.get_current_config() == {}
+
+    warn.assert_not_called()
+    assert config.read_bytes() == raw
+
+
+def test_a_refusal_never_hides_another_cleanup_failure() -> None:
+    """The refused config is named once; an unrelated failed config keeps its warning."""
+    from apm_cli.install.target_filter import warn_target_reconcile_failure
+    from apm_cli.utils.diagnostics import DiagnosticCollector
+
+    refused = [".claude/settings.json", ".claude/apm-hooks.json"]
+    stats = {
+        "errors": 2,
+        "failed_targets": ["claude", "cursor"],
+        "failed_paths": [*refused, ".cursor/hooks.json", ".cursor/apm-hooks.json"],
+        "refused_paths": refused,
+        "refusals": ["Refusing to change .claude/settings.json: it is not valid JSON (x)."],
+    }
+    diagnostics = DiagnosticCollector()
+
+    warn_target_reconcile_failure(diagnostics, "pkg", stats)
+
+    from apm_cli.utils.diagnostics import CATEGORY_WARNING
+
+    warnings = diagnostics.by_category().get(CATEGORY_WARNING, [])
+    messages = [(d.message, d.detail) for d in warnings]
+    assert messages[0][0].startswith("Refusing to change .claude/settings.json")
+    assert len(messages) == 2
+    assert ".cursor/hooks.json" in messages[1][1] and ".claude/settings.json" not in messages[1][1]

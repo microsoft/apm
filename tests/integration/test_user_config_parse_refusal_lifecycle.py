@@ -191,8 +191,13 @@ def test_merge_keeps_a_bom_and_the_user_keys(tmp_path: Path, apm_binary_path: Pa
     converged = tree_digest(world.project)
     world.apm("install")
     assert tree_digest(world.project) == converged
-    # The audit's strict ownership readers accept the BOM too (#5596).
+    # The audit's content-integrity and ownership readers accept the BOM too (#5596).
     world.audit_clean()
+    # ...and still catch an edit of APM's entry in that BOM-prefixed file.
+    settings.write_text(text.replace("echo h", "echo edited"), encoding="utf-8")
+    edited = world.apm("audit", "--ci", "--no-policy", "--no-fail-fast", expect=None)
+    assert edited.returncode == 1, _text(edited)
+    assert ".claude/settings.json" in _text(edited) and "Traceback" not in _text(edited)
 
 
 def _deploy_then_drop(
@@ -659,10 +664,16 @@ def test_intellij_bom_config_merges_and_keeps_bom_and_user_server(
 
     malformed = bom + b'{"servers": {"user-server": {"command": "user-owned"},}\n'
     canonical.write_bytes(malformed)
+    state = (project / "apm.yml", project / "apm.lock.yaml", canonical)
+    before = {path: path.read_bytes() for path in state}
     refused = _runner(apm_binary_path).run(
         install, scenario_id="intellij-bom-malformed", cwd=project, env=environment
     )
 
-    assert refused.returncode == 1, refused.stdout + refused.stderr
-    assert "is malformed JSON" in refused.stdout + refused.stderr
-    assert canonical.read_bytes() == malformed
+    text = _text(refused)
+    assert refused.returncode == 1, text
+    # Named exactly once, on a [x] or [!] line.
+    assert len(re.findall(r"\[[x!]\] [^\[]*?is malformed JSON", text)) == 1, text
+    assert text.count("is malformed JSON") == 1, text
+    # Full state: config bytes, manifest and lockfile unchanged on the refusal.
+    assert {path: path.read_bytes() for path in state} == before

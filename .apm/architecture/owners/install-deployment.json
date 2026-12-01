@@ -56,6 +56,7 @@
         "install-deployment-mcp-ownership-migration",
         "install-deployment-mcp-native-comparison",
         "install-deployment-user-config-parse-aliases",
+        "install-deployment-user-config-parse-audit",
         "install-deployment-user-config-parse-routing"
       ]
     },

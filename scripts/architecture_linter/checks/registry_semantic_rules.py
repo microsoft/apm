@@ -293,6 +293,8 @@ _USER_CONFIG_READER_PREFIXES = (
     "src/apm_cli/adapters/client/",
     "src/apm_cli/integration/hook_",
     "src/apm_cli/integration/mcp_integrator",
+    # The audit's content-integrity reader of deployed (user-shared) hook configs.
+    "src/apm_cli/security/file_scanner.py",
 )
 _USER_CONFIG_RAW_PARSERS = frozenset(
     {
@@ -317,6 +319,8 @@ _USER_CONFIG_RAW_PARSE_ALLOWED = frozenset(
         ("src/apm_cli/integration/hook_bundle.py", "is_deployed_hook_module_metadata"),
         ("src/apm_cli/integration/hook_bundle.py", "_hook_module_type"),
         ("src/apm_cli/integration/hook_source_selection.py", "_parse_hook_json"),
+        # Package-deployed TOML primitives (prompt fields), never a merged user config.
+        ("src/apm_cli/security/file_scanner.py", "_content_entries"),
     }
 )
 
@@ -1073,6 +1077,7 @@ RULES: tuple[Rule, ...] = (
         guard_ids=(
             "install-deployment-user-config-parse-routing",
             "install-deployment-user-config-parse-aliases",
+            "install-deployment-user-config-parse-audit",
         ),
         description="User-owned hook and MCP configs must parse through user_config_reader.",
         check=_check_user_config_parse_routing,
