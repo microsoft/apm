@@ -979,6 +979,16 @@ def _warm_partial_bare(
     return cache, bare, url, shard, second
 
 
+def _tree_state(root: Path) -> dict[str, tuple[bytes, int]]:
+    """Every file under *root* with its bytes and modification time."""
+    state = {}
+    for directory, _dirs, names in os.walk(root):
+        for name in names:
+            path = Path(directory, name)
+            state[path.relative_to(root).as_posix()] = (path.read_bytes(), path.stat().st_mtime_ns)
+    return state
+
+
 def _raw_cache_log_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [
         record.getMessage()
@@ -993,16 +1003,15 @@ def test_a_warm_partial_bare_keeps_the_promisor_git_records_for_its_own_url(
     cache, bare, url, shard, second = _warm_partial_bare(tmp_path, monkeypatch)
     sentinel = bare / "apm-control"
     sentinel.write_text("kept\n", encoding="ascii")
+    before = _tree_state(bare)
     emitted_from = len(EMITTED)
 
-    with (
-        patch.object(GitCache, "_fetch_sha_into") as fetch,
-        caplog.at_level(logging.DEBUG, logger="apm_cli"),
-    ):
+    with caplog.at_level(logging.DEBUG, logger="apm_cli"):
         assert cache._ensure_bare_repo(url, shard, second, partial=True) == bare
 
     assert sentinel.read_text(encoding="ascii") == "kept\n", "the warm cache was discarded"
-    fetch.assert_not_called()
+    # A refetch rewrites FETCH_HEAD and a discard replaces the tree: neither happened.
+    assert _tree_state(bare) == before
     assert EMITTED[emitted_from:] == []
     assert _raw_cache_log_lines(caplog) == []
 
@@ -1050,7 +1059,9 @@ def _bare_with_promisor(tmp_path: Path, promisor_url: str) -> Path:
     return bare
 
 
-def test_a_promisor_url_byte_exact_to_the_origin_url_is_kept(tmp_path: Path) -> None:
+def test_a_promisor_url_byte_exact_to_the_origin_url_is_kept(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
     from apm_cli.cache.cached_repo import cached_repo_is_trusted
 
     bare = _bare_with_promisor(tmp_path, _OWN_URL)
@@ -1058,6 +1069,8 @@ def test_a_promisor_url_byte_exact_to_the_origin_url_is_kept(tmp_path: Path) -> 
 
     assert cached_repo_is_trusted(bare, bare=True, origin_ok=lambda url: url == _OWN_URL)
     assert EMITTED[emitted_from:] == []
+    printed = capfd.readouterr()
+    assert "Discarding cached git repository" not in printed.out + printed.err
 
 
 @pytest.mark.parametrize(
@@ -1086,20 +1099,21 @@ def test_a_promisor_url_only_resembling_the_origin_url_is_refused_with_one_conso
     assert "s3cret-token" not in "".join(emitted) + printed.out + printed.err
 
 
-def test_a_discard_is_announced_once_per_command_run(tmp_path: Path) -> None:
+def test_a_discard_is_announced_once_per_command_run(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
     from apm_cli.cache.cached_repo import cached_repo_is_trusted
     from apm_cli.core.invocation_memo import invocation_scope
 
     bare = _bare_with_promisor(tmp_path, _OWN_URL + ".git")
 
-    def discards_in_one_run() -> list[str]:
-        emitted_from = len(EMITTED)
+    for run in ("first", "second"):
+        capfd.readouterr()
         with invocation_scope():
             for _ in range(2):
                 assert not cached_repo_is_trusted(
                     bare, bare=True, origin_ok=lambda url: url == _OWN_URL
                 )
-        return EMITTED[emitted_from:]
-
-    assert len(discards_in_one_run()) == 1
-    assert len(discards_in_one_run()) == 1, "an earlier run silenced this run's notice"
+        printed = capfd.readouterr()
+        notices = (printed.out + printed.err).count("Discarding cached git repository")
+        assert notices == 1, f"{run} command run printed {notices} discard notices"
