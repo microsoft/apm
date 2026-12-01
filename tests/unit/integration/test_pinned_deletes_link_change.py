@@ -3,8 +3,8 @@
 PROMISE: P-LAW-links.scope_policy -- a ``-g`` delete never goes through a link
 the user does not own, judged at delete time. ``write_seam.pinned_deletes()``
 pins each verified directory with an ``O_NOFOLLOW`` fd and deletes relative to
-it (one HOME walk per directory, not per file); a link swapped in after the
-batch opened, a swapped final component, a missing parent, an exception inside
+it (one HOME walk per directory, not per file); a link put in after the
+batch opened, a replaced final component, a missing parent, an exception inside
 the batch and a platform without ``dir_fd`` must all behave as the per-delete
 walk does: refuse a foreign link by name, follow a user-owned one, change
 nothing outside HOME's verified tree, and leak no descriptor.
@@ -75,7 +75,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
-def test_an_ancestor_swapped_to_a_foreign_link_mid_batch_is_refused(
+def test_an_ancestor_replaced_by_a_foreign_link_mid_batch_is_refused(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Cell 1: ~/.claude/skills becomes a foreign link after the batch's first delete.
@@ -96,7 +96,7 @@ def test_an_ancestor_swapped_to_a_foreign_link_mid_batch_is_refused(
     assert _tree(foreign) == before
 
 
-def test_a_final_component_swapped_to_a_foreign_link_is_refused(
+def test_a_final_component_replaced_by_a_foreign_link_is_refused(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Cell 2: the skill directory itself is replaced by a foreign link after the
@@ -164,7 +164,7 @@ def test_without_dir_fd_the_per_delete_walk_still_refuses(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Cell 6 (Windows twin): with no ``dir_fd`` support the batch falls back to the
-    per-delete walk; deletes land and a swapped foreign link is still refused."""
+    per-delete walk; deletes land and a replacing foreign link is still refused."""
     monkeypatch.setattr(os, "supports_dir_fd", set())
     skills = _skills(home)
     foreign = _foreign_tree(tmp_path)
@@ -226,7 +226,7 @@ def test_a_link_retargeted_between_verdict_and_open_is_never_pinned(
     before = _tree(foreign)
     real_open = os.open
 
-    def swap_then_open(path, flags, *args, **kwargs):
+    def change_then_open(path, flags, *args, **kwargs):
         following = not flags & os.O_NOFOLLOW  # the open after the verdict, never before
         if path == ".claude" and following and kwargs.get("dir_fd") is not None:
             if os.readlink(claude) != str(foreign):
@@ -234,7 +234,7 @@ def test_a_link_retargeted_between_verdict_and_open_is_never_pinned(
                 claude.symlink_to(foreign, target_is_directory=True)
         return real_open(path, flags, *args, **kwargs)
 
-    monkeypatch.setattr(os, "open", swap_then_open)
+    monkeypatch.setattr(os, "open", change_then_open)
     if os.open not in os.supports_dir_fd:
         os.supports_dir_fd.add(os.open)
     with invocation_scope(), following_user_links([claude]):
@@ -250,11 +250,11 @@ def _project_batch(steps, project_root: Path) -> None:
         step()
 
 
-def test_a_project_directory_swapped_to_a_link_mid_batch_never_deletes_outside(
+def test_a_project_directory_replaced_by_a_link_mid_batch_changes_only_the_root(
     tmp_path: Path,
 ) -> None:
     """QL A2 (#5720): at project scope the batch pins below the deploy root, which the
-    cleanup entry point passes as its project_root. A skills directory swapped to a link
+    cleanup entry point passes as its project_root. A skills directory replaced by a link
     after the first delete never redirects the next one: it lands in the directory that
     was verified, and nothing outside the root changes (the path gates then refuse the
     link by name, rc 1: RT ls01..ls30 project cells)."""
@@ -263,7 +263,7 @@ def test_a_project_directory_swapped_to_a_link_mid_batch_never_deletes_outside(
     outside = _foreign_tree(tmp_path)
     before = _tree(outside)
 
-    def swap() -> None:
+    def replace() -> None:
         skills.rename(skills.with_name("skills.orig"))
         skills.symlink_to(outside, target_is_directory=True)
 
@@ -271,7 +271,7 @@ def test_a_project_directory_swapped_to_a_link_mid_batch_never_deletes_outside(
         _project_batch(
             [
                 lambda: write_seam.unlink(skills / "a" / "SKILL.md"),
-                swap,
+                replace,
                 lambda: write_seam.unlink(skills / "b" / "SKILL.md"),
             ],
             project,
@@ -281,11 +281,11 @@ def test_a_project_directory_swapped_to_a_link_mid_batch_never_deletes_outside(
     assert not (project / ".claude" / "skills.orig" / "b" / "SKILL.md").exists()
 
 
-def test_preflight_pins_a_user_owned_link_and_leaks_no_descriptor(
+def test_preflight_pins_a_user_owned_link_and_opens_no_extra_descriptor(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """R-5720-preflight: a user-owned link below a root is pinned to the directory judged,
-    a delete under it lands there after the link is swapped, a foreign link is refused
+    a delete under it lands there after the link is changed, a foreign link is refused
     before any change, and the command boundary closes every held descriptor."""
     from apm_cli.utils.path_security import (
         close_preflight_link_pins,
@@ -298,21 +298,21 @@ def test_preflight_pins_a_user_owned_link_and_leaks_no_descriptor(
     (home / ".claude").mkdir()
     link = home / ".claude" / "skills"
     link.symlink_to(dotfiles, target_is_directory=True)
-    swapped_in = _foreign_tree(tmp_path)
-    before_fds, before = _open_fds(), _tree(swapped_in)
+    replacement = _foreign_tree(tmp_path)
+    before_fds, before = _open_fds(), _tree(replacement)
 
     with invocation_scope(), following_user_links([home / ".claude"]):
         assert pin_user_links_before_changes([link / "s" / "SKILL.md"]) is None
         link.unlink()
-        link.symlink_to(swapped_in, target_is_directory=True)
+        link.symlink_to(replacement, target_is_directory=True)
         with write_seam.pinned_deletes():
             write_seam.unlink(link / "s" / "SKILL.md", missing_ok=True)
         close_preflight_link_pins()
-        _foreign(monkeypatch, swapped_in)
+        _foreign(monkeypatch, replacement)
         refused = pin_user_links_before_changes([link / "a" / "SKILL.md"])
         close_preflight_link_pins()
 
     assert not (dotfiles / "s" / "SKILL.md").exists()
-    assert _tree(swapped_in) == before
+    assert _tree(replacement) == before
     assert refused is not None and "skills" in refused
     assert _open_fds() == before_fds

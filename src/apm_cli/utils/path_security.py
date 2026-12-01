@@ -167,7 +167,7 @@ def _hop_identities(text: str, pointed: str | None) -> tuple:
     """Each further link of *text*'s chain, as (dev, ino, ctime_ns, readlink) (R-198u).
 
     A verdict keyed on these is about this exact chain: an intermediate hop
-    swapped and restored while it is judged no longer matches. One ``readlink``
+    that changes while it is judged no longer matches. One ``readlink``
     ends the chain (no stat); one ``lstat`` per further hop.
     """
     hops: list[tuple] = []
@@ -641,7 +641,7 @@ def pin_user_links_before_changes(paths: Iterable[Path]) -> str | None:
     one whose target is no longer the directory its verdict judged, returns the one
     refusal naming it. A user-owned link's target directory is opened and held for the
     command (closed by :func:`close_preflight_link_pins` at the command boundary), so every
-    later delete below it lands in that directory, even if the link is swapped
+    later delete below it lands in that directory, even if the link changes
     mid-command (``preflight_link_fd``). ``None`` when nothing is refused.
     """
     from apm_cli.core.invocation_memo import invocation_memo
