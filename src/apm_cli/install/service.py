@@ -400,6 +400,7 @@ class InstallService:
             allow_insecure=request.allow_insecure,
             allow_insecure_hosts=request.allow_insecure_hosts,
             marketplace_provenance=request.marketplace_provenance,
+            retired_dep_keys=request.retired_dep_keys,
             protocol_pref=request.protocol_pref,
             allow_protocol_fallback=request.allow_protocol_fallback,
             no_policy=request.no_policy,
