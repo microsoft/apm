@@ -178,22 +178,35 @@ def integrate_local_bundle_hooks(
         from ..integration.hook_ownership import local_bundle_hook_source_marker
         from .local_bundle_hook_trust import retire_merged_bundle_entries
 
+        keep = _refused_claude_events(integrator, package_info, hook_targets)
         current = local_bundle_hook_source_marker(slug, approval_key)
-        retire_merged_bundle_entries(project_root, targets, slug, current)
-        for outcome in _integrate_hook_targets(
-            integrator,
-            hook_targets,
-            package_info,
-            project_root,
-            slug,
-            approval_key,
-            user_scope,
-            force=force,
-            managed_files=managed_files,
-            diagnostics=diagnostics,
-            scope=scope,
+        refused_all = _antigravity_refused_all(integrator, package_info, hook_targets)
+        if refused_all:
+            # Nothing would deploy: name each refusal and leave the earlier version to the
+            # drop path below, which retires it or, for a kept edited script, holds it.
+            _warn_antigravity_refusals(integrator, package_info, project_root)
+        else:
+            retire_merged_bundle_entries(project_root, targets, slug, current, keep=keep)
+        registered = 0
+        for outcome in (
+            ()
+            if refused_all
+            else _integrate_hook_targets(
+                integrator,
+                hook_targets,
+                package_info,
+                project_root,
+                slug,
+                approval_key,
+                user_scope,
+                force=force,
+                managed_files=managed_files,
+                diagnostics=diagnostics,
+                scope=scope,
+            )
         ):
             result.hook_files += outcome.files_integrated
+            registered += outcome.hooks_registered
             for target_path in outcome.target_paths:
                 dest = Path(target_path)
                 record = _record_path(dest, project_root, user_scope=user_scope)
@@ -206,9 +219,69 @@ def integrate_local_bundle_hooks(
             for path in integrator.take_rendered_writes()
         }
         result.written = [record for record in result.scripts if record in written]
+    if refused_all and not registered and not result.scripts:
+        # Antigravity refused every entry (#5551 R63), the only target: retire what an
+        # earlier version deployed, as when a bundle stops shipping hooks. A skip that
+        # kept a user's file is never a refusal, so it never reaches here.
+        _retire_bundle_hooks(
+            project_root, targets, slug, scope=scope, diagnostics=diagnostics, logger=logger
+        )
     if result.hook_files and logger is not None:
         logger.verbose_detail(f"Registered {result.hook_files} hook file(s) from bundle '{slug}'")
     return result
+
+
+def _warn_antigravity_refusals(integrator: Any, package_info: Any, project_root: Path) -> None:
+    """Print the per-entry refusals an Antigravity merge would print (R63, #5577)."""
+    from ..integration.hook_integrator import _HOOK_EVENT_MAP
+    from ..integration.hook_native_formats import (
+        _to_antigravity_hook_entries,
+        representable_hooks,
+    )
+
+    event_map = _HOOK_EVENT_MAP.get("antigravity", {})
+    name = integrator._get_package_name(package_info, project_root)
+    sources = integrator.select_deployable_hook_sources(package_info.install_path, ("antigravity",))
+    for path in sources.descriptors_for("antigravity"):
+        document = integrator._parse_hook_json(path)
+        hooks, _ = representable_hooks(document, "antigravity", event_map, (name, path))
+        for event, entries in hooks.items():
+            if isinstance(entries, list) and entries:
+                _to_antigravity_hook_entries(
+                    entries, event_map.get(event, event), (name, path.name)
+                )
+
+
+def _refused_claude_events(integrator: Any, package_info: Any, hook_targets: Any) -> set[str]:
+    """Claude events this bundle's hooks name but Claude Code does not document (#5584).
+
+    Their earlier entries are never retired because of the refusal.
+    """
+    if "claude" not in {target.name for target in hook_targets}:
+        return set()
+    from ..integration.hook_integrator import _HOOK_EVENT_MAP
+    from ..integration.hook_native_formats import representable_hooks
+
+    keep: set[str] = set()
+    sources = integrator.select_deployable_hook_sources(package_info.install_path, ("claude",))
+    for path in sources.descriptors_for("claude"):
+        document = integrator._parse_hook_json(path)
+        representable_hooks(document, "claude", _HOOK_EVENT_MAP.get("claude", {}), None, keep)
+    return keep
+
+
+def _antigravity_refused_all(integrator: Any, package_info: Any, hook_targets: Any) -> bool:
+    """Whether Antigravity, the only hook target, refused every staged entry (R63)."""
+    if [target.name for target in hook_targets] != ["antigravity"]:
+        return False
+    from ..integration.hook_integrator import _HOOK_EVENT_MAP
+    from ..integration.hook_native_formats import antigravity_refuses_every_entry
+
+    sources = integrator.select_deployable_hook_sources(package_info.install_path, ("antigravity",))
+    documents = [
+        integrator._parse_hook_json(path) for path in sources.descriptors_for("antigravity")
+    ]
+    return antigravity_refuses_every_entry(documents, _HOOK_EVENT_MAP.get("antigravity", {}))
 
 
 def _integrate_hook_targets(
@@ -459,7 +532,7 @@ def _retire_bundle_hooks(
         user_scope=user_scope,
     )
     if not retired.failed_paths:
-        return bool(retired)
+        return bool(retired) and not retired.held
     error = BundleHookRetirementIncomplete(
         {slug: retired.failed_paths}, {slug: retired.linked_paths}
     )

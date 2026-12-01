@@ -17,7 +17,7 @@ def test_legacy_hook_shapes_boundary_rejects_cleanup_bypass() -> None:
     root = Path(__file__).parents[2]
     path = "src/apm_cli/integration/hook_integrator.py"
     source = (root / path).read_text(encoding="utf-8")
-    old = "_legacy_hook_entries(entries, config.target_key)"
+    old = "_legacy_hook_entries(entries, config.target_key, event_name)"
     assert old in source
     rule_id = "mutation_writes.neutral_hook_contract"
     result = run_selected_rules(

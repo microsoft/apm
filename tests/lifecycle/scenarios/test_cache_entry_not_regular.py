@@ -11,7 +11,7 @@ Before the fix eviction ran ``rmtree`` on the entry, which cannot remove a
 FIFO, so every install fell back to a fresh clone and the cache never healed.
 
 CELL: OP=install SRC=git PRIM=skill SCOPE=project CACHE=checkout-variant
-      FTYPE={fifo,link-to-dir}
+      FTYPE={fifo,link-to-dir,dir-garbage}
 """
 
 from __future__ import annotations
@@ -67,7 +67,7 @@ def _fresh_install(world) -> object:
 
 
 @_needs_posix
-@pytest.mark.parametrize("kind", ["fifo", "link-to-dir"])
+@pytest.mark.parametrize("kind", ["fifo", "link-to-dir", "dir-garbage"])
 def test_a_non_directory_checkout_entry_is_discarded_and_the_cache_heals(
     lifecycle_world, tmp_path: Path, kind: str
 ) -> None:
@@ -81,6 +81,10 @@ def test_a_non_directory_checkout_entry_is_discarded_and_the_cache_heals(
     outside = tmp_path / "outside"
     if kind == "fifo":
         os.mkfifo(entry)
+    elif kind == "dir-garbage":
+        # A directory that is no git checkout: the trust check discards it.
+        entry.mkdir()
+        (entry / "junk.txt").write_text("not a checkout\n", encoding="utf-8")
     else:
         outside.mkdir()
         (outside / "keep.txt").write_text("user data\n", encoding="utf-8")
@@ -92,9 +96,11 @@ def test_a_non_directory_checkout_entry_is_discarded_and_the_cache_heals(
     # Named once, as one console line in #5640's wording (no raw logging line).
     output = " ".join((healed.stdout + healed.stderr).split())
     assert output.count("Discarding cached git repository") == 1, _evidence(healed)
-    assert "(not a directory); fetching it again." in output, _evidence(healed)
+    reason = "unreadable git state" if kind == "dir-garbage" else "not a directory"
+    assert f"({reason}" in output and "; fetching it again." in output, _evidence(healed)
     assert "WARNING apm_cli" not in output, _evidence(healed)
     assert entry.is_dir() and not entry.is_symlink(), "the cache entry was not rebuilt"
+    assert not (entry / "junk.txt").exists(), "the garbage entry was reused"
     assert not stat.S_ISFIFO(entry.lstat().st_mode)
     assert any((world.project / "apm_modules").rglob("SKILL.md")), _evidence(healed)
     if kind == "link-to-dir":

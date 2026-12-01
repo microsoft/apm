@@ -1276,6 +1276,10 @@ def _sync_integrations_after_uninstall(
         integrate_package_primitives,
     )
     from ...install.target_filter import resolve_effective_package_targets
+    from ...integration._hook_dropped_targets import (
+        retire_removed_on_dropped_targets,
+        shared_edited_entry_lines,
+    )
     from ...integration.base_integrator import BaseIntegrator
     from ...integration.dispatch import get_dispatch_table
     from ...integration.hook_reintegration import preflight_survivor_hooks
@@ -1521,6 +1525,9 @@ def _sync_integrations_after_uninstall(
     # this project's `targets:` list is never wiped for packages that
     # remain declared and installed (#2250).
     _keep_former_twin_scripts(_buckets, project_root, _resolved_targets, logger)
+    shared_kept = shared_edited_entry_lines(  # before the record is rewritten (R143a)
+        project_root, lockfile, _resolved_targets, user_scope=user_scope
+    )
     result = _integrators["hooks"].sync_integration(
         apm_package,
         project_root,
@@ -1528,6 +1535,10 @@ def _sync_integrations_after_uninstall(
         managed_file_hashes=deployed_file_hashes,
         targets=_resolved_targets,
         evidence=evidence,
+    )
+    result.setdefault("kept_notices", []).extend(shared_kept)
+    result = retire_removed_on_dropped_targets(  # a target dropped from targets: (R149)
+        result, project_root, lockfile, _resolved_targets, user_scope=user_scope, logger=logger
     )
     counts["hooks"] = result.get("files_removed", 0)
     for refusal in result.get("refusals", []):
@@ -1553,9 +1564,16 @@ def _sync_integrations_after_uninstall(
                 display_path = path.as_posix()
         else:
             display_path = path.as_posix()
+        from apm_cli.core.remediation import KEPT_HOOK_PATH_NEXT_STEP, kept_note
         from apm_cli.integration.hook_ownership import named_link
 
-        logger.warning(f"Preserved managed hook path: {named_link(path, display_path)}")
+        logger.warning(  # one kept-note owner, with its next step (R143, class 3)
+            kept_note(
+                f"managed hook path {named_link(path, display_path)}",
+                "APM could not clean its hook entries, so it left the file as it was",
+                KEPT_HOOK_PATH_NEXT_STEP,
+            )
+        )
 
     # Phase 2: Re-integrate from remaining installed packages.
     #

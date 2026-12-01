@@ -173,6 +173,10 @@ resolves it and anchored on the installed plugin root (for example
 source install once the bundle's exact `name#version@sha256:<digest>` key is
 approved in `executables.allow`; otherwise they are skipped with one warning.
 APM orders its own hook entries by source; do not rely on cross-package order; your own entries never move.
+Every entry under a hook event must be an object; a bare-string entry is skipped on every target with
+one warning. In a hook-only package (no `apm.yml`) a bare-string entry instead fails the install with
+`Invalid hook descriptor <file>`. Claude Code gets only events its hooks reference documents; an unknown event such as
+`PreToolUseX` is skipped for Claude Code with one warning, and a malformed event name fails the install.
 A reinstall whose hooks, MCP or LSP servers are unapproved, denied, or no
 longer shipped removes the ones the bundle registered earlier.
 Packing never executes scripts or translates hook semantics between hosts.
@@ -292,8 +296,11 @@ For Antigravity, APM translates `PreToolUse`/`PostToolUse` matchers to the
 [documented tool names](https://antigravity.google/docs/hooks) (`Bash` ->
 `run_command`, `Write` -> `write_to_file`, `Edit` ->
 `replace_file_content|multi_replace_file_content`; full map in the targets
-matrix). Antigravity tool names, `*`, `.*` and an empty matcher pass through;
-any other matcher fails the install before any write. Project-scope commands
+matrix). Antigravity tool names, the documented `browser_.*` pattern, `*`,
+`.*` and an empty matcher pass through. An entry whose matcher has no
+documented Antigravity tool (such as `NotebookEdit` or `run_.*`) is left out of
+`.agents/hooks.json` with one warning; other entries and targets still deploy.
+Cursor still refuses matchers it cannot preserve. Project-scope commands
 are written relative to `.agents/` (`./hooks/<pkg>/...`), the folder holding
 `.agents/hooks.json`.
 
@@ -335,6 +342,22 @@ For portable hook scripts, quote the complete package-relative path:
 unresolved plugin-root token, follow the package-specific repair: balance the
 quotes, add a relative path, or keep the path inside the package. Then run
 `apm install` again.
+
+A hook entry whose script resolves outside the package (`../`, a link out, or
+an absolute, drive-letter or `~/` script, in any `&&`, `||`, `;`, `|` or newline
+segment) is not deployed to any target; install warns and deploys the
+package's other entries. Interpreter operands (`python3 /opt/x.py`, also
+behind `env`, `sudo`, `timeout` or `uv run`) and script files run directly
+(`/opt/x.sh`) count; `/usr/bin/env`, data arguments and redirections do not.
+Entries APM cannot verify are refused too: `$(...)`, backticks,
+here-documents, `eval`, `source`, escaped or unbalanced quotes, subshells,
+background jobs, `env -S`, `ruby -e`/`perl -e` and unknown wrapper options.
+`npx`, `bunx`, `pnpm dlx` and `yarn dlx` running a registry package deploy; a
+path they run is checked like any script path.
+Name hook scripts without `$` or backticks: Claude rejects such a path;
+Copilot, Cursor, Gemini and Windsurf render it single-quoted after an
+interpreter (`bash '<path>'`); Codex, Kiro, Antigravity, user scope and a script
+run directly as the program skip the entry with a warning.
 
 Root hook JSON descriptors, symlinks, and `.apm-pin` markers are not
 deployed. JavaScript and TypeScript hook bundles get a minimal

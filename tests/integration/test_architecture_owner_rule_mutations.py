@@ -40,6 +40,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts.architecture_linter.checks.contracts_lockfile_regular_read import _READ_ROUTES
 from scripts.architecture_linter.diagnostics import render_violations_and_failures
 from scripts.architecture_linter.inventory import build_inventory
 from scripts.architecture_linter.models import Rule
@@ -1161,7 +1162,7 @@ def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: st
             id="bundle-hook-retire-raw-unlink",
         ),
         pytest.param(
-            "src/apm_cli/install/local_bundle_hook_trust.py",
+            "src/apm_cli/install/local_bundle_hook_scripts.py",
             "                write_seam.unlink(path)\n                removed.setdefault(",
             "                path.unlink()\n                removed.setdefault(",
             id="bundle-script-retire-raw-unlink",
@@ -1196,6 +1197,44 @@ def test_integrator_writes_cannot_bypass_the_deploy_write_seam(
     assert {(violation.rule_id, violation.path) for violation in report.violations} == {
         (rule_id, path)
     }
+
+
+def _qualified_function(tree: ast.Module, qualname: str) -> ast.FunctionDef:
+    scope: list[ast.stmt] = tree.body
+    *owners, name = qualname.split(".")
+    for owner in owners:
+        scope = next(n for n in scope if isinstance(n, ast.ClassDef) and n.name == owner).body
+    return next(n for n in scope if isinstance(n, ast.FunctionDef) and n.name == name)
+
+
+@pytest.mark.parametrize(
+    ("path", "function", "reader"),
+    _READ_ROUTES,
+    ids=[f"{path.rsplit('/', 1)[-1]}:{function}" for path, function, _ in _READ_ROUTES],
+)
+def test_every_lockfile_route_is_guarded_against_a_blocking_read(
+    path: str, function: str, reader: str
+) -> None:
+    """Each lockfile reader that opens the file itself again blocks on a FIFO (#5666)."""
+    rule_id = "contracts-tooling-lockfile-regular-read"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    node = _qualified_function(ast.parse(source), function)
+    lines = source.splitlines(keepends=True)
+    head, body, tail = (
+        lines[: node.lineno - 1],
+        "".join(lines[node.lineno - 1 : node.end_lineno]),
+        lines[node.end_lineno :],
+    )
+    assert body.count(f"{reader}(") == 1
+    mutated = "".join(head) + body.replace(f"{reader}(", "open(") + "".join(tail)
+    ast.parse(mutated, filename=path)
+
+    assert run_selected_rules(ROOT, (rule_id,)).violations == ()
+    report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: mutated})
+
+    assert report.failures == ()
+    # Caught at that path (by the routes guard, and by the scan where the path is lexical).
+    assert {(v.rule_id, v.path) for v in report.violations} == {(rule_id, path)}
 
 
 def test_marketplace_source_parsing_guard_covers_packed_sources() -> None:
@@ -2482,6 +2521,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The entry gate reads the lockfile with a blocking open again (#5619).",
     ),
     MutationCase(
+        guard_id="contracts-tooling-lockfile-regular-scan",
+        rule_id="contracts-tooling-lockfile-regular-read",
+        path="src/apm_cli/commands/outdated.py",
+        old="    lockfile = LockFile.read(lockfile_path)\n",
+        new='    lockfile = LockFile.from_yaml(lockfile_path.read_text(encoding="utf-8"))\n',
+        intent="A command reads apm.lock.yaml raw, outside the owner, and blocks on a FIFO (#5666).",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-lockfile-regular-write",
         rule_id="contracts-tooling-lockfile-regular-read",
         path="src/apm_cli/deps/lockfile.py",
@@ -3119,8 +3166,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-local-bundle-hook-retirement",
         rule_id="install-deployment-local-bundle-hook-retirement",
         path="src/apm_cli/install/local_bundle_hooks.py",
-        old="        retire_merged_bundle_entries(project_root, targets, slug, current)\n",
-        new="        HookIntegrator().retire_local_bundle_hooks(slug, project_root, targets, current)\n",
+        old="            retire_merged_bundle_entries(project_root, targets, slug, current, keep=keep)\n",
+        new="            HookIntegrator().retire_local_bundle_hooks(slug, project_root, targets, current)\n",
         intent="A bundle reinstall retires merged hook entries outside the hook trust owner.",
     ),
     MutationCase(

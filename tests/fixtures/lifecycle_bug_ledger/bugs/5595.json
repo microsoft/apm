@@ -11,13 +11,31 @@
     "ownership.preserve_unowned"
   ],
   "regression_tests": [
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_a_no_op_prune_ignores_a_link_apm_never_wrote",
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_a_targets_edit_without_reinstall_keeps_the_other_scopes_entries",
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_a_user_hook_naming_the_project_dir_stays_a_user_entry",
     "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_home_project_refuses_a_linked_shared_config",
     "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_other_scope_targeting_elsewhere_protects_nothing_here",
     "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_project_uninstall_keeps_user_scope_entries",
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_prune_keeps_the_other_scopes_entries_on_every_merged_target",
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_prune_of_an_orphan_with_a_corrupt_sidecar_keeps_it_and_names_it_once",
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_prune_refuses_a_linked_config_holding_this_scopes_entry",
     "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_removing_one_scopes_package_keeps_the_other_scope",
     "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_same_package_in_both_scopes_each_retires_only_its_rendering",
     "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_unreadable_other_scope_lockfile_refuses_and_changes_nothing",
     "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_user_retirement_keeps_the_home_projects_own_hooks",
-    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_user_uninstall_keeps_project_entries"
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_user_uninstall_keeps_project_entries",
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_an_unreadable_user_lock_never_blocks_a_prune_of_unshared_targets",
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_apm_lock_never_refuses_on_an_unreadable_shared_scope_lock",
+    "tests/integration/test_uninstall_special_hook_config_lifecycle.py::test_an_unreadable_other_scope_lock_never_blocks_a_target_uninstall_does_not_clean",
+    "tests/integration/test_uninstall_special_hook_config_lifecycle.py::test_an_unreadable_user_lock_keeps_only_shared_files_and_names_them_once",
+    "tests/unit/integration/test_hook_shared_scope_claims.py::test_a_moved_user_root_still_keeps_files_below_its_default",
+    "tests/unit/integration/test_hook_shared_scope_claims.py::test_a_retiring_directory_holding_a_claimed_file_is_kept",
+    "tests/unit/integration/test_hook_shared_scope_claims.py::test_a_slashless_directory_spelling_still_meets_the_other_scopes_claim",
+    "tests/unit/integration/test_hook_shared_scope_claims.py::test_an_unreadable_other_lock_keeps_every_package_file",
+    "tests/unit/integration/test_hook_shared_scope_claims.py::test_an_unreadable_other_lock_keeps_every_path_the_other_scope_can_deploy",
+    "tests/unit/integration/test_hook_shared_scope_claims.py::test_every_packages_kept_files_are_named_once_with_one_repair_step",
+    "tests/unit/integration/test_hook_shared_scope_claims.py::test_many_packages_read_the_other_lock_once",
+    "tests/unit/integration/test_hook_shared_scope_claims.py::test_n_shared_configs_with_deep_paths_read_the_other_lock_once"
   ]
 }

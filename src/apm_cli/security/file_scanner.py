@@ -374,8 +374,12 @@ def _mark_owned_hook_entries(
     if not surface.shared or surface.kind != "hooks" or config is None:
         return result
     from ..integration.hook_ownership import apm_owned_hook_entry_pointers
+    from ..integration.hook_shared_scope import edited_owned_entry_pointers
 
-    owned = apm_owned_hook_entry_pointers(path, config.event_container_key)
+    # An edited APM entry is still APM's, never untracked (R151).
+    owned = apm_owned_hook_entry_pointers(
+        path, config.event_container_key
+    ) | edited_owned_entry_pointers(path, config.event_container_key)
     if not owned:
         return result
     return replace(

@@ -8,6 +8,8 @@ Design
 ------
 * ``validate_path_segments`` rejects traversal sequences (``.`` / ``..``)
   at parse time -- before any path is constructed or written.
+* ``is_anchored_path`` flags a root-, drive- or UNC-anchored path string the
+  same way on every OS, before it is joined onto a base.
 * ``ensure_path_within`` is the single predicate for filesystem
   containment -- resolves both paths and asserts via
   ``Path.is_relative_to``.
@@ -27,7 +29,7 @@ import errno
 import os
 import urllib.parse as _up
 from collections.abc import Iterable, Iterator
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from stat import S_ISDIR, S_ISLNK, S_ISREG
 from typing import BinaryIO
 
@@ -604,6 +606,18 @@ def validate_path_segments(
             )
 
 
+def is_anchored_path(path_str: str) -> bool:
+    """Return whether *path_str* is anchored at a root, drive or UNC share on any OS.
+
+    POSIX joins ``C:/x`` onto a base as a plain directory while Windows
+    replaces the base with it, so a containment check alone gives different
+    verdicts per platform. Callers treat an anchored string as an escape.
+    """
+    return PurePosixPath(path_str.replace("\\", "/")).is_absolute() or bool(
+        PureWindowsPath(path_str).anchor
+    )
+
+
 def _strip_extended_prefix(p: Path) -> Path:
     """Strip the ``\\\\?\\`` extended-length prefix that Windows' resolve() may add.
 
@@ -788,12 +802,31 @@ class NotRegularFileError(OSError):
     """Raised by :func:`open_regular_file` for a FIFO, socket, device or directory."""
 
 
+# errnos an open of a non-regular file fails with before fstat can judge it: a
+# socket (ENXIO; EOPNOTSUPP on macOS) and, on Windows, a directory (EACCES).
+_SPECIAL_OPEN_ERRORS = frozenset(
+    code
+    for code in (errno.ENXIO, getattr(errno, "EOPNOTSUPP", None), errno.EACCES, errno.EISDIR)
+    if code is not None
+)
+
+
+def _not_regular(path: Path, *, follow_links: bool) -> bool:
+    """Whether *path* exists and is not a regular file (a permission error on one stays)."""
+    try:
+        mode = os.stat(path).st_mode if follow_links else os.lstat(path).st_mode
+    except OSError:
+        return False
+    return not S_ISREG(mode)
+
+
 def open_regular_file(path: Path, *, follow_links: bool = False) -> BinaryIO:
     """Open *path* for binary reading only as a regular file.
 
     Never blocking: the file is opened non-blocking, then judged on the
-    opened descriptor, so a FIFO or device raises ``NotRegularFileError``
-    instead of waiting for a writer. Unless *follow_links*, never through a
+    opened descriptor, so a FIFO, device or directory raises
+    ``NotRegularFileError`` instead of waiting for a writer; so does a socket
+    or (on Windows) a directory, which fail to open before ``fstat``. Unless *follow_links*, never through a
     final-component link; where ``O_NOFOLLOW`` is unavailable (Windows) a
     link is refused by ``lstat`` first. With *follow_links* the file a link
     points at must itself be regular.
@@ -802,7 +835,13 @@ def open_regular_file(path: Path, *, follow_links: bool = False) -> BinaryIO:
         raise OSError(errno.ELOOP, "refusing to read through a link", str(path))
     nofollow = 0 if follow_links else getattr(os, "O_NOFOLLOW", 0)
     flags = os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    descriptor = os.open(path, flags)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as exc:
+        # Judge the file, not the errno: a socket or a Windows directory never opens.
+        if exc.errno in _SPECIAL_OPEN_ERRORS and _not_regular(path, follow_links=follow_links):
+            raise NotRegularFileError(errno.EINVAL, "not a regular file", str(path)) from exc
+        raise
     try:
         if not S_ISREG(os.fstat(descriptor).st_mode):
             raise NotRegularFileError(errno.EINVAL, "not a regular file", str(path))

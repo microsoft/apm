@@ -18,6 +18,7 @@ needed by ``a``.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 import unicodedata
@@ -27,6 +28,7 @@ import pytest
 
 from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.integration.cleanup_verdict import kept_file_line
 from apm_cli.utils.content_hash import compute_file_hash
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, lock_bytes, tree_digest
@@ -184,18 +186,23 @@ def test_prune_removes_transitive_local_orphan_and_keeps_shared_dependency(
 def test_prune_keeps_an_edited_file_of_the_orphan_and_names_it(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Cell 2: a user-edited file of e is kept with a diagnostic; e's row still goes."""
+    """Cell 2: a user-edited file of e is kept with a diagnostic; e's row still goes.
+
+    R132r G2: keeping an edited orphan file is housekeeping (class 3), so prune
+    exits 0 and names the file exactly once, as one [!] line with a remedy.
+    """
     world = _world(tmp_path, apm_binary_path)
     edited = world.project / _E_SKILL / "SKILL.md"
     edited.write_text(edited.read_text(encoding="utf-8") + "\nmine\n", encoding="utf-8")
     edited_bytes = edited.read_bytes()
 
-    pruned = _output(world.apm("prune"))
+    result = world.apm("prune")
+    pruned = _output(result)
 
-    assert (
-        f"Kept {_E_SKILL}/SKILL.md: edited since APM deployed it. "
-        "Move it aside or restore it, or delete it if you no longer need it."
-    ) in pruned, pruned
+    assert result.returncode == 0, pruned
+    line = kept_file_line(f"{_E_SKILL}/SKILL.md", "edited")  # the one owner (R143)
+    assert len(re.findall(r"\[!\] (?:\[[^\]]*\] )?" + re.escape(line), pruned)) == 1, pruned
+    assert pruned.count(f"{_E_SKILL}/SKILL.md") == 1, pruned
     assert edited.read_bytes() == edited_bytes
     assert "_local/e" not in _rows(world)
     assert (world.project / _F_SKILL / "SKILL.md").is_file()

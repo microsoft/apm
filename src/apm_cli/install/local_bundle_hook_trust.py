@@ -465,14 +465,23 @@ def retire_unadmitted_bundle_hooks(
 
 
 def retire_merged_bundle_entries(
-    project_root: Path, targets: Any, slug: str, current: str | None = None
+    project_root: Path,
+    targets: Any,
+    slug: str,
+    current: str | None = None,
+    keep: Collection[str] = (),
 ) -> list[str]:
-    """Drop one bundle's merged hook entries but *current*'s; return configs not rewritten."""
+    """Drop one bundle's merged hook entries but *current*'s and refused Claude events in *keep*.
+
+    Return the configs that could not be rewritten.
+    """
     from apm_cli.integration.hook_integrator import HookIntegrator
 
     hook_targets = [target for target in targets if target.supports("hooks")]
-    stats = HookIntegrator().retire_local_bundle_hooks(slug, project_root, hook_targets, current)
-    return list(stats["failed_paths"])
+    out = HookIntegrator().retire_local_bundle_hooks(
+        slug, project_root, hook_targets, current, keep
+    )
+    return list(out["failed_paths"])
 
 
 class BundleHookRetirementIncomplete(RuntimeError):
@@ -514,6 +523,8 @@ class BundleHookRetirement:
     deployed: bool
     failed_paths: tuple[str, ...] = ()
     linked_paths: tuple[str, ...] = ()  # failed: a user link replaced the script
+    # Drop path only: edited or unprovable scripts that kept the whole retirement back.
+    held: tuple[str, ...] = ()
 
     def __bool__(self) -> bool:
         return self.deployed
@@ -691,6 +702,8 @@ def _remove_unedited(
             linked.add(value)
             continue
         if not path.is_file():
+            if os.path.lexists(path):
+                failed.add(value)  # a directory or FIFO in its place: its claim stays (#5604)
             continue
         try:
             digest = recorded.get(value)
@@ -754,6 +767,10 @@ def retire_bundle_hooks(
     scripts and retained claims stay and no retirement is announced.
     """
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.install.local_bundle_hook_scripts import (
+        held_scripts,
+        note_kept_script,
+    )
 
     project_root = Path(project_root)
     lockfile = LockFile.read(get_lockfile_path(lock_dir)) if lock_dir is not None else None
@@ -777,6 +794,13 @@ def retire_bundle_hooks(
     if unreadable := _unreadable_per_file_sidecars(project_root, targets):
         # Read before any retirement write: a corrupt record retires nothing (#5144).
         return BundleHookRetirement(True, tuple(unreadable))
+    recorded = dict(lockfile.local_deployed_file_hashes) if lockfile is not None else {}
+    if reason is None and (held := held_scripts(project_root, scripts, recorded, targets)):
+        # A drop never half-retires: the kept script's entries, configs and claims stay
+        # until the user deletes or restores it and reruns install (R94b).
+        for value, why in sorted(held.items()):
+            note_kept_script(_relative_value(value, project_root), slug, logger, diagnostics, why)
+        return BundleHookRetirement(True, held=tuple(sorted(held)))
     failed = retire_merged_bundle_entries(project_root, targets, slug)
     if failed:
         return BundleHookRetirement(True, tuple(failed))

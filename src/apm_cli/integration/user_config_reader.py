@@ -198,8 +198,8 @@ def read_user_json_view(
 
     Callers only list or compare entries, so an unparseable file reads as
     holding none, but it is named once per run instead of silently (#5596).
-    *on_error* sees only read errors (an adapter's own log); a parse refusal is
-    named by this owner alone, so it is never warned twice (#5709 review).
+    *on_error* sees a read error (an adapter's own log); a parse refusal is named
+    here only, so no second line repeats it (I9).
     """
     try:
         return read_user_json(
