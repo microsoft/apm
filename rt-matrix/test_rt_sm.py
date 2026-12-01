@@ -127,6 +127,17 @@ def _lock_field_diff(before: bytes | None, after: bytes | None):
     return out
 
 
+R173A_ALLOWED = ("resolved_commit", "content_hash", "provenance", "marketplace")
+
+
+def _assert_r173a(before, after):
+    diff = _lock_field_diff(before.get("apm.lock.yaml"), after.get("apm.lock.yaml")) or []
+    bad = [d for d in diff if not any(a in d.split(":")[-1] for a in R173A_ALLOWED)]
+    assert not bad, f"R173(a): lock fields outside resolved_commit/content_hash/provenance changed on a kept root: {bad}"
+    assert before["apm.yml"] == after["apm.yml"], "R173(b): apm.yml changed on a kept root"
+    return diff
+
+
 def _deps(base: Path):
     doc = yaml.safe_load((base / "apm.yml").read_text(encoding="utf-8")) or {}
     return (doc.get("dependencies") or {}).get("apm") or []
@@ -230,6 +241,9 @@ def test_SM_hostile_subdir_refused(tmp_path, key):
     lines = _entry_lines(_text(res))
     assert len(lines) == 1, f"expected exactly one line naming the entry: {lines}"
     assert lines[0].lstrip().startswith("[x]"), f"F4 ruling: a refusal is an [x] line, got: {lines[0]}"
+    shown = HOSTILE[key].encode("ascii", "backslashreplace").decode().replace("\n", "\\n")
+    assert "tool" in lines[0] and (HOSTILE[key].split("\n")[0] in lines[0] or shown in lines[0] or "'" in lines[0]), \
+        f"F4: the refusal must name the entry and the value: {lines[0]}"
 
 
 @pytest.mark.parametrize("key", list(YAML_HOSTILE))
@@ -245,7 +259,8 @@ def test_SM_yaml_hostile_subdir_migrates_safely(tmp_path, key):
     _evidence(f"SM-yaml-{key}", res, before, after, base)
     if res.returncode != 0:
         _assert_unchanged(res, before, after, key)  # refusing is acceptable; a partial write is not
-        assert len(_entry_lines(_text(res))) == 1, _entry_lines(_text(res))
+        lines = _entry_lines(_text(res))
+        assert len(lines) == 1 and lines[0].lstrip().startswith("[x]"), f"F4: one [x] line naming the entry: {lines}"
         return
     _assert_migrated(res, before, base, sub)
 
@@ -275,6 +290,8 @@ def test_SM_identity_change_never_migrates_silently(tmp_path, key):
     assert "Migrating tool@mk" not in text, "a repository change was presented as a subdir migration"
     if res.returncode != 0:
         _assert_unchanged(res, before, after, key)
+    else:
+        _assert_r173a(before, after)
     old_repo = PACKED.split("/", 1)[1]
     assert not any(isinstance(d, dict) and str(d.get("git", "")).endswith(("attacker/market", "evil.example.net/acme/market"))
                    for d in _deps(base)), "apm.yml re-pointed at another owner/host"
@@ -291,9 +308,9 @@ def test_SM_moved_ref_missing(tmp_path):
     res = world.apm(project, "update", "--yes", expect=None)
     after = _files(base)
     _evidence("SM-moved-ref", res, before, after, base)
-    # QL F2 ruling (class 3): kept, named once, exit 0.
+    # QL F2 ruling (class 3): kept, named once, exit 0; R173(a) lock field set.
     assert res.returncode == 0, f"F2 class 3 expects exit 0, got {res.returncode}: {_text(res)[-400:]}"
-    _assert_unchanged(res, before, after, "moved-ref")
+    _assert_r173a(before, after)
     assert "Migrating tool@mk" not in _text(res), "migrated at another ref"
     lines = _entry_lines(_text(res))
     assert len(lines) == 1 and lines[0].lstrip().startswith("[!]"), f"expected one [!] line naming the entry: {lines}"
@@ -385,3 +402,21 @@ def test_SM_global_scope(tmp_path):
         _assert_unchanged(res, before, after, "global")
         return
     _assert_migrated(res, before, base, SUBDIR)
+
+
+def test_SM_control_clean_cache_no_raw_warning(tmp_path):
+    """QL: does the raw 'WARNING apm_cli.cache.cached_repo' line reproduce with a clean cache before the update?"""
+    import shutil
+    world, repository = _world(tmp_path)
+    project, base = _seed(world)
+    cache = world.env.get("APM_CACHE_DIR")
+    if cache:
+        shutil.rmtree(cache, ignore_errors=True)
+    before = _files(base)
+    _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": SUBDIR})
+    res = world.apm(project, "update", "--yes", expect=None)
+    after = _files(base)
+    raw = [ln for ln in _text(res).splitlines() if ln.lstrip().startswith("WARNING apm_cli")]
+    _evidence("SM-clean-cache", res, before, after, base, extra={"cache": cache, "raw_warning_lines": raw[:3]})
+    _assert_migrated(res, before, base, SUBDIR)
+    assert not raw, f"raw logger line on the console with a clean cache: {raw[:2]}"
