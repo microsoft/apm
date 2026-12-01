@@ -121,5 +121,5 @@ def test_HK84_duplicate_records_never_touch_user_twin(tmp_path, variant, op, tar
         assert in_cfg >= 2, f"the user twin was retired on a duplicate ({in_cfg} left)\n" + r.tail()
     if op == "install":
         assert in_side <= rec_single, f"duplicate records did not collapse ({rec_before} -> {in_side}, single {rec_single})\n" + r.tail()
-    else:
+    if op in ("uninstall", "prune"):
         assert in_cfg == 1, f"expected exactly the user twin to remain, got {in_cfg}\n" + r.tail()
