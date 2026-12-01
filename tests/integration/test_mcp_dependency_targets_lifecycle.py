@@ -501,3 +501,133 @@ def test_a_named_dry_run_previews_exactly_what_the_named_install_configures(
 
     _checked(chain, *args)
     assert chain.codex_servers() == ["pkg-srv"]
+
+
+_DENY_ROOT_POLICY = (
+    "name: acme\nversion: 1.0.0\nenforcement: block\n"
+    "mcp:\n  deny: ['root-*']\n  transport:\n    allow: [stdio]\n  self_defined: allow\n"
+)
+
+
+def test_a_named_install_judges_only_the_named_servers_against_org_policy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5555 (QL T1): a policy-denied unlocked root server never blocks ``apm install <pkg>``.
+
+    The early policy gate and the ``--dry-run`` preview judge the named set,
+    like the commit gate: a plain install and a named package that brings a
+    denied server are still refused (I4).
+    """
+    chain = Chain(tmp_path / "policy", apm_binary_path, dirs=(".codex",))
+    chain.seed_org_policy(_DENY_ROOT_POLICY)
+    chain.write_manifest([stdio_server("root-srv", "root")])
+    pkgs = chain.isolated.work_root / "pkgs"
+    plain = _skill_package(pkgs / "plain", "plain")
+    denied = _skill_package(pkgs / "denied", "denied", [stdio_server("root-pkg", "pkg")])
+    codex = chain.project / ".codex" / "config.toml"
+    args = ("install", str(plain), "--target", "codex")
+    before = _tree(chain.project)
+
+    # The preview reaches the install's verdict and writes nothing.
+    preview = _checked(chain, *args, "--dry-run")
+    assert "root-srv" not in preview.stdout + preview.stderr, preview.stdout
+    assert "blocked" not in (preview.stdout + preview.stderr).lower(), preview.stdout
+    assert _changed(before, _tree(chain.project)) == set()
+
+    result = _checked(chain, *args)
+    assert "root-srv" not in result.stdout + result.stderr, result.stdout
+    written = _changed(before, _tree(chain.project))
+    assert ".agents/skills/plain/SKILL.md" in written, written
+    allowed = {".agents/skills/plain/SKILL.md", ".gitignore", "apm.lock.yaml", "apm.yml"}
+    stray = {
+        path for path in written - allowed if not path.startswith(("apm_modules/", ".apm-local/"))
+    }
+    assert not stray, stray
+    assert not codex.exists()
+    assert "mcp_servers" not in chain.lock()
+    assert len(chain.lock()["dependencies"]) == 1, chain.lock()
+    installed = _tree(chain.project)
+
+    # I4: the plain install that would write root-srv still refuses it, unchanged.
+    refused = chain.run("install", "--target", "codex")
+    assert refused.returncode == 1, (refused.stdout, refused.stderr)
+    assert "root-srv" in refused.stdout + refused.stderr, refused.stdout
+    assert _changed(installed, _tree(chain.project)) == set()
+
+    # I4: a named package that brings a denied server is refused, unchanged.
+    refused = chain.run("install", str(denied), "--target", "codex", "--trust-transitive-mcp")
+    assert refused.returncode == 1, (refused.stdout, refused.stderr)
+    assert "root-pkg" in refused.stdout + refused.stderr, refused.stdout
+    assert _changed(installed, _tree(chain.project)) == set()
+
+
+def test_a_named_install_is_refused_naming_an_unnamed_dependency_with_a_denied_server(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5555 (regent ruling, I4): the policy gate stays project-wide and fail-closed.
+
+    An installed dependency the named install does not name still blocks it when
+    it brings a server the org policy now denies; the refusal names that
+    dependency and the remedy, and nothing changes.
+    """
+    chain = Chain(tmp_path / "unnamed", apm_binary_path, dirs=(".codex",))
+    pkgs = chain.isolated.work_root / "pkgs"
+    other = _skill_package(pkgs / "other", "other", [stdio_server("bad-srv", "pkg")])
+    plain = _skill_package(pkgs / "plain", "plain")
+    chain.write_manifest([])
+    _checked(chain, "install", str(other), "--target", "codex", "--trust-transitive-mcp")
+    assert chain.codex_servers() == ["bad-srv"]
+    chain.seed_org_policy(_DENY_ROOT_POLICY.replace("root-*", "bad-*"))
+    args = ("install", str(plain), "--target", "codex", "--trust-transitive-mcp")
+    before = _tree(chain.project)
+
+    preview = _checked(chain, *args, "--dry-run")
+    assert "Would be blocked by policy: bad-srv" in preview.stdout, preview.stdout
+    assert _changed(before, _tree(chain.project)) == set()
+
+    refused = chain.run(*args)
+    text = refused.stdout + refused.stderr
+    assert refused.returncode == 1, (refused.stdout, refused.stderr)
+    assert text.isascii(), text
+    flat = "".join(text.split())
+    assert "Policyviolation:bad-srv" in flat, text
+    assert f"Remove`{other}`(itbringsin`bad-srv`)fromapm.yml" in flat, text
+    assert "contactyourpolicyadmin" in flat, text
+    assert _changed(before, _tree(chain.project)) == set()
+
+
+def test_a_root_redeclaration_of_a_parked_depth_two_server_blocks_a_named_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5555 (R118, req-sc-016, I4): a root re-declaration is direct, judged on every install.
+
+    The named package's depth-2 dependency also declares ``root-srv`` (parked:
+    untrusted, no --trust-transitive-mcp). The root's declaration is not
+    root-only, so a deny rule still refuses the named install, naming the
+    apm.yml declaration and the remedy; ``--dry-run`` reaches the same verdict.
+    """
+    chain = Chain(tmp_path / "twin", apm_binary_path, dirs=(".codex",))
+    chain.seed_org_policy(_DENY_ROOT_POLICY)
+    chain.write_manifest([stdio_server("root-srv", "root")])
+    pkgs = chain.isolated.work_root / "pkgs"
+    _skill_package(pkgs / "child", "child", [stdio_server("root-srv", "pkg")])
+    parent = _skill_package(pkgs / "parent", "parent")
+    manifest = {"name": "parent", "version": "1.0.0", "dependencies": {"apm": ["../child"]}}
+    (parent / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    args = ("install", str(parent), "--target", "codex")
+    before = _tree(chain.project)
+
+    preview = _checked(chain, *args, "--dry-run")
+    assert "Would be blocked by policy: root-srv" in preview.stdout, preview.stdout
+    assert _changed(before, _tree(chain.project)) == set()
+
+    refused = chain.run(*args)
+    text = refused.stdout + refused.stderr
+    assert refused.returncode == 1, (refused.stdout, refused.stderr)
+    assert text.isascii(), text
+    flat = "".join(text.split())
+    assert "Policyviolation:root-srv" in flat, text
+    assert "Remove`root-srv`fromapm.yml" in flat, text
+    assert "contactyourpolicyadmin" in flat, text
+    assert _changed(before, _tree(chain.project)) == set()
+    assert not (chain.project / ".codex" / "config.toml").exists()
