@@ -123,12 +123,29 @@ def _named(text: str, lead: str) -> int:
     return len(re.findall(r"\[!\] (?:\[[^\]]+\] )?" + re.escape(lead), text))
 
 
+def _strip_hash(world: MarketplacePackWorld, project: Path, rel: str) -> None:
+    """A lock with no recorded hash for *rel* (an APM older than #3994 wrote none)."""
+    lock_path = project / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
+    assert lock["local_deployed_file_hashes"].pop(rel, None), "no hash to strip"
+    for row in lock.get("deployments") or []:
+        if row.get("value") == rel:
+            row.pop("content_hash", None)
+    dump_yaml(lock, lock_path)
+    assert rel not in world.lock(project)["local_deployed_file_hashes"]
+
+
+def _asides(project: Path) -> list[Path]:
+    root = project / ".apm" / "disabled-hooks"
+    return sorted(root.rglob("*.disabled")) if root.is_dir() else []
+
+
 def _scripts(project: Path) -> list[Path]:
     hooks = project / ".github" / "hooks"
     return sorted(hooks.rglob("x.sh")) if hooks.is_dir() else []
 
 
-@pytest.mark.parametrize("change", ["edited", "unedited"])
+@pytest.mark.parametrize("change", ["edited", "unedited", "hashless", "hashless-edited"])
 def test_reinstall_without_hooks_keeps_an_edited_config(
     tmp_path: Path, apm_binary_path: Path, change: str
 ) -> None:
@@ -138,8 +155,10 @@ def test_reinstall_without_hooks_keeps_an_edited_config(
     rel = _rel(consumer, config)
     assert rel in _claims(world, consumer)
     assert _scripts(consumer), "the bundle's script did not deploy"
-    if change == "edited":
+    if change in ("edited", "hashless-edited"):
         config.write_bytes(config.read_bytes() + _EDIT.encode())
+    if change.startswith("hashless"):
+        _strip_hash(world, consumer, rel)
     edited = config.read_bytes()
 
     shutil.rmtree(producer / ".apm" / "hooks")
@@ -154,32 +173,55 @@ def test_reinstall_without_hooks_keeps_an_edited_config(
         assert rel in _claims(world, consumer), "the kept config lost its claim"
         # The config and the script it runs stay together.
         assert _scripts(consumer), "a kept config runs a deleted script"
+    elif change.startswith("hashless"):
+        # R156: no recorded hash and no recorded source to re-render: never kept
+        # active, never deleted; moved aside, inactive and byte-identical.
+        assert not config.exists(), "a hash-less config stayed active"
+        (aside,) = _asides(consumer)
+        assert aside.read_bytes() == edited, "the moved-aside bytes differ"
+        if sys.platform != "win32":
+            assert aside.stat().st_mode & 0o111 == 0, "the moved-aside copy is executable"
+        assert _named(text, f"Moved hook config {rel} ") == 1, text
+        assert f"Copy it back to {rel} if you still need it" in text, text
+        assert rel not in _claims(world, consumer)
+        assert not _scripts(consumer), "the dropped bundle's script stayed"
     else:
         assert not config.exists(), "an unedited config was not retired"
         assert "Kept hook config" not in text, text
         assert rel not in _claims(world, consumer)
         assert not _scripts(consumer)
-    # I2: a rerun names the kept config again and changes nothing.
+    # I2: a rerun changes nothing and names the kept config again, once (R134).
     before = tree_bytes(consumer)
-    world.apm(consumer, "install", str(hookless))
+    again = _squeezed(world.apm(consumer, "install", str(hookless)))
     assert tree_bytes(consumer) == before
+    assert again.count(f"Kept hook config {rel} ") == (1 if change == "edited" else 0), again
+    assert "Moved hook config" not in again, again
 
 
-def test_uninstall_refuses_an_edited_config(tmp_path: Path, apm_binary_path: Path) -> None:
+@pytest.mark.parametrize("change", ["edited", "hashless"])
+def test_uninstall_refuses_an_edited_config(
+    tmp_path: Path, apm_binary_path: Path, change: str
+) -> None:
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     consumer, _producer, bundle, _key = _installed(world, tmp_path, "uninstall")
     config = _config(consumer)
     rel = _rel(consumer, config)
-    config.write_bytes(config.read_bytes() + _EDIT.encode())
+    if change == "edited":
+        config.write_bytes(config.read_bytes() + _EDIT.encode())
+    else:
+        _strip_hash(world, consumer, rel)
     before = tree_bytes(consumer)
 
     text = _squeezed(world.apm(consumer, "uninstall", str(bundle), expect=1))
 
     assert tree_bytes(consumer) == before, "the refused uninstall changed files"
     assert text.count(rel) == 1, text
+    # R94b: the owner's refusal line, and its remedy once.
+    assert text.count(f"Cannot remove hook file {rel}: ") == 1, text
+    assert text.count("restore or delete each hook entry or file named above") == 1, text
 
 
-@pytest.mark.parametrize("change", ["edited", "unedited"])
+@pytest.mark.parametrize("change", ["edited", "unedited", "hashless"])
 def test_revocation_moves_an_edited_config_aside(
     tmp_path: Path, apm_binary_path: Path, change: str
 ) -> None:
@@ -190,6 +232,8 @@ def test_revocation_moves_an_edited_config_aside(
     shipped = config.read_bytes()
     if change == "edited":
         config.write_bytes(shipped + _EDIT.encode())
+    if change == "hashless":
+        _strip_hash(world, consumer, rel)
     edited = config.read_bytes()
 
     manifest = load_yaml(consumer / "apm.yml")
@@ -199,22 +243,21 @@ def test_revocation_moves_an_edited_config_aside(
 
     # Gate monotonicity: the config no longer runs from its active path.
     assert not config.exists(), "a revoked config is still active"
-    aside_root = consumer / ".apm" / "disabled-hooks"
-    asides = sorted(aside_root.rglob("*.disabled")) if aside_root.is_dir() else []
-    if change == "edited":
+    asides = _asides(consumer)
+    if change in ("edited", "hashless"):
         (aside,) = asides
         assert aside.read_bytes() == edited, "the moved-aside bytes differ"
         assert aside.name == f"{config.name}.disabled"
         assert aside.parent.as_posix().endswith(Path(rel).parent.as_posix())
         if sys.platform != "win32":
             assert aside.stat().st_mode & 0o111 == 0, "the moved-aside copy is executable"
-        assert _named(text, f"Moved edited hook config {rel} ") == 1, text
-        assert text.count(f"Moved edited hook config {rel} ") == 1, text
+        assert _named(text, f"Moved hook config {rel} ") == 1, text
+        assert text.count(f"Moved hook config {rel} ") == 1, text
         assert _rel(consumer, aside) in text, text
         assert "approve the bundle again" in text, text
     else:
         assert asides == [], "an unedited config was moved aside instead of retired"
-        assert "Moved edited hook config" not in text, text
+        assert "Moved hook config" not in text, text
     assert rel not in _claims(world, consumer)
 
     # Re-approve and reinstall: the bundle's config deploys again, as shipped.
