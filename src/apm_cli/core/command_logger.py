@@ -844,19 +844,6 @@ class InstallLogger(CommandLogger):
         """Total files removed by stale + orphan cleanup during this install."""
         return self._stale_cleaned_total
 
-    def cleanup_skipped_user_edit(self, rel_path: str, dep_key: str):
-        """Log a stale-file deletion that was skipped because the user
-        edited the file after APM deployed it.
-
-        Yellow inline at default verbosity -- the user needs to know APM
-        kept the file and a manual decision is pending.
-        """
-        _rich_warning(
-            f"  Kept user-edited file {rel_path} (from {_dependency_label(dep_key)}); "
-            "delete manually if no longer needed",
-            symbol="warning",
-        )
-
     # --- Policy phase ---
 
     def policy_resolved(

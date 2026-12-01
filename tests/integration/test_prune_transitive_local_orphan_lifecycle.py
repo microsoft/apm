@@ -28,6 +28,7 @@ import pytest
 
 from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.integration.cleanup_verdict import kept_file_line
 from apm_cli.utils.content_hash import compute_file_hash
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, lock_bytes, tree_digest
@@ -199,13 +200,8 @@ def test_prune_keeps_an_edited_file_of_the_orphan_and_names_it(
     pruned = _output(result)
 
     assert result.returncode == 0, pruned
-    named = re.findall(
-        r"\[!\] (?:\[[^\]]*\] )?Kept "
-        + re.escape(f"{_E_SKILL}/SKILL.md")
-        + r": it has been edited since APM deployed it\. Delete it manually",
-        pruned,
-    )
-    assert len(named) == 1, pruned
+    line = kept_file_line(f"{_E_SKILL}/SKILL.md", "edited")  # the one owner (R143)
+    assert len(re.findall(r"\[!\] (?:\[[^\]]*\] )?" + re.escape(line), pruned)) == 1, pruned
     assert pruned.count(f"{_E_SKILL}/SKILL.md") == 1, pruned
     assert edited.read_bytes() == edited_bytes
     assert "_local/e" not in _rows(world)

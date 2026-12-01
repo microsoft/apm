@@ -225,6 +225,7 @@ def _run_cleanup(
                     path: _orphan_dep.deployed_file_hashes.get(path)
                     for path in _orphan_result.retained
                 }
+            # The cleanup owner already named each kept file once (R143).
         if _orphan_deleted_targets:
             BaseIntegrator.cleanup_empty_parents(_orphan_deleted_targets, project_root)
         if logger:
@@ -552,10 +553,11 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
     for target in safe:
         for notice in edited_entry_notice(project_root, target, {marker}, key):
             ctx.diagnostics.warn(notice, package=key)
-        claims.append(kept_entry_claims(project_root, target, {marker}))
+        claims.append((target.name, kept_entry_claims(project_root, target, {marker})))
     stats = HookIntegrator().reconcile_package_target_restriction(package, project_root, safe)
-    for claim in claims:
-        if claim and not stats["failed_paths"]:
+    for name, claim in claims:
+        # Per target: a config that failed keeps its old sidecar, others keep theirs (R134).
+        if claim and name not in stats["failed_targets"]:
             restore_records(*claim)  # An edited entry stays claimed (R134).
     for refusal in stats.get("refusals", []):
         # Housekeeping keeps an unparseable user config byte-for-byte: one named [!] (#5596).
@@ -572,7 +574,7 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
         )
     # An edited entry keeps its claim, and its lock row with it, so the next
     # install names it again until it is removed or restored (R134).
-    return not failed and not refused and not any(claims)
+    return not failed and not refused and not any(claim for _name, claim in claims)
 
 
 def _remove_dropped_package_dirs(ctx: InstallContext, decision) -> None:

@@ -17,8 +17,8 @@ def surface_target_cleanup(
     Deleting a dropped target's deployed file is a destructive operation in
     the user's tracked workspace, so -- like every other caller of the
     cleanup chokepoint (see ``install/phases/cleanup.py``) -- it must be
-    visible without ``--verbose``. Names each deleted path; the cleanup owner
-    already names each user-edit skip once, with its remedy (R137b).
+    visible without ``--verbose``. Names each deleted path; each kept file is
+    named once by the cleanup owner's diagnostic (R143).
     """
     if logger is None:
         return
