@@ -262,23 +262,33 @@ def test_uninstall_of_a_merged_hook_package_completes_and_restores_the_config(
         assert stream.isascii(), _describe(removed)
 
 
-def _hooked_consumer(tmp_path: Path, apm_binary_path: Path, target: str = "claude"):
-    """A consumer with one hooked package installed for *target*: (runner, env, consumer, package)."""
+def _hooked_consumer(
+    tmp_path: Path, apm_binary_path: Path, target: str = "claude", *, script: bool = False
+):
+    """A consumer with one hooked package installed for *target*: (runner, env, consumer, package).
+
+    With *script*, the entry runs a script the package ships (deployed and lock-claimed).
+    """
     isolated = IsolatedApmEnvironment.create(tmp_path / "shape", base_env=dict(os.environ))
     environment = isolated.subprocess_env()
     sources = LocalPackageFactory(isolated.package_root)
     package = sources.create("hooked", targets=(target,))
+    command = "bash ./scripts/gate.sh" if script else "echo pkg"
     sources.add_hook(
         package,
         "gate",
         {
             "hooks": {
                 "PreToolUse": [
-                    {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo pkg"}]}
+                    {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
                 ]
             }
         },
     )
+    if script:
+        gate = package.root / ".apm" / "hooks" / "scripts" / "gate.sh"
+        gate.parent.mkdir(parents=True, exist_ok=True)
+        gate.write_text("#!/bin/bash\necho pkg\n", encoding="utf-8")
     consumer = LocalPackageFactory(isolated.work_root).create(
         "consumer", dependencies=({"path": str(package.root)},), targets=(target,)
     )
@@ -757,8 +767,22 @@ def test_a_malformed_hook_config_shape_is_one_named_decision(
     project-relative spelling, never 'resync', the config byte-identical: uninstall
     refuses before any change (rc 1); an install that drops the package keeps the entry
     and names it (housekeeping, rc 0)."""
-    runner, environment, consumer, package = _hooked_consumer(tmp_path, apm_binary_path)
+    retire = op == "retire"
+    runner, environment, consumer, package = _hooked_consumer(
+        tmp_path, apm_binary_path, script=retire
+    )
     config = consumer.root / ".claude" / "settings.json"
+    lock_path = consumer.root / "apm.lock.yaml"
+    sidecar = consumer.root / ".claude" / "apm-hooks.json"
+    scripts = {
+        path.relative_to(consumer.root).as_posix(): path.read_bytes()
+        for path in sorted((consumer.root / ".claude" / "hooks").rglob("*"))
+        if path.is_file()
+    }
+    if retire:
+        assert scripts, "setup: the entry runs no deployed script"
+        assert all(rel in lock_path.read_text(encoding="utf-8") for rel in scripts)
+    kept_sidecar = sidecar.read_bytes() if sidecar.is_file() else None
     _break_shape(config, shape)
     if op == "retire":
         manifest = consumer.root / "apm.yml"
@@ -778,6 +802,18 @@ def test_a_malformed_hook_config_shape_is_one_named_decision(
     assert config.read_bytes() == before
     if op == "uninstall":
         assert _tree(consumer.root) == tree, _describe(result)
+        return
+    # The kept entry still runs its script: the script and its lock claim stay (I1).
+    for rel, content in scripts.items():
+        assert (consumer.root / rel).read_bytes() == content, f"{rel} changed or deleted"
+        assert rel in lock_path.read_text(encoding="utf-8"), f"{rel} lost its lock claim"
+    assert (sidecar.read_bytes() if sidecar.is_file() else None) == kept_sidecar
+    settled = _tree(consumer.root)
+    rerun = runner.run(_INSTALL, scenario_id="rerun", cwd=consumer.root, env=environment)
+    again = " ".join((rerun.stdout + rerun.stderr).split())
+    assert rerun.returncode == 0, _describe(rerun)
+    assert again.count(_shape_refusal(".claude/settings.json", shape)) == 1, again
+    assert _tree(consumer.root) == settled, _describe(rerun)  # I2
 
 
 def test_user_uninstall_names_a_non_object_hooks_container(

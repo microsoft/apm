@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from apm_cli.integration import hook_ownership as _ho
+from apm_cli.integration import user_config_reader as _user_config
 from apm_cli.utils.paths import portable_relpaths
 
 # Tags a kept edited entry's record: it names the entry, never proves one (R163, #5681).
@@ -225,10 +226,16 @@ def merge_edited_notice(
     return list(dict.fromkeys(lines))
 
 
-def _config_readable(json_path: Path) -> bool:
-    """Whether the merged config is absent or parses; never blocks on a special file."""
+def _config_readable(json_path: Path, container: str | None = None) -> bool:
+    """Whether the merged config is absent or parses with a usable shape; never blocks.
+
+    With *container*, the cleanup shape owner (``require_object_member``) decides too:
+    a config it refuses keeps every entry, so it keeps every script they run (I1).
+    """
     try:
-        _ho.read_hook_object(json_path)
+        data = _ho.read_hook_object(json_path)
+        if container:
+            _user_config.require_object_member(data, container, str(json_path))
     except (OSError, ValueError, TypeError):
         return False
     return True
@@ -306,7 +313,7 @@ def kept_script_claims(project_root: Path, target, name, markers, managed, *, pr
     if prefix in _ho._hook_script_claims(managed):
         claimed = sorted({str(path) for path in managed if str(path).startswith(prefix)})
         json_path = project_root / target.root_dir / config.config_filename
-        if not _config_readable(json_path):
+        if not _config_readable(json_path, config.event_container_key):
             # An unreadable or malformed config may still run any of these scripts:
             # keep them all with its entries until the next install can read it (R171b).
             return HookIntegrationResult(
