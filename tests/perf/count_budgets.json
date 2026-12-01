@@ -299,16 +299,16 @@
         "pr": "#5345"
       },
       "fs.lstat_calls": {
-        "budget": 3270,
-        "measured": 3114,
-        "reason": "baseline: tree-10, offline mirror, rtt 0; CI run 45409372587 at baa516b6 (main 784c9dae + #5340)",
-        "pr": "#5345"
+        "budget": 3277,
+        "measured": 3121,
+        "reason": "3270 -> 3277: the checkout cache confirms each lookup's shard directory is its own path under the cache root (one realpath per lookup); CI run 46590297949 at #5622 b7f9b9ff observed 3277",
+        "pr": "#5622"
       },
       "fs.realpath_calls": {
-        "budget": 222,
-        "measured": 211,
-        "reason": "243 -> 222: #5372/#5385/#5368 (train 1124l) and #5382 cut realpath calls; earlier #5367/#5380; night train cimq/train-night 5c782a24, max of Lifecycle Full Suite runs 45544430254 and 45544451817",
-        "pr": "#5421"
+        "budget": 223,
+        "measured": 212,
+        "reason": "222 -> 223: the checkout cache confirms each lookup's shard directory is its own path under the cache root (one realpath per lookup); CI run 46590297949 at #5622 b7f9b9ff observed 223",
+        "pr": "#5622"
       },
       "fs.stat_calls": {
         "budget": 6676,

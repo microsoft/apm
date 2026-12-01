@@ -669,11 +669,41 @@ class GitCache:
         expected = os.path.join(self._checkouts_real, os.path.normcase(shard_key), sha)
         # Equal, not merely inside: a link to a sibling shard stays within the root.
         if os.path.normcase(os.path.realpath(checkout_dir.parent)) != expected:
+            self._name_unused_entry(checkout_dir.parent)
             raise PathTraversalError(
                 f"Cached checkout directory {checkout_dir.parent} is a link; "
                 "remove it and retry (nothing was changed)."
             )
         return checkout_dir
+
+    def _name_unused_entry(self, sha_dir: Path) -> None:
+        """One [!] line per command naming the linked cache directory a lookup did not use.
+
+        The caller then fetches without the cache (exit 0), so the line is the only
+        sign the entry was set aside (I7). It names the directory that is the link as
+        the user removes it, never where it points (I9: once, however many lookups
+        meet it).
+        """
+        from ..core.invocation_memo import invocation_memo
+        from ..utils.console import _rich_warning
+        from ..utils.diagnostics import printable_ascii_text
+        from ..utils.paths import relative_posix
+
+        entry = next((p for p in (sha_dir.parent, sha_dir) if p.is_symlink()), sha_dir)
+        # The path to remove, as the user spells it: ~/... under HOME, else absolute.
+        absolute = Path(os.path.abspath(entry))
+        rest = relative_posix(absolute, Path.home())
+        shown = printable_ascii_text(f"~/{rest}" if rest else absolute.as_posix())
+        named = invocation_memo("git-cache-unused-entries")
+        if named is not None:
+            if shown in named:
+                return
+            named[shown] = True
+        _rich_warning(
+            f"Cached checkout directory {shown} is a link; it was not used. "
+            "Remove it to reuse the cache.",
+            symbol="warning",
+        )
 
     def _read_only_checkout(
         self,

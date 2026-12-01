@@ -467,6 +467,7 @@ def test_a_linked_sha_dir_leaving_the_cache_is_refused_before_any_eviction(
     linked.symlink_to(target, target_is_directory=True)
     before = _outside_state(outside)
     locks_before = sorted(outside.rglob("*.lock"))
+    emitted_from = len(EMITTED)
 
     if case == "read-only":
         with pytest.raises(LookupError):
@@ -479,6 +480,65 @@ def test_a_linked_sha_dir_leaving_the_cache_is_refused_before_any_eviction(
 
     assert _outside_state(outside) == before
     assert sorted(outside.rglob("*.lock")) == locks_before  # no lock created there
+    named = [line for line in EMITTED[emitted_from:] if "it was not used" in line]
+    assert len(named) == 1, named  # the set-aside entry is named once, as the user removes it
+    assert linked.as_posix() in named[0] and target.as_posix() not in named[0], named
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_a_set_aside_cache_entry_is_named_once_per_command(tmp_path: Path) -> None:
+    """I9: lookups that meet the same linked cache directory in one command name it once."""
+    import shutil
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils.path_security import PathTraversalError
+
+    origin, first, _second = _origin(tmp_path)
+    checkout = GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
+    elsewhere = tmp_path / "elsewhere"
+    shutil.move(str(checkout.parent), str(elsewhere))
+    checkout.parent.symlink_to(elsewhere, target_is_directory=True)
+    emitted_from = len(EMITTED)
+
+    with invocation_scope():
+        for _ in range(3):
+            with pytest.raises(PathTraversalError):
+                GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
+
+    named = [line for line in EMITTED[emitted_from:] if "it was not used" in line]
+    assert len(named) == 1, named
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_the_named_remedy_restores_a_warm_cache(tmp_path: Path) -> None:
+    """Step 9: removing the named directory, as printed, lets the next lookup rebuild
+    the cache entry without a line, and a warm lookup after it reuses that entry."""
+    import shutil
+
+    from apm_cli.utils.path_security import PathTraversalError
+
+    origin, first, _second = _origin(tmp_path)
+    checkout = GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
+    elsewhere = tmp_path / "elsewhere"
+    shutil.move(str(checkout.parent), str(elsewhere))
+    checkout.parent.symlink_to(elsewhere, target_is_directory=True)
+    emitted_from = len(EMITTED)
+    with pytest.raises(PathTraversalError):
+        GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
+    [line] = [line for line in EMITTED[emitted_from:] if "it was not used" in line]
+    printed = line.split("Cached checkout directory ", 1)[1].split(" is a link", 1)[0]
+
+    Path(os.path.expanduser(printed)).unlink()  # the remedy, as printed
+    emitted_from = len(EMITTED)
+    rebuilt = GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
+    landed = os.stat(rebuilt).st_ino
+    warm = GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
+
+    assert [line for line in EMITTED[emitted_from:] if "it was not used" in line] == []
+    assert warm == rebuilt == checkout
+    assert (warm / "AGENTS.md").read_text(encoding="ascii") == "one\n"
+    assert not warm.is_symlink() and not warm.parent.is_symlink()
+    assert os.stat(warm).st_ino == landed  # the warm lookup reused it: no fresh clone
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
@@ -490,9 +550,11 @@ def test_a_linked_cache_root_still_serves_its_checkouts(tmp_path: Path) -> None:
     real.mkdir()
     (tmp_path / "cache").symlink_to(real, target_is_directory=True)
     checkout = GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
+    emitted_from = len(EMITTED)
 
     again = GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
 
+    assert [line for line in EMITTED[emitted_from:] if "it was not used" in line] == []
     assert again == checkout
     assert (again / "AGENTS.md").read_text(encoding="ascii") == "one\n"
     assert os.path.realpath(again).startswith(os.path.realpath(real))
