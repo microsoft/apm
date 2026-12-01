@@ -296,12 +296,14 @@ def test_a_package_declaring_identical_entries_stays_proven(
     assert _entries(cell).count((event, entry)) == 1, _entries(cell)  # only the user's copy
 
 
+@pytest.mark.parametrize("seq", ["same", "reinstalled"])
 @pytest.mark.parametrize("target", ["claude", "cursor"])
 @pytest.mark.parametrize("shape", ["dup2", "other_pkg"])
 def test_uninstall_names_a_user_twin_of_the_removed_entry_once(
-    tmp_path: Path, apm_binary_path: Path, target: str, shape: str
+    tmp_path: Path, apm_binary_path: Path, target: str, shape: str, seq: str
 ) -> None:
-    """R189c: a byte-identical unmarked entry no live record claims is the user's.
+    """R189c: an unmarked entry no live record claims that runs the removed package's
+    script is the user's, also when it copies a former version's entry (reinstalled).
     Uninstall keeps it, names it once, and keeps the script it runs (exit 0)."""
     cell = _Scoped.create(tmp_path, apm_binary_path, target, "project")
     event, entry = _deployed(cell)
@@ -314,6 +316,11 @@ def test_uninstall_names_a_user_twin_of_the_removed_entry_once(
     else:
         _foreign_copy(cell)
     _add_twin(cell, event, entry)
+    if seq == "reinstalled":  # the package's entry moves on; the twin copies the former one
+        source = cell.package / ".apm" / "hooks" / "p.json"
+        write(source, source.read_text(encoding="utf-8").replace("p.sh", "p.sh --v2"))
+        reinstall = cell.apm("install")
+        assert reinstall.returncode == 0, _text(reinstall)
     (script,) = (cell.config.parent / "hooks").rglob("p.sh")
     script_bytes = script.read_bytes()
 
@@ -322,6 +329,6 @@ def test_uninstall_names_a_user_twin_of_the_removed_entry_once(
     text = _text(removed)
     assert removed.returncode == 0, text
     assert [pair for pair in _entries(cell) if "p.sh" in pair[1]] == [(event, entry)]
-    assert text.count(f"Kept a hook entry in {cell.shown} identical to the removed ") == 1, text
+    assert text.count(f"hook entry in {cell.shown} that runs a script of the removed") == 1, text
     assert "no ownership record claims it" in text, text
-    assert script.read_bytes() == script_bytes, "the script the twin runs was removed"
+    assert script.is_file() and script.read_bytes() == script_bytes, "the twin's script went"
