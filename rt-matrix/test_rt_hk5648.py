@@ -295,3 +295,67 @@ def test_HK48_sec_unanchored_script_match_never_deletes_user_entry(tmp_path, for
     else:
         assert user_cmd in after, f"SECURITY: an unrelated user entry was deleted ({form}): {after}"
     assert any(f"own{tok}" in c and c != user_cmd for c in after), f"the project's own root-local hook was lost: {after}"
+
+
+SEED_FORMS = {
+    "positive_exact": ("bash $HOME/.claude/hooks/home/scripts/own.sh", False),
+    "backup": ("bash $HOME/.claude/hooks/home/scripts/own.sh.backup", True),
+    "echo_home": ("echo $HOME/.claude/hooks/home/scripts/own.sh", True),
+    "echo_tilde": ("echo ~/.claude/hooks/home/scripts/own.sh", True),
+    "quoted_cat": ("cat \"$HOME/.claude/hooks/home/scripts/own.sh\"", True),
+    "chained": ("true; echo ${HOME}/.claude/hooks/home/scripts/own.sh", True),
+    "ls_tilde": ("ls -l ~/.claude/hooks/home/scripts/own.sh", True),
+    "other_script": ("bash $HOME/.claude/hooks/home/scripts/other.sh", True),
+}
+
+
+@pytest.mark.parametrize("form", sorted(SEED_FORMS))
+def test_HK48_sec_seeded_retirement(tmp_path, form):
+    """e9abd204's seed reaching hook_shared_scope :401 (#5646 -g retirement of an earlier ~/.apm/ hooks copy).
+    Only the exact executed own.sh is retired (silently); every other form survives."""
+    import yaml
+
+    cmd, must_survive = SEED_FORMS[form]
+    w = World(tmp_path, "user")
+    home = w.home
+    (home / "apm.yml").write_text("name: home\nversion: 1.0.0\ntargets: [claude]\n")
+    g = _mkpkg(w.iso.root, "pkgg", ["echo seed-g"])
+    w.manifest(deps=[str(g)])
+    r0 = w.install()
+    assert r0.rc == 0, r0.tail()
+    scripts = home / ".claude/hooks/home/scripts"
+    scripts.mkdir(parents=True, exist_ok=True)
+    (scripts / "own.sh").write_text("#!/bin/bash\nexit 0\n")
+    lock = w.mroot / "apm.lock.yaml"
+    data = yaml.safe_load(lock.read_text()) or {}
+    data["local_deployed_files"] = [".claude/hooks/home/scripts/own.sh"]
+    lock.write_text(yaml.safe_dump(data))
+    cfg = home / ".claude/settings.json"
+    doc = json.loads(cfg.read_text()) if cfg.exists() else {}
+    side_p = home / ".claude/apm-hooks.json"
+    side = json.loads(side_p.read_text()) if side_p.exists() else {}
+    rows = [cmd] if form == "positive_exact" else [SEED_FORMS["positive_exact"][0], cmd]
+    for c in rows:
+        entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": c}]}
+        doc.setdefault("hooks", {}).setdefault("PreToolUse", []).append(entry)
+        side.setdefault("PreToolUse", []).append(dict(entry, _apm_source="_local/home"))
+    cfg.write_text(json.dumps(doc, indent=2))
+    side_p.write_text(json.dumps(side, indent=2))
+    r = w.install()
+    after = [c for c in _commands_at(cfg)]
+    evidence(f"5648/seed/{form}", "P-LAW-ownership.preserve_unowned", "gate", rc=r.rc, hang=r.hang, cmd=cmd,
+             after=after, warns=r.warns()[:3])
+    assert not r.hang and r.rc == 0, r.tail()
+    assert SEED_FORMS["positive_exact"][0] not in after, f"POSITIVE CONTROL: the exact own.sh entry was not retired: {after}"
+    if must_survive:
+        assert cmd in after, f"SECURITY: {form} was deleted by the retirement: {after}"
+    assert "echo seed-g" in after, f"the -g dep's own entry was lost: {after}"
+
+
+def _commands_at(cfg):
+    try:
+        doc = json.loads(cfg.read_text())
+    except (OSError, ValueError):
+        return []
+    return [h.get("command", "") for rows in (doc.get("hooks") or {}).values() for row in rows
+            for h in row.get("hooks", [])]

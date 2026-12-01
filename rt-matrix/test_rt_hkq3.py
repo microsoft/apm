@@ -22,7 +22,20 @@ from test_rt_hk5598s import Shared
 from test_rt_hk5645 import _mkpkg, _root
 
 P_OWN = "P-LAW-ownership.preserve_unowned"
-SCRIPT_RE = re.compile(r"(\.claude/hooks/[^\s\"']+|\$HOME/\.claude/hooks/[^\s\"']+)")
+SCRIPT_RE = re.compile(r"((?:\$HOME/)?\.(?:claude|cursor|agents|gemini|windsurf)/hooks/[^\s\"']+)")
+
+
+def _walk_cmds(o, out):
+    if isinstance(o, dict):
+        for k, v in o.items():
+            if k in ("command", "bash", "powershell") and isinstance(v, str):
+                out.append(v)
+            else:
+                _walk_cmds(v, out)
+    elif isinstance(o, list):
+        for v in o:
+            _walk_cmds(v, out)
+    return out
 
 
 def _cmds(cfg: Path) -> list[str]:
@@ -30,12 +43,7 @@ def _cmds(cfg: Path) -> list[str]:
         doc = json.loads((read_bytes(cfg) or b"{}").decode("utf-8-sig") or "{}")
     except ValueError:
         return []
-    out = []
-    for rows in (doc.get("hooks") or {}).values():
-        for row in rows if isinstance(rows, list) else ():
-            for h in row.get("hooks", []) if isinstance(row, dict) else ():
-                out.append(h.get("command", ""))
-    return out
+    return _walk_cmds(doc.get("hooks") if isinstance(doc, dict) else doc, [])
 
 
 def _dangling(w: World, cfg: Path) -> list[str]:
@@ -56,11 +64,19 @@ def _two_script_pkg(w: World):
 
 def _edit_entry(cfg: Path, needle: str) -> None:
     doc = json.loads(cfg.read_text())
-    for rows in doc["hooks"].values():
-        for row in rows:
-            for h in row.get("hooks", []):
-                if needle in h.get("command", ""):
-                    h["command"] += " --user-flag"
+
+    def walk(o):
+        if isinstance(o, dict):
+            for k, v in list(o.items()):
+                if k in ("command", "bash") and isinstance(v, str) and needle in v:
+                    o[k] = v + " --user-flag"
+                else:
+                    walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+
+    walk(doc)
     cfg.write_text(json.dumps(doc, indent=2))
 
 
@@ -72,18 +88,23 @@ def _act(w: World, phase: str):
 
 
 # ------------------------------------------------------------------ #5660 R94d
+@pytest.mark.parametrize("target", ["claude", "cursor", "antigravity"])
 @pytest.mark.parametrize("phase", ["uninstall", "drop"])
 @pytest.mark.parametrize("script", ["regular", "link", "fifo", "edited"])
-def test_HK60_kept_entry_script_kinds(tmp_path, script, phase):
-    w = World(tmp_path, "project")
+def test_HK60_kept_entry_script_kinds(tmp_path, script, phase, target):
+    from hk_harness import ROOT
+
+    w = World(tmp_path, "project", targets=(target,))
     _two_script_pkg(w)
     w.manifest()
     r0 = w.install()
     assert r0.rc == 0, r0.tail()
-    cfg = w.cfg()
+    cfg = w.cfg(target)
     _edit_entry(cfg, "a.py")
-    a = next(iter((w.base / ".claude/hooks").rglob("a.py")))
-    b = next(iter((w.base / ".claude/hooks").rglob("b.py")))
+    hroot = w.base / ROOT[target]
+    a = next(iter(hroot.rglob("a.py")))
+    b = next(iter(hroot.rglob("b.py")))
+    b_entry_before = [c for c in _cmds(cfg) if "b.py" in c]
     user = w.dot / "user-a.py"
     user.write_text("print('user')\n")
     if script == "link":
@@ -99,16 +120,18 @@ def test_HK60_kept_entry_script_kinds(tmp_path, script, phase):
     kept = [c for c in _cmds(cfg) if "a.py" in c]
     a_ok = (a.is_fifo() if script == "fifo" else (a.is_symlink() if script == "link" else read_bytes(a) == a_before))
     dangling = _dangling(w, cfg)
-    evidence(f"5660/kept/{script}/{phase}", P_OWN, "gate", rc=r.rc, hang=r.hang, kept=kept, a_ok=a_ok,
+    evidence(f"5660/kept/{target}/{script}/{phase}", P_OWN, "gate", rc=r.rc, hang=r.hang, kept=kept, a_ok=a_ok,
              b_gone=not b.exists(), user_same=read_bytes(user) == b"print('user')\n", dangling=dangling,
              warns=r.warns()[:3])
     assert not r.hang and "Traceback" not in r.text, r.tail()
     assert kept, "the edited (kept) entry was removed\n" + r.tail()
     assert a_ok, "the kept entry's script was removed or changed\n" + r.tail()
     assert read_bytes(user) == b"print('user')\n", "a link target was written\n" + r.tail()
-    if phase == "uninstall" and r.rc == 1 and "Nothing was removed" in r.text:
-        assert b.exists() and [c for c in _cmds(cfg) if "b.py" in c], "a preflight refusal changed state\n" + r.tail()
+    if r.rc == 1:  # a refusal (preflight or transaction rollback) must change nothing
+        assert b.exists() and [c for c in _cmds(cfg) if "b.py" in c] == b_entry_before, \
+            "a refusal changed state (partial)\n" + r.tail()
     else:
+        assert not [c for c in _cmds(cfg) if "b.py" in c], "the retired entry stayed\n" + r.tail()
         assert not b.exists(), "the retired entry's script leaked\n" + r.tail()
     assert not dangling, f"dangling entry: {dangling}\n" + r.tail()
 
@@ -139,8 +162,11 @@ def test_HK60_mixed_target_claims_independent(tmp_path, phase):
     assert gem.read_bytes() == gem_before, "the malformed gemini config was rewritten\n" + r.tail()
     assert claude_kept and claude_script, "claude's kept entry or its script was removed\n" + r.tail()
     assert not dangling, f"dangling claude entry: {dangling}\n" + r.tail()
-    assert cur_before, "setup: cursor deployed nothing"
-    assert not cursor_left and not cursor_script, "windsurf's claims were not retired independently\n" + r.tail()
+    assert cur_before, "setup: windsurf deployed nothing"
+    if r.rc == 1:
+        assert cursor_left == cur_before, "a refused uninstall changed windsurf\n" + r.tail()
+    else:
+        assert not cursor_left and not cursor_script, "windsurf's claims were not retired independently\n" + r.tail()
 
 
 # ------------------------------------------------------------------ #5622
