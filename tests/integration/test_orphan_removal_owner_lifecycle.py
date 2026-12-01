@@ -277,7 +277,7 @@ def test_install_preview_names_an_edited_orphan_it_would_keep(
     named = [line for line in preview.stdout.splitlines() if f"Would keep {edited}:" in line]
     assert len(named) == 1, preview.stdout
     assert named[0].lstrip().startswith("[!]"), named[0]
-    assert "Delete it manually if you no longer need it." in named[0]
+    assert "Move it aside or restore it, or delete it if you no longer need it." in named[0]
     if "Files that would be removed" in preview.stdout:
         assert edited not in _listed(preview.stdout, "Files that would be removed")
     assert target.read_bytes() == edited_bytes
@@ -289,7 +289,7 @@ def test_install_preview_names_an_edited_orphan_it_would_keep(
     output = real.stdout + real.stderr
     kept = [line for line in output.splitlines() if edited in line and "[!]" in line]
     assert len(kept) == 1, output
-    assert "Delete it manually if you no longer need it" in kept[0], kept[0]
+    assert "Move it aside or restore it, or delete it if you no longer need it" in kept[0], kept[0]
 
 
 def test_audit_reports_the_direct_entry_projection(tmp_path: Path, apm_binary_path: Path) -> None:

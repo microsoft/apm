@@ -15,6 +15,9 @@ from __future__ import annotations
 from collections.abc import Iterable
 from pathlib import Path
 
+# Non-destructive first (R143): the user's bytes are the point of the keep.
+KEPT_FILE_NEXT_STEP = "Move it aside or restore it, or delete it if you no longer need it."
+
 _REASONS = {
     "edited": "edited since APM deployed it",
     "unreadable": "its content could not be read to verify it",
@@ -23,16 +26,11 @@ _REASONS = {
 
 def kept_file_line(path: str, verdict: str, *, predicted: bool = False) -> str:
     """Render the kept line for *path* refused with *verdict*; *predicted* for a dry run."""
-    from apm_cli.core.remediation import (
-        KEPT_DELETE_MANUALLY,
-        KEPT_UNPROVEN_REASON,
-        kept_note,
-        would_keep_note,
-    )
+    from apm_cli.core.remediation import KEPT_UNPROVEN_REASON, kept_note, would_keep_note
 
     reason = _REASONS.get(verdict, KEPT_UNPROVEN_REASON)
     render = would_keep_note if predicted else kept_note
-    return render(path, reason, KEPT_DELETE_MANUALLY)
+    return render(path, reason, KEPT_FILE_NEXT_STEP)
 
 
 def predicted_keeps(

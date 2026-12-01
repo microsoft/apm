@@ -225,9 +225,7 @@ def _run_cleanup(
                     path: _orphan_dep.deployed_file_hashes.get(path)
                     for path in _orphan_result.retained
                 }
-            for _skipped in _orphan_result.skipped_user_edit:
-                if logger:
-                    logger.cleanup_skipped_user_edit(_skipped, _orphan_key)
+            # The cleanup owner already named each kept file once (R143).
         if _orphan_deleted_targets:
             BaseIntegrator.cleanup_empty_parents(_orphan_deleted_targets, project_root)
         if logger:

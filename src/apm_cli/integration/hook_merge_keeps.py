@@ -13,11 +13,61 @@ path, the scripts an unrecorded kept entry still runs stay claimed (R94d).
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
-def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> tuple[list, dict]:
-    """``(kept, retained)``: edited entries of *markers* and the records that stay.
+@dataclass(frozen=True)
+class MergeKeeps:
+    """The edited entries one merge keeps (*kept*) and the records that stay (*retained*)."""
+
+    kept: list = field(default_factory=list)
+    retained: dict = field(default_factory=dict)
+
+    def write_sidecar(self, hooks: dict, sidecar_path: Path, project_root: Path, user_scope):
+        """Write the merged sidecar, then put the kept entries' records back (R134).
+
+        The merge rebuilt the sidecar from marked entries alone, so each kept
+        entry holds exactly one extra record, the same on every run (appended
+        even when the fresh entry's record is identical).
+        """
+        from apm_cli.integration.hook_ownership import (
+            extract_apm_source_sidecar,
+            read_hook_object,
+            remove_hook_sidecar,
+            write_hook_sidecar,
+        )
+
+        sidecar_out = extract_apm_source_sidecar(hooks)
+        if not sidecar_out:
+            if sidecar_path.exists():
+                remove_hook_sidecar(sidecar_path)
+            return
+        write_hook_sidecar(sidecar_path, sidecar_out, project_root, user_scope)
+        if not self.retained:
+            return
+        try:
+            data = read_hook_object(sidecar_path, regular_only=True)
+        except (OSError, ValueError, TypeError):
+            return
+        for event, records in self.retained.items():
+            entries = data.setdefault(event, [])
+            if isinstance(entries, list):
+                entries.extend(records)
+        write_hook_sidecar(sidecar_path, data, project_root, user_scope)
+
+    def warn(self, diagnostics, integrator, package_info, project_root: Path, target, json_path):
+        """Name each kept edited entry once on the merge path (R137); exit stays 0."""
+        if not self.kept or diagnostics is None:
+            return
+        owner = integrator._get_package_name(package_info, project_root)
+        shown = f"{getattr(target, 'root_dir', json_path.parent.name)}/{json_path.name}"
+        for line in merge_edited_notice(self.kept, owner, shown):
+            diagnostics.warn(line, package=owner)
+
+
+def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:
+    """The edited entries of *markers* the merge keeps and the records that stay.
 
     *hooks* must hold the markers :func:`reinject_apm_source_from_sidecar`
     restored from *sidecar*; call before the merge rewrites any event.
@@ -29,7 +79,7 @@ def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> tuple[list, dict]
     )
 
     if not sidecar or not isinstance(hooks, dict):
-        return [], {}
+        return MergeKeeps()
     markers = set(markers)
     candidates = kept_unproven_entries(hooks, sidecar, markers)
     retained = edited_records(hooks, sidecar, markers, candidates)
@@ -38,7 +88,7 @@ def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> tuple[list, dict]
         for event, entry in candidates
         if any(_same_slot(record, entry, event) for record in retained.get(event, ()))
     ]
-    return kept, retained
+    return MergeKeeps(kept, retained)
 
 
 def merge_edited_notice(kept: list, owner: str, shown: str) -> list[str]:
@@ -63,40 +113,6 @@ def merge_edited_notice(kept: list, owner: str, shown: str) -> list[str]:
             )
         )
     return list(dict.fromkeys(lines))
-
-
-def warn_merge_keeps(diagnostics, kept, integrator, package_info, project_root, target, json_path):
-    """Name each kept edited entry once on the merge path (R137); exit stays 0."""
-    if not kept or diagnostics is None:
-        return
-    owner = integrator._get_package_name(package_info, project_root)
-    shown = f"{getattr(target, 'root_dir', json_path.parent.name)}/{json_path.name}"
-    for line in merge_edited_notice(kept, owner, shown):
-        diagnostics.warn(line, package=owner)
-
-
-def keep_merge_claims(
-    sidecar_path: Path, retained: dict, project_root: Path, user_scope: bool
-) -> None:
-    """Put the kept entries' records back after the merge rewrote the sidecar (R134).
-
-    Appended even when the fresh entry's record is identical (a same-version
-    re-merge): the merge rebuilt the sidecar from marked entries alone, so
-    each kept entry holds exactly one extra record, the same on every run.
-    """
-    from apm_cli.integration.hook_ownership import read_hook_object, write_hook_sidecar
-
-    if not retained:
-        return
-    try:
-        data = read_hook_object(sidecar_path, regular_only=True)
-    except (OSError, ValueError, TypeError):
-        return
-    for event, records in retained.items():
-        entries = data.setdefault(event, [])
-        if isinstance(entries, list):
-            entries.extend(records)
-    write_hook_sidecar(sidecar_path, data, project_root, user_scope)
 
 
 def unrecorded_script_claims(project_root: Path, target, sidecar: dict, name, markers, managed):
