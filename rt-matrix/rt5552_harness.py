@@ -573,12 +573,15 @@ class _StatusServer:
             def do_GET(self):
                 head = self.path.strip("/").split("/")[0]
                 outer.auth_hits.append((self.path, bool(self.headers.get("Authorization"))))
-                if head in ("403tbody", "403tsec"):  # a throttle BODY on git info/refs, no rate headers
+                if head in ("403tbody", "403tsec", "403tjson"):  # a throttle BODY on git info/refs, no rate headers
                     hits.append((__import__("time").time(), self.path))
                     body = (b"You have exceeded a secondary rate limit. Please wait a few minutes before you try again.\n"
                             if head == "403tsec" else b"API rate limit exceeded for 203.0.113.9.\n")
+                    if head == "403tjson":  # G1's world (3ad85451 faults.py 403-body-only), byte for byte
+                        body = (b'{"message": "You have exceeded a secondary rate limit. '
+                                b'Please wait a few minutes before you try again."}')
                     self.send_response(403)
-                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.send_header("Content-Type", "application/json" if head == "403tjson" else "text/plain; charset=utf-8")
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers(); self.wfile.write(body); return
                 if head == "proxy":  # same-origin target of a same-host redirect: forward to the git server

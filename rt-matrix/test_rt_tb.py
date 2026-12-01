@@ -26,7 +26,7 @@ def _evidence(cell, res):
 
 
 @pytest.mark.parametrize("rest", ["403api", "403sec", "ok"])
-@pytest.mark.parametrize("body", ["403tbody", "403tsec"])
+@pytest.mark.parametrize("body", ["403tbody", "403tsec", "403tjson"])
 @pytest.mark.parametrize("op", ["install", "update_seeded"])
 @pytest.mark.parametrize("kind", ["file", "package"])
 def test_TB_git_403_throttle_body_no_headers(tmp_path, kind, op, body, rest):
