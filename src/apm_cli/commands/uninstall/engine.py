@@ -1375,6 +1375,10 @@ def _sync_integrations_after_uninstall(
         integrate_package_primitives,
     )
     from ...install.target_filter import resolve_effective_package_targets
+    from ...integration._hook_dropped_targets import (
+        retire_removed_on_dropped_targets,
+        shared_edited_entry_lines,
+    )
     from ...integration.base_integrator import BaseIntegrator
     from ...integration.dispatch import get_dispatch_table
     from ...integration.hook_reintegration import preflight_survivor_hooks
@@ -1619,6 +1623,9 @@ def _sync_integrations_after_uninstall(
     # Phase 2 rebuild loop below iterates -- so a harness dropped from
     # this project's `targets:` list is never wiped for packages that
     # remain declared and installed (#2250).
+    shared_kept = shared_edited_entry_lines(  # before the record is rewritten (R143a)
+        project_root, lockfile, _resolved_targets, user_scope=user_scope
+    )
     result = _integrators["hooks"].sync_integration(
         apm_package,
         project_root,
@@ -1627,7 +1634,14 @@ def _sync_integrations_after_uninstall(
         targets=_resolved_targets,
         evidence=evidence,
     )
+    result.setdefault("kept_notices", []).extend(shared_kept)
+    result = retire_removed_on_dropped_targets(  # a target dropped from targets: (R149)
+        result, project_root, lockfile, _resolved_targets, user_scope=user_scope, logger=logger
+    )
     counts["hooks"] = result.get("files_removed", 0)
+    for refusal in result.get("refusals", []):
+        # An unparseable user config is kept byte-for-byte; the uninstall fails (#5596).
+        logger.error(refusal)
     unsafe_hook_paths = result.get("unsafe_paths", [])
     if unsafe_hook_paths:
         noun = "path" if len(unsafe_hook_paths) == 1 else "paths"

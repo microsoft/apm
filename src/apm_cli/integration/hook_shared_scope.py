@@ -7,7 +7,9 @@ entry the other scope's lockfile records, and never deletes the shared file
 while the other scope still records a dependency. The other scope is the one
 the caller did not declare (``TargetProfile.user_scope``, #5587); sharing is
 decided by both scopes' config paths naming the same file, never by the
-project root being HOME alone.
+project root being HOME alone. Ownership is what each scope's lockfile
+records: an entry only the other scope records stays whatever its command
+text says, and a ``targets:`` edit without a reinstall changes nothing.
 """
 
 from __future__ import annotations
@@ -38,6 +40,8 @@ class SharedScopeOwner:
     target_name: str = ""
     # Marker -> the other scope's installed sources of that marker (#5641).
     sources: tuple[tuple[str, Path], ...] = ()
+    # The markers the retiring scope records; ``None`` when unknown (unreadable).
+    retiring_markers: frozenset[str] | None = None
     # Targets the other scope's lockfile records deployments for; ``None`` when
     # unknown (every target stays protected).
     recorded_targets: frozenset[str] | None = None
@@ -56,12 +60,22 @@ class SharedScopeOwner:
         marker = entry.get("_apm_source") if isinstance(entry, dict) else None
         if marker not in self.markers:
             return False
+        if self.retiring_markers is not None and marker not in self.retiring_markers:
+            # Only the other scope recorded it: its text never decides (#5595 (1)).
+            return True
         form = entry_scope_form(entry, self.root_dir)
         if form is None:
             # Both scopes render an inline entry alike: it stays only while the other
             # scope's installed package still ships it (#5641).
             return self.claims_inline(entry, marker, event)
-        return form != ("user" if self.retiring_user_scope else "project")
+        if form != ("user" if self.retiring_user_scope else "project"):
+            return True  # the other scope's rendering: never demoted (R159d)
+        # An author's text that only looks like a reference ('echo .claude/hooks/cache')
+        # names no script APM deployed: it may be an inline entry both scopes render
+        # alike, so it also stays while the other scope ships it (R159d, add-only).
+        return not _names_deployed_script(entry, self.root_dir) and self.claims_inline(
+            entry, marker, event
+        )
 
     def _shipped(self, marker: str) -> frozenset[Binding] | None:
         """Every binding the other scope's readable sources of *marker* ship, or ``None``."""
@@ -127,6 +141,23 @@ def entry_scope_form(entry: dict, root_dir: str) -> str | None:
     # A project rendering anchors on CLAUDE_PROJECT_DIR or is relative; a user one is a path.
     project = re.compile(CLAUDE_PROJECT_DIR + r"\}?/$|(?:^|[^\w/.~$}%:-])$")
     return "project" if any(project.search(before) for before in references) else "user"
+
+
+def _names_deployed_script(entry: dict, root_dir: str) -> bool:
+    """Whether *entry* references a script that exists under HOME's ``<root>/hooks/``.
+
+    Used only to keep more (R159d), never to reclassify. Fail-safe for a
+    relocated root (``CLAUDE_CONFIG_DIR`` outside HOME): no reference is found
+    there, so the answer is ``False`` and the entry falls back to
+    :meth:`SharedScopeOwner.claims_inline`, which keeps it while the other
+    scope still ships it. A script the other scope records is never unlinked
+    before classification (:func:`drop_other_scope_files`), so a shared
+    package's deployed script is still present when this runs.
+    """
+    text = json.dumps(entry).replace("\\\\", "/")
+    hooks_dir = Path.home() / root_dir.strip("/") / "hooks"
+    named = re.findall(re.escape(root_dir.strip("/") + "/hooks/") + r"([^\s\"'\\$`;|&<>()]+)", text)
+    return any((hooks_dir / name).is_file() for name in named)
 
 
 def _commands(value: object):
@@ -209,10 +240,11 @@ def _source_bindings(document: object, target_name: str):
 
 def _read_hook_source(path: Path) -> object:
     """Parse one package-shipped hook source; a link or special file raises, never blocks."""
+    from apm_cli.integration.user_config_reader import parse_strict_json
     from apm_cli.utils.path_security import open_regular_file
 
     with open_regular_file(path) as handle:
-        return json.loads(handle.read().decode("utf-8"))
+        return parse_strict_json(handle.read(), path)  # the one JSON reader (#5596, R176)
 
 
 def _shipped_bindings(root: Path, target_name: str) -> frozenset[Binding] | None:
@@ -297,14 +329,59 @@ def _read_other_lockfile(lock_root: Path):
     return lockfile_path, lockfile
 
 
+_SCOPE_MEMO = "hook-shared-scope-projections"
+
+
+def _scope_signature(lock_root: Path) -> tuple:
+    """Stat of one scope's lockfile and manifest: a rewrite in the command changes it."""
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.deps.lockfile import resolve_lockfile_path_for_read
+
+    signature = []
+    for path in (
+        resolve_lockfile_path_for_read(lock_root, read_only=True),
+        manifest_file(lock_root),
+    ):
+        try:
+            st = os.stat(path)
+            signature.append((str(path), st.st_mtime_ns, st.st_size, st.st_ino))
+        except (OSError, ValueError):
+            signature.append((str(path), None))
+    return tuple(signature)
+
+
+def _scope_projection(lock_root: Path):
+    """``(path, lockfile, owner)`` of one scope; ``lockfile`` ``None`` when absent.
+
+    Raises when the lockfile is unreadable. Read and projected once per command
+    invocation and scope (not per package and target), keyed by the lockfile's
+    and manifest's stat so a rewrite within the command is read again.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_SCOPE_MEMO)
+    key = _scope_signature(lock_root)
+    if memo is not None and key in memo:
+        cached = memo[key]
+    else:
+        try:
+            path, lockfile = _read_other_lockfile(lock_root)
+            cached = (path, lockfile, None if lockfile is None else _markers(lockfile, lock_root))
+        except Exception as exc:
+            cached = exc
+        if memo is not None:
+            memo[key] = cached
+    if isinstance(cached, Exception):
+        raise cached
+    return cached
+
+
 def _lockfile_owner(lock_root: Path) -> SharedScopeOwner:
     """Hook markers of every dependency and root-local source the lockfile records."""
     lockfile_path = None
     try:
-        lockfile_path, lockfile = _read_other_lockfile(lock_root)
-        if lockfile is None:
-            return NO_SHARED_OWNER
-        return _markers(lockfile, lock_root)
+        lockfile_path, lockfile, owner = _scope_projection(lock_root)
+        return NO_SHARED_OWNER if lockfile is None else owner
     except Exception:
         from apm_cli.deps.lockfile import get_lockfile_path
 
@@ -330,21 +407,35 @@ def _root_local_markers(manifest_root: Path) -> set[str]:
     return markers
 
 
-def _markers(lockfile, lock_root: Path) -> SharedScopeOwner:
+def _dependency_markers(locked, apm_modules: Path) -> set[str]:
+    """The hook source markers one locked dependency's entries carry."""
     from apm_cli.integration.hook_ownership import dependency_hook_source_marker
 
+    dependency = locked.to_dependency_ref()
+    # Entries written before collision-resistant markers carry the leaf name.
+    return {
+        dependency_hook_source_marker(dependency),
+        dependency.get_install_path(apm_modules).name,
+    }
+
+
+def _markers(lockfile, lock_root: Path) -> SharedScopeOwner:
+    """The scope's recorded markers, their installed sources and its file claim.
+
+    Protection comes from what the lockfile records, never from the manifest's
+    current ``targets:`` (#5595 (2)). Merged hook configs are never recorded in
+    ``deployed_files``, so recorded paths cannot prove which targets a
+    dependency's hooks reach: every recorded dependency counts on every target.
+    """
     apm_modules = lock_root / "apm_modules"
-    # The scope's own root-local hooks are its entries too (#5595).
+    # The scope's own root-local hooks are its entries too (#5595). The
+    # synthesized root-local self-entry has no dependency marker; these cover it.
     markers: set[str] = _root_local_markers(lock_root)
     sources = [(marker, lock_root) for marker in markers]
-    # The synthesized root-local self-entry has no dependency marker; the
-    # root-local markers above cover it (#5595).
     dependencies = lockfile.get_package_dependencies()
     for locked in dependencies:
-        dependency = locked.to_dependency_ref()
-        install_path = dependency.get_install_path(apm_modules)
-        # Entries written before collision-resistant markers carry the leaf name.
-        for marker in (dependency_hook_source_marker(dependency), install_path.name):
+        install_path = locked.to_dependency_ref().get_install_path(apm_modules)
+        for marker in _dependency_markers(locked, apm_modules):
             markers.add(marker)
             sources.append((marker, install_path))
     claims = bool(dependencies) or bool(lockfile.local_deployed_files)
@@ -369,6 +460,50 @@ def _recorded_targets(lockfile) -> frozenset[str] | None:
         return frozenset(record.locator.target for record in records) - {UNATTRIBUTED_TARGET}
     except Exception:
         return None
+
+
+def note_retiring_dependencies(dependencies, lock_root: Path) -> None:
+    """Remember the markers a command retires before it rewrites its lockfile.
+
+    Prune commits its lockfile before hook reconciliation; the retiring scope
+    still recorded these dependencies when the command began (#5595 (1)).
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("hook_retiring_markers")
+    if memo is None:
+        return
+    apm_modules = lock_root / "apm_modules"
+    for locked in dependencies:
+        for marker in _dependency_markers(locked, apm_modules):
+            memo[marker] = True
+
+
+def _retiring_markers(lock_root: Path) -> frozenset[str] | None:
+    """Every marker the retiring scope records or retired in this command; ``None`` if unknown."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    try:
+        _path, lockfile, owner = _scope_projection(lock_root)
+    except Exception:
+        return None
+    noted = frozenset(invocation_memo("hook_retiring_markers") or ())
+    return noted if lockfile is None else owner.markers | noted
+
+
+def removed_markers(lock_root: Path, survivors) -> frozenset[str]:
+    """Markers the scope's on-disk lockfile records that the post-removal *survivors* lose.
+
+    Uninstall flushes its lockfile last, so during cleanup the file on disk still
+    records the removed dependencies (R149). Empty when either side is unknown.
+    """
+    try:
+        _path, lockfile, owner = _scope_projection(lock_root)
+    except Exception:
+        return frozenset()
+    if lockfile is None or survivors is None:
+        return frozenset()
+    return owner.markers - _markers(survivors, lock_root).markers
 
 
 def _covered(path: str, claims: frozenset[str]) -> bool:
@@ -459,6 +594,7 @@ def other_scope_owner(target, json_path: Path, *, user_scope: bool) -> SharedSco
         retiring_user_scope=user_scope,
         root_dir=getattr(target, "root_dir", ""),
         target_name=getattr(target, "name", ""),
+        retiring_markers=_retiring_markers(_other_scope_root(user_scope=not user_scope)),
     )
 
 

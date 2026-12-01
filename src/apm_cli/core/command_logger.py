@@ -234,14 +234,6 @@ class CommandLogger:
             _rich_info(f"  - {path}", soft_wrap=True)
         return len(paths)
 
-    def cleanup_skipped_user_edit(self, rel_path: str, dep_key: str):
-        """Explain that a user-edited managed file was retained."""
-        _rich_warning(
-            f"Retained user-edited file {rel_path} from {_dependency_label(dep_key)}; "
-            "resolve it and retry.",
-            symbol="warning",
-        )
-
     def tree_item(self, message: str):
         """Log a tree sub-item (└─ line) under a package block.
 
@@ -843,19 +835,6 @@ class InstallLogger(CommandLogger):
     def stale_cleaned_total(self) -> int:
         """Total files removed by stale + orphan cleanup during this install."""
         return self._stale_cleaned_total
-
-    def cleanup_skipped_user_edit(self, rel_path: str, dep_key: str):
-        """Log a stale-file deletion that was skipped because the user
-        edited the file after APM deployed it.
-
-        Yellow inline at default verbosity -- the user needs to know APM
-        kept the file and a manual decision is pending.
-        """
-        _rich_warning(
-            f"  Kept user-edited file {rel_path} (from {_dependency_label(dep_key)}); "
-            "delete manually if no longer needed",
-            symbol="warning",
-        )
 
     # --- Policy phase ---
 

@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import builtins
 import copy
-import json
 import logging
 import re
 import warnings
@@ -41,6 +40,7 @@ from apm_cli.integration.mcp_config_view import (
     _get_server_configs,
     _get_server_provenance,
 )
+from apm_cli.integration.user_config_reader import parse_user_json, parse_user_toml
 from apm_cli.integration.write_seam import atomic_write_text, write_json_config
 from apm_cli.mcp_transport import canonical_remote_transport
 from apm_cli.models.dependency.mcp import ManifestHeaderValue
@@ -109,6 +109,11 @@ def _reject_symlink_config(
     else:
         _rich_warning(message, symbol="warning")
     return True
+
+
+def _shown(config_path: Path, label: str) -> str:
+    """A refusal names the file: a descriptive label gives way to the full path (#5596)."""
+    return str(config_path) if " " in label else label
 
 
 def _cleanup_failure_message(label: str, exc: Exception) -> str:
@@ -220,7 +225,12 @@ def _clean_json_mcp_config(
     ):
         return 0
     try:
-        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config = parse_user_json(
+            config_path.read_text(encoding="utf-8"),
+            config_path,
+            shown=_shown(config_path, label),
+            require_object=True,
+        )
         if not isinstance(config, dict):
             raise ValueError(f"{label} root must be a mapping")
         servers = config.get(servers_key, {})
@@ -344,7 +354,12 @@ def _clean_toml_mcp_config(
     ):
         return 0
     try:
-        config = tomlkit.parse(config_path.read_text(encoding="utf-8"))
+        config = parse_user_toml(
+            config_path.read_text(encoding="utf-8"),
+            config_path,
+            shown=_shown(config_path, label),
+            tables=("mcp_servers",),
+        )
         servers = config.get("mcp_servers", {})
         if not isinstance(servers, MutableMapping):
             raise ValueError("mcp_servers must be a table")
@@ -408,7 +423,12 @@ def _clean_claude_config(
     ):
         return 0
     try:
-        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config = parse_user_json(
+            config_path.read_text(encoding="utf-8"),
+            config_path,
+            shown=_shown(config_path, label),
+            require_object=True,
+        )
         if not isinstance(config, dict):
             raise ValueError(f"{label} root must be a mapping")
         servers = config.get("mcpServers", {})
