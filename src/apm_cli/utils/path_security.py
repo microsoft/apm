@@ -470,19 +470,26 @@ class PinnedDirs:
             pass
         try:
             info = os.lstat(name, dir_fd=parent)
-            judged = os.stat(name, dir_fd=parent) if S_ISLNK(info.st_mode) else None
         except OSError:
-            return None  # missing or dangling: the path operation reports it
-        if judged is None:
+            return None  # missing: the path operation reports it
+        if not S_ISLNK(info.st_mode):
             return None  # not a directory: the path operation reports it
+        if any(candidate.startswith(root.rstrip(os.sep) + os.sep) for root in roots):
+            # A delete goes through a harness root's own link (#5598), never through
+            # a link below a root (S113): the directory it verified is the only one.
+            raise PathTraversalError(_delete_link_refusal(candidate))
+        # The identity the verdict is keyed on (_link_identity): the directory
+        # opened must be that one, not whatever the link names a moment later.
+        identity = _link_identity(candidate)
+        if identity is None:
+            return None
         _refuse_unjudged_link(candidate, roots)
         try:
             fd = os.open(name, _DIR_FLAGS, dir_fd=parent)
         except OSError:
             return None
         opened = os.fstat(fd)
-        if (opened.st_dev, opened.st_ino) != (judged.st_dev, judged.st_ino):
-            # The link no longer names the directory its verdict judged.
+        if (opened.st_dev, opened.st_ino) != identity[2][:2]:
             os.close(fd)
             raise PathTraversalError(_foreign_link_refusal(Path(candidate)))
         return fd
@@ -502,6 +509,12 @@ class PinnedDirs:
         for key in [k for k in self._fds if not _is_ancestor_or_self(k, keep_below)]:
             with contextlib.suppress(OSError):
                 os.close(self._fds.pop(key))
+
+
+def _delete_link_refusal(candidate: str) -> str:
+    """The one refusal naming a link a ``-g`` delete met below a harness root."""
+    home = os.path.abspath(Path.home())
+    return symlinked_deploy_refusal(relative_posix(Path(candidate), Path(home)) or candidate)
 
 
 def _is_ancestor_or_self(candidate: str, directory: str) -> bool:

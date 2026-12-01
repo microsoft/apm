@@ -512,3 +512,35 @@ def test_a_g_batch_follows_a_linked_claude_and_closes_every_descriptor(
     assert len(os.listdir("/dev/fd")) == open_before
     assert not (tmp_path / "dotfiles" / "claude" / "skills" / "s1").exists()
     assert (tmp_path / "dotfiles" / "claude" / "skills" / "s2" / "SKILL.md").exists()
+
+
+@pytest.mark.parametrize(
+    "below", ["skills/pkg", "hooks/pkg", "skills/pkg/sub"], ids=["skill", "hook", "nested"]
+)
+def test_a_g_delete_goes_only_through_a_harness_root_link_never_one_below_it(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, below: str
+) -> None:
+    """R-198u (S113): a later -g delete batch meets a directory below the harness root
+    that is now a link the user owns: it is refused by name and nothing it names changes."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration import write_seam
+
+    monkeypatch.setenv("HOME", str(home))
+    claude = home / ".claude"
+    target = claude / below
+    target.mkdir(parents=True)
+    (target / "a.md").write_text("a\n", encoding="utf-8")
+    (target / "b.md").write_text("b\n", encoding="utf-8")
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "b.md").write_text("theirs\n", encoding="utf-8")
+    (other / "user.txt").write_text("mine\n", encoding="utf-8")
+    before = _tree(other)
+    with invocation_scope(), following_user_links([claude]):
+        with write_seam.pinned_deletes():
+            write_seam.unlink(target / "a.md")
+        target.rename(target.with_name(target.name + ".moved"))
+        target.symlink_to(other, target_is_directory=True)
+        with write_seam.pinned_deletes(), pytest.raises(PathTraversalError, match=below):
+            write_seam.unlink(target / "b.md")
+    assert _tree(other) == before
