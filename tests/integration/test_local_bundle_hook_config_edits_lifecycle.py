@@ -563,38 +563,34 @@ def test_a_rejected_bundle_invocation_changes_nothing(
     assert _asides(consumer) == [] and config.exists()
 
 
-@pytest.mark.parametrize("scope", ["project", "user"])
-def test_a_scope_without_a_manifest_is_rechecked(
-    tmp_path: Path, apm_binary_path: Path, scope: str
-) -> None:
-    """Local bundles create no manifest: removing the scope's apm.yml withdraws every
-    grant, and the explicit reinstall still re-checks the scope (I4)."""
+def test_a_scope_without_a_manifest_is_rechecked(tmp_path: Path, apm_binary_path: Path) -> None:
+    """Local bundles create no manifest: with only a user-level grant, withdrawing it
+    still re-checks the scope on the explicit (hookless) reinstall (I4)."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     producer = _producer(world)
     bundle, key = _pack(world, producer, tmp_path, "1.0.0")
-    if scope == "user":
-        manifest_dir = world.isolated.home / ".apm"
-        write(manifest_dir / "apm.yml", "name: user\nversion: 0.1.0\ntargets: [copilot]\n")
-        root, cwd, flags = world.isolated.home, world.isolated.work_root, ("-g",)
-        hooks, asides = root / ".copilot" / "hooks", manifest_dir / "disabled-hooks"
-    else:
-        manifest_dir = root = cwd = world.consumer("no-manifest", targets=("copilot",))
-        flags, hooks, asides = (), root / ".github" / "hooks", root / ".apm" / "disabled-hooks"
-    _allow(manifest_dir, key)
-    world.apm(cwd, "install", *flags, str(bundle))
-    (config,) = hooks.glob("*.json")
+    consumer = world.consumer("no-manifest", targets=("copilot",))
+    (consumer / "apm.yml").unlink()
+    user_config = Path(world.env["APM_HOME"]) / "config.json"
+    user_config.write_text(json.dumps({"executables": {"allow": {key: {"hooks": True}}}}))
+    world.apm(consumer, "install", str(bundle))
+    config = _config(consumer)
     config.write_bytes(config.read_bytes() + _EDIT.encode())
     edited = config.read_bytes()
-    (manifest_dir / "apm.yml").unlink()
+    withdrawn = {"executables": {"allow": {}, "deny": {key: {"hooks": True}}}}
+    user_config.write_text(json.dumps(withdrawn))
+    shutil.rmtree(producer / ".apm" / "hooks")
+    hookless, _ = _pack(world, producer, tmp_path, "1.0.1")
 
-    result = world.apm(cwd, "install", *flags, str(bundle), expect=None)
+    result = world.apm(consumer, "install", str(hookless), expect=None)
 
     text = _squeezed(result)
     assert result.returncode == 0, text
+    assert not (consumer / "apm.yml").exists(), "the bundle install wrote a manifest"
     assert not config.exists(), "a config of a withdrawn grant stayed active"
-    (aside,) = sorted(asides.rglob("*.disabled"))
+    (aside,) = _asides(consumer)
     assert aside.read_bytes() == edited
-    assert _named(text, f"Moved hook config {config.relative_to(root).as_posix()} ") == 1, text
+    assert _named(text, f"Moved hook config {_rel(consumer, config)} ") == 1, text
 
 
 @pytest.mark.parametrize("destination", ["empty", "unrelated-manifest"])
