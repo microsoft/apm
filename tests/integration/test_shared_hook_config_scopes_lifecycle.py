@@ -1561,8 +1561,9 @@ def test_classification_sees_the_shared_script_before_any_unlink(
     assert b"pkga.sh" in other_lock, "the other scope's script claim was dropped"
 
 
+@pytest.mark.parametrize("op", ["uninstall", "install-drop"])
 def test_an_edited_entry_in_a_shared_config_names_an_entry_level_remedy(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, op: str
 ) -> None:
     """R143a: ~/.codex/hooks.json is shared by the HOME project and -g. The project's pkga
     entry was edited, so the project's uninstall keeps it and names it ONCE with an
@@ -1596,7 +1597,14 @@ def test_an_edited_entry_in_a_shared_config_names_an_entry_level_remedy(
     )
     config_before = config.read_bytes()
 
-    result = world.apm("uninstall", str(packages["pkga"]), cwd=home, expect=None)
+    if op == "uninstall":
+        result = world.apm("uninstall", str(packages["pkga"]), cwd=home, expect=None)
+    else:
+        dump_yaml(
+            {"name": "home", "version": "1.0.0", "targets": ["codex"], "dependencies": {"apm": []}},
+            home / "apm.yml",
+        )
+        result = world.apm("install", cwd=home, expect=None)
 
     text = result.stdout + result.stderr
     assert result.returncode == 0, text

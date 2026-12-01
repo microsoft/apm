@@ -289,7 +289,12 @@ def _unrecorded_inline(json_path: Path, config, markers: frozenset[str]) -> set:
 
 
 def shared_edited_entry_lines(
-    project_root: Path, survivors, targets, *, user_scope: bool
+    project_root: Path,
+    survivors,
+    targets,
+    *,
+    user_scope: bool,
+    markers: frozenset[str] | None = None,
 ) -> list[str]:
     """One kept line per edited entry of the removed markers in a config both scopes use.
 
@@ -303,7 +308,8 @@ def shared_edited_entry_lines(
     from .hook_ownership import _target_view, kept_unproven_entries, target_user_scope
     from .hook_shared_scope import NO_SHARED_OWNER, other_scope_owner, removed_markers
 
-    markers = removed_markers(get_apm_home() if user_scope else project_root, survivors)
+    if markers is None:
+        markers = removed_markers(get_apm_home() if user_scope else project_root, survivors)
     lines: list[str] = []
     for target in targets or () if markers else ():
         config = _hi._MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
