@@ -461,20 +461,23 @@ def test_HKZP_prune_linked_config(tmp_path, mode):
     return _zp_finish(w, cfg, real, rec, mode, r1)
 
 
-@pytest.mark.parametrize("case", ["t1_codex", "t2_inline"])
+@pytest.mark.parametrize("case", ["t1_codex", "t1_dropped", "t2_inline"])
 def test_HKZP_t12_prune_linked_config(tmp_path, case):
     """T1: a bundle packed with targets [claude] installed for codex, linked .codex/hooks.json; T2: an inline-only
     bundle (no script files), linked .claude/settings.json. Approval withdrawn -> prune refuses (rc 1), names the
     linked config once, and the project tree + link target digests are unchanged."""
     import shutil
-    tgt = "codex" if case == "t1_codex" else "claude"
+    tgt = "codex" if case.startswith("t1") else "claude"
     rec = {"zp": case}
-    w = World(tmp_path, "project", targets=(tgt,))
+    w = World(tmp_path, "project", targets=("claude", "codex") if case == "t1_dropped" else (tgt,))
     b, key = _bundle(w, inline=case == "t2_inline")
     if not b:
         _z(rec)
         pytest.fail("setup: no bundle")
     _manifest(w, {key: {"hooks": True}}, tgt)
+    if case == "t1_dropped":
+        m = w.mroot / "apm.yml"
+        m.write_text(json.dumps(dict(json.loads(m.read_text()), targets=["claude", "codex"])))
     r1 = w.install(str(b))
     cfg = w.cfg(tgt)
     mark = "ZMARK-INLINE" if case == "t2_inline" else "x.sh"
@@ -486,7 +489,7 @@ def test_HKZP_t12_prune_linked_config(tmp_path, case):
     shutil.copy2(cfg, real)
     cfg.unlink()
     cfg.symlink_to(real)
-    _manifest(w, {}, tgt)
+    _manifest(w, {}, "claude" if case == "t1_dropped" else tgt)
     return _zp_finish(w, cfg, real, rec, case, r1, rel=str(cfg.relative_to(w.base)))
 
 

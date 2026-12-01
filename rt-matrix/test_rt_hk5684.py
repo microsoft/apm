@@ -105,6 +105,7 @@ def test_HK84_duplicate_records_never_touch_user_twin(tmp_path, variant, op, tar
     _twin(cfg)
     rec_before = _count(side, "pkga")
     assert _count(cfg, "pkga.py") == 2, "setup: the twin was not added"
+    cfg_before = read_bytes(cfg)
     if op == "install":
         w.pkg([CMD + " --v2"], version="1.1.0")  # a real write to the config
         r = w.install()
@@ -144,6 +145,14 @@ def test_HK84_duplicate_records_never_touch_user_twin(tmp_path, variant, op, tar
              named=named[:3], full=r.text[-3000:] if op == "seq" else None)
     assert not r.hang and "Traceback" not in r.text, r.tail()
     if variant == "single_control":
+        return
+    if variant == "other_pkg" and op == "uninstall" and target == "claude":
+        # accepted S2 (R189c): a forged record of an undeclared package does not prove the twin -> refuse, name once
+        s2 = [ln.strip() for ln in r.text.splitlines() if "[!]" in ln and "APM cannot prove it wrote it" in ln]
+        evidence(f"5684/S2/{scope}", P, "gate", rc=r.rc, s2=s2[:3], same=read_bytes(cfg) == cfg_before)
+        assert r.rc == 1 and "refused before any change" in r.text, f"S2: uninstall must refuse (rc {r.rc})\n" + r.tail()
+        assert len(s2) == 1, f"S2: the refusal must be named once: {s2}\n" + r.tail()
+        assert read_bytes(cfg) == cfg_before and in_cfg == 2, f"S2: the refusal changed the config ({in_cfg} left)\n" + r.tail()
         return
     if op in ("install", "update"):
         assert in_cfg >= 2, f"the user twin was retired on a duplicate ({in_cfg} left)\n" + r.tail()
