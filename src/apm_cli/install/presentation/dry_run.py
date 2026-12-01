@@ -171,7 +171,7 @@ def render_and_exit(
 
 
 def _preview_orphan_files(
-    lockfile: LockFile, plan: ProspectiveInstallPlan, logger, project_root: Path | None
+    lockfile: LockFile, plan: ProspectiveInstallPlan, logger, project_root: Path | None = None
 ) -> set[str]:
     """Return the deployed files the real install's orphan decision would remove.
 
