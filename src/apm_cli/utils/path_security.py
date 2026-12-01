@@ -230,10 +230,12 @@ def escapes_through_user_link(path: Path, resolved: Path, resolved_base: Path) -
     """Whether *path* leaves *resolved_base* only through a link the user owns (#5578).
 
     The deepest followed link on *path* must itself sit inside the base (its
-    directory resolves under *resolved_base*), and *resolved* must stay inside
-    that link's own target. A path that leaves the base first (a package
-    reference climbing into ``~/.claude``) is never admitted. Consulted only
-    after a containment check fails, so the common path pays nothing.
+    directory resolves under *resolved_base*, or leaves it only through an
+    outer link the user owns, as with ``~/.claude/hooks`` linked inside a
+    linked ``~/.claude``), and *resolved* must stay inside that link's own
+    target. A path that leaves the base first (a package reference climbing
+    into ``~/.claude``) is never admitted. Consulted only after a containment
+    check fails, so the common path pays nothing.
     """
     if not _USER_LINK_ROOTS.get():
         return False
@@ -241,7 +243,9 @@ def escapes_through_user_link(path: Path, resolved: Path, resolved_base: Path) -
     for candidate in (current, *current.parents):
         if candidate.is_symlink() and followed_user_link(candidate):
             parent = _strip_extended_prefix(resolve_path(candidate.parent))
-            if not is_within(parent, _strip_extended_prefix(resolved_base)):
+            if not is_within(
+                parent, _strip_extended_prefix(resolved_base)
+            ) and not escapes_through_user_link(candidate.parent, parent, resolved_base):
                 return False
             target = _strip_extended_prefix(resolve_path(candidate))
             return is_within(_strip_extended_prefix(resolved), target)
