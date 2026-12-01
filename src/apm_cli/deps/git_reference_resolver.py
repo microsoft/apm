@@ -908,12 +908,8 @@ class GitReferenceResolver:
                     host_type=dep_ref.host_type,
                     unauth_first=True,
                 )
-            file_ctx = host.auth_resolver.resolve(
-                target_host,
-                org,
-                port=dep_ref.port,
-                host_type=dep_ref.host_type,
-            )
+            # The dependency's shared scope: one resolution per command (#5672).
+            file_ctx = host.auth_resolver.resolve_for_dep(dep_ref)
             auth_first_ctx.append(file_ctx)
             return _request(file_ctx.token, file_ctx.git_env)
         except GitHubThrottleError as throttle:
