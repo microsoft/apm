@@ -381,6 +381,10 @@ def test_uninstall_after_a_package_dropped_its_hooks_keeps_the_user_twin_named(
     names it once, and exits 0 with the package gone from the lock."""
     world = _scripted_world(tmp_path, apm_binary_path)
     _respell(world, spellings)
+    _drop_and_uninstall(world)
+
+
+def _drop_and_uninstall(world: _World, *, exec_status: str | None = None) -> None:
     (entry,) = _script_entries(world)
     doc = json.loads(world.config.read_text(encoding="utf-8"))
     doc["hooks"]["PreToolUse"].append(json.loads(entry))
@@ -389,6 +393,8 @@ def test_uninstall_after_a_package_dropped_its_hooks_keeps_the_user_twin_named(
     dropped = world.apm("install")
     assert dropped.returncode == 0, _text(dropped)
     assert _script_entries(world) == [entry], _text(dropped)
+    if exec_status is not None:  # the row still deploys another executable kind
+        assert f"exec_status: {exec_status}" in world.lock_text, world.lock_text
 
     result = world.apm("uninstall", world.specs["a"])
 
@@ -397,7 +403,28 @@ def test_uninstall_after_a_package_dropped_its_hooks_keeps_the_user_twin_named(
     assert _script_entries(world) == [entry], text
     assert text.count("Kept ") == 1 and ".claude/settings.json" in text, text
     assert "Uninstall stopped" not in text, text
+    assert (world.world.project / ".claude" / "hooks" / "a" / "scripts" / "a.sh").is_file()
     assert world.specs["a"] not in world.lock_text, world.lock_text
+
+
+def test_a_package_that_dropped_its_hooks_but_keeps_an_mcp_server_leaves_the_twin_named(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A package that still deploys an MCP server but no hooks claims no hook config:
+    uninstall keeps the user's identical twin, names it once, holds its script, rc 0."""
+    world = _scripted_world(tmp_path, apm_binary_path)
+    manifest = world.world.project / "vendor" / "a" / "apm.yml"
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8")
+        + "dependencies:\n  mcp:\n    - name: a-srv\n      registry: false\n"
+        "      transport: stdio\n      command: a-mcp\n",
+        encoding="utf-8",
+    )
+    root = world.world.project / "apm.yml"
+    data = load_yaml(root)
+    data["executables"] = {"allow": {world.specs["a"]: {"hooks": True, "mcp": True}}}
+    dump_yaml(data, root)
+    _drop_and_uninstall(world, exec_status="deployed")
 
 
 def _remote_scripted_world(tmp_path: Path, apm_binary_path: Path) -> _World:
