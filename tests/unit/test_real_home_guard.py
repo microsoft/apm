@@ -530,3 +530,40 @@ def test_a_write_through_a_file_at_a_deploy_dir_name_fails_the_session(
     result.assert_outcomes(passed=1)
     assert result.ret == 1, _output(result)
     assert "~/.claude/rules (changed)" in result.stdout.str(), _output(result)
+
+
+_WRITE_AT_IMPORT = """
+(HOME / ".copilot" / "mcp-config.json").write_text("{}", encoding="ascii")
+
+
+def test_nothing():
+    pass
+"""
+
+
+@pytest.mark.parametrize("collect_only", [True, False], ids=["collect-only", "run"])
+def test_a_collect_only_session_never_blames_itself(pytester, tmp_path, collect_only) -> None:
+    """S11: a nested --collect-only session (the Windows gate's marker collection)
+    runs no test, so a home change seen meanwhile is never its failure; a session
+    that runs the tests still fails on the same change."""
+    home = _fake_home(tmp_path)
+    pytester.makeini("[pytest]")
+    pytester.makepyfile(
+        test_inner=f"from pathlib import Path\n\nHOME = Path({str(home)!r})\n"
+        + textwrap.dedent(_WRITE_AT_IMPORT)
+    )
+    args = ["-q", "-o", "addopts=", "-p", "no:cacheprovider"]
+    if collect_only:
+        args.append("--collect-only")
+    result = pytester.runpytest_inprocess(*args, plugins=[RealHomeGuard(home)])
+
+    out = result.stdout.str()
+    # The import-time write really landed in the watched home, in both sessions.
+    assert (home / ".copilot" / "mcp-config.json").read_text(encoding="ascii") == "{}"
+    if collect_only:
+        assert result.ret == 0, _output(result)
+        assert "test_nothing" in out, _output(result)
+        assert "changed the real home" not in out, _output(result)
+    else:
+        assert result.ret == 1, _output(result)
+        assert "~/.copilot/mcp-config.json (" in out, _output(result)

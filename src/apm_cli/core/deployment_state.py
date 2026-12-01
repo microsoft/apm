@@ -110,15 +110,43 @@ class DeploymentLedger:
 class MalformedBundleHashError(ValueError):
     """A recorded local bundle hash that is not one canonical digest: a corrupt lock (R140)."""
 
-    def __init__(self, path: str) -> None:
+    def __init__(
+        self, path: str, lockfile: str = "apm.lock.yaml", *, user_scope: bool = False
+    ) -> None:
         from apm_cli.core.remediation import LOCKFILE_UNREADABLE
 
-        remedy = LOCKFILE_UNREADABLE.bind(lockfile="apm.lock.yaml").sentence()
+        remedy = LOCKFILE_UNREADABLE.bind(lockfile=lockfile)
+        if user_scope:
+            remedy = remedy.with_command("apm install -g")
+        remedy = remedy.sentence()
         super().__init__(
-            f"apm.lock.yaml local_deployed_file_hashes[{path}] is not a sha256:<hex> digest. "
-            f"{remedy}"
+            f"{lockfile} local_deployed_file_hashes[{path}] is not a sha256:<hex> digest. {remedy}"
         )
         self.path = path
+
+    def at(self, lock_path: Path) -> str:
+        """The message naming the lock actually read: cwd-relative, else ``~/``-relative.
+
+        A user-scope (-g) lock lives under ``$APM_HOME``, not in the project, so
+        the bare ``apm.lock.yaml`` would point at the wrong file.
+        """
+        from apm_cli.core.scope import get_apm_home
+        from apm_cli.utils.paths import is_within
+
+        user_scope = is_within(Path(lock_path).absolute(), get_apm_home().absolute())
+        shown = _shown_lock_path(lock_path)
+        return str(MalformedBundleHashError(self.path, shown, user_scope=user_scope))
+
+
+def _shown_lock_path(lock_path: Path) -> str:
+    from apm_cli.utils.paths import relative_posix
+
+    lock_path = Path(lock_path).absolute()
+    in_cwd = relative_posix(lock_path, Path.cwd().absolute())
+    if in_cwd is not None and in_cwd != ".":
+        return in_cwd
+    in_home = relative_posix(lock_path, Path.home().absolute())
+    return f"~/{in_home}" if in_home not in (None, ".") else lock_path.as_posix()
 
 
 def require_local_bundle_hash(

@@ -773,6 +773,7 @@ def _locked_rule_files(lifecycle) -> set[str]:
     }
 
 
+@pytest.mark.skipif(os.name == "nt", reason="-g follows no user link on Windows (#5578)")
 @pytest.mark.parametrize("owner", ["user", "foreign"])
 def test_a_rules_directory_link_delivers_each_rule_exactly_once(
     tmp_path: Path, apm_binary_path: Path, owner: str

@@ -17,7 +17,7 @@ import pytest
 from apm_cli.deps.lockfile_regular import LockfileNotRegularError, read_lockfile_text
 
 pytestmark = [
-    pytest.mark.unit,
+    pytest.mark.component,
     pytest.mark.windows_compat,
     pytest.mark.promise("P-OWN-read-only-lockfile-path", "P-LAW-filesystem.regular_files_only"),
 ]
@@ -65,3 +65,23 @@ def test_a_permission_error_on_a_regular_lockfile_stays_a_permission_error(
     with pytest.raises(PermissionError) as raised:
         read_lockfile_text(lock)
     assert not isinstance(raised.value, LockfileNotRegularError)
+
+
+@pytest.mark.skipif(not hasattr(__import__("socket"), "AF_UNIX"), reason="needs AF_UNIX")
+def test_a_socket_at_the_lockfile_path_is_the_named_refusal() -> None:
+    """#5622 review: opening a socket fails before the descriptor check; it is still the
+    named not-a-regular-file refusal, never a bare OSError."""
+    import shutil
+    import socket
+    import tempfile
+
+    directory = Path(tempfile.mkdtemp(dir="/tmp"))  # AF_UNIX paths are length-capped
+    path = directory / "apm.lock.yaml"
+    server = socket.socket(socket.AF_UNIX)
+    try:
+        server.bind(str(path))
+        with pytest.raises(LockfileNotRegularError, match="socket"):
+            read_lockfile_text(path)
+    finally:
+        server.close()
+        shutil.rmtree(directory, ignore_errors=True)

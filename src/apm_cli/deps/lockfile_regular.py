@@ -91,5 +91,10 @@ def read_lockfile_bytes(path: Path) -> bytes:
         handle = open_regular_file(path, follow_links=True)
     except NotRegularFileError as exc:
         raise LockfileNotRegularError(path) from exc
+    except OSError as exc:
+        # A socket fails to open (ENXIO, EOPNOTSUPP) before any type check: name it.
+        if _not_regular(path):
+            raise LockfileNotRegularError(path) from exc
+        raise
     with handle:
         return handle.read()

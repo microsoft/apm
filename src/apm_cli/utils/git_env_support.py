@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -220,3 +221,14 @@ def remove_no_answer_askpass(directory: str) -> None:
         os.unlink(os.path.join(directory, _NO_ANSWER_NAME))
     with contextlib.suppress(OSError):
         os.rmdir(directory)
+
+
+# git's own line about APM's non-answering askpass: it names a private temp path
+# and says nothing about the failure, so a diagnostic never quotes it.
+_ASKPASS_NOISE_RE = re.compile(r"^[^\n]*unable to read askpass response from [^\n]*(?:\n|$)", re.M)
+
+
+def without_askpass_noise(text: str) -> str:
+    """*text* without git's "unable to read askpass response from <path>" lines."""
+    stripped, count = _ASKPASS_NOISE_RE.subn("", text)
+    return stripped.strip() if count else text

@@ -468,35 +468,26 @@ def _preflight_uninstall_writes(
     command while apm.yml, the lockfile and deployed files are untouched.
     """
     from ...core.scope import InstallScope
-    from ...security.executables import resolve_project_exec_allow_map
-
-    refusal_scope = {"user_scope": scope is InstallScope.USER, "packages": packages}
-    refusal_scope |= {"kept_paths": kept_paths, "trust_lockfile": trust_lockfile}  # (#5677)
-    from .recorded_targets import refuse_refused_hook_cleanup
-
-    refuse_refused_hook_cleanup(  # dry run included (#5593)
-        deploy_root, manifest_path, lockfile, removed_keys, logger, **refusal_scope
-    )
-    if dry_run:
-        return (None, False)
-    _refuse_unvalidated_paths(lockfile, removed_keys, deploy_root, scope, logger, kept_paths)
     from ...integration.hook_shared_scope import refuse_unreadable_shared_lockfile
-    from .recorded_targets import cleanup_target_names
+    from ...security.executables import resolve_project_exec_allow_map
+    from .recorded_targets import cleanup_target_names, refuse_refused_hook_cleanup
 
     user_scope = scope is InstallScope.USER
-    names = cleanup_target_names(deploy_root, manifest_path, lockfile, user_scope=user_scope)
-    scoped = {"user_scope": user_scope, "targets": names}  # the targets cleanup touches
-    # A non-regular config is named by refuse_refused_hook_cleanup above, the one owner (R1).
-    if refuse_unreadable_shared_lockfile(deploy_root, logger, **scoped):
-        sys.exit(1)
     refusal_scope = {"user_scope": user_scope, "packages": packages, "dry_run": dry_run}
-    refusal_scope["kept_paths"] = kept_paths
+    refusal_scope |= {"kept_paths": kept_paths, "trust_lockfile": trust_lockfile}  # (#5677)
+    # One owner names every refused config, a non-regular one included (R1).
     refuse_refused_hook_cleanup(  # dry run included (#5593)
         deploy_root, manifest_path, lockfile, removed_keys, logger, **refusal_scope
     )
     if dry_run:
         return (None, False)
     _refuse_unvalidated_paths(lockfile, removed_keys, deploy_root, scope, logger, kept_paths)
+    # The targets cleanup touches, dropped ones included (R149); a non-regular,
+    # linked or unparseable config is named by refuse_refused_hook_cleanup above,
+    # the one owner (R1), on those same targets.
+    names = cleanup_target_names(
+        deploy_root, manifest_path, lockfile, user_scope=user_scope, removed_keys=removed_keys
+    )
     if refuse_unreadable_shared_lockfile(deploy_root, logger, user_scope=user_scope, targets=names):
         sys.exit(1)
     if not surviving_deps:
@@ -1523,6 +1514,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
         # Step 3: Remove target-scoped files while their lockfile ownership is
         # still recoverable. The post-removal manifest can omit a removed
         # package's target, so its target must not be reconstructed from it.
+        held_scripts: frozenset[str] = frozenset()
         if lockfile and (removed_keys or profile_keys):
             from ...install.manifest_reconcile import (
                 SelectedCleanupOutcome,
@@ -1554,7 +1546,16 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
                 user_scope=scope is InstallScope.USER,
                 logger=logger,
                 preserved_selected_values=profile_survivors  # + a user entry's script (R189c)
-                | held_hook_scripts(deploy_root, cleanup_targets, lockfile, cleanup_keys, logger),
+                | (
+                    held_scripts := held_hook_scripts(
+                        deploy_root,
+                        cleanup_targets,
+                        lockfile,
+                        cleanup_keys,
+                        logger,
+                        user_scope=scope is InstallScope.USER,
+                    )
+                ),
             )
             _abort_if_retained_target_cleanup_paths(
                 cleanup_outcome, lockfile, lockfile_path, logger, consent_kept, deletion_evidence
@@ -1632,6 +1633,8 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
         all_deployed_files, all_deployed_file_hashes = _cleanup_state_unless_reanchor_refreshes(
             lockfile, removed_keys, refreshed_survivor_keys, still_needed_repairs, logger
         )
+        # A kept hook entry's script also outlives the hook sync's sweep (R161a, R189c).
+        all_deployed_files = all_deployed_files - held_scripts
 
         # Step 9: Mutate dependency state in memory. Persistence happens once
         # after survivor ownership, hashes, ledger, and MCP state agree.

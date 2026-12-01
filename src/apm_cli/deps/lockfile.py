@@ -1703,7 +1703,7 @@ class LockFile:
                 lock = cls.from_yaml(staged_lockfile_text(path)) if staged else None
             return _note_rows(DeploymentLedgerCodec.adopt_lockfile_rows(lock, path), path)
         if not path.exists() and not path.is_symlink():
-            return None
+            return _note_rows(None, path)
         try:
             from .lockfile_regular import read_lockfile_text
 
@@ -1970,6 +1970,11 @@ def _note_rows(lock: LockFile | None, path: Path) -> LockFile | None:
     from ..core.invocation_memo import invocation_memo
 
     memo = invocation_memo("lock-rows-read")
-    if memo is not None and lock is not None:
-        memo[len(memo)] = (path, tuple(lock.dependencies.items()))
+    if memo is None or (lock is None and path not in memo):
+        return lock
+    # Per lock path: every row read this command, and the rows the latest read holds.
+    rows, _latest = memo.get(path, ({}, frozenset()))
+    current = lock.dependencies if lock is not None else {}
+    memo[path] = ({**rows, **current}, frozenset(current))
+    memo["generation"] = memo.get("generation", 0) + 1
     return lock

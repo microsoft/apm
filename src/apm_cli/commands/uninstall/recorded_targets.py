@@ -88,18 +88,26 @@ def uninstall_hook_targets(
 
 
 def cleanup_target_names(
-    deploy_root: Any, manifest_path: Any, lockfile: Any, *, user_scope: bool
+    deploy_root: Any, manifest_path: Any, lockfile: Any, *, user_scope: bool, removed_keys: Any = ()
 ) -> set[str] | None:
-    """Names of :func:`uninstall_hook_targets` for the non-regular-config preflight (#5622).
+    """Names of the targets whose hook configs uninstall cleans, for its preflight (#5622).
 
+    :func:`uninstall_hook_targets`, plus each target dropped from ``targets:``
+    whose config still holds an entry of the removed *removed_keys*: the
+    retirement cleans those too (R149), so the preflight must judge them.
     ``None`` whenever the selection is unknown (an unparseable manifest raises
     :class:`InvalidUninstallManifest`, or any error resolving the targets), so
     that preflight checks every target (fail closed).
     """
+    from apm_cli.integration._hook_dropped_targets import dropped_hook_targets
+    from apm_cli.integration.hook_ownership import lock_hook_markers
+
     try:
         targets = uninstall_hook_targets(
             deploy_root, manifest_path, lockfile, user_scope=user_scope, create_config=False
         )
+        markers = lock_hook_markers(lockfile, removed_keys)
+        targets += dropped_hook_targets(deploy_root, targets, markers, user_scope, recorded=True)
     except Exception:
         return None
     return {target.name for target in targets}
@@ -223,14 +231,19 @@ def refuse_refused_hook_cleanup(
             return  # nothing locked to clean: uninstall goes on as before (R132r)
         _refuse_invalid_manifest(manifest_path, exc, logger, packages, scope)
         return
+    from apm_cli.integration._hook_dropped_targets import dropped_hook_targets
+
+    # A target dropped from targets: still holding a removed entry is judged too (R149, R1);
+    # its edited entries stay kept and named by the retirement (R161a), never refused here.
+    markers = lock_hook_markers(lockfile, removed_keys)
+    dropped = dropped_hook_targets(deploy_root, targets, markers, user_scope, recorded=True)
     unparseable: list[str] = []
-    refused = refused_uninstall_hook_configs(deploy_root, targets, unparseable)
-    if unparseable or refused:  # each config named once (#5609); its remedy on its line (R171c)
-        step = remedy(UNINSTALL_HOOK_CONFIG_REFUSED)
+    refused = refused_uninstall_hook_configs(deploy_root, [*targets, *dropped], unparseable)
+    if unparseable or refused:  # one block: each config named once, one remedy (#5609)
         stop_refused_uninstall(
             logger,
-            [*unparseable, *(f"Preserved managed hook path: {shown}. {step}" for shown in refused)],
-            None if refused else step,
+            [*unparseable, *(f"Preserved managed hook path: {shown}" for shown in refused)],
+            remedy(UNINSTALL_HOOK_CONFIG_REFUSED),
         )
     # Files a selected-profile uninstall keeps are never a reason to refuse (#5602 review).
     removed_files = {
@@ -240,9 +253,11 @@ def refuse_refused_hook_cleanup(
         for path in row.deployed_files
         if path not in kept
     }
+    removed_files |= _claimed_hook_configs(lockfile, removed_keys, targets, scope)
     left = (deploy_root, targets, _SurvivingRows(lockfile, removed_keys), removed_files)
     owners = lock_hook_markers(lockfile, removed_keys)
-    unproven = edited_entries_left_by_removal(*left, refusing=True, owners=owners)
+    users: list[str] = []
+    unproven = edited_entries_left_by_removal(*left, refusing=True, owners=owners, users=users)
     unproven += unproven_hook_files(deploy_root, lockfile, removed_keys, targets, kept=kept)
     if unproven:
         stop_refused_uninstall(logger, unproven, remedy(UNINSTALL_HOOK_ENTRY_UNPROVEN))
@@ -251,6 +266,14 @@ def refuse_refused_hook_cleanup(
     from apm_cli.integration.hook_merge_keeps import name_former_twins
 
     name_former_twins(deploy_root, targets, removed_files, logger.warning)
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    named = invocation_memo("uninstall-user-hook-entries")
+    for line in users:  # a user's own entry in a removed slot: kept, named once (S27)
+        if named is None or line not in named:
+            logger.warning(line)
+            if named is not None:
+                named[line] = True
     if not user_scope and (
         linked := refused_uninstall_mcp_configs(deploy_root, lockfile, removed_keys, manifest_path)
     ):
@@ -425,3 +448,39 @@ def _cleanup_mcp_ownership(
         project_root=deploy_root,
         user_scope=user_scope,
     )
+
+
+def _claimed_hook_configs(lockfile: Any, removed_keys: Any, targets: Any, scope: Any) -> set[str]:
+    """The merged hook configs a removed package still claims hooks for (R133).
+
+    A missing ``apm-hooks.json`` is lost evidence for these while the installed
+    package still ships hooks (an unreadable or missing copy counts, fail closed).
+    After a package dropped its hooks, even one still deploying an MCP server or
+    another executable, APM removed the record itself and a remaining entry is
+    the user's: kept and named once, its script held. Cost: one hook-directory
+    listing per removed package.
+    """
+    from apm_cli.core.scope import InstallScope, get_modules_dir
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS, HookIntegrator
+
+    rows = [lockfile.get_dependency(key) for key in removed_keys] if lockfile is not None else []
+    rows = [row for row in rows if row is not None]
+    modules = get_modules_dir(
+        InstallScope.USER if scope.get("user_scope") else InstallScope.PROJECT
+    )
+
+    def ships_hooks(row: Any) -> bool:
+        # Hook evidence only: exec_status folds every executable kind (MCP, bins) together.
+        try:
+            package = row.to_dependency_ref().get_install_path(modules)
+            return not package.is_dir() or bool(HookIntegrator().find_hook_files(package))
+        except Exception:
+            return True
+
+    if not any(ships_hooks(row) for row in rows):
+        return set()
+    return {
+        f"{target.root_dir}/{config.config_filename}"
+        for target in targets or ()
+        if (config := _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))) is not None
+    }

@@ -433,8 +433,15 @@ class RealHomeGuard:
         self.before: Snapshot | None = None
 
     def _active(self, config: pytest.Config) -> bool:
+        # A --collect-only session runs no test, so it cannot be the writer; a
+        # nested one (the Windows gate's marker collection) would otherwise blame
+        # itself for a write a concurrent session made. The session that runs the
+        # tests guards the home.
         return (
-            self.home is not None and not hasattr(config, "workerinput") and not opted_out(config)
+            self.home is not None
+            and not hasattr(config, "workerinput")
+            and not config.getoption("collectonly", False)
+            and not opted_out(config)
         )
 
     def _dirs(self) -> tuple[str, ...]:

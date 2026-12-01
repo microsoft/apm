@@ -514,5 +514,7 @@ def test_a_killed_update_s_advice_repeats_its_scope_and_packages(workspace: Path
 
     assert manifest.read_bytes() == _ROOT_MANIFEST
     message = logger.warning.call_args.args[0]
-    assert message.startswith("An interrupted 'apm update --global tool@mk' never locked")
-    assert message.endswith("Run 'apm update --global tool@mk' to apply it again.")
+    # The words as this platform's shell takes them: cmd/PowerShell quote "tool@mk".
+    command = f"apm update {shell_words(['--global', 'tool@mk'])}"
+    assert message.startswith(f"An interrupted '{command}' never locked"), message
+    assert message.endswith(f"Run '{command}' to apply it again."), message

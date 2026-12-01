@@ -1136,3 +1136,39 @@ def test_recorded_target_names_keeps_its_strict_scope_comparison() -> None:
     names = DeploymentLedgerCodec.recorded_target_names
     assert names(lockfile, scope="project", supported_targets={"claude"}) == ("claude",)
     assert names(lockfile, scope="user", supported_targets={"claude"}) == ()
+
+
+def test_a_corrupt_user_scope_lock_is_named_at_its_real_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5653 G8: the -g lock lives under $APM_HOME; the remedy names that file."""
+    from apm_cli.core.deployment_state import MalformedBundleHashError
+
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    project.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.chdir(project)
+
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+
+    message = MalformedBundleHashError("skills/a/SKILL.md").at(home / ".apm" / "apm.lock.yaml")
+
+    assert message.startswith("~/.apm/apm.lock.yaml local_deployed_file_hashes[skills/a/SKILL.md]")
+    assert "Move ~/.apm/apm.lock.yaml aside, then run 'apm install -g'" in message
+
+
+def test_a_corrupt_project_lock_keeps_its_project_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.core.deployment_state import MalformedBundleHashError
+
+    monkeypatch.chdir(tmp_path)
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home" / ".apm"))
+
+    message = MalformedBundleHashError("x").at(tmp_path / "apm.lock.yaml")
+
+    assert message.startswith("apm.lock.yaml local_deployed_file_hashes[x]")
+    assert "then run 'apm install' to" in message

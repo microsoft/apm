@@ -914,30 +914,30 @@ def test_a_drop_never_names_another_owners_edited_entry_in_its_slot(
     assert "k's former" not in _text(result), _text(result)
 
 
-def test_an_unrecorded_entry_in_the_removed_owners_slot_still_refuses(
+def test_a_users_entry_running_nothing_of_k_in_its_former_slot_is_kept_and_named(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """R179 keeps S2: an unmarked entry no record claims, in k's slot, is k's candidate.
-
-    Beside p's retained edited entry (never k's), uninstalling k refuses over the
-    user's own Bash entry only, names it once, and changes nothing.
-    """
+    """QL 11:24 shared evidence rule (R126 rebind of R179/S2): an unmarked entry in k's
+    slot that runs no script k deployed is the user's. Beside p's retained edited entry,
+    uninstalling k keeps it byte-identical, names it once as the user's, and exits 0.
+    Its sibling, an entry that runs k's script, still refuses:
+    test_a_shared_interpreter_word_never_narrows_an_unrecorded_owner."""
     cell = _retained_world(tmp_path, apm_binary_path, "same")
     cell.apm("install")
     doc = json.loads(cell.config.read_text(encoding="utf-8"))
     mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash ./tools/mine.sh"}]}
     doc["hooks"]["PreToolUse"].append(mine)
     cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-    before = cell.config.read_bytes()
 
     result = cell.world.apm("uninstall", "./vendor/k", expect=None)
 
     text = _text(result)
-    assert result.returncode == 1, text
-    assert text.count("Cannot remove") == 1, text
-    assert "k's former PreToolUse/Bash" in text and "mine.sh" in text, text
-    assert "p.sh" not in text, text
-    assert cell.config.read_bytes() == before
+    assert result.returncode == 0, text
+    assert "Cannot remove" not in text, text
+    assert text.count("it runs nothing") == 1, text
+    assert "mine.sh" in text, text
+    after = json.loads(cell.config.read_text(encoding="utf-8"))
+    assert after["hooks"]["PreToolUse"].count(mine) == 1, after
 
 
 def _env_hook_package(root: Path, name: str) -> None:
@@ -1151,3 +1151,70 @@ def test_a_former_version_twin_keeps_its_script_through_uninstall(
     assert (owner, rule_f) == (1, 0), text  # ONE owner names the twin: both texts total 1
     assert json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"] == [twin]
     assert script.read_bytes() == script_bytes, "the script the twin runs was removed"
+
+
+@pytest.mark.parametrize("variant", ["own", "edited-copy"])
+def test_a_users_own_entry_in_a_deleted_entrys_slot_never_blocks_uninstall(
+    tmp_path: Path, apm_binary_path: Path, variant: str
+) -> None:
+    """S27 (QL, one provenance owner for audit and uninstall): the user deletes p's entry
+    and adds their own in the same event and matcher. It runs none of p's paths, so audit
+    never calls it APM's and uninstall keeps it, named once, exit 0. An entry that still
+    runs p's script is an edited copy: audit owns it and uninstall refuses, as before."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    rows = doc["hooks"]["PreToolUse"]
+    deployed = next(h["command"] for r in rows for h in r["hooks"] if "p.sh" in h["command"])
+    command = "echo mine" if variant == "own" else f"{deployed} --mine"
+    mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+    doc["hooks"]["PreToolUse"] = [r for r in rows if "p.sh" not in json.dumps(r)] + [mine]
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+    audit = cell.world.apm("audit", "--no-policy", expect=None)
+    inventory = audit.stdout + audit.stderr
+    owned = "Discovered/apm-owned-entry: .claude/settings.json at /hooks/PreToolUse/0/hooks/0"
+    untracked = "Discovered/untracked: .claude/settings.json at /hooks/PreToolUse/0/hooks/0"
+    assert (owned if variant == "edited-copy" else untracked) in inventory, inventory
+    assert (untracked if variant == "edited-copy" else owned) not in inventory, inventory
+
+    result = cell.world.apm("uninstall", cell.spec, expect=None)
+
+    text = _text(result)
+    after = json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+    assert after == [mine], text  # the user's entry is never rewritten or removed
+    if variant == "own":
+        assert result.returncode == 0, text
+        assert text.count("in _local/p's former PreToolUse/Bash slot") == 1, text
+        assert not (cell.base / ".claude" / "hooks" / "p" / "scripts" / "p.sh").exists()
+    else:
+        assert result.returncode == 1, text
+        assert text.count("APM cannot prove it wrote it") == 1, text
+        assert (cell.base / ".claude" / "hooks" / "p" / "scripts" / "p.sh").is_file()
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+@pytest.mark.parametrize("target", ["claude", "cursor"])
+def test_reinstall_never_calls_a_users_own_entry_in_apms_slot_edited(
+    tmp_path: Path, apm_binary_path: Path, target: str, scope: str
+) -> None:
+    """S27 (QL, one provenance owner): the user deletes p's entry and adds their own in the
+    same slot. It runs nothing p deployed, so reinstall never calls it an edited APM entry,
+    never claims it in apm-hooks.json, and leaves it byte-identical."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    hooks = doc["hooks"]
+    (event,) = [e for e, rows in hooks.items() if "p.sh" in json.dumps(rows)]
+    rows = hooks[event]
+    (apm,) = [r for r in rows if "p.sh" in json.dumps(r)]
+    mine = json.loads(json.dumps(apm).replace("p.sh", "mine.sh").replace("hooks/p/", "tools/"))
+    hooks[event] = [r for r in rows if r is not apm] + [mine]
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+    result = cell.apm("install")
+
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert "edited" not in text, text
+    after = json.loads(cell.config.read_text(encoding="utf-8"))["hooks"][event]
+    assert mine in after, after  # byte-identical (JSON-equal) and kept
+    assert "_apm_kept" not in cell.sidecar.read_text(encoding="utf-8")

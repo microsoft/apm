@@ -8,7 +8,7 @@ and never sealed.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -130,7 +130,7 @@ def _reaching_link(units: Iterable[Any], path: Path, apm_home: Path, root: Path)
 
 
 def journal_relative(
-    path: Path, apm_home: Path, root: Path, units: Iterable[Any]
+    path: Path, apm_home: Path, root: Path, links: Sequence[Any]
 ) -> tuple[str, str]:
     """``(base, path)``: relative to the journaled link reaching *path*, else under APM home or
     the root.
@@ -139,9 +139,9 @@ def journal_relative(
     the target is keyed by that link (replay restores it only through the same
     link) even when it also lies below the root, where no ledger row vouches for
     a dotfiles path. A path reached by no journaled link and under neither base
-    is kept absolute, and replay refuses it.
+    is kept absolute, and replay refuses it. *links* are the journal's symlink
+    units only (kept as recorded), so an install with none scans nothing (O(1)).
     """
-    links = [unit for unit in units if unit.kind == "symlink"]  # none: no syscall (perf)
     via = (
         _reaching_link(links, path, apm_home, root) if links and not os.path.islink(path) else None
     )

@@ -553,3 +553,91 @@ def test_a_malformed_marker_is_never_filtered_as_the_other_scopes(marker) -> Non
     entry = {"_apm_source": marker, "hooks": [{"type": "command", "command": "echo x"}]}
 
     assert _other_scope_only(owner, entry, "PreToolUse", owner) is False
+
+
+_RECORD = {
+    "_apm_source": "pkga",
+    "hooks": [{"type": "command", "command": "bash .claude/hooks/pkga/a.sh"}],
+}
+
+
+@pytest.mark.parametrize(
+    ("command", "claimed"),
+    [
+        ("bash .claude/hooks/pkga/a.sh --edited", True),  # an argument added: still APM's
+        ("echo user-own", False),  # the user's own Stop entry beside a deleted APM one
+        ("bash ~/my-hooks/stop.sh", False),  # the user's own script, same event and matcher
+    ],
+    ids=["edited", "user-inline", "user-script"],
+)
+def test_an_edited_entry_is_claimed_only_with_provenance(
+    tmp_path, command: str, claimed: bool
+) -> None:
+    """S13b (#5714 review): a sidecar row whose APM entry was deleted never claims a user's
+    entry that only shares its event and (absent) matcher; an edited entry that still runs
+    the row's script is APM's (R151). Audit's inventory reads this owner."""
+    from apm_cli.integration.hook_shared_scope import edited_owned_entry_pointers
+
+    config = tmp_path / ".claude" / "settings.json"
+    config.parent.mkdir(parents=True)
+    entry = {"hooks": [{"type": "command", "command": command}]}
+    config.write_text(json.dumps({"hooks": {"Stop": [entry]}}), encoding="utf-8")
+    sidecar = config.parent / "apm-hooks.json"
+    sidecar.write_text(json.dumps({"Stop": [_RECORD]}), encoding="utf-8")
+
+    pointers = edited_owned_entry_pointers(config, "hooks")
+
+    assert pointers == ({"/hooks/Stop/0"} if claimed else frozenset())
+
+
+@pytest.mark.parametrize(
+    ("record", "entry", "edited"),
+    [
+        ("bash ./scripts/p.sh", "bash ./scripts/p.sh --strict", True),
+        ("bash ./scripts/p.sh", "echo mine", False),
+        ("bash ./scripts/p.sh", "bash ./tools/mine.sh", False),
+        ("echo p-inline", "echo p-inline --strict", True),
+        ("echo hi", "echo hint", False),  # a token prefix, never a raw substring
+        ("echo p-inline", "printf p-inline", False),  # another leading token: the user's
+    ],
+)
+def test_one_provenance_rule_decides_an_edited_copy(record: str, entry: str, edited: bool) -> None:
+    """S27 (QL): audit and the uninstall refusal share edited_copy_of; an entry is an
+    edited copy only if it still runs a path the record ran, or, for an inline record,
+    keeps the record's shell tokens as a prefix."""
+    from apm_cli.integration.hook_shared_scope import edited_copy_of
+
+    def slot(command: str) -> dict:
+        return {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+
+    assert edited_copy_of("PreToolUse", slot(entry), slot(record)) is edited
+    assert not edited_copy_of("PreToolUse", {**slot(entry), "matcher": "Edit"}, slot(record))
+
+
+@pytest.mark.parametrize(
+    ("command", "claimed"),
+    [
+        ("/bin/bash .claude/hooks/pkga/a.sh --edited", True),  # the record's script: APM's
+        ("/bin/bash ~/my-hook.sh", False),  # only the interpreter path is shared
+        ("/usr/bin/env bash ~/my-hook.sh", False),  # a launcher is anyone's too
+    ],
+    ids=["edited", "user-script-same-interpreter", "user-script-env"],
+)
+def test_an_interpreter_path_alone_is_no_provenance(tmp_path, command: str, claimed: bool) -> None:
+    """N1 (#5717 review): a sidecar row running '/bin/bash <script>' never claims a user's
+    entry that merely runs the same interpreter path; only the script operand counts."""
+    from apm_cli.integration.hook_shared_scope import edited_owned_entry_pointers
+
+    record = {
+        "_apm_source": "pkga",
+        "hooks": [{"type": "command", "command": "/bin/bash .claude/hooks/pkga/a.sh"}],
+    }
+    config = tmp_path / ".claude" / "settings.json"
+    config.parent.mkdir(parents=True)
+    entry = {"hooks": [{"type": "command", "command": command}]}
+    config.write_text(json.dumps({"hooks": {"Stop": [entry]}}), encoding="utf-8")
+    (config.parent / "apm-hooks.json").write_text(json.dumps({"Stop": [record]}), encoding="utf-8")
+
+    pointers = edited_owned_entry_pointers(config, "hooks")
+
+    assert pointers == ({"/hooks/Stop/0"} if claimed else frozenset())
