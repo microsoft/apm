@@ -94,21 +94,18 @@ def _is_connect_failure(error: GitCommandError | subprocess.CalledProcessError, 
     )
 
 
-def _unanswered_public_challenge(presented: list[bool], error: BaseException | None) -> bool:
+def _unanswered_public_challenge(
+    presented: list[bool],
+    error: BaseException | None,
+    is_auth_failure: Callable[[BaseException], bool],
+) -> bool:
     """The public github.com leg was challenged and no credential was ever presented.
 
     Anonymously a missing and a private repository look the same (git asks for a
     username, REST answers 404); the one resolution found nothing to send, so the
     failure is "not found, or not accessible without a credential" (AUTH D1 2(d)).
     """
-    return (
-        error is not None
-        and bool(presented)
-        and not any(presented)
-        and classify_auth_outcome(
-            host_kind="github", error=error, public_github_anonymous=True
-        ).is_auth_failure
-    )
+    return error is not None and bool(presented) and not any(presented) and is_auth_failure(error)
 
 
 def _debug(msg: str) -> None:
@@ -516,7 +513,9 @@ class CloneEngine:
             ),
             repository_not_found=repository_not_found,
         )
-        if not repository_not_found and _unanswered_public_challenge(public_presented, last_error):
+        if not repository_not_found and _unanswered_public_challenge(
+            public_presented, last_error, host.auth_resolver.is_public_github_auth_failure
+        ):
             error_msg = build_no_credential_message(
                 repo_url_base=repo_url_base,
                 dep_ref=dep_ref,
