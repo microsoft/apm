@@ -107,6 +107,11 @@ def test_ZB3_malformed_hand_edit(tmp_path, shape, scope, op):
         pytest.skip(f"N/A: setup rc {r0.rc}")
     _mangle(cfg, shape)
     cb = cfg.read_bytes()
+    src_entry = None
+    if shape == "src_int":
+        doc0 = json.loads(cb)
+        src_entry = json.dumps(next(e for ev in doc0["hooks"].values() for e in ev
+                                    if isinstance(e, dict) and e.get("_apm_source") == 5), sort_keys=True)
     if op == "retire":
         w.pkg(None)
         r = w.install()
@@ -142,6 +147,23 @@ def test_ZB3_malformed_hand_edit(tmp_path, shape, scope, op):
     if r.rc == 1:
         assert cfg.read_bytes() == cb, "refused but the config changed"
     assert all(lock_vs_disk.values()), f"lock claims paths missing on disk: {lock_vs_disk}"
+    now_txt = cfg.read_text() if cfg.is_file() else ""
+    if shape == "entry_str":
+        assert '"oops"' in now_txt, "(i) the user's string entry did not survive"
+    if shape == "src_int" and op == "uninstall":
+        try:
+            kept = [json.dumps(e, sort_keys=True) for ev in json.loads(now_txt).get("hooks", {}).values() for e in ev
+                    if isinstance(e, dict)]
+        except (ValueError, AttributeError):
+            kept = []
+        assert src_entry in kept, "(ii) pkga's entry with _apm_source: 5 was removed on uninstall"
+        assert len(named) == 1, f"(ii) must be named once: {named}"
+    if shape == "src_dict":
+        want = ".claude/settings.json" if scope == "project" else "~/.claude/settings.json"
+        assert named and all(want in x and str(w.base) not in x for x in named), \
+            f"(iii) not named with the relative spelling {want}: {named}"
+    if shape == "hooks_list" and op == "uninstall":
+        assert len(named) == 1 and "resync" not in r.text, f"(iv) named {len(named)}, resync {'resync' in r.text}"
 
 
 @pytest.mark.parametrize("why", ["linked", "unparseable"])
