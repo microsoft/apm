@@ -59,7 +59,7 @@
         "src/apm_cli/integration/hook_candidate_scope.py",
         "src/apm_cli/install/local_bundle_hooks.py"
       ],
-      "guards": ["hooks-integrations-neutral-hook-contract"]
+      "guards": ["hooks-integrations-neutral-hook-contract", "hooks-integrations-sidecar-rebuild-owner"]
     },
     {
       "id": "plugin-root-hook-command-vocabulary",

@@ -56,33 +56,3 @@ def runs_another_owners_script(event: str, entry: dict, sidecar: dict, markers: 
         and mine & _script_words(_entry_commands(event, record))
         for record in records
     )
-
-
-def rebuilt_sidecar(hooks: dict, sidecar: dict, own_markers) -> dict:
-    """The sidecar a rewrite of *hooks* writes, keeping other owners' retained records (R179).
-
-    A rewrite rebuilds the sidecar from the entries it marked, so the record of
-    ANOTHER owner whose entry the user edited (kept unmarked, R134) would vanish
-    and its entry would turn into this owner's candidate. Such a record stays
-    (once), exactly as that owner's own retirement keeps it.
-    """
-    from apm_cli.integration.hook_ownership import (
-        _owned_entry,
-        edited_records,
-        extract_apm_source_sidecar,
-        kept_unproven_entries,
-    )
-
-    others = {
-        record["_apm_source"]
-        for records in (sidecar or {}).values()
-        for record in (records if isinstance(records, list) else ())
-        if _owned_entry(record) and record["_apm_source"] not in own_markers
-    }
-    kept = kept_unproven_entries(hooks, sidecar, others) if others else []
-    retained = edited_records(hooks, sidecar, others, kept) if kept else {}
-    out = extract_apm_source_sidecar(hooks)
-    for event, records in retained.items():
-        rows = out.setdefault(event, [])
-        rows.extend(record for record in records if record not in rows)
-    return out

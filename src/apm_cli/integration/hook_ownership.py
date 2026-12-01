@@ -1389,7 +1389,8 @@ def clean_source_entries(
     entry *keep* accepts (the other scope's in a shared config, #5595) stays.
     """
     from apm_cli.integration import config_file_provenance as provenance
-    from apm_cli.integration.hook_candidate_scope import rebuilt_sidecar
+    from apm_cli.integration.hook_merge_keeps import retained_records  # R179, R192
+    from apm_cli.integration.hook_merge_keeps import sidecar_with_retained as rebuilt
 
     def retired(entry: Any) -> bool:
         owned = isinstance(entry, dict) and entry.get("_apm_source") in source_markers
@@ -1430,7 +1431,7 @@ def clean_source_entries(
             for entry in entries
         )
         if isinstance(hooks, dict):
-            sidecar_out = rebuilt_sidecar(hooks, sidecar_data, source_markers)  # R179
+            sidecar_out = rebuilt(hooks, retained_records(hooks, sidecar_data, source_markers))
         else:
             sidecar_out = {
                 event_name: [entry for entry in entries if not retired(entry)]

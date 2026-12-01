@@ -69,19 +69,17 @@ def test_weak_evidence_never_narrows_the_removed_owners_candidates(command, side
 
 
 @pytest.mark.parametrize("p_entry", ["edited", "deleted"])
-def test_a_rewrite_keeps_another_owners_retained_record_only_while_its_entry_stays(p_entry):
-    """R179: k's rewrite rebuilds the sidecar from marked entries. p's record whose entry
-    the user edited stays (once), so that entry is never k's candidate; a record whose
-    entry the user deleted names nothing and goes (S3)."""
-    from apm_cli.integration.hook_candidate_scope import rebuilt_sidecar
+def test_a_rebuild_keeps_another_owners_record_only_while_its_entry_stays(p_entry):
+    """R179/R192: k's rebuild of apm-hooks.json keeps p's record whose entry the user edited
+    (once), so that entry is never k's candidate; a deleted entry's record goes (S3)."""
+    from apm_cli.integration.hook_merge_keeps import retained_records, sidecar_with_retained
     from apm_cli.integration.hook_ownership import reinject_apm_source_from_sidecar
 
-    hooks = {
-        "PreToolUse": [_entry(_K)] + ([_entry(_P + " --strict")] if p_entry == "edited" else [])
-    }
+    edited = [_entry(_P + " --strict")] if p_entry == "edited" else []
+    hooks = {"PreToolUse": [_entry(_K), *edited]}
     reinject_apm_source_from_sidecar(hooks, _SIDECAR)
 
-    out = rebuilt_sidecar(hooks, _SIDECAR, frozenset({"_local/k"}))
+    out = sidecar_with_retained(hooks, retained_records(hooks, _SIDECAR, {"_local/k"}))
 
     p_records = [row for row in out["PreToolUse"] if row["_apm_source"] == "_local/p"]
     assert p_records == ([_entry(_P, "_local/p")] if p_entry == "edited" else [])

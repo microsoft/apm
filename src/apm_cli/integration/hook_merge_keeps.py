@@ -51,22 +51,10 @@ class MergeKeeps:
         byte-identical twin too. A lone record stays untagged, so a restored
         deployed entry is still proven and retires (I1). No record repeats.
         """
-        from apm_cli.integration.hook_ownership import (
-            extract_apm_source_sidecar,
-            remove_hook_sidecar,
-            write_hook_sidecar,
-        )
+        from apm_cli.integration.hook_ownership import remove_hook_sidecar, write_hook_sidecar
 
         self.beside.update({id(entry): self._written(event, entry) for event, entry in self.kept})
-        data = extract_apm_source_sidecar(hooks)
-        for event, records in self.retained.items():
-            entries = data.setdefault(event, [])
-            if isinstance(entries, list):
-                for record in records:
-                    if record in entries:  # it equals a fresh record: name, never prove
-                        record = {**record, _KEPT: True}
-                    if record not in entries:
-                        entries.append(record)
+        data = sidecar_with_retained(hooks, self.retained)
         if data:  # kept records alone still keep the file (an emptied descriptor)
             write_hook_sidecar(sidecar_path, data, project_root, user_scope)
         elif sidecar_path.exists():
@@ -100,33 +88,30 @@ class MergeKeeps:
             diagnostics.warn(line, package=owner)
 
 
-def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:
-    """The edited entries of *markers* the merge keeps and the records that stay.
+def retained_records(hooks: dict, sidecar: dict, exclude=frozenset()) -> dict:
+    """The records of edited entries that survive a rebuild of *hooks*' sidecar (R134, R179).
 
-    *hooks* must hold the markers :func:`reinject_apm_source_from_sidecar`
-    restored from *sidecar*; call before the merge rewrites any event.
+    Every owner's (a sibling's too), except *exclude*: a retirement restores its
+    own owner's claims itself. *hooks* must hold the markers
+    :func:`reinject_apm_source_from_sidecar` restored from *sidecar*. A twin
+    byte-identical to a proving record is a user's copy, not an edit (R163): it
+    keeps no record, so a repeated record collapses instead of being retained.
     """
     from apm_cli.integration.hook_ownership import (
         _content_key,
-        _same_slot,
         edited_records,
         kept_unproven_entries,
     )
 
     if not sidecar or not isinstance(hooks, dict):
-        return MergeKeeps()
-    markers = set(markers)
-    # Every owner's edited-entry records survive this rebuild (a sibling's included);
-    # only this package's kept entries are named by this merge.
+        return {}
     owners = {
         record["_apm_source"]
         for records in sidecar.values()
         if isinstance(records, list)
         for record in records
         if isinstance(record, dict) and isinstance(record.get("_apm_source"), str)
-    }
-    # A twin byte-identical to a proving record is a user's copy, not an edit (R163): it
-    # keeps no record, so a repeated record collapses instead of being retained.
+    } - set(exclude)
     proving_any = {
         _content_key(r)
         for rs in sidecar.values()
@@ -139,7 +124,48 @@ def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:
         for event, entry in kept_unproven_entries(hooks, sidecar, owners)
         if _content_key(entry) not in proving_any
     ]
-    retained = edited_records(hooks, sidecar, owners, edits)
+    return edited_records(hooks, sidecar, owners, edits) if owners else {}
+
+
+def sidecar_with_retained(hooks: dict, retained: dict) -> dict:
+    """The sidecar of *hooks*' marked entries, plus *retained* records (the one rebuild, R192).
+
+    A retained record equal to a fresh one is tagged ``_apm_kept``: it names the
+    edited entry but never proves one (R163). A lone record stays untagged, so
+    a restored deployed entry is still proven and retires (I1). No record repeats.
+    """
+    from apm_cli.integration.hook_ownership import extract_apm_source_sidecar
+
+    data = extract_apm_source_sidecar(hooks)
+    for event, records in retained.items():
+        entries = data.setdefault(event, [])
+        if isinstance(entries, list):
+            for record in records:
+                if record in entries:  # it equals a fresh record: name, never prove
+                    record = {**record, _KEPT: True}
+                if record not in entries:
+                    entries.append(record)
+    return data
+
+
+def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:
+    """The edited entries of *markers* the merge keeps and the records that stay.
+
+    *hooks* must hold the markers :func:`reinject_apm_source_from_sidecar`
+    restored from *sidecar*; call before the merge rewrites any event.
+    """
+    from apm_cli.integration.hook_ownership import (
+        _content_key,
+        _same_slot,
+        kept_unproven_entries,
+    )
+
+    if not sidecar or not isinstance(hooks, dict):
+        return MergeKeeps()
+    markers = set(markers)
+    # Every owner's edited-entry records survive this rebuild (a sibling's included);
+    # only this package's kept entries are named by this merge.
+    retained = retained_records(hooks, sidecar)
     candidates = kept_unproven_entries(hooks, sidecar, markers)
     # A candidate byte-identical to a proving record is a user's twin, not an edit (R163).
     proving = {

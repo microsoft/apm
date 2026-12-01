@@ -935,3 +935,39 @@ def test_a_shared_interpreter_word_never_narrows_an_unrecorded_owner(
     assert "k.sh" in text and "p.sh" not in text, text
     assert cell.config.read_bytes() == before
     assert all(path.is_file() for path in scripts), "a script a kept entry runs was deleted"
+
+
+def test_a_siblings_orphan_retirement_keeps_the_tagged_record(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R192 (red at 100f5003): p holds its fresh entry and an edited one whose record equals
+    the fresh record (tagged _apm_kept). Another owner o's orphan retirement rebuilds
+    apm-hooks.json; both p records survive, one tagged. p's uninstall then names the edited
+    entry once and changes nothing (R163: the tagged record never proves the edit)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    cell = _Scoped(world, "claude", False, world.project / "vendor" / "p", "./vendor/p")
+    _hook_package(cell.package)
+    _hook_package(world.project / "vendor" / "o", "o")
+    cell.config.parent.mkdir(parents=True, exist_ok=True)
+    cell.manifest(["./vendor/p", "./vendor/o"])
+    cell.apm("install")
+    cell.edit_entry()
+    cell.apm("install")  # same version: the fresh entry beside the edit, its record tagged
+    record = cell.sidecar.read_text(encoding="utf-8")
+    assert record.count("p.sh") == 2 and record.count('"_apm_kept": true') == 1, record
+
+    cell.manifest(["./vendor/p"])
+    orphaned = cell.apm("install")
+
+    assert orphaned.returncode == 0, _text(orphaned)
+    record = cell.sidecar.read_text(encoding="utf-8")
+    assert "o.sh" not in record, record
+    assert record.count("p.sh") == 2 and record.count('"_apm_kept": true') == 1, record
+    before = cell.config.read_bytes()
+
+    result = cell.world.apm("uninstall", "./vendor/p", expect=None)
+
+    text = _text(result)
+    assert result.returncode == 1, text
+    assert text.count("Cannot remove") == 1 and text.count("--strict") == 1, text
+    assert cell.config.read_bytes() == before
