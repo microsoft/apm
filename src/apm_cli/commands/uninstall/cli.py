@@ -475,6 +475,7 @@ def _preflight_uninstall_writes(
     user_scope = scope is InstallScope.USER
     refusal_scope = {"user_scope": user_scope, "packages": packages, "dry_run": dry_run}
     refusal_scope |= {"kept_paths": kept_paths, "trust_lockfile": trust_lockfile}  # (#5677)
+    # One owner names every refused config, a non-regular one included (R1).
     refuse_refused_hook_cleanup(  # dry run included (#5593)
         deploy_root, manifest_path, lockfile, removed_keys, logger, **refusal_scope
     )
