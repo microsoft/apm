@@ -81,6 +81,10 @@ export GITHUB_APM_PAT_CONTOSO=github_pat_...
 export GITHUB_APM_PAT_CONTOSO_LABS=github_pat_...
 ```
 
+Where APM tries a request anonymously first, it looks up no token, `gh`
+account or credential helper until that host asks for one (HTTP 401 or an auth
+challenge); an anonymous success reads no credential at all.
+
 **GitHub Enterprise Cloud with data residency** (`*.ghe.com`) has no public
 repositories, so APM goes straight to credentials. Write the host in the
 reference: `apm install contoso.ghe.com/platform/review-skills`.

@@ -122,6 +122,11 @@ and transport behavior. Azure DevOps Services uses `ADO_APM_PAT`, then `az`
 bearer, then path-scoped `git credential fill`. Azure DevOps Server uses
 `ADO_APM_PAT` then fill.
 
+Wherever a request is tried anonymously first (`github.com`, and GHES or GitLab
+operations that start anonymously), no credential source above is consulted
+until that same host challenges the request (HTTP 401 or an auth challenge); a
+request that succeeds anonymously resolves nothing.
+
 For multi-account Git Credential Manager setups, see the [Multi-account Git Credential Manager](https://microsoft.github.io/apm/getting-started/authentication/#multi-account-git-credential-manager) section in the main authentication guide.
 
 ## SSH clone prerequisites
