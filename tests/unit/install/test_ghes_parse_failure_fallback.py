@@ -43,9 +43,15 @@ def _resolver() -> tuple[AuthResolver, MagicMock]:
     return AuthResolver(token_manager=manager), manager
 
 
+def _env_reads(manager: MagicMock) -> int:
+    """AuthResolver's env reads (one argument); a downloader's environment setup
+    reads its four purposes with an explicit env and is not a resolution."""
+    return sum(1 for call in manager.get_token_for_purpose.call_args_list if len(call.args) == 1)
+
+
 def _resolutions(manager: MagicMock) -> int:
     return (
-        manager.get_token_for_purpose.call_count
+        _env_reads(manager)
         + manager.resolve_credential_from_gh_cli.call_count
         + manager.resolve_credential_from_git.call_count
         + manager.resolve_git_helper_credential.call_count
@@ -55,7 +61,13 @@ def _resolutions(manager: MagicMock) -> int:
 def _answer(status: int, headers: dict[str, str] | None = None) -> requests.Response:
     response = requests.Response()
     response.status_code = status
-    response.reason = {200: "OK", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found"}[status]
+    response.reason = {
+        200: "OK",
+        401: "Unauthorized",
+        403: "Forbidden",
+        404: "Not Found",
+        429: "Too Many Requests",
+    }[status]
     response.headers.update(headers or {})
     response._content = b"{}"
     return response
@@ -81,7 +93,8 @@ def _run(api: _Api) -> tuple[bool, MagicMock, list[str]]:
     log: list[str] = []
     with (
         patch.dict(os.environ, {"GITHUB_HOST": _GHES}, clear=True),
-        patch("requests.Session.send", api),
+        # A plain function binds as a method, so the seam receives the session.
+        patch("requests.Session.send", lambda session, request, **kw: api(session, request, **kw)),
     ):
         result = _validate_parse_failure_fallback(_REPO, resolver, log.append, None)
     return result, manager, log
@@ -133,9 +146,14 @@ def test_a_ghes_parse_failure_fallback_masked_404_resolves_one_credential(
     api = _Api(_answer(404), _answer(credentialed))
     result, manager, _log = _run(api)
 
-    assert _resolutions(manager) == 1
+    assert _env_reads(manager) == 1
     assert len(_credentialed(api)) == 1
     assert result is expected
+    # AUTH v1.6a (v0.39.2 parity): a presented token's 404 walks gh, then fill
+    # only because gh yields nothing; neither found a credential to send.
+    secondary = 0 if expected else 1
+    assert manager.resolve_credential_from_gh_cli.call_count == secondary
+    assert manager.resolve_credential_from_git.call_count == secondary
 
 
 def test_a_verbose_github_com_virtual_dependency_resolves_no_credential() -> None:

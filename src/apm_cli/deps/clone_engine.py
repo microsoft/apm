@@ -20,6 +20,7 @@ unit-testable in isolation and mirrors the existing
 
 from __future__ import annotations
 
+import copy
 import re
 import subprocess
 import time
@@ -129,6 +130,23 @@ def _no_credential_wording(
         host=dep_host or default_host(),
         auth_resolver=host.auth_resolver,
     )
+
+
+def _own_outcome(error: BaseException, presented: list[bool]) -> BaseException:
+    """The credentialed public attempt's failure, detached from the anonymous one.
+
+    The credentialed retry is raised while the anonymous challenge is handled,
+    so its implicit context carries "could not read Username"; the answer a
+    presented credential got (for example "repository not found") stands alone.
+    """
+    if not (presented and presented[-1]) or error.__cause__ is not None:
+        return error
+    try:
+        detached = copy.copy(error)
+    except Exception:
+        return error
+    detached.__context__ = None
+    return detached
 
 
 def _debug(msg: str) -> None:
@@ -512,7 +530,9 @@ class CloneEngine:
 
         if last_error is not None and public_presented and public_presented[-1]:
             mark_credential_presented(last_error)
-        repository_not_found = last_error is not None and is_repository_not_found(last_error)
+        repository_not_found = last_error is not None and is_repository_not_found(
+            _own_outcome(last_error, public_presented)
+        )
         error_msg = _no_credential_wording(
             build_clone_failure_message(
                 repo_url_base=repo_url_base,

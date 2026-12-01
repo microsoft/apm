@@ -283,7 +283,9 @@ class TestGitHubPackageDownloader:
         )
 
         with patch.object(self.downloader, "resolve_git_reference", return_value=mock_resolved_ref):
-            with pytest.raises(RuntimeError, match="Failed to clone repository"):
+            # AUTH D1 2(d): an unanswered public clone names the repository as not
+            # found (or not accessible) on its host, not a transport failure.
+            with pytest.raises(RuntimeError, match=r"user/repo.* not found on github\.com"):
                 self.downloader.download_package("user/repo#main", target_path)
 
     def test_download_package_invalid_repo_ref(self):

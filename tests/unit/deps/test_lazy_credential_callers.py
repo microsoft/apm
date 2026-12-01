@@ -48,6 +48,12 @@ def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+def _walks(manager: MagicMock) -> int:
+    """Credential-chain walks: each reads the environment once through the resolver
+    (one argument); a downloader's environment setup passes an explicit env."""
+    return sum(1 for call in manager.get_token_for_purpose.call_args_list if len(call.args) == 1)
+
+
 def _resolver() -> tuple[AuthResolver, MagicMock]:
     manager = MagicMock(spec=GitHubTokenManager)
     manager.setup_environment.return_value = {}
@@ -357,11 +363,9 @@ def _gitlab_download(anonymous_error: str, managed: bytes | str):
 
     resolver, manager = _resolver()
     _helper_only(manager)
-    # One credential-chain walk is one resolution: the mocked gh lookup is
-    # called for gitlab.com too, but the real one runs no process there.
-    chain = patch.object(
-        AuthResolver, "_resolve_token", autospec=True, side_effect=AuthResolver._resolve_token
-    )
+    # One credential-chain walk is one resolution (one env read through the
+    # resolver); the mocked gh lookup is called for gitlab.com too, but the real
+    # one runs no process there.
     with (
         patch.dict(os.environ, {}, clear=True),
         patch(
@@ -371,7 +375,6 @@ def _gitlab_download(anonymous_error: str, managed: bytes | str):
         patch("requests.get", side_effect=rest),
         patch("requests.Session.get", side_effect=rest),
         patch("apm_cli.deps.download_strategies._backoff_sleep"),
-        chain as walks,
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
         try:
@@ -380,8 +383,8 @@ def _gitlab_download(anonymous_error: str, managed: bytes | str):
             )
         except RuntimeError as exc:
             outcome = exc
-    assert manager.resolve_credential_from_git.call_count == walks.call_count
-    return outcome, modes, walks.call_count
+    assert manager.resolve_credential_from_git.call_count == _walks(manager)
+    return outcome, modes, _walks(manager)
 
 
 @pytest.mark.parametrize("failure", _NOT_A_CHALLENGE, ids=list(_NOT_A_CHALLENGE))
@@ -501,44 +504,31 @@ def test_ghes_shorthand_validation_never_reaches_the_github_com_anonymous_probe(
     shorthand: str,
 ) -> None:
     """AUTH (i): with GITHUB_HOST on GHES, a shorthand parses to the GHES host,
-    so validation dispatches to the auth-first git probe, never to the
-    github.com anonymous-first REST probe (_validate_github_package)."""
-    from apm_cli.install import validation
+    so validation runs the auth-first git probe against GHES and never the
+    github.com anonymous-first REST probe."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.validation import _validate_package_exists
 
     resolver, _manager = _resolver()
+    probed: list[str] = []
+
+    def ls_remote(url: str, **_kwargs):
+        probed.append(url)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    rest = MagicMock(side_effect=AssertionError("github.com REST probe"))
     with (
         patch.dict(os.environ, {"GITHUB_HOST": _GHES}, clear=True),
-        patch.object(validation, "_validate_ado_git_package", return_value=True) as git_probe,
-        patch.object(validation, "_validate_github_package", return_value=True) as rest_probe,
+        patch("apm_cli.utils.git_env.git_remote_refs", ls_remote),
+        patch("requests.get", rest),
+        patch("requests.Session.request", rest),
     ):
         assert DependencyReference.parse(shorthand).host == _GHES
-        assert validation._validate_package_exists(shorthand, auth_resolver=resolver)
+        assert _validate_package_exists(shorthand, auth_resolver=resolver)
 
-    git_probe.assert_called_once()
-    rest_probe.assert_not_called()
-
-
-def test_a_verbose_github_virtual_validation_defers_its_credential() -> None:
-    """AUTH (ii): --verbose on a github.com virtual package logs "Auth deferred"
-    and resolves nothing when the anonymous probe succeeds."""
-    from apm_cli.install import validation
-
-    dep = _GITHUB_FORMS["file"]
-    resolver, manager = _resolver()
-    lines: list[str] = []
-    with (
-        patch.dict(os.environ, {}, clear=True),
-        patch.object(
-            GitHubPackageDownloader, "validate_virtual_package_exists", return_value=True
-        ) as probe,
-    ):
-        assert validation._validate_virtual_package(
-            dep, resolver, True, lines.append, "acme/widgets/prompts/p.prompt.md", None
-        )
-
-    probe.assert_called_once()
-    assert any(line.startswith("Auth deferred: host=github.com") for line in lines)
-    assert _resolutions(manager) == 0
+    assert probed and all(_GHES in url for url in probed)
+    rest.assert_not_called()
 
 
 # AUTH D1 2(d): anonymously a missing and a private github.com repository look the
@@ -572,10 +562,7 @@ def _github_clone(credentialed_answer: str | None, token: str | None):
 
     resolver, manager = _resolver()
     manager.get_token_for_purpose.return_value = token
-    chain = patch.object(
-        AuthResolver, "_resolve_token", autospec=True, side_effect=AuthResolver._resolve_token
-    )
-    with patch.dict(os.environ, {}, clear=True), chain as walks, invocation_scope():
+    with patch.dict(os.environ, {}, clear=True), invocation_scope():
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
         try:
             outcome: Exception | None = downloader._execute_transport_plan(
@@ -586,7 +573,7 @@ def _github_clone(credentialed_answer: str | None, token: str | None):
             )
         except RuntimeError as exc:
             outcome = exc
-    return outcome, presented, walks.call_count, manager
+    return outcome, presented, _walks(manager), manager
 
 
 def test_a_private_github_package_resolves_once_then_installs() -> None:
@@ -642,10 +629,7 @@ def test_an_unanswered_github_clone_names_one_failure_after_one_resolution(
 
     resolver, manager = _resolver()
     manager.get_token_for_purpose.return_value = None
-    chain = patch.object(
-        AuthResolver, "_resolve_token", autospec=True, side_effect=AuthResolver._resolve_token
-    )
-    with patch.dict(os.environ, {}, clear=True), chain as walks, invocation_scope():
+    with patch.dict(os.environ, {}, clear=True), invocation_scope():
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
         with pytest.raises(RuntimeError) as failure:
             downloader._execute_transport_plan(
@@ -659,7 +643,7 @@ def test_an_unanswered_github_clone_names_one_failure_after_one_resolution(
     assert "acme/private" in message and "github.com" in message
     assert message.count(remedy) == 1
     assert presented == [False]
-    assert walks.call_count == 1
+    assert _walks(manager) == 1
     assert manager.resolve_credential_from_gh_cli.call_count <= 1
     assert manager.resolve_credential_from_git.call_count <= 1
 
