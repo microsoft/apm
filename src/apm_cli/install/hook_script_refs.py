@@ -135,35 +135,74 @@ def runs_script(
 
 
 def resolves_to_script(command: str, scripts: Collection[Path], bases: Collection[Path]) -> bool:
-    """Whether a word of *command* certainly resolves, links followed, to one of *scripts* (#5667).
+    """Whether *command* certainly executes one of *scripts*, links followed (#5667).
 
-    The positive counterpart of :func:`runs_script`: only a plain path (after the
-    ``${CLAUDE_PROJECT_DIR}``, ``$HOME`` and ``~`` anchors) whose real path is a
-    bundle script counts, so ``../x.sh``, ``~/x.sh`` or a same-named sibling
-    directory never does, while a link to the bundle's script directory does.
+    The positive counterpart of :func:`runs_script`. Only an executed word
+    counts: a command word, or the script operand of a shell, an interpreter or
+    ``source``; a data argument (``echo <path>``) does not. Command
+    substitutions are set aside and the literal words around them still count.
+    The word must be a plain path (after the ``${CLAUDE_PROJECT_DIR}``,
+    ``$HOME`` and ``~`` anchors) that is the same file as a bundle script, so
+    ``../x.sh``, ``~/x.sh``, a same-named sibling or a case-distinct file never
+    matches, while a link to the bundle's script directory does.
     """
-    import os
-
-    real = {caseless(os.path.realpath(path)) for path in scripts}
-    if not real or "$(" in command or "`" in command:
+    identities = {_identity(Path(path)) for path in scripts} - {None}
+    if not identities:
         return False
-    text = command
-    if not _ASSIGNED_ANCHOR.search(command):
+    text = _SUBSTITUTIONS.sub(" ", command)
+    if "$(" in text or "`" in text:
+        return False  # nested or unbalanced: nothing literal is certain
+    if not _ASSIGNED_ANCHOR.search(text):
         home = Path.home().as_posix()
         project = Path(next(iter(bases), Path.cwd())).as_posix()
-        text = _ANCHOR_VARIABLES.sub(lambda m: home if "HOME" in m.groups() else project, command)
-    for word in _words(text) or ():
+        text = _ANCHOR_VARIABLES.sub(lambda m: home if "HOME" in m.groups() else project, text)
+    for word in _executed_words(_words(text) or []):
         if word.startswith("~/"):
             word = Path.home().as_posix() + word[1:]
-        if word in _SEPARATORS or _NOT_PLAIN.search(word.replace(" ", "")):
+        if _NOT_PLAIN.search(word.replace(" ", "")):
             continue
         anchored = word.startswith("/") or _DRIVE.match(word)
-        for base in () if anchored else bases:
-            if caseless(os.path.realpath(Path(base) / word)) in real:
-                return True
-        if anchored and caseless(os.path.realpath(word)) in real:
+        candidates = [Path(word)] if anchored else [Path(base) / word for base in bases]
+        if any(_identity(candidate) in identities for candidate in candidates):
             return True
     return False
+
+
+# One level of command substitution: set aside, the words around it still count.
+_SUBSTITUTIONS = re.compile(r"\$\([^()`]*\)|`[^`]*`")
+_INTERPRETERS = frozenset(
+    {*_SHELLS, "python", "python3", "node", "ruby", "perl", "pwsh", "powershell", "source", "."}
+)
+
+
+def _executed_words(words: list[str]) -> Iterator[str]:
+    """The words a shell executes: each command word and an interpreter's script operand."""
+    start = True
+    interpreter = False
+    for word in words:
+        if word in _SEPARATORS:
+            start, interpreter = True, False
+            continue
+        if start and "=" in word and not word.startswith(("/", ".", "~")):
+            continue  # an assignment before the command word
+        if start:
+            start = False
+            interpreter = posixpath.basename(word) in _INTERPRETERS
+            yield word
+        elif interpreter and not word.startswith(("-", "+")):
+            interpreter = False
+            yield word
+
+
+def _identity(path: Path) -> tuple[int, int] | None:
+    """The file *path* names, links followed, as (device, inode); ``None`` when absent."""
+    import os
+
+    try:
+        stat = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return (stat.st_dev, stat.st_ino)
 
 
 def _runs(

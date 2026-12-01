@@ -669,3 +669,21 @@ def test_resolves_to_script_follows_links_and_ignores_lookalikes(tmp_path: Path)
     assert not resolves('"${CLAUDE_PROJECT_DIR}/.claude/hooks/zprod2/scripts/x.sh"')
     assert not resolves("bash ./x.sh")
     assert not resolves("echo x.sh")
+    assert not resolves(f"echo {script}")  # a data argument is not executed
+    assert resolves(f'sh {script} "$(date)"')  # a literal invocation beside a substitution
+    assert resolves(f"FOO=1 bash -e {script}")
+    assert not resolves(f"echo $(cat {script})")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a case-sensitive filesystem")
+def test_resolves_to_script_tells_case_distinct_files_apart(tmp_path: Path) -> None:
+    """#5667: a case-distinct file at the same spelling is another file, never moved."""
+    from apm_cli.install.hook_script_refs import resolves_to_script
+
+    script = tmp_path / ".claude" / "hooks" / "zprod" / "scripts" / "x.sh"
+    other = tmp_path / ".claude" / "hooks" / "Zprod" / "scripts" / "x.sh"
+    for path in (script, other):
+        path.parent.mkdir(parents=True)
+        path.write_text("#!/bin/sh\n", encoding="utf-8")
+    assert resolves_to_script(f"bash {script}", [script], (tmp_path,))
+    assert not resolves_to_script(f"bash {other}", [script], (tmp_path,))
