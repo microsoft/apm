@@ -349,6 +349,12 @@ def test_a_migration_written_under_a_live_update_is_restored_after_a_kill(
         logger = MagicMock()
         replay_abandoned_manifest(workspace, logger, manifest)
         assert manifest.read_bytes() == _ROOT_MANIFEST
+        # The advice repeats the interrupted update, never a blank install (#5676).
+        message = logger.warning.call_args.args[0]
+        assert message.startswith("An interrupted 'apm update' never locked what it changed in")
+        assert "restored to its state before that update." in message
+        assert message.endswith("Run 'apm update' to apply it again.")
+        assert "apm install" not in message
     finally:
         transaction.rollback()
     assert manifest.read_bytes() == _ROOT_MANIFEST

@@ -264,8 +264,6 @@ _NULL_PATHS = frozenset({"", "null", "~", "Null", "NULL"})
 # A block-mapping item starts with a plain key and ": " (or ":" at the end); a
 # scalar URL's colons (scheme, port, scp-like host) never do (#5676 review).
 _MAPPING_KEY = re.compile(r"^[A-Za-z_][\w-]*\s*:(?:\s|$)")
-# A URL that names its transport (scheme://, or scp-like user@host:path).
-_EXPLICIT_TRANSPORT = re.compile(r"^[a-z][a-z0-9+.-]*://|^[^/@\s]+@[^:/\s]+:", re.IGNORECASE)
 
 
 def _transport(dependency: DependencyReference) -> tuple:
@@ -284,13 +282,12 @@ def _transport(dependency: DependencyReference) -> tuple:
 def _git_mapping_url(value: str, parsed: DependencyReference, subdir: str) -> str:
     """The ``git:`` value for a migrated scalar, keeping its transport byte-for-byte.
 
-    A URL that names its transport (``ssh://``, ``https://host:8443``, scp-like
-    ``git@host:o/r``) is kept as declared, minus its ``#ref``: scheme, user,
-    host, port and path decide authentication (#5676 review). A shorthand has
-    no transport to keep. The mapping must fetch exactly as the scalar did.
+    Every scalar is kept as declared, minus its ``#ref``: a URL's scheme, user,
+    host, port and path decide authentication, and a shorthand names no scheme
+    so the ``--ssh`` / ``APM_GIT_PROTOCOL`` preference still picks it (#5676
+    review, AUTH). The mapping must fetch exactly as the scalar did.
     """
-    explicit = _EXPLICIT_TRANSPORT.match(value) is not None
-    git = value.partition("#")[0] if explicit else parsed.to_github_url()
+    git = value.partition("#")[0]
     mapping = {"git": git, "path": subdir}
     if parsed.reference:
         mapping["ref"] = parsed.reference
@@ -300,7 +297,7 @@ def _git_mapping_url(value: str, parsed: DependencyReference, subdir: str) -> st
         raise SubdirMigrationError(
             f"Cannot migrate {value} to a git mapping ({exc}). No manifest changes were written."
         ) from exc
-    if explicit and _transport(migrated) != _transport(parsed):
+    if _transport(migrated) != _transport(parsed):
         raise SubdirMigrationError(
             f"Migrating {value} would change how it is fetched. No manifest changes were written."
         )

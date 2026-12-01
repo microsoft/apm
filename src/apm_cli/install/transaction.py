@@ -443,7 +443,12 @@ class InstallTransaction:
         """Return the single resolution journal owned by this attempt."""
         return self._resolution
 
-    def _journal_manifest(self, packages: list[str], options: tuple[list[str], list[str]]) -> None:
+    def _journal_manifest(
+        self,
+        packages: list[str],
+        options: tuple[list[str], list[str]],
+        command: str = "install",
+    ) -> None:
         """Keep the pre-install apm.yml on disk until the lockfile commits (#5454).
 
         A process killed before then leaves it for the next install entry,
@@ -457,7 +462,7 @@ class InstallTransaction:
             return
         workspace = Path(os.path.abspath(self.apm_modules_dir)).parent
         self._manifest_journal = ManifestJournal(
-            self.manifest_path, workspace, self._manifest_snapshot, packages, options
+            self.manifest_path, workspace, self._manifest_snapshot, packages, options, command
         )
 
     def journal_manifest_write(self, text: str) -> bool:
@@ -469,7 +474,9 @@ class InstallTransaction:
         lifecycle lock, where nothing can be journaled.
         """
         if self._manifest_journal is None and not self._rolled_back:
-            self._journal_manifest([], ([], []))
+            # Only `apm update` rewrites apm.yml after consent; its replay advice
+            # repeats `apm update`, never a blank `apm install` (#5676).
+            self._journal_manifest([], ([], []), command="update")
         if self._manifest_journal is None:
             return False
         self._manifest_journal.publish(text, exact=True)

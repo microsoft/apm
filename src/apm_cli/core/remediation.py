@@ -191,6 +191,8 @@ ORPHANED_PACKAGES = _entry(
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
 # The next install restored the apm.yml a killed ``apm install <package>`` left (#5454).
 INTERRUPTED_ADD_RETRY = _entry("interrupted-add-retry", "apm install {packages}", "add it again")
+# ... and the apm.yml a killed migrating ``apm update`` left (#5676).
+INTERRUPTED_UPDATE_RETRY = _entry("interrupted-update-retry", "apm update", "apply it again")
 # ... or kept it because it changed after the kill.
 INTERRUPTED_ADD_KEPT = _entry("interrupted-add-kept", "apm install", "lock what apm.yml declares")
 # ... or could not be restored because its source directory is gone.

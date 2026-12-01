@@ -402,7 +402,7 @@ def test_a_scalar_entry_becomes_git_path_ref_and_keeps_its_comment():
     text = "dependencies:\n  apm:\n    - git.example.invalid/acme/market#v1  # pinned\n"
     assert rewrite_manifest_text(text, [_MIGRATION]) == (
         "dependencies:\n  apm:\n"
-        '    - git: "https://git.example.invalid/acme/market"  # pinned\n'
+        '    - git: "git.example.invalid/acme/market"  # pinned\n'
         '      path: "packages/tool"\n'
         '      ref: "v1"\n'
     )
@@ -451,6 +451,31 @@ def test_a_transport_scalar_keeps_its_transport_byte_for_byte(scalar, git, ref):
     for field in ("explicit_scheme", "ssh_user", "host", "port", "repo_url", "reference"):
         assert getattr(migrated, field) == getattr(declared, field), field
     assert "https://" not in rewritten
+
+
+def test_a_shorthand_scalar_keeps_the_ssh_preference():
+    """#5676 review (AUTH, red at a3222672: the git line was https://..., which set
+    explicit_scheme=https over --ssh / APM_GIT_PROTOCOL): a shorthand stays a
+    shorthand, so the protocol preference still picks SSH first."""
+    from apm_cli.deps.transport_selection import (
+        NoOpInsteadOfResolver,
+        ProtocolPreference,
+        TransportSelector,
+    )
+    from apm_cli.utils.yaml_io import load_yaml_str
+
+    scalar = "acme/market#v1"
+    declared = DependencyReference.parse(scalar)
+    text = f"dependencies:\n  apm:\n    - {scalar}\n"
+    rewritten = rewrite_manifest_text(text, [_migration(declared.get_unique_key())])
+
+    entry = load_yaml_str(rewritten)["dependencies"]["apm"][0]
+    assert entry == {"git": "acme/market", "path": "packages/tool", "ref": "v1"}
+    migrated = DependencyReference.parse_from_dict(entry)
+    assert migrated.explicit_scheme is None
+    selector = TransportSelector(insteadof_resolver=NoOpInsteadOfResolver())
+    plan = selector.select(migrated, cli_pref=ProtocolPreference.SSH)
+    assert plan.attempts[0].scheme == "ssh", plan.attempts
 
 
 def test_a_same_port_scalar_root_migrates():

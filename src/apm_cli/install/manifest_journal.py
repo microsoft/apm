@@ -163,6 +163,7 @@ class ManifestJournal:
         prior: bytes | None,
         packages: list[str],
         options: tuple[list[str], list[str]] = ([], []),
+        command: str = "install",
     ) -> None:
         global _ACTIVE
 
@@ -179,6 +180,8 @@ class ManifestJournal:
             "written": [],
             "commit": None,
             "packages": list(packages),
+            # The command the replay advice repeats: ``install`` or ``update`` (#5676).
+            "command": command,
             "options": list(options[0]),
             "bootstrap_options": list(options[1]),
             # A symlinked apm.yml: the link text and the file it names (#5454).
@@ -266,18 +269,29 @@ def _load(path: Path, workspace: Path) -> dict[str, Any]:
         raise ValueError("the record is malformed")
     if not all(isinstance(record.get(k), str | None) for k in ("link", "resolved")):
         raise ValueError("the record is malformed")
+    record.setdefault("command", "install")  # records written before #5676
+    if record["command"] not in _COMMANDS:
+        raise ValueError("the record is malformed")
     prior = record.get("prior")
     record["prior"] = base64.b64decode(prior, validate=True) if prior is not None else None
     return record
+
+
+_COMMANDS = ("install", "update")
 
 
 _LISTS = ("written", "packages", "options", "bootstrap_options")
 
 
 def _retry(record: dict[str, Any]) -> str:
-    """The exact ``apm install`` that repeats the interrupted add."""
+    """The arguments of the exact ``apm install`` that repeats the interrupted add."""
     bootstrap = record["bootstrap_options"] if record["prior"] is None else []
     return shell_words([*record["options"], *bootstrap, *record["packages"]])
+
+
+def _interrupted(record: dict[str, Any]) -> str:
+    """The exact command the record interrupted: ``apm install <args>`` or ``apm update``."""
+    return " ".join(word for word in ("apm", record["command"], _retry(record)) if word)
 
 
 def _same_link(record: dict[str, Any], target: Path, path: Path, logger: Any) -> Path:
@@ -339,7 +353,11 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     naming any other file is left alone.
     Raises ``InstallFailureAlreadyRendered`` when the record cannot be read.
     """
-    from apm_cli.core.remediation import INTERRUPTED_ADD_KEPT, INTERRUPTED_ADD_RETRY
+    from apm_cli.core.remediation import (
+        INTERRUPTED_ADD_KEPT,
+        INTERRUPTED_ADD_RETRY,
+        INTERRUPTED_UPDATE_RETRY,
+    )
     from apm_cli.install.errors import InstallFailureAlreadyRendered
     from apm_cli.install.transaction import _restore_manifest_from_snapshot
 
@@ -375,7 +393,9 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     prior = record["prior"]
     current = target.read_bytes() if target.is_file() else None
     retry = _retry(record)
-    fix = f"apm install {retry}"
+    fix = _interrupted(record)
+    update = record["command"] == "update"
+    change = "changed in" if update else "added to"
     if current == prior:
         _remove(path)
         return
@@ -386,7 +406,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
             kept = kept.with_command(f"apm install {shell_words(scope)}")
         if logger is not None:
             logger.warning(
-                f"An interrupted '{fix}' never locked what it added to {target.name}, which "
+                f"An interrupted '{fix}' never locked what it {change} {target.name}, which "
                 f"changed since, so it was kept as is. {kept.sentence()}"
             )
         return
@@ -397,7 +417,11 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     _remove(path)
     if logger is not None:
         logger.warning(
-            f"An interrupted '{fix}' never locked what it added to {target.name}; "
-            f"{target.name} was restored to its state before that install. "
-            f"{INTERRUPTED_ADD_RETRY.bind(packages=retry).sentence()}"
+            f"An interrupted '{fix}' never locked what it {change} {target.name}; "
+            f"{target.name} was restored to its state before that {record['command']}. "
+            + (
+                INTERRUPTED_UPDATE_RETRY.with_command(fix).sentence()
+                if update
+                else INTERRUPTED_ADD_RETRY.bind(packages=retry).sentence()
+            )
         )
