@@ -110,6 +110,23 @@ def _expansion_links_owned(path: str, uid: int, budget: list[int]) -> bool:
     return True
 
 
+def _per_command(name: str, key: str, compute):
+    """*compute()* once per *key* per command (an invocation memo), else every call.
+
+    A ``-g`` install asks about the same few harness links for every file it
+    writes, so each link's chain is walked once per command, not once per file
+    (cost: O(links) syscalls, not O(files)). Nothing outlives the command.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(name)
+    if memo is None:
+        return compute()
+    if key not in memo:
+        memo[key] = compute()
+    return memo[key]
+
+
 def user_owned_link(link: Path) -> bool:
     """Whether the current user owns *link*, every link it chains through and its target.
 
@@ -117,7 +134,13 @@ def user_owned_link(link: Path) -> bool:
     link hop, the final target and, for a regular file replaced atomically,
     the directory holding it must belong to ``getuid()``. The target must be
     a directory or a regular file; anything foreign or special is refused.
+    Judged once per link per command.
     """
+    key = os.path.abspath(link)
+    return _per_command("path-security-user-owned-link", key, lambda: _user_owned_link(link))
+
+
+def _user_owned_link(link: Path) -> bool:
     getuid = getattr(os, "getuid", None)
     uid = getuid() if getuid else None
     current = os.path.abspath(link)
@@ -177,7 +200,11 @@ def _reaches_apm_or_package_source(link: str) -> bool:
     package is any directory below HOME (HOME itself excluded: a project may
     be rooted there) that holds an ``apm.yml``.
     """
-    from apm_cli.core.scope import get_apm_home, manifest_file
+    return _per_command("path-security-apm-source", link, lambda: _apm_or_package_source(link))
+
+
+def _apm_or_package_source(link: str) -> bool:
+    from apm_cli.core.scope import get_apm_home
 
     real = os.path.realpath(link)
     guarded = [os.path.realpath(get_apm_home())]
@@ -189,16 +216,29 @@ def _reaches_apm_or_package_source(link: str) -> bool:
         return True  # the cache cannot be located: never follow (fail closed)
     if any(real == root or real.startswith(root.rstrip(os.sep) + os.sep) for root in guarded):
         return True
+    return package_source_reached(real) is not None
+
+
+def package_source_reached(link: str) -> Path | None:
+    """The ``apm.yml`` (or ``apm_modules`` tree) *link* resolves into, below HOME (#5648).
+
+    HOME itself is excluded: a project may be rooted there.
+    """
+    from apm_cli.core.scope import manifest_file
+
+    real = os.path.realpath(link)
     home = os.path.realpath(os.path.expanduser("~"))
     current = real if os.path.isdir(real) else os.path.dirname(real)
     while current and current != home:
-        if os.path.basename(current) == "apm_modules" or manifest_file(Path(current)).is_file():
-            return True
+        if os.path.basename(current) == "apm_modules":
+            return Path(current)
+        if manifest_file(Path(current)).is_file():
+            return manifest_file(Path(current))
         parent = os.path.dirname(current)
         if parent == current:
             break
         current = parent
-    return False
+    return None
 
 
 def foreign_user_link(path: Path) -> Path | None:
@@ -286,24 +326,35 @@ def escapes_through_user_link(path: Path, resolved: Path, resolved_base: Path) -
     return False
 
 
-def symlinked_deploy_refusal(link: str) -> str:
+def symlinked_deploy_refusal(link: str, root: Path | None = None) -> str:
     """The one refusal for a deploy reached through a linked directory (#5174, #5287).
 
     *link* is repository- or user-controlled: it is shown as printable ASCII (#5215).
+    A ``-g`` link into an APM package (*link* below *root*) names the package's
+    ``apm.yml`` and the two ways out (#5648, R153).
     """
     from apm_cli.utils.diagnostics import printable_ascii_text
 
-    return (
-        f"Refusing deployment through a symlinked path component: {printable_ascii_text(link)}. "
-        "Replace the symlink with a regular directory or remove it, then retry."
+    shown = printable_ascii_text(link)
+    remedy = "Replace the symlink with a regular directory or remove it, then retry."
+    found = (
+        package_source_reached(os.path.join(root, link))
+        if root and _USER_LINK_ROOTS.get()
+        else None
     )
+    if found is not None:
+        remedy = (
+            f"It resolves into the APM package at {printable_ascii_text(str(found))}: point "
+            f"{shown} at a directory without an apm.yml, or install at project scope (without -g)."
+        )
+    return f"Refusing deployment through a symlinked path component: {shown}. {remedy}"
 
 
 class SymlinkedDeployError(PathTraversalError):
     """A deploy path crosses a symlinked directory; *link* is relative to its root."""
 
-    def __init__(self, link: str) -> None:
-        super().__init__(symlinked_deploy_refusal(link))
+    def __init__(self, link: str, root: Path | None = None) -> None:
+        super().__init__(symlinked_deploy_refusal(link, root))
         self.link = link
 
 

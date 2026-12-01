@@ -320,6 +320,7 @@ def retire_user_scope_root_local(project_root: Path, targets):
     markers = frozenset(_root_local_markers(Path.home()))
     claimed = _user_root_local_claims(Path(project_root))
     stats = {"files_removed": 0, "errors": 0, "failed_paths": [], "failed_targets": []}
+    stats["deleted_paths"] = []
     if not claimed:
         return stats
 
@@ -335,43 +336,61 @@ def retire_user_scope_root_local(project_root: Path, targets):
         if not _sidecar_names_local(project_root, target):
             continue
         try:
-            result = _retire_sparing(project_root, target, markers, earlier_copy)
+            result = retire_marker_entries(project_root, [target], markers, retire=earlier_copy)
         except (PathTraversalError, OSError):
             config = _config_path_shown(target)
             result = {"errors": 1, "failed_paths": [config], "failed_targets": [target.name]}
         stats["errors"] += result.get("errors", 0)
         stats["failed_paths"] += list(result.get("failed_paths", []))
         stats["failed_targets"] += list(result.get("failed_targets", []))
+        stats["deleted_paths"] += list(result.get("deleted_paths", []))
     return stats
 
 
-def _retire_sparing(project_root: Path, target, markers: frozenset[str], retire) -> dict:
-    """Remove *markers*' entries that *retire* accepts from one target's merged config."""
+def retire_marker_entries(
+    project_root: Path, targets, markers: frozenset[str], *, dry_run=False, retire=None
+) -> dict:
+    """Remove *markers*' entries from each merged target config; the one retire loop.
+
+    The other scope's entries stay (:func:`retirement_keep`, #5595); with
+    *retire*, only the entries it accepts go (#5646). A config the removal
+    empties is reported in ``deleted_paths``; a target that fails names its
+    config and sidecar in ``failed_paths``.
+    """
     from apm_cli.integration.hook_bundle import hook_cleanup_root
     from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
     from apm_cli.integration.hook_ownership import clean_source_entries, target_user_scope
     from apm_cli.utils.paths import portable_relpath
 
-    stats: dict = {"files_removed": 0, "errors": 0, "failed_paths": [], "failed_targets": []}
-    config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
-    if config is None:
-        return stats
-    json_path = project_root / target.root_dir / config.config_filename
-    sidecar = json_path.parent / _APM_HOOKS_SIDECAR
-    keep = retirement_keep(target, json_path, markers)
-    if keep is not None:
-        owner = {"container": config.event_container_key, "defaults": config.top_level_defaults}
-        clean_source_entries(
-            json_path, markers, stats, sidecar_path=sidecar, dry_run=False, **owner,
-            root=hook_cleanup_root(target, project_root), user_scope=target_user_scope(target),
-            keep=lambda entry: keep(entry) or not retire(entry),
-        )  # fmt: skip
-    if keep is None or stats["errors"]:
-        stats["errors"] = max(stats["errors"], 1)
-        stats["failed_paths"] += [
-            portable_relpath(path, project_root) for path in (json_path, sidecar)
-        ]
-        stats["failed_targets"].append(target.name)
+    stats: dict = {
+        "files_removed": 0, "errors": 0, "failed_targets": [], "failed_paths": [],
+        "deleted_paths": [],
+    }  # fmt: skip
+    for target in targets:
+        config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+        if config is None:
+            continue
+        json_path = project_root / target.root_dir / config.config_filename
+        sidecar = json_path.parent / _APM_HOOKS_SIDECAR
+        errors_before, existed = stats["errors"], json_path.exists()
+        keep = retirement_keep(target, json_path, markers)
+        if keep is None:
+            stats["errors"] += 1
+        else:
+            if retire is not None:
+                keep = (lambda owned: lambda entry: owned(entry) or not retire(entry))(keep)
+            clean_source_entries(
+                json_path, markers, stats, container=config.event_container_key,
+                sidecar_path=sidecar, dry_run=dry_run, defaults=config.top_level_defaults,
+                root=hook_cleanup_root(target, project_root),
+                user_scope=target_user_scope(target), keep=keep,
+            )  # fmt: skip
+        if existed and not dry_run and not json_path.exists():
+            stats["deleted_paths"].append(portable_relpath(json_path, project_root))
+        if stats["errors"] != errors_before:
+            stats["failed_targets"].append(target.name)
+            for path in (json_path, sidecar):
+                stats["failed_paths"].append(portable_relpath(path, project_root))
     return stats
 
 

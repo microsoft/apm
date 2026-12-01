@@ -727,7 +727,8 @@ def test_user_scope_refuses_a_dotfiles_link_into_a_directory_holding_apm_yml(
 ) -> None:
     """#5648, pinned for QL: a dotfiles repo that is itself an APM package (it holds an
     apm.yml) is treated as a package source, as v0.39.2 refused every such link: exit
-    1, the link named once, nothing written, the link unchanged."""
+    1, the link named once with the apm.yml found and the way out (R153), nothing
+    written, the link unchanged."""
     world, _ = _user_world(tmp_path, apm_binary_path, "claude")
     home = world.isolated.home
     dotfiles = home / "dotfiles"
@@ -746,3 +747,8 @@ def test_user_scope_refuses_a_dotfiles_link_into_a_directory_holding_apm_yml(
     assert link.is_symlink() and os.readlink(link) == pointer
     assert not any((dotfiles / "claude").iterdir()), "wrote into the package"
     assert text.count("Refusing deployment through a symlinked path component: .claude.") == 1
+    remedy = (
+        f"It resolves into the APM package at {dotfiles.resolve() / 'apm.yml'}: point .claude"
+        " at a directory without an apm.yml, or install at project scope (without -g)."
+    )
+    assert text.count(remedy) == 1, text  # R153: the link, the apm.yml found, the way out

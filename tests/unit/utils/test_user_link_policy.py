@@ -217,3 +217,29 @@ def test_the_foreign_owner_seam_never_grants_ownership(
     monkeypatch.setenv("APM_TEST_FOREIGN_OWNED", os.pathsep.join({str(link), str(link.resolve())}))
     monkeypatch.setattr(os, "getuid", lambda: 65534)
     assert not user_owned_link(link)
+
+
+def test_each_link_is_judged_once_per_command(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cost: a -g install writing many files under one followed link walks that
+    link's chain once per command, not once per file (#5648 AUD)."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils import path_security
+
+    calls: list[str] = []
+    real = path_security._owner_uid
+    monkeypatch.setattr(
+        path_security,
+        "_owner_uid",
+        lambda path, *, follow: calls.append(path) or real(path, follow=follow),
+    )
+
+    def write_files(count: int) -> int:
+        calls.clear()
+        with invocation_scope(), following_user_links([home / ".claude"]):
+            for index in range(count):
+                assert first_symlink_component(home, home / ".claude" / f"f{index}.md") is None
+        return len(calls)
+
+    one = write_files(1)
+    assert one > 0
+    assert write_files(50) == one
