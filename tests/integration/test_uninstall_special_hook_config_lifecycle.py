@@ -188,3 +188,31 @@ def test_uninstall_ignores_a_fifo_config_of_a_target_it_does_not_clean(
     manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
     assert not (manifest.get("dependencies") or {}).get("apm"), manifest
     assert stat.S_ISFIFO(unrelated.lstat().st_mode)
+
+
+def test_an_unreadable_other_scope_lock_never_blocks_a_target_uninstall_does_not_clean(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A Copilot-only uninstall in a HOME project never touches the shared Claude config,
+    so the user scope's unreadable lockfile does not block it (R139): exit 0, package gone,
+    the shared config and the unreadable lock left as they were."""
+    world = _world(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    _hook_package(home / "vendor" / "p")
+    _manifest(home / "apm.yml", "./vendor/p", "copilot")
+    world.apm("install", cwd=home)
+    shared = home / ".claude" / "settings.json"
+    shared.parent.mkdir(parents=True, exist_ok=True)
+    shared.write_text("{}\n", encoding="utf-8")
+    other_lock = world.isolated.config_root / "apm.lock.yaml"
+    other_lock.write_text("version: [broken\n", encoding="utf-8")
+
+    result = world.apm("uninstall", "./vendor/p", cwd=home, expect=None)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "another scope shares" not in output, output
+    manifest = yaml.safe_load((home / "apm.yml").read_text(encoding="utf-8"))
+    assert not (manifest.get("dependencies") or {}).get("apm"), manifest
+    assert shared.read_text(encoding="utf-8") == "{}\n"
+    assert other_lock.read_text(encoding="utf-8") == "version: [broken\n"

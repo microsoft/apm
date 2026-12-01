@@ -609,7 +609,9 @@ def _preflight_uninstall_writes(
     names = cleanup_target_names(deploy_root, manifest_path, lockfile, user_scope=user_scope)
     if refuse_special_merged_hook_configs(
         deploy_root, logger, user_scope=user_scope, targets=names
-    ) or refuse_unreadable_shared_lockfile(deploy_root, logger, user_scope=user_scope):
+    ) or refuse_unreadable_shared_lockfile(
+        deploy_root, logger, user_scope=user_scope, targets=names
+    ):
         sys.exit(1)
     if not surviving_deps:
         return (None, False)
