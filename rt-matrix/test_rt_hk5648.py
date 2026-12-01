@@ -244,6 +244,7 @@ def test_HK48_dotfiles_inner_link_control_writes_through(tmp_path, prim):
 
 
 SEC_FORMS = {
+    "positive_exact_marked": "bash $HOME/.claude/hooks/p/scripts/own{t}.sh",
     "backup": "bash ~/.claude/hooks/p/scripts/own{t}.sh.backup",
     "echo_tilde": "echo ~/.claude/hooks/p/scripts/own{t}.sh",
     "echo_home": "echo $HOME/.claude/hooks/p/scripts/own{t}.sh",
@@ -279,13 +280,18 @@ def test_HK48_sec_unanchored_script_match_never_deletes_user_entry(tmp_path, for
     cfg = home / ".claude/settings.json"
     doc = json.loads(cfg.read_text())
     user_cmd = SEC_FORMS[form].format(t=tok)
-    doc.setdefault("hooks", {}).setdefault("PreToolUse", []).append(
-        {"matcher": "Bash", "hooks": [{"type": "command", "command": user_cmd}]})
+    row = {"matcher": "Bash", "hooks": [{"type": "command", "command": user_cmd}]}
+    if form.startswith("positive"):
+        row["_apm_source"] = "_local/p"  # the -g scope's former root-local rendering (legacy inline marker)
+    doc.setdefault("hooks", {}).setdefault("PreToolUse", []).append(row)
     cfg.write_text(json.dumps(doc, indent=2))
     rs = [s.install("user"), s.install("project"), s.w.apm("uninstall", str(g), "-g", cwd=home)]
     after = _commands(s)
     evidence(f"5648/sec/{form}", "P-LAW-ownership.preserve_unowned", "gate", rcs=[r.rc for r in rs],
              user_cmd=user_cmd, after=after, warns=[w for r in rs for w in r.warns()][:4])
     assert not any(r.hang for r in rs), "hang"
-    assert user_cmd in after, f"SECURITY: an unrelated user entry was deleted ({form}): {after}"
+    if form.startswith("positive"):
+        assert user_cmd not in after, f"POSITIVE CONTROL: the exact claimed own.sh rendering was NOT retired: {after}"
+    else:
+        assert user_cmd in after, f"SECURITY: an unrelated user entry was deleted ({form}): {after}"
     assert any(f"own{tok}" in c and c != user_cmd for c in after), f"the project's own root-local hook was lost: {after}"
