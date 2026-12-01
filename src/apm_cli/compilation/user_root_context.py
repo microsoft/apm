@@ -96,6 +96,20 @@ class UserRootCompileResult:
     has_critical_security: bool = False
 
 
+def _contained_output_path(output_path: Path, deploy_root: Path) -> Path:
+    """*output_path* resolved inside *deploy_root*; a ``-g`` foreign link is refused too.
+
+    The logical path is judged, since the resolved one would hide a link above the
+    root (``~/.config`` above ``~/.config/opencode``), by the same owner as
+    every other ``-g`` write (#5578).
+    """
+    from ..utils.path_security import ensure_path_within, refuse_foreign_user_link
+
+    resolved = ensure_path_within(output_path, deploy_root)
+    refuse_foreign_user_link(output_path)
+    return resolved
+
+
 def _resolve_deploy_root(profile: TargetProfile) -> Path:
     """Return the absolute deploy root for a user-scoped TargetProfile.
 
@@ -193,6 +207,80 @@ def discover_global_instructions(
     )
 
 
+def _special_root_refusals(
+    scoped_targets: list[TargetProfile | None], all_instructions: list, global_instructions: list
+) -> list[UserRootCompileResult]:
+    """Each selected root context file that is not a regular file (#5627).
+
+    Checked before any root is written or cleaned: one FIFO, socket, device or
+    directory at any selected root stops the whole compile, so a healthy
+    sibling root is never changed by a command that exits 1 (fail closed).
+    """
+    import stat
+
+    from .output_writer import special_file_refusal
+    from .root_context_protection import _user_display
+
+    refused: list[UserRootCompileResult] = []
+    for scoped in scoped_targets:
+        family = scoped.compile_family if scoped is not None else None
+        if scoped is None or family not in _ROOT_FILENAME:
+            continue
+        scoped_too = scoped.include_scoped_in_user_root_context
+        if not (all_instructions if scoped_too else global_instructions):
+            continue
+        path = _resolve_deploy_root(scoped) / _ROOT_FILENAME[family]
+        if (family == "claude" or family in _NATIVE_ONLY_USER_ROOT_FAMILIES) and path.is_symlink():
+            continue  # a linked root of these families is retained unread
+        try:
+            mode = path.stat().st_mode
+        except OSError:
+            continue
+        if not stat.S_ISREG(mode):
+            message = special_file_refusal(_user_display(path))
+            refused.append(UserRootCompileResult(scoped.name, path, f"error:{message}"))
+    return refused
+
+
+def _write_pending(
+    pending: list[tuple[int, str, Path, str]],
+    results: list[UserRootCompileResult],
+    log: _logging_module.Logger,
+) -> None:
+    """Write every pending root in one validated batch and record each outcome."""
+    from .output_writer import CompiledOutputPolicyError, CompiledOutputWriter
+
+    try:
+        verdict = CompiledOutputWriter().write_many(
+            {path: content for _, _, path, content in pending}
+        )
+    except CompiledOutputPolicyError:
+        for index, name, path, _ in pending:
+            results[index] = UserRootCompileResult(
+                name,
+                path,
+                "error:critical hidden characters in compiled output",
+                has_critical_security=True,
+            )
+    except OSError as exc:
+        log.warning("user_root_context: failed to write output batch: %s", exc)
+        for index, name, path, _ in pending:
+            results[index] = UserRootCompileResult(name, path, f"error:{exc}")
+    else:
+        for index, name, path, _ in pending:
+            findings = verdict.findings_by_file.get(str(path), [])
+            if findings:
+                log.warning(
+                    "user_root_context: %s contains %s hidden character(s) "
+                    "-- run 'apm audit --file %s' to inspect",
+                    path,
+                    len(findings),
+                    path,
+                )
+            log.debug("user_root_context: wrote %s", path)
+            results[index] = UserRootCompileResult(name, path, "written")
+
+
 def compile_user_root_contexts(
     targets: Iterable[TargetProfile],
     source_root: Path,
@@ -240,10 +328,14 @@ def compile_user_root_contexts(
     import yaml
 
     from ..integration.instruction_integrator import InstructionIntegrator
-    from ..utils.path_security import PathTraversalError, ensure_path_within
+    from ..utils.path_security import PathTraversalError
     from .constants import AGENTS_MD_GENERATED_MARKER
     from .output_writer import CompiledOutputPolicyError, CompiledOutputWriter
-    from .root_context_protection import clean_redundant_user_root, protected_user_root_status
+    from .root_context_protection import (
+        clean_redundant_user_root,
+        protected_user_root_status,
+        read_compiled_root,
+    )
 
     log = logger or logging.getLogger(__name__)
 
@@ -262,9 +354,16 @@ def compile_user_root_contexts(
     global_instructions = [instr for instr in all_instructions if not instr.apply_to]
     integrator = InstructionIntegrator()
 
-    for target in targets:
+    # Each target resolves its user scope once; the preflight and the loop share it.
+    resolved = [(target, target.for_scope(user_scope=True)) for target in targets]
+    refused = _special_root_refusals(
+        [scoped for _, scoped in resolved], all_instructions, global_instructions
+    )
+    if refused:
+        return refused
+
+    for target, scoped in resolved:
         # Resolve to user scope; None == target does not support user scope
-        scoped = target.for_scope(user_scope=True)
         if scoped is None:
             log.debug("user_root_context: %s does not support user scope -- skipping", target.name)
             continue
@@ -293,9 +392,10 @@ def compile_user_root_contexts(
         root_filename = _ROOT_FILENAME[family]
         output_path = deploy_root / root_filename
         try:
-            resolved_output_path = ensure_path_within(output_path, deploy_root)
+            resolved_output_path = _contained_output_path(output_path, deploy_root)
         except PathTraversalError as exc:
-            log.warning("user_root_context: unsafe output path for %s: %s", scoped.name, exc)
+            # The error result names it to the user once (I9); this is a debug trace.
+            log.debug("user_root_context: unsafe output path for %s: %s", scoped.name, exc)
             results.append(
                 UserRootCompileResult(scoped.name, deploy_root / root_filename, f"error:{exc}")
             )
@@ -375,7 +475,7 @@ def compile_user_root_contexts(
         # -- overwrite protection --
         if output_path.exists():
             try:
-                existing = output_path.read_text(encoding="utf-8")
+                existing = read_compiled_root(output_path)
             except (OSError, UnicodeError) as exc:
                 log.warning("user_root_context: cannot read %s: %s", output_path, exc)
                 results.append(UserRootCompileResult(scoped.name, output_path, f"error:{exc}"))
@@ -412,34 +512,6 @@ def compile_user_root_contexts(
         pending.append((index, scoped.name, output_path, content))
 
     if pending:
-        try:
-            verdict = CompiledOutputWriter().write_many(
-                {path: content for _, _, path, content in pending}
-            )
-        except CompiledOutputPolicyError:
-            for index, name, path, _ in pending:
-                results[index] = UserRootCompileResult(
-                    name,
-                    path,
-                    "error:critical hidden characters in compiled output",
-                    has_critical_security=True,
-                )
-        except OSError as exc:
-            log.warning("user_root_context: failed to write output batch: %s", exc)
-            for index, name, path, _ in pending:
-                results[index] = UserRootCompileResult(name, path, f"error:{exc}")
-        else:
-            for index, name, path, _ in pending:
-                findings = verdict.findings_by_file.get(str(path), [])
-                if findings:
-                    log.warning(
-                        "user_root_context: %s contains %s hidden character(s) "
-                        "-- run 'apm audit --file %s' to inspect",
-                        path,
-                        len(findings),
-                        path,
-                    )
-                log.debug("user_root_context: wrote %s", path)
-                results[index] = UserRootCompileResult(name, path, "written")
+        _write_pending(pending, results, log)
 
     return results

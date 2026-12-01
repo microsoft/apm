@@ -1,0 +1,119 @@
+"""The set-aside owner for local-bundle hook configs (#5667).
+
+A moved-aside config never overwrites an earlier one, and the caller's scope,
+not the lockfile's location, decides where it goes and which restore command
+is named (``APM_HOME`` may be ``$HOME``).
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from apm_cli.install.local_bundle_hook_configs import (
+    config_key,
+    disabled_hooks_root,
+    move_aside,
+    moved_aside_notice,
+)
+
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.promise("P-OWN-local-bundle-hook-trust", "P-LAW-ownership.preserve_unowned"),
+]
+
+_VALUE = ".github/hooks/b.json"
+
+
+def _config(root: Path, text: str) -> Path:
+    path = root / _VALUE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_move_aside_never_overwrites_an_earlier_aside(tmp_path: Path) -> None:
+    root = tmp_path / ".apm" / "disabled-hooks"
+    earlier = {}
+    for n in range(100):  # every same-second name an earlier move could take
+        folder = root / ("S" if n == 0 else f"S-{n}")
+        aside = folder / f"{_VALUE}.disabled"
+        aside.parent.mkdir(parents=True)
+        aside.write_text(f"earlier {n}", encoding="utf-8")
+        earlier[aside] = f"earlier {n}"
+    config = _config(tmp_path, "mine")
+
+    moved = move_aside(tmp_path, config, _VALUE, lock_dir=tmp_path, stamp="S")
+
+    assert moved not in earlier
+    assert moved.read_text(encoding="utf-8") == "mine"
+    assert not config.exists()
+    assert {path: path.read_text(encoding="utf-8") for path in earlier} == earlier
+
+
+def test_user_scope_decides_the_aside_root_when_apm_home_is_home(tmp_path: Path) -> None:
+    home = tmp_path  # APM_HOME == $HOME: the lockfile lives in the deploy root
+    assert disabled_hooks_root(home, home, True) == home / "disabled-hooks"
+    assert disabled_hooks_root(home, home, False) == home / ".apm" / "disabled-hooks"
+    config = _config(home, "mine")
+
+    moved = move_aside(home, config, _VALUE, lock_dir=home, stamp="S", user_scope=True)
+
+    assert moved == home / "disabled-hooks" / "S" / f"{_VALUE}.disabled"
+    assert moved.read_text(encoding="utf-8") == "mine"
+    notice = moved_aside_notice(home, _VALUE, moved, "b", "why", revoked=True, user_scope=True)
+    assert "'apm install -g <bundle>'" in notice, notice
+    project = moved_aside_notice(home, _VALUE, moved, "b", "why", revoked=True, user_scope=False)
+    assert "'apm install <bundle>'" in project, project
+
+
+def test_config_key_collapses_spellings_of_one_file_only(tmp_path: Path) -> None:
+    """One key per file: relative, absolute, ``./`` and a linked parent agree; a linked
+    config file never merges with its target, and two files never share a key."""
+    config = _config(tmp_path, "x")
+    key = config_key(tmp_path, _VALUE)
+    assert config_key(tmp_path, config.as_posix()) == key
+    assert config_key(tmp_path, f"./{_VALUE}") == key
+    assert config_key(tmp_path, _VALUE.replace("/", "\\")) == key
+    assert config_key(tmp_path, ".github/hooks/other.json") != key
+    if sys.platform == "win32":
+        return
+    (tmp_path / "linked").symlink_to(tmp_path / ".github", target_is_directory=True)
+    assert config_key(tmp_path, "linked/hooks/b.json") == key
+    (config.parent / "link.json").symlink_to(config)
+    assert config_key(tmp_path, ".github/hooks/link.json") != key
+
+
+def test_a_completed_move_stays_moved_when_the_mode_cannot_be_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config(tmp_path, "mine")
+
+    def refuse(path, mode, *args, **kwargs):
+        raise PermissionError("mode")
+
+    monkeypatch.setattr(os, "chmod", refuse)  # the I/O boundary the seam calls
+    moved = move_aside(tmp_path, config, _VALUE, lock_dir=tmp_path, stamp="S")
+
+    assert moved.read_text(encoding="utf-8") == "mine"
+    assert not config.exists()
+
+
+@pytest.mark.parametrize("user_scope", [False, True])
+def test_a_dropped_bundle_config_names_the_reinstall_before_the_copy_back(
+    tmp_path: Path, user_scope: bool
+) -> None:
+    """Its scripts left with the hooks, so copying the config back alone runs nothing."""
+    aside = tmp_path / ".apm" / "disabled-hooks" / "S" / f"{_VALUE}.disabled"
+    notice = moved_aside_notice(
+        tmp_path, _VALUE, aside, "b", "why", revoked=False, user_scope=user_scope
+    )
+    command = "apm install -g <bundle>" if user_scope else "apm install <bundle>"
+    shown = f".apm/disabled-hooks/S/{_VALUE}.disabled"
+    assert (
+        f"If you still need it, reinstall a version of local bundle 'b' that ships its hooks "
+        f"('{command}'), then copy {shown} back to {_VALUE}."
+    ) in notice, notice

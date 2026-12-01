@@ -559,7 +559,7 @@ class TestOrphanCleanupFullRun:
         mock_cep.assert_called_once_with([fake_target], tmp_path)
 
     def test_orphan_cleanup_logs_skipped_user_edit(self, tmp_path):
-        """skipped_user_edit entries trigger logger.cleanup_skipped_user_edit."""
+        """A kept file is named once, by the cleanup owner, never again by the logger (R143)."""
         orphan_dep = _make_orphan_dep(["docs/edited.md"])
         lf = _make_lockfile({"old-doc": orphan_dep})
         ctx = _make_ctx(
@@ -583,7 +583,7 @@ class TestOrphanCleanupFullRun:
         ):
             cleanup.run(ctx)
 
-        ctx.logger.cleanup_skipped_user_edit.assert_called_once_with("docs/edited.md", "old-doc")
+        ctx.logger.cleanup_skipped_user_edit.assert_not_called()
 
     def test_orphan_cleanup_refusal_retains_existing_hash_and_owner_key(self, tmp_path):
         """A failed orphan cleanup remains attributable without a new owner."""
@@ -943,7 +943,7 @@ class TestStaleCleanupFullRun:
         ):
             cleanup.run(ctx)
 
-        ctx.logger.cleanup_skipped_user_edit.assert_called_once_with(edited, "pkg")
+        ctx.logger.cleanup_skipped_user_edit.assert_not_called()  # named once (R143)
 
     def test_stale_cleanup_no_logger_no_crash(self, tmp_path):
         old = ".github/agents/old.md"
@@ -1136,3 +1136,25 @@ def test_evidence_built_before_integration_learns_the_skip_set(tmp_path: Path) -
     assert evidence is early
     assert evidence.kept(member) and evidence.kept(".agents/skills/x")
     assert not tmp_path.joinpath(member).exists()
+
+
+def test_declared_hook_markers_are_indexed_once_per_orphan_pass(tmp_path: Path, capsys) -> None:
+    """#5674 review: three orphans build the declared dependencies' markers once,
+    not once per orphan (O(orphans x declared) before: 3 + 3 marker renders, now 3 + 1)."""
+    from apm_cli.install.local_bundle_hook_trust import bundle_hook_cleanup_targets
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    lf = _make_lockfile({f"gone-{index}": _make_orphan_dep([]) for index in range(3)})
+    ctx = _make_ctx(existing_lockfile=lf, intended_dep_keys=set(), project_root=tmp_path)
+    ctx.apm_modules_dir = tmp_path
+    ctx.deps_to_install = [DependencyReference.parse("acme/kept")]
+    # Every hook target was written this run, so each orphan's retirement stops early.
+    ctx.targets = bundle_hook_cleanup_targets([], user_scope=False)
+
+    with patch(
+        "apm_cli.integration.hook_ownership.dependency_hook_source_marker", return_value="m"
+    ) as marker:
+        cleanup.run(ctx)
+
+    assert marker.call_count == 3 + 1
+    assert not capsys.readouterr().err

@@ -381,6 +381,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     allow_insecure: bool = False,
     allow_insecure_hosts=(),
     marketplace_provenance: dict = None,
+    retired_dep_keys: frozenset = frozenset(),
     protocol_pref=None,
     allow_protocol_fallback: bool | None = None,
     no_policy: bool = False,
@@ -430,6 +431,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         allow_insecure: Whether direct HTTP dependencies are approved
         allow_insecure_hosts: Extra approved hosts for transitive HTTP dependencies
         marketplace_provenance: Marketplace provenance data for packages
+        retired_dep_keys: Locked roots `apm update` migrated; a partial install retires them
     """
     # Late import: the ``APM_DEPS_AVAILABLE`` guard in commands/install.py
     # already prevents callers from reaching here when deps are missing, but
@@ -468,15 +470,19 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     # Check whether the source root has local .apm/ primitives (#714).
     # Sources resolve from $PWD even when --root redirects writes, so the
     # check uses source_root rather than project_root.
-    from apm_cli.install.phases.local_content import _project_has_root_primitives
+    from apm_cli.install.phases.local_content import scope_root_has_primitives
 
-    _root_has_local_primitives = _project_has_root_primitives(source_root)
+    _root_has_local_primitives = scope_root_has_primitives(source_root, scope, logger)
 
     # Read old local deployed files from the existing lockfile so the
     # post-deps-local phase can run stale cleanup even when no current
     # local content exists (e.g. .apm/ was deleted but old files remain).
     _old_local_deployed: builtins.list = []
     _early_lockfile = LockFile.read(get_lockfile_path(apm_dir)) if apm_dir else None
+    if _early_lockfile is not None:  # a corrupt bundle hash refuses first (R140)
+        from ..core.deployment_ledger import DeploymentLedgerCodec as _Ledger
+
+        _Ledger.local_bundle_paths(_early_lockfile)
     _receipts = None
     if _early_lockfile and not frozen and not dry_run:
         from ..core.scope import get_modules_dir
@@ -584,6 +590,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         allow_insecure=allow_insecure,
         allow_insecure_hosts=allow_insecure_hosts,
         marketplace_provenance=marketplace_provenance,
+        retired_dep_keys=frozenset(retired_dep_keys),
         protocol_pref=protocol_pref,
         allow_protocol_fallback=allow_protocol_fallback,
         all_apm_deps=all_apm_deps,
@@ -720,6 +727,9 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
             from .phases import targets as _targets_phase
 
             _run_phase("targets", _targets_phase, ctx)
+            from apm_cli.integration.hook_shared_scope import refuse_install_on_unreadable_lockfile
+
+            refuse_install_on_unreadable_lockfile(ctx)  # before any deployed-file write
             _run_phase("copilot_activate", copilot_plugins.ActivatePhase, ctx)
 
         # --------------------------------------------------------------

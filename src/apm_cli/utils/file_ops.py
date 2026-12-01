@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from apm_cli.utils.realpath_win import release_held
+from apm_cli.utils.user_link_policy import strict_user_links
 
 T = TypeVar("T")
 
@@ -328,6 +329,15 @@ def _reached_through_link(root: str, path: str) -> bool:
     return has_symlink_component(Path(root), Path(os.path.dirname(path)))
 
 
+def _identity(path: str) -> tuple[int, int] | None:
+    """The (device, inode) of *path* itself, or ``None`` when it is gone or a link."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    return None if stat.S_ISLNK(info.st_mode) else (info.st_dev, info.st_ino)
+
+
 def _on_readonly_retry(
     func: Callable,
     path: str,
@@ -335,6 +345,7 @@ def _on_readonly_retry(
     *,
     root: str | None = None,
     onerror: Callable | None = None,
+    root_identity: tuple[int, int] | None = None,
 ) -> None:
     """``onerror`` callback: make a read-only entry removable and retry.
 
@@ -343,27 +354,37 @@ def _on_readonly_retry(
     A directory the walk could not open or list (a copy of a read-only source,
     ``d-w-------`` left by an earlier APM) is made searchable and removed again
     with *onerror*. A link is removed itself, never made writable: changing
-    its mode would change its target's. The retry never follows links below
-    the removal root: an entry reached through one is refused.
+    its mode would change its target's; its directory inside *root* is made
+    writable first, as for any other entry. The retry never follows links below
+    the removal root: an entry reached through one is refused, and so is
+    every entry once the root is no longer the directory *root_identity*
+    recorded before the walk (replaced, for example by a link, mid-walk).
     """
     try:
+        if root_identity is not None and _identity(root) != root_identity:
+            raise OSError(errno.ELOOP, "refusing to recover through a replaced removal root", path)
         if root is not None and _reached_through_link(root, path):
             # A directory replaced by a link mid-walk: never change a mode or remove through it.
             raise OSError(errno.ELOOP, "refusing to follow a link below the removal root", path)
+        parent = os.path.dirname(path)
+        if root is not None and parent and os.path.normcase(path) != os.path.normcase(root):
+            # The guard above proved the parent a real directory inside the tree.
+            _grant_owner_access(parent)
         if func is os.path.islink or _is_link(path):
-            _remove_link(path)
+            _remove_link(path)  # the link itself: its target is never followed or changed
             return
         if not _is_walk_lookup(func):
-            parent = os.path.dirname(path)
-            if root is not None and parent and os.path.normcase(path) != os.path.normcase(root):
-                _grant_owner_access(parent)
             _grant_owner_access(path)
             func(path)
             return
         error = exc_info[1] if exc_info else None
         if os.path.isdir(path) and _grant_owner_access(path):
             # Without a known root, the directory being entered bounds the recovery.
-            retry = functools.partial(_on_readonly_retry, root=path if root is None else root)
+            retry = functools.partial(
+                _on_readonly_retry,
+                root=path if root is None else root,
+                root_identity=_identity(path) if root is None else root_identity,
+            )
             release_held(path)
             shutil.rmtree(path, onerror=onerror or retry)
             return
@@ -424,11 +445,17 @@ def robust_rmtree(
             _remove_link(path_s)
             return
         failures: list[OSError] = []
+        root_identity = _identity(path_s)  # recovery is anchored to this directory
 
         def recover_or_record(func: Callable, failed_path: str, exc_info: Any) -> None:
             try:
                 _on_readonly_retry(
-                    func, failed_path, exc_info, root=path_s, onerror=recover_or_record
+                    func,
+                    failed_path,
+                    exc_info,
+                    root=path_s,
+                    onerror=recover_or_record,
+                    root_identity=root_identity,
                 )
             except OSError as exc:
                 failures.append(exc)
@@ -640,3 +667,9 @@ def robust_replace(
         f"replace {src_p} -> {dst_p}",
         max_retries=max_retries,
     )
+
+
+# Every rmtree callback, including robust_copytree's partial cleanup that
+# calls shutil.rmtree directly, sees links strictly: deletion never goes
+# through a -g user link (S113). Bound here so callers resolve it at call time.
+_on_readonly_retry = strict_user_links(_on_readonly_retry)

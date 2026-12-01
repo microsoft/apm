@@ -107,12 +107,27 @@ def private_scratch() -> Iterator[None]:
             _recorder, _after, _planning = saved
 
 
+def _refuse_foreign_link(path: str | os.PathLike[str]) -> None:
+    """Every seam write refuses a ``-g`` link another user owns at or above *path* (#5578).
+
+    The one owner for all writers (copies, text, directories), not only atomic
+    publishes: a write never lands behind a link the user does not own. Free
+    outside ``-g``; under it the HOME-to-path walk runs at write time, right
+    before each byte or directory, so a link flipped after planning is still
+    refused (no memo: a few lstat calls per write, components under HOME only).
+    """
+    from apm_cli.utils.path_security import refuse_foreign_user_link
+
+    refuse_foreign_user_link(Path(path))
+
+
 def record_before_write(
     path: str | os.PathLike[str],
     *,
     follow: bool = False,
     expected: str | None = None,
     size: int | None = None,
+    walked_at_publish: bool = False,
 ) -> None:
     """Record *path* before it is created, replaced or removed.
 
@@ -120,9 +135,13 @@ def record_before_write(
     in-place write): the link's destination is recorded too, since that is
     where the bytes change. Replacing or removing writers record the link only.
     *size* is the byte length of the content *expected* hashes, when the writer knows it (#5411).
+    *walked_at_publish* marks a writer whose atomic publish walks the path itself
+    (``atomic_io.publish_target``): that walk, closest to the write, is the one kept.
     """
     if _planning:
         raise PlannedWriteError(f"Install planned a write to {path} before its preflight passed")
+    if not walked_at_publish:
+        _refuse_foreign_link(path)
     recorder = _recorder
     if recorder is not None:
         extra = {} if size is None else {"size": size}
@@ -145,6 +164,7 @@ def record_after_write(path: str | os.PathLike[str], *, follow: bool = False) ->
 
 def record_before_mkdir(path: str | os.PathLike[str]) -> None:
     """Record *path* before it is created as a directory; an existing one is kept as is."""
+    _refuse_foreign_link(path)
     recorder = _recorder
     if recorder is not None:
         recorder(Path(path), False, _DIR)
@@ -184,9 +204,17 @@ def write_text_lf(path: Path, data: str) -> None:
 def atomic_write_text(path: Path, data: str, **kwargs: Any) -> None:
     """:func:`apm_cli.utils.atomic_io.atomic_write_text` through the seam."""
     lf = kwargs.get("normalize_line_endings", True)
-    record_before_write(path, expected=_text_hash(data, lf=lf), size=_text_size(data, lf=lf))
+    # A -g write through a user's link changes the target's bytes: journal them too.
+    follow = atomic_io.publish_target(Path(path), walk=False) != Path(path)
+    record_before_write(
+        path,
+        follow=follow,
+        expected=_text_hash(data, lf=lf),
+        size=_text_size(data, lf=lf),
+        walked_at_publish=True,
+    )
     atomic_io.atomic_write_text(path, data, **kwargs)
-    record_after_write(path)
+    record_after_write(path, follow=follow)
 
 
 def write_text(
@@ -207,9 +235,16 @@ def write_json_config(path: Path, data: Any, **kwargs: Any) -> bool:
     text = json_config_text(
         path, data, default_trailing_newline=kwargs.get("default_trailing_newline", True)
     )
-    record_before_write(path, expected=_text_hash(text), size=_text_size(text, lf=False))
+    follow = atomic_io.publish_target(Path(path), walk=False) != Path(path)
+    record_before_write(
+        path,
+        follow=follow,
+        expected=_text_hash(text),
+        size=_text_size(text, lf=False),
+        walked_at_publish=True,
+    )
     written = _write(path, data, **kwargs)
-    record_after_write(path)
+    record_after_write(path, follow=follow)
     return written
 
 
@@ -222,7 +257,11 @@ def open_for_write(path: Path, mode: str = "w", **kwargs: Any) -> IO[Any]:
 def copy2(source: Path, destination: Path) -> Path:
     """``shutil.copy2`` through the seam, replacing the destination atomically (#4691)."""
     record_before_write(
-        destination, follow=True, expected=_file_hash(source), size=_file_size(source)
+        destination,
+        follow=True,
+        expected=_file_hash(source),
+        size=_file_size(source),
+        walked_at_publish=True,
     )
     copied = atomic_io.atomic_copy(source, destination, metadata=True)
     record_after_write(destination, follow=True)
@@ -232,7 +271,11 @@ def copy2(source: Path, destination: Path) -> Path:
 def copyfile(source: Path, destination: Path) -> Path:
     """``shutil.copyfile`` through the seam, replacing the destination atomically (#4691)."""
     record_before_write(
-        destination, follow=True, expected=_file_hash(source), size=_file_size(source)
+        destination,
+        follow=True,
+        expected=_file_hash(source),
+        size=_file_size(source),
+        walked_at_publish=True,
     )
     copied = atomic_io.atomic_copy(source, destination, metadata=False)
     record_after_write(destination, follow=True)

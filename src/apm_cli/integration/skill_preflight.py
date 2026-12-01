@@ -23,7 +23,7 @@ from apm_cli.integration.skill_adoption import (
 from apm_cli.integration.skill_support import skill_dir_has_content
 from apm_cli.models.dependency.subsets import skill_subset_filter_tokens, skill_subset_selects_all
 from apm_cli.utils.diagnostics import DiagnosticCollector, printable_ascii_text
-from apm_cli.utils.paths import relative_to
+from apm_cli.utils.paths import relative_to, resolve_path
 
 if TYPE_CHECKING:
     from apm_cli.install.deployable_source_plan import DeployableSourcePlan
@@ -124,13 +124,22 @@ def planned_skill_files(
     ignore = _build_deployable_copy_ignore(skip_bin=True, source_plan=source_plan)
     walker = BaseIntegrator()
     planned: dict[Path, Path] = {}
+    parents: dict[Path, Path] = {}
     for key, source in selection.children.items():
         if not (source / "SKILL.md").is_file():
             continue
         if name_filter is not None and source.name not in name_filter:
             continue
         destination = skills_root / promoted_skill_name(source.name)
-        source = source.resolve()
+        # Siblings share one resolved parent: one realpath walk per skills
+        # directory, not per skill; a linked skill still resolves itself.
+        if source.is_symlink():
+            source = source.resolve()
+        else:
+            parent = parents.get(source.parent)
+            if parent is None:
+                parent = parents[source.parent] = resolve_path(source.parent)
+            source = parent / source.name
         aliases = (source, mirror_root / key) if is_plugin else (source,)
         # The same admitted-member walk the skill copy performs.
         for member in walker.admitted_source_members(source, ignore):
@@ -352,7 +361,7 @@ def find_unmanaged_conflicts(
             if target.supports("skills"):
                 destination = integrator._target_skill_dir(target, project_root, name)
                 try:
-                    resolved = destination.resolve()
+                    resolved = resolve_path(destination)
                 except (OSError, RuntimeError):
                     # A link loop cannot be resolved; it is refused like any link (#5287).
                     refuse_symlinked_deploy(destination, project_root)
@@ -374,6 +383,8 @@ def find_unmanaged_conflicts(
                     ):
                         from apm_cli.utils.path_security import PathTraversalError
 
+                        # A refused link on the way names that link, not the leaf (R81).
+                        refuse_symlinked_deploy(path, project_root)
                         raise PathTraversalError(
                             f"Unsafe skill destination '{relative_target}'; refusing deployment."
                         )

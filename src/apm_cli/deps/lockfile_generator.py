@@ -137,10 +137,15 @@ def _read(path: Path) -> str | object | None:
     Every gate check reads the file through one call, so a command's entry
     gate opens the lockfile once (perf budget ``fs.lockfile_reads``).
     """
+    from .lockfile_regular import LockfileNotRegularError, read_lockfile_text
+
     try:
-        return path.read_text(encoding="utf-8")
+        return read_lockfile_text(path)
     except FileNotFoundError:
         return None
+    except LockfileNotRegularError as exc:
+        # Refused at the entry gate, before any command writes (#5619).
+        raise LockfileGeneratorError(str(exc)) from exc
     except (OSError, UnicodeDecodeError):
         return _UNPARSEABLE
 
@@ -336,10 +341,15 @@ def _warn_for_scalars(lockfile: Path, scalars: dict[str, list[str | None]] | Non
 def warn_for_project(project_root: Path) -> None:
     """Warn a read-only command about a newer writer even when it never parses the lockfile."""
     from .lockfile import resolve_lockfile_path_for_read
+    from .lockfile_regular import LockfileNotRegularError
 
     try:
         lockfile = resolve_lockfile_path_for_read(Path(project_root), read_only=True)
         inspected = _inspect(lockfile)
+    except LockfileGeneratorError as exc:
+        if isinstance(exc.__cause__, LockfileNotRegularError):
+            raise  # a non-regular lockfile is refused, not skipped (#5666)
+        return
     except Exception:
         return  # a warning never fails a read-only command
     _warn_for_scalars(lockfile, inspected if isinstance(inspected, dict) else None)

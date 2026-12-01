@@ -207,10 +207,10 @@
     },
     "outdated": {
       "fs.files_written": {
-        "budget": 23,
-        "measured": 21,
-        "reason": "baseline: tree-10, offline mirror, rtt 0; CI run 45409372587 at baa516b6 (main 784c9dae + #5340)",
-        "pr": "#5345"
+        "budget": 24,
+        "measured": 22,
+        "reason": "baseline 21 (CI run 45409372587) +1: the non-answering git askpass script, written once per process and only when a network git child runs (AUTH D1 v1.5 / QL R194); CI run 46581646269 at 9fd52264 observed 24",
+        "pr": "#5643"
       },
       "fs.hash_objects": {
         "budget": 14,
@@ -299,16 +299,16 @@
         "pr": "#5345"
       },
       "fs.lstat_calls": {
-        "budget": 3270,
-        "measured": 3114,
-        "reason": "baseline: tree-10, offline mirror, rtt 0; CI run 45409372587 at baa516b6 (main 784c9dae + #5340)",
-        "pr": "#5345"
+        "budget": 3277,
+        "measured": 3121,
+        "reason": "3270 -> 3277: the checkout cache confirms each lookup's shard directory is its own path under the cache root (one realpath per lookup); CI run 46590297949 at #5622 b7f9b9ff observed 3277",
+        "pr": "#5622"
       },
       "fs.realpath_calls": {
-        "budget": 222,
-        "measured": 211,
-        "reason": "243 -> 222: #5372/#5385/#5368 (train 1124l) and #5382 cut realpath calls; earlier #5367/#5380; night train cimq/train-night 5c782a24, max of Lifecycle Full Suite runs 45544430254 and 45544451817",
-        "pr": "#5421"
+        "budget": 223,
+        "measured": 212,
+        "reason": "222 -> 223: the checkout cache confirms each lookup's shard directory is its own path under the cache root (one realpath per lookup); CI run 46590297949 at #5622 b7f9b9ff observed 223",
+        "pr": "#5622"
       },
       "fs.stat_calls": {
         "budget": 6676,
@@ -511,6 +511,180 @@
         "measured": 10,
         "reason": "authenticated install fetches and lists in process (A'): CI runs 45446195288 shard 3 and 45446195827 shard 2 at f619cfc4",
         "pr": "#5353"
+      }
+    },
+    "install-50-skills": {
+      "fs.files_written": {
+        "budget": 440,
+        "measured": 419,
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs (first run writes bytecode)",
+        "pr": "#5704"
+      },
+      "fs.hash_objects": {
+        "budget": 449,
+        "measured": 427,
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
+        "pr": "#5704"
+      },
+      "fs.hashed_bytes": {
+        "budget": 228577,
+        "measured": 217692,
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
+        "pr": "#5704"
+      },
+      "fs.lockfile_reads": {
+        "budget": 9,
+        "measured": 8,
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
+        "pr": "#5704"
+      },
+      "fs.lstat_calls": {
+        "budget": 4752,
+        "measured": 4525,
+        "reason": "QL R198 bar: v0.39.2 7c7f7993 x 1.05 (50 skills, one local package); CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs; main 4126a471 measured 4527",
+        "pr": "#5704"
+      },
+      "fs.realpath_calls": {
+        "budget": 446,
+        "measured": 424,
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
+        "pr": "#5704"
+      },
+      "fs.stat_calls": {
+        "budget": 8634,
+        "measured": 8222,
+        "reason": "QL R198 bar: v0.39.2 7c7f7993 x 1.05 (50 skills, one local package); CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs; main 4126a471 measured 8380",
+        "pr": "#5704"
+      },
+      "git.remote": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
+        "pr": "#5704"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
+        "pr": "#5704"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
+        "pr": "#5704"
+      }
+    },
+    "install-g-50-skills": {
+      "fs.files_written": {
+        "budget": 181,
+        "measured": 172,
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs (first run writes bytecode)",
+        "pr": "#5704"
+      },
+      "fs.hash_objects": {
+        "budget": 448,
+        "measured": 426,
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
+        "pr": "#5704"
+      },
+      "fs.hashed_bytes": {
+        "budget": 225143,
+        "measured": 214421,
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
+        "pr": "#5704"
+      },
+      "fs.lockfile_reads": {
+        "budget": 8,
+        "measured": 7,
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
+        "pr": "#5704"
+      },
+      "fs.lstat_calls": {
+        "budget": 5467,
+        "measured": 5206,
+        "reason": "QL R198 bar: v0.39.2 7c7f7993 x 1.05 (50 skills, one local package); CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs; main 4126a471 measured 5208",
+        "pr": "#5704"
+      },
+      "fs.realpath_calls": {
+        "budget": 508,
+        "measured": 483,
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
+        "pr": "#5704"
+      },
+      "fs.stat_calls": {
+        "budget": 9122,
+        "measured": 8687,
+        "reason": "QL R198 bar: v0.39.2 7c7f7993 x 1.05 (50 skills, one local package); CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs; main 4126a471 measured 8845",
+        "pr": "#5704"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
+        "pr": "#5704"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
+        "pr": "#5704"
+      }
+    },
+    "install-g-50-skills-linked": {
+      "fs.files_written": {
+        "budget": 284,
+        "measured": 270,
+        "reason": "baseline: 50 skills, one local package, install -g with ~/.claude a link the user owns to ~/dotfiles/claude; #5598 head 364e58ec, CI probe run 46600867021, max of 2 runs",
+        "pr": "#5598"
+      },
+      "fs.hash_objects": {
+        "budget": 447,
+        "measured": 425,
+        "reason": "baseline: 50 skills, one local package, install -g with ~/.claude a link the user owns to ~/dotfiles/claude; #5598 head 364e58ec, CI probe run 46600867021, max of 2 runs",
+        "pr": "#5598"
+      },
+      "fs.hashed_bytes": {
+        "budget": 234524,
+        "measured": 223356,
+        "reason": "baseline: 50 skills, one local package, install -g with ~/.claude a link the user owns to ~/dotfiles/claude; #5598 head 364e58ec, CI probe run 46600867021, max of 2 runs",
+        "pr": "#5598"
+      },
+      "fs.lockfile_reads": {
+        "budget": 8,
+        "measured": 7,
+        "reason": "baseline: 50 skills, one local package, install -g with ~/.claude a link the user owns to ~/dotfiles/claude; #5598 head 364e58ec, CI probe run 46600867021, max of 2 runs",
+        "pr": "#5598"
+      },
+      "fs.lstat_calls": {
+        "budget": 3944,
+        "measured": 3756,
+        "reason": "R-REG-203 bar against v0.39.2 7c7f7993, which refused a linked ~/.claude: its plain -g lstat is 5350 and this row is 0.70x of it, plus 5%; 50 skills, one local package, install -g with ~/.claude a link the user owns to ~/dotfiles/claude; #5598 head 364e58ec, CI probe run 46600867021, max of 2 runs",
+        "pr": "#5598"
+      },
+      "fs.realpath_calls": {
+        "budget": 220,
+        "measured": 209,
+        "reason": "baseline: 50 skills, one local package, install -g with ~/.claude a link the user owns to ~/dotfiles/claude; #5598 head 364e58ec, CI probe run 46600867021, max of 2 runs",
+        "pr": "#5598"
+      },
+      "fs.stat_calls": {
+        "budget": 9122,
+        "measured": 8687,
+        "reason": "QL R198 bar: v0.39.2 7c7f7993 plain -g stat (8687) x 1.05; the linked journey measured 8874 at #5598 364e58ec (CI probe run 46600867021, max of 2 runs)",
+        "pr": "#5598"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: 50 skills, one local package, install -g with ~/.claude a link the user owns to ~/dotfiles/claude; #5598 head 364e58ec, CI probe run 46600867021, max of 2 runs",
+        "pr": "#5598"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: 50 skills, one local package, install -g with ~/.claude a link the user owns to ~/dotfiles/claude; #5598 head 364e58ec, CI probe run 46600867021, max of 2 runs",
+        "pr": "#5598"
       }
     }
   }

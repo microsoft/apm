@@ -173,6 +173,10 @@ resolves it and anchored on the installed plugin root (for example
 source install once the bundle's exact `name#version@sha256:<digest>` key is
 approved in `executables.allow`; otherwise they are skipped with one warning.
 APM orders its own hook entries by source; do not rely on cross-package order; your own entries never move.
+Every entry under a hook event must be an object; a bare-string entry is skipped on every target with
+one warning. In a hook-only package (no `apm.yml`) a bare-string entry instead fails the install with
+`Invalid hook descriptor <file>`. Claude Code gets only events its hooks reference documents; an unknown event such as
+`PreToolUseX` is skipped for Claude Code with one warning, and a malformed event name fails the install.
 A reinstall whose hooks, MCP or LSP servers are unapproved, denied, or no
 longer shipped removes the ones the bundle registered earlier.
 Packing never executes scripts or translates hook semantics between hosts.
@@ -288,6 +292,18 @@ See the
 for supported mappings and limitations. Test execution in each harness;
 configuration compatibility does not guarantee equivalent behavior.
 
+For Antigravity, APM translates `PreToolUse`/`PostToolUse` matchers to the
+[documented tool names](https://antigravity.google/docs/hooks) (`Bash` ->
+`run_command`, `Write` -> `write_to_file`, `Edit` ->
+`replace_file_content|multi_replace_file_content`; full map in the targets
+matrix). Antigravity tool names, the documented `browser_.*` pattern, `*`,
+`.*` and an empty matcher pass through. An entry whose matcher has no
+documented Antigravity tool (such as `NotebookEdit` or `run_.*`) is left out of
+`.agents/hooks.json` with one warning; other entries and targets still deploy.
+Cursor still refuses matchers it cannot preserve. Project-scope commands
+are written relative to `.agents/` (`./hooks/<pkg>/...`), the folder holding
+`.agents/hooks.json`.
+
 <!-- Keep this table synchronized with docs/src/content/docs/producer/author-primitives/hooks-and-commands.md. -->
 
 ### Session lifecycle event aliases
@@ -327,6 +343,22 @@ unresolved plugin-root token, follow the package-specific repair: balance the
 quotes, add a relative path, or keep the path inside the package. Then run
 `apm install` again.
 
+A hook entry whose script resolves outside the package (`../`, a link out, or
+an absolute, drive-letter or `~/` script, in any `&&`, `||`, `;`, `|` or newline
+segment) is not deployed to any target; install warns and deploys the
+package's other entries. Interpreter operands (`python3 /opt/x.py`, also
+behind `env`, `sudo`, `timeout` or `uv run`) and script files run directly
+(`/opt/x.sh`) count; `/usr/bin/env`, data arguments and redirections do not.
+Entries APM cannot verify are refused too: `$(...)`, backticks,
+here-documents, `eval`, `source`, escaped or unbalanced quotes, subshells,
+background jobs, `env -S`, `ruby -e`/`perl -e` and unknown wrapper options.
+`npx`, `bunx`, `pnpm dlx` and `yarn dlx` running a registry package deploy; a
+path they run is checked like any script path.
+Name hook scripts without `$` or backticks: Claude rejects such a path;
+Copilot, Cursor, Gemini and Windsurf render it single-quoted after an
+interpreter (`bash '<path>'`); Codex, Kiro, Antigravity, user scope and a script
+run directly as the program skip the entry with a warning.
+
 Root hook JSON descriptors, symlinks, and `.apm-pin` markers are not
 deployed. JavaScript and TypeScript hook bundles get a minimal
 `package.json` sidecar with the source package's Node `type` (defaulting
@@ -342,8 +374,9 @@ extension for ES module scripts targeting Copilot or VS Code.
 
 `apm install` (project-scope, no `-g`) keeps hook `command` paths
 **repo-relative** in checked-in configs (`<repo>/.claude/settings.json`,
-`<repo>/.codex/hooks.json`, and equivalents for Cursor / Gemini / Antigravity /
-Windsurf / Kiro). Native hook files contain only upstream schema fields; each
+`<repo>/.codex/hooks.json`, and equivalents for Cursor / Gemini /
+Windsurf / Kiro; Antigravity commands are relative to `.agents/`, where
+Antigravity runs them). Native hook files contain only upstream schema fields; each
 merged target keeps APM reconciliation ownership in a sibling `apm-hooks.json`
 sidecar, so clones, contributors, and CI runners do not see the installer's
 machine-local absolute prefix. `apm install -g` (user-scope, e.g.
@@ -505,8 +538,8 @@ mixed `**` plus scoped patterns keep `globs:`, and an absent, empty, or null
 `applyTo` emits neither key. Descriptions keep printable non-ASCII text readable
 and are quoted when needed to preserve their value. For Antigravity, APM
 emits `trigger: glob` plus one double-quoted comma-joined string
-(`globs: "**/src/**, **/api/**"`); an instruction without `applyTo` gets
-`trigger: always_on`.
+(`globs: "**/src/**, **/api/**"`); an instruction without `applyTo`, or whose
+`applyTo` is exactly one universal `**` or `**/*`, gets `trigger: always_on`.
 
 With `--global`, Cursor rules deploy to `~/.cursor/rules/<name>.mdc`, which
 local Cursor 2.1+ clients include in context. `apm uninstall -g` removes only

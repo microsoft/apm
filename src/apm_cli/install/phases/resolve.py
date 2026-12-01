@@ -30,9 +30,11 @@ from apm_cli.install.source_helpers import (
     with_preserved_install_hint,
 )
 from apm_cli.install.transaction import resolution_for_context
+from apm_cli.marketplace.subdir_migration import note_stale_roots
 from apm_cli.models.apm_package import GitReferenceType, ResolvedReference
 from apm_cli.models.dependency import materialization as _materialization
 from apm_cli.models.dependency.replacement import project_manifest_dependencies
+from apm_cli.utils import console
 from apm_cli.utils.short_sha import format_short_sha
 
 if TYPE_CHECKING:
@@ -373,7 +375,8 @@ def _build_dependency_graph(ctx: InstallContext, resolver):
     ctx.dependency_graph = dependency_graph
     _attach_resolver_marketplace_provenance(ctx, resolver)
     for warning in dependency_graph.dependency_tree.resolution_warnings if ctx.logger else ():
-        ctx.logger.warning(warning)
+        if warning not in console.EMITTED:  # named-install validation may have shown it
+            ctx.logger.warning(warning)
     return dependency_graph
 
 
@@ -460,9 +463,6 @@ def _resolve_dependencies(
         detect_ref_change,
         should_force_ref_recheck,
     )
-
-    verbose = ctx.verbose  # noqa: F841
-
     from apm_cli.install.phases.policy_gate import _prefetch_policy_refusal
 
     refuse_before_fetch = _prefetch_policy_refusal(ctx)
@@ -952,6 +952,7 @@ def _record_partial_subtree_reconciliation(ctx: InstallContext) -> None:
         ctx.all_apm_deps,
         ctx.existing_lockfile,
         None if ctx.callback_failures else ctx.update_plan_complete_dep_keys,
+        retired=getattr(ctx, "retired_dep_keys", ()),  # roots `apm update` migrated
     )
     ctx.partial_dropped_dep_keys = dropped
     ctx.partial_rescued_dep_keys = rescued
@@ -959,9 +960,7 @@ def _record_partial_subtree_reconciliation(ctx: InstallContext) -> None:
 
 def _compute_intended_dep_keys(ctx: InstallContext) -> None:
     """Populate ``ctx.intended_dep_keys`` (manifest-intent set for orphan cleanup)."""
-    # ------------------------------------------------------------------
     # 8. Orphan detection: intended_dep_keys
-    # ------------------------------------------------------------------
     ctx.intended_dep_keys = builtins.set(d.get_unique_key() for d in ctx.deps_to_install)
 
 
@@ -972,6 +971,9 @@ def run(ctx: InstallContext) -> None:
     :class:`~apm_cli.install.context.InstallContext` is populated.
     """
     _load_lockfile(ctx)
+    from apm_cli.install.service import InstallService
+
+    note_stale_roots(ctx, frozen_disposition=InstallService.frozen_disposition(ctx))  # #5669
     if ctx.only_packages and ctx.existing_lockfile is not None:
         from apm_cli.install.plan import lockfile_satisfies_replacements
 

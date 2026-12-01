@@ -56,6 +56,7 @@ def surviving_package_keys(
             reachability=ReachabilityProbe(
                 manifest_root, apm_modules_dir, tuple(direct), tuple(dev)
             ),
+            retired_roots=(),
             deployment_claims=None,
         )
     except Exception:

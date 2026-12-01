@@ -2,22 +2,18 @@
 
 import builtins
 import contextlib
-import json
 import shlex
 from dataclasses import dataclass
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from apm_cli.core.remediation import (
     INTEGRATED_FILES_STALE,
     LOCAL_DEPENDENCY_UNMAPPED,
-    LOCAL_DEPENDENCY_UNRESOLVED,
     LOCKFILE_RECORDS_INCONSISTENT,
     MARKETPLACE_REF_UNRESOLVED,
-    MCP_DEPENDENCY_DECLARED,
     REGISTRY_CANONICAL_UNRECORDED,
-    kept_note,
 )
 
 from ...bundle.local_bundle import looks_like_local_bundle
@@ -25,7 +21,6 @@ from ...constants import APM_MODULES_DIR
 from ...core.command_logger import CommandLogger
 from ...deps.lockfile import LockFile
 from ...install.orphans import OrphanOperation, ReachabilityProbe, decide_orphan_removal
-from ...integration.mcp_config_view import BUNDLE_MCP_OWNER_PREFIX
 from ...integration.mcp_integrator import MCPIntegrator
 from ...models.apm_package import DependencyReference
 from ...models.dependency.selection import (
@@ -42,6 +37,7 @@ from ...native_plugins.scopes import native_harnesses, native_source_current
 from ...utils.path_security import PathTraversalError, ensure_path_within, safe_rmtree
 from ...utils.paths import portable_relpath
 from ...utils.realpath_win import release_held
+from .hook_keeps import _hook_keeps_before_cleanup, _warn_emptied_hook_files_kept
 from .local_survivors import (
     _reintegration_error_detail,
     _surviving_local_refs_at_install_path,
@@ -51,16 +47,22 @@ from .local_survivors import (
 if TYPE_CHECKING:
     from ...core.deployment_ledger import DeploymentMaterializationSession
     from ...integration.cleanup import DeploymentEvidence
-
-
-class MCPUninstallCleanupError(RuntimeError):
-    """Aggregate target-specific MCP cleanup failures."""
-
-    def __init__(self, failures: list[tuple[str, Exception]]) -> None:
-        self.failures = tuple(failures)
-        noun = "target" if len(failures) == 1 else "targets"
-        details = "; ".join(f"{runtime}: {error}" for runtime, error in failures)
-        super().__init__(f"MCP cleanup failed for {len(failures)} {noun}: {details}")
+from apm_cli.commands.uninstall.engine_support import (
+    InstalledLockSelection,
+    LocalSurvivorRefreshError,
+    MCPUninstallCleanupError,
+    _count_noun,
+    _DiscardSelectionLogger,
+    _is_host_local_spelling,
+    _LocalRefreshLogger,
+    _mcp_server_hint,
+    _progress_once,
+    _SurvivorRebuildLogger,
+    _warn_reachability_incomplete,
+)
+from apm_cli.commands.uninstall.engine_support import (
+    _is_private_local_identity as _is_private_local_identity,
+)
 
 
 def _is_marketplace_ref(package: str) -> bool:
@@ -175,16 +177,6 @@ def _removed_lock_key(dep_entry: object, lockfile: LockFile | None) -> str:
         return target if isinstance(target, str) else str(target)
 
 
-def _count_noun(count: int, singular: str, plural: str | None = None) -> str:
-    """Return ``count`` with a correctly pluralized noun (``1 file``, ``2 files``)."""
-    return f"{count} {singular if count == 1 else (plural or singular + 's')}"
-
-
-def _is_host_local_spelling(local_path: str) -> bool:
-    """Return whether a declared local path names a machine-specific location."""
-    return local_path.startswith(("/", "\\", "~")) or bool(PureWindowsPath(local_path).drive)
-
-
 def _dependency_lifecycle_label(dep_entry: object) -> str:
     """Return the portable package name passed to uninstall lifecycle scripts."""
     try:
@@ -194,18 +186,6 @@ def _dependency_lifecycle_label(dep_entry: object) -> str:
     if dependency.is_local:
         return dependency.repo_url
     return dependency.get_identity()
-
-
-def _progress_once(logger, printed: set[str], message: str, **kwargs) -> None:
-    """Print a removal line once per run (#4331).
-
-    Two declarations of one package share a public label, so their removal
-    lines are identical; each distinct line prints once.
-    """
-    if message in printed:
-        return
-    printed.add(message)
-    logger.progress(message, **kwargs)
 
 
 def _dependency_public_label(dep_entry: object) -> str:
@@ -223,32 +203,6 @@ def _dependency_public_label(dep_entry: object) -> str:
     if local_path and not _is_host_local_spelling(local_path):
         return local_path
     return _dependency_lifecycle_label(dep_entry)
-
-
-def _is_private_local_identity(value: str) -> bool:
-    """Return whether a diagnostic identity can expose a declared local path."""
-    return value.startswith(("local:", "_local/")) or DependencyReference.is_local_path(value)
-
-
-class _LocalRefreshLogger:
-    """Redact declared source paths from local re-materialization failures."""
-
-    def __init__(self, logger: CommandLogger, package_label: str) -> None:
-        self._logger = logger
-        self._package_label = package_label
-        self.failed = False
-
-    def error(self, _message: str) -> None:
-        """Report a safe, actionable local refresh failure."""
-        self.failed = True
-        self._logger.error(
-            f"Failed to refresh {self._package_label} from its declared local path. "
-            f"{LOCAL_DEPENDENCY_UNRESOLVED.sentence()}"
-        )
-
-
-class LocalSurvivorRefreshError(RuntimeError):
-    """Raised when a shared local install slot cannot preserve its survivors."""
 
 
 @dataclass(frozen=True)
@@ -416,29 +370,6 @@ def _activate_staged_local_refresh(
         safe_rmtree(backup_path, apm_modules_dir)
 
 
-def _warn_reachability_incomplete(reachability, logger):
-    """Emit exactly one bounded warning when reachability could not be verified.
-
-    Fires at most once per ``_uninstall_orphan_decision`` call regardless of
-    how many manifests were unverifiable during the walk -- the per-node
-    detail is confined to ``--verbose`` so the always-shown message stays
-    a single, bounded line.
-    """
-    logger.warning(
-        f"Skipped transitive dependency cleanup -- {len(reachability.unverifiable)} "
-        "package manifest(s) could not be verified. Keeping all transitive "
-        "dependencies as a precaution."
-    )
-    if not logger.verbose:
-        logger.info("Run with --verbose to see which manifest(s) failed.")
-    logger.info("Fix or restore the affected manifest(s), then re-run to complete cleanup.")
-    for pkg_id, reason in reachability.unverifiable:
-        if _is_private_local_identity(pkg_id):
-            logger.verbose_detail("    local dependency: package manifest could not be verified")
-        else:
-            logger.verbose_detail(f"    {pkg_id}: {reason}")
-
-
 def _uninstall_orphan_decision(
     lockfile,
     packages_to_remove,
@@ -472,6 +403,7 @@ def _uninstall_orphan_decision(
             direct_refs=tuple(direct_refs),
             dev_refs=tuple(dev_refs),
         ),
+        retired_roots=(),
         deployment_claims=None,
     )
     if not decision.reachability_complete and warn_on_incomplete:
@@ -654,32 +586,6 @@ def _resolve_marketplace_packages(
     return resolved
 
 
-def _mcp_server_hint(name: str, lockfile: "LockFile | None") -> str | None:
-    """Route an MCP server name to the command that removes it (#3994).
-
-    ``apm uninstall`` selects packages; an MCP server leaves with its
-    declaration: the root manifest, the package that brings it in, or the
-    local bundle that installed it.
-    """
-    if lockfile is None or name not in lockfile.mcp_servers:
-        return None
-    owner = lockfile.mcp_config_provenance.get(name)
-    if isinstance(owner, str) and owner.startswith(BUNDLE_MCP_OWNER_PREFIX):
-        return (
-            f"'{name}' is an MCP server from a local bundle; "
-            "'apm uninstall' cannot remove local-bundle content yet (tracked in #3887)."
-        )
-    if isinstance(owner, str) and owner:
-        return (
-            f"'{name}' is an MCP server brought in by package '{owner}'. "
-            "Uninstall that package to remove it."
-        )
-    return (
-        f"'{name}' is an MCP server, not a package. "
-        f"{MCP_DEPENDENCY_DECLARED.bind(name=name).sentence()}"
-    )
-
-
 def _validate_uninstall_packages(
     packages: list[str],
     current_deps: list,
@@ -847,24 +753,6 @@ def _validate_uninstall_packages(
     return packages_to_remove, packages_not_found
 
 
-class _DiscardSelectionLogger:
-    """Drop uninstall-worded selection diagnostics; read-only callers word their own."""
-
-    verbose = False
-
-    def error(self, *_args, **_kwargs) -> None:
-        return None
-
-    def warning(self, *_args, **_kwargs) -> None:
-        return None
-
-    def progress(self, *_args, **_kwargs) -> None:
-        return None
-
-    def verbose_detail(self, *_args, **_kwargs) -> None:
-        return None
-
-
 def manifest_dependency_entries(manifest: object) -> list:
     """Return every ``dependencies.apm`` then ``devDependencies.apm`` entry of *manifest*.
 
@@ -880,20 +768,6 @@ def manifest_dependency_entries(manifest: object) -> list:
         if isinstance(apm_entries, list):
             entries.extend(apm_entries)
     return entries
-
-
-@dataclass(frozen=True)
-class InstalledLockSelection:
-    """The lock row a read-only identifier selects.
-
-    ``installed_via`` names the marketplace the row was installed from when a
-    ``plugin@marketplace`` identifier matched it through uninstall's
-    provenance-mismatch fallback, so the caller can say so instead of
-    auditing a different marketplace's plugin silently.
-    """
-
-    key: str
-    installed_via: str | None = None
 
 
 def select_installed_lock_key(
@@ -933,6 +807,39 @@ def select_installed_lock_key(
             return InstalledLockSelection(key=key, installed_via=via)
         return InstalledLockSelection(key=key)
     return None
+
+
+def retire_dropped_approvals(data, dropped, removed, surviving, logger, lockfile=None) -> None:
+    """Remove each uninstalled package's own ``executables.allow`` keys, named once (#5694).
+
+    The caller writes *data* to apm.yml once, with the dependency removal; the
+    ``executables`` block itself stays, so the gate stays on.
+    """
+    from ...security.trust import retire_approvals, uninstall_approval_keys
+
+    lock_keys = _lock_keys(removed, lockfile)
+    keys = uninstall_approval_keys(data, dropped, removed, surviving, lockfile, lock_keys)
+    retire_approvals(data, keys)
+    for key in keys:
+        logger.progress(f"Removed approval for {key} from executables.allow")
+
+
+def _lock_keys(removed, lockfile) -> set:
+    return {_removed_lock_key(p, lockfile) for p in removed} if lockfile else set()
+
+
+def _preview_retired_approvals(apm_yml_path, packages_to_remove, logger, lockfile) -> None:
+    """Name each approval the real uninstall would remove (#5694); write nothing."""
+    from ...security.trust import planned_uninstall_approval_keys
+    from ...utils.yaml_io import load_yaml
+
+    try:
+        data = (load_yaml(apm_yml_path) if apm_yml_path else None) or {}
+    except Exception:
+        return
+    lock_keys = _lock_keys(packages_to_remove, lockfile)
+    for key in planned_uninstall_approval_keys(data, packages_to_remove, lockfile, lock_keys):
+        logger.progress(f"  - approval for {key} from executables.allow")
 
 
 def _dry_run_uninstall(
@@ -1000,6 +907,7 @@ def _dry_run_uninstall(
             for orphan_key in sorted(actual_orphans):
                 logger.progress(f"    - {orphan_key}")
 
+    _preview_retired_approvals(apm_yml_path, packages_to_remove, logger, lockfile)
     logger.success("Dry run complete - no changes made")
 
 
@@ -1322,22 +1230,14 @@ def _native_hook_state_exists(project_root: Path, targets: list[object]) -> bool
     return False
 
 
-class _SurvivorRebuildLogger:
-    """Logger for the survivor rebuild after an uninstall (#4160, #4219).
+def _keep_former_twin_scripts(buckets, project_root, targets, logger) -> None:
+    """A user twin keeps its script: drop it from the hook bucket, named once (R189c)."""
+    if buckets and buckets.get("hooks"):
+        from ...integration.hook_merge_keeps import name_former_twins
 
-    Survivors are redeployed from their recorded selection, so their
-    per-primitive integration lines carry no news and no package header:
-    they are dropped. Warnings and errors pass through unchanged.
-    """
-
-    def __init__(self, logger: CommandLogger) -> None:
-        self._logger = logger
-
-    def tree_item(self, _message: str) -> None:
-        return None
-
-    def __getattr__(self, name: str):
-        return getattr(self._logger, name)
+        buckets["hooks"] -= name_former_twins(
+            project_root, targets, buckets["hooks"], logger.warning
+        )
 
 
 def _sync_integrations_after_uninstall(
@@ -1375,6 +1275,7 @@ def _sync_integrations_after_uninstall(
         integrate_package_primitives,
     )
     from ...install.target_filter import resolve_effective_package_targets
+    from ...integration._hook_dropped_targets import retire_removed_on_dropped_targets
     from ...integration.base_integrator import BaseIntegrator
     from ...integration.dispatch import get_dispatch_table
     from ...integration.hook_reintegration import preflight_survivor_hooks
@@ -1619,6 +1520,9 @@ def _sync_integrations_after_uninstall(
     # Phase 2 rebuild loop below iterates -- so a harness dropped from
     # this project's `targets:` list is never wiped for packages that
     # remain declared and installed (#2250).
+    shared_kept = _hook_keeps_before_cleanup(
+        project_root, lockfile, _resolved_targets, _buckets, logger, user_scope=user_scope
+    )
     result = _integrators["hooks"].sync_integration(
         apm_package,
         project_root,
@@ -1627,7 +1531,14 @@ def _sync_integrations_after_uninstall(
         targets=_resolved_targets,
         evidence=evidence,
     )
+    result.setdefault("kept_notices", []).extend(shared_kept)
+    result = retire_removed_on_dropped_targets(  # a target dropped from targets: (R149)
+        result, project_root, lockfile, _resolved_targets, user_scope=user_scope, logger=logger
+    )
     counts["hooks"] = result.get("files_removed", 0)
+    for refusal in result.get("refusals", []):
+        # An unparseable user config is kept byte-for-byte; the uninstall fails (#5596).
+        logger.error(refusal)
     unsafe_hook_paths = result.get("unsafe_paths", [])
     if unsafe_hook_paths:
         noun = "path" if len(unsafe_hook_paths) == 1 else "paths"
@@ -1648,7 +1559,16 @@ def _sync_integrations_after_uninstall(
                 display_path = path.as_posix()
         else:
             display_path = path.as_posix()
-        logger.warning(f"Preserved managed hook path: {display_path}")
+        from apm_cli.core.remediation import KEPT_HOOK_PATH_NEXT_STEP, kept_note
+        from apm_cli.integration.hook_ownership import named_link
+
+        logger.warning(  # one kept-note owner, with its next step (R143, class 3)
+            kept_note(
+                f"managed hook path {named_link(path, display_path)}",
+                "APM could not clean its hook entries, so it left the file as it was",
+                KEPT_HOOK_PATH_NEXT_STEP,
+            )
+        )
 
     # Phase 2: Re-integrate from remaining installed packages.
     #
@@ -1727,23 +1647,6 @@ def _sync_integrations_after_uninstall(
         materialization_session=materialization_session,
         package_failures=reintegration_diagnostics.failed_package_count,
     )
-
-
-def _warn_emptied_hook_files_kept(logger, kept_paths) -> None:
-    """Name each emptied hook file kept without deletion evidence and still hook-free (#4962)."""
-    for kept_path in sorted(kept_paths):
-        try:
-            data = json.loads(Path(kept_path).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(data, dict) and not data.get("hooks"):
-            logger.warning(
-                kept_note(
-                    kept_path,
-                    "it holds no hooks, but APM cannot show it created this file",
-                    "Delete it manually if it is no longer needed.",
-                )
-            )
 
 
 def _restage_changed_local_survivors(
@@ -1930,49 +1833,22 @@ def _cleanup_stale_mcp(
     logger=None,
 ):
     """Remove MCP servers that are no longer needed after uninstall."""
-    managed_servers = set(old_mcp_servers or ())
-    target_ownership = {}
-    if lockfile is not None:
-        managed_servers.update(getattr(lockfile, "mcp_servers", ()) or ())
-        target_ownership = getattr(lockfile, "mcp_target_servers", {}) or {}
-        if isinstance(target_ownership, dict):
-            for servers in target_ownership.values():
-                managed_servers.update(servers or ())
-        else:
-            target_ownership = {}
-    if not managed_servers:
-        return
-    from apm_cli.install.exec_gate import gate_retirements
-    from apm_cli.integration.mcp_config_view import CurrentMcpConfigView
-    from apm_cli.security.trust import McpAdmission
-
-    from .mcp_survivors import surviving_package_keys
+    from .mcp_plan import stale_mcp_plan
 
     apm_modules_path = modules_dir if modules_dir is not None else Path.cwd() / APM_MODULES_DIR
-    deploy_root = Path(project_root) if project_root is not None else Path.cwd()
-    # A survivor the current gates no longer allow loses its servers, as on
-    # install (#4446): install's own MCP admission parks a denied, revoked or
-    # changed server, and a dependency the org policy denies keeps none.
-    retirements = gate_retirements(
-        lockfile, apm_modules_path, apm_package, deploy_root, user_scope=user_scope
-    )
-    denied = retirements.denied_packages if retirements is not None else {}
-    view = CurrentMcpConfigView.derive(
+    plan = stale_mcp_plan(
         apm_package,
         lockfile,
-        apm_modules_path,
-        admission=McpAdmission.for_project(deploy_root, user_scope=user_scope),
+        old_mcp_servers,
+        modules_dir=apm_modules_path,
+        deploy_root=Path(project_root) if project_root is not None else Path.cwd(),
+        user_scope=user_scope,
         logger=logger,
-        active_package_keys=surviving_package_keys(
-            lockfile, apm_package, apm_modules_path, denied, logger
-        ),
     )
-    # Uninstall never admits a server: only previously managed servers survive.
-    # Local-bundle servers stay with their bundle, not the uninstalled package.
-    new_mcp_servers = (
-        MCPIntegrator.get_server_names(view.dependencies) | view.bundle_owned
-    ) & managed_servers
-    stale_servers = managed_servers - new_mcp_servers
+    if plan is None:
+        return
+    managed_servers, view = set(plan.managed), plan.view
+    new_mcp_servers, stale_servers = set(plan.kept), set(plan.stale)
     from ...install.mcp.ownership import resolve_mcp_target_servers
 
     target_servers = resolve_mcp_target_servers(

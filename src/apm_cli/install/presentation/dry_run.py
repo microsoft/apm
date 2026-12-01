@@ -103,7 +103,9 @@ def render_and_exit(
     except Exception:
         _dryrun_lock = None
     if _dryrun_lock and plan.should_install_apm and not plan.dependency_preview_errors:
-        _orphan_preview = _preview_orphan_files(_dryrun_lock, plan, logger)
+        _orphan_preview = _preview_orphan_files(_dryrun_lock, plan, logger, project_root)
+        _predicted_keeps = _kept_orphans(_dryrun_lock, _orphan_preview, apm_dir, project_root)
+        _orphan_preview -= set(_predicted_keeps)
         if _orphan_preview:
             logger.progress(
                 f"Files that would be removed (packages no longer in apm.yml): "
@@ -113,6 +115,9 @@ def render_and_exit(
                 logger.progress(f"  - {_orphan}")
             if len(_orphan_preview) > 10:
                 logger.progress(f"  ... and {len(_orphan_preview) - 10} more")
+        _name_predicted_keeps(logger, _predicted_keeps)
+    if _dryrun_lock:
+        _name_predicted_shared_keeps(logger, _dryrun_lock, plan, apm_dir, project_root)
 
     if _dryrun_lock and plan.should_install_apm:
         from apm_cli.install.frozen_retirement import preview_executable_retirements
@@ -165,14 +170,20 @@ def render_and_exit(
         )
 
 
-def _preview_orphan_files(lockfile: LockFile, plan: ProspectiveInstallPlan, logger) -> set[str]:
+def _preview_orphan_files(
+    lockfile: LockFile, plan: ProspectiveInstallPlan, logger, project_root: Path | None = None
+) -> set[str]:
     """Return the deployed files the real install's orphan decision would remove.
 
     The same owner decision the real install acts on, with the retained
     packages' recorded claims standing in for fresh integration output. A
     targeted install never retires unrelated packages, so it previews none.
+    A script a kept hook entry still runs stays, as the real retirement keeps it.
     """
+    from pathlib import Path
+
     from apm_cli.install.orphans import DeploymentClaims, OrphanOperation, decide_orphan_removal
+    from apm_cli.install.phases.cleanup import preview_held_scripts
 
     if plan.only_packages:
         return set()
@@ -185,8 +196,74 @@ def _preview_orphan_files(lockfile: LockFile, plan: ProspectiveInstallPlan, logg
         intended=plan.intended_dependency_keys,
         materialized=None,
         reachability=None,
+        retired_roots=(),
         deployment_claims=DeploymentClaims(live_files=None, retained={}),
     )
     for path in sorted({path for files in decision.claimed_files.values() for path in files}):
         logger.verbose_detail(kept_note(path, "still deployed by a remaining package"))
-    return {path for files in decision.removed_files.values() for path in files}
+    removed = {path for files in decision.removed_files.values() for path in files}
+    root = project_root if project_root is not None else Path.home()
+    held = preview_held_scripts(lockfile, decision.removed_files, root, project_root is None)
+    return removed - held
+
+
+def _kept_orphans(
+    lockfile: LockFile, orphans: set[str], apm_dir: Path, project_root: Path | None
+) -> dict[str, str]:
+    """The *orphans* the real install's cleanup would keep, with its verdict (R132c).
+
+    The cleanup owner decides, read-only; its own evidence notes are not shown.
+    """
+    from pathlib import Path
+
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.integration.cleanup_verdict import predicted_keeps
+    from apm_cli.utils.diagnostics import DiagnosticCollector
+
+    return predicted_keeps(
+        lockfile,
+        orphans,
+        project_root if project_root is not None else Path.home(),
+        get_lockfile_path(apm_dir).parent,
+        user_scope=project_root is None,
+        diagnostics=DiagnosticCollector(),
+    )
+
+
+def _name_predicted_keeps(logger, kept: dict[str, str]) -> None:
+    """Name each predicted keep once, in the real run's words with "Would keep"; exit stays 0."""
+    from apm_cli.integration.cleanup_verdict import kept_file_line
+
+    for path, verdict in sorted(kept.items()):
+        logger.warning(kept_file_line(path, verdict, predicted=True))
+
+
+def _name_predicted_shared_keeps(logger, lockfile, plan, apm_dir, project_root) -> None:
+    """Predict the real run's entry-level keep in a config both scopes use (R143a)."""
+    from pathlib import Path
+
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.integration._hook_dropped_targets import shared_edited_entry_lines
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.integration.hook_shared_scope import _dependency_markers
+    from apm_cli.integration.targets import KNOWN_TARGETS, scoped_profile_or_none
+
+    if plan.only_packages:
+        return
+    user = project_root is None
+    modules = get_lockfile_path(apm_dir).parent / "apm_modules"
+    markers: set[str] = set()
+    for key, locked in lockfile.dependencies.items():
+        if key not in plan.intended_dependency_keys and locked.local_path != ".":
+            markers |= _dependency_markers(locked, modules)
+    targets = [
+        target
+        for name in _MERGE_HOOK_TARGETS
+        if name in KNOWN_TARGETS
+        if (target := scoped_profile_or_none(KNOWN_TARGETS[name], user_scope=user))
+    ]
+    root = Path.home() if user else project_root
+    for line in shared_edited_entry_lines(
+        root, None, targets, user_scope=user, markers=frozenset(markers), predicted=True
+    ):
+        logger.warning(line)

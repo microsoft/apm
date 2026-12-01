@@ -45,7 +45,7 @@ def integrate_local_bundle_hooks(
     *,
     targets: Any,
     slug: str,
-    hooks_approved: bool | None,
+    allow_executables: Any,
     approval_key: str | None,
     force: bool,
     dry_run: bool,
@@ -55,9 +55,11 @@ def integrate_local_bundle_hooks(
 ) -> BundleHookResult:
     """Register the bundle's plugin hooks for every hook-capable target.
 
-    *hooks_approved* is ``True`` when approved, ``False`` when pending
-    approval, and ``None`` when the user denied this exact bundle's hooks.
+    *allow_executables* is the trust map: it approves, leaves pending or
+    denies this exact bundle's hooks, and a reinstall shipping no hooks
+    retires earlier hooks it no longer admits as a revocation (#5667).
     """
+    hooks_approved = bundle_hooks_approval(allow_executables, approval_key)
     from .local_bundle_paths import bundle_pack_files, bundle_slug_validation_error
 
     result = BundleHookResult()
@@ -66,12 +68,26 @@ def integrate_local_bundle_hooks(
     retire = not dry_run and bundle_slug_validation_error(slug) is None
     if not hook_paths:
         if retire:
-            _retire_bundle_hooks(project_root, targets, slug, scope=scope, diagnostics=diagnostics)
+            _retire_bundle_hooks(
+                project_root,
+                targets,
+                slug,
+                scope=scope,
+                diagnostics=diagnostics,
+                logger=logger,
+                revoked=_withdrawn(project_root, targets, slug, scope, allow_executables),
+            )
         return result
     if not hooks_approved:
         result.skipped = len(hook_paths)
         retired = retire and _retire_bundle_hooks(
-            project_root, targets, slug, scope=scope, diagnostics=diagnostics
+            project_root,
+            targets,
+            slug,
+            scope=scope,
+            diagnostics=diagnostics,
+            logger=logger,
+            revoked=True,
         )
         from ..core.scope import InstallScope
         from ..security.executables import local_bundle_approval_hint
@@ -101,7 +117,15 @@ def integrate_local_bundle_hooks(
     if not verified_files:
         result.skipped = len(hook_paths)
         if retire:
-            _retire_bundle_hooks(project_root, targets, slug, scope=scope, diagnostics=diagnostics)
+            _retire_bundle_hooks(
+                project_root,
+                targets,
+                slug,
+                scope=scope,
+                diagnostics=diagnostics,
+                logger=logger,
+                revoked=True,
+            )
         _warn(
             f"Skipped {len(hook_paths)} bundle hook file(s) from {slug}: the bundle has "
             "no integrity manifest. Repack it with 'apm pack' to register its hooks.",
@@ -137,7 +161,7 @@ def integrate_local_bundle_hooks(
         return result
 
     from ..core.scope import InstallScope
-    from ..integration.hook_integrator import HookIntegrator
+    from ..integration.hook_integrator import _HOOK_EVENT_MAP, HookIntegrator
     from ..utils.content_hash import compute_file_hash
 
     user_scope = scope == InstallScope.USER
@@ -145,25 +169,44 @@ def integrate_local_bundle_hooks(
     with tempfile.TemporaryDirectory(prefix="apm-bundle-hooks-") as tmp:
         package_info = _bundle_hook_package(bundle_info, verified_files, Path(tmp) / slug, slug)
         package_info.local_bundle_approval = approval_key
+        integrator = HookIntegrator()
+        # Refuse hooks no target can render before retiring the installed ones (#5551).
+        integrator.select_deployable_hook_sources(
+            package_info.install_path, tuple(target.name for target in hook_targets)
+        ).require_deployable(package_info, _HOOK_EVENT_MAP)
         # Entries recorded under an earlier key are replaced, never kept beside.
+        from ..integration.hook_ownership import local_bundle_hook_source_marker
         from .local_bundle_hook_trust import retire_merged_bundle_entries
 
-        retire_merged_bundle_entries(project_root, targets, slug)
-        integrator = HookIntegrator()
-        for outcome in _integrate_hook_targets(
-            integrator,
-            hook_targets,
-            package_info,
-            project_root,
-            slug,
-            approval_key,
-            user_scope,
-            force=force,
-            managed_files=managed_files,
-            diagnostics=diagnostics,
-            scope=scope,
+        keep = _refused_claude_events(integrator, package_info, hook_targets)
+        current = local_bundle_hook_source_marker(slug, approval_key)
+        refused_all = _antigravity_refused_all(integrator, package_info, hook_targets)
+        if refused_all:
+            # Nothing would deploy: name each refusal and leave the earlier version to the
+            # drop path below, which retires it or, for a kept edited script, holds it.
+            _warn_antigravity_refusals(integrator, package_info, project_root)
+        else:
+            retire_merged_bundle_entries(project_root, targets, slug, current, keep=keep)
+        registered = 0
+        for outcome in (
+            ()
+            if refused_all
+            else _integrate_hook_targets(
+                integrator,
+                hook_targets,
+                package_info,
+                project_root,
+                slug,
+                approval_key,
+                user_scope,
+                force=force,
+                managed_files=managed_files,
+                diagnostics=diagnostics,
+                scope=scope,
+            )
         ):
             result.hook_files += outcome.files_integrated
+            registered += outcome.hooks_registered
             for target_path in outcome.target_paths:
                 dest = Path(target_path)
                 record = _record_path(dest, project_root, user_scope=user_scope)
@@ -176,9 +219,69 @@ def integrate_local_bundle_hooks(
             for path in integrator.take_rendered_writes()
         }
         result.written = [record for record in result.scripts if record in written]
+    if refused_all and not registered and not result.scripts:
+        # Antigravity refused every entry (#5551 R63), the only target: retire what an
+        # earlier version deployed, as when a bundle stops shipping hooks. A skip that
+        # kept a user's file is never a refusal, so it never reaches here.
+        _retire_bundle_hooks(
+            project_root, targets, slug, scope=scope, diagnostics=diagnostics, logger=logger
+        )
     if result.hook_files and logger is not None:
         logger.verbose_detail(f"Registered {result.hook_files} hook file(s) from bundle '{slug}'")
     return result
+
+
+def _warn_antigravity_refusals(integrator: Any, package_info: Any, project_root: Path) -> None:
+    """Print the per-entry refusals an Antigravity merge would print (R63, #5577)."""
+    from ..integration.hook_integrator import _HOOK_EVENT_MAP
+    from ..integration.hook_native_formats import (
+        _to_antigravity_hook_entries,
+        representable_hooks,
+    )
+
+    event_map = _HOOK_EVENT_MAP.get("antigravity", {})
+    name = integrator._get_package_name(package_info, project_root)
+    sources = integrator.select_deployable_hook_sources(package_info.install_path, ("antigravity",))
+    for path in sources.descriptors_for("antigravity"):
+        document = integrator._parse_hook_json(path)
+        hooks, _ = representable_hooks(document, "antigravity", event_map, (name, path))
+        for event, entries in hooks.items():
+            if isinstance(entries, list) and entries:
+                _to_antigravity_hook_entries(
+                    entries, event_map.get(event, event), (name, path.name)
+                )
+
+
+def _refused_claude_events(integrator: Any, package_info: Any, hook_targets: Any) -> set[str]:
+    """Claude events this bundle's hooks name but Claude Code does not document (#5584).
+
+    Their earlier entries are never retired because of the refusal.
+    """
+    if "claude" not in {target.name for target in hook_targets}:
+        return set()
+    from ..integration.hook_integrator import _HOOK_EVENT_MAP
+    from ..integration.hook_native_formats import representable_hooks
+
+    keep: set[str] = set()
+    sources = integrator.select_deployable_hook_sources(package_info.install_path, ("claude",))
+    for path in sources.descriptors_for("claude"):
+        document = integrator._parse_hook_json(path)
+        representable_hooks(document, "claude", _HOOK_EVENT_MAP.get("claude", {}), None, keep)
+    return keep
+
+
+def _antigravity_refused_all(integrator: Any, package_info: Any, hook_targets: Any) -> bool:
+    """Whether Antigravity, the only hook target, refused every staged entry (R63)."""
+    if [target.name for target in hook_targets] != ["antigravity"]:
+        return False
+    from ..integration.hook_integrator import _HOOK_EVENT_MAP
+    from ..integration.hook_native_formats import antigravity_refuses_every_entry
+
+    sources = integrator.select_deployable_hook_sources(package_info.install_path, ("antigravity",))
+    documents = [
+        integrator._parse_hook_json(path) for path in sources.descriptors_for("antigravity")
+    ]
+    return antigravity_refuses_every_entry(documents, _HOOK_EVENT_MAP.get("antigravity", {}))
 
 
 def _integrate_hook_targets(
@@ -244,12 +347,14 @@ def _preview_hook_claims(
         except ValueError:
             return  # the real install refuses the same bytes
         package_info.local_bundle_approval = approval_key
+        from ..integration.hook_ownership import local_bundle_hook_source_marker
         from .local_bundle_hook_trust import retire_merged_bundle_entries
 
         integrator = HookIntegrator()
         scripts: set[str] = set()
         with replay_render():  # a preview records no receipts
-            retire_merged_bundle_entries(scratch, hook_targets, slug)  # as the real run does
+            current = local_bundle_hook_source_marker(slug, approval_key)
+            retire_merged_bundle_entries(scratch, hook_targets, slug, current)  # as the real run
             outcomes = list(
                 _integrate_hook_targets(
                     integrator,
@@ -399,8 +504,13 @@ def _retire_bundle_hooks(
     *,
     scope: Any,
     diagnostics: Any = None,
+    logger: Any = None,
+    revoked: bool = False,
 ) -> bool:
     """Retire what this bundle deployed earlier through the hook trust owner (#4216).
+
+    *revoked* is true when the bundle's hooks are no longer admitted: an
+    edited hook config is then moved aside instead of kept in place (#5667).
 
     True when the bundle had deployed hooks and all of them were retired. Hooks
     that could not be retired stay for a retry and fail the install: recorded
@@ -416,14 +526,79 @@ def _retire_bundle_hooks(
         slug,
         lock_dir=get_apm_dir(InstallScope.USER) if user_scope else project_root,
         reason=None,
+        diagnostics=diagnostics,
+        logger=logger,
+        revoked=revoked,
+        user_scope=user_scope,
     )
     if not retired.failed_paths:
-        return bool(retired)
-    error = BundleHookRetirementIncomplete({slug: retired.failed_paths})
+        return bool(retired) and not retired.held
+    error = BundleHookRetirementIncomplete(
+        {slug: retired.failed_paths}, {slug: retired.linked_paths}
+    )
     if diagnostics is None:
         raise error
     diagnostics.error(str(error), package=slug)
     return False
+
+
+def preflight_scope_manifest(*, user_scope: bool, logger: Any):
+    """Parse the scope's SOURCE manifest before an explicit bundle install reads it (#5667).
+
+    The source manifest (:func:`get_manifest_path`, so ``--root`` reads the
+    original directory's) is parsed before policy discovery, so one that cannot be
+    parsed is one named refusal with its fix, before any read or write. Returns the
+    parsed package, or ``None`` when the scope has no manifest.
+    """
+    import click
+
+    from ..core.scope import InstallScope, get_manifest_path
+    from ..models.apm_package import APMPackage
+    from .errors import InstallFailureAlreadyRendered
+
+    manifest = get_manifest_path(InstallScope.USER if user_scope else InstallScope.PROJECT)
+    if not manifest.is_file():
+        return None
+    try:
+        return APMPackage.from_apm_yml(manifest)
+    except click.UsageError:
+        raise
+    except Exception as exc:
+        if logger is not None:
+            reason = " ".join(str(exc).split())
+            logger.error(f"Failed to parse {manifest}: {reason}. Fix it, then rerun the install.")
+        raise InstallFailureAlreadyRendered("Failed to parse the scope manifest") from exc
+
+
+def recheck_scope_bundle_hooks(
+    package: Any, *, user_scope: bool, no_policy: bool, logger: Any, dry_run: bool
+):
+    """Re-check the scope's deployed bundle hooks during an explicit bundle install (#5667).
+
+    An explicit ``apm install <bundle>`` skips the install pipeline that runs
+    this re-check, so an edited hook config whose approval was withdrawn would
+    otherwise stay active through a hookless reinstall. The one re-check owner
+    retires (or moves aside) whatever current trust no longer admits, for every
+    local bundle of the scope (not only the one being installed). It runs after
+    the bundle is validated and admitted, so a refused install changes nothing.
+    A scope with no manifest (local bundles create none) is still re-checked
+    against its user-level grants; one whose lock records no local bundle has
+    nothing to re-check. Grants are read at the source root, as the handler reads them. *package* is :func:`preflight_scope_manifest`'s result.
+    """
+    from ..core.scope import InstallScope, get_apm_dir, get_source_root
+    from .local_bundle_hook_trust import local_bundle_paths, reconcile_scope_bundle_hooks
+
+    scope = InstallScope.USER if user_scope else InstallScope.PROJECT
+    if not local_bundle_paths(get_apm_dir(scope)):
+        return
+    reconcile_scope_bundle_hooks(
+        scope,
+        package,
+        no_policy=no_policy,
+        logger=logger,
+        dry_run=dry_run,
+        trust_root=get_source_root(scope),  # the grants the bundle handler reads (--root)
+    )
 
 
 def _prior_bundle_claims(project_root: Path, *, user_scope: bool = False) -> set[str]:
@@ -485,6 +660,28 @@ def _record_path(dest: Path, project_root: Path, *, user_scope: bool) -> str:
     if not user_scope and dest.is_relative_to(project_root):
         return dest.relative_to(project_root).as_posix()
     return dest.as_posix()
+
+
+def _withdrawn(
+    project_root: Path, targets: Any, slug: str, scope: Any, allow_executables: Any
+) -> bool:
+    """Whether the bundle's earlier hooks are no longer admitted (#5667)."""
+    from ..core.scope import InstallScope, get_apm_dir
+    from .local_bundle_hook_entries import bundle_hooks_withdrawn
+
+    user_scope = scope == InstallScope.USER
+    lock_dir = get_apm_dir(InstallScope.USER) if user_scope else project_root
+    return bundle_hooks_withdrawn(project_root, targets, slug, allow_executables, lock_dir)
+
+
+def bundle_hooks_approval(allow_executables: Any, approval_key: str | None) -> bool | None:
+    """``True`` approved, ``False`` pending, ``None`` denied: this exact bundle's hooks."""
+    from ..security.executables import EXEC_TYPE_HOOKS, package_type_approved
+
+    keys = () if approval_key is None else (approval_key,)
+    if package_type_approved(allow_executables, keys, EXEC_TYPE_HOOKS):
+        return True
+    return None if hooks_denied_bundle(allow_executables, approval_key) else False
 
 
 def _warn(message: str, slug: str, diagnostics: Any, logger: Any) -> None:

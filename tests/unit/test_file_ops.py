@@ -724,6 +724,146 @@ def _read_only_dir(path: Path) -> int:
     return stat.S_IMODE(path.stat().st_mode)
 
 
+_FTYPES = ("file", "dir", "symlink-to-file", "symlink-to-dir", "dangling-link", "loop-link")
+_PARENT_MODES = {
+    "writable": None,
+    "read-only": stat.S_IRUSR | stat.S_IXUSR,
+    "unsearchable": stat.S_IWUSR,  # d-w------- as an earlier APM left it
+}
+
+
+def _outside_state(outside: Path) -> dict[str, tuple[int, bytes | None]]:
+    """Mode and bytes of every entry outside the tree, never following a link."""
+    state = {}
+    for path in [outside, *outside.rglob("*")]:
+        info = path.lstat()
+        data = path.read_bytes() if stat.S_ISREG(info.st_mode) else None
+        state[path.relative_to(outside).as_posix()] = (stat.S_IMODE(info.st_mode), data)
+    return state
+
+
+@_POSIX_PERMISSIONS
+@_SYMLINKS
+class TestEveryEntryIsRemovedAsItself:
+    """#5568: FTYPE x parent mode. Each entry goes as itself, a link is never followed,
+    and nothing outside the tree changes."""
+
+    @pytest.mark.parametrize("parent_mode", sorted(_PARENT_MODES))
+    @pytest.mark.parametrize("ftype", _FTYPES)
+    def test_entry_in_a_directory_is_removed(self, tmp_path, ftype, parent_mode):
+        outside = tmp_path / "outside"
+        target_dir = outside / "target-dir"
+        target_dir.mkdir(parents=True)
+        (target_dir / "kept.txt").write_text("kept dir\n", encoding="ascii")
+        target_file = outside / "target.txt"
+        target_file.write_text("kept file\n", encoding="ascii")
+        target_file.chmod(stat.S_IRUSR)
+        target_dir.chmod(stat.S_IRUSR | stat.S_IXUSR)
+        tree = tmp_path / "pkg"
+        parent = tree / "d"
+        parent.mkdir(parents=True)
+        entry = parent / "entry"
+        if ftype == "file":
+            entry.write_text("entry\n", encoding="ascii")
+        elif ftype == "dir":
+            entry.mkdir()
+            (entry / "inner.txt").write_text("inner\n", encoding="ascii")
+        elif ftype == "symlink-to-file":
+            entry.symlink_to(target_file)
+        elif ftype == "symlink-to-dir":
+            entry.symlink_to(target_dir, target_is_directory=True)
+        elif ftype == "dangling-link":
+            entry.symlink_to(outside / "missing")
+        else:
+            entry.symlink_to(entry)  # a link to itself: resolving it loops
+        mode = _PARENT_MODES[parent_mode]
+        if mode is not None:
+            for path in sorted(parent.rglob("*"), reverse=True):
+                if not path.is_symlink():
+                    path.chmod(stat.S_IMODE(path.stat().st_mode) & ~0o222)
+            parent.chmod(mode)
+        before = _outside_state(outside)
+        followed = (os.stat(target_file), os.stat(target_dir))
+        try:
+            robust_rmtree(tree)
+
+            assert not os.path.lexists(tree)
+            assert _outside_state(outside) == before
+            for path, info in zip((target_file, target_dir), followed, strict=True):
+                after = os.stat(path)  # follow_symlinks=True: the targets themselves
+                assert (stat.S_IMODE(after.st_mode), after.st_mtime_ns) == (
+                    stat.S_IMODE(info.st_mode),
+                    info.st_mtime_ns,
+                )
+        finally:
+            _restore_writable(tree)
+            _restore_writable(outside)
+
+
+@_POSIX_PERMISSIONS
+@_SYMLINKS
+@pytest.mark.parametrize("func", [os.unlink, os.path.islink], ids=lambda f: f.__name__)
+def test_the_retry_removes_a_link_entry_inside_a_read_only_parent(tmp_path, func):
+    """#5568 owner cell: the parent inside the root is made writable, the link goes as itself."""
+    target = tmp_path / "target.txt"
+    target.write_text("kept\n", encoding="ascii")
+    target.chmod(stat.S_IRUSR)
+    tree = tmp_path / "pkg"
+    parent = tree / "d"
+    parent.mkdir(parents=True)
+    link = parent / "link"
+    link.symlink_to(target)
+    parent.chmod(stat.S_IRUSR | stat.S_IXUSR)
+    try:
+        _on_readonly_retry(func, str(link), None, root=str(tree))
+
+        assert not os.path.lexists(link)
+        assert stat.S_IMODE(target.stat().st_mode) == stat.S_IRUSR
+        assert target.read_text(encoding="ascii") == "kept\n"
+    finally:
+        _restore_writable(tree)
+        target.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+
+@_POSIX_PERMISSIONS
+@_SYMLINKS
+def test_recovery_never_reaches_through_a_root_replaced_mid_walk(tmp_path, monkeypatch):
+    """#5568: the root swapped for a link on the first denial: nothing outside changes."""
+    tree = tmp_path / "pkg"
+    outside = tmp_path / "outside"
+    for base in (tree, outside):
+        (base / "d").mkdir(parents=True)
+        (base / "d" / "file.txt").write_text(base.name, encoding="ascii")
+        (base / "d").chmod(stat.S_IRUSR | stat.S_IXUSR)
+    moved = tmp_path / "pkg-original"
+    real_unlink = os.unlink
+    swapped = []
+
+    def unlink_then_swap_root(path, *args, **kwargs):
+        try:
+            return real_unlink(path, *args, **kwargs)
+        except PermissionError:
+            if not swapped:
+                swapped.append(path)
+                os.rename(tree, moved)
+                tree.symlink_to(outside, target_is_directory=True)
+            raise
+
+    before = _outside_state(outside)
+    monkeypatch.setattr(os, "unlink", unlink_then_swap_root)
+    try:
+        with pytest.raises(OSError, match="replaced removal root"):
+            robust_rmtree(tree)
+        monkeypatch.undo()
+
+        assert swapped, "the walk never hit the read-only directory"
+        assert _outside_state(outside) == before
+    finally:
+        monkeypatch.undo()
+        _restore_writable(moved)
+        _restore_writable(outside)
+
+
 class TestRmtreeNeverFollowsALink:
     """Clearing read-only bits never reaches through a link to its target."""
 

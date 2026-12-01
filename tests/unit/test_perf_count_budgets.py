@@ -8,10 +8,13 @@ counter well under budget into a "tighten" note.
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
 from tests.fixtures.perf.count_budgets import (
     JOURNEYS,
+    SKILL_JOURNEYS,
     compare,
     flatten,
     load_budgets,
@@ -88,3 +91,20 @@ def test_flatten_names_git_verbs_http_and_fs_counters() -> None:
     assert flat["git.clone"] == 2 and flat["http.requests"] == 4 and flat["http.connects"] == 1
     assert flat["fs.files_written"] == 7 and flat["fs.lockfile_reads"] == 0
     assert "http.round_trips" not in flat
+
+
+@pytest.mark.parametrize("journey", SKILL_JOURNEYS)
+@pytest.mark.parametrize("counter", ["fs.stat_calls", "fs.lstat_calls"])
+def test_six_percent_over_v0_39_2_path_calls_fails_the_skill_budget(
+    journey: str, counter: str
+) -> None:
+    """QL R198: the 50-skill rows hold v0.39.2's path calls, so +6% fails and +5% passes."""
+    row = load_budgets()[journey][counter]
+    assert "v0.39.2 7c7f7993" in row["reason"], row
+    measured = int(row["measured"])
+
+    over, _ = compare(journey, {counter: math.ceil(measured * 1.06)}, {counter: row})
+    within, _ = compare(journey, {counter: measured + slack(measured)}, {counter: row})
+
+    assert over and over[0].startswith(f"{journey} {counter}: budget "), over
+    assert within == []

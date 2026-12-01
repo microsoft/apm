@@ -78,7 +78,14 @@ def _merged_hook_states(
     project_root: Path, targets: Any, read_hook_object: Any = None
 ) -> Iterator[_MergedHookState]:
     """Read every merged hook target's config and sidecar, each once (#5078)."""
+    from apm_cli.integration.hook_bundle import hook_cleanup_root
     from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
+    from apm_cli.integration.hook_ownership import (
+        project_hook_config,
+        target_user_scope,
+        user_link_target,
+    )
+    from apm_cli.utils.path_security import has_symlink_component
 
     read_hook_object = read_hook_object or ReadOnce()
 
@@ -88,13 +95,24 @@ def _merged_hook_states(
             continue
         json_path = Path(project_root) / target.root_dir / config.config_filename
         documents: list[dict[str, Any] | None] = []
-        # The sidecar is APM's own record: never read through a link or a FIFO (#5328).
-        for path, regular_only in (
-            (json_path, False),
-            (json_path.parent / _APM_HOOKS_SIDECAR, True),
-        ):
+        # Same link policy as merge: at project scope one directory verdict, then
+        # no-follow regular reads; the sidecar is always read as a regular file.
+        root = hook_cleanup_root(target, Path(project_root))
+        user_scope = target_user_scope(target)
+        project = project_hook_config(root, json_path, user_scope=user_scope)
+        linked = project and has_symlink_component(root, json_path.parent)
+
+        # The link is resolved inside the guarded read: a link -g refuses (special or
+        # another user's) only marks this target's config unreadable; merge and the
+        # ownership checks decide on a refusal for the targets they write (#5707).
+        for sidecar in (False, True):
             try:
-                documents.append(read_hook_object(path, regular_only=regular_only))
+                path = (
+                    json_path.parent / _APM_HOOKS_SIDECAR
+                    if sidecar
+                    else user_link_target(json_path, root, user_scope=user_scope)
+                )
+                documents.append(None if linked else read_hook_object(path, regular_only=True))
             except (OSError, ValueError, TypeError):
                 documents.append(None)
         yield _MergedHookState(

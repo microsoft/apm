@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from apm_cli.install.errors import AuthenticationError
+from apm_cli.utils.git_env import non_answering_askpass
 
 pytestmark = pytest.mark.unit
 
@@ -273,7 +274,7 @@ class TestPreflightGenericHostAllowsCredentialHelpers:
 
         call_env = mock_run.call_args[1]["env"]
         assert call_env["GIT_CONFIG_NOSYSTEM"] == "1"
-        assert call_env["GIT_ASKPASS"] == "echo"
+        assert call_env["GIT_ASKPASS"] == non_answering_askpass()
         assert call_env["GIT_CONFIG_GLOBAL"] == os.devnull
 
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -107,8 +107,33 @@ class DeploymentLedger:
     records: Mapping[str, DeploymentRecord]
 
 
-def require_local_bundle_hash(path: str, content_hash: str | None) -> None:
-    """Reject imperative provenance without one canonical SHA-256 digest."""
+class MalformedBundleHashError(ValueError):
+    """A recorded local bundle hash that is not one canonical digest: a corrupt lock (R140)."""
+
+    def __init__(self, path: str) -> None:
+        from apm_cli.core.remediation import LOCKFILE_UNREADABLE
+
+        remedy = LOCKFILE_UNREADABLE.bind(lockfile="apm.lock.yaml").sentence()
+        super().__init__(
+            f"apm.lock.yaml local_deployed_file_hashes[{path}] is not a sha256:<hex> digest. "
+            f"{remedy}"
+        )
+        self.path = path
+
+
+def require_local_bundle_hash(
+    path: str, content_hash: str | None, *, unrecorded_ok: bool = False
+) -> None:
+    """Reject imperative provenance without one canonical SHA-256 digest.
+
+    *unrecorded_ok* admits a flat local claim whose hash was never recorded (an
+    older lock, R140): it is unprovable, not corrupt. A present hash that is not
+    canonical always raises :class:`MalformedBundleHashError`.
+    """
+    if content_hash is None and unrecorded_ok:
+        return
+    if content_hash is not None and not is_canonical_bundle_hash(content_hash):
+        raise MalformedBundleHashError(path)
     if not is_canonical_bundle_hash(content_hash):
         raise ValueError(
             f"Local bundle deployment {path!r} requires a canonical sha256:<hex> content hash"
@@ -194,6 +219,8 @@ class DeploymentIntent:
     verified_absent_values: frozenset[str] = frozenset()
     retained_values: frozenset[str] = frozenset()
     """Values this run declared but skipped, kept or refused: never stale (#4230)."""
+    hook_script_dir: str | None = None
+    """The owner's hook-scripts directory name (its install dir; an alias names it)."""
 
 
 @dataclass(frozen=True)
@@ -239,6 +266,36 @@ class DeploymentReconciler:
         self.project_root = project_root
         self.target_profiles = target_profiles
         self.diagnostics = diagnostics
+
+    @staticmethod
+    def reattribute_own_rows(
+        records: Mapping[str, DeploymentRecord],
+        owner: str,
+        target_for: Callable[[str], str | None],
+    ) -> dict[str, DeploymentRecord]:
+        """Re-key *owner*'s own unattributed rows that *target_for* attributes (R187, #5570).
+
+        A row an older APM wrote under the ``legacy`` target is never stale for
+        any target. Only a row *owner* alone holds is re-attributed; a co-owned
+        row stays as it is.
+        """
+        from dataclasses import replace
+
+        from apm_cli.core.deployment_ledger import UNATTRIBUTED_TARGET
+
+        result: dict[str, DeploymentRecord] = {}
+        for key, record in records.items():
+            locator = record.locator
+            target = (
+                target_for(locator.value)
+                if locator.target == UNATTRIBUTED_TARGET and record.owners == (owner,)
+                else None
+            )
+            if target:
+                record = replace(record, locator=replace(locator, target=target))
+                key = record.locator.key
+            result[key] = record
+        return result
 
     @staticmethod
     def current_claimed_paths(

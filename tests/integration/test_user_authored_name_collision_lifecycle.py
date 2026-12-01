@@ -274,7 +274,10 @@ def test_jsonc_mcp_configs_are_never_rewritten_from_scratch(
 
     refused = scenario.run(*INSTALL, cwd=project, expect=1)
     _assert_bytes(project, user, "install with JSONC configs")
-    assert output(refused).count("Could not parse") >= len(configs), output(refused)
+    text = output(refused)
+    for relative in configs:  # #5596 I9: each unparseable config is named exactly once
+        assert text.count(f"Refusing to change {relative}: it is not valid JSON") == 1, text
+    assert "Could not read" not in text, text  # no adapter log repeats a refusal
 
     for relative in configs:
         write(project / relative, json.dumps({"mcpServers": {"mine": {"command": "mine"}}}) + "\n")

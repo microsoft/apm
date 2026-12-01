@@ -87,6 +87,7 @@
       ],
       "guards": [
         "contracts-tooling-distributed-agents-output",
+        "contracts-tooling-root-context-regular-read",
         "contracts-tooling-root-context-write-eligibility",
         "registry-delegation-build-id-verification"
       ]

@@ -1,0 +1,40 @@
+{
+  "issue": 5667,
+  "fixed_in": "Unreleased",
+  "summary": "Retiring a local bundle's hooks deleted every per-file hook config with no content check, losing the user's edits on reinstall without hooks, uninstall and trust revocation. A config is now removed only while its bytes match its recorded hash: a reinstall keeps an edited one with its claim and names it, uninstall refuses in preflight, and a revocation moves it aside to .apm/disabled-hooks/ so it never runs and is never deleted. On a revocation, a merged hook entry the user edited that runs the bundle's scripts is moved out of its shared config to .apm/disabled-hooks/ as JSON and named once. A bundle hook script a user link replaced is left in place and named once with its remedy. An edited bundle hook script is moved aside too, so no remaining entry runs it. A merged hook config that is not a JSON object is refused at uninstall by its parse owner, named once, before any change (R126). Uninstall reads another scope's unreadable lockfile only for the hook configs it cleans, so an unshared target uninstalls while a shared one refuses once.",
+  "failure_modes": [
+    "cleanup",
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_reinstall_without_hooks_keeps_an_edited_config",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_uninstall_refuses_an_edited_config",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_revocation_moves_an_edited_config_aside",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_move_aside_refuses_a_linked_apm_directory",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_hookless_reinstall_after_withdrawn_approval_moves_an_edited_config_aside",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_explicit_bundle_install_refuses_an_unparsable_scope_manifest",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_withdrawn_approval_moves_an_edited_config_aside_on_every_path",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_a_config_recorded_in_two_spellings_moves_once",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_user_scope_revocation_with_apm_home_at_home",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_plain_install_refuses_an_unparsable_manifest_once",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_a_rejected_bundle_invocation_changes_nothing",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_a_scope_without_a_manifest_is_rechecked",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_an_install_into_another_root_rechecks_the_source_grants",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_a_refused_archive_install_leaves_no_extraction",
+    "tests/integration/test_local_bundle_merged_entry_revocation_lifecycle.py::test_withdrawn_approval_leaves_no_active_bundle_hook",
+    "tests/integration/test_local_bundle_merged_entry_revocation_lifecycle.py::test_only_entries_resolving_to_the_bundle_script_move",
+    "tests/integration/test_local_bundle_merged_entry_revocation_lifecycle.py::test_restore_remedy_restores_the_entry_and_a_later_aside_keeps_the_first",
+    "tests/integration/test_local_bundle_merged_entry_revocation_lifecycle.py::test_a_user_link_replacing_the_hook_script_is_named_once",
+    "tests/integration/test_local_bundle_merged_entry_revocation_lifecycle.py::test_an_edited_bundle_script_moves_aside_when_the_approval_is_withdrawn",
+    "tests/integration/test_hook_cleanup_linked_config_lifecycle.py::test_a_non_object_hook_file_is_refused_by_name",
+    "tests/integration/test_local_bundle_merged_entry_revocation_lifecycle.py::test_a_hook_script_reached_through_a_linked_directory_is_never_moved",
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_uninstall_judges_the_other_lock_only_for_configs_it_cleans",
+    "tests/integration/test_local_bundle_merged_entry_revocation_lifecycle.py::test_an_unusable_aside_directory_disables_the_hook_script_in_place",
+    "tests/unit/install/test_local_bundle_hook_configs.py::test_a_completed_move_stays_moved_when_the_mode_cannot_be_set",
+    "tests/unit/install/test_local_bundle_hook_configs.py::test_a_dropped_bundle_config_names_the_reinstall_before_the_copy_back",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_a_retired_config_settles_every_lock_spelling_of_it"
+  ]
+}

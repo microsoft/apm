@@ -1867,6 +1867,7 @@ def test_bundle_without_integrity_manifest_skips_hooks(tmp_path: Path) -> None:
 
     from apm_cli.core.scope import InstallScope
     from apm_cli.install.local_bundle_hooks import integrate_local_bundle_hooks
+    from apm_cli.security.executables import AUTHORIZED_GATE_DISABLED, authorized_exec_map
 
     bundle = tmp_path / "bundle"
     (bundle / "hooks").mkdir(parents=True)
@@ -1884,7 +1885,7 @@ def test_bundle_without_integrity_manifest_skips_hooks(tmp_path: Path) -> None:
         project,
         targets=[KNOWN_TARGETS["claude"]],
         slug="b",
-        hooks_approved=True,
+        allow_executables=authorized_exec_map(AUTHORIZED_GATE_DISABLED),
         approval_key=None,
         force=False,
         dry_run=False,
