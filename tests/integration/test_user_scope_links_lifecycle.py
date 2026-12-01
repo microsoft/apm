@@ -274,6 +274,28 @@ def test_home_rooted_project_refuses_a_linked_config(
     assert _home_state(home) == before, f"state changed after a refused {op}: {text}"
 
 
+def test_a_prune_with_nothing_to_do_ignores_a_linked_config(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R132r (red at 2a7fed09): a clean project prunes nothing and rewrites no hook config,
+    so a linked settings.json never stops it. Exit 0 as in v0.39.2, no refusal line, and
+    the link, its target and the durable state stay byte-for-byte."""
+    world, _package, link, real = _home_project(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    pointer, kept, before = os.readlink(link), real.read_bytes(), _home_state(home)
+
+    result = world.apm("prune", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
+    assert "Nothing to prune." in text, text
+    assert "Refusing to rewrite a linked hook config" not in text, text
+    assert "Prune stopped" not in text, text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert real.read_bytes() == kept
+    assert _home_state(home) == before, f"state changed after a no-op prune: {text}"
+
+
 # The uninstall preflight refuses a link to a non-regular config before any
 # change (#5622), so those uninstall cells hold; the others still drop the
 # declaration first (#5593).
