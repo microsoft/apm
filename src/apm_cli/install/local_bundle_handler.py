@@ -522,15 +522,19 @@ def _migrate_legacy_skills(
 def _refuse_corrupt_bundle_hashes(global_: bool, logger) -> None:
     """A recorded bundle hash that is not one digest is a corrupt lock: refuse first (R140).
 
+    v0.39.2 failed this reinstall too, after writing; the refusal now comes first.
     An absent hash (an older lock) is no corruption; the claim is just unprovable.
-    The named line is the one :meth:`LockFile.read` raises for every reader.
     """
-    from ..deps.lockfile import CorruptBundleHashError, LockFile, get_lockfile_path
+    from ..core.deployment_ledger import DeploymentLedgerCodec
+    from ..core.deployment_state import MalformedBundleHashError
+    from ..deps.lockfile import LockFile, get_lockfile_path
     from .errors import InstallFailureAlreadyRendered
 
     try:
-        LockFile.read(get_lockfile_path(_bundle_lock_root(global_)))
-    except CorruptBundleHashError as exc:
+        lockfile = LockFile.read(get_lockfile_path(_bundle_lock_root(global_)))
+        if lockfile is not None:
+            DeploymentLedgerCodec.local_bundle_paths(lockfile)
+    except MalformedBundleHashError as exc:
         logger.error(str(exc))
         raise InstallFailureAlreadyRendered("corrupt local bundle hash") from None
 

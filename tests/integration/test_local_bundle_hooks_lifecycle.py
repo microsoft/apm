@@ -2300,10 +2300,14 @@ def test_bundle_reinstall_keeps_an_edited_file_whose_hash_is_absent(
     assert _SKILL in world.lock(consumer)["local_deployed_files"]
 
 
-def test_every_lock_reader_names_a_malformed_bundle_hash_once(
+def test_bundle_uninstall_names_a_malformed_bundle_hash_once(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """R140 (ii): a non-bundle reader (apm audit) refuses with the same named line."""
+    """R140 (ii): bundle uninstall refuses with the same named line, before any change.
+
+    Scoped to the bundle-acting paths (R132r): v0.39.2 failed these too, only
+    after writing; plain readers keep their v0.39.2 exit.
+    """
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     _producer, bundle, key = _packed_bundle(world, tmp_path)
     consumer = _approved_consumer(world, "audit-malformed-consumer", key)
@@ -2311,7 +2315,7 @@ def test_every_lock_reader_names_a_malformed_bundle_hash_once(
     _set_bundle_hash(consumer, _SKILL, "sha256:not-a-digest")
     before = tree_bytes(consumer)
 
-    result = world.apm(consumer, "audit", "--no-policy", expect=1)
+    result = world.apm(consumer, "uninstall", str(bundle), expect=1)
 
     text = output(result)
     named = [line for line in text.splitlines() if f"local_deployed_file_hashes[{_SKILL}]" in line]

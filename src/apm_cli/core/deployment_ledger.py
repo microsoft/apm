@@ -1393,32 +1393,6 @@ class DeploymentLedgerCodec(RowProjection):
         DeploymentLedgerCodec.apply_to_lockfile(lockfile.deployment_ledger, lockfile)
 
     @staticmethod
-    def refuse_malformed_bundle_hashes(lockfile: LockFile, path: Path) -> None:
-        """Name a local bundle hash that is not one digest as a corrupt lock (R140).
-
-        Every reader goes through :meth:`LockFile.read`, so install, uninstall and
-        audit all refuse with this one line. Only a non-canonical value is looked
-        up, so a healthy lock pays one string check per local hash.
-        """
-        hashes = lockfile.local_deployed_file_hashes or {}
-        if all(is_canonical_bundle_hash(digest) for digest in hashes.values()):
-            return
-        from apm_cli.core.deployment_state import MalformedBundleHashError
-        from apm_cli.core.remediation import LOCKFILE_UNREADABLE
-        from apm_cli.deps.lockfile import CorruptBundleHashError
-
-        try:
-            DeploymentLedgerCodec.local_bundle_paths(lockfile)
-        except MalformedBundleHashError as exc:
-            remedy = LOCKFILE_UNREADABLE.bind(lockfile=path.name).sentence()
-            raise CorruptBundleHashError(
-                f"{path.name} local_deployed_file_hashes[{exc.path}] is not a "
-                f"sha256:<hex> digest. {remedy}"
-            ) from None
-        except ValueError:
-            return  # any other ledger fault keeps the refusal its own command gives
-
-    @staticmethod
     def local_bundle_paths(lockfile: LockFile) -> frozenset[str]:
         """Return paths whose active provenance is an imperative local bundle."""
         ledger = DeploymentLedgerCodec.from_lockfile(lockfile)
