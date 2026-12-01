@@ -14,10 +14,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - side: pr5598-ada12cc0
+            sha: ada12cc05413e033c6ae5f670697b2e3b13da337
           - side: pr5705-a50ef396
             sha: a50ef396dd6c777b09266629993592237260888a
-          - side: v0.39.2
-            sha: 7c7f799310c4333c4584c18a09e2c974c465d9a4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
