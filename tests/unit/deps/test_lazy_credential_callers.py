@@ -2,8 +2,9 @@
 
 An anonymous-first flow (public github.com) resolves nothing when its anonymous
 attempts succeed, whatever the dependency form. An auth-first host (GHES,
-GitLab) resolves its credential exactly once per dependency origin across the
-commits API, the ref listing and the listing memo. Every credential source is
+*.ghe.com, Azure DevOps) resolves its credential exactly once per dependency
+origin, up front, across the commits API, the ref listing and the listing memo.
+GitLab file downloads start anonymously and resolve only on a challenge. Every credential source is
 counted at the token-manager boundary (environment, gh, git credential fill).
 """
 
@@ -417,3 +418,48 @@ def test_an_azure_devops_not_found_unlocks_no_credential_fill() -> None:
 
     assert manager.resolve_credential_from_git.call_count == 0
     assert manager.resolve_git_helper_credential.call_count == 0
+
+
+@pytest.mark.parametrize("shorthand", ["acme/widgets", "acme/widgets#main"])
+def test_ghes_shorthand_validation_never_reaches_the_github_com_anonymous_probe(
+    shorthand: str,
+) -> None:
+    """AUTH (i): with GITHUB_HOST on GHES, a shorthand parses to the GHES host,
+    so validation dispatches to the auth-first git probe, never to the
+    github.com anonymous-first REST probe (_validate_github_package)."""
+    from apm_cli.install import validation
+
+    resolver, _manager = _resolver()
+    with (
+        patch.dict(os.environ, {"GITHUB_HOST": _GHES}, clear=True),
+        patch.object(validation, "_validate_ado_git_package", return_value=True) as git_probe,
+        patch.object(validation, "_validate_github_package", return_value=True) as rest_probe,
+    ):
+        assert DependencyReference.parse(shorthand).host == _GHES
+        assert validation._validate_package_exists(shorthand, auth_resolver=resolver)
+
+    git_probe.assert_called_once()
+    rest_probe.assert_not_called()
+
+
+def test_a_verbose_github_virtual_validation_defers_its_credential() -> None:
+    """AUTH (ii): --verbose on a github.com virtual package logs "Auth deferred"
+    and resolves nothing when the anonymous probe succeeds."""
+    from apm_cli.install import validation
+
+    dep = _GITHUB_FORMS["file"]
+    resolver, manager = _resolver()
+    lines: list[str] = []
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch.object(
+            GitHubPackageDownloader, "validate_virtual_package_exists", return_value=True
+        ) as probe,
+    ):
+        assert validation._validate_virtual_package(
+            dep, resolver, True, lines.append, "acme/widgets/prompts/p.prompt.md", None
+        )
+
+    probe.assert_called_once()
+    assert any(line.startswith("Auth deferred: host=github.com") for line in lines)
+    assert _resolutions(manager) == 0
