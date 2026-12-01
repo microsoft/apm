@@ -3243,14 +3243,12 @@ def test_a_repointed_directory_link_is_never_replayed_through(
 @pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
 @pytest.mark.parametrize("first", ["plain", "linked"])
 def test_link_resolution_memos_never_carry_a_verdict_across_roots(
-    tmp_path: Path, first: str
+    tmp_path: Path, apm_home: Path, first: str
 ) -> None:
     """#5648 (LC): in ONE command, root A has no link and root B's .claude/skills is a
-    link. B's unit records where it resolved, A's never does, in either order."""
-    from types import SimpleNamespace
-
+    link. B's journal line records where it resolved, A's never does, in either order."""
     from apm_cli.core.invocation_memo import invocation_scope
-    from apm_cli.install.deploy_replay_state import link_fields
+    from apm_cli.install.deploy_snapshot import DeployJournal
     from apm_cli.utils.path_security import following_user_links
 
     roots = {"plain": tmp_path / "a", "linked": tmp_path / "b"}
@@ -3258,12 +3256,23 @@ def test_link_resolution_memos_never_carry_a_verdict_across_roots(
     (tmp_path / "dotfiles").mkdir()
     (roots["linked"] / ".claude").mkdir(parents=True)
     (roots["linked"] / ".claude" / "skills").symlink_to(tmp_path / "dotfiles")
-    order = [first, "linked" if first == "plain" else "plain"]
-    fields = {}
+    journals = {}
     with invocation_scope(), following_user_links([r / ".claude" for r in roots.values()]):
-        for name in order:
-            unit = SimpleNamespace(path=roots[name] / ".claude" / "skills" / "s.md", link=None)
-            fields[name] = link_fields([], unit, "root", tmp_path / "apm", roots[name])
+        for name in [first, "linked" if first == "plain" else "plain"]:
+            journal = DeployJournal(apm_home / f"snapshots-{name}", root=roots[name])
+            skill = roots[name] / ".claude" / "skills" / "s.md"
+            journal.record(skill)
+            skill.write_bytes(b"v1\n")
+            journal.after_write(skill)
+            journals[name] = journal
 
-    assert "resolved" not in fields["plain"], fields
-    assert fields["linked"]["resolved"] == os.path.realpath(tmp_path / "dotfiles" / "s.md")
+    persisted = {
+        name: (journal.store / "journal.jsonl").read_text(encoding="utf-8")
+        for name, journal in journals.items()
+    }
+    units = {
+        name: next(json.loads(line) for line in text.splitlines() if '"path"' in line)
+        for name, text in persisted.items()
+    }
+    assert "resolved" not in units["plain"], units
+    assert units["linked"]["resolved"] == os.path.realpath(tmp_path / "dotfiles" / "s.md")
