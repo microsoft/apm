@@ -27,6 +27,16 @@ s = s.replace(anchor, anchor + '        if _callers:\n            with open("/tm
 # files_written attribution
 w_old = '                _bump(_fs, "files_written")\n'
 assert w_old in s, "write hook shape changed"
-s = s.replace(w_old, w_old + '                _bump(_callers, "files_written " + "/".join(str(path).split("/")[-3:]))\n', 1)
+s = s.replace(w_old, w_old + (
+    '                _w = "<non-apm>"\n'
+    '                _f = sys._getframe(1)\n'
+    '                _d = 0\n'
+    '                while _f is not None and _d < 20:\n'
+    '                    if "apm_cli" in _f.f_code.co_filename:\n'
+    '                        _w = _f.f_code.co_filename.split("apm_cli/", 1)[-1] + ":" + _f.f_code.co_name + ":" + str(_f.f_lineno)\n'
+    '                        break\n'
+    '                    _f = _f.f_back\n'
+    '                    _d += 1\n'
+    '                _bump(_callers, "files_written " + "/".join(str(path).split("/")[-3:]) + " @ " + _w)\n'), 1)
 open(p, "w").write(s)
 print("patched")
