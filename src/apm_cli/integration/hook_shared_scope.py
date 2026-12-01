@@ -487,7 +487,7 @@ def _markers(lockfile, lock_root: Path) -> SharedScopeOwner:
     claims = bool(dependencies) or bool(lockfile.local_deployed_files)
     return SharedScopeOwner(
         frozenset(markers),
-        claims,
+        claims_file=claims,  # a dependency or root-local row: R143a's "deploys" signal
         sources=tuple(sources),
         recorded_targets=_recorded_targets(lockfile),
     )
