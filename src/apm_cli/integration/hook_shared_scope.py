@@ -868,3 +868,60 @@ def shares_home_config(deploy_root: Path, *, user_scope: bool) -> bool:
     except Exception:
         return True  # the other scope's lockfile is unreadable: treat the file as shared
     return lockfile is not None
+
+
+def edited_owned_entry_pointers(config_path: Path, event_container_key: str) -> frozenset[str]:
+    """JSON pointers of config entries that are edited copies of APM-owned rows (R151).
+
+    The sidecar still records the entry APM wrote; the user's edit makes the
+    config entry stop matching it, so it carries no marker. The unmarked entry
+    under that row's event with the same matcher is that edited, APM-owned
+    entry, never an untracked one.
+    """
+    from apm_cli.integration.hook_ownership import (
+        read_hook_object,
+        reinject_apm_source_from_sidecar,
+    )
+
+    try:
+        config = read_hook_object(config_path)
+        sidecar = read_hook_object(config_path.parent / "apm-hooks.json", regular_only=True)
+    except (OSError, ValueError, TypeError):
+        return frozenset()
+    container = config.get(event_container_key)
+    if not isinstance(container, dict):
+        return frozenset()
+    events = {
+        event: [dict(entry) if isinstance(entry, dict) else entry for entry in entries]
+        for event, entries in container.items()
+        if isinstance(entries, list)
+    }
+    reinject_apm_source_from_sidecar(events, sidecar)
+
+    def bare(entry: dict) -> str:
+        return json.dumps({k: v for k, v in entry.items() if k != "_apm_source"}, sort_keys=True)
+
+    def escape(value: str) -> str:
+        return value.replace("~", "~0").replace("/", "~1")
+
+    pointers: set[str] = set()
+    for event, rows in sidecar.items():
+        entries = events.get(event)
+        if not isinstance(rows, list) or not isinstance(entries, list):
+            continue
+        live = [bare(e) for e in entries if isinstance(e, dict) and "_apm_source" in e]
+        for row in (r for r in rows if isinstance(r, dict)):
+            if bare(row) in live:
+                live.remove(bare(row))
+                continue
+            for index, entry in enumerate(entries):
+                pointer = f"/{escape(event_container_key)}/{escape(event)}/{index}"
+                if (
+                    isinstance(entry, dict)
+                    and "_apm_source" not in entry
+                    and pointer not in pointers
+                    and entry.get("matcher") == row.get("matcher")
+                ):
+                    pointers.add(pointer)
+                    break
+    return frozenset(pointers)

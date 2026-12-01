@@ -1706,6 +1706,11 @@ def test_frozen_install_refuses_an_edited_managed_hook_entry(
     assert audit.returncode == 1, audit.stdout + audit.stderr
     assert _remedies(result) == _remedies(audit), output + audit.stdout + audit.stderr
 
+    # R151: the edited entry is still APM's in audit's inventory, never untracked.
+    inventory = audit.stdout + audit.stderr
+    assert "Discovered/untracked: .claude/settings.json" not in inventory, inventory
+    assert "Discovered/apm-owned-entry: .claude/settings.json" in inventory, inventory
+
     # R191: one entry-level remedy (the file holds other entries): never a file move,
     # never export-patch, the same in audit.
     for text in (output, audit.stdout + audit.stderr):
