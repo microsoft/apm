@@ -45,6 +45,13 @@ _gcs._GIT_SHIM = _gcs._GIT_SHIM.replace(
     '"auth_config_present": any(',
 )
 assert '"auth_scopes"' in _gcs._GIT_SHIM
+# Record the prompt-suppression env each git child sees (#5643 R160b: askpass + SSH_ASKPASS_REQUIRE=never).
+_gcs._GIT_SHIM = _gcs._GIT_SHIM.replace(
+    '"auth_config_present": any(',
+    '"prompt_env": {k: os.environ.get(k) for k in ("GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", '
+    '"GIT_TERMINAL_PROMPT", "GCM_INTERACTIVE")}, "auth_config_present": any(',
+)
+assert '"prompt_env"' in _gcs._GIT_SHIM
 _NET_GIT = ("ls-remote", "clone", "fetch", "pull", "push", "submodule")
 
 

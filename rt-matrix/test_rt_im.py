@@ -127,3 +127,57 @@ def test_IM_userinfo_rewrite(tmp_path, tls_pair, form):
     assert not res.leaked()
     assert not authed, "a credential was sent to a userinfo rewrite target"
     assert not res.cred_events(), f"credential looked up for a userinfo rewrite: {res.cred_events()}"
+
+
+# ---------------- QL 05:0x R160b: prompt suppression on every git child, prompt-disabled -> AUTH_REQUIRED, 403 SAML
+
+@pytest.mark.parametrize("form", ["package", "dict_git"])
+def test_IM_prompt_env_on_every_git_child(tmp_path, form):
+    s = Scenario(tmp_path, [Repo(REPO, FILES, private=True)])
+    s.manifest([FORMS[form]])
+    res = s.run(INSTALL, tokens=True, auth_ok=False, api_v3_hosts=API_V3, git_hosts=("github.com",),
+                server_password=ENV_TOKEN, default_mode="404", raw_mode="404")
+    gits = [e for e in res.shim if e["event"] == "git"]
+    bad = [(e.get("subcommand"), e.get("prompt_env")) for e in gits
+           if (e.get("prompt_env") or {}).get("SSH_ASKPASS_REQUIRE") != "never"
+           or not (e.get("prompt_env") or {}).get("GIT_ASKPASS")]
+    _ev(f"IM-promptenv-{form}", res, {"git_children": len(gits), "missing": bad[:3],
+                                      "sample": gits[0].get("prompt_env") if gits else None})
+    if not gits:
+        pytest.skip("LIMITATION: no git child spawned")
+    assert not bad, f"{len(bad)}/{len(gits)} git children lack GIT_ASKPASS or SSH_ASKPASS_REQUIRE=never: {bad[:3]}"
+
+
+@pytest.mark.parametrize("form", ["package", "dict_git"])
+def test_IM_terminal_prompts_disabled_is_auth_required(tmp_path, form):
+    """A private repository and NO credential anywhere: git fails with 'terminal prompts disabled'; APM must classify
+    it as authentication required (named), never as a network error."""
+    s = Scenario(tmp_path, [Repo(REPO, FILES, private=True)])
+    s.manifest([FORMS[form]])
+    res = s.run(INSTALL, tokens=False, auth_ok=False, api_v3_hosts=API_V3, git_hosts=("github.com",),
+                server_password=ENV_TOKEN, default_mode="404", raw_mode="404")
+    low = res.out.lower()
+    auth_named = any(t in low for t in ("authentication", "authenticate", "credential", "auth_required",
+                                        "requires a token", "private"))
+    netty = "could not connect" in low or "network error" in low
+    _ev(f"IM-promptsdisabled-{form}", res, {"auth_named": auth_named, "network_wording": netty})
+    assert res.rc != 0
+    assert auth_named and not netty, "'terminal prompts disabled' not mapped to an authentication-required message"
+
+
+@pytest.mark.parametrize("form", ["package", "shorthand"])
+def test_IM_403_saml(tmp_path, form):
+    """REST answers 403 'Resource protected by organization SAML enforcement': an auth condition, not a throttle."""
+    s = Scenario(tmp_path, [Repo(REPO, FILES, private=True)])
+    s.manifest([FORMS[form]])
+    res = s.run(INSTALL, tokens=True, auth_ok=False, api_v3_hosts=API_V3, git_hosts=("github.com",),
+                server_password=ENV_TOKEN, default_mode="403saml")
+    low = res.out.lower()
+    _ev(f"IM-403saml-{form}", res, {"saml_named": "saml" in low or "sso" in low,
+                                    "throttle_wording": "apm_github_auth_first" in low or "rate limit" in low,
+                                    "null_rows": len(res.remote_null_rows())})
+    assert not res.leaked()
+    assert not res.remote_null_rows(), "null lock row after a SAML 403"
+    if res.rc != 0:
+        assert "saml" in low or "sso" in low, "SAML 403 failure does not name SAML/SSO"
+        assert "apm_github_auth_first" not in low, "SAML 403 misclassified as a throttle"
