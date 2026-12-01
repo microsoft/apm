@@ -404,6 +404,26 @@ class TestTryWithFallback:
         assert calls[0] is None
         assert calls[1] == "ghp_fallback"
 
+    def test_unauth_throttle_never_resolves_a_credential(self) -> None:
+        """D1 (a): a throttled anonymous leg re-raises; no credential is resolved."""
+        with (
+            patch.dict(os.environ, {"GITHUB_APM_PAT": "ghp_fallback"}, clear=True),
+            _NO_GIT_CRED,
+            _NO_GH_CLI,
+        ):
+            resolver = AuthResolver()
+            calls: list = []
+
+            def op(token, git_env):
+                calls.append(token)
+                raise RuntimeError("rate-limited")
+
+            with pytest.raises(RuntimeError, match="rate-limited"):
+                resolver.try_with_fallback("github.com", op, unauth_first=True)
+            tried = resolver.describe_credential_tried("github.com")
+        assert calls == [None]
+        assert tried == "no credential sent"
+
     def test_auth_first_succeeds(self) -> None:
         with (
             patch.dict(os.environ, {"GITHUB_APM_PAT": "ghp_auth"}, clear=True),
