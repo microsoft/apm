@@ -198,3 +198,55 @@ def test_one_command_resolves_once_per_effective_origin_and_path() -> None:
         resolver.resolve_for_remote("gitlab.com", "https://gitlab.com/grp/other.git", "grp")
         resolver.resolve_for_remote("github.com", "https://github.com/grp/rules.git", "grp")
     assert _resolutions(manager) == 3
+
+
+def _git_failure(stderr: str) -> subprocess.CalledProcessError:
+    return subprocess.CalledProcessError(128, ["git", "ls-remote"], output="", stderr=stderr)
+
+
+_NOT_FOUND = (
+    f"remote: Repository not found.\nfatal: repository 'https://{_GHES}/{_PATH}/' not found\n"
+)
+
+
+def _presented(resolver: AuthResolver, failure: str, *, answers: str | None = None):
+    """An auth-first GHES attempt whose presented env token fails with *failure*;
+    a secondary credential equal to *answers* succeeds."""
+
+    def _op(token, _env):
+        if answers is not None and token == answers:
+            return "refs"
+        raise _git_failure(failure)
+
+    with patch.dict(os.environ, {"GITHUB_HOST": _GHES}, clear=True):
+        return resolver.try_with_fallback(_GHES, _op, org="acme", path=_PATH)
+
+
+def test_b1_a_presented_token_404_recovers_through_gh() -> None:
+    """AUTH ruling B / B1: the v0.39.2 secondary chain recovers a wrong-org PAT."""
+    resolver, manager = _resolver()
+    manager.resolve_credential_from_gh_cli.return_value = "gh-" + _TOKEN
+
+    assert _presented(resolver, _NOT_FOUND, answers="gh-" + _TOKEN) == "refs"
+    assert manager.resolve_credential_from_gh_cli.call_count == 1
+    assert manager.resolve_credential_from_git.call_count == 0
+
+
+def test_b2_b3_the_secondary_chain_runs_once_per_origin_and_path() -> None:
+    """B2: a missing repository tries gh and fill once each, then fails not found.
+    B3: a second caller on the same (origin, path) consults neither again."""
+    resolver, manager = _resolver()
+    for _ in range(2):
+        with pytest.raises(subprocess.CalledProcessError):
+            _presented(resolver, _NOT_FOUND)
+    assert manager.resolve_credential_from_gh_cli.call_count == 1
+    assert manager.resolve_credential_from_git.call_count == 1
+
+
+def test_b4_a_throttled_presented_token_consults_no_secondary_source() -> None:
+    """B4: a throttle on a presented credential never walks gh or fill (D1)."""
+    resolver, manager = _resolver()
+    with pytest.raises(subprocess.CalledProcessError):
+        _presented(resolver, "remote: API rate limit exceeded\nfatal: error: 403\n")
+    assert manager.resolve_credential_from_gh_cli.call_count == 0
+    assert manager.resolve_credential_from_git.call_count == 0

@@ -900,31 +900,17 @@ class AuthResolver:
                     base_env=base_env,
                 )
 
-            _log(f"trying gh auth token for {host_info.display_name}")
-            gh_token = self._gh_cli_token(host_info)
-            if gh_token:
-                _log(f"gh auth token resolved a credential for {host_info.display_name}")
-                self.note_credential_source_tried(host_info, "gh auth token")
-                return operation(
-                    gh_token,
-                    _secondary_credential_env(gh_token, "gh-auth-token"),
-                )
-            path_suffix = f" (path={path})" if path else ""
-            _log(f"trying git credential fill for {host_info.display_name}{path_suffix}")
-            cred = self._token_manager.resolve_credential_from_git(
-                host_info.host,
-                port=host_info.port,
-                path=path,
-                **self._strict_fill_kwargs(host_info),
+            # The secondary chain runs at most once per (origin, path) per command
+            # (AUTH D1 2(d), ruling B); a later caller reuses its answer.
+            scope = origin_key(
+                host, port, self._cache_host_type(host, host_type), org, repo_path=path
             )
-            if cred:
-                _log(f"git credential fill resolved a credential for {host_info.display_name}")
-                self.note_credential_source_tried(host_info, "git credential helper")
-                return operation(
-                    cred,
-                    _secondary_credential_env(cred, "git-credential-fill"),
-                )
-            raise exc
+            key = ("secondary", *scope)
+            lookup = lambda: self._secondary_credential(host_info, path, _log)  # noqa: E731
+            found = shared_handle(self._handles, self._lock, key, lookup).context()
+            if found is None:
+                raise exc
+            return operation(found[0], _secondary_credential_env(*found))
 
         # Hosts that never have public repos -> auth-only
         if host_info.kind == "ghe_cloud":
@@ -1017,6 +1003,30 @@ class AuthResolver:
                 return _try_credential_fallback(exc, ctx)
         _log(f"No token available, trying unauthenticated access to {host_info.display_name}")
         return operation(None, unauth_env)
+
+    def _secondary_credential(
+        self, host_info: HostInfo, path: str | None, _log
+    ) -> tuple[str, str] | None:
+        """gh auth token, then git credential fill: the v0.39.2 secondary chain."""
+        _log(f"trying gh auth token for {host_info.display_name}")
+        gh_token = self._gh_cli_token(host_info)
+        if gh_token:
+            _log(f"gh auth token resolved a credential for {host_info.display_name}")
+            self.note_credential_source_tried(host_info, "gh auth token")
+            return gh_token, "gh-auth-token"
+        path_suffix = f" (path={path})" if path else ""
+        _log(f"trying git credential fill for {host_info.display_name}{path_suffix}")
+        cred = self._token_manager.resolve_credential_from_git(
+            host_info.host,
+            port=host_info.port,
+            path=path,
+            **self._strict_fill_kwargs(host_info),
+        )
+        if cred:
+            _log(f"git credential fill resolved a credential for {host_info.display_name}")
+            self.note_credential_source_tried(host_info, "git credential helper")
+            return cred, "git-credential-fill"
+        return None
 
     # -- error context ------------------------------------------------------
 

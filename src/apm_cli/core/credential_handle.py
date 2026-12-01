@@ -21,24 +21,27 @@ if TYPE_CHECKING:
     from .auth import AuthContext
 
 
+_UNSET = object()
+
+
 class CredentialHandle:
     """One resolution scope's credential, resolved at most once, on demand."""
 
     __slots__ = ("_ctx", "_lock", "_resolve")
 
-    def __init__(self, resolve: Callable[[], AuthContext]) -> None:
+    def __init__(self, resolve: Callable[[], Any]) -> None:
         self._resolve = resolve
-        self._ctx: AuthContext | None = None
+        self._ctx: Any = _UNSET
         self._lock = threading.Lock()
 
     def peek(self) -> AuthContext | None:
         """The resolved context, or ``None``; never resolves a credential."""
-        return self._ctx
+        return None if self._ctx is _UNSET else self._ctx
 
     def context(self) -> AuthContext:
-        """Resolve once (thread-safe) and return the same context afterwards."""
+        """Resolve once (thread-safe) and return the same answer afterwards, even ``None``."""
         with self._lock:
-            if self._ctx is None:
+            if self._ctx is _UNSET:
                 self._ctx = self._resolve()
             return self._ctx
 
