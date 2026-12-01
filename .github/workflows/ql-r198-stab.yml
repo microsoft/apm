@@ -46,6 +46,9 @@ jobs:
           mkdir -p /tmp/qlcallers
           uv run --frozen --no-sync --extra dev python -m pytest -p no:cacheprovider -q -n 0 \
             tests/integration/test_perf_count_budgets.py -k "within_its_count_budget" > pytest.log 2>&1
+          cp .github/ql/test_ql_uninstall_probe.py tests/integration/
+          uv run --frozen --no-sync --extra dev python -m pytest -p no:cacheprovider -q -n 0 \
+            tests/integration/test_ql_uninstall_probe.py >> pytest.log 2>&1
           grep -o 'MEASURED {.*}' pytest.log > measured.txt
           tail -40 pytest.log > pytest-tail.txt
           cp -r /tmp/qlcallers callers
