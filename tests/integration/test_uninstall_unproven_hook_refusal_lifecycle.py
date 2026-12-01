@@ -189,12 +189,15 @@ def test_a_users_twin_of_a_former_version_never_refuses_uninstall(
     assert cell.spec not in ((manifest.get("dependencies") or {}).get("apm") or []), text
 
 
-def test_a_users_own_entry_in_a_proven_slot_is_kept_and_named(
+def test_a_users_entry_running_nothing_of_p_beside_its_proven_entry_is_kept_and_named(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """S27 (QL, R126 rebind of the R189c negative): an unmarked entry in p's slot that runs
-    none of p's paths is the user's, not an edited copy (one provenance owner with audit):
-    uninstall removes p's proven entry, keeps the user's byte-identical, names it once."""
+    none of p's paths is the user's (one provenance owner with audit): uninstall removes
+    p's proven entry, keeps the user's byte-identical and names it once. The refusing
+    sibling (an entry still running p's script) is test_hook_unproven_entry_notice_
+    lifecycle::test_a_users_own_entry_in_a_deleted_entrys_slot_never_blocks_uninstall
+    [edited-copy]."""
     cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
     doc = json.loads(cell.config.read_text(encoding="utf-8"))
     mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash ./tools/mine.sh"}]}
