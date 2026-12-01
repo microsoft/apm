@@ -144,5 +144,32 @@ def test_AL_alias_markers_never_adopt_user_twin(tmp_path, kind, form, op):
     assert res.returncode == 0, text[-800:]
     assert twin_alive >= 1, f"USER TWIN DELETED ({kind}/{form}/{op}): entries {len(before)} -> {len(after)}"
     assert len(after) == expected, f"expected {expected} guard entries after {op}, got {len(after)}"
+    if op == "drop_then_uninstall":
+        # QL ruling: a sidecar APM deleted itself is not lost evidence: keep the twin, name it once, rc 0.
+        named = [ln for ln in text.splitlines() if ln.lstrip().startswith("[!]") and "guard.py" in ln]
+        assert len(named) == 1, f"expected the kept twin named once, got {len(named)}: {named}"
     if op.startswith("drop") or op in ("uninstall", "prune"):
         assert not side_after, f"stale ownership record(s) left after the hooks were retired: {[r.get('_apm_source') for r in side_after]}"
+
+
+@pytest.mark.parametrize("kind", ["remote", "local"])
+def test_AL_neg_lock_claims_hooks_sidecar_hand_deleted(tmp_path, kind):
+    """Negative control (QL ruling): the lock still claims hooks and the user deleted the sidecar: uninstall refuses
+    (R133), names the entry once, and changes nothing."""
+    world, tree, repository, project, dep, first = _setup(tmp_path, kind)
+    assert first.returncode == 0, first.stdout + first.stderr
+    settings = project / ".claude" / "settings.json"
+    _forge(project, "canon_only_control")
+    (project / ".claude" / "apm-hooks.json").unlink()
+    before = {n: (project / n).read_bytes() for n in ("apm.yml", "apm.lock.yaml", ".claude/settings.json")}
+    res = world.apm(project, "uninstall", dep["git"] if isinstance(dep, dict) else dep, expect=None)
+    after = {n: (project / n).read_bytes() if (project / n).exists() else None for n in before}
+    text = res.stdout + res.stderr
+    named = [ln for ln in text.splitlines() if ln.lstrip().startswith("[!]") and "guard.py" in ln]
+    print("EVIDENCE " + json.dumps({"cell": f"AL-neg-{kind}", "exit": res.returncode, "named": len(named),
+                                    "unchanged": after == before, "entries_after": len(_guard_entries(settings)),
+                                    "lines": [ln.strip()[:200] for ln in text.splitlines() if ln.lstrip().startswith(("[x]", "[!]"))][:4]}))
+    assert "Traceback" not in text, text[-800:]
+    assert res.returncode != 0, "uninstall proceeded although the lock still claims hooks and the sidecar is gone"
+    assert len(named) == 1, f"expected the entry named once, got {len(named)}"
+    assert after == before, "state changed on a refusal"
