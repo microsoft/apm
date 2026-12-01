@@ -295,6 +295,7 @@ def shared_edited_entry_lines(
     *,
     user_scope: bool,
     markers: frozenset[str] | None = None,
+    predicted: bool = False,
 ) -> list[str]:
     """One kept line per edited entry of the removed markers in a config both scopes use.
 
@@ -331,5 +332,7 @@ def shared_edited_entry_lines(
             }
         )
         if recorded and kept_unproven_entries(hooks, sidecar, set(markers)):
-            lines.append(kept_file_line(shown, "edited", shared_entry=recorded[0]))
+            lines.append(
+                kept_file_line(shown, "edited", predicted=predicted, shared_entry=recorded[0])
+            )
     return list(dict.fromkeys(lines))

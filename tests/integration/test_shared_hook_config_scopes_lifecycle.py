@@ -1604,6 +1604,16 @@ def test_an_edited_entry_in_a_shared_config_names_an_entry_level_remedy(
             {"name": "home", "version": "1.0.0", "targets": ["codex"], "dependencies": {"apm": []}},
             home / "apm.yml",
         )
+        preview = world.apm("install", "--dry-run", cwd=home, expect=None)
+        flat = " ".join((preview.stdout + preview.stderr).split())
+        assert preview.returncode == 0, flat
+        predicted = [
+            s
+            for s in re.split(r"(?=\[[!ix+*>]\])", flat)
+            if s.startswith("[!] Would keep .codex/hooks.json")
+        ]
+        assert len(predicted) == 1, flat  # the dry-run form, once (R143a)
+        assert config.read_bytes() == config_before, "a dry run changed the shared config"
         result = world.apm("install", cwd=home, expect=None)
 
     text = result.stdout + result.stderr
