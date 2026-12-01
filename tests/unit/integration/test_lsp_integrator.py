@@ -937,9 +937,7 @@ class TestRemoveStale:
         assert "keep" in data["lspServers"]
         assert "stale" not in data["lspServers"]
 
-    @pytest.mark.skipif(
-        os.name == "nt", reason="-g follows no user link on Windows (following_user_links)"
-    )
+    @pytest.mark.parametrize("policy", ["g", "off"])
     @pytest.mark.parametrize(
         ("target", "link_rel", "link_is_dir", "config_rel", "owned"),
         [
@@ -955,10 +953,17 @@ class TestRemoveStale:
         ids=["claude-dir-link", "copilot-file-link"],
     )
     def test_emptied_user_config_behind_user_link_is_kept_and_link_stays(
-        self, tmp_path, monkeypatch, target, link_rel, link_is_dir, config_rel, owned
+        self, tmp_path, monkeypatch, target, link_rel, link_is_dir, config_rel, owned, policy
     ):
-        """S113/R158: a followed -g link is never a deletion root; an unrecorded file stays."""
+        """S113/R158: a followed -g link is never a deletion root; an unrecorded file stays.
+
+        Where no link is followed (Windows, or outside the -g policy: *policy* "off"),
+        nothing is written through it and the stale server is kept and named once (I7).
+        """
+        from contextlib import nullcontext
+
         from apm_cli.integration.targets import user_scope_link_policy
+        from apm_cli.utils.path_security import user_link_policy_active
 
         home = tmp_path / "home"
         dotfiles = tmp_path / "dotfiles"
@@ -982,8 +987,13 @@ class TestRemoveStale:
             monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv("HOME", str(home))
 
-        with user_scope_link_policy(True):
-            LSPIntegrator.remove_stale({"stale"}, user_scope=True, target_runtimes=[target])
+        before = config.read_bytes()
+        logger = MagicMock()
+        with user_scope_link_policy(True) if policy == "g" else nullcontext():
+            followed = user_link_policy_active()  # the owner: False on Windows
+            LSPIntegrator.remove_stale(
+                {"stale"}, user_scope=True, target_runtimes=[target], logger=logger
+            )
 
         assert link.is_symlink()
         from apm_cli.utils.path_security import _strip_extended_prefix
@@ -991,6 +1001,11 @@ class TestRemoveStale:
         # Windows reads a link back in its ``\\?\`` extended-length form.
         assert _strip_extended_prefix(Path(os.readlink(link))) == referent
         assert config.is_file()
+        if not followed:
+            assert config.read_bytes() == before
+            warned = [str(call.args[0]) for call in logger.warning.call_args_list]
+            assert len(warned) == 1 and "stale LSP servers (stale)" in warned[0], warned
+            return
         assert json.loads(config.read_text(encoding="utf-8")) == {**owned, "lspServers": {}}
 
     def test_no_plugin_manifest_is_noop(self, tmp_path):
