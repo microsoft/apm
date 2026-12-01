@@ -587,8 +587,9 @@ def _validate_unit(
     rel = line.get("path")
     try:
         path, ancestors = _unit_paths(line, store, bases, metadata=metadata)
-    except PathTraversalError:
-        raise _Unproven(rel, "journal path escapes the deploy root") from None
+    except PathTraversalError as exc:  # a re-pointed link is named as one (#5648)
+        reason = str(exc) if isinstance(exc, _links.LinkRepointed) else None
+        raise _Unproven(rel, reason or "journal path escapes the deploy root") from None
     kind = line["kind"]
     if metadata:
         _check_receipt(rel, path, kind)
@@ -719,6 +720,7 @@ def _unit_paths(
         last = paths[0].parent if line.get("kind") == "symlink" else paths[0]
         if any(has_symlink_component(bases.root, path) for path in (last, *paths[1:])):
             raise PathTraversalError("a journal path crosses a symbolic link")
+        _links.require_same_resolution(line, paths[0], bases.root)
     for path in paths:
         if path == snapshots or snapshots in path.parents:
             raise PathTraversalError(f"journal path {path} names the journal stores")

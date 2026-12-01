@@ -35,6 +35,7 @@
     "tests/unit/install/test_deploy_snapshot.py::test_a_killed_write_through_a_user_link_is_replayed_into_its_target",
     "tests/unit/install/test_deploy_snapshot.py::test_a_link_into_a_package_is_never_replayed_through",
     "tests/unit/install/test_deploy_snapshot.py::test_a_link_outside_the_root_is_journaled_without_recursion",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_repointed_directory_link_is_never_replayed_through",
     "tests/unit/install/test_deploy_snapshot.py::test_a_swapped_second_hop_keeps_the_journal",
     "tests/unit/utils/test_user_link_policy.py::test_a_link_is_never_followed_when_the_apm_cache_cannot_be_located",
     "tests/unit/utils/test_user_link_policy.py::test_a_link_repointed_mid_command_is_judged_afresh",

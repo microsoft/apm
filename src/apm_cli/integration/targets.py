@@ -164,6 +164,19 @@ def configured_user_root(target: str) -> Path | None:
     return expanded
 
 
+def _resolve_configured_root(configured: Path) -> Path:
+    """*configured* resolved; a link cycle there is refused, named once (#5648)."""
+    try:
+        return configured.resolve(strict=False)
+    except (RuntimeError, OSError):
+        from apm_cli.utils.path_security import SymlinkedDeployError
+
+        home = Path.home()
+        if configured.is_relative_to(home):
+            raise SymlinkedDeployError(configured.relative_to(home).as_posix(), home) from None
+        raise SymlinkedDeployError(configured.as_posix(), Path(configured.anchor)) from None
+
+
 def resolve_user_root(target: str) -> Path:
     """Return *target*'s user-scope home: the configured root, else ``~/<default>``."""
     configured = configured_user_root(target)
@@ -710,7 +723,7 @@ class TargetProfile:
             if configured is not None:
                 # ``resolve`` collapses ``..`` so traversal segments cannot
                 # leak into ``root_dir`` and escape ``project_root / root_dir``.
-                abs_path = configured.resolve(strict=False)
+                abs_path = _resolve_configured_root(configured)
                 home = Path.home().resolve(strict=False)
                 try:
                     # Keep ``root_dir`` home-relative so cleanup prefix matching holds.
