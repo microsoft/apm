@@ -241,7 +241,14 @@ class TestTryWithFallbackUnauthFirst:
     def test_unauth_first_throttle_never_resolves_a_credential(self):
         """D1 (a): a throttled anonymous leg re-raises; no credential is resolved."""
         env = {"GITHUB_APM_PAT": "ghp_fallback"}
-        with patch.dict(os.environ, env, clear=True), _NO_GIT_CRED:
+        with (
+            patch.dict(os.environ, env, clear=True),
+            _NO_GIT_CRED as fill,
+            # The gh CLI's I/O seam: never reached on a throttle.
+            patch(
+                "apm_cli.core.token_manager.get_gh_executable", return_value="gh-not-installed"
+            ) as gh_cli,
+        ):
             resolver = AuthResolver()
             calls: list = []
 
@@ -256,6 +263,8 @@ class TestTryWithFallbackUnauthFirst:
             assert resolver.describe_credential_tried("github.com", org="microsoft") == (
                 "no credential sent"
             )
+        assert gh_cli.call_count == 0
+        assert fill.call_count == 0
 
     def test_ghe_cloud_never_tries_unauth(self):
         """GHE Cloud hosts skip the unauth attempt entirely."""
