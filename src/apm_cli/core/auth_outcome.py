@@ -475,6 +475,11 @@ def _github_throttle(response: Any) -> bool:
     """Whether a GitHub 403 *response* is a rate limit, per the throttle owner."""
     from apm_cli.deps.github_rate_limit import github_throttle_error
 
+    try:  # rate-limit headers first: a body that cannot be read never hides them
+        if github_throttle_error(response, "") is not None:
+            return True
+    except Exception:
+        pass
     try:
         return github_throttle_error(response, "", read_body=True) is not None
     except Exception:

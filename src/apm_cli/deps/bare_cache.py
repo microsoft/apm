@@ -485,10 +485,11 @@ def fetch_sha_into_bare(
     Returns:
         ``True`` if the SHA is now present in the bare, ``False`` otherwise.
     """
-    from ..utils.git_env import get_git_executable, git_network_env, git_subprocess_env
+    from ..utils.git_env import get_git_executable, git_network_env, offline_git_env
 
     git_exe = get_git_executable()
-    local_env = git_subprocess_env()
+    # A presence check reads the bare only: never a lazy fetch (#5643 R185f).
+    local_env = offline_git_env()
 
     def _rev_parse_present() -> bool:
         """Return True if sha is already reachable in the bare."""
@@ -742,10 +743,13 @@ def materialize_from_bare(
         git_no_templates_args,
         git_subprocess_env,
         git_symlink_pin_args,
+        set_non_answering_prompts,
     )
 
     git_exe = get_git_executable()
     env = git_subprocess_env(env)
+    # A partial bare may fetch missing objects on demand: no prompt is answered.
+    set_non_answering_prompts(env)
     pin_args = [*git_symlink_pin_args(), *git_line_ending_pin_args()]
 
     if known_sha:
