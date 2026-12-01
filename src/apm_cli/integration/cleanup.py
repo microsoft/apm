@@ -1483,31 +1483,15 @@ def uninstall_evidence_remedies(
 def _keep_without_evidence(
     result: CleanupResult, diagnostics, stale_path: str, verdict: str, dep_key: str
 ) -> None:
-    """Keep a file whose deployment evidence does not authorize deletion."""
+    """Keep a file whose deployment evidence does not authorize deletion, named once."""
+    from apm_cli.integration.cleanup_verdict import kept_file_line
+
     if verdict == UNPROVEN:
         result.skipped_unmanaged.append(stale_path)
         result.unproven.append(stale_path)
-        from apm_cli.core.remediation import (
-            KEPT_DELETE_MANUALLY,
-            KEPT_UNPROVEN_REASON,
-            kept_note,
-        )
-
-        message = kept_note(stale_path, KEPT_UNPROVEN_REASON, KEPT_DELETE_MANUALLY)
-    elif verdict == UNREADABLE:
-        result.skipped_user_edit.append(stale_path)
-        message = (
-            f"Skipped removing {stale_path}: could not verify file content. "
-            "Inspect the file and delete it manually if no longer needed."
-        )
     else:
         result.skipped_user_edit.append(stale_path)
-        message = (
-            f"Skipped removing {stale_path}: file has been edited since APM "
-            "deployed it. Delete it manually if you no longer need it, or "
-            "ignore this warning to keep your changes."
-        )
-    diagnostics.warn(message, package=dep_key)
+    diagnostics.warn(kept_file_line(stale_path, verdict), package=dep_key)
 
 
 def remove_stale_deployed_files(

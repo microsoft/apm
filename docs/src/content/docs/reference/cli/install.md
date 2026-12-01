@@ -473,9 +473,10 @@ nothing to the project, `apm.lock.yaml`, deployed targets or user
 configuration. An unreachable source, missing or unreadable metadata, or a
 failed `--frozen` pin check marks the preview incomplete and suppresses
 orphan-removal predictions; the exit code stays `0`. A removed dependency's
-file that differs from the hash `apm.lock.yaml` records is predicted kept and
-named once in a `[!] Would keep <path>` line instead of listed for removal; the
-preview still exits `0`, as the real install does. Stale-file integration
+file the real cleanup would keep (edited, or with no deployment evidence) is
+named once in a `[!] Would keep <path>: ...` line, worded as the real run's
+`Kept` line, instead of listed for removal; the preview still exits `0`, as the
+real install does. Stale-file integration
 cleanup is not previewed.
 
 ### Redirect writes to a scratch directory

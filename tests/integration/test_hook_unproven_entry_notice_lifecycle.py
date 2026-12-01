@@ -186,6 +186,28 @@ def _assert_rerun_settled(cell: _Scoped, before: bytes, subject: str, named: int
     assert _text(again).count(subject) == named, _text(again)
 
 
+def _claimed_scripts(cell: _Scoped) -> list[str]:
+    """p's hook scripts apm.lock.yaml claims (parsed), relative to the deploy root."""
+    from apm_cli.deps.lockfile import LockFile
+
+    root = cell.world.isolated.config_root if cell.user else cell.world.project
+    lock = LockFile.read(root / "apm.lock.yaml")
+    assert lock is not None
+    return sorted(
+        path
+        for dep in lock.dependencies.values()
+        for path in dep.deployed_files
+        if path.endswith("/p.sh")
+    )
+
+
+def _assert_scripts_kept(cell: _Scoped, scripts: list[str]) -> None:
+    """R94d: a kept entry still runs p's script, so it stays on disk and claimed."""
+    assert scripts, "p's script was never claimed"
+    assert _claimed_scripts(cell) == scripts
+    assert all((cell.base / path).is_file() for path in scripts), scripts
+
+
 def _sidecar_text(cell: _Scoped) -> str:
     return cell.sidecar.read_text(encoding="utf-8") if cell.sidecar.exists() else ""
 
@@ -227,15 +249,38 @@ def test_install_names_an_entry_whose_ownership_record_is_deleted(
     cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
     cell.sidecar.unlink()
     before = cell.config.read_bytes()
+    scripts = _claimed_scripts(cell)
 
     _drop_hooks(cell.package)
     result = cell.apm("install")
 
     assert cell.config.read_bytes() == before
     _assert_named_once(result, _file_line(cell, "is missing"), _FILE_REMEDY)
+    _assert_scripts_kept(cell, scripts)
     # Nothing is fabricated: no record of p appears where none was readable.
     assert "p.sh" not in _sidecar_text(cell)
     _assert_rerun_settled(cell, before, _file_line(cell, "is missing"), named=1)
+
+
+def test_an_unrecorded_script_nothing_runs_is_not_kept(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R94d control: no record and no entry runs p's script, so it goes and nothing is named."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    scripts = _claimed_scripts(cell)
+    assert scripts
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    doc["hooks"].pop("PreToolUse")
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    cell.sidecar.unlink()
+
+    _drop_hooks(cell.package)
+    result = cell.apm("install")
+
+    assert result.returncode == 0, _text(result)
+    assert "Kept " not in _text(result), _text(result)
+    assert _claimed_scripts(cell) == []
+    assert not any((cell.base / path).exists() for path in scripts), scripts
 
 
 def test_unedited_entry_is_retired_without_a_notice(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -355,12 +400,14 @@ def test_a_corrupt_sidecar_names_the_entry(tmp_path: Path, apm_binary_path: Path
     cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
     cell.sidecar.write_text("{not json", encoding="utf-8")
     before = cell.config.read_bytes()
+    scripts = _claimed_scripts(cell)
 
     _drop_hooks(cell.package)
     result = cell.apm("install")
 
     assert cell.config.read_bytes() == before
     _assert_named_once(result, _file_line(cell, "is unreadable"), _FILE_REMEDY)
+    _assert_scripts_kept(cell, scripts)
     # The unreadable record is evidence, not garbage: APM leaves its bytes alone.
     assert cell.sidecar.read_text(encoding="utf-8") == "{not json"
     _assert_rerun_settled(cell, before, _file_line(cell, "is unreadable"), named=1)
