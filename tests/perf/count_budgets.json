@@ -630,6 +630,62 @@
         "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
         "pr": "#5704"
       }
+    },
+    "install-g-50-skills-linked": {
+      "fs.files_written": {
+        "budget": 181,
+        "measured": 172,
+        "reason": "placeholder: re-measured below",
+        "pr": "#5598"
+      },
+      "fs.hash_objects": {
+        "budget": 448,
+        "measured": 426,
+        "reason": "placeholder: re-measured below",
+        "pr": "#5598"
+      },
+      "fs.hashed_bytes": {
+        "budget": 225143,
+        "measured": 214421,
+        "reason": "placeholder: re-measured below",
+        "pr": "#5598"
+      },
+      "fs.lockfile_reads": {
+        "budget": 8,
+        "measured": 7,
+        "reason": "placeholder: re-measured below",
+        "pr": "#5598"
+      },
+      "fs.lstat_calls": {
+        "budget": 5467,
+        "measured": 5206,
+        "reason": "placeholder: re-measured below",
+        "pr": "#5598"
+      },
+      "fs.realpath_calls": {
+        "budget": 508,
+        "measured": 483,
+        "reason": "placeholder: re-measured below",
+        "pr": "#5598"
+      },
+      "fs.stat_calls": {
+        "budget": 9122,
+        "measured": 8687,
+        "reason": "placeholder: re-measured below",
+        "pr": "#5598"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "placeholder: re-measured below",
+        "pr": "#5598"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "placeholder: re-measured below",
+        "pr": "#5598"
+      }
     }
   }
 }
