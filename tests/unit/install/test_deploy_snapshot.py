@@ -3423,9 +3423,12 @@ def test_a_link_free_journal_never_rescans_its_units(tmp_path: Path, apm_home: P
         (root / "settings.json").symlink_to(target)
         journal.record(root / "settings.json")
         journal.record(target)
+        manifest = (journal.store / "journal.jsonl").read_text(encoding="utf-8")
     finally:
         deploy_replay_state.journal_relative = original
         journal.discard()
 
+    rows = [json.loads(line) for line in manifest.splitlines()]
+    assert [r["base"] for r in rows if "base" in r] == ["root"] * 21 + ["link"], rows
     assert link_free and {count for count, _ in link_free} == {0}, link_free
     assert asked[-1] == (1, "link"), asked  # the target is keyed by its one journaled link

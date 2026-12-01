@@ -126,8 +126,7 @@ class DeployJournal:
         self.store: Path | None = None
         # Names this journal in the config file records' first-touch digests (#5051).
         self.token = secrets.token_hex(16)
-        self._units: list[_Unit] = []
-        self._links: list[_Unit] = []  # the symlink units, kept as recorded (O(1) per path)
+        self._units, self._links = [], []  # every unit; the symlink ones (O(1) link lookup)
         self._recorded: dict[Path, int] = {}
         self._lock = threading.Lock()
 
@@ -242,8 +241,7 @@ class DeployJournal:
             self._persist(unit, expected, size)
             self._recorded[path] = len(self._units)
             self._units.append(_links.resolved_unit(unit, self.root))
-            if unit.kind == "symlink":
-                self._links.append(self._units[-1])
+            self._links += self._units[-1:] if unit.kind == "symlink" else []
 
     def _unit_of(self, path: Path) -> tuple[int, str] | None:
         """``(unit index, path below the unit)`` of the unit that journals *path*."""
