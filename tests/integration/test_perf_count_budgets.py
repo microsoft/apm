@@ -44,7 +44,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.utils.yaml_io import dump_yaml
-from tests.fixtures.perf import TREE_RECIPES, build_tree, isolated_environment, serve_offline
+from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
 from tests.fixtures.perf.count_budgets import (
     SKILL_JOURNEYS,
     TREE_JOURNEYS,
@@ -153,29 +153,37 @@ def _skills_package(root: Path) -> Path:
 
 
 def _run_skill_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
-    isolated, env = isolated_environment(work / "world")
-    env["APM_GITHUB_AUTH_FIRST"] = "0"
-    package = _skills_package(isolated.package_root / "skills50")
-    manifest = {
-        "name": "skills50-user",
-        "version": "1.0.0",
-        "targets": ["claude"],
-        "dependencies": {"apm": [str(package)]},
-    }
-    project = isolated.work_root / "project"
-    (project / ".claude").mkdir(parents=True)
-    dump_yaml(manifest, project / "apm.yml")
-    (isolated.home / ".claude").mkdir(parents=True, exist_ok=True)
-    dump_yaml(manifest, isolated.config_root / "apm.yml")
-    runs: dict[str, tuple] = {}
-    for journey, args, cwd, root in (
-        ("install-50-skills", ("install",), project, project),
-        ("install-g-50-skills", ("install", "-g"), isolated.home, isolated.config_root),
-    ):
-        result, counts = run_counted([*apm, *args], cwd=cwd, env=env, log=work / f"{journey}.jsonl")
-        deployed = len(list((cwd / ".claude" / "skills").glob("*/SKILL.md")))
-        locked = (root / "apm.lock.yaml").is_file() and deployed == _SKILLS
-        runs[journey] = (result, locked, flatten(counts, {}))
+    # An offline world serving nothing: its recording proxy counts any HTTP the
+    # local-package installs make, so the http rows are measured, not assumed.
+    with serve_offline((), work / "world") as world:
+        isolated = world.isolated
+        package = _skills_package(isolated.package_root / "skills50")
+        manifest = {
+            "name": "skills50-user",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [str(package)]},
+        }
+        project = isolated.work_root / "project"
+        (project / ".claude").mkdir(parents=True)
+        dump_yaml(manifest, project / "apm.yml")
+        (isolated.home / ".claude").mkdir(parents=True, exist_ok=True)
+        dump_yaml(manifest, isolated.config_root / "apm.yml")
+        runs: dict[str, tuple] = {}
+        for journey, args, cwd, root in (
+            ("install-50-skills", ("install",), project, project),
+            ("install-g-50-skills", ("install", "-g"), isolated.home, isolated.config_root),
+        ):
+            world.reset_traffic()
+            result, counts = run_counted(
+                [*apm, *args],
+                cwd=cwd,
+                env={**world.env, "APM_GITHUB_AUTH_FIRST": "0"},
+                log=work / f"{journey}.jsonl",
+            )
+            deployed = len(list((cwd / ".claude" / "skills").glob("*/SKILL.md")))
+            locked = (root / "apm.lock.yaml").is_file() and deployed == _SKILLS
+            runs[journey] = (result, locked, flatten(counts, world.traffic().as_dict()))
     return runs
 
 
