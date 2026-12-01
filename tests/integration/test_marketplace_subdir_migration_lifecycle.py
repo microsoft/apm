@@ -543,8 +543,15 @@ def test_a_url_source_naming_another_repository_keeps_the_root_with_one_remedy(
 
 @pytest.mark.parametrize(
     "subdir",
-    ["../escape", "%2e%2e/x", "./packages/tool", "packages/tool\x07", "packages/tool\nx: y"],
-    ids=["traversal", "pct-traversal", "dot-segment", "bel", "newline"],
+    [
+        "../escape",
+        "%2e%2e/x",
+        "./packages/tool",
+        "packages/tool\x07",
+        "packages/tool\nx: y",
+        "/etc",
+    ],
+    ids=["traversal", "pct-traversal", "dot-segment", "bel", "newline", "absolute"],
 )
 def test_a_refused_catalog_subdir_is_one_x_line_and_writes_nothing(
     tmp_path: Path, apm_binary_path: Path, subdir: str
@@ -554,6 +561,9 @@ def test_a_refused_catalog_subdir_is_one_x_line_and_writes_nothing(
     ``Error:``; apm.yml and the lock are byte-identical."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     project, repository = _stale_root(world, "refused")
+    if subdir == "/etc":  # a real etc/ package: "/etc" must never become "etc"
+        etc = repository.worktree / "etc"
+        write(etc / "apm.yml", "name: etc\nversion: 1.0.0\ndescription: etc\n")
     _to_subdir(world, repository, subdir=subdir)
     before = (project / "apm.yml").read_bytes(), (project / "apm.lock.yaml").read_bytes()
 
@@ -572,7 +582,6 @@ def test_a_refused_catalog_subdir_is_one_x_line_and_writes_nothing(
 @pytest.mark.parametrize(
     "subdir",
     [
-        pytest.param("/etc", id="absolute"),
         pytest.param(
             "packages/*alias",
             id="glob-named-dir",
@@ -583,15 +592,15 @@ def test_a_refused_catalog_subdir_is_one_x_line_and_writes_nothing(
 def test_a_subdir_that_fails_to_install_is_named_once_and_writes_nothing(
     tmp_path: Path, apm_binary_path: Path, subdir: str
 ) -> None:
-    """RT R173d-bis: a catalog subdirectory the validator admits but the update cannot
-    install ends with ONE ``[x]`` naming tool@mk, the value and the remedy, never only
-    the generic resolve failure; apm.yml and the lock are byte-identical."""
+    """RT R173d-bis: a valid directory named ``packages/*alias`` either migrates to exactly
+    that path or ends with ONE ``[x]`` naming tool@mk, the value and the remedy (never
+    only the generic resolve failure); apm.yml and the lock are then byte-identical.
+    The absolute ``/etc`` is refused by the validator (the F4 cell)."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     project, repository = _stale_root(world, "uninstallable")
-    if not subdir.startswith("/"):
-        present = repository.worktree / subdir
-        write(present / "apm.yml", "name: tool\nversion: 1.0.0\ndescription: tool\n")
-        write(present / ".apm" / "skills" / "tool-skill" / "SKILL.md", skill_md("tool-skill"))
+    present = repository.worktree / subdir
+    write(present / "apm.yml", "name: tool\nversion: 1.0.0\ndescription: tool\n")
+    write(present / ".apm" / "skills" / "tool-skill" / "SKILL.md", skill_md("tool-skill"))
     _to_subdir(world, repository, subdir=subdir)
     before = (project / "apm.yml").read_bytes(), (project / "apm.lock.yaml").read_bytes()
 
@@ -603,7 +612,7 @@ def test_a_subdir_that_fails_to_install_is_named_once_and_writes_nothing(
         return
     line = _one_line(text, "for tool@mk: the update failed")
     assert line.lstrip().startswith("[x]") and _RESTORED_REMEDY in line, text
-    assert subdir.lstrip("/") in line, text
+    assert json.dumps(subdir) in line, text
     after = (project / "apm.yml").read_bytes(), (project / "apm.lock.yaml").read_bytes()
     assert after == before, text
 

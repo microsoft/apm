@@ -645,6 +645,11 @@ def _resolve_url_source(source: dict, plugin_name: str | None = None) -> str:
     return base
 
 
+# A leading '/' or '\\' (POSIX root, UNC) or a drive letter: absolute, never a
+# repository subdirectory (#5669 R173d).
+_ABSOLUTE_PATH = re.compile(r"^(?:[/\\]|[A-Za-z]:)")
+
+
 def _source_subdirectory(source: dict, source_type: str, plugin_name: str | None = None) -> str:
     """Return the validated repository subdirectory a remote source names, or "".
 
@@ -681,6 +686,11 @@ def _source_subdirectory(source: dict, source_type: str, plugin_name: str | None
             continue  # blank is absent, as in v0.39.2 (#5635 ruling); warned once
         if any(ord(char) < 0x20 or ord(char) == 0x7F for char in raw):
             raise ValueError(f"{owner} {source_type} source path {raw!r}: control character")
+        if _ABSOLUTE_PATH.match(raw.strip()):  # before normalising: "/etc" is never "etc"
+            raise ValueError(
+                f"{owner} {source_type} source path {raw!r}: absolute path "
+                "(a leading '/' or '\\', a drive letter or a UNC path)"
+            )
         path = "/".join(part for part in raw.replace("\\", "/").strip().split("/") if part)
         if path in ("", "."):
             return ""
