@@ -67,8 +67,15 @@ def _add_twin(cell: _Scoped, event: str, entry: str) -> None:
     cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
 
 
-def _records(cell: _Scoped) -> int:
-    return cell.sidecar.read_text(encoding="utf-8").count("p.sh")
+def _records(cell: _Scoped, *, kept: bool = False) -> int:
+    """p.sh records that prove an entry, or (*kept*) the tagged ones that only name it."""
+    sidecar = json.loads(cell.sidecar.read_text(encoding="utf-8"))
+    return sum(
+        "p.sh" in json.dumps(record) and ("_apm_kept" in record) == kept
+        for records in sidecar.values()
+        if isinstance(records, list)
+        for record in records
+    )
 
 
 @pytest.mark.parametrize(("target", "scope"), _CELLS)
@@ -80,7 +87,8 @@ def test_a_user_twin_survives_reinstall_and_uninstall(
     cell.edit_entry()
     reinstall = cell.apm("install")  # same version: the edit is kept, the entry re-deployed
     assert reinstall.returncode == 0, _text(reinstall)
-    assert _records(cell) == 1, cell.sidecar.read_text(encoding="utf-8")  # never duplicated
+    sidecar = cell.sidecar.read_text(encoding="utf-8")
+    assert (_records(cell), _records(cell, kept=True)) == (1, 1), sidecar  # one proves
     event, entry = _deployed(cell)
     _add_twin(cell, event, entry)
     edited = [j for _, j in _entries(cell) if "--strict" in j]
@@ -92,7 +100,9 @@ def test_a_user_twin_survives_reinstall_and_uninstall(
     after = _entries(cell)
     assert after.count((event, entry)) == 2, after  # APM's entry and the user's twin
     assert [j for _, j in after if "--strict" in j] == edited, after
-    assert _records(cell) == 1, cell.sidecar.read_text(encoding="utf-8")
+    sidecar = cell.sidecar.read_text(encoding="utf-8")
+    assert (_records(cell), _records(cell, kept=True)) == (1, 1), sidecar
+    assert _text(again).count("Kept an edited hook entry") == 1, _text(again)  # R134
 
     removed = cell.apm("uninstall", cell.spec)
 
@@ -122,4 +132,5 @@ def test_a_legacy_duplicate_record_proves_one_entry(tmp_path: Path, apm_binary_p
     assert install.returncode == 0, _text(install)
     assert "Kept " not in _text(install), _text(install)
     assert cell.config.read_bytes() == config  # one entry, re-deployed in place
-    assert _records(cell) == 1, cell.sidecar.read_text(encoding="utf-8")
+    sidecar = cell.sidecar.read_text(encoding="utf-8")
+    assert (_records(cell), _records(cell, kept=True)) == (1, 0), sidecar

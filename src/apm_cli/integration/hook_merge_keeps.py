@@ -24,6 +24,9 @@ from pathlib import Path
 from apm_cli.integration import hook_ownership as _ho
 from apm_cli.utils.paths import portable_relpaths
 
+# Tags a kept edited entry's record: it names the entry, never proves one (R163, #5681).
+_KEPT = "_apm_kept"
+
 
 @dataclass(frozen=True)
 class MergeKeeps:
@@ -36,9 +39,10 @@ class MergeKeeps:
         """Write the merged sidecar, then put the kept entries' records back (R134).
 
         The merge rebuilt the sidecar from marked entries alone, so each kept
-        entry holds exactly one extra record, the same on every run. A record
-        identical to one already written is not repeated (R163): a duplicate
-        would let one record prove a user's byte-identical twin too.
+        entry holds exactly one extra record, the same on every run. That
+        record is tagged ``_apm_kept`` so it names the edited entry but never
+        proves an entry (R163): untagged, it would equal the fresh entry's
+        record and prove a user's byte-identical twin too. No record repeats.
         """
         from apm_cli.integration.hook_ownership import (
             extract_apm_source_sidecar,
@@ -50,7 +54,9 @@ class MergeKeeps:
         for event, records in self.retained.items():
             entries = data.setdefault(event, [])
             if isinstance(entries, list):
-                entries.extend(record for record in records if record not in entries)
+                for record in ({**r, _KEPT: True} for r in records):
+                    if record not in entries:
+                        entries.append(record)
         if data:  # kept records alone still keep the file (an emptied descriptor)
             write_hook_sidecar(sidecar_path, data, project_root, user_scope)
         elif sidecar_path.exists():
@@ -73,6 +79,7 @@ def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:
     restored from *sidecar*; call before the merge rewrites any event.
     """
     from apm_cli.integration.hook_ownership import (
+        _content_key,
         _same_slot,
         edited_records,
         kept_unproven_entries,
@@ -92,10 +99,19 @@ def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:
     }
     retained = edited_records(hooks, sidecar, owners, kept_unproven_entries(hooks, sidecar, owners))
     candidates = kept_unproven_entries(hooks, sidecar, markers)
+    # A candidate byte-identical to a proving record is a user's twin, not an edit (R163).
+    proving = {
+        _content_key(record)
+        for records in sidecar.values()
+        if isinstance(records, list)
+        for record in records
+        if isinstance(record, dict) and record.get("_apm_source") in markers and _KEPT not in record
+    }
     kept = [
         (event, entry)
         for event, entry in candidates
-        if any(
+        if _content_key(entry) not in proving
+        and any(
             record["_apm_source"] in markers and _same_slot(record, entry, event)
             for record in retained.get(event, ())
         )
