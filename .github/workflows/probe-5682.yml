@@ -7,8 +7,8 @@ permissions:
   pull-requests: read
 env:
   PR: "5604"
-  PR_HEAD: da598489389d84f346227d1fdc77f7356c6eb2c3
-  PR_COMMITS: "286"
+  PR_HEAD: b1b19519624eeb0ecf98a1d17d202f156180c3e8
+  PR_COMMITS: "302"
 jobs:
   main-today:
     name: H4 today at main 45a49d9c (API) on #5604
