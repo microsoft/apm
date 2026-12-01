@@ -937,6 +937,56 @@ class TestRemoveStale:
         assert "keep" in data["lspServers"]
         assert "stale" not in data["lspServers"]
 
+    @pytest.mark.parametrize(
+        ("target", "link_rel", "link_is_dir", "config_rel", "owned"),
+        [
+            (
+                "claude",
+                (".claude",),
+                True,
+                ("skills", "apm-lsp", ".claude-plugin", "plugin.json"),
+                {"name": "apm-lsp"},
+            ),
+            ("copilot", (".copilot", "lsp-config.json"), False, (), {}),
+        ],
+        ids=["claude-dir-link", "copilot-file-link"],
+    )
+    def test_emptied_user_config_behind_user_link_is_kept_and_link_stays(
+        self, tmp_path, monkeypatch, target, link_rel, link_is_dir, config_rel, owned
+    ):
+        """S113/R158: a followed -g link is never a deletion root; an unrecorded file stays."""
+        from apm_cli.integration.targets import user_scope_link_policy
+
+        home = tmp_path / "home"
+        dotfiles = tmp_path / "dotfiles"
+        link = home.joinpath(*link_rel)
+        link.parent.mkdir(parents=True)
+        if link_is_dir:
+            referent = dotfiles / "claude"
+            config = referent.joinpath(*config_rel)
+        else:
+            referent = dotfiles / "lsp-config.json"
+            config = referent
+        config.parent.mkdir(parents=True)
+        config.write_text(
+            json.dumps({**owned, "lspServers": {"stale": {"command": "y"}}}), encoding="utf-8"
+        )
+        try:
+            link.symlink_to(referent, target_is_directory=link_is_dir)
+        except OSError as exc:
+            pytest.skip(f"symlinks unavailable: {exc}")
+        for name in ("CLAUDE_CONFIG_DIR", "COPILOT_HOME"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("HOME", str(home))
+
+        with user_scope_link_policy(True):
+            LSPIntegrator.remove_stale({"stale"}, user_scope=True, target_runtimes=[target])
+
+        assert link.is_symlink()
+        assert os.readlink(link) == str(referent)
+        assert config.is_file()
+        assert json.loads(config.read_text(encoding="utf-8")) == {**owned, "lspServers": {}}
+
     def test_no_plugin_manifest_is_noop(self, tmp_path):
         LSPIntegrator.remove_stale({"nonexistent"}, project_root=tmp_path)
 
