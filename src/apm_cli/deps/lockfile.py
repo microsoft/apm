@@ -252,10 +252,6 @@ class UnsupportedLockfileValueError(LockfileFormatError):
         return type(self)(f"Invalid lockfile at {path}: {self}", field=self.field, value=self.value)
 
 
-class CorruptBundleHashError(LockfileFormatError):
-    """A local bundle claim records a hash that is not one sha256 digest (R140)."""
-
-
 class LockfileConflictError(LockfileFormatError):
     """Raised when a lockfile still contains git merge conflict markers."""
 
@@ -1819,10 +1815,7 @@ class LockFile:
                 lock = cls._from_validated_data(_validate_lockfile_container(data))
             else:
                 lock = cls.from_yaml(staged_lockfile_text(path)) if staged else None
-            lock = DeploymentLedgerCodec.adopt_lockfile_rows(lock, path)
-            if lock is not None:
-                DeploymentLedgerCodec.refuse_malformed_bundle_hashes(lock, path)
-            return lock
+            return DeploymentLedgerCodec.adopt_lockfile_rows(lock, path)
         if not path.exists() and not path.is_symlink():
             return None
         try:
@@ -1840,9 +1833,7 @@ class LockFile:
 
         recorded = "null" if lock._apm_version_null else lock.apm_version  # null is unverifiable
         warn_if_newer(path, recorded, lockfile_version=lock.lockfile_version)
-        lock = DeploymentLedgerCodec.adopt_lockfile_rows(lock, path)
-        DeploymentLedgerCodec.refuse_malformed_bundle_hashes(lock, path)
-        return lock
+        return DeploymentLedgerCodec.adopt_lockfile_rows(lock, path)
 
     @classmethod
     def load_or_create(cls, path: Path) -> LockFile:

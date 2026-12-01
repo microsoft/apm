@@ -111,8 +111,12 @@ class MalformedBundleHashError(ValueError):
     """A recorded local bundle hash that is not one canonical digest: a corrupt lock (R140)."""
 
     def __init__(self, path: str) -> None:
+        from apm_cli.core.remediation import LOCKFILE_UNREADABLE
+
+        remedy = LOCKFILE_UNREADABLE.bind(lockfile="apm.lock.yaml").sentence()
         super().__init__(
-            f"Local bundle deployment {path!r} requires a canonical sha256:<hex> content hash"
+            f"apm.lock.yaml local_deployed_file_hashes[{path}] is not a sha256:<hex> digest. "
+            f"{remedy}"
         )
         self.path = path
 

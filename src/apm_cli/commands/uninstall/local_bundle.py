@@ -241,14 +241,28 @@ def _refuse_unsafe_cleanup(bundle_scope: _BundleScope, *, logger: Any, dry_run: 
             "file or directory, or repair the file, then retry."
         )
         sys.exit(1)
+    lock_path = get_lockfile_path(bundle_scope.lock_dir)
+    _refuse_corrupt_bundle_hash(LockFile.read(lock_path), logger)
     if dry_run:
         return
-    lock_path = get_lockfile_path(bundle_scope.lock_dir)
     refuse_lockfile_before_mutation(
         LockFile.read(lock_path),
         lock_path,
         would_mutate=bool(local_bundle_paths(bundle_scope.lock_dir)),
     )
+
+
+def _refuse_corrupt_bundle_hash(lockfile: Any, logger: Any) -> None:
+    """A malformed recorded bundle hash refuses before any change, as on install (R140)."""
+    from ...core.deployment_ledger import DeploymentLedgerCodec
+    from ...core.deployment_state import MalformedBundleHashError
+
+    try:
+        if lockfile is not None:
+            DeploymentLedgerCodec.local_bundle_paths(lockfile)
+    except MalformedBundleHashError as exc:
+        logger.error(str(exc))
+        sys.exit(1)
 
 
 def _unproven_bundle_hooks(root: Path, targets: Any, slug: str, lock_dir: Path) -> list[str]:
