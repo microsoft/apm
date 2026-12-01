@@ -969,6 +969,7 @@ def test_orphan_retirement_never_writes_through_a_config_link_into_a_package_or_
     result = world.apm("install", "-g", cwd=home, expect=None)
 
     text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
     assert target.read_bytes() == kept, text
     assert settings.is_symlink() and os.readlink(settings) == str(target)
-    assert "hook entries in .claude/settings.json" in text, text
+    assert text.count("Kept hook entries in .claude/settings.json of ") == 1, text
