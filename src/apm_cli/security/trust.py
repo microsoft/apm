@@ -1455,6 +1455,27 @@ def retire_approvals(manifest: Any, keys: Iterable[str]) -> None:
         allow.pop(key, None)
 
 
+def uninstall_approval_keys(
+    manifest: Any, dropped: list, removed: list, surviving: list, lockfile: Any, removed_keys: set
+) -> list[str]:
+    """The ``executables.allow`` keys ``apm uninstall`` retires with *removed* (#5694).
+
+    A removed package owns its declaration spelling and the locked approval keys of
+    its lock rows (*removed_keys*); a surviving declaration, a dropped one whose
+    package stays installed, and every other lock row keep theirs.
+    """
+    from apm_cli.models.dependency.selection import manifest_declarations_of
+    from apm_cli.security.executables import locked_dependency_approval_keys
+
+    gone = list(manifest_declarations_of(dropped, removed))
+    owned = {spec for spec in gone if isinstance(spec, str)}
+    kept = {spec for spec in [*surviving, *dropped] if isinstance(spec, str) and spec not in gone}
+    for row in lockfile.get_all_dependencies() if lockfile else ():
+        target = owned if row.get_unique_key() in removed_keys else kept
+        target.update(locked_dependency_approval_keys(row))
+    return approval_keys_to_retire(manifest, owned, kept)
+
+
 # Env keys whose literal value changes what code loads; always shown in full.
 _CODE_LOADING_ENV = frozenset(
     {

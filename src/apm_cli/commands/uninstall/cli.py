@@ -39,7 +39,6 @@ from ...install.phases.finalize import hint_compile_after_removal, snapshot_comp
 from ...models.apm_package import APMPackage
 from ...models.dependency.selection import manifest_declarations_of
 from ...utils.path_security import PathTraversalError
-from .approvals import retire_dropped_approvals, write_manifest_atomically
 from .engine import (
     IntegrationCleanupOutcome,
     LocalSurvivorRefreshError,
@@ -63,6 +62,7 @@ from .engine import (
     gate_retired_hook_survivors,
     manifest_dependency_entries,
     project_shrunk_selections,
+    retire_dropped_approvals,
 )
 from .hook_absence import absence_proven, root_identity
 from .local_bundle import uninstall_selected_local_bundles
@@ -1398,6 +1398,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
 
         # Read current apm.yml
         from ...models.manifest_io import load_manifest_roundtrip
+        from ...utils.yaml_io import dump_yaml_roundtrip
 
         apm_yml_path = manifest_path
         try:
@@ -1736,7 +1737,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             if not data["devDependencies"] and not had_dev_section:
                 del data["devDependencies"]
         try:
-            write_manifest_atomically(data, apm_yml_path)  # with the approvals, in one write
+            dump_yaml_roundtrip(data, apm_yml_path)
             logger.success(f"Updated {manifest_display}")
         except Exception as e:
             logger.error(f"Failed to write {manifest_display}: {e}")
