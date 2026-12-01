@@ -239,3 +239,58 @@ def test_AL_E4_shared_leaf_uninstall_both(tmp_path, same_content):
     on_disk = sorted(str(p.relative_to(project)) for p in (project / "apm_modules").rglob("apm.yml")) if (project / "apm_modules").exists() else []
     print("EVIDENCE " + json.dumps({"cell": "AL-E4-lock", "lock_rows": [r.get("repo_url") for r in rows], "modules": on_disk}))
     assert not rows and not on_disk, f"lock/disk mismatch after uninstall-both: rows={[r.get('repo_url') for r in rows]} modules={on_disk}"
+
+
+def _uninstall_refuse_check(world, project, dep, cell):
+    settings = project / ".claude" / "settings.json"
+    names = ("apm.yml", "apm.lock.yaml", ".claude/settings.json")
+    before = {n: (project / n).read_bytes() if (project / n).exists() else None for n in names}
+    res = world.apm(project, "uninstall", dep["git"] if isinstance(dep, dict) else dep, expect=None)
+    after = {n: (project / n).read_bytes() if (project / n).exists() else None for n in names}
+    text = res.stdout + res.stderr
+    named = [ln for ln in text.splitlines() if ln.lstrip().startswith("[!]") and "guard.py" in ln]
+    print("EVIDENCE " + json.dumps({"cell": cell, "exit": res.returncode, "named": len(named), "unchanged": after == before,
+                                    "entries_after": len(_guard_entries(settings)) if settings.exists() else None,
+                                    "lines": [ln.strip()[:220] for ln in text.splitlines() if ln.lstrip().startswith(("[x]", "[!]"))][:4]}))
+    assert "Traceback" not in text, text[-800:]
+    assert res.returncode == 1, f"expected a refusal (rc 1), got rc {res.returncode}\n" + text[-600:]
+    assert len(named) == 1, f"expected the entry named once, got {len(named)}"
+    assert after == before, "state changed on a refusal"
+
+
+@pytest.mark.parametrize("kind", ["remote", "local"])
+def test_AL_legacy_row_no_exec_status_refuses(tmp_path, kind):
+    """A legacy lock row (no exec_status) whose package still ships hooks; the sidecar is gone: uninstall refuses."""
+    world, tree, repository, project, dep, first = _setup(tmp_path, kind)
+    assert first.returncode == 0, first.stdout + first.stderr
+    lock_p = project / "apm.lock.yaml"
+    doc = yaml.safe_load(lock_p.read_text())
+    had = [r.pop("exec_status", "<absent>") for r in doc.get("dependencies", [])]
+    lock_p.write_text(yaml.safe_dump(doc, sort_keys=False))
+    (project / ".claude" / "apm-hooks.json").unlink()
+    print("EVIDENCE " + json.dumps({"cell": f"AL-legacy-{kind}-seed", "exec_status_removed": had}))
+    _uninstall_refuse_check(world, project, dep, f"AL-legacy-{kind}")
+
+
+@pytest.mark.parametrize("kind", ["remote", "local"])
+def test_AL_dropped_copy_deleted_refuses(tmp_path, kind):
+    """The package dropped its hooks (APM removed the sidecar), then its installed copy was deleted from apm_modules:
+    a missing copy counts as still shipping hooks, so uninstall refuses."""
+    world, tree, repository, project, dep, first = _setup(tmp_path, kind)
+    assert first.returncode == 0, first.stdout + first.stderr
+    _forge(project, "canon_only_control")
+    if kind == "remote":
+        _pkg(repository.worktree, "1.1.0", hooks=False)
+        world.repos.commit(repository, message="drop hooks")
+        drop = world.apm(project, "update", "--yes", expect=None)
+    else:
+        _pkg(tree, "1.1.0", hooks=False)
+        drop = world.apm(project, "install", "--no-policy", expect=None)
+    assert drop.returncode == 0, drop.stdout + drop.stderr
+    copies = [p for p in (project / "apm_modules").rglob("apm.yml") if "pkg" in str(p.parent)]
+    for c in copies:
+        shutil.rmtree(c.parent)
+    print("EVIDENCE " + json.dumps({"cell": f"AL-dropcopy-{kind}-seed", "copies_deleted": [str(c.parent.relative_to(project)) for c in copies],
+                                    "sidecar_exists": (project / ".claude" / "apm-hooks.json").exists()}))
+    assert copies, "LIMITATION: no installed copy found"
+    _uninstall_refuse_check(world, project, dep, f"AL-dropcopy-{kind}")
