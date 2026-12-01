@@ -112,7 +112,18 @@ def _tree(project: Path) -> dict[str, bytes]:
 
 @pytest.mark.parametrize(
     "state",
-    ["edited", "unprovable", "unprovable-edited", "deleted", "malformed", "directory", "fifo"],
+    [
+        "edited",
+        "unprovable",
+        "unprovable-edited",
+        "deleted",
+        "malformed",
+        "directory",
+        pytest.param(
+            "fifo",
+            marks=pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs need POSIX"),
+        ),
+    ],
 )
 @pytest.mark.parametrize("target", sorted(_CELLS))
 def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
@@ -123,8 +134,6 @@ def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
     directory/fifo (#5604 Copilot): a script replaced by a non-regular path is not deleted:
     it is kept, never read, and named, and its claim stays.
     """
-    if state == "fifo" and not hasattr(os, "mkfifo"):
-        pytest.skip("FIFOs need POSIX")
     isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
     env = isolated.subprocess_env()
     project = isolated.work_root / "project"
