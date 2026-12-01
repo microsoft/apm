@@ -7606,15 +7606,15 @@ _CRED_REPORT_RULE = "transport-platform-credential-report-owner"
     [
         pytest.param(
             "src/apm_cli/core/auth.py",
-            "            if cred:\n",
-            "            if cred:\n                subprocess.run(['git', 'credential', 'approve'])\n",
+            "        if cred:\n",
+            "        if cred:\n            subprocess.run(['git', 'credential', 'approve'])\n",
             id="raw-argv-outside-runner",
         ),
         pytest.param(
             "src/apm_cli/core/auth.py",
-            "            if cred:\n",
-            "            if cred:\n"
-            "                self._token_manager.report_git_helper_credential(cred, accepted=True)\n",
+            "        if cred:\n",
+            "        if cred:\n"
+            "            self._token_manager.report_git_helper_credential(cred, accepted=True)\n",
             id="runner-called-outside-chain",
         ),
         pytest.param(
