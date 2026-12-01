@@ -226,15 +226,19 @@ def sidecar_records_nothing(sidecar_path: Path) -> bool:
 
 
 def refused_uninstall_hook_configs(
-    project_root: Path, targets: Any, markers: set[str]
+    project_root: Path, targets: Any, markers: set[str], unparseable: list[str] | None = None
 ) -> list[str]:
     """Merged hook configs whose cleanup of *markers*' entries would be refused (#5593).
 
     Only a config whose sidecar records one of *markers* (a package being removed)
     or cannot be read is judged; read-only, so a dry run refuses the same way.
     Each refusal is named lexically: ``~/`` only below HOME at user scope,
-    an external root's absolute path otherwise.
+    an external root's absolute path otherwise. A config that is not valid JSON
+    adds the parse owner's message to *unparseable* instead (#5609), and one that
+    is not a regular file (a FIFO) is left to the special-config owner (#5674).
     """
+    from apm_cli.integration.user_config_reader import UnparseableUserConfigError
+
     named = []
     for target, json_path, sidecar, root in _merged_hook_configs(project_root, targets):
         if not os.path.lexists(json_path):
@@ -248,7 +252,12 @@ def refused_uninstall_hook_configs(
             continue
         try:
             read_cleanup_hook_configs(json_path, sidecar, root, user_scope=user_scope)
+        except UnparseableUserConfigError as exc:
+            if unparseable is not None:
+                unparseable.append(str(exc))
         except (OSError, ValueError):
+            if os.path.exists(json_path) and not os.path.isfile(json_path):
+                continue  # not a regular file: refused_special names it (#5674)
             if not json_path.is_relative_to(project_root):
                 named.append(json_path.as_posix())
             elif user_scope:

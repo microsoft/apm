@@ -196,6 +196,32 @@ def test_a_shipped_command_matches_whatever_its_json_escaping(
     assert owner.unverified(_entry(command)) is False
 
 
+@pytest.mark.parametrize("shape", ["bom", "duplicate-key"])
+def test_a_shipped_source_parses_as_the_strict_user_config_reader_does(tmp_path, shape) -> None:
+    """B2 #5674 x #5609: a shipped hook source reads through parse_strict_json. A leading
+    BOM is accepted, so its bindings decide; a repeated key keeps the last value, as
+    before. Only the shipped binding stays the other scope's; nothing is unverified."""
+    other = tmp_path / "other" / "pkga"
+    shipped = {
+        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo x"}]}]
+    }
+    stale = {
+        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo y"}]}]
+    }
+    if shape == "bom":
+        text = "\ufeff" + json.dumps({"hooks": shipped})
+    else:
+        text = '{"hooks": ' + json.dumps(stale) + ', "hooks": ' + json.dumps(shipped) + "}"
+    (other / ".apm" / "hooks").mkdir(parents=True)
+    (other / ".apm" / "hooks" / "p.json").write_text(text, encoding="utf-8")
+    owner = SharedScopeOwner(
+        markers=frozenset({"pkga"}), root_dir=".claude", sources=(("pkga", other),)
+    )
+    assert owner.keeps(_entry("echo x")) is True
+    assert owner.keeps(_entry("echo y")) is False
+    assert owner.unverified(_entry("echo x")) is False
+
+
 @pytest.mark.parametrize("key", HOOK_COMMAND_KEYS)
 def test_every_canonical_command_key_counts_as_shipped(tmp_path, key: str) -> None:
     """T2: a source declaring its command under any canonical key ships that command."""
