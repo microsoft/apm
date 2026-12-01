@@ -515,10 +515,12 @@ def test_codex_mcp_servers_scalar_is_refused_by_name(tmp_path: Path, apm_binary_
     assert config.read_text(encoding="utf-8") == content
 
 
+@pytest.mark.parametrize("command", ["install", "compile"])
 def test_dropped_target_cleanup_refuses_an_unparseable_hook_config(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, command: str
 ) -> None:
-    """Dropping claude from targets never rewrites a broken settings.json (exit stays 0)."""
+    """Dropping claude from targets never rewrites a broken settings.json (exit stays 0);
+    install and compile both name it once with its parse position (#5596, #5677 review)."""
     world = _hook_world(tmp_path, apm_binary_path, "claude")
     world.apm("install")
     settings = world.project / ".claude" / "settings.json"
@@ -529,7 +531,7 @@ def test_dropped_target_cleanup_refuses_an_unparseable_hook_config(
     (world.project / ".codex").mkdir()
     _hook_manifest(world, "codex", ["h"])
 
-    result = world.apm("install", expect=None)
+    result = world.apm(command, expect=None)
 
     _assert_kept_by_name(result, ".claude/settings.json", f"line {broken.count(chr(10))} column 1")
     assert settings.read_text(encoding="utf-8") == broken
