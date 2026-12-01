@@ -914,30 +914,30 @@ def test_a_drop_never_names_another_owners_edited_entry_in_its_slot(
     assert "k's former" not in _text(result), _text(result)
 
 
-def test_an_unrecorded_entry_in_the_removed_owners_slot_still_refuses(
+def test_a_users_entry_running_nothing_of_k_in_its_former_slot_is_kept_and_named(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """R179 keeps S2: an unmarked entry no record claims, in k's slot, is k's candidate.
-
-    Beside p's retained edited entry (never k's), uninstalling k refuses over the
-    user's own Bash entry only, names it once, and changes nothing.
-    """
+    """QL 11:24 shared evidence rule (R126 rebind of R179/S2): an unmarked entry in k's
+    slot that runs no script k deployed is the user's. Beside p's retained edited entry,
+    uninstalling k keeps it byte-identical, names it once as the user's, and exits 0.
+    Its sibling, an entry that runs k's script, still refuses:
+    test_a_shared_interpreter_word_never_narrows_an_unrecorded_owner."""
     cell = _retained_world(tmp_path, apm_binary_path, "same")
     cell.apm("install")
     doc = json.loads(cell.config.read_text(encoding="utf-8"))
     mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash ./tools/mine.sh"}]}
     doc["hooks"]["PreToolUse"].append(mine)
     cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-    before = cell.config.read_bytes()
 
     result = cell.world.apm("uninstall", "./vendor/k", expect=None)
 
     text = _text(result)
-    assert result.returncode == 1, text
-    assert text.count("Cannot remove") == 1, text
-    assert "k's former PreToolUse/Bash" in text and "mine.sh" in text, text
-    assert "p.sh" not in text, text
-    assert cell.config.read_bytes() == before
+    assert result.returncode == 0, text
+    assert "Cannot remove" not in text, text
+    assert text.count("it runs nothing") == 1, text
+    assert "mine.sh" in text, text
+    after = json.loads(cell.config.read_text(encoding="utf-8"))
+    assert after["hooks"]["PreToolUse"].count(mine) == 1, after
 
 
 def _env_hook_package(root: Path, name: str) -> None:

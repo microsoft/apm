@@ -255,7 +255,7 @@ class TestReconcileDroppedTargetsSidecarOnlyOrphan:
         sidecar.write_text("{not valid json", encoding="utf-8")
         before = sidecar.read_text(encoding="utf-8")
 
-        with caplog.at_level("WARNING"):
+        with caplog.at_level("DEBUG"):
             stats = HookIntegrator().reconcile_dropped_targets(tmp_path, ["codex"])
 
         assert stats == {"files_removed": 0, "errors": 1}
@@ -267,6 +267,10 @@ class TestReconcileDroppedTargetsSidecarOnlyOrphan:
             "malformed" in record.message.lower() or "unreadable" in record.message.lower()
             for record in caplog.records
         )
+        # I9: the console warning is the one line; the log never reaches lastResort.
+        assert not [
+            r for r in caplog.records if r.levelname == "WARNING" and "sidecar" in r.message
+        ]
 
 
 class TestReconcileDroppedTargetsMalformedNative:

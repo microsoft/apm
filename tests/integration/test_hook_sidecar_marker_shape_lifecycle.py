@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from tests.integration.test_hook_unproven_entry_notice_lifecycle import (
+    _claimed_scripts,
     _drop_hooks,
     _Scoped,
     _text,
@@ -47,6 +48,10 @@ def test_a_non_text_sidecar_marker_is_one_named_decision(
     scripts = sorted(p for p in (cell.config.parent / "hooks").rglob("p.sh") if p.is_file())
     assert scripts, "the hook script was not deployed"
     before = (cell.config.read_bytes(), cell.sidecar.read_bytes())
+    claimed = _claimed_scripts(cell)
+    assert claimed, "the lock never claimed the hook script"
+    lock = (cell.world.isolated.config_root if cell.user else cell.world.project) / "apm.lock.yaml"
+    lock_before = lock.read_bytes()
 
     if op == "uninstall":
         args = ("uninstall", "-g", cell.spec) if cell.user else ("uninstall", cell.spec)
@@ -68,3 +73,6 @@ def test_a_non_text_sidecar_marker_is_one_named_decision(
     assert len(lines) == 1, text  # the sidecar named in ONE line, never twice (I9)
     assert (cell.config.read_bytes(), cell.sidecar.read_bytes()) == before, text
     assert all(path.is_file() for path in scripts), "a hook script was deleted"
+    assert _claimed_scripts(cell) == claimed, text  # the lock rows for the kept script stay
+    if op == "uninstall":
+        assert lock.read_bytes() == lock_before, text  # refused before any change
