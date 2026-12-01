@@ -1,0 +1,23 @@
+{
+  "issue": 5666,
+  "fixed_in": "Unreleased",
+  "summary": "A FIFO at apm.lock.yaml made apm deps list ignore the refused lockfile, and nine direct lockfile reads (install transaction, uninstall and prune snapshots, bundle readers) bypassed the non-blocking reader; every reader now refuses the FIFO by name, exits 1 within 10 seconds and leaves every file as it was.",
+  "failure_modes": [
+    "outcome",
+    "transaction"
+  ],
+  "properties": [
+    "filesystem.regular_files_only",
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_lockfile_not_regular.py::test_a_fifo_lockfile_is_refused_without_hanging",
+    "tests/lifecycle/scenarios/test_lockfile_not_regular.py::test_the_printed_remedy_lets_the_same_command_succeed",
+    "tests/lifecycle/scenarios/test_lockfile_not_regular.py::test_every_non_regular_kind_is_refused_by_name",
+    "tests/integration/test_architecture_owner_rule_mutations.py::test_every_lockfile_route_is_guarded_against_a_blocking_read",
+    "tests/lifecycle/scenarios/test_lockfile_not_regular.py::test_view_of_an_installed_package_reads_a_regular_lockfile",
+    "tests/lifecycle/scenarios/test_lockfile_not_regular.py::test_a_bundle_whose_own_lockfile_is_a_fifo_is_refused",
+    "tests/unit/deps/test_lockfile_regular.py::test_a_directory_that_fails_to_open_with_eacces_is_still_refused"
+  ]
+}

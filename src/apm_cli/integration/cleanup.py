@@ -937,6 +937,7 @@ def _safe_remove_skill_directory(
     failed_path_retained: bool,
     protected: Callable[[str], bool] = lambda _rel: False,
     path_gate: Callable[[str, bool], bool] = lambda _rel, _final_link: False,
+    edited: frozenset[str] = frozenset(),
 ) -> None:
     """Attempt safe removal of an APM-deployed skill directory.
 
@@ -948,12 +949,11 @@ def _safe_remove_skill_directory(
     - Every remaining file is tracked by the lockfile and *evidence*
       authorizes its bytes (APM-deployed, unmodified).
 
-    When the directory contains user-created or user-edited files, removal
-    is skipped with a diagnostic listing the blocking entries. A member in
-    *protected* (a surviving dependency still deploys it, in any spelling
-    naming the same file) is never removed:
-    the directory's other proven members are removed one by one and the
-    directory stays (#4750).
+    When the directory contains user-created or user-edited files, removal is
+    skipped with one diagnostic naming the blockers *edited* (this run's kept
+    lines) has not. A member in *protected* (a surviving dependency deploys it,
+    in any spelling) is never removed: the other proven members go one by one
+    and the directory stays (#4750).
     """
     if not skill_dir.exists():
         return
@@ -1020,30 +1020,31 @@ def _safe_remove_skill_directory(
         # Consent decides per file (#4295): proven members go, the rest stay named.
         _remove_proven_members(skill_dir, proven, evidence, result, diagnostics, dep_key, path_gate)
     if blocking:
-        # Show up to 5 blocking paths so the user knows which files prevented cleanup (#1767).
-        named = set(blocking) <= {*result.skipped_user_edit, *result.unproven}  # R137b
-        # Under consent every kept member is named: it decides per file (#4815).
-        cap = len(blocking) if evidence.lockfile_consent else 5
-        preview = blocking[:cap]
-        suffix = f" (and {len(blocking) - cap} more)" if len(blocking) > cap else ""
+        # Name 5 blockers (PR #1767; all under consent, #4815), none a kept line named (I9);
+        # an unproven file is named once with its remedy too (R137b).
+        named = {*edited, *result.unproven}
+        unnamed = [path for path in blocking if path not in named]
+        cap = len(unnamed) if evidence.lockfile_consent else 5
+        preview = unnamed[:cap]
+        suffix = f" (and {len(unnamed) - cap} more)" if len(unnamed) > cap else ""
         file_list = ", ".join(preview) + suffix
         release = user_content_only and not failed_path_retained
         if release:
             from apm_cli.core.remediation import kept_note
 
             message = kept_note(
-                f"skill directory {rel_path} for {len(blocking)} file(s) not owned by APM",
+                f"skill directory {rel_path} for {len(unnamed)} file(s) not owned by APM",
                 file_list,
                 "APM no longer manages it; remove it manually if no longer needed.",
             )
         else:
             message = (
                 f"Skipped removing skill directory {rel_path}: "
-                f"{len(blocking)} file(s) not owned by APM or "
+                f"{len(unnamed)} file(s) not owned by APM or "
                 f"modified since deployment: {file_list}. "
                 "Remove manually if no longer needed."
             )
-        if not named:  # each kept file is already named once with its remedy
+        if unnamed:
             diagnostics.warn(message, package=dep_key)
         (result.released if release else result.skipped_unmanaged).append(rel_path)
         return
@@ -1390,10 +1391,11 @@ def remove_stale_deployed_files(
         for path, content_hash in (recorded_hashes or {}).items()
     }
 
-    from apm_cli.integration.hook_shared_scope import other_scope_claim
+    from apm_cli.integration.hook_shared_scope import drop_other_scope_files, other_scope_claim
 
     other = other_scope_claim(project_root, user_scope=user_scope)  # HOME-shared claims (#5595)
-    _stale_list = sorted(path for path in stale_paths if not other(path))
+    # The same claims; an unreadable other lock names each file it keeps once (I7, #5622).
+    _stale_list = sorted(drop_other_scope_files(stale_paths, project_root, user_scope=user_scope))
     _stale_set: set[str] = set(_stale_list)
 
     # Skill directory entries are deferred to a second pass so individual
@@ -1600,9 +1602,8 @@ def remove_stale_deployed_files(
                     package=dep_key,
                 )
 
-    # -- Second pass: deferred skill directories -------------------
-    # Individual files have been deleted above. Now attempt safe removal
-    # of skill directories that APM itself created.
+    # -- Second pass: skill directories APM created, after their files (one edited set, I9) --
+    edited = frozenset(result.skipped_user_edit)
     for _dir_path, _dir_target in _deferred_dirs:
         _safe_remove_skill_directory(
             _dir_target,
@@ -1616,6 +1617,7 @@ def remove_stale_deployed_files(
             failed_path_retained,
             protected,
             path_gate,
+            edited,
         )
 
     # One-time warnings for cowork edge cases (mirrors sync_remove_files).
