@@ -2405,17 +2405,20 @@ def test_audit_ci_reports_a_malformed_bundle_hash_as_a_failed_check(
 
     result = world.apm(consumer, "audit", "--ci", "--no-policy", expect=1)
 
+    # The text table wraps the message by terminal width, so lines are not counted there.
     text = output(result)
-    named = [line for line in text.splitlines() if f"local_deployed_file_hashes[{_SKILL}]" in line]
-    assert len(named) == 1, text
-    assert "Move apm.lock.yaml aside" in named[0], named
     assert "Traceback" not in text, text
     assert not [line for line in text.splitlines() if line.lstrip().startswith("Error:")], text
 
-    # The report renders: a failed lockfile-exists row, not an uncaught drift error.
+    # The report renders: a failed lockfile-exists row, not an uncaught drift error,
+    # and only that row names the key, once, with its remedy.
     report = world.apm(consumer, "audit", "--ci", "--no-policy", "-f", "json", expect=1)
-    rows = {check["name"]: check for check in json.loads(report.stdout)["checks"]}
-    assert rows["lockfile-exists"]["passed"] is False, rows
-    assert f"local_deployed_file_hashes[{_SKILL}]" in rows["lockfile-exists"]["message"], rows
+    checks = json.loads(report.stdout)["checks"]
+    key = f"local_deployed_file_hashes[{_SKILL}]"
+    naming = [check for check in checks if key in (check.get("message") or "")]
+    assert [check["name"] for check in naming] == ["lockfile-exists"], checks
+    assert naming[0]["passed"] is False, naming
+    assert naming[0]["message"].count(key) == 1, naming
+    assert "Move apm.lock.yaml aside" in naming[0]["message"], naming
     assert "Error:" not in report.stderr, report.stderr
     assert tree_bytes(consumer) == before
