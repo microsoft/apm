@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -134,3 +135,30 @@ def test_bom_claude_mcp_config_feeds_collision_detection(
 
     assert existing == {"apm-srv": {"command": "mine"}}
     assert config.read_bytes() == raw
+
+
+def test_strict_audit_projection_reads_a_bom_config() -> None:
+    """The audit's APM-owned projection accepts a BOM config and still refuses duplicates."""
+    from apm_cli.integration.hook_ownership import project_apm_owned_hook_entries
+
+    entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo h"}]}
+    config = json.dumps({"model": "opus", "hooks": {"PreToolUse": [entry]}})
+    sidecar = json.dumps({"PreToolUse": [{**entry, "_apm_source": "pkg"}]}).encode()
+
+    plain = project_apm_owned_hook_entries(config.encode(), sidecar, "hooks")
+    bom = project_apm_owned_hook_entries((UTF8_BOM + config).encode(), sidecar, "hooks")
+
+    assert bom == plain and b"echo h" in bom
+    with pytest.raises(ValueError):
+        project_apm_owned_hook_entries(b'{"hooks": {}, "hooks": {}}', sidecar, "hooks")
+
+
+def test_strict_ownership_verification_reads_a_bom_config(tmp_path: Path) -> None:
+    """_strict_object parses a BOM user config instead of raising (#5596)."""
+    from apm_cli.integration.hook_ownership import _strict_object
+
+    config = tmp_path / ".claude" / "settings.json"
+    config.parent.mkdir()
+    config.write_text(UTF8_BOM + '{"hooks": {}}', encoding="utf-8")
+
+    assert _strict_object(tmp_path, config) == {"hooks": {}}

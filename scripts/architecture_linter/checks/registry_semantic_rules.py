@@ -295,8 +295,16 @@ _USER_CONFIG_READER_PREFIXES = (
     "src/apm_cli/integration/mcp_integrator",
 )
 _USER_CONFIG_RAW_PARSERS = frozenset(
-    {"json.loads", "json.load", "tomlkit.parse", "tomlkit.load", "tomllib.loads"}
+    {
+        "json.loads",
+        "json.load",
+        "tomlkit.parse",
+        "tomlkit.load",
+        "tomllib.loads",
+        "tomllib.load",
+    }
 )
+_USER_CONFIG_PARSER_MODULES = frozenset({"json", "tomlkit", "tomllib"})
 _USER_CONFIG_RAW_PARSE_ALLOWED = frozenset(
     {
         # Re-parses APM's own serialized output before writing it.
@@ -307,7 +315,6 @@ _USER_CONFIG_RAW_PARSE_ALLOWED = frozenset(
         ("src/apm_cli/integration/hook_ownership.py", "read_merge_sidecar"),
         ("src/apm_cli/integration/hook_ownership.py", "canonicalize_hook_sidecar"),
         ("src/apm_cli/integration/hook_ownership.py", "project_apm_owned_hook_entries"),
-        ("src/apm_cli/integration/hook_ownership.py", "_strict_object"),
         # Package-shipped sources (hook descriptors, package.json module type), not user configs.
         ("src/apm_cli/integration/hook_bundle.py", "is_deployed_hook_module_metadata"),
         ("src/apm_cli/integration/hook_bundle.py", "_hook_module_type"),
@@ -662,24 +669,59 @@ def _check_user_config_parse_routing(provider: FactsProvider) -> Iterable[Violat
     return findings
 
 
+def _parser_aliases(index: TreeIndex) -> tuple[dict[str, str], dict[str, str]]:
+    """Local names bound to a parser module or parser function, at any depth."""
+    modules = {name: name for name in _USER_CONFIG_PARSER_MODULES}
+    functions: dict[str, str] = {}
+    for node in index.nodes:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in _USER_CONFIG_PARSER_MODULES:
+                    modules[alias.asname or alias.name] = alias.name
+        elif isinstance(node, ast.ImportFrom) and node.module in _USER_CONFIG_PARSER_MODULES:
+            for alias in node.names:
+                functions[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+    return modules, functions
+
+
+def _parser_called(func: ast.AST, modules: dict[str, str], functions: dict[str, str]) -> str:
+    """The canonical parser a call target names (``json.loads``), or ``""``."""
+    if isinstance(func, ast.Name):
+        resolved = functions.get(func.id, "")
+    elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        module = modules.get(func.value.id)
+        resolved = f"{module}.{func.attr}" if module else ""
+    else:
+        resolved = ""
+    return resolved if resolved in _USER_CONFIG_RAW_PARSERS else ""
+
+
 def _raw_user_config_parses(
     provider: FactsProvider, rule_id: str, path: str
 ) -> Iterable[Violation]:
-    """Raw JSON/TOML parses in a user-config reader module outside the allowlist."""
+    """Raw JSON/TOML parses in a user-config reader module outside the allowlist.
+
+    Import aliases (``import json as j``, ``from json import loads``) resolve
+    to the parser they name, so renaming a call never bypasses the owner.
+    """
     index = provider.tree_index(path)
     if index is None:
         return
+    modules, functions = _parser_aliases(index)
     for function in index.functions():
         qualname = index.function_qualname(function)
         if (path, qualname) in _USER_CONFIG_RAW_PARSE_ALLOWED:
             continue
         for node in index.own_scope(function):
-            if isinstance(node, ast.Call) and ast.unparse(node.func) in _USER_CONFIG_RAW_PARSERS:
+            parser = (
+                _parser_called(node.func, modules, functions) if isinstance(node, ast.Call) else ""
+            )
+            if parser:
                 yield violation(
                     rule_id,
                     path,
-                    f"{qualname} parses a config with {ast.unparse(node.func)}; read a "
-                    "user-owned hook or MCP config through integration/user_config_reader.py",
+                    f"{qualname} parses a config with {parser}; read a user-owned hook "
+                    "or MCP config through integration/user_config_reader.py",
                 )
 
 
@@ -1030,7 +1072,10 @@ RULES: tuple[Rule, ...] = (
     Rule(
         id="install-deployment-user-config-parse-routing",
         group=GROUP,
-        guard_ids=("install-deployment-user-config-parse-routing",),
+        guard_ids=(
+            "install-deployment-user-config-parse-routing",
+            "install-deployment-user-config-parse-aliases",
+        ),
         description="User-owned hook and MCP configs must parse through user_config_reader.",
         check=_check_user_config_parse_routing,
     ),
