@@ -2210,19 +2210,27 @@ def test_reinstalling_a_bundle_rewrites_no_hook_config_or_receipt(
 _SKILL = ".claude/skills/hs/SKILL.md"
 
 
-def _set_bundle_hash(project: Path, path: str, digest: str | None) -> None:
-    """Rewrite *path*'s recorded hash in the lock: absent with None (older lock), else *digest*."""
+_NULL_HASH = "<present null>"
+
+
+def _set_bundle_hash(project: Path, path: str, digest: object) -> None:
+    """Rewrite *path*'s recorded hash in the lock: absent with None (older lock), else *digest*.
+
+    ``_NULL_HASH`` records the key with a YAML null value. A non-string value goes
+    only into the flat map: a ledger row holding one is an unreadable lock at read.
+    """
     lock_path = project / "apm.lock.yaml"
     lock = load_yaml(lock_path)
+    value = None if digest == _NULL_HASH else digest
     for holder in (lock.get("local_deployed_file_hashes") or {},):
         holder.pop(path, None)
         if digest is not None:
-            holder[path] = digest
+            holder[path] = value
     for row in lock.get("deployments") or []:
         if row.get("value") == path:
             row.pop("content_hash", None)
-            if digest is not None:
-                row["content_hash"] = digest
+            if digest is not None and (value is None or isinstance(value, str)):
+                row["content_hash"] = value
     dump_yaml(lock, lock_path)
 
 
@@ -2392,23 +2400,37 @@ def test_plain_readers_read_a_malformed_bundle_hash_as_shipped(
     assert tree_bytes(consumer) == before
 
 
+@pytest.mark.parametrize(
+    "malformed",
+    [_NULL_HASH, 12345, "sha256:" + "G" * 64, "sha256:not-a-digest"],
+    ids=["null", "int", "bad-hex", "not-a-digest"],
+)
 def test_audit_ci_reports_a_malformed_bundle_hash_as_a_failed_check(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, malformed: object
 ) -> None:
-    """R140 (ii): `apm audit --ci` fails as at v0.39.2, now with the named line in its report."""
+    """R140 (ii): `apm audit --ci` fails as at v0.39.2, now with the named line in its report.
+
+    Every present non-canonical form (null, another type, bad hex) is malformed (#5602 review).
+    """
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     _producer, bundle, key = _packed_bundle(world, tmp_path)
     consumer = _approved_consumer(world, "audit-ci-malformed-consumer", key)
     world.apm(consumer, "install", str(bundle))
-    _set_bundle_hash(consumer, _SKILL, "sha256:not-a-digest")
+    _set_bundle_hash(consumer, _SKILL, malformed)
     before = tree_bytes(consumer)
 
-    result = world.apm(consumer, "audit", "--ci", "--no-policy", expect=1)
+    narrow = world.env
+    world.env = {**narrow, "COLUMNS": "400"}
+    try:
+        result = world.apm(consumer, "audit", "--ci", "--no-policy", expect=1)
+    finally:
+        world.env = narrow
 
-    # The text table wraps the message by terminal width, so lines are not counted there.
     text = output(result)
     assert "Traceback" not in text, text
     assert not [line for line in text.splitlines() if line.lstrip().startswith("Error:")], text
+    named = f"local_deployed_file_hashes[{_SKILL}]"
+    assert " ".join(text.split()).count(named) == 1, text
 
     # The report renders: a failed lockfile-exists row, not an uncaught drift error,
     # and only that row names the key, once, with its remedy.

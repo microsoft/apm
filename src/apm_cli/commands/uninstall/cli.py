@@ -601,6 +601,7 @@ def _preflight_uninstall_writes(
         "user_scope": scope is InstallScope.USER,
         "packages": packages,
         "dry_run": dry_run,
+        "kept_paths": kept_paths,
     }
     from .recorded_targets import refuse_refused_hook_cleanup
 

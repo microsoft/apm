@@ -311,10 +311,12 @@ def _unproven_bundle_hooks(root: Path, targets: Any, slug: str, lock_dir: Path) 
     return list(dict.fromkeys(lines))
 
 
-def _refuse_unproven_bundle_hooks(bundle_scope: _BundleScope, slugs: list, logger: Any) -> None:
+def _refuse_unproven_bundle_hooks(
+    bundle_scope: _BundleScope, slugs: list, logger: Any, *, user_scope: bool = False
+) -> None:
     """Refuse, before any write and in a dry run too, a bundle hook APM cannot prove (R94b)."""
     from ...core.remediation import UNINSTALL_HOOK_ENTRY_UNPROVEN
-    from .recorded_targets import stop_refused_uninstall
+    from .recorded_targets import scoped_uninstall_remedy, stop_refused_uninstall
 
     root, targets, lock_dir = bundle_scope.root, bundle_scope.targets, bundle_scope.lock_dir
     lines = [
@@ -322,7 +324,11 @@ def _refuse_unproven_bundle_hooks(bundle_scope: _BundleScope, slugs: list, logge
     ]
     if lines:
         stop_refused_uninstall(
-            logger, lines, UNINSTALL_HOOK_ENTRY_UNPROVEN.bind(packages=" ".join(slugs)).sentence()
+            logger,
+            lines,
+            scoped_uninstall_remedy(
+                UNINSTALL_HOOK_ENTRY_UNPROVEN, " ".join(slugs), user_scope=user_scope
+            ),
         )
 
 
@@ -389,7 +395,11 @@ def uninstall_local_bundles(
         sys.exit(1)
     _refuse_unsafe_cleanup(bundle_scope, logger=logger, dry_run=dry_run)
     # An entry or file APM cannot prove it wrote refuses first, naming it (R94b).
-    _refuse_unproven_bundle_hooks(bundle_scope, [s for s in slugs if s in deployed], logger)
+    from ...core.scope import is_user_scope
+
+    _refuse_unproven_bundle_hooks(
+        bundle_scope, [s for s in slugs if s in deployed], logger, user_scope=is_user_scope(scope)
+    )
     # A hook still running a bundle's script refuses before the resume note is
     # written, so a refused uninstall leaves every file as it was (#5291);
     # read-only, so a dry run refuses the same way.

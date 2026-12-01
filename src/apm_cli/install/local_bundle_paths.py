@@ -600,6 +600,28 @@ def home_relative_claims(
     }
 
 
+def _unrecorded_bundle_claims(lock_path: Path, stamp: tuple[int, int] | None) -> frozenset[str]:
+    """Flat local claims the lock at *lock_path* records no hash for (R140).
+
+    Read once per lock version (*stamp*: mtime_ns and size), so a bundle with
+    many differing files never rereads the lock per file.
+    """
+    from apm_cli.deps.lockfile import LockFile
+
+    del stamp  # part of the cache key only
+    try:
+        lockfile = LockFile.read(lock_path)
+    except (OSError, ValueError):
+        return frozenset()
+    if lockfile is None:
+        return frozenset()
+    hashes = lockfile.local_deployed_file_hashes or {}
+    return frozenset(path for path in lockfile.local_deployed_files if path not in hashes)
+
+
+_unrecorded_bundle_claims = cache(_unrecorded_bundle_claims)
+
+
 def skipped_bundle_file_message(record: str, project_root: Path, scope: Any) -> str:
     """The one line for a differing file a bundle install leaves in place (R140).
 
@@ -607,27 +629,28 @@ def skipped_bundle_file_message(record: str, project_root: Path, scope: Any) -> 
     it is kept and named with a non-destructive remedy first. Any other
     differing file keeps the shipped wording.
     """
+    import os
+
     from apm_cli.core.remediation import kept_note
     from apm_cli.core.scope import InstallScope, get_apm_dir
-    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.deps.lockfile import get_lockfile_path
 
     claim = Path(record)
     if claim.is_absolute() and claim.is_relative_to(project_root):
         claim = claim.relative_to(project_root)
+    lock_path = get_lockfile_path(get_apm_dir(scope if scope is not None else InstallScope.PROJECT))
     try:
-        lock_dir = get_apm_dir(scope if scope is not None else InstallScope.PROJECT)
-        lockfile = LockFile.read(get_lockfile_path(lock_dir))
-    except (OSError, ValueError):
-        lockfile = None
-    value = claim.as_posix()
-    if lockfile is not None and value in lockfile.local_deployed_files:
-        if value not in lockfile.local_deployed_file_hashes:
-            return kept_note(
-                record,
-                "APM has no record of the bytes it deployed there, so it was not overwritten",
-                "Move it aside and reinstall the bundle to restore it, or rerun with "
-                "--force to overwrite it.",
-            )
+        info = os.stat(lock_path)
+        stamp: tuple[int, int] | None = (info.st_mtime_ns, info.st_size)
+    except OSError:
+        stamp = None
+    if stamp is not None and claim.as_posix() in _unrecorded_bundle_claims(lock_path, stamp):
+        return kept_note(
+            record,
+            "APM has no record of the bytes it deployed there, so it was not overwritten",
+            "Move it aside and reinstall the bundle to restore it, or rerun with "
+            "--force to overwrite it.",
+        )
     return (
         f"Skipped {record}: file exists with different content. Re-run with --force to overwrite."
     )

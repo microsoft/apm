@@ -236,9 +236,8 @@ def refused_uninstall_hook_configs(
 ) -> list[str]:
     """Merged hook configs whose cleanup of *markers*' entries would be refused (#5593).
 
-    Only a config whose sidecar records one of *markers* (a package being
-    removed), or whose sidecar cannot be read, is judged, by the read cleanup
-    itself makes. Read-only: uninstall and its dry run refuse before any change.
+    Only a config whose sidecar records one of *markers* (a package being removed)
+    or cannot be read is judged; read-only, so a dry run refuses the same way.
     Each refusal is named lexically: ``~/`` only below HOME at user scope,
     an external root's absolute path otherwise.
     """
@@ -1451,12 +1450,11 @@ def retire_unshipped_hooks(
     return kept_script_claims(project_root, target, name, markers, managed_files)  # R94d
 
 
-def unproven_hook_files(project_root: Path, lockfile: Any, keys: Any, targets: Any) -> list[str]:
-    """Refusal lines for hook files of the lock rows *keys* APM cannot prove it wrote (R94b).
+def unproven_hook_files(project_root: Path, lockfile: Any, keys: Any, targets: Any, kept=()):
+    """Refusal lines for hook files of rows *keys* APM cannot prove it wrote (R94b).
 
-    The recorded hash (canonical ledger first) is the only proof: a file whose
-    bytes no longer match it was edited (S2), and a file with no recorded hash
-    cannot be proven (S4). A file the user deleted (S3) is not named.
+    The recorded hash (ledger first) is the only proof: edited (S2) and unrecorded
+    (S4) files are named; deleted (S3) and *kept* (preserved) files are not.
     """
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.integration.cleanup import managed_hook_prefixes
@@ -1468,7 +1466,7 @@ def unproven_hook_files(project_root: Path, lockfile: Any, keys: Any, targets: A
     prefixes = managed_hook_prefixes(targets)
     lines = []
     for path in sorted(snapshot.paths):
-        if "://" in path or not path.startswith(prefixes):
+        if "://" in path or not path.startswith(prefixes) or path in kept:
             continue
         physical = project_root / path
         if not os.path.lexists(physical):
@@ -1585,7 +1583,7 @@ def _unrecorded_lines(
 
 
 def edited_entries_left_by_removal(
-    project_root: Path, targets, lockfile, removed_files=frozenset(), *, refusing: bool = False
+    project_root: Path, targets, lockfile, removed_files=frozenset(), *, refusing=False, owners=None
 ) -> list[str]:
     """Notices for hook entries a removal must leave behind (#5559).
 
@@ -1633,7 +1631,9 @@ def edited_entries_left_by_removal(
             for entries in sidecar.values()
             if isinstance(entries, list)
             for entry in entries
-            if _owned_entry(entry) and not is_local_bundle_hook_source(entry["_apm_source"])
+            if _owned_entry(entry)
+            and not is_local_bundle_hook_source(entry["_apm_source"])
+            and (owners is None or entry["_apm_source"] in owners)  # only this run's removals
         } - keep
         reported: list = []
         for owner in sorted(removed):

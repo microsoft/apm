@@ -65,10 +65,17 @@ _LOCAL_BUNDLE_OWNER = "local-bundle"
 
 
 def _unrecorded_local(lockfile: Any, path: str) -> bool:
-    """A flat local claim whose hash the lock never recorded (R140: older locks)."""
-    return path in (lockfile.local_deployed_files or ()) and path not in (
-        lockfile.local_deployed_file_hashes or {}
-    )
+    """A flat local claim whose hash the lock never recorded (R140: older locks).
+
+    A hash key that is present but not one digest (null, another type, bad hex)
+    is a corrupt lock: :class:`MalformedBundleHashError`, never "unrecorded".
+    """
+    from apm_cli.core.deployment_state import MalformedBundleHashError
+
+    hashes = lockfile.local_deployed_file_hashes or {}
+    if path in hashes and not is_canonical_bundle_hash(hashes[path]):
+        raise MalformedBundleHashError(path)
+    return path in (lockfile.local_deployed_files or ()) and path not in hashes
 
 
 UNATTRIBUTED_TARGET = "legacy"
