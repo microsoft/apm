@@ -326,7 +326,14 @@ def test_a_no_op_prune_beside_a_skill_only_bundle_ignores_a_linked_hook_config(
 @pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
 @pytest.mark.parametrize(
     ("withdrawn", "shape"),
-    [(True, "script"), (False, "script"), (True, "inline"), (True, "dropped-target")],
+    [
+        (True, "script"),
+        (False, "script"),
+        (True, "inline"),
+        (True, "dropped-target"),
+        (True, "dry-run"),
+        (False, "dry-run"),
+    ],
 )
 def test_prune_refuses_a_linked_hook_config_holding_a_bundle_entry(
     tmp_path: Path, apm_binary_path: Path, withdrawn: bool, shape: str
@@ -370,7 +377,8 @@ def test_prune_refuses_a_linked_hook_config_holding_a_bundle_entry(
         (project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
     before = (_tree(project), (project / "apm.lock.yaml").read_bytes(), outside.read_bytes())
 
-    pruned = run("prune")
+    # RT F2: a dry run previews the same refusal through the same gate.
+    pruned = run("prune", "--dry-run") if shape == "dry-run" else run("prune")
 
     text = " ".join((pruned.stdout + pruned.stderr).split())
     assert pruned.returncode == 1, _describe(pruned)

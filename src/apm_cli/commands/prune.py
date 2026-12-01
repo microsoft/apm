@@ -366,14 +366,13 @@ def _refuse_linked_hooks_before_any_change(apm_package, early, logger, dry_run: 
 
     *early* is :func:`_decide_before_any_change`'s ``(bytes, decision, lockfile)``.
     """
-    early_ledger = None if dry_run else _read_ledger(early[2])
-    if (
-        not dry_run
-        and _prune_may_rewrite_hooks(apm_package, early[1], early[2], early_ledger)
-        and pruned_hooks_preflight_refused(apm_package, Path.cwd(), logger, early[1])
-    ):
+    early_ledger = _read_ledger(early[2])
+    # A dry run previews the same refusal through the same gate (RT F2): read-only.
+    if _prune_may_rewrite_hooks(
+        apm_package, early[1], early[2], early_ledger
+    ) and pruned_hooks_preflight_refused(apm_package, Path.cwd(), logger, early[1]):
         sys.exit(1)
-    return early_ledger
+    return None if dry_run else early_ledger
 
 
 def _read_ledger(lockfile):
