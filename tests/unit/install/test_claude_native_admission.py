@@ -636,6 +636,34 @@ def test_icon_through_a_symlink_parks_with_the_field_named(tmp_path: Path, link:
     _assert_parked(_plan(_manifest(info, icon=link)), "manifest field 'icon'", "is a symlink")
 
 
+@pytest.mark.parametrize(
+    "icon", [".apm/logo.png", "apm.yml", ".git/logo.png", "assets/../.apm/logo.png"]
+)
+def test_icon_outside_the_deployed_payload_parks(tmp_path: Path, icon: str) -> None:
+    """A regular file the native copy never deploys (APM's .apm/, apm.yml, .git/) parks."""
+    info = _plugin(tmp_path)
+    root = info.install_path
+    for rel in (".apm/logo.png", "apm.yml", ".git/logo.png", "assets/logo.png"):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(b"png")
+    reason = "does not name a regular file in the plugin"
+    _assert_parked(_plan(_manifest(info, icon=icon)), "manifest field 'icon'", reason)
+
+
+def test_icon_through_a_symlink_loop_parks_with_the_field_named(tmp_path: Path) -> None:
+    from apm_cli.claude_plugins.admission import _icon_refusal
+
+    info = _plugin(tmp_path)
+    root = info.install_path
+    try:
+        (root / "loop").symlink_to(root / "loop")
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    refusal = _icon_refusal(root, {"icon": "loop/logo.png"})
+    assert refusal is not None and refusal.startswith("manifest field 'icon'"), refusal
+    _assert_parked(_plan(_manifest(info, icon="loop/logo.png")), "manifest field 'icon'")
+
+
 def test_manifest_field_registry_decides_admission(tmp_path: Path) -> None:
     """Every registered field parks or not by its class; unregistered keys park."""
     from apm_cli.claude_plugins.admission import (
