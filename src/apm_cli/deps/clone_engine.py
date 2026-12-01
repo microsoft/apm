@@ -41,7 +41,7 @@ from ..utils.github_host import (
     default_host,
     is_github_hostname,
 )
-from .bare_cache import build_clone_failure_message
+from .bare_cache import build_clone_failure_message, build_no_credential_message
 from .git_lazy import git_command_error
 from .github_rate_limit import GitHubThrottleError
 from .transport_selection import (
@@ -91,6 +91,23 @@ def _is_connect_failure(error: GitCommandError | subprocess.CalledProcessError, 
             stderr.strip(),
         )
         is not None
+    )
+
+
+def _unanswered_public_challenge(presented: list[bool], error: BaseException | None) -> bool:
+    """The public github.com leg was challenged and no credential was ever presented.
+
+    Anonymously a missing and a private repository look the same (git asks for a
+    username, REST answers 404); the one resolution found nothing to send, so the
+    failure is "not found, or not accessible without a credential" (AUTH D1 2(d)).
+    """
+    return (
+        error is not None
+        and bool(presented)
+        and not any(presented)
+        and classify_auth_outcome(
+            host_kind="github", error=error, public_github_anonymous=True
+        ).is_auth_failure
     )
 
 
@@ -348,18 +365,19 @@ class CloneEngine:
             if _should_warn:
                 _rich_warning(port_warning, symbol="warning")
 
+        public_presented: list[bool] = []
+
         def _run_public_github_attempt() -> tuple[str, bool]:
             if dep_ref is None:
                 raise RuntimeError("Public GitHub attempt requires a dependency reference")
             winning_url = ""
-            winning_token = False
 
             def _clone_public_github(
                 token: str | None,
                 git_env: dict[str, str],
             ) -> None:
-                nonlocal winning_token, winning_url
-                winning_token = token is not None
+                nonlocal winning_url
+                public_presented.append(token is not None)
                 winning_url = host._build_repo_url(
                     repo_url_base,
                     use_ssh=False,
@@ -379,7 +397,7 @@ class CloneEngine:
                 base_env=host.git_env,
                 verbose_callback=verbose_callback,
             )
-            return winning_url, winning_token
+            return winning_url, public_presented[-1]
 
         prev_label: str | None = None
         prev_scheme: str | None = None
@@ -498,6 +516,13 @@ class CloneEngine:
             ),
             repository_not_found=repository_not_found,
         )
+        if not repository_not_found and _unanswered_public_challenge(public_presented, last_error):
+            error_msg = build_no_credential_message(
+                repo_url_base=repo_url_base,
+                dep_ref=dep_ref,
+                host=dep_host or default_host(),
+                auth_resolver=host.auth_resolver,
+            )
 
         if repository_not_found:
             raise RepositoryNotFoundError(error_msg) from last_error
