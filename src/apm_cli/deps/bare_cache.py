@@ -1070,12 +1070,9 @@ def build_clone_failure_message(
             f"use the full hostname in apm.yml: {suggested}"
         )
     elif public_github_non_auth_failure:
-        error_msg += (
-            f"Could not connect to {dep_host or default_host_fn()} "
-            "(network error, not an auth failure). "
-            "Check your internet connection and proxy settings. "
-            "Run with --verbose for details."
-        )
+        from .github_rate_limit import non_auth_failure_advice
+
+        error_msg += non_auth_failure_advice(last_error, dep_host or default_host_fn())
     elif not has_token:
         host = dep_host or default_host_fn()
         org = dependency_repository_owner(dep_ref) if dep_ref else None

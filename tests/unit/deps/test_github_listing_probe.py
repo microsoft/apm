@@ -13,6 +13,7 @@ from apm_cli.core.auth_outcome import hides_forbidden_body
 from apm_cli.deps.github_rate_limit import (
     ListingProbe,
     listing_throttle_error,
+    non_auth_failure_advice,
     probe_listing,
 )
 
@@ -147,3 +148,29 @@ def test_a_non_challenge_probe_stands_for_a_typed_throttle(probe: ListingProbe) 
 
     assert classify_auth_outcome(host_kind="github", error=error).kind is AuthOutcomeKind.THROTTLED
     assert error.throttle.signal == f"listing-probe-{probe.value}"
+
+
+
+@pytest.mark.parametrize(
+    ("probe", "cause"),
+    [
+        (ListingProbe.THROTTLED, "GitHub rate-limited the anonymous request to github.com"),
+        (ListingProbe.UNKNOWN, "GitHub refused the anonymous request to github.com (HTTP 403)"),
+        (ListingProbe.OPEN, "GitHub refused the anonymous request to github.com (HTTP 403)"),
+    ],
+)
+def test_a_withheld_listing_names_its_cause_and_the_auth_first_opt_in(
+    probe: ListingProbe, cause: str
+) -> None:
+    """D1(b): never "network error, not an auth failure"; never a rate limit it did not see."""
+    advice = non_auth_failure_advice(listing_throttle_error(probe, "github.com"), "github.com")
+
+    assert advice.startswith(cause)
+    assert "Set APM_GITHUB_AUTH_FIRST=1" in advice
+    assert "network error" not in advice
+
+
+def test_a_connectivity_failure_keeps_the_network_advice() -> None:
+    advice = non_auth_failure_advice(requests.exceptions.ConnectionError("refused"), "github.com")
+
+    assert advice.startswith("Could not connect to github.com (network error, not an auth failure)")

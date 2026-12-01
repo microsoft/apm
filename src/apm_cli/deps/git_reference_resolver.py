@@ -39,6 +39,7 @@ from ..core.auth_outcome import (
     classify_auth_outcome,
     is_repository_not_found,
 )
+from ..core.host_providers import bare_host
 from ..models.apm_package import (
     DependencyReference,
     GitReferenceType,
@@ -67,6 +68,7 @@ from .git_remote_ops import (
 from .github_rate_limit import (
     CommitResolutionThrottledError,
     GitHubThrottleError,
+    non_auth_failure_advice,
     raise_for_github_throttle,
 )
 from .transport_selection import ProtocolPreference, initial_transport_scheme
@@ -666,7 +668,7 @@ class GitReferenceResolver:
                     unauth_first=True,
                     base_env=host.git_env,
                 )
-            except (git_command_error(), OSError) as exc:
+            except (git_command_error(), OSError, GitHubThrottleError) as exc:
                 outcome = ("err", exc)
         elif ado_chain:
 
@@ -732,12 +734,7 @@ class GitReferenceResolver:
                 public_github_anonymous=True,
             ).is_auth_failure
         ):
-            error_msg += (
-                f"Could not connect to {dep_host or default_host()} "
-                "(network error, not an auth failure). "
-                "Check your internet connection and proxy settings. "
-                "Run with --verbose for details."
-            )
+            error_msg += non_auth_failure_advice(e, dep_host or default_host())
         elif is_generic:
             if dep_host:
                 host_info = host.auth_resolver.classify_host(dep_host, port=dep_ref.port)
@@ -999,9 +996,8 @@ class GitReferenceResolver:
         def unresolved(reason: str) -> CommitResolutionThrottledError:
             # APM_GITHUB_AUTH_FIRST only changes public github.com; GHE Cloud
             # and GHES already authenticate up front.
-            auth_first_applies = (
-                attempt[0] is None and (throttle.host or "").lower() == "github.com"
-            )
+            throttled_host = bare_host(throttle.host or "")
+            auth_first_applies = attempt[0] is None and throttled_host == "github.com"
             self._record_unresolved(dep_ref, _THROTTLE_REMEDY if auth_first_applies else _RETRY)
             return CommitResolutionThrottledError(
                 str(dep_ref),

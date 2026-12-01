@@ -43,6 +43,7 @@ from ..utils.github_host import (
 )
 from .bare_cache import build_clone_failure_message
 from .git_lazy import git_command_error
+from .github_rate_limit import GitHubThrottleError
 from .transport_selection import (
     TransportAttempt,
     TransportPlan,
@@ -468,6 +469,12 @@ class CloneEngine:
                 prev_scheme = attempt.scheme
                 if plan.strict:
                     break
+            except GitHubThrottleError as e:
+                # A rate limit never moves to a credentialed attempt (D1, #5643).
+                last_error = e
+                prev_label = attempt.label
+                prev_scheme = attempt.scheme
+                break
 
         repository_not_found = last_error is not None and is_repository_not_found(last_error)
         error_msg = build_clone_failure_message(

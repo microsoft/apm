@@ -179,6 +179,48 @@ def listing_throttle_error(probe: ListingProbe, host: str) -> GitHubThrottleErro
     return GitHubThrottleError(GitHubThrottle(403, f"listing-probe-{probe.value}"), host)
 
 
+def non_auth_failure_advice(error: object, host: str) -> str:
+    """The next step for a public GitHub failure that is not an auth challenge.
+
+    A throttle is named as one, with the opt-in that authenticates GitHub
+    requests up front: APM never sends a credential on a rate limit (D1,
+    #5643). Anything else is a connectivity problem.
+    """
+    from apm_cli.core.auth_outcome import AuthOutcomeKind, classify_auth_outcome
+
+    if classify_auth_outcome(host_kind="github", error=error).kind is AuthOutcomeKind.THROTTLED:
+        unconfirmed = _unconfirmed_listing_refusal(error)
+        cause = (
+            f"GitHub refused the anonymous request to {host} (HTTP 403) without an auth "
+            "challenge, so APM sent no credential"
+            if unconfirmed
+            else f"GitHub rate-limited the anonymous request to {host}, and APM sends no "
+            "credential on a rate limit"
+        )
+        return (
+            f"{cause}. Set APM_GITHUB_AUTH_FIRST=1 to authenticate GitHub requests up "
+            "front (recommended for batch and CI runs), or retry after the rate limit resets."
+        )
+    return (
+        f"Could not connect to {host} (network error, not an auth failure). "
+        "Check your internet connection and proxy settings. "
+        "Run with --verbose for details."
+    )
+
+
+def _unconfirmed_listing_refusal(error: object) -> bool:
+    """Whether *error* is a listing 403 the probe could not confirm as a rate limit."""
+    seen: set[int] = set()
+    current = error
+    while isinstance(current, BaseException) and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, GitHubThrottleError):
+            signal = current.throttle.signal
+            return signal.startswith("listing-probe-") and signal != "listing-probe-throttled"
+        current = current.__cause__ or current.__context__
+    return False
+
+
 class CommitResolutionThrottledError(RuntimeError):
     """A ref could not resolve to a commit: the API throttled and ``git ls-remote`` failed.
 
