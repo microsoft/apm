@@ -94,32 +94,9 @@ def _mangle(cfg, shape):
     cfg.write_text(json.dumps(doc, indent=2))
 
 
-@pytest.mark.parametrize("op", ["retire", "uninstall"])
-@pytest.mark.parametrize("scope", ["project", "user"])
-@pytest.mark.parametrize("shape", SHAPES)
-def test_ZB3_malformed_hand_edit(tmp_path, shape, scope, op):
-    w = World(tmp_path, scope, targets=("claude",))
-    w.hooked()
-    w.manifest()
-    r0 = w.install()
-    cfg = w.cfg()
-    if r0.rc or not cfg.is_file():
-        pytest.skip(f"N/A: setup rc {r0.rc}")
-    _mangle(cfg, shape)
-    cb = cfg.read_bytes()
-    src_entry = None
-    if shape == "src_int":
-        doc0 = json.loads(cb)
-        src_entry = json.dumps(next(e for ev in doc0["hooks"].values() for e in ev
-                                    if isinstance(e, dict) and e.get("_apm_source") == 5), sort_keys=True)
-    if op == "retire":
-        w.pkg(None)
-        r = w.install()
-    else:
-        r = w.uninstall()
-    named = _named(r, "settings.json")
+def _lock_paths(w):
     import yaml
-    lock_doc = yaml.safe_load((read_bytes(w.lock()) or b"").decode("utf-8", "replace")) or {}
+    doc = yaml.safe_load((read_bytes(w.lock()) or b"").decode("utf-8", "replace")) or {}
     found = set()
 
     def walk(o):
@@ -133,39 +110,103 @@ def test_ZB3_malformed_hand_edit(tmp_path, shape, scope, op):
                 walk(v)
         elif isinstance(o, str) and "hooks/pkga/" in o and not o.startswith("sha256:"):
             found.add(o)
-    walk(lock_doc)
-    lock_paths = sorted(found)
+    walk(doc)
+    return sorted(found)
+
+
+def _act(w, op):
+    if op == "retire":
+        w.pkg(None)
+        return w.install()
+    if op == "drop":
+        w.manifest(deps=[])
+        return w.install()
+    return w.uninstall()
+
+
+def _spelling_ok(named, w, scope, fname):
+    want = f".claude/{fname}" if scope == "project" else f"~/.claude/{fname}"
+    return all(want in x and str(w.base) not in x for x in named)
+
+
+@pytest.mark.parametrize("op", ["retire", "uninstall", "drop"])
+@pytest.mark.parametrize("scope", ["project", "user"])
+@pytest.mark.parametrize("shape", SHAPES)
+def test_ZB3_malformed_hand_edit(tmp_path, shape, scope, op):
+    w = World(tmp_path, scope, targets=("claude",))
+    w.hooked()
+    w.manifest()
+    r0 = w.install()
+    cfg = w.cfg()
+    if r0.rc or not cfg.is_file():
+        pytest.skip(f"N/A: setup rc {r0.rc}")
+    _mangle(cfg, shape)
+    cb = cfg.read_bytes()
+    r = _act(w, op)
+    named = _named(r, "settings.json")
+    lock_paths = _lock_paths(w)
     lock_vs_disk = {p: (w.base / p).exists() or os.path.exists(p) for p in lock_paths}
-    script = next(iter(w.base.rglob("pkga.py")), None)
+    now_txt = cfg.read_text() if cfg.is_file() else ""
     evidence(f"zb3/malformed/{shape}/{scope}/{op}", P, "gate", rc=r.rc, hang=r.hang, tb="Traceback" in r.text,
-             named=named[:3], cfg_same=cfg.read_bytes() == cb, lock_paths=lock_paths[:4], lock_vs_disk=lock_vs_disk,
-             script=bool(script), warns=r.warns()[:3], tail=r.text[-600:])
+             unhashable="unhashable" in r.text, named=named[:3], cfg_same=cfg.read_bytes() == cb if cfg.is_file() else None,
+             lock_paths=lock_paths[:4], lock_vs_disk=lock_vs_disk, resync="resync" in r.text, tail=r.text[-700:])
     assert not r.hang, "hang"
-    assert "Traceback" not in r.text, f"TRACEBACK on shape {shape}\n" + r.tail()
+    assert "Traceback" not in r.text and "unhashable" not in r.text, f"crash on {shape}/{op}\n" + r.tail()
     assert r.rc in (0, 1), f"undefined rc {r.rc}"
     assert len(named) <= 1, f"config named {len(named)} times: {named}"
+    assert _spelling_ok(named, w, scope, "settings.json"), f"spelling: {named}"
+    assert all(lock_vs_disk.values()), f"lock claims paths missing on disk: {lock_vs_disk}"
     if r.rc == 1:
         assert cfg.read_bytes() == cb, "refused but the config changed"
-    assert all(lock_vs_disk.values()), f"lock claims paths missing on disk: {lock_vs_disk}"
-    now_txt = cfg.read_text() if cfg.is_file() else ""
+    if shape in ("src_int", "src_dict"):
+        assert cfg.read_bytes() == cb, f"C2: the non-text-marker config changed ({op})\n" + r.tail()
+        assert len(named) == 1, f"C2: must be named once: {named}\n" + r.tail()
+        if op == "uninstall":
+            assert r.rc == 1, f"C2: uninstall must refuse before any change (rc {r.rc})\n" + r.tail()
+        if op == "retire":
+            assert r.rc == 0, f"C2: retire keeps and names (rc {r.rc})\n" + r.tail()
     if shape == "entry_str":
-        assert '"oops"' in now_txt, "(i) the user's string entry did not survive"
-    if shape == "src_int" and op == "uninstall":
-        try:
-            kept = [json.dumps(e, sort_keys=True) for ev in json.loads(now_txt).get("hooks", {}).values() for e in ev
-                    if isinstance(e, dict)]
-        except (ValueError, AttributeError):
-            kept = []
-        assert src_entry in kept, "(ii) pkga's entry with _apm_source: 5 was removed on uninstall"
-        assert len(named) == 1, f"(ii) must be named once: {named}"
-    if shape == "src_dict":
-        want = ".claude/settings.json" if scope == "project" else "~/.claude/settings.json"
-        assert named and all(want in x and str(w.base) not in x for x in named), \
-            f"(iii) not named with the relative spelling {want}: {named}"
-    if shape == "hooks_list" and op == "retire":
-        assert not named and "resync" not in r.text, f"(iv-retire) named {len(named)}, resync {'resync' in r.text}"
-    if shape == "hooks_list" and op == "uninstall":
-        assert len(named) == 1 and "resync" not in r.text, f"(iv) named {len(named)}, resync {'resync' in r.text}"
+        assert '"oops"' in now_txt, "the user's string entry did not survive"
+    if shape == "event_str":
+        assert '"oops"' in now_txt, "the user's string event value did not survive"
+    if shape == "hooks_list":
+        assert "resync" not in r.text, "resync line"
+        if op == "uninstall":
+            assert r.rc == 1 and len(named) == 1 and "found an array" in named[0], f"C1: {named}\n" + r.tail()
+        if op == "retire":
+            assert r.rc == 0 and not named, f"C1 retire: rc {r.rc} named {named}"
+
+
+@pytest.mark.parametrize("op", ["retire", "uninstall", "drop"])
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_ZB3_sidecar_nontext_marker(tmp_path, scope, op):
+    """apm-hooks.json record with _apm_source: 5: kept, named once, settings.json and apm-hooks.json byte-identical."""
+    w = World(tmp_path, scope, targets=("claude",))
+    w.hooked()
+    w.manifest()
+    r0 = w.install()
+    cfg, side = w.cfg(), w.sidecar()
+    if r0.rc or not side.is_file():
+        pytest.skip(f"N/A: setup rc {r0.rc}")
+    doc = json.loads(side.read_text())
+    hit = False
+    for ev, recs in doc.items():
+        if isinstance(recs, list):
+            for rec in recs:
+                if isinstance(rec, dict) and "_apm_source" in rec and not hit:
+                    rec["_apm_source"] = 5
+                    hit = True
+    side.write_text(json.dumps(doc, indent=2))
+    cb, sb = cfg.read_bytes(), side.read_bytes()
+    r = _act(w, op)
+    named = [ln.strip()[:220] for ln in r.text.splitlines() if ("[!]" in ln or "[x]" in ln)
+             and ("settings.json" in ln or "apm-hooks.json" in ln)]
+    evidence(f"zb3/sidecar5/{scope}/{op}", P, "gate", rc=r.rc, tb="Traceback" in r.text, named=named[:3],
+             cfg_same=read_bytes(cfg) == cb, side_same=read_bytes(side) == sb, tail=r.text[-600:])
+    assert "Traceback" not in r.text and "unhashable" not in r.text, r.tail()
+    assert r.rc in (0, 1)
+    assert len(named) == 1, f"must be named once: {named}\n" + r.tail()
+    assert read_bytes(cfg) == cb and read_bytes(side) == sb, "settings.json or apm-hooks.json changed"
 
 
 @pytest.mark.parametrize("why", ["linked", "unparseable"])
