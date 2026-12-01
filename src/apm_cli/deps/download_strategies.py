@@ -1025,18 +1025,21 @@ class DownloadDelegate:
     ) -> tuple[bool, str | None]:
         """After an anonymous HTTPS attempt failed: resolve the credential once, add token attempts.
 
-        Same escalation trigger as ``AuthResolver.try_with_fallback`` for a Git
-        operation: any failure except a rate limit (#3185, D1). Returns
-        ``(escalated, token)``; a throttle, or an HTTP or SSH failure, resolves
-        nothing.
+        Escalates only on an authentication challenge from this origin, as
+        ``classify_auth_outcome`` decides it (including the host class's masked
+        404 rule): never on a rate limit (D1), a network, TLS, timeout or proxy
+        failure, or a 5xx. Returns ``(escalated, token)``; an HTTP or SSH
+        attempt never escalates.
         """
         from ..core.auth_outcome import AuthOutcomeKind, classify_auth_outcome
 
         if attempt.scheme != "https":
             # Only an HTTPS attempt can be retried with a token (never over HTTP or SSH).
             return False, None
-        outcome = classify_auth_outcome(host_info=host_info, error=exc)
-        if outcome.kind is AuthOutcomeKind.THROTTLED:
+        outcome = classify_auth_outcome(host_info=host_info, error=exc, credential_presented=False)
+        if outcome.kind is AuthOutcomeKind.THROTTLED or not outcome.is_auth_failure:
+            # Challenge-only (AUTH ruling, QL R185): a rate limit, network, TLS,
+            # timeout, proxy or 5xx failure never resolves a credential.
             return False, None
         host = dep_ref.host or default_host()
         ctx = self._host.auth_resolver.resolve_for_remote(
