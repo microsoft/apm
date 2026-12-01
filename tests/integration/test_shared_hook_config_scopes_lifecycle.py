@@ -529,6 +529,47 @@ def test_upgrade_retires_the_user_scope_copy_of_a_home_root_local_hook(
     assert shared.entries(marker) == [entry], shared.entries(marker)
 
 
+_KEPT_LINE = "[!] Kept the hook entries in .claude/settings.json"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash ~/mine/b.sh",
+        # Lookalikes of the project's recorded pkga script: never the project's.
+        "bash $HOME/.claude/hooks/pkga/scripts/pkga.sh.bak",
+        "bash /tmp/.claude/hooks/pkga/scripts/pkga.sh",
+    ],
+    ids=["own-script", "backup-name", "other-root"],
+)
+@pytest.mark.parametrize("record", ["missing", "corrupt"])
+def test_user_scope_still_names_the_users_entry_in_a_shared_config(
+    tmp_path: Path, apm_binary_path: Path, record: str, command: str
+) -> None:
+    """R133 + #5646: in the config a HOME project shares with -g, the R133 file-level
+    note skips only entries running a script the project's lock records (its entries,
+    not -g's to name), matched by whole resolved path. The user's own entry, running a
+    script no scope records or a lookalike of the project's, is still named once.
+    (An unreadable project lockfile stops -g before any merge, nothing changed, so
+    it never reaches this note.)"""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.install("project-first")
+    doc = json.loads(shared.config.read_text(encoding="utf-8"))
+    mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+    doc["hooks"].setdefault("PreToolUse", []).append(mine)
+    shared.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    if record == "missing":
+        shared.sidecar.unlink()
+    else:
+        shared.sidecar.write_text("{not json", encoding="utf-8")
+
+    result = shared.apm("install", "-g")
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert output.count(_KEPT_LINE) == 1, output
+    assert shared.entries_matching(command) == [mine], shared.config.read_text("utf-8")
+
+
 def test_home_project_audit_replays_its_hooks_only_root(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

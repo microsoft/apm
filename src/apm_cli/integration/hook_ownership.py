@@ -1595,6 +1595,7 @@ def unrecorded_entry_notices(
     markers: set[str],
     managed_files,
     user_scope: bool,
+    adopted: list | None = None,
 ) -> list[str]:
     """The S4 notices for *name*'s entries in *json_path* that no record proves (#5559).
 
@@ -1602,7 +1603,8 @@ def unrecorded_entry_notices(
     when the ``apm-hooks.json`` sidecar holds no record of *markers*. The
     evidence is the package's deployed hook scripts (*managed_files*, no
     I/O), an unreadable sidecar, or (R133) a missing sidecar for a config
-    APM recorded writing. One file-level line per config per command.
+    APM recorded writing. One file-level line per config per command. A merge
+    passes the twins it *adopted*: those are APM's, not kept (R135, R151).
     """
     try:
         sidecar, owners = _sidecar_owners(json_path.parent / "apm-hooks.json")
@@ -1619,6 +1621,7 @@ def unrecorded_entry_notices(
         managed_files,
         unreadable,
         file_evidence=True,
+        adopted=adopted or (),
     )
 
 
@@ -1632,7 +1635,7 @@ def _apm_wrote_unrecorded(json_path: Path) -> bool:
 
 
 def _unrecorded_lines(
-    paths, sidecar, name, markers, managed_files, unreadable, file_evidence=False
+    paths, sidecar, name, markers, managed_files, unreadable, file_evidence=False, adopted=()
 ) -> list[str]:
     from apm_cli.integration.hook_command_paths import hook_scripts_parent
 
@@ -1649,15 +1652,24 @@ def _unrecorded_lines(
     if by_script:
         parent = hook_scripts_parent(config.target_key, target.root_dir)
         prefixes = _script_prefixes(config.target_key, parent, name)
-        kept = kept_unproven_entries(view, {}, markers, prefixes)
+        kept = [p for p in kept_unproven_entries(view, {}, markers, prefixes) if p not in adopted]
     if not kept and (unreadable or (file_evidence and _apm_wrote_unrecorded(json_path))):
+        from apm_cli.integration.hook_shared_scope import (
+            other_scope_scripts,
+            runs_other_scope_script,
+        )
+
+        theirs = other_scope_scripts(target, json_path, user_scope=user_scope)
         kept = [  # R133 file-level evidence holds even when no entry runs the script
-            (event, entry)
+            (event, entry)  # but an entry the other scope sharing the file records is its (#5646)
             for event, entries in view.items()
             if isinstance(entries, list)
             for entry in entries
-            if isinstance(entry, dict) and "_apm_source" not in entry
+            if isinstance(entry, dict)
+            and "_apm_source" not in entry
+            and not runs_other_scope_script(_entry_commands(event, entry), theirs)
         ]
+    kept = [pair for pair in kept if pair not in adopted]  # an adopted twin is APM's (R135)
     if not kept:
         return []
     shown = f"{target.root_dir}/{config.config_filename}"
