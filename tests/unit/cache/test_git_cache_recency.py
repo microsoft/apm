@@ -173,7 +173,9 @@ def test_checkout_recency_error_contract(
                     sparse_paths=sparse_paths,
                 )
             assert raised.value is error
-            assert not caplog.records
+            # The contract is "no warning": debug records from other loggers (the
+            # in-process fetch, when an earlier test left apm_cli at DEBUG) are not.
+            assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
 @pytest.mark.windows_compat
