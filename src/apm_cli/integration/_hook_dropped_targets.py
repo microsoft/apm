@@ -136,3 +136,34 @@ def _reconcile_sidecar_only_orphan(sidecar_path: Path, stats: dict[str, int]) ->
     except OSError as exc:
         stats["errors"] += 1
         _hi._log.warning("Failed to remove orphaned hook sidecar %s: %s", sidecar_path, exc)
+
+
+def retire_removed_on_dropped_targets(
+    result: dict, project_root: Path, survivors, resolved_targets, *, user_scope: bool
+) -> dict:
+    """Retire removed dependencies' markers on merged targets outside *resolved_targets* (R149).
+
+    Uninstall's wipe is scoped to the manifest's current targets (#2250), so a
+    target dropped from ``targets:`` without a reinstall kept the removed
+    package's entries. Only the removed markers go: survivors' entries on a
+    dropped target stay. Counts and kept paths fold into *result*.
+    """
+    from apm_cli.core.scope import get_apm_home
+
+    from .hook_shared_scope import removed_markers
+    from .targets import KNOWN_TARGETS, scoped_profile_or_none
+
+    markers = removed_markers(get_apm_home() if user_scope else project_root, survivors)
+    resolved = {getattr(target, "name", "") for target in resolved_targets or ()}
+    dropped = [
+        target
+        for name in _hi._MERGE_HOOK_TARGETS
+        if name not in resolved and name in KNOWN_TARGETS
+        if (target := scoped_profile_or_none(KNOWN_TARGETS[name], user_scope=user_scope))
+    ]
+    if not markers or not dropped:
+        return result
+    stats = _hi.HookIntegrator()._retire_source_markers(project_root, dropped, markers)
+    result["files_removed"] = result.get("files_removed", 0) + stats["files_removed"]
+    result.setdefault("failed_paths", []).extend(stats["failed_paths"])
+    return result

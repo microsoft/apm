@@ -1375,6 +1375,7 @@ def _sync_integrations_after_uninstall(
         integrate_package_primitives,
     )
     from ...install.target_filter import resolve_effective_package_targets
+    from ...integration._hook_dropped_targets import retire_removed_on_dropped_targets
     from ...integration.base_integrator import BaseIntegrator
     from ...integration.dispatch import get_dispatch_table
     from ...integration.hook_reintegration import preflight_survivor_hooks
@@ -1626,6 +1627,9 @@ def _sync_integrations_after_uninstall(
         managed_file_hashes=deployed_file_hashes,
         targets=_resolved_targets,
         evidence=evidence,
+    )
+    result = retire_removed_on_dropped_targets(  # a target dropped from targets: (R149)
+        result, project_root, lockfile, _resolved_targets, user_scope=user_scope
     )
     counts["hooks"] = result.get("files_removed", 0)
     for refusal in result.get("refusals", []):

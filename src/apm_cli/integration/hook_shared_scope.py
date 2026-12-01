@@ -136,12 +136,13 @@ def _read_hook_source(path: Path) -> object:
     """Parse one hook source file; a special file (FIFO, device) raises, never blocks."""
     import stat
 
+    from apm_cli.integration.user_config_reader import parse_strict_json
     from apm_cli.utils.path_security import open_regular_file
 
     if not stat.S_ISREG(os.lstat(path).st_mode):
         raise OSError(f"{path} is not a regular file")
     with open_regular_file(path) as handle:
-        return json.loads(handle.read().decode("utf-8"))
+        return parse_strict_json(handle.read(), path)  # one parse owner (#5596)
 
 
 def _shipped_commands(root: Path) -> frozenset[str] | None:
@@ -370,6 +371,21 @@ def _retiring_markers(lock_root: Path) -> frozenset[str] | None:
         return None
     noted = frozenset(invocation_memo("hook_retiring_markers") or ())
     return noted if lockfile is None else owner.markers | noted
+
+
+def removed_markers(lock_root: Path, survivors) -> frozenset[str]:
+    """Markers the scope's on-disk lockfile records that the post-removal *survivors* lose.
+
+    Uninstall flushes its lockfile last, so during cleanup the file on disk still
+    records the removed dependencies (R149). Empty when either side is unknown.
+    """
+    try:
+        _path, lockfile, owner = _scope_projection(lock_root)
+    except Exception:
+        return frozenset()
+    if lockfile is None or survivors is None:
+        return frozenset()
+    return owner.markers - _markers(survivors, lock_root).markers
 
 
 def _covered(path: str, claims, directories) -> bool:

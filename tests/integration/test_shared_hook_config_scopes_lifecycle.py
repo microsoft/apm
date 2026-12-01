@@ -1076,3 +1076,55 @@ def test_a_fifo_as_the_other_scopes_lockfile_refuses_without_blocking(
     assert stat.S_ISFIFO(os.lstat(other_lock).st_mode)
     assert output.count(str(other_lock)) == 1, output
     assert "nothing was changed" in output and "aside" in output, output
+
+
+_RECORDED = ("claude", "gemini", "windsurf")
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_uninstall_retires_the_package_on_a_target_dropped_without_reinstall(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """R149: pkga deploys to claude, gemini and windsurf; the manifest then drops windsurf
+    without a reinstall. Uninstalling pkga retires its entries on EVERY config that holds
+    them, the dropped target included; another package's entry there stays (#2250)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    user = scope == "user"
+    directory = world.isolated.config_root if user else world.isolated.home
+    packages = {name: world.isolated.package_root / name for name in ("pkga", "pkgk")}
+    for name, root in packages.items():
+        _inline_package(root, name, f"echo {name}-marker")
+
+    def manifest(targets: tuple[str, ...], deps: list[str]) -> None:
+        dump_yaml(
+            {
+                "name": scope,
+                "version": "1.0.0",
+                "targets": list(targets),
+                "dependencies": {"apm": deps},
+                "executables": {"allow": {dep: {"hooks": True} for dep in deps}},
+            },
+            directory / "apm.yml",
+        )
+
+    configs = {
+        name: world.isolated.home
+        / KNOWN_TARGETS[name].for_scope(user_scope=user).root_dir
+        / _MERGE_HOOK_TARGETS[name].config_filename
+        for name in _RECORDED
+    }
+    for config in configs.values():
+        config.parent.mkdir(parents=True, exist_ok=True)
+    flag = ("-g",) if user else ()
+    manifest(_RECORDED, [str(p) for p in packages.values()])
+    world.apm("install", *flag, cwd=world.isolated.home)
+    assert all(_runs(c, "pkga-marker") and _runs(c, "pkgk-marker") for c in configs.values())
+    manifest(_RECORDED[:2], [str(p) for p in packages.values()])  # windsurf dropped, no reinstall
+
+    result = world.apm("uninstall", *flag, str(packages["pkga"]), cwd=world.isolated.home)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    left = [name for name, config in configs.items() if _runs(config, "pkga-marker")]
+    assert left == [], f"pkga's entries outlived its uninstall on {left}\n{output}"
+    assert _runs(configs["windsurf"], "pkgk-marker"), "the dropped target lost another package"
