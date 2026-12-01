@@ -941,38 +941,30 @@ def retire_dropped_approvals(data, dropped, removed, surviving, logger, lockfile
     The caller writes *data* to apm.yml once, with the dependency removal; the
     ``executables`` block itself stays, so the gate stays on.
     """
-    from ...security.trust import retire_approvals
+    from ...security.trust import retire_approvals, uninstall_approval_keys
 
-    keys = _retired_approval_keys(data, dropped, removed, surviving, lockfile)
+    lock_keys = _lock_keys(removed, lockfile)
+    keys = uninstall_approval_keys(data, dropped, removed, surviving, lockfile, lock_keys)
     retire_approvals(data, keys)
     for key in keys:
         logger.progress(f"Removed approval for {key} from executables.allow")
 
 
-def _retired_approval_keys(data, dropped, removed, surviving, lockfile) -> list[str]:
-    from ...security.trust import uninstall_approval_keys
-
-    removed_keys = {_removed_lock_key(p, lockfile) for p in removed} if lockfile else set()
-    return uninstall_approval_keys(data, dropped, removed, surviving, lockfile, removed_keys)
+def _lock_keys(removed, lockfile) -> set:
+    return {_removed_lock_key(p, lockfile) for p in removed} if lockfile else set()
 
 
 def _preview_retired_approvals(apm_yml_path, packages_to_remove, logger, lockfile) -> None:
     """Name each approval the real uninstall would remove (#5694); write nothing."""
-    from ...models.dependency.selection import manifest_declarations_of
+    from ...security.trust import planned_uninstall_approval_keys
     from ...utils.yaml_io import load_yaml
 
     try:
         data = (load_yaml(apm_yml_path) if apm_yml_path else None) or {}
     except Exception:
         return
-    declared = [
-        *((data.get("dependencies") or {}).get("apm") or []),
-        *((data.get("devDependencies") or {}).get("apm") or []),
-    ]
-    dropped = list(manifest_declarations_of(declared, packages_to_remove))
-    surviving = [declaration for declaration in declared if declaration not in dropped]
-    keys = _retired_approval_keys(data, dropped, packages_to_remove, surviving, lockfile)
-    for key in keys:
+    lock_keys = _lock_keys(packages_to_remove, lockfile)
+    for key in planned_uninstall_approval_keys(data, packages_to_remove, lockfile, lock_keys):
         logger.progress(f"  - approval for {key} from executables.allow")
 
 
