@@ -72,6 +72,23 @@ def test_many_packages_read_the_other_lock_once(
     assert len(reads) == 1, reads
 
 
+def test_a_retiring_directory_holding_a_claimed_file_is_kept(shared_home: Path) -> None:
+    """#5678 review (R184e): the other scope claims only a FILE inside a directory this
+    scope retires; the directory stays out of cleanup, so its deferred directory pass
+    never removes the claimed file with it. A directory holding no claim is cleaned."""
+    retiring = {
+        ".claude/hooks/shared/",  # holds the claimed scripts/run.sh
+        ".claude/hooks/shared/scripts/",  # its parent directory
+        ".claude/hooks/",  # an ancestor of the claim
+        ".claude/hooks/mine/",  # holds no claim
+    }
+
+    with invocation_scope():
+        left = hook_shared_scope.drop_other_scope_files(retiring, shared_home, user_scope=False)
+
+    assert left == {".claude/hooks/mine/"}
+
+
 def _counting_reads(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     """Count lockfile opens at the reader's I/O boundary (the non-blocking opener)."""
     from apm_cli.utils.path_security import open_regular_file
@@ -191,12 +208,48 @@ def test_an_unreadable_other_lock_keeps_every_path_the_other_scope_can_deploy(
     assert left == {_NEVER_DEPLOYED}
 
 
-def test_the_completeness_oracle_catches_a_widened_cleanable_set() -> None:
-    """Negative control (QL): a cleanup that also deletes below one shared root (.claude)
-    turns the completeness oracle red, so the cell above cannot pass vacuously."""
-    widened = {path for path in _inverted_scope_paths(False)["claude"]}
+@pytest.mark.parametrize(
+    ("target", "mutant", "lost"),
+    [
+        ("claude", ".claude-mutant", ".claude/hooks/p/scripts/run.sh"),
+        ("codex", ".codex-moved", ".codex/hooks/p/scripts/run.sh"),
+    ],
+    ids=["shared-root-dropped", "default-user-root-dropped"],
+)
+def test_a_mutated_owner_table_turns_the_keep_oracles_red(
+    shared_home: Path, monkeypatch: pytest.MonkeyPatch, target: str, mutant: str, lost: str
+) -> None:
+    """Negative control (QL, PGM): mutate the owner table the real keep reads, so the
+    other scope's root for *target* is no longer .claude/ (or the default ~/.codex is
+    dropped after CODEX_HOME moved); the same cleanup now deletes a file that scope may
+    use, which the unmutated table kept."""
+    import dataclasses
 
-    assert _wrongly_cleaned(widened, False) == sorted(widened)
+    from apm_cli.integration.targets import KNOWN_TARGETS, USER_ROOT_ENV_VARS
+
+    for variable in USER_ROOT_ENV_VARS.values():
+        monkeypatch.delenv(variable, raising=False)
+    if target in USER_ROOT_ENV_VARS:
+        monkeypatch.setenv(USER_ROOT_ENV_VARS[target], str(shared_home / mutant))
+    _broken_other_lock(shared_home, user_scope=False)
+    # The oracle's paths come from the unmutated table, plus the default root at risk.
+    candidates = {p for paths in _inverted_scope_paths(False).values() for p in paths} | {lost}
+    with invocation_scope():
+        cleaned_before = hook_shared_scope.drop_other_scope_files(
+            candidates, shared_home, user_scope=False
+        )
+    profile = KNOWN_TARGETS[target]
+    monkeypatch.setitem(
+        KNOWN_TARGETS, target, dataclasses.replace(profile, root_dir=mutant, user_root_dir=mutant)
+    )
+
+    with invocation_scope():
+        cleaned_after = hook_shared_scope.drop_other_scope_files(
+            candidates, shared_home, user_scope=False
+        )
+
+    assert sorted(cleaned_before & candidates) == []
+    assert lost in cleaned_after & candidates
 
 
 def test_a_moved_user_root_still_keeps_files_below_its_default(

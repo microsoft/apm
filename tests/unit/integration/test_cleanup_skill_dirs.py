@@ -474,6 +474,34 @@ class TestDepartingOwnerReleasesUserContentDirectory:
         assert result.released == []
         assert ".agents/skills/my-skill" in result.retained
 
+    @pytest.mark.parametrize("user_file", [False, True], ids=["edited-only", "with-user-file"])
+    def test_an_edited_member_is_named_by_one_line(self, project_root, diagnostics, user_file):
+        """I9 (#5676 G7): the kept line names the edited member; the skill directory kept
+        because of it adds no line. A directory also holding user content is still named."""
+        skill = _make_file(project_root, ".agents/skills/my-skill/SKILL.md", "deployed\n")
+        recorded = {".agents/skills/my-skill/SKILL.md": compute_file_hash(skill)}
+        evidence = receipted_evidence(project_root)
+        skill.write_text("my own notes\n", encoding="utf-8")
+        if user_file:
+            _make_file(project_root, ".agents/skills/my-skill/notes.md", "mine\n")
+
+        result = remove_stale_deployed_files(
+            [".agents/skills/my-skill", ".agents/skills/my-skill/SKILL.md"],
+            project_root,
+            dep_key="pkg",
+            targets=None,
+            diagnostics=diagnostics,
+            evidence=evidence,
+            recorded_hashes=recorded,
+        )
+
+        lines = [d.message for items in diagnostics.by_category().values() for d in items]
+        assert sum(".agents/skills/my-skill/SKILL.md" in line for line in lines) == 1, lines
+        dir_lines = [line for line in lines if "skill directory .agents/skills/my-skill" in line]
+        assert len(dir_lines) == (1 if user_file else 0), lines
+        assert ".agents/skills/my-skill" in result.skipped_unmanaged
+        assert skill.read_text(encoding="utf-8") == "my own notes\n"
+
 
 def test_skill_dir_swapped_to_outside_link_during_sharing_retry_is_not_followed(
     project_root, diagnostics

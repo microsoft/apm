@@ -95,8 +95,6 @@ def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger) -> b
     from ..integration.targets import resolve_targets
     from ..utils.path_security import PathTraversalError
 
-    if refuse_unreadable_shared_lockfile(project_root, logger, user_scope=False):
-        return True  # another scope's entries cannot be told apart (#5595)
     try:
         targets = resolve_targets(
             project_root,
@@ -104,11 +102,18 @@ def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger) -> b
             explicit_target=list(apm_package.canonical_targets) or None,
         )
     except PathTraversalError as exc:
+        if refuse_unreadable_shared_lockfile(project_root, logger, user_scope=False):
+            return True  # an unknown selection checks every shared config (fail closed)
         # A linked target directory (e.g. .claude) is the same refusal (#5587).
         logger.error(f"Prune stopped: {exc} Nothing was changed.")
         return True
     except Exception:
-        return False  # the reconciliation below reports an unresolvable target
+        # The reconciliation below reports an unresolvable target; fail closed meanwhile.
+        return refuse_unreadable_shared_lockfile(project_root, logger, user_scope=False)
+    names = {target.name for target in targets}
+    # Only the configs prune reconciles: another target's shared file never blocks it (#5595).
+    if refuse_unreadable_shared_lockfile(project_root, logger, user_scope=False, targets=names):
+        return True
     refused = refused_hook_config_links(project_root, targets)
     for shown in refused:
         logger.warning(f"Refusing to rewrite a linked hook config: {shown}")

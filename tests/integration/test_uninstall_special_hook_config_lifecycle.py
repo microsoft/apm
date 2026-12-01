@@ -252,8 +252,9 @@ def test_an_unreadable_user_lock_keeps_only_shared_files_and_names_them_once(
 ) -> None:
     """I7 (QL): a HOME project uninstall with an unreadable user-scope lock keeps only the
     files the user scope could have deployed (.claude/), names them in ONE kept line with
-    the repair step, and cleans the rest (.github/): exit 0. Following the printed hint
-    (repair the user lock, delete the named file) leaves nothing behind."""
+    the repair step, and cleans the rest (.github/): exit 0. Executing the printed hint
+    (move the lock aside, run 'apm install -g', delete the named files) rebuilds the user
+    lock, and the next command is silent and leaves nothing behind (Step 9)."""
     world = _world(tmp_path, apm_binary_path)
     home = world.isolated.home
     package = home / "vendor" / "p"
@@ -284,6 +285,8 @@ def test_an_unreadable_user_lock_keeps_only_shared_files_and_names_them_once(
     shared = sorted(path for path in recorded if path.startswith(".claude/"))
     project_only = sorted(path for path in recorded if path.startswith(".github/"))
     assert shared and project_only, recorded
+    user_manifest = world.isolated.config_root / "apm.yml"
+    user_manifest.write_text("name: u\nversion: 1.0.0\ndependencies:\n  apm: []\n", "utf-8")
     user_lock = world.isolated.config_root / "apm.lock.yaml"
     user_lock.write_text("version: [broken\n", encoding="utf-8")
 
@@ -297,8 +300,22 @@ def test_an_unreadable_user_lock_keeps_only_shared_files_and_names_them_once(
     assert all((home / path).exists() for path in shared), "a shared file was deleted"
     assert not any((home / path).exists() for path in project_only), "a .github file was kept"
 
-    # The printed hint: move the user lock aside, then delete the named files.
-    user_lock.unlink()
+    # Step 9: execute the printed hint, in order.
+    user_lock.rename(user_lock.with_name("apm.lock.yaml.aside"))
+    rebuilt = world.apm("install", "-g", cwd=home, expect=None)
+    rebuilt_text = " ".join((rebuilt.stdout + rebuilt.stderr).split())
+    assert rebuilt.returncode == 0, rebuilt_text
+    # The repaired user scope declares nothing, so it records nothing: no lockfile to misread.
+    assert not user_lock.exists(), rebuilt_text
+    assert "may still use" not in rebuilt_text, rebuilt_text
+    # No lockfile records them any more, so APM never deletes them: the hint's last step does.
+    assert all((home / path).exists() for path in shared), rebuilt_text
     for path in shared:
         (home / path).unlink()
-    assert not any((home / path).exists() for path in recorded)
+
+    after = world.apm("install", cwd=home, expect=None)
+
+    after_text = " ".join((after.stdout + after.stderr).split())
+    assert after.returncode == 0, after_text
+    assert "[!]" not in after_text and "[x]" not in after_text, after_text
+    assert not any((home / path).exists() for path in recorded), after_text
