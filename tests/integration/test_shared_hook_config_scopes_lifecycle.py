@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.integration.cleanup_verdict import KEPT_FILE_NEXT_STEP, shared_entry_next_step
 from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
@@ -1604,5 +1605,7 @@ def test_an_edited_entry_in_a_shared_config_names_an_entry_level_remedy(
     segments = re.split(r"(?=\[[!ix+*>]\])", flat)
     named = [s for s in segments if s.startswith("[!]") and ".codex/hooks.json" in s]
     assert len(named) == 1, text
-    assert "entry" in named[0], named[0]
-    assert "Move it aside" not in named[0] and "delete it if" not in named[0], named[0]
+    # The owner's entry-level step (R143a), whatever the entry's marker spelling.
+    head, tail = shared_entry_next_step("\0", ".codex/hooks.json").split("\0")
+    assert head in named[0] and " ".join(tail.split()) in named[0], named[0]
+    assert KEPT_FILE_NEXT_STEP not in named[0], named[0]

@@ -14,17 +14,12 @@ from pathlib import Path
 from typing import Any
 
 
-def _marked_entries(value: Any):
-    """Every dict carrying an ``_apm_source`` marker inside a hook config or sidecar."""
-    stack = [value]
-    while stack:
-        item = stack.pop()
-        if isinstance(item, dict):
-            if "_apm_source" in item:
-                yield item
-            stack.extend(item.values())
-        elif isinstance(item, list):
-            stack.extend(item)
+def _marked_entries(events: Any):
+    """Each ``(event, entry)`` carrying an ``_apm_source`` marker in an event mapping."""
+    for event, entries in events.items() if isinstance(events, dict) else ():
+        for entry in entries if isinstance(entries, list) else ():
+            if isinstance(entry, dict) and "_apm_source" in entry:
+                yield event, entry
 
 
 def _read_config_json(path: Path) -> Any:
@@ -34,9 +29,12 @@ def _read_config_json(path: Path) -> Any:
 
     try:
         with open_regular_file(Path(os.path.realpath(path))) as handle:
-            return parse_strict_json(handle.read(), path)
+            document = parse_strict_json(handle.read(), path)
     except FileNotFoundError:
         return None
+    if not isinstance(document, dict):  # '[]' or 'null': unreadable, so owned (fail closed)
+        raise ValueError(f"{path} is not a JSON object")
+    return document
 
 
 def scope_owns_hook_config(target: Any, json_path: Path) -> bool:
@@ -46,19 +44,26 @@ def scope_owns_hook_config(target: Any, json_path: Path) -> bool:
     other scope sharing the file does not keep. An unreadable config or
     sidecar counts as owned, so a caller fails closed.
     """
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
     from apm_cli.integration.hook_ownership import target_user_scope
     from apm_cli.integration.hook_shared_scope import other_scope_owner
 
     shared = other_scope_owner(target, json_path, user_scope=target_user_scope(target))
+    config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+    container = config.event_container_key if config is not None else "hooks"
     try:
-        documents = [_read_config_json(json_path)]
+        native = _read_config_json(json_path) or {}
         sidecar = json_path.parent / "apm-hooks.json"
+        # Event by event, so one scope's binding never protects another event's entry.
+        events = [native.get(container)]
         if os.path.lexists(sidecar):
-            documents.append(_read_config_json(sidecar))
+            events.append(_read_config_json(sidecar))
     except (OSError, ValueError):
         return True
     return any(
-        not shared.keeps(entry) for document in documents for entry in _marked_entries(document)
+        not shared.keeps(entry, event)
+        for found in events
+        for event, entry in _marked_entries(found)
     )
 
 
