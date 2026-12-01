@@ -690,3 +690,33 @@ def test_user_scope_refuses_an_inner_link_into_a_package_or_apm_tree(
         "Replace the symlink with a regular directory or remove it, then retry."
     )
     assert text.count(refusal) == 1, text
+
+
+def test_user_scope_writes_hooks_through_an_inner_link_outside_home(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5598 thread (path_security:245): ~/.claude -> dotfiles/claude and
+    ~/.claude/hooks -> a scripts dir outside HOME, both the user's: install -g
+    deploys the hook script through the chain and keeps both links; the merged
+    config names the configured path, and the lock is no link."""
+    world, _ = _user_world(tmp_path, apm_binary_path, "claude")
+    home = world.isolated.home
+    # Both targets outside HOME, as in the thread: /dotfiles/claude and /scripts.
+    dotfiles, scripts = tmp_path / "dotfiles" / "claude", tmp_path / "outside-scripts"
+    dotfiles.mkdir(parents=True)
+    scripts.mkdir()
+    outer, inner = home / ".claude", dotfiles / "hooks"
+    os.symlink(dotfiles, outer, target_is_directory=True)
+    os.symlink(scripts, inner, target_is_directory=True)
+    pointers = (os.readlink(outer), os.readlink(inner))
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
+    assert (os.readlink(outer), os.readlink(inner)) == pointers
+    assert [path.name for path in scripts.rglob("p.sh")] == ["p.sh"], text
+    assert "p.sh" in (dotfiles / "settings.json").read_text(encoding="utf-8")
+    lock = world.isolated.config_root / "apm.lock.yaml"
+    assert lock.is_file() and not lock.is_symlink()
+    _assert_logical_lock_rows(world)
