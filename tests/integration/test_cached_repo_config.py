@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import http.server
 import os
+import re
 import subprocess
 import sys
 import threading
+import urllib.parse
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import patch
@@ -32,6 +34,13 @@ pytestmark = [
 
 _POSIX_ONLY = pytest.mark.skipif(
     sys.platform == "win32", reason="payload commands use a POSIX shell"
+)
+
+
+_REACH_AUTH = re.compile(
+    r"Cannot verify that commit (?P<sha>[0-9a-f]{40}) of (?P<url>\S+) is reachable from a "
+    r"branch or tag: (?P<host>\S+) requires authentication and no credential was "
+    r"accepted\. Provide a token for (?P<named>\S+) \((?P<sources>[^)]*)\), then re-run\."
 )
 
 
@@ -249,9 +258,19 @@ def test_an_upgraded_cache_without_a_verdict_fails_closed_offline(
         GitCache(tmp_path / "cache").get_checkout(url, None, locked_sha=first)
 
     message = " ".join(str(excinfo.value).split())
-    assert f"Cannot verify that commit {first} of {url} is reachable" in message
-    assert "127.0.0.1 requires authentication and no credential was accepted" in message
-    assert message.count("Provide a token for 127.0.0.1") == 1
+    parsed = _REACH_AUTH.search(message)
+    assert parsed is not None, message
+    expected, reported = urllib.parse.urlsplit(url), urllib.parse.urlsplit(parsed["url"])
+    assert (reported.scheme, reported.hostname, reported.port, reported.path) == (
+        expected.scheme,
+        expected.hostname,
+        expected.port,
+        expected.path,
+    )
+    assert parsed["sha"] == first
+    assert parsed["host"] == parsed["named"] == expected.hostname
+    assert parsed["sources"] == "a git credential helper"
+    assert len(_REACH_AUTH.findall(message)) == 1
     assert "network access" not in message
     assert not (tmp_path / "cache" / "reachability" / "verified-v2").exists()
     assert not list((tmp_path / "cache").rglob("verified-v2/*"))

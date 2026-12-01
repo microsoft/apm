@@ -114,27 +114,125 @@ def test_the_askpass_prints_nothing_and_fails() -> None:
     assert result.stdout == ""
 
 
-def test_the_askpass_lives_in_apm_state_and_is_rewritten_when_tampered(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The script sits in APM_HOME/askpass (never the project); a script that stops
-    being private, or goes missing, is replaced by a fresh one."""
-    monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
+def _ls_remote_authorizations(env: dict[str, str]) -> list[str]:
+    seen: list[str | None] = []
+    server = _challenging_server(seen)
+    try:
+        subprocess.run(
+            [_GIT, "ls-remote", f"http://127.0.0.1:{server.server_port}/private.git"],
+            env={
+                **env,
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "credential.helper",
+                "GIT_CONFIG_VALUE_0": "",
+            },
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert seen, "the server was asked"
+    return [value for value in seen if value]
+
+
+def _answering_script(directory: Path) -> Path:
+    script = directory / ("answer.cmd" if sys.platform == "win32" else "answer.sh")
+    script.write_text("@echo secret\r\n" if sys.platform == "win32" else "#!/bin/sh\necho secret\n")
+    script.chmod(0o700)
+    return script
+
+
+def _expected_script() -> bytes:
+    return b"@exit /b 1\r\n" if sys.platform == "win32" else b"#!/bin/sh\nexit 1\n"
+
+
+def _no_answer(directory: Path) -> Path:
+    return directory / ("no-answer.cmd" if sys.platform == "win32" else "no-answer")
+
+
+@pytest.fixture
+def fresh_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A new APM process: no askpass chosen yet, APM_HOME and cwd inside *tmp_path*."""
+    home = tmp_path / "apm-home"
+    monkeypatch.setenv("APM_HOME", str(home))
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(git_env, "_NO_ANSWER_ASKPASS", None)
+    return home
 
-    askpass = Path(non_answering_askpass())
 
-    assert askpass.parent == tmp_path / "apm-home" / "askpass"
-    if sys.platform != "win32":
-        assert askpass.parent.stat().st_mode & 0o777 == 0o700
-        assert askpass.stat().st_mode & 0o777 == 0o700
-        askpass.write_text("#!/bin/sh\necho secret\n")
-        askpass.chmod(0o777)
-        assert Path(non_answering_askpass()).read_text() == "#!/bin/sh\nexit 1\n"
-        assert askpass.stat().st_mode & 0o777 == 0o700
-    askpass.unlink()
-    assert Path(non_answering_askpass()).is_file()
+@pytest.mark.parametrize("apm_home", ["absent", "read-only", "not-a-directory"])
+def test_the_askpass_is_private_and_never_in_apm_state_or_the_project(
+    fresh_process: Path, tmp_path: Path, apm_home: str
+) -> None:
+    """No command (a dry run included) writes it to APM_HOME or the project; an
+    unusable APM_HOME never matters."""
+    if apm_home == "read-only":
+        if sys.platform == "win32" or os.geteuid() == 0:
+            pytest.skip("a read-only directory needs POSIX permissions and a non-root user")
+        fresh_process.mkdir(0o500)
+    elif apm_home == "not-a-directory":
+        fresh_process.write_text("not a directory\n")
+    try:
+        askpass = Path(non_answering_askpass())
+
+        assert tmp_path.resolve() not in askpass.resolve().parents
+        assert not (fresh_process.is_dir() and any(fresh_process.iterdir()))
+        assert askpass.read_bytes() == _expected_script()
+        if sys.platform != "win32":
+            assert askpass.parent.stat().st_mode & 0o777 == 0o700
+            assert askpass.stat().st_mode & 0o777 == 0o700
+        command = ["cmd", "/c", str(askpass)] if sys.platform == "win32" else [str(askpass)]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        assert result.returncode != 0
+        assert result.stdout == ""
+    finally:
+        if fresh_process.is_dir():
+            fresh_process.chmod(0o700)
+
+
+@pytest.fixture
+def askpass_dir(tmp_path: Path) -> Path:
+    directory = tmp_path / "askpass"
+    directory.mkdir(0o700)
+    return directory
+
+
+def test_an_answering_script_put_in_its_place_is_rewritten(
+    askpass_dir: Path, tmp_path: Path
+) -> None:
+    """QL H8: same name, 0700, but it answers: verified bytes, rewritten before use."""
+    planted = _no_answer(askpass_dir)
+    planted.write_bytes(_answering_script(tmp_path).read_bytes())
+    planted.chmod(0o700)
+
+    chosen = Path(git_env.write_no_answer_askpass(str(askpass_dir)))
+
+    assert chosen == planted
+    assert chosen.read_bytes() == _expected_script()
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": str(chosen)}
+    assert _ls_remote_authorizations(env) == []
+
+
+def test_a_link_put_in_its_place_is_never_followed(askpass_dir: Path, tmp_path: Path) -> None:
+    """QL H8: a symlink to an answering script is replaced, its target untouched."""
+    target = _answering_script(tmp_path)
+    before = target.read_bytes()
+    try:
+        _no_answer(askpass_dir).symlink_to(target)
+    except OSError as exc:  # Windows without the symlink privilege
+        pytest.skip(f"cannot create a symlink here: {exc}")
+
+    chosen = Path(git_env.write_no_answer_askpass(str(askpass_dir)))
+
+    assert not chosen.is_symlink()
+    assert chosen.read_bytes() == _expected_script()
+    assert target.read_bytes() == before
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": str(chosen)}
+    assert _ls_remote_authorizations(env) == []
 
 
 @pytest.mark.parametrize("inherited", ["echo", "/usr/local/bin/gui-askpass"])
@@ -144,6 +242,9 @@ def test_an_answering_askpass_never_reaches_a_git_child(inherited: str) -> None:
 
     assert env["GIT_ASKPASS"] == non_answering_askpass()
     assert env["SSH_ASKPASS"] == non_answering_askpass()
+    # Fail-closed needs no terminal fallback either (AUTH D1 v1.5 (1)).
+    assert env["GIT_TERMINAL_PROMPT"] == "0"
+    assert env["SSH_ASKPASS_REQUIRE"] == "never"
 
 
 def test_a_local_git_child_never_fetches_from_a_promisor(tmp_path: Path) -> None:

@@ -308,8 +308,8 @@ def _challenged_listing(
         host = urllib.parse.urlsplit(url).hostname or ""
     except ValueError:
         return None
-    kind = classify_host_provider(host).kind
-    if classify_auth_outcome(host_kind=kind, error=failure).kind is not (
+    provider = classify_host_provider(host)
+    if classify_auth_outcome(host_kind=provider.kind, error=failure).kind is not (
         AuthOutcomeKind.AUTH_REQUIRED
     ):
         return None
@@ -318,12 +318,25 @@ def _challenged_listing(
     except Exception:  # an unreadable config names the declared host
         effective = None
     answered = (urllib.parse.urlsplit(effective).hostname if effective else None) or host
-    token = "GITHUB_APM_PAT or " if kind in {"github", "ghe_cloud", "ghes"} else ""
     return (
         f"Cannot verify that commit {sha} of {where} is reachable from a branch or tag: "
         f"{answered} requires authentication and no credential was accepted. "
-        f"Provide a token for {answered} ({token}a git credential helper), then re-run."
+        f"Provide a token for {answered} ({_token_sources(provider.credential_purpose)}), "
+        "then re-run."
     )
+
+
+def _token_sources(purpose: str) -> str:
+    """The host's token variables, from the precedence owner, then a credential helper.
+
+    Pure: names only, nothing is read or resolved.
+    """
+    from ..core.token_manager import GitHubTokenManager
+
+    names = [*GitHubTokenManager.TOKEN_PRECEDENCE.get(purpose, ()), "a git credential helper"]
+    if len(names) < 3:
+        return " or ".join(names)
+    return f"{', '.join(names[:-1])}, or {names[-1]}"
 
 
 def _unreachable_cause(

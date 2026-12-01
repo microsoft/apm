@@ -166,41 +166,47 @@ def askpass_is_private(path: str, *, directory: bool = False) -> bool:
     return info.st_uid == os.geteuid() and not info.st_mode & 0o077
 
 
-def askpass_state_dir() -> str | None:
-    """APM's own askpass directory (``APM_HOME/askpass``, 0700), or None if unusable.
-
-    Never under a project or the working directory.
-    """
-    from apm_cli.core.scope import ensure_apm_home
-
+def _askpass_is_intact(path: str) -> bool:
+    """Owner, mode, file type and exact bytes, read without following a link."""
+    if not askpass_is_private(path):
+        return False
     try:
-        directory = os.path.join(os.fspath(ensure_apm_home()), "askpass")
-        try:
-            os.mkdir(directory, 0o700)
-        except FileExistsError:
-            pass
-        else:
-            os.chmod(directory, 0o700)  # exact, whatever bits the umask cleared
-    except (OSError, ValueError):
-        return None
-    return directory if askpass_is_private(directory, directory=True) else None
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    except OSError:
+        return False
+    with os.fdopen(fd, "rb") as script:
+        info = os.fstat(script.fileno())  # the file read, not whatever the path names now
+        if not stat.S_ISREG(info.st_mode):
+            return False
+        if os.name != "nt" and (info.st_uid != os.geteuid() or info.st_mode & 0o077):
+            return False
+        return script.read(len(_NO_ANSWER_SCRIPT) + 1) == _NO_ANSWER_SCRIPT.encode("ascii")
 
 
-def write_no_answer_askpass(directory: str) -> str:
-    """The exit-1 askpass in *directory*: reused when intact, else written anew."""
+def write_no_answer_askpass(directory: str, *, fresh: bool = False) -> str:
+    """The exit-1 askpass in *directory*: reused when intact, else written anew.
+
+    A replaced script (another program, a link, a loosened mode) is never
+    used: a fresh one is staged (O_EXCL, 0700) and renamed over it. In a
+    *fresh* private directory nothing can be there yet: the script is created
+    in place (O_EXCL, so a planted entry fails closed) and verified through
+    its own descriptor, with no path lookup.
+    """
     path = os.path.join(directory, _NO_ANSWER_NAME)
-    if askpass_is_private(path):
-        with contextlib.suppress(OSError, UnicodeDecodeError):
-            with open(path, encoding="ascii", newline="") as script:
-                if script.read() == _NO_ANSWER_SCRIPT:
-                    return path
-    staged = os.path.join(directory, f".{_NO_ANSWER_NAME}.{os.urandom(8).hex()}")
-    fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700)
+    if not fresh and _askpass_is_intact(path):
+        return path
+    staged = path if fresh else os.path.join(directory, f".{_NO_ANSWER_NAME}.{os.urandom(8).hex()}")
+    fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o700)
     try:
         with os.fdopen(fd, "w", encoding="ascii", newline="") as script:
             script.write(_NO_ANSWER_SCRIPT)
-        os.chmod(staged, 0o700)
-        os.replace(staged, path)
+            if os.name != "nt":
+                os.fchmod(script.fileno(), 0o700)  # exact, whatever the umask cleared
+                info = os.fstat(script.fileno())
+                if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                    raise OSError(f"the askpass at {staged} is not private")
+        if not fresh:
+            os.replace(staged, path)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(staged)
