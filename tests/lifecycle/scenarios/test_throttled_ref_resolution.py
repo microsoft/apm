@@ -1134,6 +1134,48 @@ def test_a_throttle_resolves_no_credential_from_any_source(
         assert _null_rows(world) == []
 
 
+@pytest.mark.parametrize("form", ["file", "package", "dict"])
+def test_an_anonymous_success_resolves_no_credential(lifecycle_world, form) -> None:
+    """R152: on github.com an anonymous success reads no credential source in any caller
+    (validation, listing, clone, file download, listing memo), for each dependency form."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    _second_package(world)
+    helper, gh_log = _sentinels(world)
+    dep = {
+        "file": DEP,
+        "package": SECOND,
+        "dict": {"git": f"https://{GITHUB_HOST}/{SLUG}.git", "path": FILE},
+    }[form]
+    manifest = {"name": "lazy-consumer", "version": "1.0.0", "dependencies": {"apm": [dep]}}
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    assert helper.gets() == ()
+    assert _gh_calls(gh_log) == []
+    assert world.services.proxy.hosts_receiving(_HELPER_PASSWORD) == set()
+    if form != "package":
+        assert (_row(world) or {}).get("resolved_commit") == repo.head
+
+
+def test_auth_first_reads_one_credential_for_the_dependency(lifecycle_world) -> None:
+    """R152 exclusion: APM_GITHUB_AUTH_FIRST=1 keeps auth-first, and every caller
+    (validation, commits API, listing, file download) shares one resolution."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    helper, _gh_log = _sentinels(world)
+    world.env["APM_GITHUB_AUTH_FIRST"] = "1"
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    assert (_row(world) or {}).get("resolved_commit") == repo.head
+    assert len(helper.gets()) == 1, helper.events()
+    assert world.services.proxy.hosts_receiving(_HELPER_PASSWORD) <= {API_HOST, GITHUB_HOST}
+
+
 @pytest.mark.parametrize("denial", [401, 404], ids=["challenge-401", "private-404"])
 def test_a_denial_resolves_exactly_one_credential_for_the_origin(lifecycle_world, denial) -> None:
     """R162 (b)/(c): a 401, or the 404 that hides a private repository, resolves once."""
@@ -1157,7 +1199,7 @@ def test_a_denial_resolves_exactly_one_credential_for_the_origin(lifecycle_world
     assert API_HOST in world.services.proxy.hosts_receiving(_HELPER_PASSWORD)
 
 
-# -- #5672 / R166 (C): on GHES no credential is read before the anonymous request --
+# -- #5672 / R166 (C): GHES is auth-first: one credential read, before its first request --
 _GHES = HOST_ALIASES["ghes"][0]
 _MARKER = "/__credential_helper_marker"
 _GH_MARKER = "/__gh_marker"
@@ -1223,9 +1265,15 @@ def _marker_helper(world) -> None:
     world.env["PATH"] = f"{shims}:{world.env['PATH']}"
 
 
-def test_ghes_reads_no_credential_before_its_anonymous_request(lifecycle_world) -> None:
-    """R166 (C): GHES install validation is anonymous-first; the credential helper (which
-    leaves a marker in the proxy's ordered log) is never asked before that request."""
+def test_ghes_auth_first_reads_its_credential_once_before_its_first_request(
+    lifecycle_world,
+) -> None:
+    """R166 fallback: GHES is auth-first by code. A shorthand dependency carries
+    ``default_host()`` (models/dependency/reference.py ~L1583), so install validation
+    takes the credentialed ``git ls-remote`` probe (install/validation.py
+    ``_validate_ado_git_package``) and the clone plan presents its token
+    (deps/clone_engine.py ~L252). The helper is read exactly once, before the first
+    GHES request, and its credential reaches GHES only."""
     world = lifecycle_world
     _second_package(world)
     for name in ("GITHUB_APM_PAT", "GITHUB_TOKEN", "GH_TOKEN", "APM_GITHUB_AUTH_FIRST"):
@@ -1241,13 +1289,12 @@ def test_ghes_reads_no_credential_before_its_anonymous_request(lifecycle_world) 
     requests = [
         r for r in world.services.proxy.observations if r.host == _GHES and r.method != "CONNECT"
     ]
-    marks = (_MARKER, _GH_MARKER)
-    first = next(i for i, r in enumerate(requests) if not r.path.startswith(marks))
-    markers = [i for i, r in enumerate(requests) if r.path.startswith(marks)]
-    assert _HELPER_PASSWORD not in "".join(requests[first].header_values())
-    assert all(index > first for index in markers), [
-        (r.method, r.path) for r in requests[: first + 1]
-    ]
+    first = next(i for i, r in enumerate(requests) if not r.path.startswith((_MARKER, _GH_MARKER)))
+    helper_marks = [i for i, r in enumerate(requests) if r.path.startswith(_MARKER)]
+    gets = [call for call in _marker_calls(world, "marker-helper") if call["action"] == "get"]
+    assert len(gets) == 1, gets
+    assert helper_marks and helper_marks[0] < first, [(r.method, r.path) for r in requests]
+    assert world.services.proxy.hosts_receiving(_HELPER_PASSWORD) == {_GHES}
 
 
 def _marker_calls(world, name: str) -> list[dict]:

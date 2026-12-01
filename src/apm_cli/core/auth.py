@@ -382,18 +382,13 @@ class AuthResolver:
             git_transport_cache_key(remote_url),
         )
 
-    def _handle(
-        self, host: str, org: str | None, *, port=None, host_type=None, path=None, remote_url=None
-    ) -> CredentialHandle:
+    def _handle(self, host: str, org: str | None, **scope) -> CredentialHandle:
         """The one shared, unresolved-until-used handle for a ``resolve`` scope (#5672)."""
-        key = self._cache_key(host, org, port, host_type, path, remote_url)
+        key = self._cache_key(
+            host, org, *(scope.get(k) for k in ("port", "host_type", "path", "remote_url"))
+        )
         return shared_handle(
-            self._handles,
-            self._lock,
-            key,
-            lambda: self.resolve(
-                host, org, port=port, host_type=host_type, path=path, remote_url=remote_url
-            ),
+            self._handles, self._lock, key, lambda: self.resolve(host, org, **scope)
         )
 
     def has_cached_resolution(
