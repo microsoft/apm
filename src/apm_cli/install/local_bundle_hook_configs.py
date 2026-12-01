@@ -441,3 +441,54 @@ def _report(diagnostics, logger, slug: str, line: str) -> None:
         diagnostics.warn(message=line, package=slug)
     elif logger is not None:
         logger.warning(line)
+
+
+def set_aside_edited_scripts(
+    project_root: Path, scripts, recorded: dict, targets, lock_dir: Path | None, report
+) -> set[str]:
+    """On a withdrawal, move each edited bundle hook script aside; return those that failed.
+
+    A script whose bytes no longer match the lock is still the bundle's file,
+    so a withdrawn approval must not leave it where any hook entry may run it.
+    It moves, byte-identical and not executable, under APM's ``disabled-hooks``
+    state (never overwritten), and one line names it and how to restore it.
+    An unedited script is retired by the byte check as before.
+    """
+    from apm_cli.core.remediation import BUNDLE_HOOK_CONFIG_RESTORE
+    from apm_cli.install.local_bundle_hook_trust import _script_path
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    slug, reason, diagnostics, logger, user_scope = report
+    failed: set[str] = set()
+    for value in sorted(scripts):
+        found = _script_path(project_root, value, targets)
+        if found is None or os.path.islink(found[0]) or not found[0].is_file():
+            continue  # refused or linked paths are the byte check's to name
+        digest = recorded.get(value)
+        try:
+            if digest is None or digest == compute_file_hash(found[0]):
+                continue
+            aside = move_aside(
+                project_root, found[0], value, lock_dir=lock_dir, user_scope=user_scope
+            )
+        except OSError as exc:
+            failed.add(value)
+            _report(diagnostics, logger, slug, f"Cannot move hook script {value} aside: {exc}")
+            continue
+        shown = aside.as_posix()
+        with contextlib.suppress(ValueError):
+            shown = aside.relative_to(project_root).as_posix()
+        remedy = BUNDLE_HOOK_CONFIG_RESTORE
+        if user_scope:
+            remedy = remedy.with_command("apm install -g <bundle>")
+        _report(
+            diagnostics,
+            logger,
+            slug,
+            f"Moved hook script {_relative(value, project_root)} of local bundle '{slug}' "
+            f"aside to {shown}: its hooks are no longer admitted "
+            f"({reason or 'not approved'}), so it does not run. "
+            f"To restore it, {remedy.bind(aside=shown).clause()}. "
+            f"Delete {shown} once you have reviewed it.",
+        )
+    return failed

@@ -367,3 +367,52 @@ def test_a_user_link_replacing_the_hook_script_is_named_once(
     sentinel = tmp_path / "sentinel"
     cell.run_active_hooks(sentinel)
     assert not sentinel.exists(), "an active command runs the bundle's script"
+
+
+_SCRIPT_FORMS = {
+    "plain": "bash {script}",
+    "eval": 'eval "{script}"',
+    "exec": "exec {script}",
+    "newline": "echo ready\nsh {script}",
+    "sh-option": "sh -o errexit {script}",
+    "none": None,
+}
+
+
+@pytest.mark.parametrize("form", sorted(_SCRIPT_FORMS))
+def test_an_edited_bundle_script_moves_aside_when_the_approval_is_withdrawn(
+    tmp_path: Path, apm_binary_path: Path, form: str
+) -> None:
+    """An edited bundle script is still the bundle's file: a withdrawal moves it aside,
+    named once, so no remaining entry runs it in any form; the user's own files stay."""
+    cell, _bundle, _key = _approved(tmp_path, apm_binary_path, "project")
+    (script,) = (cell.base / ".claude" / "hooks").rglob("x.sh")
+    rel = script.relative_to(cell.base).as_posix()
+    script.write_bytes(script.read_bytes() + b"# tuned\n")
+    edited = script.read_bytes()
+    notes = write(cell.base / ".claude" / "notes.txt", "mine\n")
+    sentinel = tmp_path / "sentinel"
+    if _SCRIPT_FORMS[form] is not None:
+        doc = json.loads(cell.settings.read_text(encoding="utf-8"))
+        command = _SCRIPT_FORMS[form].format(script=script)
+        doc["hooks"]["PostToolUse"] = [
+            {"matcher": "Edit", "hooks": [{"type": "command", "command": command}]}
+        ]
+        _write(cell.settings, doc)
+        cell.run_active_hooks(sentinel)
+        assert sentinel.exists(), "setup: the user entry does not run the script"
+        sentinel.unlink()
+    cell.allow()
+
+    result = cell.apm("install", "--no-policy")
+
+    text = " ".join(output(result).split())
+    assert result.returncode == 0, text
+    assert text.count(f"Moved hook script {rel} of local bundle 'zprod' aside to ") == 1, text
+    assert not script.exists(), "the edited bundle script is still in place"
+    (aside,) = sorted((cell.state / "disabled-hooks").rglob("x.sh.disabled"))
+    assert aside.read_bytes() == edited
+    assert aside.stat().st_mode & 0o777 == 0o600
+    cell.run_active_hooks(sentinel)
+    assert not sentinel.exists(), "a remaining entry runs the bundle's script"
+    assert notes.read_text(encoding="utf-8") == "mine\n"

@@ -26,6 +26,7 @@ from apm_cli.core.remediation import BUNDLE_HOOKS_RETIRED, kept_note
 from apm_cli.install.hook_script_refs import hook_commands, runs_script, script_refs
 from apm_cli.install.local_bundle_hook_configs import (
     config_key,
+    set_aside_edited_scripts,
     set_aside_running_entries,
     settle_edited_configs,
 )
@@ -810,6 +811,11 @@ def retire_bundle_hooks(
         # retained claim stay until the config itself can be removed.
         rows -= scripts
     else:
+        if revoked:  # an edited script is still the bundle's: it moves aside (#5667)
+            report = (slug, reason, diagnostics, logger, user_scope)
+            unwritten |= set_aside_edited_scripts(
+                project_root, scripts, recorded, targets, lock_dir, report
+            )
         undeleted = _remove_unedited(project_root, scripts, recorded, targets, linked)
         rows -= undeleted
     rows -= {value for value in rows if _relative_value(value, project_root) in kept | retained}
