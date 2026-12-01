@@ -1512,6 +1512,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
         # Step 3: Remove target-scoped files while their lockfile ownership is
         # still recoverable. The post-removal manifest can omit a removed
         # package's target, so its target must not be reconstructed from it.
+        held_scripts: frozenset[str] = frozenset()
         if lockfile and (removed_keys or profile_keys):
             from ...install.manifest_reconcile import (
                 SelectedCleanupOutcome,
@@ -1543,7 +1544,16 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
                 user_scope=scope is InstallScope.USER,
                 logger=logger,
                 preserved_selected_values=profile_survivors  # + a user entry's script (R189c)
-                | held_hook_scripts(deploy_root, cleanup_targets, lockfile, cleanup_keys, logger),
+                | (
+                    held_scripts := held_hook_scripts(
+                        deploy_root,
+                        cleanup_targets,
+                        lockfile,
+                        cleanup_keys,
+                        logger,
+                        user_scope=scope is InstallScope.USER,
+                    )
+                ),
             )
             _abort_if_retained_target_cleanup_paths(
                 cleanup_outcome, lockfile, lockfile_path, logger, consent_kept, deletion_evidence
@@ -1621,6 +1631,8 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
         all_deployed_files, all_deployed_file_hashes = _cleanup_state_unless_reanchor_refreshes(
             lockfile, removed_keys, refreshed_survivor_keys, still_needed_repairs, logger
         )
+        # A kept hook entry's script also outlives the hook sync's sweep (R161a, R189c).
+        all_deployed_files = all_deployed_files - held_scripts
 
         # Step 9: Mutate dependency state in memory. Persistence happens once
         # after survivor ownership, hashes, ledger, and MCP state agree.

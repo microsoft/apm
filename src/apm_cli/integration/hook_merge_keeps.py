@@ -691,6 +691,8 @@ def name_former_twins(project_root: Path, targets, removed_scripts, warn) -> set
                 if not runs:
                     continue
                 held |= runs
+                if warn is None:  # the caller names the entry itself (R161a)
+                    continue
                 key = (shown, event, _ho._content_key(entry))
                 if named is not None and key in named:
                     continue
