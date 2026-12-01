@@ -603,6 +603,61 @@ def test_user_lockfile_rows_record_user_scope(tmp_path: Path, location: str) -> 
     assert _declared(env.manifest_path) == []
 
 
+@pytest.mark.skipif(os.name == "nt", reason="-g follows no user link on Windows (#5578)")
+@pytest.mark.parametrize("owner", ["user", "foreign"])
+def test_install_g_writes_a_skill_through_a_skills_link_only_the_user_owns(
+    tmp_path: Path, owner: str
+) -> None:
+    """R193 / R104b (#5578): ~/.claude/skills linked to another directory.
+
+    A skill copy is a seam write like a rule: through a link the user owns it lands
+    in the destination (the link stays); behind a link another user owns the
+    install fails BEFORE any byte, so the destination stays byte-identical.
+    """
+    import os
+
+    env = _ProfileSkills(tmp_path, "home")
+    package = env.package("linked-skills", "demo")
+    env.default.mkdir(parents=True, exist_ok=True)
+    destination = env.isolated.root / "dotfiles-skills"
+    destination.mkdir()
+    (destination / "mine").mkdir()
+    (destination / "mine" / "SKILL.md").write_text("mine\n", encoding="utf-8")
+    link = env.default / "skills"
+    link.symlink_to(destination, target_is_directory=True)
+    extra = {}
+    if owner == "foreign":
+        extra["APM_TEST_FOREIGN_OWNED"] = os.pathsep.join(
+            dict.fromkeys(str(p) for p in (link, destination, destination.resolve()))
+        )
+    before = {
+        p.relative_to(destination).as_posix(): p.read_bytes()
+        for p in destination.rglob("*")
+        if p.is_file()
+    }
+
+    result = env.runner.run(
+        ("install", "--global", str(package), "--target", "claude", "--no-policy"),
+        scenario_id="claude-skills-link",
+        cwd=env.cwd,
+        env={**env.isolated.subprocess_env(), "CLAUDE_CONFIG_DIR": "", **extra},
+    )
+
+    after = {
+        p.relative_to(destination).as_posix(): p.read_bytes()
+        for p in destination.rglob("*")
+        if p.is_file()
+    }
+    assert link.is_symlink() and os.readlink(link) == str(destination)
+    if owner == "foreign":
+        assert result.returncode != 0, result.stdout + result.stderr
+        assert after == before
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert any(name.startswith("demo/") for name in after), sorted(after)
+        assert after["mine/SKILL.md"] == b"mine\n"
+
+
 def test_profile_uninstall_never_refuses_over_a_preserved_profiles_edited_script(
     tmp_path: Path,
 ) -> None:

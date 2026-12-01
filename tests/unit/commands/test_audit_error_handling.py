@@ -721,3 +721,34 @@ class TestAuditCommandBranches:
         # Logger.warning called with "verbose has no effect" message
         # The exit code comes from the mocked SystemExit(0)
         assert result.exit_code == 0
+
+
+@pytest.mark.parametrize("ci", [True, False])
+def test_json_format_renders_an_unexpected_error_as_a_json_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ci: bool
+) -> None:
+    """I6 (QL S17): under --format json an unexpected error is ONE JSON document on
+    stdout with exit 1, never plain text; text format keeps the existing error path."""
+    import json
+
+    from click.testing import CliRunner
+
+    from apm_cli.cli import cli
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "apm.yml").write_text("name: p\nversion: 1.0.0\n", encoding="utf-8")
+    owner = "_audit_ci_gate" if ci else "_audit_content_scan"
+    args = ["audit", "--ci", "--format", "json"] if ci else ["audit", "--format", "json"]
+    with patch(f"apm_cli.commands.audit.{owner}", side_effect=RuntimeError("boom: link")):
+        result = CliRunner().invoke(cli, args)
+
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.stdout) == {
+        "ok": False,
+        "errors": [{"code": "RuntimeError", "message": "boom: link"}],
+    }
+
+    with patch(f"apm_cli.commands.audit.{owner}", side_effect=RuntimeError("boom: link")):
+        text = CliRunner().invoke(cli, args[:-2])
+
+    assert isinstance(text.exception, RuntimeError)  # text mode: the top-level handler

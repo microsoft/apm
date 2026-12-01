@@ -14,6 +14,7 @@ CELL: OP=uninstall SCOPE={project,home-root} PRIM=hook(merged) FTYPE=fifo
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
@@ -69,12 +70,19 @@ def _named_once(result, config: Path) -> bool:
     return len(line) == 1 and line[0].endswith(config.name) and text.count(_REFUSED) == 1
 
 
-def _cleans(result, target: str) -> bool:
-    """Whether this uninstall's cleanup selects *target*; the preflight checks only those.
+def _lock_cleans(root: Path, target: str) -> bool:
+    """Whether uninstall's cleanup selects *target*, read from the world before the command.
 
-    Cleanup skips a target the lockfile records no deployment for and says so.
+    Cleanup cleans a target the lockfile records a file deployment for; with no
+    file rows recorded it cleans every target. The preflight checks only those.
     """
-    return f"Not deployed to {target}:" not in " ".join((result.stdout + result.stderr).split())
+    data = yaml.safe_load((root / "apm.lock.yaml").read_text(encoding="utf-8")) or {}
+    rows = [
+        row
+        for row in data.get("deployments") or ()
+        if isinstance(row, dict) and row.get("runtime") is None
+    ]
+    return not rows or any(row.get("target") == target for row in rows)
 
 
 def _deploy_then_fifo(world, root: Path, target: str, *args: str) -> Path:
@@ -122,13 +130,14 @@ def test_project_uninstall_refuses_a_fifo_merged_hook_config_before_any_change(
     _hook_package(world.project / "vendor" / "p")
     _manifest(world.project / "apm.yml", "./vendor/p", target)
     config = _deploy_then_fifo(world, world.project, target)
+    cleans = _lock_cleans(world.project, target)
     before = _state(world)
 
     result = world.apm("uninstall", "./vendor/p", cwd=world.project, expect=None)
 
     output = result.stdout + result.stderr
     assert stat.S_ISFIFO(config.lstat().st_mode)
-    if not _cleans(result, target):
+    if not cleans:
         # Cleanup never reads this config, so nothing refuses (only cleaned targets).
         assert result.returncode == 0, output
         assert _REFUSAL not in output, output
@@ -148,13 +157,14 @@ def test_home_rooted_project_uninstall_refuses_a_fifo_merged_hook_config(
     _hook_package(home / "vendor" / "p")
     _manifest(home / "apm.yml", "./vendor/p", target)
     config = _deploy_then_fifo(world, home, target)
+    cleans = _lock_cleans(home, target)
     before = _state(world)
 
     result = world.apm("uninstall", "./vendor/p", cwd=home, expect=None)
 
     output = result.stdout + result.stderr
     assert stat.S_ISFIFO(config.lstat().st_mode)
-    if not _cleans(result, target):
+    if not cleans:
         # Cleanup never reads this config, so nothing refuses (only cleaned targets).
         assert result.returncode == 0, output
         assert _REFUSAL not in output, output
@@ -185,6 +195,166 @@ def test_uninstall_ignores_a_fifo_config_of_a_target_it_does_not_clean(
     manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
     assert not (manifest.get("dependencies") or {}).get("apm"), manifest
     assert stat.S_ISFIFO(unrelated.lstat().st_mode)
+
+
+def test_an_unreadable_other_scope_lock_never_blocks_a_target_uninstall_does_not_clean(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A Copilot-only uninstall in a HOME project never touches the shared Claude config,
+    so the user scope's unreadable lockfile does not block it (R139): exit 0, the package's
+    lock row and Copilot files are removed, and the other scope's config entry and its
+    unreadable lock are left byte-for-byte."""
+    world = _world(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    _hook_package(home / "vendor" / "p")
+    _manifest(home / "apm.yml", "./vendor/p", "copilot")
+    world.apm("install", cwd=home)
+    lock = yaml.safe_load((home / "apm.lock.yaml").read_text(encoding="utf-8"))
+    recorded = {
+        path for row in lock.get("dependencies") or () for path in row.get("deployed_files") or ()
+    } | {
+        row["value"]
+        for row in lock.get("deployments") or ()
+        if isinstance(row, dict) and row.get("runtime") is None and row.get("target") == "copilot"
+    }
+    deployed = [home / path for path in sorted(recorded)]
+    assert deployed and all(os.path.lexists(path) for path in deployed), lock
+    shared = home / ".claude" / "settings.json"
+    shared.parent.mkdir(parents=True, exist_ok=True)
+    other_entry = {
+        "hooks": {
+            "PreToolUse": [
+                {
+                    "matcher": "Bash",
+                    "hooks": [{"type": "command", "command": "bash ~/.claude/hooks/u/run.sh"}],
+                    "_apm_source": "u",
+                }
+            ]
+        }
+    }
+    shared.write_text(json.dumps(other_entry, indent=2) + "\n", encoding="utf-8")
+    shared_bytes = shared.read_bytes()
+    other_lock = world.isolated.config_root / "apm.lock.yaml"
+    other_lock.write_text("version: [broken\n", encoding="utf-8")
+
+    result = world.apm("uninstall", "./vendor/p", cwd=home, expect=None)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "another install scope shares" not in output, output
+    manifest = yaml.safe_load((home / "apm.yml").read_text(encoding="utf-8"))
+    assert not (manifest.get("dependencies") or {}).get("apm"), manifest
+    lock_path = home / "apm.lock.yaml"
+    # The last package gone: the lockfile is removed, or kept with no dependency rows.
+    after = yaml.safe_load(lock_path.read_text(encoding="utf-8")) if lock_path.exists() else {}
+    assert not (after or {}).get("dependencies"), after
+    assert not any(os.path.lexists(path) for path in deployed), output
+    assert shared.read_bytes() == shared_bytes
+    assert other_lock.read_text(encoding="utf-8") == "version: [broken\n"
+
+
+def test_an_unreadable_user_lock_keeps_only_shared_files_and_names_them_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I7 (QL): a HOME project uninstall with an unreadable user-scope lock keeps only the
+    files the user scope could have deployed (.claude/), names them in ONE kept line with
+    the repair step, and cleans the rest (.github/): exit 0. Executing the printed hint
+    (move the lock aside, run 'apm install -g', delete the named files) rebuilds the user
+    lock, and the next command is silent and leaves nothing behind (Step 9)."""
+    world = _world(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    package = home / "vendor" / "p"
+    write_text = {
+        "apm.yml": "name: p\nversion: 1.0.0\n",
+        ".apm/instructions/keep.instructions.md": '---\napplyTo: "**"\n---\nKeep.\n',
+    }
+    for rel, text in write_text.items():
+        (package / rel).parent.mkdir(parents=True, exist_ok=True)
+        (package / rel).write_text(text, encoding="utf-8")
+    (home / "apm.yml").write_text(
+        yaml.safe_dump(
+            {
+                "name": "proj",
+                "version": "1.0.0",
+                "targets": ["claude", "copilot"],
+                "dependencies": {"apm": ["./vendor/p"]},
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    world.apm("install", cwd=home)
+    lock = yaml.safe_load((home / "apm.lock.yaml").read_text(encoding="utf-8"))
+    recorded = {
+        path for row in lock.get("dependencies") or () for path in row.get("deployed_files") or ()
+    }
+    shared = sorted(path for path in recorded if path.startswith(".claude/"))
+    project_only = sorted(path for path in recorded if path.startswith(".github/"))
+    assert shared and project_only, recorded
+    user_manifest = world.isolated.config_root / "apm.yml"
+    user_manifest.write_text("name: u\nversion: 1.0.0\ndependencies:\n  apm: []\n", "utf-8")
+    user_lock = world.isolated.config_root / "apm.lock.yaml"
+    user_lock.write_text("version: [broken\n", encoding="utf-8")
+
+    result = world.apm("uninstall", "./vendor/p", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
+    assert text.count("the other install scope may still use") == 1, text
+    assert all(path in text for path in shared), text
+    assert "apm install -g" in text, text
+    assert all((home / path).exists() for path in shared), "a shared file was deleted"
+    assert not any((home / path).exists() for path in project_only), "a .github file was kept"
+
+    # Step 9: execute the printed hint, in order.
+    user_lock.rename(user_lock.with_name("apm.lock.yaml.aside"))
+    rebuilt = world.apm("install", "-g", cwd=home, expect=None)
+    rebuilt_text = " ".join((rebuilt.stdout + rebuilt.stderr).split())
+    assert rebuilt.returncode == 0, rebuilt_text
+    # The repaired user scope declares nothing, so it records nothing: no lockfile to misread.
+    assert not user_lock.exists(), rebuilt_text
+    assert "may still use" not in rebuilt_text, rebuilt_text
+    # No lockfile records them any more, so APM never deletes them: the hint's last step does.
+    assert all((home / path).exists() for path in shared), rebuilt_text
+    for path in shared:
+        (home / path).unlink()
+
+    after = world.apm("install", cwd=home, expect=None)
+
+    after_text = " ".join((after.stdout + after.stderr).split())
+    assert after.returncode == 0, after_text
+    assert "[!]" not in after_text and "[x]" not in after_text, after_text
+    assert not any((home / path).exists() for path in recorded), after_text
+
+
+def test_a_fifo_config_is_the_one_refusal_named_over_an_unmanaged_lock_path(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """AUD (R188): a FIFO merged hook config AND a lock row naming a path APM does not
+    manage. The non-regular config refusal runs first, so exactly one [x] names it, the
+    unmanaged-path refusal never prints, and nothing changes."""
+    target = "claude"  # its cleanup reads the merged config (the cells above cover every target)
+    world = _world(tmp_path, apm_binary_path)
+    _hook_package(world.project / "vendor" / "p")
+    _manifest(world.project / "apm.yml", "./vendor/p", target)
+    config = _deploy_then_fifo(world, world.project, target)
+    lock_path = world.project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    row = next(dep for dep in lock["dependencies"] if dep.get("deployed_files"))
+    row["deployed_files"].append("docs/not-managed-by-apm.md")
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+    before = _state(world)
+
+    result = world.apm("uninstall", "./vendor/p", cwd=world.project, expect=None)
+
+    output = result.stdout + result.stderr
+    errors = [line for line in output.splitlines() if line.lstrip().startswith("[x]")]
+    assert result.returncode == 1, output
+    assert len(errors) == 1 and _REFUSED in errors[0], output
+    assert _named_once(result, config), output  # R1: the one owner names it, with its reason
+    assert "records paths APM does not manage" not in output, output
+    assert stat.S_ISFIFO(config.lstat().st_mode)
+    assert _state(world) == before, "uninstall changed state before refusing"
 
 
 def _q_package(root: Path) -> None:

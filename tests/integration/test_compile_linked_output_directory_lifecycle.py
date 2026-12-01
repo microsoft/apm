@@ -321,3 +321,59 @@ def test_project_compile_refuses_a_fifo_root_context_without_blocking(
     assert f"{fifo.name} is not a regular file" in output(result), output(result)
     assert fifo.is_fifo()
     assert _special_aware_snapshot(kit.project) == before
+
+
+def _agents_target_without_copilot_root() -> str:
+    """An AGENTS.md target whose batch only cleans a stale copilot-instructions.md (owner)."""
+    from apm_cli.core.target_detection import (
+        should_compile_agents_md,
+        should_compile_copilot_instructions_md,
+    )
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    cleaning = [
+        name
+        for name in sorted(KNOWN_TARGETS)
+        if should_compile_agents_md(name) and not should_compile_copilot_instructions_md(name)
+    ]
+    return "codex" if "codex" in cleaning else cleaning[0]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO")
+@pytest.mark.parametrize(
+    ("target", "args"),
+    [
+        ("copilot", ("--single-agents",)),
+        ("copilot", ()),
+        (_agents_target_without_copilot_root(), ("--single-agents",)),
+    ],
+    ids=["single-agents", "distributed", "cleaning-target-single-agents"],
+)
+def test_compile_refuses_a_fifo_copilot_root_before_writing_agents_md(
+    tmp_path: Path, apm_binary_path: Path, target: str, args: tuple[str, ...]
+) -> None:
+    """Only .github/copilot-instructions.md is a FIFO: compile refuses it before any
+    write, so AGENTS.md is never created and the tree is unchanged (#5627, class 1). A
+    target that only cleans a stale copy refuses it up front too (#5622 review)."""
+    from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+
+    kit = build_containment_kit(tmp_path, apm_binary_path)
+    _write_compile_project(kit.project)
+    fifo = kit.project / ".github" / "copilot-instructions.md"
+    fifo.parent.mkdir(exist_ok=True)
+    os.mkfifo(fifo)
+    before = _special_aware_snapshot(kit.project)
+    env = kit.isolated.subprocess_env(overrides={"NO_COLOR": "1"})
+
+    result = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=30).run(
+        ("compile", "--target", target, *args),
+        cwd=kit.project,
+        env=env,
+        scenario_id="compile-fifo-copilot-root",
+    )
+
+    assert result.returncode == 1, output(result)
+    assert ".github/copilot-instructions.md is not a regular file" in output(result), output(result)
+    assert fifo.is_fifo()
+    assert not (kit.project / "AGENTS.md").exists(), output(result)
+    assert _special_aware_snapshot(kit.project) == before

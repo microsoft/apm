@@ -370,6 +370,30 @@ class TestWalkManaged:
         result = _walk_managed(tmp_path, {".apm"})
         assert "AGENTS.md" in result
 
+    @pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+    def test_only_the_targets_own_config_link_is_read_through(self, tmp_path: Path) -> None:
+        """QL (AUD nit): a -g audit reads a user-owned link only at the exact merged hook
+        config path; a same-named link deeper in a root stays skipped, so it is drift."""
+        from apm_cli.install.drift_replay_support import merged_config_paths
+
+        dotfiles = tmp_path / "dotfiles"
+        dotfiles.mkdir()
+        (dotfiles / "settings.json").write_text("{}\n", encoding="utf-8")
+        claude = tmp_path / ".claude"
+        (claude / "skills" / "x").mkdir(parents=True)
+        (claude / "settings.json").symlink_to(dotfiles / "settings.json")
+        (claude / "skills" / "x" / "settings.json").symlink_to(dotfiles / "settings.json")
+        target = MagicMock(root_dir=".claude")
+        target.name = "claude"
+
+        linked = merged_config_paths(tmp_path, [target])
+        result = _walk_managed(tmp_path, {".claude"}, linked_configs=linked)
+
+        assert sorted(result) == [".claude/settings.json"]
+        assert sorted(_walk_managed(tmp_path, {".claude"})) == []  # project scope: no link
+        assert (claude / "skills" / "x" / "settings.json").is_symlink()  # walking writes nothing
+        assert (dotfiles / "settings.json").read_text(encoding="utf-8") == "{}\n"
+
 
 # ---------------------------------------------------------------------------
 # _collect_tracked_files

@@ -28,6 +28,7 @@
     "tests/integration/test_uninstall_unproven_hook_refusal_lifecycle.py::test_uninstall_refuses_an_edited_entry",
     "tests/integration/test_uninstall_unproven_hook_refusal_lifecycle.py::test_uninstall_refuses_an_entry_whose_ownership_record_is_deleted",
     "tests/integration/test_user_scope_links_lifecycle.py::test_an_orphan_prune_ignores_a_linked_config_no_record_names",
-    "tests/unit/integration/test_hook_exact_twin.py::test_a_former_version_twin_is_unclaimed_and_a_users_own_entry_is_not"
+    "tests/unit/integration/test_hook_exact_twin.py::test_a_former_version_twin_is_unclaimed_and_a_users_own_entry_is_not",
+    "tests/integration/test_user_scope_links_lifecycle.py::test_home_rooted_project_cleanup_refuses_every_link_kind"
   ]
 }
