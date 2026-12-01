@@ -136,8 +136,16 @@ def user_owned_link(link: Path) -> bool:
     a directory or a regular file; anything foreign or special is refused.
     Judged once per link per command.
     """
-    # Keyed by where the link points now: a link re-pointed mid-command is judged afresh.
-    key = (os.path.abspath(link), os.path.realpath(link))
+    # Keyed by the link's identity and where it points now: a link replaced or
+    # re-pointed mid-command (or any hop of its chain) is judged afresh.
+    text = os.path.abspath(link)
+    try:
+        info = os.lstat(text)
+        pointed = os.readlink(text) if S_ISLNK(info.st_mode) else None
+    except OSError:
+        return _user_owned_link(link)
+    identity = (info.st_dev, info.st_ino, info.st_mode, info.st_ctime_ns, pointed)
+    key = (text, identity, os.path.realpath(text))
     return _per_command("path-security-user-owned-link", key, lambda: _user_owned_link(link))
 
 
@@ -301,16 +309,58 @@ def user_link_logical_path(path: Path) -> Path | None:
     (``~/.claude/...``), not the link's target, so they stay valid when the
     dotfiles move. ``None`` when no followed link lies on *path*.
     """
-    if not _USER_LINK_ROOTS.get():
+    roots = _USER_LINK_ROOTS.get()
+    if not roots:
         return None
-    current = Path(os.path.abspath(path))
-    if ".." in current.parts:
+    return _logical_name(os.path.abspath(path), roots)
+
+
+def _logical_name(text: str, roots: tuple[str, ...]) -> Path | None:
+    """:func:`user_link_logical_path` of the absolute *text*, memoized per path.
+
+    Only a link at or below a root is ever followed, so the walk stops at the
+    root, and a path inherits its directory's spelling (cost: one listing per
+    directory per command, not a stat per component per file). A name is not
+    a write decision: every write still checks its own path (TOCTOU).
+    """
+    if not any(text == r or text.startswith(r.rstrip(os.sep) + os.sep) for r in roots):
         return None
-    for candidate in reversed((current, *current.parents)):
-        if candidate.is_symlink() and followed_user_link(candidate):
-            parent = _strip_extended_prefix(resolve_path(candidate.parent))
-            return parent / current.relative_to(candidate.parent)
-    return None
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("path-security-logical-name")
+    if memo is not None and text in memo:
+        return memo[text]
+    parent, name = os.path.split(text)
+    above = _logical_name(parent, roots) if parent != text else None
+    if above is not None:
+        result = above / name
+    elif _names_link(text) and followed_user_link(Path(text)):
+        result = _strip_extended_prefix(resolve_path(Path(parent))) / name
+    else:
+        result = None
+    if memo is not None:
+        memo[text] = result
+    return result
+
+
+def _names_link(text: str) -> bool:
+    """Whether *text* is a link, from one listing of its directory per command."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("path-security-directory-links")
+    if memo is None:
+        return os.path.islink(text)
+    parent, name = os.path.split(text)
+    if parent not in memo:
+        try:
+            with os.scandir(parent) as entries:
+                memo[parent] = frozenset(e.name for e in entries if e.is_symlink())
+        except FileNotFoundError:
+            memo[parent] = frozenset()
+        except OSError:
+            memo[parent] = None  # unlistable: ask the path itself
+    links = memo[parent]
+    return os.path.islink(text) if links is None else name in links
 
 
 def escapes_through_user_link(path: Path, resolved: Path, resolved_base: Path) -> bool:

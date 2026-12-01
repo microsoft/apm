@@ -250,3 +250,52 @@ def test_a_link_repointed_mid_command_is_judged_afresh(home: Path, tmp_path: Pat
         link.unlink()
         link.symlink_to(package / "claude", target_is_directory=True)
         assert first_symlink_component(home, link / "b.md") == link
+
+
+def _count_link_syscalls(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    calls = {"stat": 0, "lstat": 0, "scandir": 0}
+    for name in calls:
+        real = getattr(os, name)
+
+        def counted(*args, _real=real, _name=name, **kwargs):
+            calls[_name] += 1
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(os, name, counted)
+    return calls
+
+
+def test_no_link_anywhere_means_no_logical_walk_below_the_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cost (R198): with no link under a root, naming 50 deployed files stats nothing and
+    lists each directory once per command, not one stat per component per file."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    root = tmp_path / "home" / ".claude"
+    files = [root / "skills" / f"s{index}" / "SKILL.md" for index in range(50)]
+    for path in files:
+        path.parent.mkdir(parents=True)
+        path.write_text("x", encoding="utf-8")
+    with invocation_scope(), following_user_links([root]):
+        calls = _count_link_syscalls(monkeypatch)
+        for _ in range(3):
+            assert [user_link_logical_path(path) for path in files] == [None] * 50
+    # One listing per directory: home, .claude, skills and each of the 50 skills.
+    assert calls == {"stat": 0, "lstat": 0, "scandir": 3 + 50}
+
+
+def test_a_link_inside_a_root_names_every_file_below_it(home: Path, tmp_path: Path) -> None:
+    """The per-directory memo keeps #5578's spelling: files below a followed link inside
+    a root keep the link's name; a sibling directory without a link names nothing."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    (tmp_path / "dotfiles" / "skills").mkdir()
+    real = tmp_path / "plain" / ".cursor"
+    (real / "rules").mkdir(parents=True)
+    (real / "skills").symlink_to(tmp_path / "dotfiles" / "skills", target_is_directory=True)
+    with invocation_scope(), following_user_links([real]):
+        for index in range(3):
+            named = user_link_logical_path(real / "skills" / f"s{index}" / "SKILL.md")
+            assert named == real.resolve() / "skills" / f"s{index}" / "SKILL.md"
+            assert user_link_logical_path(real / "rules" / f"r{index}.md") is None
