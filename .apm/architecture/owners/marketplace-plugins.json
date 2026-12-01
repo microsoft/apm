@@ -49,7 +49,8 @@
       "owner": "marketplace/source_identity.py (parse_marketplace_source, admit_marketplace_catalog_path); marketplace/registration.py (parse_registration_source) owns the registration SOURCE grammar (#ref fragment, ref precedence, direct-URL classification) for marketplace add and the user-manifest marketplaces reconcile",
       "selectors": [
         "src/apm_cli/marketplace/source_identity.py",
-        "src/apm_cli/marketplace/registration.py"
+        "src/apm_cli/marketplace/registration.py",
+        "src/apm_cli/marketplace/subdir_migration.py"
       ],
       "guards": ["marketplace-integrations-source-admission"]
     },

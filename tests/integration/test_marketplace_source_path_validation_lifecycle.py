@@ -45,6 +45,8 @@ pytestmark = [
     pytest.mark.promise(
         "P-OWN-marketplace-source-admission",
         "P-LAW-transaction.failed_command_preserves_state",
+        "P-LAW-idempotency.byte_stable",
+        "P-LAW-source.ref_cache_coherent",
     ),
 ]
 
@@ -248,6 +250,11 @@ def test_a_v0392_root_lock_for_a_legacy_subdir_entry_migrates_on_update(
     replay = world.apm(project, "install", expect=None)
 
     assert replay.returncode == 0, output(replay)
+    stale = f"{HOST}/{_IN_MARKET} is a stale repository root for tool@mk"
+    assert output(replay).count(stale) == 1, output(replay)
+    assert "Run 'apm update' to migrate it to the catalog's subdirectory." in output(replay), (
+        output(replay)
+    )
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == settled
 
     updated = world.apm(project, "update", "--yes", expect=None)
@@ -256,7 +263,7 @@ def test_a_v0392_root_lock_for_a_legacy_subdir_entry_migrates_on_update(
     named = [line for line in updated.stdout.splitlines() if "Migrating tool@mk" in line]
     assert len(named) == 1 and "[i]" in named[0], output(updated)
     indent = " " * (len(git_line) - len(git_line.lstrip()) + 2)
-    expected = manifest.replace(git_line, f"{git_line}{indent}path: {_SUBDIR}\n", 1)
+    expected = manifest.replace(git_line, f'{git_line}{indent}path: "{_SUBDIR}"\n', 1)
     assert (project / "apm.yml").read_text(encoding="utf-8") == expected
     skills = _skills(project)
     assert any(rel.endswith("/tool-skill/SKILL.md") for rel in skills), (skills, output(updated))
@@ -268,7 +275,7 @@ def test_a_v0392_root_lock_for_a_legacy_subdir_entry_migrates_on_update(
     assert [row.get("virtual_path") for row in rows] == [_SUBDIR], rows
     # I2: the migrated state is converged; a second update and an install change no bytes.
     settled = LifecycleStateSnapshot.capture(project, targets=("copilot",))
-    for command in (("update", "--yes"), ("install",)):
+    for command in (("update", "--yes"), ("install",), ("install", "--frozen"), ("audit", "--ci")):
         again = world.apm(project, *command, expect=None)
         assert again.returncode == 0, (command, output(again))
         assert "Migrating" not in output(again), (command, output(again))

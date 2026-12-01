@@ -54,6 +54,7 @@ swiss-army-knife escape hatch for the rest of the install surface.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import shlex
 import sys
@@ -984,16 +985,23 @@ def _handle_unchanged_plan_no_op(
 
 
 def _stage_subdir_migrations(existing_lock, declared: list, only_packages, logger) -> list:
-    """Plan and stage the v0.39.2 root-to-subdir migrations of a full update (#5669)."""
-    if only_packages:
-        return []
+    """Plan and stage the v0.39.2 root-to-subdir migrations of this update (#5669).
+
+    A full update migrates every eligible row. A named update (QL R155)
+    migrates only the named rows, selecting the migrated key in their place,
+    and names each other stale root once.
+    """
     from apm_cli.marketplace import subdir_migration
 
-    migrations = subdir_migration.plan_subdir_migrations(
-        existing_lock, declared, warn=logger.warning
-    )
-    subdir_migration.stage(declared, migrations)
-    return list(migrations)
+    planned = subdir_migration.plan_subdir_migrations(existing_lock, declared, warn=logger.warning)
+    selected = [m for m in planned if not only_packages or m.old_key in only_packages]
+    for migration in planned:
+        if migration not in selected:
+            logger.warning(migration.notice())
+    for migration in selected if only_packages else ():
+        only_packages[only_packages.index(migration.old_key)] = migration.new_key
+    subdir_migration.stage(declared, selected)
+    return selected
 
 
 def _announce_subdir_migrations(logger, migrations: list) -> None:
@@ -1002,21 +1010,46 @@ def _announce_subdir_migrations(logger, migrations: list) -> None:
         logger.info(migration.summary())
 
 
-def _write_subdir_migrations(migrations: list) -> None:
-    """Persist staged migrations in apm.yml once, after consent; exit before any lock write."""
+def _write_subdir_migrations(migrations: list, backup: list) -> None:
+    """Persist staged migrations in apm.yml once, after consent; exit before any lock write.
+
+    The original bytes go to *backup*, so a later failure restores them
+    (:func:`_manifest_restored_on_failure`) and apm.yml never names the
+    subdirectory over a root lock row (G6).
+    """
     if not migrations:
         return
     from apm_cli.marketplace.subdir_migration import rewrite_manifest
 
+    path = manifest_file(Path("."))
     try:
-        rewrite_manifest(manifest_file(Path(".")), migrations)
+        backup.append(path.read_text(encoding="utf-8"))
+        rewrite_manifest(path, migrations)
     except Exception as e:
+        backup.clear()
         _rich_error(f"Failed to migrate apm.yml to the catalog's subdirectory: {e}")
         sys.exit(1)
     from apm_cli.models.apm_package import clear_apm_yml_cache
 
     clear_apm_yml_cache()
     migrations.clear()
+
+
+@contextlib.contextmanager
+def _manifest_restored_on_failure(backup: list):
+    """Put apm.yml back when the update fails after a migration wrote it (#5669 G6)."""
+    try:
+        yield
+    except BaseException:
+        if backup:
+            from apm_cli.models.apm_package import clear_apm_yml_cache
+            from apm_cli.utils.yaml_io import write_yaml_text_atomic
+
+            write_yaml_text_atomic(
+                manifest_file(Path(".")), backup[0], tmp_suffix=".apm-subdir-migration.tmp"
+            )
+            clear_apm_yml_cache()
+        raise
 
 
 def _run_dep_update_locked(
@@ -1121,10 +1154,11 @@ def _run_dep_update_locked(
     # v0.39.2 root rows of legacy marketplace subdir entries, staged after the
     # lock is re-verified below; written to apm.yml only at the consent gate (#5669).
     subdir_migrations: list = []
+    manifest_backup: list = []  # apm.yml before the migration write, for rollback
 
     def _apply_revision_pin_manifest_updates() -> None:
         """Persist staged revision-pin updates exactly once after consent."""
-        _write_subdir_migrations(subdir_migrations)
+        _write_subdir_migrations(subdir_migrations, manifest_backup)
         if not revision_pin_updates or plan_state.revision_pins_applied:
             return
         try:
@@ -1263,70 +1297,71 @@ def _run_dep_update_locked(
         _existing_lock, _modules_dir, scope, apm_package
     )
 
-    try:
-        # Fire pre-update lifecycle scripts
-        _fire_update_scripts(
-            "pre-update",
-            apm_package=staged_apm_package,
-            scope=scope,
+    with _manifest_restored_on_failure(manifest_backup):
+        try:
+            # Fire pre-update lifecycle scripts
+            _fire_update_scripts(
+                "pre-update",
+                apm_package=staged_apm_package,
+                scope=scope,
+                logger=logger,
+                verbose=verbose,
+            )
+
+            result = _install_apm_dependencies(
+                staged_apm_package,
+                update_refs=True,
+                verbose=verbose,
+                scope=scope,
+                only_packages=only_packages,
+                force=force,
+                parallel_downloads=parallel_downloads,
+                logger=logger,
+                plan_callback=_plan_callback,
+                marketplace_provenance=_restored_provenance or None,
+                target=target,
+                legacy_skill_paths=legacy_skill_paths,
+                lsp_preflight=LspPreflight(),
+                trust_transitive_mcp=trust_transitive_mcp,
+                post_install_after_services=True,
+            )
+        except FrozenInstallError as e:
+            _rich_error(str(e))
+            for reason in e.reasons:
+                _rich_echo(reason)
+            _rich_info(
+                "Tip: run 'apm outdated' to see what changed, then 'apm update'.",
+                symbol="info",
+            )
+            sys.exit(1)
+        except AuthenticationError as e:
+            _rich_error(str(e))
+            if e.diagnostic_context:
+                _rich_echo(e.diagnostic_context)
+            _rich_info("Tip: run 'apm doctor' to diagnose auth and connectivity.", symbol="info")
+            sys.exit(1)
+        except PolicyViolationError as e:
+            logger.render_summary()
+            _rich_error(f"{e} Nothing was written.", symbol="error", err=True)
+            sys.exit(1)
+        except (DirectDependencyError, RequiredIntegrationError) as e:
+            logger.error(str(e))
+            sys.exit(1)
+        except click.UsageError:
+            raise
+        except Exception as e:
+            _rich_error(f"Error updating dependencies: {e}")
+            if not verbose:
+                _rich_info("Run with --verbose for detailed diagnostics.")
+            sys.exit(1)
+
+        from apm_cli.install.summary import exit_unless_install_result_allows_success
+
+        exit_unless_install_result_allows_success(
             logger=logger,
-            verbose=verbose,
+            result=result,
+            allow_neutral_outcome=True,
         )
-
-        result = _install_apm_dependencies(
-            staged_apm_package,
-            update_refs=True,
-            verbose=verbose,
-            scope=scope,
-            only_packages=only_packages,
-            force=force,
-            parallel_downloads=parallel_downloads,
-            logger=logger,
-            plan_callback=_plan_callback,
-            marketplace_provenance=_restored_provenance or None,
-            target=target,
-            legacy_skill_paths=legacy_skill_paths,
-            lsp_preflight=LspPreflight(),
-            trust_transitive_mcp=trust_transitive_mcp,
-            post_install_after_services=True,
-        )
-    except FrozenInstallError as e:
-        _rich_error(str(e))
-        for reason in e.reasons:
-            _rich_echo(reason)
-        _rich_info(
-            "Tip: run 'apm outdated' to see what changed, then 'apm update'.",
-            symbol="info",
-        )
-        sys.exit(1)
-    except AuthenticationError as e:
-        _rich_error(str(e))
-        if e.diagnostic_context:
-            _rich_echo(e.diagnostic_context)
-        _rich_info("Tip: run 'apm doctor' to diagnose auth and connectivity.", symbol="info")
-        sys.exit(1)
-    except PolicyViolationError as e:
-        logger.render_summary()
-        _rich_error(f"{e} Nothing was written.", symbol="error", err=True)
-        sys.exit(1)
-    except (DirectDependencyError, RequiredIntegrationError) as e:
-        logger.error(str(e))
-        sys.exit(1)
-    except click.UsageError:
-        raise
-    except Exception as e:
-        _rich_error(f"Error updating dependencies: {e}")
-        if not verbose:
-            _rich_info("Run with --verbose for detailed diagnostics.")
-        sys.exit(1)
-
-    from apm_cli.install.summary import exit_unless_install_result_allows_success
-
-    exit_unless_install_result_allows_success(
-        logger=logger,
-        result=result,
-        allow_neutral_outcome=True,
-    )
 
     plan = plan_state.plan
     if plan is None or not isinstance(plan, UpdatePlan):

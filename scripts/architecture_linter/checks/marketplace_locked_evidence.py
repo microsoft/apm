@@ -128,6 +128,13 @@ _ORIGIN_ENTRY_POINTS = (
         "require_locked_catalog_origin",
         "resolve_marketplace_plugin",
     ),
+    # #5669: update's root-to-subdir planner re-reads the catalog for a locked row.
+    (
+        "src/apm_cli/marketplace/subdir_migration.py",
+        "_catalog_reference",
+        "require_locked_catalog_origin",
+        "resolve_marketplace_plugin",
+    ),
     (
         "src/apm_cli/install/local_content_verdict.py",
         "local_catalog_selection_reasons",

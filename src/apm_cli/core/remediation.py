@@ -555,6 +555,16 @@ MARKETPLACE_CREDENTIAL_REBIND = _entry(
     "apm marketplace remove {name}",
     "free the name for a new binding",
 )
+# #5669: a v0.39.2 marketplace root the catalog now names at a subdirectory.
+MARKETPLACE_STALE_ROOT = _entry(
+    "marketplace-stale-root", "apm update", "migrate it to the catalog's subdirectory"
+)
+MARKETPLACE_ROOT_SWITCH = _entry(
+    "marketplace-root-switch",
+    "apm install --refresh {plugin}",
+    "switch to the repository the catalog now names",
+    before="run 'apm uninstall {plugin}'",
+)
 # -- end W2 marketplace --
 # -- W2 bundle --
 PACK_LOCKFILE_MISSING = _entry(

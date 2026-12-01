@@ -56,12 +56,18 @@ pytestmark = [
     pytest.mark.promise(
         "P-OWN-marketplace-source-admission",
         "P-LAW-transaction.failed_command_preserves_state",
+        "P-LAW-idempotency.byte_stable",
+        "P-LAW-source.ref_cache_coherent",
     ),
 ]
 
 _ROOT_KEY = f"{HOST}/{_IN_MARKET}"
 _STALE = f"{_ROOT_KEY} is a stale repository root for tool@mk"
-_REMEDY = "Run apm update to migrate."
+_REMEDY = "Run 'apm update' to migrate it to the catalog's subdirectory."
+_SWITCH = (
+    "Run 'apm uninstall tool@mk', then run 'apm install --refresh tool@mk' to switch to the "
+    "repository the catalog now names."
+)
 
 
 def _state(project: Path) -> tuple:
@@ -162,6 +168,7 @@ def test_update_dry_run_writes_nothing(tmp_path: Path, apm_binary_path: Path) ->
     result = world.apm(project, "update", "--dry-run", expect=None)
 
     assert result.returncode == 0, output(result)
+    assert output(result).count("Migrating tool@mk") == 1, output(result)  # names the plan
     assert _state(project) == before
     assert lock_dep(world.lock(project), _IN_MARKET).get("virtual_path") is None
 
@@ -178,6 +185,10 @@ def test_frozen_install_on_a_stale_root_never_migrates(
 
     assert result.returncode == 0, output(result)
     assert _STALE not in output(result) and "Migrating" not in output(result), output(result)
+    assert _state(project) == before
+    audit = world.apm(project, "audit", "--ci", expect=None)  # G5: audit never migrates
+    assert audit.returncode == 0, output(audit)
+    assert "Migrating" not in output(audit), output(audit)
     assert _state(project) == before
 
 
@@ -223,8 +234,8 @@ def test_catalog_moved_to_another_repository_keeps_the_root_with_one_remedy(
 
     text = output(result)
     assert result.returncode == 0, text
-    assert text.count(f"Kept {_ROOT_KEY} for tool@mk") == 1, text
-    assert "apm uninstall tool@mk, then apm install --refresh tool@mk" in text, text
+    assert text.count(f"{_ROOT_KEY} stays the locked root of tool@mk") == 1, text
+    assert _SWITCH in text, text
     assert "Migrating" not in text, text
     assert (project / "apm.yml").read_bytes() == manifest_bytes
     assert lock_dep(world.lock(project), _IN_MARKET).get("virtual_path") is None
@@ -274,3 +285,79 @@ def test_migrated_subdir_needs_a_fresh_executable_approval(
     assert _deployed(project, "tool-hook") == [], text  # withheld: no approval carried over
     assert f"apm approve {_ROOT_KEY}/{_SUBDIR}" in text, text
     assert load_yaml(project / "apm.yml")["executables"] == {"allow": {_ROOT_KEY: {"hooks": True}}}
+
+
+def test_a_named_update_migrates_the_named_package(tmp_path: Path, apm_binary_path: Path) -> None:
+    """R155: ``apm update market`` migrates that package, with the same one named line."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    project, _ = _stale_root(world, "named")
+
+    result = world.apm(project, "update", "market", "--yes", expect=None)
+
+    assert result.returncode == 0, output(result)
+    assert output(result).count("Migrating tool@mk") == 1, output(result)
+    _assert_migrated(world, project)
+
+
+def test_a_named_update_of_another_package_names_the_stale_root_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R155: updating another package keeps the stale root and names it once."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    project, _ = _stale_root(world, "other-named")
+    other = world.isolated.package_root / "sidecar"
+    write(other / "apm.yml", "name: sidecar\nversion: 1.0.0\ndescription: s\n")
+    write(other / ".apm" / "skills" / "side-skill" / "SKILL.md", skill_md("side-skill"))
+    world.publish("sidecar", other)
+    _sealed(world)
+    world.apm(project, "install", remote_url("sidecar"))
+    manifest_bytes = (project / "apm.yml").read_bytes()
+
+    result = world.apm(project, "update", "sidecar", "--yes", expect=None)
+
+    text = output(result)
+    assert result.returncode == 0, text
+    assert text.count(_STALE) == 1 and _REMEDY in text, text
+    assert "Migrating" not in text, text
+    assert (project / "apm.yml").read_bytes() == manifest_bytes
+    assert lock_dep(world.lock(project), _IN_MARKET).get("virtual_path") is None
+
+
+def test_an_edited_root_file_is_kept_when_the_update_migrates(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """G7: the migration retires the root's files through the ownership owner; an edit stays."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    project, _ = _stale_root(world, "edited")
+    (edited,) = [rel for rel in _skills(project) if rel.endswith("/root-skill/SKILL.md")]
+    (project / edited).write_text("my own notes\n", encoding="utf-8")
+
+    result = world.apm(project, "update", "--yes", expect=None)
+
+    text = output(result)
+    rows = [row for row in world.lock(project)["dependencies"] if row["repo_url"] == _IN_MARKET]
+    assert [row.get("virtual_path") for row in rows] == [_SUBDIR], (rows, text)
+    assert any(rel.endswith("/tool-skill/SKILL.md") for rel in _skills(project)), text
+    assert (project / edited).read_text(encoding="utf-8") == "my own notes\n", text
+    assert text.count(edited) == 1, text  # named once, with the ownership owner's remedy
+
+
+def test_a_failed_migrating_update_restores_apm_yml_and_the_lock(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """G6: the catalog names a subdirectory absent at its ref; update fails, nothing moves."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    repository = _market(world, {"source": "github", "repo": _PACKED_REPO})
+    project = _consumer(world, "failing")
+    world.apm(project, "install", "tool@mk")
+    entry = {"source": "github", "repo": _PACKED_REPO, "subdir": "packages/missing"}
+    write(repository.worktree / _CATALOG, _catalog(entry, {}) + "\n")
+    world.repos.commit(repository, message="the catalog names a missing subdirectory")
+    before = (project / "apm.yml").read_bytes(), (project / "apm.lock.yaml").read_bytes()
+
+    result = world.apm(project, "update", "--yes", expect=None)
+
+    assert result.returncode != 0, output(result)
+    after = (project / "apm.yml").read_bytes(), (project / "apm.lock.yaml").read_bytes()
+    assert after == before, output(result)
+    assert any(rel.endswith("/root-skill/SKILL.md") for rel in _skills(project))

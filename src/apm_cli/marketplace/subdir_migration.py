@@ -27,7 +27,9 @@ once, so the lock is never re-keyed without the manifest.
 
 from __future__ import annotations
 
+import json
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,10 +37,6 @@ from typing import Any
 
 from ..models.dependency.reference import DependencyReference
 from ..utils.github_host import default_host
-
-SWITCH_REMEDY = (
-    "apm uninstall {plugin}@{marketplace}, then apm install --refresh {plugin}@{marketplace}"
-)
 
 
 class SubdirMigrationError(ValueError):
@@ -66,24 +64,36 @@ class SubdirMigration:
             f"{self.old_key} -> {self.new_key}"
         )
 
+    def notice(self) -> str:
+        """The one line naming a stale root this command keeps."""
+        from ..core.remediation import MARKETPLACE_STALE_ROOT
+
+        return (
+            f"{self.old_key} is a stale repository root for {self.plugin}@{self.marketplace}: "
+            f"the catalog now names {self.new_key}. {MARKETPLACE_STALE_ROOT.sentence()}"
+        )
+
 
 def _host(value: str | None) -> str:
     return (value or default_host()).lower()
 
 
-def _catalog_reference(plugin: str, marketplace: str) -> DependencyReference | None:
+def _catalog_reference(plugin: str, marketplace: str, lockfile: Any) -> DependencyReference | None:
+    """The catalog's current reference; a failed read raises (named by the planner).
+
+    The alias must still name the catalog the lock recorded (#3959), and the
+    resolution passes the dependency-confusion admission (#1326) like install.
+    """
+    from .catalog_origin import require_locked_catalog_origin
+    from .dependency_confusion import admit_marketplace_resolution
     from .resolver import resolve_marketplace_plugin
 
-    try:
-        resolution = resolve_marketplace_plugin(plugin, marketplace, enforce_ref_pins=False)
-    except Exception:  # provenance problems are judged by their own owners
-        return None
+    require_locked_catalog_origin(marketplace, plugin, lockfile)
+    resolution = resolve_marketplace_plugin(plugin, marketplace, enforce_ref_pins=False)
+    admit_marketplace_resolution(resolution)
     if resolution.dependency_reference is not None:
         return resolution.dependency_reference
-    try:
-        return DependencyReference.parse(resolution.canonical)
-    except ValueError:
-        return None
+    return DependencyReference.parse(resolution.canonical)
 
 
 def plan_subdir_migrations(
@@ -91,7 +101,7 @@ def plan_subdir_migrations(
     declared: Sequence[DependencyReference],
     *,
     warn: Callable[[str], None] | None = None,
-    catalog_reference: Callable[[str, str], DependencyReference | None] = _catalog_reference,
+    catalog_reference: Callable[[str, str, Any], DependencyReference | None] = _catalog_reference,
 ) -> tuple[SubdirMigration, ...]:
     """Return the migrations the catalog calls for, warning once per kept root.
 
@@ -114,7 +124,15 @@ def plan_subdir_migrations(
         key = row.get_unique_key()
         if key not in roots:
             continue
-        current = catalog_reference(plugin, marketplace)
+        try:
+            current = catalog_reference(plugin, marketplace, lockfile)
+        except Exception as exc:  # I7: never silent; the root is kept as locked
+            if warn is not None:
+                warn(
+                    f"Could not read the catalog entry for {plugin}@{marketplace} ({exc}); "
+                    f"{key} is kept as locked."
+                )
+            continue
         if current is None or not current.virtual_path:
             continue
         same = current.repo_url == row.repo_url and _host(current.host) == _host(row.host)
@@ -129,10 +147,12 @@ def plan_subdir_migrations(
                 )
             )
         elif warn is not None:
+            from ..core.remediation import MARKETPLACE_ROOT_SWITCH
+
+            switch = MARKETPLACE_ROOT_SWITCH.bind(plugin=f"{plugin}@{marketplace}")
             warn(
-                f"Kept {key} for {plugin}@{marketplace}: the catalog now names "
-                f"{current.get_unique_key()}, another repository. To switch: "
-                + SWITCH_REMEDY.format(plugin=plugin, marketplace=marketplace)
+                f"{key} stays the locked root of {plugin}@{marketplace}: the catalog now "
+                f"names {current.get_unique_key()}, another repository. {switch.sentence()}"
             )
     return tuple(planned)
 
@@ -193,7 +213,7 @@ def _rewrite_one(lines: list[str], migration: SubdirMigration) -> list[str]:
         column = body.index("git:")
         return [
             *lines[: index + 1],
-            f"{' ' * column}path: {migration.subdir}{newline or chr(10)}",
+            f"{' ' * column}path: {_scalar(migration.subdir)}{newline or chr(10)}",
             *lines[index + 1 :],
         ]
     dash = body.index("- ")
@@ -201,21 +221,88 @@ def _rewrite_one(lines: list[str], migration: SubdirMigration) -> list[str]:
     comment = _COMMENT.search(field)
     parsed = DependencyReference.parse(value)
     pad = " " * (dash + 2)
+    end = newline or chr(10)
     rewritten = [
-        f"{' ' * dash}- git: {parsed.to_github_url()}{comment.group(0) if comment else ''}{newline or chr(10)}"
+        f"{' ' * dash}- git: {_scalar(parsed.to_github_url())}"
+        f"{comment.group(0) if comment else ''}{end}",
+        f"{pad}path: {_scalar(migration.subdir)}{end}",
     ]
-    rewritten.append(f"{pad}path: {migration.subdir}{newline or chr(10)}")
     if parsed.reference:
-        rewritten.append(f"{pad}ref: {parsed.reference}{newline or chr(10)}")
+        rewritten.append(f"{pad}ref: {_scalar(parsed.reference)}{end}")
     return [*lines[:index], *rewritten, *lines[index + 1 :]]
 
 
+def _scalar(value: str) -> str:
+    """A double-quoted YAML scalar (JSON string syntax is valid YAML)."""
+    return json.dumps(value)
+
+
+def _textual_key(entry: dict) -> str:
+    """``host/owner/repo[/path]`` of a ``git:`` entry the parser refuses (hostile path)."""
+    git = re.sub(r"^[a-z+]+://", "", str(entry.get("git", ""))).removesuffix(".git").rstrip("/")
+    path = entry.get("path")
+    return f"{git}/{path}" if path else git
+
+
+def _dependency_keys(data: Any) -> Counter:
+    keys: Counter = Counter()
+    for section in ("dependencies", "devDependencies"):
+        entries = ((data or {}).get(section) or {}).get("apm") or []
+        for entry in entries:
+            try:
+                if isinstance(entry, str):
+                    keys[DependencyReference.parse(entry).get_unique_key()] += 1
+                else:
+                    keys[DependencyReference.parse_from_dict(entry).get_unique_key()] += 1
+            except (TypeError, ValueError):
+                keys[_textual_key(entry) if isinstance(entry, dict) else repr(entry)] += 1
+    return keys
+
+
+def _without_apm_lists(data: Any) -> Any:
+    copy = dict(data or {})
+    for section in ("dependencies", "devDependencies"):
+        if isinstance(copy.get(section), dict):
+            copy[section] = {k: v for k, v in copy[section].items() if k != "apm"}
+    return copy
+
+
+def _verify(original: str, updated: str, migrations: Iterable[SubdirMigration]) -> None:
+    """Re-parse both texts: exactly old_key -> new_key per migration, nothing else."""
+    from ..utils.yaml_io import load_yaml_str
+
+    try:
+        before, after = load_yaml_str(original), load_yaml_str(updated)
+    except Exception as exc:
+        raise SubdirMigrationError(
+            f"The migrated apm.yml would not parse ({exc}). No manifest changes were written."
+        ) from exc
+    expected = _dependency_keys(before)
+    for migration in migrations:
+        expected[migration.old_key] -= 1
+        expected[migration.new_key] += 1
+    if +expected != +_dependency_keys(after) or _without_apm_lists(before) != _without_apm_lists(
+        after
+    ):
+        raise SubdirMigrationError(
+            "The migrated apm.yml would change more than the migrated entries. "
+            "No manifest changes were written."
+        )
+
+
 def rewrite_manifest_text(text: str, migrations: Iterable[SubdirMigration]) -> str:
-    """Return *text* with each migrated entry naming its subdirectory."""
+    """Return *text* with each migrated entry naming its subdirectory.
+
+    The result is re-parsed and must differ from *text* by exactly the
+    migrated keys (old -> new); otherwise :class:`SubdirMigrationError`.
+    """
+    migrations = tuple(migrations)
     lines = text.splitlines(keepends=True)
     for migration in migrations:
         lines = _rewrite_one(lines, migration)
-    return "".join(lines)
+    updated = "".join(lines)
+    _verify(text, updated, migrations)
+    return updated
 
 
 def rewrite_manifest(manifest_path: Path, migrations: Sequence[SubdirMigration]) -> None:
@@ -230,3 +317,27 @@ def rewrite_manifest(manifest_path: Path, migrations: Sequence[SubdirMigration])
     from ..utils.yaml_io import write_yaml_text_atomic
 
     write_yaml_text_atomic(path, updated, tmp_suffix=".apm-subdir-migration.tmp")
+
+
+def note_stale_roots(ctx: Any, *, frozen: bool) -> None:
+    """Name each locked marketplace root the catalog now places in a subdirectory.
+
+    Only ``apm update`` migrates the identity (regent R150b); a plain install
+    keeps the lock and prints one ``[!]`` line per stale root, exit unchanged.
+    *frozen* (the caller reads it through ``InstallService.frozen_disposition``):
+    a frozen replay never consults a catalog, so it never notes one.
+    """
+    lockfile = ctx.existing_lockfile
+    if ctx.update_refs or frozen or ctx.diagnostics is None or lockfile is None:
+        return
+    if not any(
+        row.marketplace_plugin_name and row.discovered_via and not row.virtual_path
+        for row in lockfile.dependencies.values()
+    ):
+        return  # no locked marketplace root: no catalog read
+    from ..models.dependency.replacement import project_manifest_dependencies
+
+    for migration in plan_subdir_migrations(
+        lockfile, project_manifest_dependencies(ctx.apm_package), warn=ctx.diagnostics.warn
+    ):
+        ctx.diagnostics.warn(migration.notice())
