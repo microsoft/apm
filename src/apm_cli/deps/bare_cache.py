@@ -968,6 +968,33 @@ def _ssh_key_auth_diagnostic(
     )
 
 
+def build_no_credential_message(
+    *,
+    repo_url_base: str,
+    dep_ref: DependencyReference | None,
+    host: str,
+    auth_resolver: Any,
+) -> str:
+    """A challenged anonymous leg that found no credential to send (AUTH D1 2(d)).
+
+    A missing and a private repository look the same anonymously, so the
+    failure says both; the remedy is the auth owner's advice for *host*.
+    """
+    port = dep_ref.port if dep_ref else None
+    display = auth_resolver.classify_host(host, port=port).display_name
+    return (
+        f"Repository {repo_url_base} was not found on {display}, or it is not "
+        "accessible without a credential. "
+        + auth_resolver.build_error_context(
+            host,
+            "clone",
+            org=dependency_repository_owner(dep_ref) if dep_ref else None,
+            port=port,
+            dep_url=dep_ref.repo_url if dep_ref else None,
+        )
+    )
+
+
 def build_clone_failure_message(
     *,
     repo_url_base: str,
