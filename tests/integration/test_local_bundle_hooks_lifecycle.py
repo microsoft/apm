@@ -2357,12 +2357,17 @@ def test_bundle_reinstall_over_a_v0_39_2_lock_without_hash_keys(
 
 
 @pytest.mark.parametrize(
-    "command", [("deps", "list"), ("outdated",)], ids=["deps-list", "outdated"]
+    "command",
+    [("deps", "list"), ("deps", "tree"), ("outdated",)],
+    ids=["deps-list", "deps-tree", "outdated"],
 )
 def test_plain_readers_read_a_malformed_bundle_hash_as_shipped(
     tmp_path: Path, apm_binary_path: Path, command: tuple[str, ...]
 ) -> None:
-    """R132r port trap: plain readers keep their v0.39.2 exit 0 and output (R140 is bundle-only)."""
+    """R132r port trap: plain readers keep their v0.39.2 exit 0 and output (R140 is bundle-only).
+
+    `apm list` is not a case: it lists scripts and never reads the lock.
+    """
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     _producer, bundle, key = _packed_bundle(world, tmp_path)
     consumer = _approved_consumer(world, "plain-reader-consumer", key)
@@ -2395,5 +2400,13 @@ def test_audit_ci_reports_a_malformed_bundle_hash_as_a_failed_check(
     named = [line for line in text.splitlines() if f"local_deployed_file_hashes[{_SKILL}]" in line]
     assert len(named) == 1, text
     assert "Move apm.lock.yaml aside" in named[0], named
-    assert "Traceback" not in text and not text.lstrip().startswith("Error:"), text
+    assert "Traceback" not in text, text
+    assert not [line for line in text.splitlines() if line.lstrip().startswith("Error:")], text
+
+    # The report renders: a failed lockfile-exists row, not an uncaught drift error.
+    report = world.apm(consumer, "audit", "--ci", "--no-policy", "-f", "json", expect=1)
+    rows = {check["name"]: check for check in json.loads(report.stdout)["checks"]}
+    assert rows["lockfile-exists"]["passed"] is False, rows
+    assert f"local_deployed_file_hashes[{_SKILL}]" in rows["lockfile-exists"]["message"], rows
+    assert "Error:" not in report.stderr, report.stderr
     assert tree_bytes(consumer) == before
