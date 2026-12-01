@@ -1585,10 +1585,10 @@ def remove_stale_deployed_files(
         for path, content_hash in (recorded_hashes or {}).items()
     }
 
-    # Materialise stale_paths, minus what the scope sharing HOME records (#5595).
-    from apm_cli.integration.hook_shared_scope import drop_other_scope_files
+    from apm_cli.integration.hook_shared_scope import other_scope_claim
 
-    _stale_list = sorted(drop_other_scope_files(stale_paths, project_root, user_scope=user_scope))
+    other = other_scope_claim(project_root, user_scope=user_scope)  # HOME-shared claims (#5595)
+    _stale_list = sorted(path for path in stale_paths if not other(path))
     _stale_set: set[str] = set(_stale_list)
 
     # Skill directory entries are deferred to a second pass so individual
@@ -1612,8 +1612,8 @@ def remove_stale_deployed_files(
         )
 
     def protected(rel_path: str) -> bool:
-        # A survivor's claim may spell the same file differently on this filesystem.
-        return rel_path in live_set or live_index.alias(rel_path, project_root) is not None
+        live = rel_path in live_set or live_index.alias(rel_path, project_root) is not None
+        return live or other(rel_path)  # a survivor's claim, any spelling; the other scope's
 
     # Lazy-resolve cowork root at most once per invocation (same
     # pattern as sync_remove_files in base_integrator.py -- PR #926 P4).
