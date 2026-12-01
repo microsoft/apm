@@ -179,3 +179,22 @@ def test_a_ghe_cloud_host_stays_auth_only_and_resolves_up_front() -> None:
 
     assert operation.tokens == [_TOKEN]
     assert _resolutions(manager) == 1
+
+
+def test_one_command_resolves_once_per_effective_origin_and_path() -> None:
+    """R185f(a) / AUTH D1 2(c): the commits API (host/org scope) and the GitLab
+    escalation (the effective .git URL) of one dependency share one resolution;
+    another origin or another repository resolves its own."""
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    resolver, manager = _resolver()
+    dep_ref = DependencyReference.parse("gitlab.com/grp/rules/instructions/x.instructions.md")
+    with patch.dict(os.environ, {}, clear=True):
+        first = resolver.resolve_for_dep(dep_ref)
+        again = resolver.resolve_for_remote("gitlab.com", "https://gitlab.com/grp/rules.git", "grp")
+        assert again is first
+        assert _resolutions(manager) == 1
+
+        resolver.resolve_for_remote("gitlab.com", "https://gitlab.com/grp/other.git", "grp")
+        resolver.resolve_for_remote("github.com", "https://github.com/grp/rules.git", "grp")
+    assert _resolutions(manager) == 3

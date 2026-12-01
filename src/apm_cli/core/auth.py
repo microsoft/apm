@@ -56,7 +56,7 @@ from apm_cli.core.auth_outcome import (  # noqa: F401 -- SecretRedactionFilter r
     sanitize_diagnostic_detail,
 )
 from apm_cli.core.catalog_credentials import CatalogCredential, resolve_catalog_credential
-from apm_cli.core.credential_handle import CredentialHandle, shared_handle
+from apm_cli.core.credential_handle import CredentialHandle, origin_key, shared_handle
 from apm_cli.core.host_providers import (
     HOST_PROVIDERS,
     bare_host,
@@ -261,7 +261,7 @@ class AuthResolver:
             read_strict_host_credentials()
         )
         self._cache: dict[AuthCacheKey, AuthContext] = {}
-        self._handles: dict[AuthCacheKey, CredentialHandle] = {}
+        self._handles: dict[tuple, CredentialHandle] = {}
         self._lock = threading.Lock()
         # F2/F3 #852: optional logger lets the install command route the
         # verbose auth-source line through CommandLogger and the deferred
@@ -382,10 +382,18 @@ class AuthResolver:
             git_transport_cache_key(remote_url),
         )
 
-    def _handle(self, host: str, org: str | None, **scope) -> CredentialHandle:
-        """The one shared, unresolved-until-used handle for a ``resolve`` scope (#5672)."""
-        key = self._cache_key(
-            host, org, *(scope.get(k) for k in ("port", "host_type", "path", "remote_url"))
+    def _handle(
+        self, host: str, org: str | None, repo_path: str | None = None, **scope
+    ) -> CredentialHandle:
+        """The command's one handle per effective (origin, path); the first caller's
+        ``resolve`` scope answers every later caller (#5672, AUTH D1 2(c))."""
+        key = origin_key(
+            host,
+            scope.get("port"),
+            self._cache_host_type(host, scope.get("host_type")),
+            org,
+            repo_path=repo_path or scope.get("path"),
+            remote_url=scope.get("remote_url"),
         )
         return shared_handle(
             self._handles, self._lock, key, lambda: self.resolve(host, org, **scope)
@@ -637,7 +645,9 @@ class AuthResolver:
             and self._github_auth_first_enabled()
             else None
         )
-        return self._handle(host, org, port=dep_ref.port, host_type=dep_ref.host_type, path=path)
+        return self._handle(
+            host, org, dep_ref.repo_url, port=dep_ref.port, host_type=dep_ref.host_type, path=path
+        )
 
     def uses_public_github_anonymous_first(
         self,
@@ -843,7 +853,7 @@ class AuthResolver:
             else None
         )
         # The scope's shared handle: resolved at most once, only when needed (#5672).
-        handle = self._handle(host, org, port=port, host_type=host_type, path=resolve_path)
+        handle = self._handle(host, org, path, port=port, host_type=host_type, path=resolve_path)
         if not lazy_public_github and not attempt_unauthenticated:
             # Only an attempt that carries a credential first resolves one up
             # front; an anonymous-first attempt resolves nothing until the same

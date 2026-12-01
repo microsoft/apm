@@ -13,6 +13,9 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
+
+from .host_providers import bare_host
 
 if TYPE_CHECKING:
     from .auth import AuthContext
@@ -38,6 +41,34 @@ class CredentialHandle:
             if self._ctx is None:
                 self._ctx = self._resolve()
             return self._ctx
+
+
+def origin_key(
+    host: str | None,
+    port: int | None,
+    host_type: str,
+    org: str | None,
+    *,
+    repo_path: str | None = None,
+    remote_url: str | None = None,
+) -> tuple[str, str, int | None, str, str]:
+    """``(scheme, host, port, host_type, path)`` of the effective origin a credential serves.
+
+    One command resolves at most once per key (AUTH D1 design 2(c)). The path
+    is the repository path of *remote_url* (the effective URL) when given, else
+    *repo_path*; a host-level request keys by its organisation instead, so a
+    per-organisation token is never shared with another organisation.
+    """
+    scheme = "https"
+    path = repo_path or ""
+    if remote_url:
+        parts = urlsplit(remote_url)
+        scheme = (parts.scheme or "ssh").lower()
+        path = parts.path if parts.scheme else remote_url.partition(":")[2]
+    path = path.strip("/").removesuffix(".git").lower()
+    if not path:
+        path = "org:" + (org or "").lower()
+    return scheme, bare_host(host or "").lower(), port, host_type, path
 
 
 def shared_handle(
