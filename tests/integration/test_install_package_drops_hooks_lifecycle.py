@@ -519,7 +519,8 @@ def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
         # remedy; exit 0 (expect=0 above) and the claim is retained (R134).
         text = " ".join((result.stdout + result.stderr).split())
         assert text.count(f"Kept {rel} (a link to ") == 1, text
-        assert "[!]" in text[: text.index(f"Kept {rel} (a link to ")][-12:], text
+        linked = r"\[!\] (?:\[[^\]]+\] )?Kept " + re.escape(rel) + r" \(a link to "
+        assert len(re.findall(linked, text)) == 1, text  # the [!] prefix, past a package tag
         assert "Remove the link yourself if it is no longer needed." in text, text
         assert _lock_paths(world).get(rel) == "antigravity"
     else:
@@ -534,10 +535,7 @@ def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
         assert text.count(rel) == 1 and "Skipped removing" not in text, text
         named = re.search(owner_line + r"(.*?)(?= \[[!xi+*>]\] |$)", text)
         # R143: #5660's kept_file_line owns this stale-cleanup line.
-        reason = (
-            "proves APM deployed it" if state == "edited-legacy" else "edited since APM deployed it"
-        )
-        remedy = f"{reason}. Delete it manually if you no longer need it."
+        remedy = "edited since APM deployed it. Delete it manually if you no longer need it."
         assert named is not None and remedy in named.group(1), text  # on the named line
     # The kept script's claim is unchanged, for retry or review (I1).
     assert _lock_paths(world).get(rel) == "antigravity"
