@@ -588,3 +588,27 @@ def test_an_edited_entry_is_claimed_only_with_provenance(
     pointers = edited_owned_entry_pointers(config, "hooks")
 
     assert pointers == ({"/hooks/Stop/0"} if claimed else frozenset())
+
+
+@pytest.mark.parametrize(
+    ("record", "entry", "edited"),
+    [
+        ("bash ./scripts/p.sh", "bash ./scripts/p.sh --strict", True),
+        ("bash ./scripts/p.sh", "echo mine", False),
+        ("bash ./scripts/p.sh", "bash ./tools/mine.sh", False),
+        ("echo p-inline", "echo p-inline --strict", True),
+        ("echo hi", "echo hint", False),  # a token prefix, never a raw substring
+        ("echo p-inline", "printf p-inline", False),  # another leading token: the user's
+    ],
+)
+def test_one_provenance_rule_decides_an_edited_copy(record: str, entry: str, edited: bool) -> None:
+    """S27 (QL): audit and the uninstall refusal share edited_copy_of; an entry is an
+    edited copy only if it still runs a path the record ran, or, for an inline record,
+    keeps the record's shell tokens as a prefix."""
+    from apm_cli.integration.hook_shared_scope import edited_copy_of
+
+    def slot(command: str) -> dict:
+        return {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+
+    assert edited_copy_of("PreToolUse", slot(entry), slot(record)) is edited
+    assert not edited_copy_of("PreToolUse", {**slot(entry), "matcher": "Edit"}, slot(record))

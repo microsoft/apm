@@ -1109,16 +1109,25 @@ def edited_copy_of(event: str, entry: dict, record: dict) -> bool:
     if theirs:
         return bool(_executed_paths_of(event, entry) & theirs)
     # A record that runs no path (an inline command): an edit keeps its command and
-    # adds arguments, so the record's command is a whole-word prefix of the entry's.
+    # adds arguments, so the record's shell tokens are a prefix of the entry's.
     from apm_cli.install.hook_script_refs import hook_commands
 
-    recorded = hook_commands({"hooks": {event: [record]}})
+    recorded = [_tokens(c) for c in hook_commands({"hooks": {event: [record]}})]
     return any(
-        command == base or command.startswith(f"{base} ")
-        for command in hook_commands({"hooks": {event: [entry]}})
+        base and tokens[: len(base)] == base
+        for tokens in map(_tokens, hook_commands({"hooks": {event: [entry]}}))
         for base in recorded
-        if base
     )
+
+
+def _tokens(command: str) -> list[str]:
+    """*command*'s shell words; an unparseable command yields none (never a prefix)."""
+    import shlex
+
+    try:
+        return shlex.split(command)
+    except ValueError:
+        return []
 
 
 def _executed_paths_of(event: str, entry: dict) -> frozenset[str]:
