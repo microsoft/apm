@@ -810,3 +810,13 @@ def test_drop_with_an_unreadable_config_keeps_entries_and_scripts(
         assert "p.sh" not in cell.config.read_text(encoding="utf-8")
     assert _claimed_scripts(cell) == []
     assert not any((cell.base / path).exists() for path in scripts), scripts
+    # I2: a rerun after the repair changes no byte and names nothing.
+    settled = cell.config.read_bytes() if cell.config.exists() else None
+    lock = cell.base / "apm.lock.yaml" if not cell.user else None
+    lock_before = lock.read_bytes() if lock is not None and lock.exists() else None
+    again = cell.apm("install")
+    assert again.returncode == 0, _text(again)
+    assert (cell.config.read_bytes() if cell.config.exists() else None) == settled
+    if lock_before is not None:
+        assert lock.read_bytes() == lock_before
+    assert "Kept " not in _text(again), _text(again)
