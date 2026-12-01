@@ -329,9 +329,6 @@ def _run_cleanup(
                 }
             if cleanup_result.deleted_targets:
                 BaseIntegrator.cleanup_empty_parents(cleanup_result.deleted_targets, project_root)
-            for _skipped in cleanup_result.skipped_user_edit:
-                if logger:
-                    logger.cleanup_skipped_user_edit(_skipped, dep_key)
             if logger:
                 for _aliased in cleanup_result.aliased:
                     logger.verbose_detail(

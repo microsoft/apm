@@ -1555,10 +1555,8 @@ def remove_stale_deployed_files(
         responsible for any post-deletion bookkeeping (extending the
         new ``deployed_files`` list with ``failed`` so they are retried,
         invoking :meth:`BaseIntegrator.cleanup_empty_parents` on
-        ``deleted_targets``, calling
-        :meth:`InstallLogger.cleanup_skipped_user_edit` for each entry
-        in ``skipped_user_edit`` so the inline yellow warning renders,
-        and naming ``announced_paths`` to the user via
+        ``deleted_targets`` (each kept file is already named once,
+        R143), and naming ``announced_paths`` to the user via
         :meth:`CommandLogger.stale_cleanup` /
         :meth:`InstallLogger.orphan_cleanup`).
     """

@@ -129,14 +129,15 @@ def kept_script_claims(project_root: Path, target, name, markers, managed):
     Called after a retirement decided what stays: an edited entry, a user's
     twin, an entry with no readable record, or one a failed rewrite left.
     None is proven APM's, but each still runs the package's script, so the
-    script stays deployed and claimed (R134); no entry ever runs a missing
-    file. With no such entry nothing is claimed and the scripts go.
+    script it runs stays deployed and claimed (R134); no entry ever runs a
+    missing file. A script only retired entries ran is not claimed, so it goes.
     """
     from apm_cli.integration.hook_bundle import hook_cleanup_root
     from apm_cli.integration.hook_command_paths import hook_scripts_parent
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS, HookIntegrationResult
     from apm_cli.integration.hook_ownership import (
         _owned_view,
+        _sidecar_owners,
         kept_unproven_entries,
         target_user_scope,
     )
@@ -148,10 +149,37 @@ def kept_script_claims(project_root: Path, target, name, markers, managed):
     if claimed:
         json_path = project_root / target.root_dir / config.config_filename
         root = hook_cleanup_root(target, project_root)
-        # No sidecar: every entry still on disk counts, whoever wrote it.
-        view = _owned_view(json_path, root, config, {}, target_user_scope(target))
-        if kept_unproven_entries(view, {}, set(markers), (prefix,)):
-            paths = [project_root / path for path in claimed if (project_root / path).is_file()]
+        try:  # the record as the retirement left it; unreadable proves nothing
+            sidecar = _sidecar_owners(json_path.parent / "apm-hooks.json")[0]
+        except (OSError, ValueError, TypeError):
+            sidecar = {}
+        view = _owned_view(json_path, root, config, sidecar, target_user_scope(target))
+        # An entry proven another package's is theirs; any other entry left running
+        # this package's script (edited, a twin, unrecorded, or one a failed rewrite
+        # left, still marked as this package's) keeps the script.
+        mine = {
+            event: [
+                {k: v for k, v in e.items() if k != "_apm_source"}
+                if isinstance(e, dict) and e.get("_apm_source") in markers
+                else e
+                for e in entries
+            ]
+            for event, entries in view.items()
+            if isinstance(entries, list)
+        }
+        kept = kept_unproven_entries(mine, {}, set(markers), (prefix,))
+        commands = [
+            command.replace("\\", "/")
+            for event, entry in kept
+            for command in _ho._entry_commands(event, entry)
+        ]
+        # Only the exact files a kept entry runs; a retired entry's script goes (R94d).
+        paths = [
+            project_root / path
+            for path in claimed
+            if (project_root / path).is_file()
+            and any(re.search(re.escape(path) + r"(?![\w./-])", c) for c in commands)
+        ]
     return HookIntegrationResult(
         files_integrated=0, files_updated=0, files_skipped=0, target_paths=paths
     )

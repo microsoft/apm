@@ -34,7 +34,7 @@ _RAW_KEPT = re.compile(r"^\s*(?:\[!\]\s*)?(?:Kept|Would keep)\s")
 _GRANDFATHERED: dict[str, int] = {
     "src/apm_cli/adapters/client/opencode.py": 1,
     "src/apm_cli/commands/uninstall/engine.py": 1,
-    "src/apm_cli/core/command_logger.py": 2,
+    "src/apm_cli/core/command_logger.py": 1,
     "src/apm_cli/install/mcp/retired_destinations.py": 1,
     "src/apm_cli/install/mcp/write_receipts.py": 4,
     "src/apm_cli/marketplace/reconcile.py": 2,
