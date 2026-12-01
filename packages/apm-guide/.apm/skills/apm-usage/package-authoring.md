@@ -174,7 +174,8 @@ source install once the bundle's exact `name#version@sha256:<digest>` key is
 approved in `executables.allow`; otherwise they are skipped with one warning.
 APM orders its own hook entries by source; do not rely on cross-package order; your own entries never move.
 Every entry under a hook event must be an object; a bare-string entry is skipped on every target with
-one warning. Claude Code gets only events its hooks reference documents; an unknown event such as
+one warning. In a hook-only package (no `apm.yml`) a bare-string entry instead fails the install with
+`Invalid hook descriptor <file>`. Claude Code gets only events its hooks reference documents; an unknown event such as
 `PreToolUseX` is skipped for Claude Code with one warning, and a malformed event name fails the install.
 A reinstall whose hooks, MCP or LSP servers are unapproved, denied, or no
 longer shipped removes the ones the bundle registered earlier.

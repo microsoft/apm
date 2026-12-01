@@ -166,7 +166,11 @@ rewritten back. This orchestrates the same ownership-aware cleanup
 Before any change, prune refuses (exit 1, nothing changed) when a merged
 hook config it would rewrite, or a directory above it in the project, is a
 symlink, naming the link and its target; project scope never writes through
-a link, including a project rooted at your home directory. Otherwise hook
+a link, including a project rooted at your home directory. Prune also refuses
+before any change (exit 1) when such a config cannot be read as a hook config:
+malformed JSON, a directory, a FIFO, or permission denied. Each refused config
+is named on its own line with the remedy: repair the hook config, or replace a
+linked one with a regular file, then rerun `apm prune`. Otherwise hook
 reconciliation is best-effort: a failure is logged as a warning but does not
 abort the run, since package and lockfile cleanup has already completed by
 that point. If reconciliation logs a warning, run `apm

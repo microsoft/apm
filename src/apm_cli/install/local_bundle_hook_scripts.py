@@ -17,16 +17,21 @@ from apm_cli.install.local_bundle_hook_trust import _script_path
 def held_scripts(
     project_root: Path, rows: Collection[str], recorded: dict[str, str], targets: Any
 ) -> dict[str, str]:
-    """Bundle scripts a drop may not delete: row -> ``"edited"`` or ``"unprovable"`` (R94b).
+    """Bundle scripts a drop may not delete: row -> ``"edited"``, ``"unprovable"`` or
+    ``"unreadable"`` (R94b).
 
-    A script the user already deleted (S3) is not held.
+    A script the user already deleted (S3) is not held; a path now holding a
+    directory, FIFO or other non-regular file is held as unreadable, never read.
     """
     from apm_cli.utils.content_hash import compute_file_hash
 
     held: dict[str, str] = {}
     for value in rows:
         found = _script_path(project_root, value, targets)
-        if found is None or not found[0].is_file():
+        if found is None or not os.path.lexists(found[0]):
+            continue
+        if not found[0].is_file():
+            held[value] = "unreadable"
             continue
         digest = recorded.get(value)
         if digest is None:
@@ -66,6 +71,11 @@ def remove_unedited_scripts(
             continue
         path, root = found
         if not path.is_file():
+            if os.path.lexists(path):  # replaced by a non-regular file: its claim stays
+                if kept is not None:
+                    kept[value] = "unreadable"
+                else:
+                    failed.add(value)
             continue
         try:
             digest = recorded.get(value)
@@ -91,7 +101,7 @@ def note_kept_script(
     # One owner for the kept line (R143): this only supplies the bundle context.
     message = kept_file_line(
         printable_ascii_text(path),
-        "edited" if reason == "edited" else "unproven",
+        reason if reason in ("edited", "unreadable") else "unproven",
         owner=f"local bundle '{printable_ascii_text(slug)}'",
         claim_kept=True,
     )

@@ -5,7 +5,7 @@ PROMISE: P-INV-I7 / P-LAW-outcome.status_matches_state -- nothing is skipped
 silently: the drop is held back (R94b), the lockfile still claims the script,
 its entries and configs stay, and one truthful line names the path and the
 remedy (delete or restore it, then rerun install).
-CELL: OP=install(reinstall) SRC=local-bundle PRIM=hook(script) PROV=user-edited
+CELL: OP=install(reinstall) SRC=local-bundle PRIM=hook(script) PROV={user-edited, non-regular}
       TGT={antigravity (v2 all entries refused), copilot, claude (v2 ships no hooks)}
 Red at #5590 c406ff00 (and 54d0280c): the edited script survives, but no line
 names it and the lock drops its claim (QL 18:30/18:40 finding).
@@ -111,13 +111,20 @@ def _tree(project: Path) -> dict[str, bytes]:
 
 
 @pytest.mark.parametrize(
-    "state", ["edited", "unprovable", "unprovable-edited", "deleted", "malformed"]
+    "state",
+    ["edited", "unprovable", "unprovable-edited", "deleted", "malformed", "directory", "fifo"],
 )
 @pytest.mark.parametrize("target", sorted(_CELLS))
 def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
     tmp_path: Path, apm_binary_path: Path, target: str, state: str
 ) -> None:
-    """R94b S2 (edited), S4 (unprovable: no recorded hash), S3 (deleted); R140 malformed twin."""
+    """R94b S2 (edited), S4 (unprovable: no recorded hash), S3 (deleted); R140 malformed twin.
+
+    directory/fifo (#5604 Copilot): a script replaced by a non-regular path is not deleted:
+    it is kept, never read, and named, and its claim stays.
+    """
+    if state == "fifo" and not hasattr(os, "mkfifo"):
+        pytest.skip("FIFOs need POSIX")
     isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
     env = isolated.subprocess_env()
     project = isolated.work_root / "project"
@@ -163,8 +170,13 @@ def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
             del lock["local_deployed_file_hashes"][rel]
             text = yaml.safe_dump(lock)
         lock_path.write_text(text, encoding="utf-8")
-    if state == "deleted":
+    if state in ("deleted", "directory", "fifo"):
         script.unlink()
+    if state == "directory":
+        script.mkdir()
+        (script / "keep.txt").write_text("mine\n", encoding="ascii")
+    elif state == "fifo":
+        os.mkfifo(script)
     tree = _tree(project)
     before = LifecycleStateSnapshot.capture(project, targets=(target,))
 
@@ -200,8 +212,13 @@ def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
     assert named[0].endswith(
         "Move it aside or restore it, then rerun `apm install` to finish cleanup."
     ), named
-    reason = "edited since APM deployed it" if state == "edited" else "proves APM deployed it"
+    reason = {
+        "edited": "edited since APM deployed it",
+        "directory": "APM could not verify its content",
+        "fifo": "APM could not verify its content",
+    }.get(state, "proves APM deployed it")
     assert reason in named[0], named
+    assert os.path.lexists(script) and script.is_file() == (state not in ("directory", "fifo"))
     assert _tree(project) == tree  # full state: script, configs, sidecar, skills
     # R134: until it is resolved, every later run names it once again; the claim stays.
     third = install(v2)

@@ -144,7 +144,10 @@ APM merges it into `.claude/settings.json` for Claude Code, writes
 harness (`PostToolUse` becomes `postToolUse` for Copilot). OpenCode gets no hooks.
 Each entry under an event must be an object: a bare string such as
 `"${CLAUDE_PLUGIN_ROOT}/scripts/check.sh"` is never written; APM skips that entry for
-each target with one warning and deploys the rest. Claude Code gets only the events its
+each target with one warning and deploys the rest. The exception is a hook-only package
+(hook files and no `apm.yml`): its hook files are checked strictly before any target is chosen,
+so a bare-string entry fails its install with `Invalid hook descriptor <file>`; write the
+entry as an object. Claude Code gets only the events its
 [hooks reference](https://code.claude.com/docs/en/hooks) documents; an unknown event such
 as `PreToolUseX` is skipped for Claude Code with one warning; a malformed name (control bytes,
 punctuation) fails the install before anything is written.
