@@ -21,11 +21,12 @@ from pathlib import Path
 import pytest
 
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
-from apm_cli.utils.yaml_io import load_yaml
-from tests.integration._install_audit_replay_kit import ReplayWorld
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.integration._install_audit_replay_kit import ReplayWorld, write
 from tests.integration.test_hook_unproven_entry_notice_lifecycle import (
     _CELLS,
     _add_twin,
+    _claimed_scripts,
     _hook_package,
     _Scoped,
     _text,
@@ -357,3 +358,80 @@ def test_a_user_scope_users_own_script_beside_p_is_kept_and_named(
     assert "Cannot remove" not in text and "Uninstall stopped" not in text, text
     assert text.count(f"Kept a hook entry in {cell.shown}") == 1, text
     assert json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"] == [mine]
+
+
+_HOME_LOCKS = {
+    "none": None,
+    "minimal": 'lockfile_version: "1"\ndependencies: []\n',
+    "header": (
+        "lockfile_version: '4'\ngenerated_at: '2026-12-01T00:00:00+00:00'\n"
+        "apm_version: 0.39.3\ndependencies: []\n"
+    ),
+    "targets": "lockfile_version: '4'\ntargets: [claude, cursor]\ndependencies: []\n",
+    "flow": "flow",  # a HOME project installs a dependency, then uninstalls it (no lock left)
+}
+
+
+def _flow_empty_home_lock(cell: _Scoped) -> None:
+    """A HOME project lock made empty by the CLI itself: install a dep, uninstall it."""
+    home = cell.world.isolated.home
+    other = cell.world.isolated.package_root / "o"
+    write(other / "apm.yml", "name: o\nversion: 1.0.0\n")
+    write(other / ".apm" / "instructions" / "o.instructions.md", "---\n---\nKeep.\n")
+    dump_yaml(
+        {"name": "home", "version": "1.0.0", "targets": [cell.target],
+         "dependencies": {"apm": [str(other)]}},
+        home / "apm.yml",
+    )  # fmt: skip
+    cell.world.apm("install", cwd=home)
+    cell.world.apm("uninstall", str(other), cwd=home)
+
+
+@pytest.mark.parametrize("home_lock", sorted(_HOME_LOCKS))
+@pytest.mark.parametrize("target", ["claude", "cursor"])
+def test_a_user_scope_edit_refuses_beside_an_empty_home_lock(
+    tmp_path: Path, apm_binary_path: Path, target: str, home_lock: str
+) -> None:
+    """N2 follow-up (QL R-N2-severity, RT-HK 46646584861): a HOME project lock that records
+    no dependency or root-local file deploys nothing into ~/.<target> hooks, so an edited -g
+    p entry is still p's: uninstall -g refuses before any change (rc 1, named once), the
+    edit keeps provenance (never the S27 user-entry path), the config, sidecar, -g apm.yml
+    and lock, the HOME lock and p's script stay byte-identical, HOME's digest is unchanged
+    and the -g lock keeps claiming the script (A11). 'none' is the control."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, target, "user")
+    home = cell.world.isolated.home
+    if home_lock == "flow":
+        _flow_empty_home_lock(cell)  # uninstalling the last dependency deletes the lock
+        # The CLI never leaves an empty lock behind: this flow lands in the 'none' state.
+    elif _HOME_LOCKS[home_lock] is not None:
+        (home / "apm.lock.yaml").write_text(_HOME_LOCKS[home_lock], encoding="utf-8")
+    cell.edit_entry()
+    config_root = cell.world.isolated.config_root
+    watched = [cell.config, cell.sidecar, config_root / "apm.yml", config_root / "apm.lock.yaml"]
+    watched.append(home / "apm.lock.yaml")
+    scripts = _claimed_scripts(cell)
+    assert scripts, "p deployed no script to keep claimed"
+    rows = _script_rows(config_root / "apm.lock.yaml", scripts)
+    before = {path: path.read_bytes() if path.exists() else None for path in watched}
+    script_bytes = {rel: (home / rel).read_bytes() for rel in scripts}
+    digest = _tree(home)
+
+    result = _uninstall(cell)
+
+    text = _text(result)
+    assert result.returncode == 1, text
+    assert text.count("Cannot remove a hook entry") == 1, text
+    assert "APM cannot prove it wrote it" in text, text
+    assert "it runs nothing" not in text, text  # never the S27 user-entry notice
+    assert {path: path.read_bytes() if path.exists() else None for path in watched} == before
+    assert {rel: (home / rel).read_bytes() for rel in scripts} == script_bytes
+    assert _script_rows(config_root / "apm.lock.yaml", scripts) == rows  # A11
+    assert _tree(home) == digest
+
+
+def _script_rows(lock_path: Path, scripts: list[str]) -> dict:
+    """Every -g lock row naming p's scripts: deployed list, hash and ledger value."""
+    text = lock_path.read_text(encoding="utf-8")
+    rows = {rel: [line.strip() for line in text.splitlines() if rel in line] for rel in scripts}
+    assert all(rows.values()), rows
+    return rows

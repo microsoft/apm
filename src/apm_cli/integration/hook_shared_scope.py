@@ -487,7 +487,7 @@ def _markers(lockfile, lock_root: Path) -> SharedScopeOwner:
     claims = bool(dependencies) or bool(lockfile.local_deployed_files)
     return SharedScopeOwner(
         frozenset(markers),
-        claims,
+        claims_file=claims,  # a dependency or root-local row: R143a's "deploys" signal
         sources=tuple(sources),
         recorded_targets=_recorded_targets(lockfile),
     )
@@ -1055,15 +1055,21 @@ def other_scope_deploys_config(deploy_root: Path, target, json_path: Path) -> bo
 
     A HOME-rooted project and ``-g`` share the config only when the other scope
     exists (a lockfile, readable or not: :func:`shares_home_config`) and its
-    projection covers this config (:func:`other_scope_owner`). With no other
-    lockfile nothing is shared, so an edited entry is refused (R94b).
+    projection covers this config (:func:`other_scope_owner`) with something it
+    deploys (a marker, a claimed file) or cannot read. With no other lockfile, or an
+    empty one, nothing is shared, so an edited entry is refused (R94b).
     """
     from apm_cli.integration.hook_ownership import target_user_scope
 
     user_scope = target_user_scope(target)
-    return shares_home_config(deploy_root, user_scope=user_scope) and (
-        other_scope_owner(target, json_path, user_scope=user_scope) is not NO_SHARED_OWNER
-    )
+    if not shares_home_config(deploy_root, user_scope=user_scope):
+        return False
+    owner = other_scope_owner(target, json_path, user_scope=user_scope)
+    # An empty lock deploys nothing into the file (QL N2 bar; b8cc9018 ed4b2caa). Its
+    # root-local markers are always present and a recorded target with no dependency
+    # or root-local row deploys nothing, so only a claimed file (or an unreadable lock,
+    # fail closed) decides; other_scope_owner already kept only scopes for this target.
+    return owner is not NO_SHARED_OWNER and bool(owner.unreadable or owner.claims_file)
 
 
 def edited_owned_entry_pointers(config_path: Path, event_container_key: str) -> frozenset[str]:
