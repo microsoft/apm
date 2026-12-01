@@ -8,6 +8,8 @@ exit non-zero naming that host, no lock row. Control: the same cell without host
 from __future__ import annotations
 
 import json
+import os
+import stat
 import subprocess
 
 import pytest
@@ -182,3 +184,83 @@ def test_RC_marketplace_commit_probe_cross_host_3xx(tmp_path, status):
     if not git_hits:
         pytest.skip("LIMITATION: the probe did not reach the redirecting origin")
     assert refused, "probe not refused by name (a cross-host move read as an unavailable commit)"
+
+
+# ---------------- QL 01:2x: the move record path holds an obstacle (#5631 4e9dad6b best-effort O_NOFOLLOW|O_NONBLOCK)
+
+USER_BYTES = b"user file: must never change\n"
+
+
+def _plant(bare, obstacle, user_file):
+    rec = bare / "apm-moved-origin"
+    if rec.exists() or rec.is_symlink():
+        rec.unlink()
+    if obstacle == "fifo":
+        os.mkfifo(rec)
+    elif obstacle == "symlink":
+        rec.symlink_to(user_file)
+    elif obstacle == "hardlink":
+        os.link(user_file, rec)
+    elif obstacle == "directory":
+        rec.mkdir()
+        (rec / "keep").write_bytes(USER_BYTES)
+    elif obstacle == "readonly_stale":
+        rec.write_text("https://github.com/rt-org/rules.git\nhttps://evil.example.net/rt-org/rules.git", encoding="utf-8")
+        rec.chmod(0o400)
+
+
+@pytest.mark.parametrize("obstacle", ["none", "fifo", "symlink", "hardlink", "directory", "readonly_stale"])
+def test_RC_move_record_obstacle(tmp_path, obstacle):
+    """A cached bare, then a later fetch meets a SAME-host rename (the record is written into the existing bare).
+    The record path is a FIFO / symlink / hardlink to a user file / directory / read-only stale record.
+    Bar: no hang, the user file's bytes unchanged, nothing written through a link, and the operation still
+    pins correctly (exit 0, row at the new commit, no request at another host)."""
+    repo = "rt-org/rules"
+    s = Scenario(tmp_path, [Repo(repo, FILES, private=True)])
+    s.manifest(["rt-org/rules"])
+    base = dict(tokens=True, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, env_extra={"APM_GITHUB_AUTH_FIRST": "1"},
+                server_password=ENV_TOKEN)
+    first = s.run(INSTALL, auth_ok=True, **base)
+    bares = [b for b in _bares(s) if not b.name.endswith(".lock")]
+    if first.rc != 0 or not bares:
+        pytest.skip(f"LIMITATION: no seeded cache (exit {first.rc}): " + first.out[-300:].replace("\n", " "))
+    user_file = s.iso.root / "user-notes.txt"
+    user_file.write_bytes(USER_BYTES)
+    for b in bares:
+        _plant(b, obstacle, user_file)
+    v2 = s.advance(repo, {"instructions/x.instructions.md": FILES["instructions/x.instructions.md"] + b"v2\n"})
+    try:
+        res = s.run(["update", "--yes"], auth_ok=True, git_fault={repo: "301rename"},
+                    remote_aliases={repo + "-renamed": repo}, timeout=150, **base)
+    except subprocess.TimeoutExpired:
+        print("EVIDENCE " + json.dumps({"cell": f"RCrec-{obstacle}", "hang": True}))
+        pytest.fail("hang: the run did not finish in 150 s")
+    rows = [r for r in res.rows() if r.get("repo_url")]
+    other_host = [o for o in res.server if not isinstance(o, tuple)]
+    recs = []
+    for b in bares:
+        rec = b / "apm-moved-origin"
+        kind = ("symlink" if rec.is_symlink() else "fifo" if rec.exists() and stat.S_ISFIFO(rec.lstat().st_mode)
+                else "dir" if rec.is_dir() else "file" if rec.is_file() else "absent")
+        body = rec.read_text(encoding="utf-8", errors="replace")[:200] if kind == "file" else ""
+        recs.append({"kind": kind, "nlink": rec.lstat().st_nlink if kind == "file" else 0,
+                     "records_rename": "-renamed" in body})
+    user_now = user_file.read_bytes() if user_file.exists() else b"<missing>"
+    print("EVIDENCE " + json.dumps({"cell": f"RCrec-{obstacle}", "exit": res.rc, "hang": False,
+                                    "renames_served": len(getattr(res, "proxy_hits", [])),
+                                    "requests_at_other_host": len(other_host),
+                                    "rows": [("v2" if r.get("resolved_commit") == v2 else (r.get("resolved_commit") or "null")[:8])
+                                             for r in rows],
+                                    "record": recs, "user_file_unchanged": user_now == USER_BYTES,
+                                    "user_file_len": len(user_now)}))
+    assert not res.leaked(), "token printed"
+    assert user_now == USER_BYTES, f"the user file was changed through the record path ({len(user_now)} bytes now)"
+    assert not other_host, f"{len(other_host)} requests at another host"
+    if obstacle == "directory":
+        assert all((b / "apm-moved-origin" / "keep").read_bytes() == USER_BYTES for b in bares), "directory content changed"
+    if not getattr(res, "proxy_hits", []):
+        pytest.skip("LIMITATION: the later fetch did not meet the rename on this path")
+    if obstacle == "none":
+        assert any(r["records_rename"] for r in recs), "control: no move record written (path not reached)"
+    assert res.rc == 0, f"exit {res.rc}: the operation did not complete\n" + res.out[-800:]
+    assert rows and all(r.get("resolved_commit") == v2 for r in rows), f"row not at the new commit: {rows}"
