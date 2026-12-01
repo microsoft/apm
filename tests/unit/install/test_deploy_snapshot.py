@@ -3112,7 +3112,14 @@ def test_a_link_outside_the_root_is_journaled_without_recursion(
     journal.record(link)
     journal.record(Path(os.path.realpath(link)))
 
-    assert [unit.kind for unit in journal.units] == ["symlink", "file"]
+    assert journal.store is not None
+    manifest = (journal.store / "journal.jsonl").read_text(encoding="utf-8").splitlines()
+    units = [json.loads(line) for line in manifest[1:]]
+    assert [(unit["kind"], unit["base"]) for unit in units] == [
+        ("symlink", "root"),
+        ("file", "root"),
+    ]
+    assert units[1]["path"] == str(real.resolve())  # no link under the root reaches it
 
 
 def _killed_write_through(tmp_path: Path, apm_home: Path, link: Path, real: Path) -> Path:

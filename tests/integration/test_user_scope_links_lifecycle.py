@@ -197,6 +197,14 @@ def test_user_scope_never_replaces_an_unusable_config_link(
     assert result.returncode == 1, text
     assert link.is_symlink() and os.readlink(link) == pointer
     assert _home_state(home) == before, text
+    if kind == "loop":  # named once, as a loop, with the way out (#5648, R81a)
+        refusal = (
+            "Refusing deployment through a symlinked path component: .claude/settings.json. "
+            "It is a symlink loop: point it at a real directory or file, or remove it, "
+            "then retry."
+        )
+        assert text.count(refusal) == 1, text
+        return
     assert f".claude/settings.json -> {pointer}" in text, text
     assert "Point the link at a regular file or remove it, then retry." in text, text
 
@@ -851,8 +859,9 @@ def test_user_scope_updates_a_kiro_hook_through_a_linked_root(
 
 @pytest.mark.parametrize("cycle", ["root-self", "root-chain", "hooks-json-self"])
 def test_user_scope_refuses_a_link_cycle(tmp_path: Path, apm_binary_path: Path, cycle: str) -> None:
-    """#5648 (RT-HK): a link cycle at a -g harness root or its hook config is refused:
-    exit 1, no Traceback or recursion error, no hang, nothing written, links unchanged."""
+    """#5648 (RT-HK): a link cycle at a -g harness root or its hook config is refused with
+    one line naming the link, saying it loops, with the way out: exit 1, no Traceback,
+    recursion or raw errno, no hang, nothing written, links unchanged."""
     target = "cursor" if cycle == "hooks-json-self" else "claude"
     world, _ = _user_world(tmp_path, apm_binary_path, target)
     home = world.isolated.home
@@ -879,5 +888,11 @@ def test_user_scope_refuses_a_link_cycle(tmp_path: Path, apm_binary_path: Path, 
     assert _home_state(home) == before, text  # nothing written, checked first
     assert [os.readlink(link) for link in links] == pointers
     assert result.returncode == 1, text
-    for crash in ("Traceback", "RecursionError", "maximum recursion depth"):
+    for crash in ("Traceback", "RecursionError", "maximum recursion depth", "Errno"):
         assert crash not in text, text
+    named = _root(target) if cycle.startswith("root") else f"{_root(target)}/{_config(target)}"
+    refusal = (
+        f"Refusing deployment through a symlinked path component: {named}. It is a symlink "
+        "loop: point it at a real directory or file, or remove it, then retry."
+    )
+    assert text.count(refusal) == 1, text  # R81a: the link, that it loops, the way out
