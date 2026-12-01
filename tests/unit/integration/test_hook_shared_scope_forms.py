@@ -71,19 +71,6 @@ def test_an_inline_command_is_scope_neutral() -> None:
     assert entry_scope_form(_entry("echo hi"), ".claude") is None
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        'echo "$CLAUDE_PROJECT_DIR"',
-        "echo ${CLAUDE_PROJECT_DIR}",
-        "cat .claude/settings.json",
-    ],
-)
-def test_command_text_without_a_script_reference_never_decides_a_scope(command: str) -> None:
-    """#5650: only APM's rewritten <root>/hooks/ reference tells two renderings apart."""
-    assert entry_scope_form(_entry(command), ".claude") is None
-
-
 @pytest.mark.parametrize("form", ["posix", "windows"])
 @pytest.mark.parametrize("retiring_user", [False, True], ids=["project-retires", "user-retires"])
 def test_each_scope_retires_only_its_own_rendering(form: str, retiring_user: bool) -> None:

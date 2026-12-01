@@ -17,6 +17,7 @@ from apm_cli.utils.path_security import escapes_through_user_link, following_use
 
 pytestmark = [
     pytest.mark.unit,
+    pytest.mark.promise("P-LAW-links.scope_policy"),
     pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink"),
 ]
 
