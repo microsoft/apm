@@ -51,7 +51,8 @@ def _ev(cell, res, extra):
           "fills": [e.get("host") for e in fills],
           "github_http": sorted({e["host"] for e in res.http if e["host"] in GITHUB_HOSTS}),
           "tail": res.out.strip().splitlines()[-1][:180] if res.out.strip() else "",
-          "errors": [ln.strip()[:240] for ln in res.out.splitlines() if "[x]" in ln or "Error" in ln or "fatal" in ln][:4],
+          "errors": [ln.strip()[:300] for ln in res.out.splitlines()
+                     if "+-" in ln or "Error" in ln or "fatal" in ln or "must not" in ln][:4],
           **extra}))
 
 
@@ -70,7 +71,8 @@ def test_IM_401_mirror_own_credential(tmp_path, tls_pair, form):
     assert not res.leaked(), "token printed"
     assert not wrong, "the github.com env/gh token reached the mirror"
     if not obs:
-        pytest.skip("LIMITATION: the mirror was not contacted: " + res.out.strip().splitlines()[-1][:160])
+        pytest.skip("LIMITATION: the mirror was not contacted: " + " | ".join(
+            ln.strip()[:260] for ln in res.out.splitlines() if "+-" in ln or "must not" in ln or "fatal" in ln)[:600])
     gh_cli = [e for e in res.cred_events() if e["event"] == "gh"]
     assert not gh_cli, f"gh CLI consulted for the mirror: {gh_cli}"
     if any(not o.authorization_present and not getattr(o, "accepted", True) for o in obs):
@@ -90,7 +92,8 @@ def test_IM_throttle_at_mirror(tmp_path, tls_pair, form, fault):
                                              "mirror_authed": sum(1 for _p, a in hits if a)})
     assert not res.leaked()
     if not hits:
-        pytest.skip("LIMITATION: the mirror was not contacted: " + res.out.strip().splitlines()[-1][:160])
+        pytest.skip("LIMITATION: the mirror was not contacted: " + " | ".join(
+            ln.strip()[:260] for ln in res.out.splitlines() if "+-" in ln or "must not" in ln or "fatal" in ln)[:600])
     assert not any(a for _p, a in hits), "Authorization sent to the throttling mirror"
     assert res.rc == 1, f"exit {res.rc}"
     assert not res.cred_events(), f"credential looked up on a throttle: {res.cred_events()}"
