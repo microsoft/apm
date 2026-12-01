@@ -194,7 +194,7 @@ def discover_global_instructions(
 
 
 def _special_root_refusals(
-    targets: list[TargetProfile], all_instructions: list, global_instructions: list
+    scoped_targets: list[TargetProfile | None], all_instructions: list, global_instructions: list
 ) -> list[UserRootCompileResult]:
     """Each selected root context file that is not a regular file (#5627).
 
@@ -208,8 +208,7 @@ def _special_root_refusals(
     from .root_context_protection import _user_display
 
     refused: list[UserRootCompileResult] = []
-    for target in targets:
-        scoped = target.for_scope(user_scope=True)
+    for scoped in scoped_targets:
         family = scoped.compile_family if scoped is not None else None
         if scoped is None or family not in _ROOT_FILENAME:
             continue
@@ -341,14 +340,16 @@ def compile_user_root_contexts(
     global_instructions = [instr for instr in all_instructions if not instr.apply_to]
     integrator = InstructionIntegrator()
 
-    targets = list(targets)
-    refused = _special_root_refusals(targets, all_instructions, global_instructions)
+    # Each target resolves its user scope once; the preflight and the loop share it.
+    resolved = [(target, target.for_scope(user_scope=True)) for target in targets]
+    refused = _special_root_refusals(
+        [scoped for _, scoped in resolved], all_instructions, global_instructions
+    )
     if refused:
         return refused
 
-    for target in targets:
+    for target, scoped in resolved:
         # Resolve to user scope; None == target does not support user scope
-        scoped = target.for_scope(user_scope=True)
         if scoped is None:
             log.debug("user_root_context: %s does not support user scope -- skipping", target.name)
             continue
