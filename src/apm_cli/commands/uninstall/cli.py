@@ -867,7 +867,13 @@ def _abort_if_retained_target_cleanup_paths(
         "Uninstall could not remove tracked target files; apm.yml still declares the "
         f"package and {lock_state}. Package directories may already have been removed."
     )
+    from ...integration.cleanup import refused_link_names
+
+    links = refused_link_names()
     for path in sorted(outcome.retained_paths):
+        key = path.rstrip("/")
+        if any(key == link or key.startswith(f"{link}/") for link in links):
+            continue  # its refused link is named once above (R-198u, B-LS2)
         reason = rejected.get(path)
         logger.error(f"  - {path}: refused, {reason}" if reason else f"  - {path}")
     logger.error("Resolve or remove the listed files, then retry uninstall.")

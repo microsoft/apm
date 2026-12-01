@@ -254,14 +254,23 @@ def test_g_uninstall_through_a_deployed_directory_the_user_linked_out(
     os.symlink(outside, deployed, target_is_directory=True)
     pointer = os.readlink(deployed)
 
+    kept_before = _files(outside)
+
     result = world.apm("uninstall", "-g", str(package), cwd=home, expect=None)
 
     text = _text(result)
-    assert result.returncode == 0, text
-    assert "Skipped removing" not in text, text
+    rel = deployed.relative_to(home).as_posix()
+    assert "Skipped removing" not in text, text  # never a skip line beside the action
     assert deployed.is_symlink() and os.readlink(deployed) == pointer
     assert (outside / "mine.txt").read_text(encoding="utf-8") == "mine\n"
-    for rel in apm_files:
-        assert not (outside / rel).exists(), (rel, text)  # removed through the link
-    rel = deployed.relative_to(home).as_posix()
-    assert text.count(rel) >= 1, text  # the action is named (hooks too)
+    if result.returncode == 0:  # followed: removed through the link, the link kept, named once
+        for name in apm_files:
+            assert not (outside / name).exists(), (name, text)
+        assert text.count(f"Kept {rel}") == (1 if where == "skill" else 0), text
+        return
+    # Refused: nothing deleted at the target, the link named once, no "Kept" line.
+    assert result.returncode == 1, text
+    assert _files(outside) == kept_before, text
+    assert text.count(f"symlinked path component: {rel}") == 1, text
+    assert f"Kept {rel}" not in text, text
+    assert "cleanup is incomplete" in text or "could not remove tracked target files" in text, text

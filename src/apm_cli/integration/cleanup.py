@@ -862,6 +862,10 @@ class CleanupResult:
     """Files kept because no deployment evidence proves APM wrote them (#3701);
     also listed in ``skipped_unmanaged``. Callers name them to the user."""
 
+    linked_out: list[str] = field(default_factory=list)
+    """Deployed directories the user replaced with a link -g follows (B-LS2); also in
+    ``released`` once their files went through it, else in ``failed``."""
+
     released: list[str] = field(default_factory=list)
     """Skill directories of a departing owner (orphan cleanup) kept on disk
     because only user content remains in them. Every APM-owned member is
@@ -1594,8 +1598,13 @@ def remove_stale_deployed_files(
             changed.record()
         except Exception as exc:
             result.failed.append(stale_path)
-            if not name_refused_link_once(getattr(exc, "link_rel", None)):
+            link_rel = refused_link(exc)
+            if not name_refused_link_once(link_rel):
                 continue  # this link is already named in this command (R-198u)
+            if link_rel:
+                # One line per refused link, never per file under it (R-198u, B-LS2).
+                diagnostics.warn(removal_refusal_text(exc), package=dep_key)
+                continue
             if failed_path_retained:
                 diagnostics.warn(
                     (
@@ -1655,6 +1664,7 @@ def remove_stale_deployed_files(
             package=dep_key,
         )
 
+    _name_released_links(result, diagnostics, dep_key)
     from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
 
     retired = [*result.deleted_targets, *absent_targets]
@@ -1800,6 +1810,35 @@ def _stale_content_outcome(
     return lambda: _keep_without_evidence(result, diagnostics, stale_path, verdict, dep_key)
 
 
+_LINK_REFUSAL = "Refusing deployment through a symlinked path component: "
+
+
+def refused_link(exc: BaseException) -> str | None:
+    """The symlinked component a link refusal names, relative to its root, else None."""
+    link = getattr(exc, "link_rel", None) or getattr(exc, "link", None)
+    if isinstance(link, str) and link:
+        return link
+    text = str(exc)
+    if not text.startswith(_LINK_REFUSAL):
+        return None
+    named = text[len(_LINK_REFUSAL) :].split(". ", 1)[0].rstrip(".")
+    return named or None
+
+
+def removal_refusal_text(exc: BaseException) -> str:
+    """A link refusal raised during cleanup, worded for a removal (no double period)."""
+    text = str(exc).strip()
+    return text.replace("Refusing deployment through", "Refusing to remove through", 1)
+
+
+def refused_link_names() -> frozenset[str]:
+    """The links this command already named as refused (cleanup.name_refused_link_once)."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    named = invocation_memo("cleanup-refused-links")
+    return frozenset(named or ())
+
+
 def name_refused_link_once(link_rel: str | None) -> bool:
     """Whether a refusal naming the link *link_rel* is the first in this command."""
     from apm_cli.core.invocation_memo import invocation_memo
@@ -1832,16 +1871,31 @@ def _followed_user_dir_link(stale_target: Path) -> bool:
 def _release_followed_link(
     result: CleanupResult, diagnostics, stale_path: str, dep_key: str
 ) -> None:
-    """Keep the user's linked directory once its APM files are gone; name it once."""
-    result.released.append(stale_path)
-    diagnostics.warn(
-        kept_note(
-            stale_path.rstrip("/"),
-            "it is a link you own; APM removed only its own files through it",
-            KEPT_DELETE_MANUALLY,
-        ),
-        package=dep_key,
-    )
+    """Keep the user's linked directory; it is named after its files' outcome is known."""
+    result.linked_out.append(stale_path)
+
+
+def _name_released_links(result: CleanupResult, diagnostics, dep_key: str) -> None:
+    """Name each kept user-linked directory once, unless a delete through it was refused.
+
+    A refused link is already named once (:func:`name_refused_link_once`) and nothing
+    went through it, so no "Kept" line contradicts that refusal (B-LS2).
+    """
+    refused = refused_link_names()
+    for stale_path in result.linked_out:
+        key = stale_path.rstrip("/")
+        if any(key == link or key.endswith(f"/{link}") or link.endswith(key) for link in refused):
+            result.failed.append(stale_path)
+            continue
+        result.released.append(stale_path)
+        diagnostics.warn(
+            kept_note(
+                key,
+                "it is a link you own; APM removed only its own files through it",
+                KEPT_DELETE_MANUALLY,
+            ),
+            package=dep_key,
+        )
 
 
 def _keep_replaced_by_link(
