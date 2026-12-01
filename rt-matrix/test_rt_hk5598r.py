@@ -54,7 +54,7 @@ def _world(tmp_path, kind):
     target, rel, is_dir, seed = KINDS[kind]
     w = World(tmp_path, "user", targets=(target,), mkdirs=False)
     link = w.home / rel
-    dest = w.dot / ("d_" + kind)
+    dest = w.dot / ("d_" + kind + ("" if is_dir else Path(rel).suffix))
     if is_dir:
         dest.mkdir()
         for k, v in seed.items():
