@@ -20,6 +20,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: "Base-SHA guard (R-REG-199, base targets run locally)"
+        run: |
+          git fetch -q --filter=tree:0 origin main:refs/remotes/origin/main 'refs/tags/v0.39.2:refs/tags/v0.39.2'
+          tag=$(git rev-parse v0.39.2^{commit})
+          grep -v '^[[:space:]]*#' rt-matrix/targets.txt | while read -r label sha _; do
+            [ -n "$sha" ] || continue
+            if [ "$sha" = "$tag" ] || echo "$label" | grep -qiE '0392|main|base|^mb|^zb$|^b-'; then
+              echo "::error::row $label $sha is a base target (v0.39.2 / main / merge-base): run it locally"; exit 1
+            fi
+            git fetch -q --filter=tree:0 origin "$sha" 2>/dev/null || true
+            if git merge-base --is-ancestor "$sha" origin/main 2>/dev/null; then
+              echo "::error::row $label $sha is on main (base target): run it locally"; exit 1
+            fi
+          done
       - id: t
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"

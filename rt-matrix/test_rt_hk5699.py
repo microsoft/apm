@@ -256,3 +256,52 @@ def test_HK99B_empty_allow_kept(tmp_path, scope, row):
         assert same, "a crash mid-write changed apm.yml"
     else:
         assert same or complete, "read-only apm.yml left half-applied"
+
+
+@pytest.mark.parametrize("cmd", ["uninstall", "approve", "install_mcp"])
+@pytest.mark.parametrize("shape", ["crash", "linked"])
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_HK99C_manifest_writes_atomic(tmp_path, scope, shape, cmd):
+    """Every apm.yml writer (uninstall's allow retire, approve, install --mcp): a kill mid-write leaves apm.yml
+    byte-identical with no staging file left; a LINKED apm.yml is written at its referent and stays a link."""
+    w = World(tmp_path, scope, targets=("claude",))
+    for n in ("p", "q"):
+        _pkg(w.mroot / "vendor" / n, n)
+    kp, kq, _ = _keys(w)
+    allow = {kq: {"hooks": True}} if cmd == "approve" else {kp: {"hooks": True}, kq: {"hooks": True}}
+    _man(w, [kp, kq], allow)
+    man = w.mroot / "apm.yml"
+    real = None
+    if shape == "linked":
+        real = w.dot / "apm.yml"
+        real.write_bytes(man.read_bytes())
+        man.unlink()
+        man.symlink_to(real)
+    r0 = _apm(w, "install", "--no-policy")
+    target = real or man
+    before = target.read_bytes()
+    listing = sorted(os.listdir(target.parent))
+    args = {"uninstall": ["uninstall", kp], "approve": ["approve", kp],
+            "install_mcp": ["install", "--no-policy", "--mcp", "rtsrv", "--", "echo", "hi"]}[cmd]
+    if shape == "crash":
+        site = tmp_path / "crashsite"
+        site.mkdir()
+        (site / "sitecustomize.py").write_text(CRASH_SITE)
+        env = dict(w.env, PYTHONPATH=os.pathsep.join(x for x in (str(site), w.env.get("PYTHONPATH", "")) if x))
+        r = w.apm(*args, *w.flag, env=env)
+    else:
+        r = _apm(w, *args)
+    now = target.read_bytes()
+    left = sorted(set(os.listdir(target.parent)) - set(listing))
+    rec = dict(rc0=r0.rc, rc=r.rc, same=now == before, staging=[x for x in left if "apm-atomic" in x or x.endswith(".tmp")],
+               left=left[:5], link_kept=man.is_symlink() if shape == "linked" else None,
+               changed=now != before, warns=r.warns()[:3], tail=r.text[-300:])
+    evidence(f"5699c/{scope}/{shape}/{cmd}", P, "gate", **rec)
+    assert not r.hang and "Traceback" not in r.text, r.tail()
+    if shape == "crash":
+        assert rec["same"], f"a kill mid-write changed apm.yml (rc {r.rc})\n" + r.tail()
+        assert not rec["staging"], f"staging file left behind: {rec['staging']}"
+    else:
+        assert rec["link_kept"], "the linked apm.yml was replaced by a regular file\n" + r.tail()
+        if r.rc == 0:
+            assert rec["changed"], f"{cmd} through a linked apm.yml did not write the referent\n" + r.tail()

@@ -114,3 +114,107 @@ def test_HKZE_edited_script_guard(tmp_path, op, sc, variant):
         assert len(moved) == 1, f"'Moved hook script' must appear once: {moved}\n" + r.tail()
     if variant == "plant":
         assert r.rc != 0, "a linked aside root must be refused\n" + r.tail()
+
+
+def _hook_cfgs(w, tgt):
+    from test_rt_hkz import _cfgs
+    return {str(p): read_bytes(p) for p in _cfgs(w, tgt)}
+
+
+@pytest.mark.parametrize("mode", ["nogate", "denied"])
+@pytest.mark.parametrize("ed", ["a", "b"])
+@pytest.mark.parametrize("tgt", ["claude", "copilot"])
+@pytest.mark.parametrize("sc", ["project", "user"])
+@pytest.mark.parametrize("op", ["x", "i", "u", "p"])
+def test_HKZW_withdrawn_vs_denied(tmp_path, op, sc, tgt, ed, mode):
+    """nogate: the executables block is removed entirely (no gate) -> config active, unchanged, nothing aside,
+    no Moved/Retired line, rc 0. denied: an explicit deny -> edited moved aside (line ==1), unedited removed, rc 0."""
+    if op == "p" and sc == "user":
+        pytest.skip("N/A")
+    w = World(tmp_path, sc, targets=(tgt,))
+    b, key = _bundle(w)
+    rec = {"zw": mode, "op": op, "sc": sc, "tgt": tgt, "ed": ed}
+    if not b:
+        _z(rec)
+        pytest.skip("N/A: no bundle")
+    _manifest(w, {key: {"hooks": True}}, tgt)
+    r1 = w.install(str(b))
+    from test_rt_hkz import _cfgs
+    dep = [c for c in _cmds(w, tgt) if "x.sh" in c]
+    if r1.rc or not dep:
+        _z(dict(rec, rc1=r1.rc))
+        pytest.skip("N/A: not deployed")
+    if ed == "b":
+        if tgt == "claude":
+            cfg = w.cfg()
+            doc = json.loads(cfg.read_text())
+            doc["hooks"]["PreToolUse"][0]["matcher"] = "Bash|Write"
+            cfg.write_text(json.dumps(doc, indent=2))
+        else:
+            for cfg in _cfgs(w, tgt):
+                if "x.sh" in cfg.read_text():
+                    cfg.write_text(cfg.read_text() + "\n ")
+    before = _hook_cfgs(w, tgt)
+    m = w.mroot / "apm.yml"
+    data = json.loads(m.read_text())
+    if mode == "nogate":
+        data.pop("executables", None)
+    else:
+        data["executables"] = {"deny": {key: {"hooks": True}}}
+    m.write_text(json.dumps(data))
+    r = _op(w, op, b)
+    after = _hook_cfgs(w, tgt)
+    from test_rt_hkz import _disabled, _run_all
+    ran = "ZMARK" in _run_all(w, tgt)
+    lines = [ln.strip()[:200] for ln in r.text.splitlines() if "Moved hook" in ln or "Retired hooks" in ln]
+    rec.update(rc=r.rc, same=after == before, ran=ran, dis=_disabled(w), lines=lines[:3],
+               after=[c for c in _cmds(w, tgt) if "x.sh" in c], warns=r.warns()[:3], o=r.text[-2000:])
+    _z(rec)
+    assert not r.hang and "Traceback" not in r.text, r.tail()
+    assert r.rc == 0, r.tail()
+    if mode == "nogate":
+        assert rec["same"] and not rec["dis"] and not lines, f"gate off must leave the config alone: {lines} {rec['dis']}"
+    else:
+        assert not ran and not rec["after"], "a denied bundle's hook is still active\n" + r.tail()
+        if ed == "b":
+            assert len(rec["dis"]) >= 1 and sum("Moved hook" in x for x in lines) == 1, f"edited not moved once: {lines}"
+
+
+@pytest.mark.parametrize("sc", ["project", "user"])
+@pytest.mark.parametrize("op", ["x", "i", "u", "p"])
+def test_HKZL_linked_parent_dir(tmp_path, op, sc):
+    """The bundle script's parent dir replaced by a user link to an outside copy; withdraw -> rc 1, one [x]
+    'Kept hook script ... a user link replaced ...', no 'Moved hook script', link and outside files unchanged."""
+    if op == "p" and sc == "user":
+        pytest.skip("N/A")
+    w = World(tmp_path, sc, targets=("claude",))
+    b, key = _bundle(w)
+    rec = {"zl": "parent", "op": op, "sc": sc}
+    if not b:
+        _z(rec)
+        pytest.skip("N/A: no bundle")
+    _manifest(w, {key: {"hooks": True}})
+    r1 = w.install(str(b))
+    dep = [c for c in _cmds(w) if "x.sh" in c]
+    if r1.rc or not dep:
+        _z(dict(rec, rc1=r1.rc))
+        pytest.skip("N/A: not deployed")
+    import shutil
+    script = _path_of(w, dep[0])
+    out = w.dot / "scripts-out"
+    shutil.copytree(script.parent, out)
+    shutil.rmtree(script.parent)
+    script.parent.symlink_to(out, target_is_directory=True)
+    snap = {p.name: p.read_bytes() for p in out.iterdir()}
+    _manifest(w, {})
+    r = _op(w, op, b)
+    x = [ln.strip() for ln in r.text.splitlines() if ln.strip().startswith(("[x]", "Error"))]
+    kept = [ln for ln in x if "Kept hook script" in ln and "user link" in ln]
+    rec.update(rc=r.rc, kept=len(kept), x=x[:3], moved=sum("Moved hook script" in ln for ln in r.text.splitlines()),
+               link=script.parent.is_symlink(), out_same={p.name: p.read_bytes() for p in out.iterdir()} == snap,
+               zmark=_zmark_cmds(w), o=r.text[-1500:])
+    _z(rec)
+    assert not r.hang and "Traceback" not in r.text, r.tail()
+    assert rec["link"] and rec["out_same"], "the link or the outside files changed\n" + r.tail()
+    assert r.rc == 1 and len(kept) == 1 and rec["moved"] == 0, f"rc {r.rc} kept {len(kept)} moved {rec['moved']}: {x}"
+    assert not any(ln.startswith("Error") for ln in x), "bare click Error line"
