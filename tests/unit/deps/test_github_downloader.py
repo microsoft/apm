@@ -312,7 +312,7 @@ class TestGitHubPackageDownloader:
             patch.dict(os.environ, {}, clear=True),
             _CRED_FILL_PATCH,
             _GH_CLI_PATCH,
-            patch("apm_cli.deps.bare_cache.subprocess.run", side_effect=_git),
+            patch("subprocess.run", side_effect=_git),
         ):
             downloader = GitHubPackageDownloader()
             with patch.object(downloader, "resolve_git_reference", return_value=mock_resolved_ref):
@@ -345,7 +345,7 @@ class TestGitHubPackageDownloader:
             patch.dict(os.environ, {"GITHUB_APM_PAT": "fake-pat-5672"}, clear=True),
             _CRED_FILL_PATCH,
             _GH_CLI_PATCH,
-            patch("apm_cli.deps.bare_cache.subprocess.run", side_effect=_git),
+            patch("subprocess.run", side_effect=_git),
         ):
             downloader = GitHubPackageDownloader()
             with (
