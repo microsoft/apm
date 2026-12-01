@@ -195,10 +195,15 @@ def config_key(project_root: Path, value: str) -> str:
     return os.path.normcase(os.path.join(os.path.realpath(path.parent), path.name))
 
 
-def claims_of(project_root: Path, configs: Collection[str], claims: Collection[str]) -> set[str]:
-    """Every claim in *claims* that names one of *configs*, in any recorded spelling."""
+def claims_of(project_root: Path, configs, claims, lockfile=None) -> set[str]:
+    """Every claim that names one of *configs*, in any recorded spelling.
+
+    *claims* plus, with *lockfile*, its raw ``local_deployed_files`` rows: a
+    legacy spelling the ledger view does not carry is still the file's claim.
+    """
     keys = {config_key(project_root, value) for value in configs}
-    return {value for value in claims if config_key(project_root, value) in keys}
+    raw = getattr(lockfile, "local_deployed_files", None) or ()
+    return {value for value in {*claims, *raw} if config_key(project_root, value) in keys}
 
 
 def _relative(value: str, project_root: Path) -> str:
