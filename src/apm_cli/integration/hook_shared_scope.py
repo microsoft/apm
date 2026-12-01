@@ -304,7 +304,7 @@ def refuse_unreadable_shared_lockfile(project_root: Path, logger, *, user_scope:
     return bool(named)
 
 
-def retire_user_scope_root_local(project_root: Path, targets):
+def retire_user_scope_root_local(project_root: Path, targets, dependency_claimed=frozenset()):
     """Retire ``-g``'s own earlier renderings of the HOME project's ``~/.apm/`` hooks (#5646).
 
     Only an entry proven to be ``-g``'s earlier root-local deployment goes:
@@ -313,12 +313,15 @@ def retire_user_scope_root_local(project_root: Path, targets):
     alike in both scopes and a marker or text never decides, so a current
     ``-g`` dependency spelling the project's marker, or a project hook whose
     text mentions ``$HOME``, stays. A refused config link is a per-target
-    failure the caller names, never an install failure.
+    failure the caller names, never an install failure. A path a dependency of
+    this install now claims (*dependency_claimed*, rows relative to HOME) is
+    that dependency's, so its entry is never retired as the earlier copy.
     """
     from apm_cli.utils.path_security import PathTraversalError
 
     markers = frozenset(_root_local_markers(Path.home()))
-    claimed = _user_root_local_claims(Path(project_root))
+    current = {os.path.realpath(Path(project_root) / row) for row in dependency_claimed}
+    claimed = _user_root_local_claims(Path(project_root)) - current
     stats = {"files_removed": 0, "errors": 0, "failed_paths": [], "failed_targets": []}
     stats["deleted_paths"] = []
     if not claimed:
@@ -416,8 +419,13 @@ def _user_root_local_claims(project_root: Path) -> frozenset[str]:
 
 
 _SCRIPT_PATH = re.compile(
-    r"(?:\$\{?[A-Za-z_]\w*\}?|~)?[^\s\"'`]*\.(?:sh|bash|js|mjs|cjs|ts|py|ps1|cmd|bat)\b"
+    r"(?:\$\{?[A-Za-z_]\w*\}?|~)?[^\s\"'`]*\.(?:sh|bash|js|mjs|cjs|ts|py|ps1|cmd|bat)"
 )
+_INTERPRETERS = frozenset(
+    {"bash", "sh", "zsh", "dash", "node", "deno", "bun", "python", "python3", "py", "ruby",
+     "perl", "pwsh", "powershell", "cmd"}
+)  # fmt: skip
+_SHELL_OPERATORS = ("&&", "||", ";", "|", "`", "$(", "<", ">", "\n")
 _COMMAND_KEYS = frozenset({"command", "bash", "powershell"})
 
 
@@ -435,21 +443,52 @@ def _entry_commands(value: object):
 
 
 def _script_paths(command: str, project_root: Path) -> list[str] | None:
-    """The resolved script paths *command* runs; ``None`` when one cannot be resolved."""
+    """The resolved path of the script *command* executes; ``None`` when undecidable.
+
+    Only the executed position counts (R135 anchoring): the command itself, or
+    the first operand of a known interpreter (``bash x.sh``, ``pwsh -File
+    x.ps1``), as one whole shell token that ends exactly in a script
+    extension. A path merely mentioned (``echo .../own.sh``) or a longer name
+    (``own.sh.backup``) is no script. A compound command, inline code
+    (``-c``) or a variable this owner cannot resolve is undecidable.
+    """
+    import shlex
+
+    text = command.replace("\\", "/")
+    if any(operator in text for operator in _SHELL_OPERATORS):
+        return None
+    try:
+        tokens = shlex.split(text)
+    except ValueError:
+        return None
+    if not tokens:
+        return []
+    executed = tokens[0]
+    if os.path.basename(executed).lower().removesuffix(".exe") in _INTERPRETERS:
+        operands = tokens[1:]
+        lowered = [operand.lower() for operand in operands]
+        if any(flag in lowered for flag in ("-c", "-command", "/c", "-e", "--eval")):
+            return None
+        if "-file" in lowered:
+            position = lowered.index("-file") + 1
+            operands = operands[position : position + 1]
+        operands = [operand for operand in operands if not operand.startswith("-")]
+        if not operands:
+            return []
+        executed = operands[0]
+    if not _SCRIPT_PATH.fullmatch(executed):
+        return []
     home = str(Path.home())
-    resolved = []
-    for token in _SCRIPT_PATH.findall(command.replace("\\", "/")):
-        for variable in ("${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR"):
-            token = token.replace(variable, str(project_root))
-        for variable in ("${HOME}", "$HOME"):
-            token = token.replace(variable, home)
-        if token.startswith("~/"):
-            token = home + token[1:]
-        if "$" in token:
-            return None  # a variable this owner cannot resolve: never decide by guess
-        path = Path(token) if os.path.isabs(token) else Path(project_root) / token
-        resolved.append(os.path.realpath(path))
-    return resolved
+    for variable in ("${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR"):
+        executed = executed.replace(variable, str(project_root))
+    for variable in ("${HOME}", "$HOME"):
+        executed = executed.replace(variable, home)
+    if executed.startswith("~/"):
+        executed = home + executed[1:]
+    if "$" in executed:
+        return None  # a variable this owner cannot resolve: never decide by guess
+    path = Path(executed) if os.path.isabs(executed) else Path(project_root) / executed
+    return [os.path.realpath(path)]
 
 
 def _sidecar_names_local(project_root: Path, target) -> bool:
