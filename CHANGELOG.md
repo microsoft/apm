@@ -12,14 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Highlights
 
 - Installs resolve a dependency's commit through `git ls-remote` when the commits API is rate-limited or failing, on every host, so the lockfile never holds a dependency without its commit. (#5566, #5591)
-- Hook configs shared by a home-rooted project and `-g` keep each scope's entries, `-g` writes through dotfiles links you own and `uninstall -g` removes through them only what it wrote, and the hook entries you wrote or edited are kept. (#5598, #5645, #5677, #5684)
+- Hook configs shared by a home-rooted project and `-g` keep each scope's entries, `-g` writes through dotfiles links you own and `uninstall -g` removes through them only what it wrote, and the hook entries you wrote or edited are kept. (#5598, #5645, #5677, #5684, #5720)
 - Git credentials stay on the host they were configured for, and a GitHub rate limit never sends one. (#5631, #5643)
 
 Before you upgrade, skim the upgrade notes: some commands now stop with a named fix instead of continuing.
 
 ### Upgrade notes
 
-- Use `-g` for dotfiles-managed hook configs: a home-rooted project refuses a linked hook config at install, uninstall and prune (exit 1), and `-g` refuses a link another user owns. (#5598)
+- Use `-g` for dotfiles-managed hook configs: a home-rooted project refuses a linked hook config at install, uninstall and prune (exit 1), and `-g` refuses a link another user owns; at project scope, uninstall and prune refuse a link below the deploy root by name before any change. (#5598, #5720)
 - Add new MCP or hook config paths to `unmanaged_files.exclude`, or use `warn`: `unmanaged_files: deny` counts the configs an install writes, except `.claude/settings.local.json`. (closes #5472, #5453, #5482)
 - Set `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` if you used `~/.copilot/AGENTS.md`: `apm compile -g` no longer writes it. (#5558)
 - On GHE.com, allow `https://api.<subdomain>.ghe.com` through your proxy or firewall: API requests go there instead of `/api/v3`. (#5581)
