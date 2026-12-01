@@ -1476,6 +1476,7 @@ def retire_unshipped_hooks(
     """
     from apm_cli.core.remediation import kept_note
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS, HookIntegrationResult
+    from apm_cli.integration.hook_merge_keeps import kept_script_claims
 
     empty = HookIntegrationResult(
         files_integrated=0, files_updated=0, files_skipped=0, target_paths=[]
@@ -1505,13 +1506,12 @@ def retire_unshipped_hooks(
     markers = {name, integrator._get_hook_source_marker(package_info, project_root, name)}
     shown = f"{target.root_dir}/{config.config_filename}"
     if not sum(owners[marker] for marker in markers):
-        # No record of this package (missing, unreadable, or recreated by a
-        # sibling): the one S4 path names what still runs its scripts.
+        # No record of this package: name what still runs its scripts (S4, R133).
         if diagnostics is not None:
             paths = (json_path, root, config, target)
             for line in _unrecorded_lines(paths, sidecar, name, markers, managed_files, unreadable):
                 diagnostics.warn(line, package=name)
-        return empty
+        return kept_script_claims(project_root, target, name, markers, managed_files)
     if project and json_path.is_symlink():
         # Merge refuses this link at project scope; cleanup fails the same way.
         raise linked_config_refusal(root, json_path)
@@ -1524,7 +1524,7 @@ def retire_unshipped_hooks(
     if not stats["failed_paths"]:
         restore_records(json_path.parent / "apm-hooks.json", retained)
     if diagnostics is None:
-        return empty
+        return kept_script_claims(project_root, target, name, markers, managed_files)
     if stats["failed_paths"]:
         diagnostics.warn(
             kept_note(
@@ -1538,7 +1538,7 @@ def retire_unshipped_hooks(
     elif edited:
         for line in _edited_notice(edited, name, shown):
             diagnostics.warn(line, package=name)
-    return empty
+    return kept_script_claims(project_root, target, name, markers, managed_files)  # R94d
 
 
 def unproven_hook_files(project_root: Path, lockfile: Any, keys: Any, targets: Any, kept=()):
@@ -1664,12 +1664,13 @@ def _unrecorded_lines(
     from apm_cli.core.invocation_memo import invocation_memo
 
     named = invocation_memo("hook-unrecorded-files")
-    if named is not None:
-        if shown in named:
-            return []  # One file-level line per config per command (R133).
-        named[shown] = True
+    if named is not None and shown in named:
+        return []  # One file-level line per config per command (R133).
     state = _record_state(json_path, sidecar, unreadable)
-    return _unrecorded_notice(kept, shown, target.root_dir, state)
+    lines = _unrecorded_notice(kept, shown, target.root_dir, state)
+    if named is not None:
+        named[shown] = (lines, kept)  # a later merge restates it to the end state (R151)
+    return lines
 
 
 def edited_entries_left_by_removal(
