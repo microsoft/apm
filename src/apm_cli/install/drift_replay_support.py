@@ -131,29 +131,30 @@ def _walk_files(base: Path, follow_user_dirs: bool):
     """Every non-directory entry below *base*, spelled under *base* (logical paths).
 
     A directory link is descended only with *follow_user_dirs* and only when
-    ``-g`` writes through it; each directory is entered once by identity, so a
-    link back to an ancestor ends the walk there instead of looping.
+    ``-g`` writes through it. A directory already on the current ancestor chain
+    is not entered again, so a link back to an ancestor ends that branch; a
+    sibling alias of the same directory is still walked under its own logical
+    path, so no recorded deployment path is dropped.
     """
-    seen: set[tuple[int, int]] = set()
-    stack = [base]
+    stack: list[tuple[Path, frozenset[tuple[int, int]]]] = [(base, frozenset())]
     while stack:
-        directory = stack.pop()
+        directory, ancestors = stack.pop()
         try:
             info = os.stat(directory)
-            if (info.st_dev, info.st_ino) in seen:
+            identity = (info.st_dev, info.st_ino)
+            if identity in ancestors:
                 continue
-            seen.add((info.st_dev, info.st_ino))
+            chain = ancestors | {identity}
             entries = sorted(os.scandir(directory), key=lambda entry: entry.name)
         except OSError:
             continue
         for entry in entries:
             path = directory / entry.name
             try:
-                if entry.is_dir(follow_symlinks=False):
-                    stack.append(path)
-                    continue
-                if entry.is_symlink() and follow_user_dirs and _permitted_user_dir(path):
-                    stack.append(path)
+                if entry.is_dir(follow_symlinks=False) or (
+                    entry.is_symlink() and follow_user_dirs and _permitted_user_dir(path)
+                ):
+                    stack.append((path, chain))
                     continue
             except OSError:
                 continue
