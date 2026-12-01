@@ -672,16 +672,44 @@ def hides_forbidden_body(error: object) -> bool:
     with :func:`apm_cli.deps.github_rate_limit.probe_listing` before any
     credential. An HTTP response's body was already read by
     :func:`classify_auth_outcome`, so it never needs the probe.
+
+    A REST error carrying its own status (a ``status_code`` of 403, no body)
+    is never a git failure: it keeps its authenticated REST retry (#5679).
     """
     error = _normalize_error(error)
     if error is None or _is_throttle_error(error) or _transport_kind(error) is not None:
         return False
     text, statuses, responses = _flatten_error(error)
-    if responses:
+    if responses or statuses or _says_throttled(text):
         return False
-    if _says_throttled(text):
-        return False
-    return 403 in statuses or _FORBIDDEN_STATUS_RE.search(_URL_RE.sub(" ", text)) is not None
+    return any(
+        _FORBIDDEN_STATUS_RE.search(_URL_RE.sub(" ", _git_failure_text(current))) is not None
+        for current in _cause_chain(error)
+        if _is_git_failure(current)
+    )
+
+
+def _git_failure_text(error: BaseException) -> str:
+    """The failed git child's own message and output (not its causes)."""
+    parts = [str(error)]
+    for name in ("stderr", "stdout"):
+        value = getattr(error, name, None)
+        if isinstance(value, bytes):
+            value = value.decode("utf-8", errors="replace")
+        if isinstance(value, str):
+            parts.append(value)
+    return " ".join(parts)
+
+
+def _is_git_failure(error: BaseException) -> bool:
+    """A failed git child: ``CalledProcessError`` or GitPython's ``GitCommandError``."""
+    import subprocess
+    import sys
+
+    git_error = getattr(sys.modules.get("git.exc"), "GitCommandError", None)
+    return isinstance(error, subprocess.CalledProcessError) or (
+        git_error is not None and isinstance(error, git_error)
+    )
 
 
 def reports_http_429(error: object) -> bool:

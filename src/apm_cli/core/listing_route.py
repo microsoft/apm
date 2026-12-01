@@ -49,9 +49,7 @@ class ListingThrottledError(GitHubThrottleError):
         if mirror is None:
             message = (
                 f"{path}: anonymous git access to {base.host} was refused (HTTP 403) and no "
-                "credential was sent. Set APM_GITHUB_AUTH_FIRST=1 to authenticate GitHub "
-                "requests up front (recommended for batch and CI runs), or retry after the "
-                "rate limit resets."
+                f"credential was sent. {_refused_listing_remedy(base.host)}"
             )
         else:  # the refusal came from the url.insteadOf mirror, not from the host
             message = (
@@ -60,6 +58,23 @@ class ListingThrottledError(GitHubThrottleError):
                 f"Check the mirror, or remove the rewrite."
             )
         self.args = (message,)
+
+
+def _refused_listing_remedy(host: str) -> str:
+    """The next step for *host*: APM_GITHUB_AUTH_FIRST changes github.com only."""
+    from apm_cli.core.host_providers import classify_host_provider
+    from apm_cli.core.token_manager import credential_sources_hint
+
+    provider = classify_host_provider(host)
+    if provider.kind == "github":
+        return (
+            "Set APM_GITHUB_AUTH_FIRST=1 to authenticate GitHub requests up front "
+            "(recommended for batch and CI runs), or retry after the rate limit resets."
+        )
+    return (
+        f"Provide a token for {host} ({credential_sources_hint(provider.credential_purpose)}) "
+        "if the repository needs access, or retry after the rate limit resets."
+    )
 
 
 class MirrorChallengeError(RuntimeError):
