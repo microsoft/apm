@@ -2395,5 +2395,13 @@ def test_audit_ci_reports_a_malformed_bundle_hash_as_a_failed_check(
     named = [line for line in text.splitlines() if f"local_deployed_file_hashes[{_SKILL}]" in line]
     assert len(named) == 1, text
     assert "Move apm.lock.yaml aside" in named[0], named
-    assert "Traceback" not in text and not text.lstrip().startswith("Error:"), text
+    assert "Traceback" not in text, text
+    assert not [line for line in text.splitlines() if line.lstrip().startswith("Error:")], text
+
+    # The report renders: a failed lockfile-exists row, not an uncaught drift error.
+    report = world.apm(consumer, "audit", "--ci", "--no-policy", "-f", "json", expect=1)
+    rows = {check["name"]: check for check in json.loads(report.stdout)["checks"]}
+    assert rows["lockfile-exists"]["passed"] is False, rows
+    assert f"local_deployed_file_hashes[{_SKILL}]" in rows["lockfile-exists"]["message"], rows
+    assert "Error:" not in report.stderr, report.stderr
     assert tree_bytes(consumer) == before
