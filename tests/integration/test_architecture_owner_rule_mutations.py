@@ -2901,6 +2901,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Integration deploys before the commit gate checks the install.",
     ),
     MutationCase(
+        guard_id="install-deployment-install-commit-order",
+        rule_id="install-deployment-install-commit-order",
+        path="src/apm_cli/install/pipeline.py",
+        old="@transactional_pipeline\ndef run_install_pipeline(",
+        new="def run_install_pipeline(",
+        intent="The install pipeline loses its rollback wrapper (#5645).",
+    ),
+    MutationCase(
         guard_id="install-deployment-install-entry-routing",
         rule_id="install-deployment-install-entry-routing",
         path="src/apm_cli/commands/install.py",

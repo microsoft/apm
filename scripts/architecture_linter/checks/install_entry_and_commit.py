@@ -13,7 +13,8 @@ from a closed list of sites; the frozen pre-deploy check runs before the
 pipeline; ``install --mcp`` judges policy through the commit gate;
 ``InstallTransaction`` has one definition. Only the transaction journals the
 deploy writes (#4282): it starts before the integrate phase, is released only
-after the install-time audit, and is restored by its rollback. Every rollback
+after the install-time audit, and is restored by its rollback, which wraps
+``run_install_pipeline`` (``@transactional_pipeline``, #5645). Every rollback
 also removes the target roots the attempt created and left empty (#4159).
 """
 
@@ -270,6 +271,15 @@ def check_install_commit_order(provider: FactsProvider) -> tuple[Violation, ...]
     if failures:
         return tuple(failures)
     found: list[Violation] = []
+    # Every install, update and lock rolls back on an exceptional exit (I7, #5645).
+    if "@transactional_pipeline\ndef run_install_pipeline(" not in "\n".join(
+        _lines(loaded[_PIPELINE])
+    ):
+        found.append(
+            _summary(
+                rule_id, _PIPELINE, "run_install_pipeline must be decorated @transactional_pipeline"
+            )
+        )
     if not _ordered(loaded[_INTEGRATE], "check_before_deploy(ctx", "run_integration_template("):
         found.append(
             _summary(rule_id, _INTEGRATE, "check_before_deploy must run before any deploy")
