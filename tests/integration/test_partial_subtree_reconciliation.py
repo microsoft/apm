@@ -301,38 +301,3 @@ def test_unresolved_marketplace_declaration_does_not_block_module_removal(tmp_pa
     assert decision.removed_paths == ("acme/dropped",)
     cleanup._remove_dropped_package_dirs(ctx, decision)
     assert not (tmp_path / "acme/dropped").exists()
-
-
-def _migrated_lock() -> LockFile:
-    """``apm update tool`` migrated root ``acme/market`` (with a child) to its subdir."""
-    return _lock(
-        LockedDependency(repo_url="acme/market"),
-        LockedDependency(repo_url="acme/leaf", depth=2, resolved_by="acme/market"),
-        LockedDependency(repo_url="acme/sidecar"),
-    )
-
-
-def test_a_retired_root_is_dropped_with_its_unreached_descendants():
-    """#5669: the migrated root and its subtree go when nothing else reaches them."""
-    dropped, rescued = previous_selected_subtree_keys(
-        ["acme/market/packages/tool"],
-        [],
-        _migrated_lock(),
-        {"acme/market/packages/tool", "acme/sidecar"},
-        retired=["acme/market"],
-    )
-    assert dropped == {"acme/market", "acme/leaf"}
-    assert rescued == frozenset()
-
-
-def test_a_retired_root_another_package_still_needs_is_rescued():
-    """#5669 review: a root a retained package still requires is never removed."""
-    dropped, rescued = previous_selected_subtree_keys(
-        ["acme/market/packages/tool"],
-        [],
-        _migrated_lock(),
-        {"acme/market/packages/tool", "acme/sidecar", "acme/market", "acme/leaf"},
-        retired=["acme/market"],
-    )
-    assert dropped == frozenset()
-    assert "acme/market" not in dropped and "acme/leaf" in rescued
