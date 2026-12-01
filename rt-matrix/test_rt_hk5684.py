@@ -266,13 +266,112 @@ def test_HK84_N2_empty_home_lock_edited_uninstall(tmp_path, target, lock):
         home_lock.write_text(yaml.safe_dump(hdr, sort_keys=False))
     files = [cfg, side, w.mroot / "apm.yml", w.mroot / "apm.lock.yaml", home_lock]
     before = {str(p): read_bytes(p) for p in files}
+    scripts = {str(q): q.read_bytes() for q in w.home.rglob("pkga.py")
+               if "hooks/pkga" in q.as_posix() and "apm_modules" not in q.parts}
+    assert scripts, "setup: p's deployed script not found"
+
+    def lock_rows():
+        t = (read_bytes(w.mroot / "apm.lock.yaml") or b"").decode("utf-8", "replace")
+        return [ln.strip() for ln in t.splitlines() if "pkga.py" in ln]
+
+    rows_before = lock_rows()
+    assert rows_before, "setup: the -g lock lists no pkga.py row"
     r = w.uninstall()
     after = {str(p): read_bytes(p) for p in files}
     changed = [Path(k).name for k in before if before[k] != after[k]]
     named = [ln.strip()[:240] for ln in r.text.splitlines() if "[!]" in ln and "Cannot remove a hook entry" in ln]
+    script_same = all(Path(k).is_file() and Path(k).read_bytes() == v for k, v in scripts.items())
+    rows_after = lock_rows()
     evidence(f"5684/N2/{target}/{lock}", P, "gate", rc=r.rc, named=named[:3], changed=changed,
+             script_exists=[Path(k).is_file() for k in scripts], script_same=script_same,
+             lock_rows_before=rows_before[:3], lock_rows_after=rows_after[:3],
              home_lock=(read_bytes(home_lock) or b"").decode()[:300], warns=r.warns()[:4])
     assert not r.hang and "Traceback" not in r.text, r.tail()
+    assert script_same, f"N2/I1: p's script was deleted or changed while its edited entry stays\n" + r.tail()
+    assert rows_after, f"N2/A11: the -g lock no longer lists p's script row\n" + r.tail()
     assert r.rc == 1 and "refused before any change" in r.text, f"N2: uninstall -g over an edited entry must refuse (rc {r.rc})\n" + r.tail()
     assert len(named) == 1, f"N2: the edited entry must be named once: {named}\n" + r.tail()
     assert not changed, f"N2: the refusal changed {changed}\n" + r.tail()
+
+
+def _edit_p(cfg):
+    doc = json.loads(cfg.read_text())
+
+    def walk(node):
+        if isinstance(node, dict):
+            if isinstance(node.get("command"), str) and "pkga.py" in node["command"]:
+                node["command"] += " --strict"
+                return True
+            return any(walk(v) for v in node.values())
+        return isinstance(node, list) and any(walk(v) for v in node)
+
+    assert walk(doc), "setup: no APM entry to edit"
+    cfg.write_text(json.dumps(doc, indent=2) + "\n")
+
+
+@pytest.mark.parametrize("other", ["empty", "deploys"])
+@pytest.mark.parametrize("scope", ["user", "home_root"])
+@pytest.mark.parametrize("target", ["claude", "cursor"])
+def test_HK84_N2real_flow_lock(tmp_path, target, scope, other):
+    """#5719: the other scope's lock is made BY FLOW (install q there; `empty` then uninstalls q, keeping whatever
+    targets/header the CLI writes). empty: uninstalling p over its EDITED entry refuses (rc 1, named once, no S27
+    line, bytes identical, script + lock rows kept). deploys (R143a positive): q really deploys this config, so the
+    edited entry is kept and named once, rc 0, q's entry intact."""
+    from test_rt_hk5645 import _mkpkg
+
+    w = World(tmp_path, scope, targets=(target,))
+    o_root = w.home if scope == "user" else w.iso.config_root
+    o_flag = [] if scope == "user" else ["-g"]
+    q = _mkpkg(w.iso.root, "pkgq", ["python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pkgq.py"])
+    w.manifest(deps=[str(q)], root=o_root)
+    rq = w.apm("install", "--no-policy", *o_flag, cwd=w.home)
+    rqu = w.apm("uninstall", str(q), *o_flag, cwd=w.home) if other == "empty" else None
+    o_lock = o_root / "apm.lock.yaml"
+    o_text = (read_bytes(o_lock) or b"").decode("utf-8", "replace")
+    w.hooked()
+    w.manifest()
+    r0 = w.install()
+    cfg, side = w.cfg(target), w.sidecar(target)
+    setup = dict(rq=rq.rc, rqu=rqu.rc if rqu else None, r0=r0.rc, o_lock_exists=o_lock.is_file(), o_lock=o_text[:900],
+                 q_in_cfg=_count(cfg, "pkgq.py"))
+    if rq.rc or (rqu and rqu.rc) or r0.rc or _count(cfg, "pkga.py") != 1 or not o_lock.is_file():
+        evidence(f"5684/N2real/{target}/{scope}/{other}", P, "gate", **setup, tail=(rq.text + (rqu.text if rqu else "") + r0.text)[-1500:])
+        pytest.fail(f"setup: {setup}")
+    if other == "deploys" and not setup["q_in_cfg"]:
+        evidence(f"5684/N2real/{target}/{scope}/{other}", P, "gate", **setup)
+        pytest.fail(f"setup: q deployed nothing into {cfg.name}")
+    _edit_p(cfg)
+    files = [cfg, side, w.mroot / "apm.yml", w.mroot / "apm.lock.yaml", o_lock, o_root / "apm.yml"]
+    before = {str(p): read_bytes(p) for p in files}
+    scripts = {str(s): s.read_bytes() for s in w.base.rglob("pkga.py")
+               if "hooks/pkga" in s.as_posix() and "apm_modules" not in s.parts}
+
+    def lock_rows():
+        t = (read_bytes(w.mroot / "apm.lock.yaml") or b"").decode("utf-8", "replace")
+        return [ln.strip() for ln in t.splitlines() if "pkga.py" in ln]
+
+    rows_before = lock_rows()
+    r = w.uninstall()
+    after = {str(p): read_bytes(p) for p in files}
+    changed = [str(Path(k).relative_to(w.iso.root)) for k in before if before[k] != after[k]]
+    refusal = [ln.strip()[:240] for ln in r.text.splitlines() if "[!]" in ln and "Cannot remove a hook entry" in ln]
+    s27 = [ln.strip()[:240] for ln in r.text.splitlines() if "no ownership record claims it" in ln]
+    edited_named = [ln.strip()[:240] for ln in r.text.splitlines() if ("[!]" in ln or "[i]" in ln) and "pkga.py --strict" in ln]
+    script_same = bool(scripts) and all(Path(k).is_file() and Path(k).read_bytes() == v for k, v in scripts.items())
+    rows_after = lock_rows()
+    evidence(f"5684/N2real/{target}/{scope}/{other}", P, "gate", **setup, rc=r.rc, refusal=refusal[:2], s27=s27[:2],
+             edited_named=edited_named[:3], changed=changed, script_same=script_same, rows_before=len(rows_before),
+             rows_after=len(rows_after), edited_left=_count(cfg, "--strict"), q_left=_count(cfg, "pkgq.py"),
+             warns=r.warns()[:4])
+    assert not r.hang and "Traceback" not in r.text, r.tail()
+    assert not s27, f"S27 'no ownership record' line fired: {s27}\n" + r.tail()
+    assert script_same, "p's script was deleted or changed while its edited entry stays\n" + r.tail()
+    if other == "empty":
+        assert r.rc == 1 and "refused before any change" in r.text, f"empty other-scope lock: must refuse (rc {r.rc})\n" + r.tail()
+        assert len(refusal) == 1, f"the edited entry must be named once: {refusal}\n" + r.tail()
+        assert not changed, f"the refusal changed {changed}\n" + r.tail()
+        assert rows_after == rows_before, "the lock lost p's script rows\n" + r.tail()
+    else:
+        assert r.rc == 0, f"R143a: the other scope deploys this config, cleanup keeps the entry (rc {r.rc})\n" + r.tail()
+        assert _count(cfg, "--strict") == 1 and len(edited_named) == 1, f"R143a: kept + named once: {edited_named}\n" + r.tail()
+        assert _count(cfg, "pkgq.py") >= 1, "R143a: the other scope's own entry was removed\n" + r.tail()
