@@ -563,12 +563,13 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         path = self._user_claude_json_path() if self._is_user_scope() else self._project_mcp_path()
         if not path.is_file():
             return {"mcpServers": {}}
+        # BOM-aware like the merge parser, so a same-name user server is seen (#5596).
+        from ...core.conflict_detector import object_server_table
         from ...integration.user_config_reader import read_user_json_view
 
-        # BOM-aware like the merge parser, so a same-name user server is seen (#5596).
         data = read_user_json_view(path, None if self._is_user_scope() else self.project_root)
-        servers = data.get("mcpServers") if isinstance(data, dict) else None
-        return {"mcpServers": dict(servers) if isinstance(servers, dict) else {}}
+        # The view lists entries only: a non-object table holds none (one rule, #5653).
+        return {"mcpServers": object_server_table(data, "mcpServers") or {}}
 
     def update_config(
         self, config_updates, enabled=True, *, managed_fields: set[str] | None = None

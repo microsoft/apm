@@ -1231,12 +1231,20 @@ def test_the_profile_reader_refuses_a_non_singly_linked_config(project: Path, ki
     assert real.read_bytes() == before
 
 
-def test_the_detector_reads_a_non_object_server_table_as_no_servers(project: Path) -> None:
-    """#5653: the one rule both proofs share; a list never coerces into entries."""
+def test_the_detector_reads_a_non_object_server_table_as_no_servers(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5653: the one rule both proofs share; a list never coerces into entries.
+
+    User-scope Copilot reads its config raw, so the detector sees the list and
+    reports the table as not an object (None). The project-scope Claude view
+    lists entries only and already reads that table as holding none.
+    """
     from apm_cli.core.conflict_detector import MCPConflictDetector
     from apm_cli.factory import ClientFactory
 
-    client = ClientFactory.create_client("copilot", project_root=project, user_scope=False)
+    monkeypatch.setenv("COPILOT_HOME", str(project.parent / "copilot-home"))
+    client = ClientFactory.create_client("copilot", project_root=project, user_scope=True)
     config = Path(client.get_config_path())
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(json.dumps({"mcpServers": [[SERVER, ENTRY]]}) + "\n")
@@ -1244,6 +1252,9 @@ def test_the_detector_reads_a_non_object_server_table_as_no_servers(project: Pat
 
     assert detector.server_table() is None
     assert detector.get_existing_server_configs() == {}
+    view = ClientFactory.create_client("claude", project_root=project, user_scope=False)
+    _config(project).write_text(json.dumps({"mcpServers": [[SERVER, ENTRY]]}) + "\n")
+    assert MCPConflictDetector(view).server_table() == {}
 
 
 @pytest.mark.parametrize("runtime", ["copilot", "claude"])
