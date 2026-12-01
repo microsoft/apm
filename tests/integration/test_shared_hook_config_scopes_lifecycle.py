@@ -2295,30 +2295,41 @@ def test_an_edited_entry_is_refused_when_the_other_scope_deploys_elsewhere(
     assert tree_digest(home) == before, "uninstall changed state before refusing"
 
 
+@pytest.mark.parametrize("other_lock", ["absent", "empty"])
+@pytest.mark.parametrize("retiring", ["project", "user"])
 def test_an_edited_entry_is_refused_when_the_other_scope_has_no_lockfile(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, retiring: str, other_lock: str
 ) -> None:
-    """R143a (N2, AUD bar): a HOME project whose -g scope has NO lockfile shares nothing, so
-    an edited pkga entry in ~/.codex/hooks.json is refused before any change (rc 1, named
-    once), never kept as if an absent scope used the file."""
+    """R143a (N2, AUD bar): an other scope with NO lockfile, or an EMPTY one (a HOME project
+    whose last dependency was removed), deploys nothing into ~/.codex/hooks.json, so the
+    retiring scope's edited pkga entry is refused before any change (rc 1, named once),
+    never kept as if that scope used the file; at project scope and at -g."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     home, user_dir = world.isolated.home, world.isolated.config_root
     pkga = world.isolated.package_root / "pkga"
     _inline_package(pkga, "pkga", "echo pkga-marker")
+    user = retiring == "user"
+    own_dir, other_dir = (user_dir, home) if user else (home, user_dir)
     dump_yaml(
         {
-            "name": "home",
+            "name": retiring,
             "version": "1.0.0",
             "targets": ["codex"],
             "dependencies": {"apm": [str(pkga)]},
             "executables": {"allow": {str(pkga): {"hooks": True}}},
         },
-        home / "apm.yml",
+        own_dir / "apm.yml",
     )
     config = home / KNOWN_TARGETS["codex"].root_dir / _MERGE_HOOK_TARGETS["codex"].config_filename
     config.parent.mkdir(parents=True, exist_ok=True)
-    world.apm("install", cwd=home)
-    assert not (user_dir / "apm.lock.yaml").exists()
+    flags = ("-g",) if user else ()
+    world.apm("install", *flags, cwd=home)
+    other_lock_path = other_dir / "apm.lock.yaml"
+    if other_lock == "empty":
+        other_dir.mkdir(parents=True, exist_ok=True)
+        other_lock_path.write_text("lockfile_version: '1'\ndependencies: []\n", encoding="utf-8")
+    else:
+        assert not other_lock_path.exists()
     assert _runs(config, "pkga-marker")
     config.write_text(
         config.read_text(encoding="utf-8").replace("echo pkga-marker", "echo pkga-marker --mine"),
@@ -2326,7 +2337,7 @@ def test_an_edited_entry_is_refused_when_the_other_scope_has_no_lockfile(
     )
     before = tree_digest(home)
 
-    result = world.apm("uninstall", str(pkga), cwd=home, expect=None)
+    result = world.apm("uninstall", *flags, str(pkga), cwd=home, expect=None)
 
     flat = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 1, flat
