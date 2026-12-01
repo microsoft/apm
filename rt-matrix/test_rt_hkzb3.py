@@ -113,9 +113,24 @@ def test_ZB3_malformed_hand_edit(tmp_path, shape, scope, op):
     else:
         r = w.uninstall()
     named = _named(r, "settings.json")
-    lock = (read_bytes(w.lock()) or b"").decode("utf-8", "replace")
-    lock_paths = [ln.strip().lstrip("- ").strip() for ln in lock.splitlines() if "hooks/pkga/" in ln]
-    lock_vs_disk = {p: (w.base / p.split(": ")[-1]).exists() for p in lock_paths if not p.startswith(("value", "path"))}
+    import yaml
+    lock_doc = yaml.safe_load((read_bytes(w.lock()) or b"").decode("utf-8", "replace")) or {}
+    found = set()
+
+    def walk(o):
+        if isinstance(o, dict):
+            for k, v in o.items():
+                if isinstance(k, str) and "hooks/pkga/" in k:
+                    found.add(k)
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+        elif isinstance(o, str) and "hooks/pkga/" in o and not o.startswith("sha256:"):
+            found.add(o)
+    walk(lock_doc)
+    lock_paths = sorted(found)
+    lock_vs_disk = {p: (w.base / p).exists() or os.path.exists(p) for p in lock_paths}
     script = next(iter(w.base.rglob("pkga.py")), None)
     evidence(f"zb3/malformed/{shape}/{scope}/{op}", P, "gate", rc=r.rc, hang=r.hang, tb="Traceback" in r.text,
              named=named[:3], cfg_same=cfg.read_bytes() == cb, lock_paths=lock_paths[:4], lock_vs_disk=lock_vs_disk,
