@@ -691,12 +691,6 @@ class TestGitlabGitTransportIntegration:
 
         token = "glpat-path-token"
         dep_ref = _make_gitlab_dep("gitlab.com")
-        # Anonymous first (#5672): the anonymous attempt is challenged, then the
-        # token attempt runs; its prepared transport is the one inspected below.
-        challenged = GitFileTransportError(
-            "fatal: unable to access 'https://gitlab.com/group/repo.git/': "
-            "The requested URL returned error: 401"
-        )
         with (
             patch.dict(os.environ, {"GITLAB_APM_PAT": token}, clear=True),
             _CRED_FILL_PATCH,
@@ -704,7 +698,7 @@ class TestGitlabGitTransportIntegration:
             downloader = GitHubPackageDownloader()
             with patch(
                 "apm_cli.deps.download_strategies.GitSparseFileTransport",
-                return_value=_mock_git_transport(side_effect=[challenged, b"content"]),
+                return_value=_mock_git_transport(return_value=b"content"),
             ) as transport:
                 downloader._download_github_file(
                     dep_ref,

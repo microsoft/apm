@@ -44,7 +44,7 @@ import os
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -837,10 +837,8 @@ class TestDownloadGitlabFile:
             host._strategies._git_file_transport_factory = MagicMock(return_value=transport)
             try:
                 yield host
-                # Anonymous first (#5672): the anonymous attempt fails, the
-                # credential is resolved once and the token attempt runs.
-                assert transport.fetch_file.call_args_list == [call("apm.yml"), call("apm.yml")]
-                assert transport.close.call_count == 2
+                transport.fetch_file.assert_called_once_with("apm.yml")
+                transport.close.assert_called_once()
             finally:
                 host._strategies._git_file_transport_finalizer()
 
