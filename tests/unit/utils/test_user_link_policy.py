@@ -637,3 +637,32 @@ def test_a_g_link_verdict_is_about_the_exact_chain_it_judged(
         assert not [key for key in memo if key[0] == str(claude)]
     assert replaced
     assert _tree(dotfiles) == before
+
+
+def test_a_g_batch_never_opens_a_judged_link_whose_identity_cannot_be_read(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R-198u: under HOME a link the batch would follow is opened only with a readable
+    identity; when it cannot be read the delete is refused by name (fail closed)."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration import write_seam
+
+    monkeypatch.setenv("HOME", str(home))
+    claude = home / ".claude"
+    _skills(claude, "s1")
+    before = _tree(tmp_path / "dotfiles")
+    real_stat = os.stat
+    failed = []
+
+    def stat(path, *args, **kwargs):
+        if not failed and os.fspath(path) == str(claude) and not args and not kwargs:
+            failed.append(True)
+            raise PermissionError("identity unreadable")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    with invocation_scope(), following_user_links([claude]):
+        with write_seam.pinned_deletes(), pytest.raises(PathTraversalError, match="claude"):
+            write_seam.unlink(claude / "skills" / "s1" / "SKILL.md")
+    assert failed
+    assert _tree(tmp_path / "dotfiles") == before
