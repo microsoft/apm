@@ -157,5 +157,82 @@ def test_HKZ_z(tmp_path, sc, ed, op, tgt):
     after_files = _files(w.base / ".claude") | _files(w.base / ".github")
     rec.update(rc1=r1.rc, ran0=ran0, rc=r.rc, after=[c for c in _cmds(w, tgt) if "x.sh" in c], ran="ZMARK" in ran,
                new=sorted(after_files - before)[:6], gone=sorted(before - after_files)[:6], disabled=_disabled(w),
-               moved=sum("Moved hook config" in ln for ln in r.text.splitlines()), o=r.text[-600:])
+               moved=sum("Moved hook " in ln for ln in r.text.splitlines()),
+               mlines=[ln.strip()[:240] for ln in r.text.splitlines() if "Moved hook " in ln][:3], o=r.text[-4000:])
+    _z(rec)
+
+
+def _path_of(w, cmd):
+    c = cmd.strip().strip('"').replace("${CLAUDE_PROJECT_DIR}", str(w.base)).replace("$HOME", str(w.home))
+    return __import__("pathlib").Path(c.split('"')[0].split()[0])
+
+
+@pytest.mark.parametrize("kind", ["user_entry", "lookalike", "link_script"])
+@pytest.mark.parametrize("sc", ["project", "user"])
+@pytest.mark.parametrize("op", ["x", "i", "u", "p"])
+def test_HKZ_probe(tmp_path, kind, sc, op):
+    if op == "p" and sc == "user":
+        pytest.skip("N/A")
+    w = World(tmp_path, sc, targets=("claude",))
+    b, key = _bundle(w)
+    rec = {"probe": kind, "op": op, "sc": sc, "bundle": bool(b)}
+    if not b:
+        _z(rec)
+        pytest.skip("N/A: no bundle")
+    _manifest(w, {key: {"hooks": True}})
+    r1 = w.install(str(b))
+    dep = [c for c in _cmds(w) if "x.sh" in c]
+    rec["dep"] = dep
+    if not dep:
+        _z(rec)
+        pytest.skip("N/A: not deployed")
+    script = _path_of(w, dep[0])
+    cfg = w.cfg()
+    doc = json.loads(cfg.read_text())
+    doc["myKey"] = {"keep": True}
+    other = {"matcher": "", "hooks": [{"type": "command", "command": "echo MINE"}]}
+    doc["hooks"].setdefault("UserPromptSubmit", []).append(other)
+    watch = {}
+    if kind == "user_entry":
+        doc["hooks"].setdefault("PostToolUse", []).append(
+            {"matcher": "Edit", "hooks": [{"type": "command", "command": dep[0] + " --mine"}]})
+    elif kind == "lookalike":
+        look = w.base / ".claude/hooks/zprod-user/scripts/x.sh"
+        look.parent.mkdir(parents=True, exist_ok=True)
+        look.write_text("#!/bin/sh\necho USERLOOK\n")
+        look.chmod(0o755)
+        watch[str(look)] = look.read_bytes()
+        doc["hooks"].setdefault("PostToolUse", []).append(
+            {"matcher": "Edit", "hooks": [{"type": "command", "command": str(look)}]})
+    else:
+        tgt = w.dot / "x.sh"
+        tgt.write_bytes(script.read_bytes())
+        tgt.chmod(0o755)
+        watch[str(tgt)] = tgt.read_bytes()
+        script.unlink()
+        script.symlink_to(tgt)
+    cfg.write_text(json.dumps(doc, indent=2))
+    pre_other = json.dumps(other, sort_keys=True)
+    ran0 = "ZMARK" in _run_all(w)
+    _manifest(w, {})
+    r = w.install(str(b)) if op == "x" else (w.install() if op == "i" else
+                                             (w.apm("update", *w.flag) if op == "u" else w.apm("prune")))
+    ran = _run_all(w)
+    try:
+        now = json.loads(cfg.read_text())
+    except ValueError:
+        now = {}
+    flat = json.dumps(now, sort_keys=True)
+    dis_text = ""
+    for root in (w.base / ".apm/disabled-hooks", w.mroot / "disabled-hooks", w.home / ".apm/disabled-hooks"):
+        if root.is_dir():
+            dis_text += "".join(p.read_text(errors="replace") for p in root.rglob("*") if p.is_file())
+    rec.update(rc1=r1.rc, ran0=ran0, rc=r.rc, ran="ZMARK" in ran, mykey=now.get("myKey") == {"keep": True},
+               other_kept=pre_other in flat, user_entry_active=(dep[0] + " --mine") in flat,
+               user_entry_aside=(" --mine") in dis_text, watch_ok={k: (read_bytes(__import__("pathlib").Path(k)) == v)
+                                                                   for k, v in watch.items()},
+               script_link=script.is_symlink(), lookalike_active=("zprod-user" in flat),
+               moved=sum("Moved hook " in ln for ln in r.text.splitlines()),
+               mlines=[ln.strip()[:240] for ln in r.text.splitlines() if "Moved hook " in ln][:4],
+               warns=r.warns()[:4], o=r.text[-3000:])
     _z(rec)
