@@ -8,6 +8,7 @@ governed roots, and telling a gate-retired hook owner from a local edit (RA-028)
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from shutil import rmtree
 
@@ -84,13 +85,13 @@ def _make_integrators():
 
 
 def _walk_managed(
-    root: Path, governed_roots: set[str], *, user_scope: bool = False
+    root: Path, governed_roots: set[str], *, linked_configs: frozenset[str] = frozenset()
 ) -> dict[str, Path]:
     """Return a mapping of project-relative posix paths to absolute paths.
 
-    At user scope a file that is a link ``-g`` writes through (a dotfiles
-    ``~/.claude/settings.json``) is read through it, as install wrote it
-    (#5662 review); every other link, and every link at project scope, is skipped.
+    A merged hook config in *linked_configs* (absolute paths, a ``-g`` audit's own
+    ``<root>/<config>`` files) that is a link ``-g`` writes through is read through
+    it, as install wrote it (#5662 review); every other link is skipped.
     """
     out: dict[str, Path] = {}
     if not root.exists():
@@ -99,7 +100,7 @@ def _walk_managed(
     def managed(path: Path) -> bool:
         if not path.is_symlink():
             return path.is_file()
-        return user_scope and _permitted_user_link(path)
+        return os.path.abspath(path) in linked_configs and _permitted_user_link(path)
 
     for top in governed_roots:
         base = root / top
@@ -120,17 +121,25 @@ def _walk_managed(
     return out
 
 
-def _permitted_user_link(path: Path) -> bool:
-    """Whether a ``-g`` command writes through the file link *path* (read-only check).
+def merged_config_paths(root: Path, targets) -> frozenset[str]:
+    """Each target's merged hook config under *root*, the only links ``-g`` writes through.
 
-    Only a merged hook config is written through; every other deployed file that is
-    a link is refused by the integrators, so the audit reports it as drift (I6).
+    Every other deployed file that is a link is refused by the integrators, so the
+    audit reports it as drift (I6), even one named like a config deeper in a root.
     """
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+
+    return frozenset(
+        os.path.abspath(root / target.root_dir / _MERGE_HOOK_TARGETS[target.name].config_filename)
+        for target in targets or ()
+        if getattr(target, "name", None) in _MERGE_HOOK_TARGETS
+    )
+
+
+def _permitted_user_link(path: Path) -> bool:
+    """Whether a ``-g`` command writes through the file link *path* (read-only check)."""
     from apm_cli.utils.path_security import owned_link_target
 
-    if path.name not in {config.config_filename for config in _MERGE_HOOK_TARGETS.values()}:
-        return False
     target = owned_link_target(path)
     return target is not None and target.is_file()
 
