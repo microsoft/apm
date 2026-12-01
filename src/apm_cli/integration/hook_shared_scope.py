@@ -1054,9 +1054,12 @@ def edited_owned_entry_pointers(config_path: Path, event_container_key: str) -> 
 
     The sidecar still records the entry APM wrote; the user's edit makes the
     config entry stop matching it, so the owner (``apm_owned_hook_entry_pointers``)
-    no longer marks it. The unmarked entry under that row's event with the same
-    matcher is that edited, APM-owned entry, never an untracked one.
+    no longer marks it. An unmarked entry under that row's event with the same
+    matcher is that edited, APM-owned entry only when it still runs a path the
+    row ran (provenance). A row whose entry was deleted claims no other entry:
+    a user's own entry that merely shares the event and matcher stays untracked.
     """
+    from apm_cli.install.hook_script_refs import executed_paths
     from apm_cli.integration.hook_ownership import apm_owned_hook_entry_pointers, read_hook_object
 
     marked = apm_owned_hook_entry_pointers(config_path, event_container_key)
@@ -1079,13 +1082,37 @@ def edited_owned_entry_pointers(config_path: Path, event_container_key: str) -> 
         unmatched = max(
             0, len([r for r in rows if isinstance(r, dict)]) - (len(native) - len(spare))
         )
-        matchers = [r.get("matcher") for r in rows if isinstance(r, dict)]
+        unclaimed = [r for r in rows if isinstance(r, dict)]
         for i in spare:
             item = native[i]
-            if unmatched and isinstance(item, dict) and item.get("matcher") in matchers:
+            if not unmatched or not isinstance(item, dict):
+                continue
+            ran = _executed_paths_of(event, item, executed_paths)
+            row = next(
+                (
+                    r
+                    for r in unclaimed
+                    if r.get("matcher") == item.get("matcher")
+                    and ran & _executed_paths_of(event, r, executed_paths)
+                ),
+                None,
+            )
+            if row is not None:
                 edited.add(f"{at}{i}")
+                unclaimed.remove(row)
                 unmatched -= 1
     return frozenset(edited)
+
+
+def _executed_paths_of(event: str, entry: dict, executed_paths) -> frozenset[str]:
+    """Every path any command of a merged *entry* executes."""
+    from apm_cli.install.hook_script_refs import hook_commands
+
+    return frozenset(
+        path
+        for command in hook_commands({"hooks": {event: [entry]}})
+        for path in executed_paths(command)
+    )
 
 
 def retire_user_scope_root_local(project_root: Path, targets, dependency_claimed=frozenset()):
