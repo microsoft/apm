@@ -627,11 +627,11 @@ def test_prune_of_an_orphan_with_a_corrupt_sidecar_keeps_it_and_names_it_once(
 _AUDITS = {False: ("audit", "--ci", "--no-policy"), True: ("audit", "--ci", "--no-policy", "-g")}
 
 
-def _edit_entries(shared: SharedWorld, name: str) -> None:
-    """Hand-edit *name*'s entries in the shared config, as a user would."""
+def _edit_entries(shared: SharedWorld, needle: str) -> None:
+    """Hand-edit the shared config's entries that mention *needle*, as a user would."""
     config = json.loads(shared.config.read_text(encoding="utf-8"))
     for entry in config["hooks"]["PreToolUse"]:
-        if f"{name}.sh" in json.dumps(entry):
+        if needle in json.dumps(entry):
             for hook in entry["hooks"]:
                 hook["command"] += " --edited"
     shared.config.write_text(json.dumps(config, indent=2), encoding="utf-8")
@@ -663,7 +663,7 @@ def test_an_edit_to_one_scopes_entry_fails_only_that_scopes_audit(
     shared = SharedWorld(tmp_path, apm_binary_path)
     shared.install(order)
     user = edited == "user"
-    _edit_entries(shared, "pkgb" if user else "pkga")
+    _edit_entries(shared, "pkgb.sh" if user else "pkga.sh")
 
     own = shared.apm(*_AUDITS[user], expect=None)
     other = shared.apm(*_AUDITS[not user], expect=None)
@@ -687,3 +687,29 @@ def test_a_scope_without_hooks_passes_audit_beside_the_other_scopes_entries(
 
     result = shared.apm(*_AUDITS[user], expect=None)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("order", _ORDERS)
+def test_an_edit_to_an_entry_both_scopes_claim_fails_both_audits(
+    tmp_path: Path, apm_binary_path: Path, order: str
+) -> None:
+    """R141: one package in both scopes with an identical inline render is in both audits;
+    both pass unedited, and an edit to it fails both (no weaker than v0.39.2)."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    pkgc = shared.world.isolated.package_root / "pkgc"
+    _inline_package(pkgc, "pkgc", "echo pkgc-inline")
+    shared._manifest(shared.home, "home", pkgc)
+    shared._manifest(shared.user_dir, "user", pkgc)
+    shared.install(order)
+    rows = _rows(shared.config, "pkgc-inline", config=True)
+    assert rows and all("CLAUDE_PROJECT_DIR" not in json.dumps(row) for row in rows)
+    for user in (False, True):
+        clean = shared.apm(*_AUDITS[user], expect=None)
+        assert clean.returncode == 0, clean.stdout + clean.stderr
+
+    _edit_entries(shared, "pkgc-inline")
+
+    for user in (False, True):
+        result = shared.apm(*_AUDITS[user], expect=None)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "settings.json" in result.stdout + result.stderr

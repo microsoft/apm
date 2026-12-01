@@ -314,7 +314,9 @@ def own_scope_hook_projection(projection: bytes, targets, rel: str, config_path:
     Audit compares one scope's rendering against a merged config two scopes
     share; the other scope's entries are judged by the same owner uninstall
     and prune keep them by (:meth:`SharedScopeOwner.keeps`), so each scope's
-    audit judges only its own entries.
+    audit judges only its own entries. An entry both scopes claim (one package,
+    one scope-neutral rendering) stays in both audits, so an edit fails both;
+    identical copies of it compare as one.
     """
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
     from apm_cli.integration.hook_ownership import target_user_scope
@@ -335,13 +337,24 @@ def own_scope_hook_projection(projection: bytes, targets, rel: str, config_path:
     if not owner.markers:
         return projection
     entries = json.loads(projection)
-    kept = {
-        event: [entry for entry in rows if not owner.keeps(entry)]
-        for event, rows in entries.items()
-    }
+    kept: dict[str, list] = {}
+    for event, rows in entries.items():
+        for entry in rows:
+            if not _other_scope_only(owner, entry) and entry not in kept.setdefault(event, []):
+                kept[event].append(entry)
     return json.dumps(
         {event: rows for event, rows in kept.items() if rows}, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")
+
+
+def _other_scope_only(owner: SharedScopeOwner, entry: object) -> bool:
+    """Whether *entry* is proven the other scope's and this scope does not claim it (#5658)."""
+    if not owner.keeps(entry):
+        return False
+    claimed = owner.retiring_markers
+    if claimed is None or entry.get("_apm_source") not in claimed:
+        return True
+    return entry_scope_form(entry, owner.root_dir) is not None
 
 
 def retirement_keep(target, json_path: Path, markers: frozenset[str]):
