@@ -284,7 +284,7 @@ def test_CP6_scalar_with_port(tmp_path, decl):
     if decl in ("scalar",):
         (project / "apm.yml").write_text("".join(new))
     before = _files(project)
-    _set_entry(world, repository, {"source": "url", "url": ported + ".git", "subdir": SUBDIR})
+    _set_entry(world, repository, {"source": "url", "url": ported + ".git", "path": SUBDIR})
     res = world.apm(project, "update", "--yes", expect=None)
     after = _files(project)
     out = _text(res)
