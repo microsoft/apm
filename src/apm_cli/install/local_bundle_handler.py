@@ -523,23 +523,15 @@ def _refuse_corrupt_bundle_hashes(global_: bool, logger) -> None:
     """A recorded bundle hash that is not one digest is a corrupt lock: refuse first (R140).
 
     An absent hash (an older lock) is no corruption; the claim is just unprovable.
+    The named line is the one :meth:`LockFile.read` raises for every reader.
     """
-    from ..core.deployment_ledger import DeploymentLedgerCodec
-    from ..core.deployment_state import MalformedBundleHashError
-    from ..core.remediation import LOCKFILE_UNREADABLE
-    from ..deps.lockfile import LockFile, get_lockfile_path
+    from ..deps.lockfile import CorruptBundleHashError, LockFile, get_lockfile_path
     from .errors import InstallFailureAlreadyRendered
 
     try:
-        lockfile = LockFile.read(get_lockfile_path(_bundle_lock_root(global_)))
-        if lockfile is not None:
-            DeploymentLedgerCodec.local_bundle_paths(lockfile)
-    except MalformedBundleHashError as exc:
-        remedy = LOCKFILE_UNREADABLE.bind(lockfile="apm.lock.yaml").sentence()
-        logger.error(
-            f"apm.lock.yaml local_deployed_file_hashes[{exc.path}] is not a sha256:<hex> "
-            f"digest; no changes were made. {remedy}"
-        )
+        LockFile.read(get_lockfile_path(_bundle_lock_root(global_)))
+    except CorruptBundleHashError as exc:
+        logger.error(str(exc))
         raise InstallFailureAlreadyRendered("corrupt local bundle hash") from None
 
 

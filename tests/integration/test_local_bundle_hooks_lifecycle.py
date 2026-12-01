@@ -2273,3 +2273,73 @@ def test_bundle_install_refuses_a_malformed_recorded_hash_before_any_change(
     assert "Move apm.lock.yaml aside" in named[0], named
     assert "Kept " not in text, text
     assert tree_bytes(consumer) == before
+
+
+def test_bundle_reinstall_keeps_an_edited_file_whose_hash_is_absent(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R140 (i) data safety: an absent hash never licenses overwriting the user's edit.
+
+    The claim is unprovable, so the edited bytes are kept, the install exits 0
+    and the claim stays recorded. (#5604 pins the single Kept line.)
+    """
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _producer, bundle, key = _packed_bundle(world, tmp_path)
+    consumer = _approved_consumer(world, "edited-unrecorded-consumer", key)
+    world.apm(consumer, "install", str(bundle))
+    skill = consumer / _SKILL
+    edited = skill.read_bytes() + b"\nMy own note.\n"
+    skill.write_bytes(edited)
+    _set_bundle_hash(consumer, _SKILL, None)
+
+    result = world.apm(consumer, "install", str(bundle))
+
+    text = output(result)
+    assert "canonical sha256" not in text, text
+    assert skill.read_bytes() == edited, "the user's edit was overwritten"
+    assert _SKILL in world.lock(consumer)["local_deployed_files"]
+
+
+def test_every_lock_reader_names_a_malformed_bundle_hash_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R140 (ii): a non-bundle reader (apm audit) refuses with the same named line."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _producer, bundle, key = _packed_bundle(world, tmp_path)
+    consumer = _approved_consumer(world, "audit-malformed-consumer", key)
+    world.apm(consumer, "install", str(bundle))
+    _set_bundle_hash(consumer, _SKILL, "sha256:not-a-digest")
+    before = tree_bytes(consumer)
+
+    result = world.apm(consumer, "audit", "--no-policy", expect=1)
+
+    text = output(result)
+    named = [line for line in text.splitlines() if f"local_deployed_file_hashes[{_SKILL}]" in line]
+    assert len(named) == 1, text
+    assert "Move apm.lock.yaml aside" in named[0], named
+    assert "Traceback" not in text and "MalformedBundleHashError" not in text, text
+    assert tree_bytes(consumer) == before
+
+
+def test_bundle_reinstall_over_a_v0_39_2_lock_without_hash_keys(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R140 (i): a lock written as v0.39.2 could, with no bundle hash keys, takes path (i)."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _producer, bundle, key = _packed_bundle(world, tmp_path)
+    consumer = _approved_consumer(world, "v0392-lock-consumer", key)
+    world.apm(consumer, "install", str(bundle))
+    lock_path = consumer / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
+    claims = list(lock["local_deployed_files"])
+    lock.pop("local_deployed_file_hashes", None)
+    for row in lock.get("deployments") or []:
+        row.pop("content_hash", None)
+    lock["apm_version"] = "0.39.2"
+    dump_yaml(lock, lock_path)
+
+    result = world.apm(consumer, "install", str(bundle))
+
+    text = output(result)
+    assert "canonical sha256" not in text and "local_deployed_file_hashes" not in text, text
+    assert set(claims) <= set(world.lock(consumer)["local_deployed_files"])
