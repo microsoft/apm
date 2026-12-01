@@ -273,9 +273,12 @@ class FaultLayer:
             scripted = None
             if self.mirror:
                 scripted = mirror_response(self.mirror, self.resp, request)
+            # mirror-throttle faults only the mirror: the logical host answers, so
+            # the command reaches its git listing through the insteadOf rewrite.
             if (
                 scripted is None
                 and own
+                and self.mirror != "mirror-throttle"
                 and (self.resp == "3xx-cross-origin" or in_channel(self.channel, request))
             ):
                 scripted = fault_response(self.resp, request)
