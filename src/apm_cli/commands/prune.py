@@ -83,6 +83,26 @@ def _orphan_decision(
     )
 
 
+def _retire_on_dropped_targets(hook_stats: dict, apm_package, project_root: Path, logger) -> dict:
+    """Retire the pruned packages' proven entries on targets dropped from targets: (R149).
+
+    An unproven entry left there is named once (R161a).
+    """
+    from ..core.invocation_memo import invocation_memo
+    from ..integration._hook_dropped_targets import retire_removed_on_dropped_targets
+    from ..integration.targets import resolve_targets
+
+    explicit = list(apm_package.canonical_targets) or None
+    targets = resolve_targets(project_root, user_scope=False, explicit_target=explicit)
+    markers = frozenset(invocation_memo("hook_retiring_markers") or ())
+    hook_stats = retire_removed_on_dropped_targets(
+        hook_stats, project_root, None, targets, user_scope=False, markers=markers
+    )
+    for line in hook_stats.get("kept_notices", []):
+        logger.warning(line)
+    return hook_stats
+
+
 def _kept_hook_files(hook_stats: dict, project_root: Path, hook_errors: int) -> str:
     """One kept line naming each hook config or sidecar prune could not reconcile (R133)."""
     from ..core.remediation import kept_file_message
@@ -650,6 +670,9 @@ def prune(ctx, dry_run):
 
                 hook_stats = HookIntegrator().reconcile_after_removal(
                     apm_package, project_root, lockfile=lockfile
+                )
+                hook_stats = _retire_on_dropped_targets(
+                    hook_stats, apm_package, project_root, logger
                 )
                 hook_errors = hook_stats.get("errors", 0)
                 if hook_errors:

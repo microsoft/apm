@@ -31,10 +31,11 @@ def _deployed_scripts(tmp_path_factory, monkeypatch):
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
-    scripts = home / ".claude" / "hooks" / "pkga" / "scripts"
-    scripts.mkdir(parents=True)
-    for name in ("a.py", "a.ps1"):
-        (scripts / name).write_text("", encoding="utf-8")
+    for script in ("scripts/a.py", "scripts/a.ps1", "a.py", "a.sh"):
+        for root in (".claude", ".gemini"):
+            path = home / root / "hooks" / "pkga" / script
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("", encoding="utf-8")
 
 
 def _entry(command: str, marker: str = "pkga") -> dict:
@@ -107,10 +108,6 @@ def _scan_covered(path: str, claims) -> bool:
     return path in claims or any(c.endswith("/") and path.startswith(c) for c in claims)
 
 
-def _claim_index(claims):
-    return frozenset(claims), frozenset(c for c in claims if c.endswith("/"))
-
-
 def test_covered_matches_a_full_scan_on_mixed_exact_and_directory_claims():
     claims = [
         ".claude/hooks/pkga/scripts/a.py",
@@ -135,9 +132,8 @@ def test_covered_matches_a_full_scan_on_mixed_exact_and_directory_claims():
     ]
     for drop_root in (False, True):
         kept = [c for c in claims if not (drop_root and c == "/")]
-        exact, directories = _claim_index(kept)
         for path in paths:
-            assert _covered(path, exact, directories) == _scan_covered(path, kept), path
+            assert _covered(path, frozenset(kept)) == _scan_covered(path, kept), path
 
 
 class _CountingSet(frozenset):
@@ -155,9 +151,8 @@ def test_covered_costs_depth_lookups_per_path_not_claims():
     claims += [f"f{i}/a/b.py" for i in range(25)]
     stale = [f"x{i}/" + "/".join(f"s{j}" for j in range(depth)) + "/run.sh" for i in range(50)]
     _CountingSet.lookups = 0
-    exact = _CountingSet(claims)
-    directories = _CountingSet(c for c in claims if c.endswith("/"))
-    assert not any(_covered(path, exact, directories) for path in stale)
+    indexed = _CountingSet(claims)
+    assert not any(_covered(path, indexed) for path in stale)
     assert _CountingSet.lookups <= len(stale) * (depth + 2)
 
 
@@ -426,3 +421,21 @@ def test_an_unclassifiable_entry_is_kept_while_the_other_lock_is_unreadable(tmp_
         root_dir=".claude",
     )
     assert owner.keeps(_entry("python3 /opt/claude-config/hooks/pkga/a.py"), "PreToolUse")
+
+
+def test_one_owner_defines_a_renderings_scope_form() -> None:
+    """R159a boundary: entry_scope_form is defined once, in integration/hook_shared_scope.py;
+    no module re-derives a rendering's scope from its own copy."""
+    import ast
+    from pathlib import Path as _Path
+
+    import apm_cli
+
+    src = _Path(apm_cli.__file__).parent
+    owners = [
+        path.relative_to(src).as_posix()
+        for path in sorted(src.rglob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.FunctionDef) and node.name == "entry_scope_form"
+    ]
+    assert owners == ["integration/hook_shared_scope.py"]

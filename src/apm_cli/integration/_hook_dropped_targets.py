@@ -139,21 +139,31 @@ def _reconcile_sidecar_only_orphan(sidecar_path: Path, stats: dict[str, int]) ->
 
 
 def retire_removed_on_dropped_targets(
-    result: dict, project_root: Path, survivors, resolved_targets, *, user_scope: bool
+    result: dict,
+    project_root: Path,
+    survivors,
+    resolved_targets,
+    *,
+    user_scope: bool,
+    markers: frozenset[str] | None = None,
 ) -> dict:
-    """Retire removed dependencies' markers on merged targets outside *resolved_targets* (R149).
+    """Retire removed dependencies' proven entries on merged targets outside *resolved_targets*.
 
-    Uninstall's wipe is scoped to the manifest's current targets (#2250), so a
-    target dropped from ``targets:`` without a reinstall kept the removed
-    package's entries. Only the removed markers go: survivors' entries on a
-    dropped target stay. Counts and kept paths fold into *result*.
+    Uninstall and prune scope their wipe to the manifest's current targets
+    (#2250), so a target dropped from ``targets:`` without a reinstall kept the
+    removed package's entries (R149). Only entries APM can prove it wrote for
+    the removed markers go (R161a): an edited one, or a legacy inline marker
+    with no ownership record, is kept, keeps its claim (R134) and is named once.
+    Survivors' and the other scope's entries stay. Counts, kept paths and the
+    kept lines (``kept_notices``) fold into *result*.
     """
     from apm_cli.core.scope import get_apm_home
 
     from .hook_shared_scope import removed_markers
     from .targets import KNOWN_TARGETS, scoped_profile_or_none
 
-    markers = removed_markers(get_apm_home() if user_scope else project_root, survivors)
+    if markers is None:
+        markers = removed_markers(get_apm_home() if user_scope else project_root, survivors)
     resolved = {getattr(target, "name", "") for target in resolved_targets or ()}
     dropped = [
         target
@@ -161,9 +171,90 @@ def retire_removed_on_dropped_targets(
         if name not in resolved and name in KNOWN_TARGETS
         if (target := scoped_profile_or_none(KNOWN_TARGETS[name], user_scope=user_scope))
     ]
-    if not markers or not dropped:
-        return result
-    stats = _hi.HookIntegrator()._retire_source_markers(project_root, dropped, markers)
-    result["files_removed"] = result.get("files_removed", 0) + stats["files_removed"]
-    result.setdefault("failed_paths", []).extend(stats["failed_paths"])
+    for target in dropped if markers else ():
+        _retire_proven(result, project_root, target, frozenset(markers))
     return result
+
+
+def _retire_proven(result: dict, project_root: Path, target, markers: frozenset[str]) -> None:
+    import os
+
+    from apm_cli.integration.cleanup_verdict import kept_file_line
+
+    from .hook_bundle import hook_cleanup_root
+    from .hook_ownership import (
+        clean_source_entries,
+        edited_entry_notice,
+        kept_entry_claims,
+        restore_records,
+        target_user_scope,
+    )
+    from .hook_shared_scope import retirement_keep
+
+    config = _hi._MERGE_HOOK_TARGETS[target.name]
+    json_path = project_root / target.root_dir / config.config_filename
+    if not os.path.lexists(json_path):
+        return
+    shared_keep = retirement_keep(target, json_path, markers)
+    stats: dict = {"errors": 0, "files_removed": 0}
+    if shared_keep is None:  # the other scope's lockfile is unreadable: refuse (#5595)
+        stats["errors"], stats["failed_paths"] = 1, [json_path.as_posix()]
+    else:
+        notices = result.setdefault("kept_notices", [])
+        notices += edited_entry_notice(project_root, target, set(markers), "the removed package")
+        claims = kept_entry_claims(project_root, target, set(markers))
+        unproven = _unrecorded_inline(json_path, config, markers)
+
+        def keep(entry, event=None) -> bool:
+            return shared_keep(entry, event) or _marked_key(entry) in unproven
+
+        clean_source_entries(
+            json_path,
+            markers,
+            stats,
+            container=config.event_container_key,
+            sidecar_path=json_path.parent / _hi._APM_HOOKS_SIDECAR,
+            defaults=config.top_level_defaults,
+            root=hook_cleanup_root(target, project_root),
+            user_scope=target_user_scope(target),
+            keep=keep,
+        )
+        if unproven:
+            notices.append(
+                kept_file_line(f"{target.root_dir}/{config.config_filename}", "unproven")
+            )
+        if claims and not stats["errors"]:
+            restore_records(*claims)  # an edited entry stays claimed (R134)
+    result["files_removed"] = result.get("files_removed", 0) + stats["files_removed"]
+    result["errors"] = result.get("errors", 0) + stats["errors"]
+    result.setdefault("failed_paths", []).extend(stats.get("failed_paths", []))
+
+
+def _marked_key(entry: object) -> tuple | None:
+    from .hook_ownership import _content_key
+
+    if not isinstance(entry, dict) or not isinstance(entry.get("_apm_source"), str):
+        return None
+    return entry["_apm_source"], _content_key(entry)
+
+
+def _unrecorded_inline(json_path: Path, config, markers: frozenset[str]) -> set:
+    """Entries of *markers* marked inline in the config with no matching ownership record."""
+    from .hook_ownership import read_hook_object
+
+    try:
+        hooks = read_hook_object(json_path, regular_only=True).get(config.event_container_key)
+        sidecar_path = json_path.parent / _hi._APM_HOOKS_SIDECAR
+        sidecar = read_hook_object(sidecar_path, regular_only=True) if sidecar_path.exists() else {}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return set()  # the retirement itself reports an unreadable file
+
+    def marked(document) -> set:
+        return {
+            key
+            for entries in (document.values() if isinstance(document, dict) else ())
+            for entry in (entries if isinstance(entries, list) else ())
+            if (key := _marked_key(entry)) is not None and key[0] in markers
+        }
+
+    return marked(hooks) - marked(sidecar)

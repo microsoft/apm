@@ -133,8 +133,15 @@ def entry_scope_form(entry: dict, root_dir: str) -> str | None:
         return None
     # Only a rewritten script reference (<root>/hooks/...) tells the scopes apart;
     # other text naming CLAUDE_PROJECT_DIR or the root is the author's (#5659).
+    hooks_dir = Path.home() / root_dir.strip("/") / "hooks"
     scripts = re.escape(root_dir.strip("/") + "/hooks/")
-    references = [text[: match.start()] for match in re.finditer(scripts, text)]
+    # A reference counts only when it names a script APM deployed there (R159c):
+    # an author's 'echo .claude/hooks/cache' both scopes render alike stays neutral.
+    references = [
+        text[: match.start()]
+        for match in re.finditer(scripts + r"([^\s\"'\\$`;|&<>()]+)", text)
+        if (hooks_dir / match.group(1)).is_file()
+    ]
     if not references:
         return None
     # A project rendering anchors on CLAUDE_PROJECT_DIR or is relative; a user one is a path.
