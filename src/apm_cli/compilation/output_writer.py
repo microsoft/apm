@@ -39,7 +39,11 @@ from pathlib import Path
 
 from ..security.gate import BLOCK_POLICY, ScanVerdict, SecurityGate
 from ..utils.atomic_io import atomic_write_text, umask_file_mode
-from ..utils.path_security import has_symlink_component, symlinked_deploy_refusal
+from ..utils.path_security import (
+    has_symlink_component,
+    refuse_foreign_user_link,
+    symlinked_deploy_refusal,
+)
 from ..utils.paths import portable_relpath
 from .build_id import stabilize_build_id
 from .constants import BUILD_ID_PLACEHOLDER
@@ -184,6 +188,8 @@ class CompiledOutputWriter:
                 # Re-checked right before the write: a directory replaced by a
                 # link after the batch preflight must still be refused.
                 _reject_linked_parent(self._base_dir, path)
+            # -g (base_dir None): a link another user owns above it is refused first (#5578).
+            refuse_foreign_user_link(path.parent)
             path.parent.mkdir(parents=True, exist_ok=True)
             preserve = (
                 preserve_line_endings.get(path, False)

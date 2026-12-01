@@ -9,6 +9,7 @@ stays refused.
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -167,3 +168,55 @@ def test_a_foreign_intermediate_link_in_a_link_target_is_refused(
 
     monkeypatch.setattr(os, "lstat", lstat)
     assert not path_security.user_owned_link(link)
+
+
+def _foreign(monkeypatch: pytest.MonkeyPatch, *paths: Path) -> None:
+    monkeypatch.setenv(
+        "APM_TEST_FOREIGN_OWNED",
+        os.pathsep.join(dict.fromkeys(str(p) for q in paths for p in (q, q.resolve()))),
+    )
+
+
+@pytest.mark.parametrize("nested", [".config/opencode", ".gemini/config", ".codeium/windsurf"])
+def test_a_g_write_refuses_a_foreign_link_above_a_nested_root(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nested: str
+) -> None:
+    """R104b (#5578): the link walk runs from HOME, not from the harness root, so a
+    foreign ``~/.config`` above a missing ``~/.config/opencode`` is refused by name."""
+    from apm_cli.integration import write_seam
+
+    monkeypatch.setenv("HOME", str(home))
+    parent, _, _leaf = nested.partition("/")
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    (home / parent).symlink_to(foreign, target_is_directory=True)
+    _foreign(monkeypatch, foreign)
+    root = home / nested
+    with following_user_links([root]), pytest.raises(PathTraversalError, match=parent):
+        write_seam.record_before_mkdir(root)
+    assert sorted(foreign.iterdir()) == []
+
+
+def test_a_g_write_refuses_a_directory_flipped_into_a_foreign_link_after_planning(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R104b TOCTOU (#5578): the walk runs at write time, so a rules directory replaced
+    by a link to a foreign target after the first write is refused by name and the
+    second write never lands there."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration import write_seam
+
+    monkeypatch.setenv("HOME", str(home))
+    rules = home / ".claude" / "rules"
+    rules.mkdir(parents=True)
+    foreign = tmp_path / "foreign-rules"
+    foreign.mkdir()
+    _foreign(monkeypatch, foreign)
+    with invocation_scope(), following_user_links([home / ".claude"]):
+        write_seam.record_before_write(rules / "a.md")
+        (rules / "a.md").write_text("a\n", encoding="utf-8")
+        shutil.rmtree(rules)
+        rules.symlink_to(foreign, target_is_directory=True)
+        with pytest.raises(PathTraversalError, match="rules"):
+            write_seam.record_before_write(rules / "b.md")
+    assert sorted(foreign.iterdir()) == []

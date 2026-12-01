@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.deprecations import deprecation_message
+from apm_cli.integration import write_seam
 
 if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
@@ -158,7 +159,8 @@ def _create_target_dirs(
         _target_dir = project_root / _root
         if not _target_dir.exists():
             try:
-                _target_dir.mkdir(parents=True, exist_ok=True)
+                # Through the seam: a -g root behind a link another user owns is refused (#5578).
+                write_seam.mkdir(_target_dir, parents=True, exist_ok=True)
             except PermissionError:
                 if logger:
                     _display_root = f"~/{_root}/"
@@ -636,7 +638,7 @@ def run_targets_phase(ctx) -> None:
 
         target_dir = project_root / profile.root_dir
         if not target_dir.exists() and not profile.skills_only:
-            target_dir.mkdir(parents=True, exist_ok=True)
+            write_seam.mkdir(target_dir, parents=True, exist_ok=True)
 
         # NOTE: do NOT set resolved_deploy_root on static targets.
         # That field is reserved for dynamic-root targets (cowork) and is

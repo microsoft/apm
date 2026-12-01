@@ -170,24 +170,54 @@ def followed_user_link(link: Path) -> bool:
 
 
 def foreign_user_link(path: Path) -> Path | None:
-    """The first link on *path*, under a user-scope root, that ``-g`` must not follow.
+    """The first link on *path* that a ``-g`` write must not follow, or ``None``.
 
-    ``None`` outside a user-scope command or when every such link is one the
-    user owns (:func:`followed_user_link`). A write that resolves its
-    destination first would never meet the link again, so every ``-g`` write
-    asks here with the path as configured (#5578).
+    The one owner for every ``-g`` write and directory, compile included
+    (#5578): each link between HOME and *path* is judged, not only those under
+    a harness root, so a foreign ``~/.config`` above ``~/.config/opencode``
+    is refused too. Under a root a link must be :func:`followed_user_link`;
+    above one, :func:`user_owned_link`. ``None`` outside a user-scope command.
+    A write that resolves its destination first would never meet the link
+    again, so every ``-g`` write asks here with the path as configured, at
+    write time: one ``lstat`` per component under HOME, so a component
+    flipped into a link after planning is still met. Only the verdict on a
+    link is memoized per command, keyed by the link's identity and target
+    (:func:`_link_verdict`), so a retargeted link is judged afresh.
     """
     roots = _USER_LINK_ROOTS.get()
     if not roots:
         return None
+    home = os.path.abspath(Path.home()).rstrip(os.sep) + os.sep
     current = Path(os.path.abspath(path))
     for candidate in reversed((current, *current.parents)):
         text = str(candidate)
-        if not any(text == r or text.startswith(r.rstrip(os.sep) + os.sep) for r in roots):
+        under_root = any(text == r or text.startswith(r.rstrip(os.sep) + os.sep) for r in roots)
+        if not under_root and not text.startswith(home):
             continue
-        if candidate.is_symlink() and not followed_user_link(candidate):
+        try:
+            info = os.lstat(text)
+        except OSError:
+            return None  # the walk stops at the first missing component
+        if S_ISLNK(info.st_mode) and not _link_verdict(candidate, info, under_root):
             return candidate
     return None
+
+
+def _link_verdict(link: Path, info: os.stat_result, under_root: bool) -> bool:
+    """Whether ``-g`` may follow *link*; memoized per command by link identity and target."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    try:
+        key = (str(link), info.st_ino, info.st_ctime_ns, os.readlink(link), under_root)
+    except OSError:
+        return False
+    memo = invocation_memo("foreign-link-verdicts")
+    if memo is not None and key in memo:
+        return memo[key]
+    verdict = followed_user_link(link) if under_root else user_owned_link(link)
+    if memo is not None:
+        memo[key] = verdict
+    return verdict
 
 
 def refuse_foreign_user_link(path: Path) -> None:

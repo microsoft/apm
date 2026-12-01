@@ -107,6 +107,20 @@ def private_scratch() -> Iterator[None]:
             _recorder, _after, _planning = saved
 
 
+def _refuse_foreign_link(path: str | os.PathLike[str]) -> None:
+    """Every seam write refuses a ``-g`` link another user owns at or above *path* (#5578).
+
+    The one owner for all writers (copies, text, directories), not only atomic
+    publishes: a write never lands behind a link the user does not own. Free
+    outside ``-g``; under it the HOME-to-path walk runs at write time, right
+    before each byte or directory, so a link flipped after planning is still
+    refused (no memo: a few lstat calls per write, components under HOME only).
+    """
+    from apm_cli.utils.path_security import refuse_foreign_user_link
+
+    refuse_foreign_user_link(Path(path))
+
+
 def record_before_write(
     path: str | os.PathLike[str],
     *,
@@ -123,6 +137,7 @@ def record_before_write(
     """
     if _planning:
         raise PlannedWriteError(f"Install planned a write to {path} before its preflight passed")
+    _refuse_foreign_link(path)
     recorder = _recorder
     if recorder is not None:
         extra = {} if size is None else {"size": size}
@@ -145,6 +160,7 @@ def record_after_write(path: str | os.PathLike[str], *, follow: bool = False) ->
 
 def record_before_mkdir(path: str | os.PathLike[str]) -> None:
     """Record *path* before it is created as a directory; an existing one is kept as is."""
+    _refuse_foreign_link(path)
     recorder = _recorder
     if recorder is not None:
         recorder(Path(path), False, _DIR)

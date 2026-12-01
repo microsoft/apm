@@ -10,7 +10,8 @@ would leave it on disk. This guard keeps the seam closed-world:
   and ``os`` copies, moves and removals, ``open`` for writing, or a writer
   helper imported from ``utils`` instead of the seam;
 * every seam writer records its path before it writes and reports the
-  finished write after it (the journal's post-write seal, #4863);
+  finished write after it (the journal's post-write seal, #4863), and each
+  recorder first refuses a ``-g`` link another user owns (#5578);
 * only a closed list of functions outside the seam records a path itself,
   and each of them also reports its finished write;
 * the transaction listens at the seam;
@@ -91,6 +92,8 @@ _WRITE_MODE = re.compile(r"""(?:,\s*|mode\s*=\s*)["'][rbt]*[wax+][rbt+]*["']""")
 _WRITE_MODE_TEXT = re.compile(r"^[rbt]*[wax+][rbt+]*$")
 _WRITE_FLAGS = re.compile(r"\bos\.O_(?:WRONLY|RDWR|CREAT|TRUNC|APPEND)\b")
 _RECORDERS = frozenset({"record_before_write", "record_before_mkdir"})
+# The -g foreign-link refusal every recorder runs first (#5578, R193).
+_FOREIGN_LINK_CHECK = "_refuse_foreign_link"
 _AFTER = "record_after_write"
 _SEAM_CONTROL = frozenset(
     {
@@ -124,6 +127,20 @@ _SEAMED_FUNCTIONS: dict[str, frozenset[str] | None] = {
     "src/apm_cli/install/local_bundle_canvas.py": None,
     "src/apm_cli/install/local_bundle_hook_trust.py": None,
     "src/apm_cli/install/local_bundle_pending.py": None,
+    # Target roots created at -g go through the seam's foreign-link refusal (#5578).
+    "src/apm_cli/install/phases/targets.py": frozenset(
+        {"_create_target_dirs", "run_targets_phase"}
+    ),
+}
+# Writers outside the journal that still refuse a -g foreign link before writing:
+# (path, function) -> the refusal they must call first (#5578, AUD G2).
+_FOREIGN_LINK_REFUSERS = {
+    ("src/apm_cli/compilation/output_writer.py", "write_many"): "refuse_foreign_user_link",
+    # compile -g resolves the root first: the logical path goes to the same owner.
+    (
+        "src/apm_cli/compilation/user_root_context.py",
+        "_contained_output_path",
+    ): "refuse_foreign_user_link",
 }
 _BUNDLE_ENTRY = "src/apm_cli/commands/install.py"
 _BUNDLE_JOURNALED = (
@@ -253,12 +270,43 @@ def _bypass_violations(
     return found
 
 
+def _foreign_link_violations(tree: ast.Module, rule_id: str) -> list[Violation]:
+    """Each seam recorder refuses a -g link another user owns before anything else (#5578).
+
+    Every seam writer records first, so this one check covers copies, text,
+    directories and removals alike: no -g write lands behind a foreign link.
+    """
+    found: list[Violation] = []
+    defined = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    for name in sorted(_RECORDERS):
+        node = defined.get(name)
+        calls = (
+            [
+                item.func.id
+                for item in ast.walk(node)
+                if isinstance(item, ast.Call) and isinstance(item.func, ast.Name)
+            ]
+            if node is not None
+            else []
+        )
+        if _FOREIGN_LINK_CHECK not in calls:
+            found.append(
+                violation(
+                    rule_id,
+                    _SEAM,
+                    f"seam recorder {name} must call {_FOREIGN_LINK_CHECK} before it records",
+                    line=node.lineno if node is not None else 1,
+                )
+            )
+    return found
+
+
 def _seam_violations(provider: FactsProvider, rule_id: str) -> list[Violation]:
     """Every seam writer records its path before its first other call."""
     text, _error = provider.source_cache.read(_SEAM)
     if not text:
         return [_summary(rule_id, _SEAM, "the deploy write seam is missing")]
-    found: list[Violation] = []
+    found: list[Violation] = _foreign_link_violations(ast.parse(text), rule_id)
     for node in ast.parse(text).body:
         if (
             not isinstance(node, ast.FunctionDef)
@@ -383,6 +431,15 @@ def check_deploy_write_seam(provider: FactsProvider) -> tuple[Violation, ...]:
         if path != _SEAM:
             found += _bypass_violations(provider, path, rule_id)
     found += _seam_violations(provider, rule_id)
+    for (path, function), needed in _FOREIGN_LINK_REFUSERS.items():
+        facts, failures = _facts_for(provider, path, rule_id)
+        found += failures
+        if not failures and not any(
+            call.qualname.rsplit(".", 1)[-1] == needed
+            and (call.scope or "").rsplit(".", 1)[-1] == function
+            for call in facts.calls
+        ):
+            found.append(_summary(rule_id, path, f"{function} must call {needed} before it writes"))
     found += _mode_violations(provider, rule_id)
     found += _direct_recorder_violations(provider, rule_id)
     for path, scopes in _SEAMED_FUNCTIONS.items():
