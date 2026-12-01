@@ -55,20 +55,34 @@ def reconciled_targets(targets: list[Any], lockfile: Any, logger: Any) -> list[A
     return kept
 
 
+class InvalidUninstallManifest(ValueError):
+    """The manifest does not parse, so uninstall cannot resolve its hook targets."""
+
+
 def uninstall_hook_targets(
-    deploy_root: Path, manifest_path: Path, lockfile: Any, *, user_scope: bool
+    deploy_root: Path,
+    manifest_path: Path,
+    lockfile: Any,
+    *,
+    user_scope: bool,
+    create_config: bool = True,
 ) -> list[Any]:
-    """The targets whose merged hook configs uninstall cleans, as the engine resolves them."""
+    """The targets whose merged hook configs uninstall cleans, as the engine resolves them.
+
+    A read-only preflight passes ``create_config=False`` (#5622, AUD R113).
+    """
     from apm_cli.integration.skill_layout import resolve_reintegration_targets
     from apm_cli.models.apm_package import APMPackage
 
     try:
         declared = list(APMPackage.from_apm_yml(manifest_path).canonical_targets)
-    except Exception:
-        # An unparseable manifest skips integration cleanup entirely.
-        return []
+    except Exception as exc:
+        raise InvalidUninstallManifest(str(exc)) from exc  # refused before any change
     targets = resolve_reintegration_targets(
-        deploy_root, user_scope=user_scope, explicit_target=declared or None
+        deploy_root,
+        user_scope=user_scope,
+        explicit_target=declared or None,
+        create_config=create_config,
     )
     return lock_recorded_targets(targets, lockfile)[0]
 
@@ -76,23 +90,19 @@ def uninstall_hook_targets(
 def cleanup_target_names(
     deploy_root: Any, manifest_path: Any, lockfile: Any, *, user_scope: bool
 ) -> set[str] | None:
-    """Names of the targets this uninstall's merged-hook cleanup touches, or ``None``.
+    """Names of :func:`uninstall_hook_targets` for the non-regular-config preflight (#5622).
 
-    The same selection the engine cleans (``_resolved_targets``): the manifest's
-    targets, kept to the ones the lockfile records. ``None`` when it cannot be
-    decided, so a preflight then checks every target (fail closed).
+    ``None`` whenever the selection is unknown (an unparseable manifest raises
+    :class:`InvalidUninstallManifest`, or any error resolving the targets), so
+    that preflight checks every target (fail closed).
     """
-    from apm_cli.integration.skill_layout import resolve_reintegration_targets
-    from apm_cli.models.apm_package import APMPackage
-
     try:
-        explicit = list(APMPackage.from_apm_yml(manifest_path).canonical_targets) or None
-        targets = resolve_reintegration_targets(
-            deploy_root, user_scope=user_scope, explicit_target=explicit, create_config=False
+        targets = uninstall_hook_targets(
+            deploy_root, manifest_path, lockfile, user_scope=user_scope, create_config=False
         )
     except Exception:
         return None
-    return {target.name for target in lock_recorded_targets(targets, lockfile)[0]}
+    return {target.name for target in targets}
 
 
 class _SurvivingRows:
@@ -110,19 +120,29 @@ class _SurvivingRows:
 
 
 def stop_refused_uninstall(
-    logger: Any, lines: list[str], remedy: str, *, cleanup: str = "managed hook"
+    logger: Any,
+    lines: list[str],
+    remedy: str | None,
+    *,
+    cleanup: str = "managed hook",
+    command: str = "Uninstall",
 ) -> None:
-    """Name each refusal, say nothing changed, give the remedy, exit 1 (R42, R94b, #5625)."""
+    """Name each refusal, say nothing changed, give the remedy, exit 1 (R42, R94b, #5625).
+
+    *command* is ``Prune`` when prune refuses through the same owner (R171a).
+    *remedy* is ``None`` when each line already carries it (I9, R171c).
+    """
     import sys
 
     for line in lines:
         logger.warning(line)
     logger.warning(
-        f"Uninstall stopped: {cleanup} cleanup is incomplete; apm.yml, apm.lock.yaml "
+        f"{command} stopped: {cleanup} cleanup is incomplete; apm.yml, apm.lock.yaml "
         "and deployed files were not changed."
     )
-    logger.progress(remedy)
-    logger.error("Uninstall refused before any change.")
+    if remedy:
+        logger.progress(remedy)
+    logger.error(f"{command} refused before any change.")
     sys.exit(1)
 
 
@@ -139,6 +159,28 @@ def scoped_uninstall_remedy(
         flag = " --trust-lockfile" if trust_lockfile else ""
         bound = bound.with_command(f"apm uninstall{' -g' if user_scope else ''} {packages}{flag}")
     return bound.sentence()
+
+
+def _refuse_invalid_manifest(
+    manifest_path: Path, exc: Exception, logger: Any, packages: str, scope: dict
+) -> None:
+    """Name a manifest uninstall cannot resolve hook targets from; refuse before any write.
+
+    Only when locked rows are removed, where the engine used to raise after
+    editing apm.yml and the lock: the real run now exits 1 with nothing changed.
+    A dry run names it once and keeps its exit code (R132r).
+    """
+    from apm_cli.core.remediation import UNINSTALL_MANIFEST_INVALID
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    line = f"{manifest_path.name} is not valid: {printable_ascii_text(str(exc))}"
+    remedy = UNINSTALL_MANIFEST_INVALID.bind(packages=packages, manifest=manifest_path.name)
+    if scope.get("user_scope"):
+        remedy = remedy.with_command(f"apm uninstall -g {packages}")
+    if scope.get("dry_run"):
+        logger.warning(f"{line}. Uninstall would stop before any change. {remedy.sentence()}")
+        return
+    stop_refused_uninstall(logger, [line], remedy.sentence())
 
 
 def refuse_refused_hook_cleanup(
@@ -172,14 +214,23 @@ def refuse_refused_hook_cleanup(
         trust = bool(scope.get("trust_lockfile"))
         return scoped_uninstall_remedy(entry, packages, user_scope=user_scope, trust_lockfile=trust)
 
-    targets = uninstall_hook_targets(deploy_root, manifest_path, lockfile, user_scope=user_scope)
+    try:
+        targets = uninstall_hook_targets(
+            deploy_root, manifest_path, lockfile, user_scope=user_scope, create_config=False
+        )
+    except InvalidUninstallManifest as exc:
+        if not (lockfile and removed_keys):
+            return  # nothing locked to clean: uninstall goes on as before (R132r)
+        _refuse_invalid_manifest(manifest_path, exc, logger, packages, scope)
+        return
     unparseable: list[str] = []
     refused = refused_uninstall_hook_configs(deploy_root, targets, unparseable)
-    if unparseable or refused:  # one block: each config named once, one remedy (#5609)
+    if unparseable or refused:  # each config named once (#5609); its remedy on its line (R171c)
+        step = remedy(UNINSTALL_HOOK_CONFIG_REFUSED)
         stop_refused_uninstall(
             logger,
-            [*unparseable, *(f"Preserved managed hook path: {shown}" for shown in refused)],
-            remedy(UNINSTALL_HOOK_CONFIG_REFUSED),
+            [*unparseable, *(f"Preserved managed hook path: {shown}. {step}" for shown in refused)],
+            None if refused else step,
         )
     # Files a selected-profile uninstall keeps are never a reason to refuse (#5602 review).
     removed_files = {

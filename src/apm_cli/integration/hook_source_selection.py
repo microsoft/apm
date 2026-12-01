@@ -37,10 +37,7 @@ from apm_cli.integration.hook_file_routing import (
     legacy_routing_widening,
     raise_for_legacy_routing,
 )
-from apm_cli.integration.hook_native_formats import (
-    require_antigravity_matchers,
-    require_claude_native_events,
-)
+from apm_cli.integration.hook_native_formats import require_claude_native_events
 from apm_cli.integration.hook_script_operands import (
     CONTAINED_REFERENCE,
     AmbiguousCommand,
@@ -74,17 +71,13 @@ class HookSourceSelection:
         package_info: Any,
         event_maps: dict[str, dict[str, str]],
     ) -> None:
-        """Refuse retired-routing widening and hooks with no faithful native rendering."""
+        """Refuse retired-routing widening and Claude events without a native pair."""
         package_label = hook_package_label(package_info)
         self.require_configured_routing(package_label)
-        parse = partial(_parse_hook_json, logger=_LOG)
         require_claude_native_events(
-            self.descriptors_for("claude"), parse, event_maps, package_label
-        )
-        require_antigravity_matchers(
-            self.descriptors_for("antigravity"),
-            parse,
-            event_maps.get("antigravity", {}),
+            self.descriptors_for("claude"),
+            partial(_parse_hook_json, logger=_LOG),
+            event_maps,
             package_label,
         )
 

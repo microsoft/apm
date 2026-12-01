@@ -1157,12 +1157,19 @@ def _kept_by(owned, retire):
 
 
 def retire_marker_entries(
-    project_root: Path, targets, markers: frozenset[str], *, dry_run=False, retire=None
+    project_root: Path,
+    targets,
+    markers: frozenset[str],
+    *,
+    dry_run=False,
+    retire=None,
+    keep_events=(),
 ) -> dict:
     """Remove *markers*' entries from each merged target config; the one retire loop.
 
     The other scope's entries stay (:func:`retirement_keep`, #5595); with
-    *retire*, only the entries it accepts go (#5646). A config the removal
+    *retire*, only the entries it accepts go (#5646); Claude entries under a
+    refused *keep_events* stay (#5584). A config the removal
     empties is reported in ``deleted_paths``; a target that fails names its
     config and sidecar in ``failed_paths``.
     """
@@ -1194,6 +1201,7 @@ def retire_marker_entries(
                 sidecar_path=sidecar, dry_run=dry_run, defaults=config.top_level_defaults,
                 root=hook_cleanup_root(target, project_root),
                 user_scope=target_user_scope(target), keep=kept,
+                keep_events=frozenset(keep_events if target.name == "claude" else ()),
             )  # fmt: skip
         if existed and not dry_run and not json_path.exists():
             stats["deleted_paths"].append(portable_relpath(json_path, project_root))

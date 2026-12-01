@@ -483,7 +483,7 @@ def _preflight_uninstall_writes(
         refuse_special_merged_hook_configs,
         refuse_unreadable_shared_lockfile,
     )
-    from .recorded_targets import cleanup_target_names
+    from .recorded_targets import cleanup_target_names, refuse_refused_hook_cleanup
 
     user_scope = scope is InstallScope.USER
     names = cleanup_target_names(deploy_root, manifest_path, lockfile, user_scope=user_scope)
@@ -491,6 +491,16 @@ def _preflight_uninstall_writes(
     if refuse_special_merged_hook_configs(deploy_root, logger, **scoped) or (
         refuse_unreadable_shared_lockfile(deploy_root, logger, **scoped)
     ):
+        sys.exit(1)
+    refusal_scope = {"user_scope": user_scope, "packages": packages, "dry_run": dry_run}
+    refusal_scope["kept_paths"] = kept_paths
+    refuse_refused_hook_cleanup(  # dry run included (#5593)
+        deploy_root, manifest_path, lockfile, removed_keys, logger, **refusal_scope
+    )
+    if dry_run:
+        return (None, False)
+    _refuse_unvalidated_paths(lockfile, removed_keys, deploy_root, scope, logger, kept_paths)
+    if refuse_unreadable_shared_lockfile(deploy_root, logger, user_scope=user_scope, targets=names):
         sys.exit(1)
     if not surviving_deps:
         return (None, False)

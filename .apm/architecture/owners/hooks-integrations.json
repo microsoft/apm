@@ -58,6 +58,8 @@
         "src/apm_cli/integration/hook_config_ownership.py",
         "src/apm_cli/integration/hook_exact_twin.py",
         "src/apm_cli/integration/hook_merge_keeps.py",
+        "src/apm_cli/integration/hook_reserved_container.py",
+        "src/apm_cli/integration/hook_source_cleanup.py",
         "src/apm_cli/integration/hook_shared_scope.py",
         "src/apm_cli/integration/hook_candidate_scope.py",
         "src/apm_cli/install/local_bundle_hooks.py"

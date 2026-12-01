@@ -133,19 +133,19 @@ def _drop_pruned_rows(lockfile: LockFile, pruned_keys, project_root: Path) -> No
         lockfile.dependencies.pop(dep_key, None)
 
 
-def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger) -> bool:
+def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger, decision=None) -> bool:
     """Refuse before any change when a merged hook config prune would rewrite is linked (#5587).
 
     Prune's hook reconciliation runs after the lock commit, so a link it must
     refuse would leave a partial prune; the refusal comes first instead. The
     caller runs it only when :func:`_prune_may_rewrite_hooks` says this prune can
-    rewrite one (R132r).
+    rewrite one (R132r); *decision* is the pre-pass decision.
+    A config holding the pruned packages' entries that cannot be read (a
+    directory, FIFO, malformed JSON, no permission) refuses too, through
+    uninstall's owner (R171a, #5663): its scripts would go while its entries
+    stayed.
     """
-    from ..integration.hook_ownership import (
-        _merged_hook_configs,
-        refused_hook_config_links,
-        sidecar_records_nothing,
-    )
+    from ..integration.hook_ownership import refused_hook_config_links
     from ..integration.hook_shared_scope import refuse_unreadable_shared_lockfile
     from ..integration.targets import active_targets, resolve_targets
     from ..utils.path_security import PathTraversalError, SymlinkedDeployError
@@ -178,14 +178,9 @@ def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger) -> b
     # Only the configs prune reconciles: another target's shared file never blocks it (#5595).
     if refuse_unreadable_shared_lockfile(project_root, logger, user_scope=False, targets=names):
         return True
-    # Only configs the hook cleanup would change: one whose apm-hooks.json records
-    # nothing it never reads, so a link the user made there is no reason to stop.
-    targets = [
-        target
-        for target, _config, sidecar, _root in _merged_hook_configs(project_root, targets)
-        if not sidecar_records_nothing(sidecar)
-    ]
-    refused = refused_hook_config_links(project_root, targets)
+    # A link holding nothing APM recorded is left alone by cleanup too (#5653 review).
+    owned = [target for target in targets if _holds_apm_hook_entries(project_root, target)]
+    refused = refused_hook_config_links(project_root, owned)
     for shown in refused:
         logger.warning(f"Refusing to rewrite a linked hook config: {shown}")
     if refused:
@@ -193,7 +188,58 @@ def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger) -> b
             "Prune stopped: project scope never writes through a linked hook config. "
             "Replace the link with a regular file or remove it, then retry; nothing was changed."
         )
-    return bool(refused)
+        return True
+    if decision is not None:
+        pruned = frozenset(decision.removed_keys) | frozenset(decision.stale_keys)
+        if pruned:
+            _refuse_unreadable_pruned_hooks(project_root, targets, pruned, logger)
+    return False
+
+
+def _holds_apm_hook_entries(project_root: Path, target) -> bool:
+    """Whether *target*'s merged hook config may hold an entry prune's cleanup rewrites.
+
+    The cleanup's own rule (``sidecar_records_nothing``): a config whose
+    ``apm-hooks.json`` records nothing, and whose readable bytes carry no inline
+    ``_apm_source`` marker, is never touched, so a link there never blocks. A
+    config that cannot be read (no permission, a dangling link) may hold APM's
+    entries, so it counts as held: the refusal stays (fail closed).
+    """
+    from ..integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
+    from ..integration.hook_ownership import sidecar_records_nothing
+    from ..utils.path_security import open_regular_file
+
+    config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+    if config is None:
+        return False
+    root = project_root / target.root_dir
+    if not sidecar_records_nothing(root / _APM_HOOKS_SIDECAR):
+        return True
+    try:  # never blocks: a FIFO or other special file raises (#5561)
+        with open_regular_file(root / config.config_filename, follow_links=True) as handle:
+            return b'"_apm_source"' in handle.read()
+    except OSError:
+        return True  # unreadable: it may hold APM's entries (fail closed)
+
+
+def _refuse_unreadable_pruned_hooks(project_root: Path, targets, pruned_keys, logger) -> None:
+    """Exit 1, naming each config once, when one holding pruned entries cannot be read."""
+    from ..core.remediation import PRUNE_HOOK_CONFIG_REFUSED
+    from ..integration.hook_ownership import lock_hook_markers, refused_uninstall_hook_configs
+    from .uninstall.recorded_targets import stop_refused_uninstall
+
+    lockfile = LockFile.read(get_lockfile_path(project_root))
+    unreadable = refused_uninstall_hook_configs(
+        project_root, targets, lock_hook_markers(lockfile, pruned_keys)
+    )
+    if unreadable:
+        step = PRUNE_HOOK_CONFIG_REFUSED.sentence()  # on each line: one line per item (R171c)
+        stop_refused_uninstall(
+            logger,
+            [f"Preserved managed hook path: {shown}. {step}" for shown in unreadable],
+            None,
+            command="Prune",
+        )
 
 
 def _refuse_lock_graph(lockfile: LockFile | None, removed: set[str], logger, note: str) -> None:
@@ -288,7 +334,7 @@ def _refuse_linked_hooks_before_any_change(apm_package, early, logger, dry_run: 
     if (
         not dry_run
         and _prune_may_rewrite_hooks(apm_package, early[1], early[2], early_ledger)
-        and pruned_hooks_preflight_refused(apm_package, Path.cwd(), logger)
+        and pruned_hooks_preflight_refused(apm_package, Path.cwd(), logger, early[1])
     ):
         sys.exit(1)
     return early_ledger

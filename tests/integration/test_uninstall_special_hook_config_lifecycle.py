@@ -319,3 +319,33 @@ def test_an_unreadable_user_lock_keeps_only_shared_files_and_names_them_once(
     assert after.returncode == 0, after_text
     assert "[!]" not in after_text and "[x]" not in after_text, after_text
     assert not any((home / path).exists() for path in recorded), after_text
+
+
+def test_a_fifo_config_is_the_one_refusal_named_over_an_unmanaged_lock_path(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """AUD (R188): a FIFO merged hook config AND a lock row naming a path APM does not
+    manage. The non-regular config refusal runs first, so exactly one [x] names it, the
+    unmanaged-path refusal never prints, and nothing changes."""
+    target = "claude"  # its cleanup reads the merged config (the cells above cover every target)
+    world = _world(tmp_path, apm_binary_path)
+    _hook_package(world.project / "vendor" / "p")
+    _manifest(world.project / "apm.yml", "./vendor/p", target)
+    config = _deploy_then_fifo(world, world.project, target)
+    lock_path = world.project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    row = next(dep for dep in lock["dependencies"] if dep.get("deployed_files"))
+    row["deployed_files"].append("docs/not-managed-by-apm.md")
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+    before = _state(world)
+
+    result = world.apm("uninstall", "./vendor/p", cwd=world.project, expect=None)
+
+    output = result.stdout + result.stderr
+    errors = [line for line in output.splitlines() if line.lstrip().startswith("[x]")]
+    assert result.returncode == 1, output
+    assert len(errors) == 1, output
+    assert _REFUSAL in errors[0] and config.name in errors[0], output
+    assert "records paths APM does not manage" not in output, output
+    assert stat.S_ISFIFO(config.lstat().st_mode)
+    assert _state(world) == before, "uninstall changed state before refusing"

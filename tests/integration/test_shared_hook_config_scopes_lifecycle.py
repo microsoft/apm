@@ -601,6 +601,83 @@ def test_an_unreadable_user_lock_never_blocks_a_prune_of_unshared_targets(
     assert {path: path.read_bytes() for path in watched} == before
 
 
+def _tree_bytes(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
+
+
+@pytest.mark.parametrize(
+    ("case", "refuses"),
+    [
+        ("shared-hook-package", True),
+        ("hookless-package-shared-target", True),
+        ("unshared-target", False),
+        ("nothing-to-prune", False),
+    ],
+)
+def test_prune_under_a_corrupt_user_lock_refuses_only_a_shared_reconcile(
+    tmp_path: Path, apm_binary_path: Path, case: str, refuses: bool
+) -> None:
+    """R188 interplay of #5602 (a prune that prunes nothing never refuses, R132r), #5595
+    (a shared config whose other lock is unreadable refuses) and #5622 (only the configs
+    prune reconciles count). With a corrupt user lock, prune refuses byte-identical when it
+    reconciles the shared claude config for a pruned package, hooks or not; it proceeds when
+    it prunes only an unshared target's package (changes stay in the project's own write
+    set) or prunes nothing (no file under HOME changes)."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    target = _unshared_hook_target() if case == "unshared-target" else _TARGET
+    package = shared.pkga
+    if case in ("hookless-package-shared-target", "nothing-to-prune"):
+        package = shared.world.isolated.package_root / "pkgc"
+        write(package / "apm.yml", "name: pkgc\nversion: 1.0.0\n")
+        write(
+            package / ".apm" / "instructions" / "c.instructions.md", "---\napplyTo: '**'\n---\nC\n"
+        )
+    manifest = {"name": "home", "version": "1.0.0", "targets": [target]}
+    declared = {"dependencies": {"apm": [str(package)]}}
+    allow = {"executables": {"allow": {str(package): {"hooks": True}}}}
+    dump_yaml({**manifest, **declared, **allow}, shared.home / "apm.yml")
+    shared.apm("install")
+    shared.apm("install", "-g")
+    if case != "nothing-to-prune":
+        dump_yaml({**manifest, "dependencies": {"apm": []}}, shared.home / "apm.yml")
+    user_lock = shared.user_dir / "apm.lock.yaml"
+    user_lock.write_text("lockfile_version: [unterminated\n", encoding="utf-8")
+    before = _tree_bytes(shared.home)
+
+    result = shared.world.apm("prune", cwd=shared.home, expect=None)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    after = _tree_bytes(shared.home)
+    changed = {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
+    if refuses:
+        assert result.returncode == 1, output
+        # #5645 (I9): ONE refusal line naming the config, the lockfile and the remedy.
+        assert output.count("another install scope shares") == 1, output
+        assert "Refusing to clean a hook config" not in output, output
+        assert changed == set(), sorted(changed)
+        return
+    assert result.returncode == 0, output
+    assert "another install scope shares" not in output, output
+    if case == "nothing-to-prune":
+        assert changed == set(), sorted(changed)
+        return
+    root = str(KNOWN_TARGETS[target].root_dir).rstrip("/") + "/"
+    own = [
+        path
+        for path in changed
+        if path == "apm.lock.yaml"
+        # This deploy's own receipts in the machine store retire with its files.
+        or path.startswith(("apm_modules/", root, ".apm/deployment-receipts/"))
+    ]
+    assert sorted(changed) == sorted(own), sorted(changed)
+    assert not changed & {".apm/apm.yml", ".apm/apm.lock.yaml"}, sorted(changed)
+    assert any(path.startswith(root) for path in changed), "the pruned package was not cleaned"
+
+
 # -- #5595 amended record (7295155713): ownership comes from the recording scope ----------
 
 
