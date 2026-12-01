@@ -589,20 +589,10 @@ def dump_yaml_roundtrip(data: Any, path: str | Path) -> None:
     which command last touched it, churning git diffs. Windows files
     already in the CRLF domain incur a one-time line-ending-only diff on
     their next rewrite.
-
-    Published atomically (#5699): the text is staged beside the file and
-    renamed over it, so a crash mid-write leaves the previous bytes, never a
-    torn manifest. A linked file is written at its referent and the link kept.
     """
-    import os
+    from .atomic_io import write_text_lf
 
-    from .atomic_io import atomic_write_text, umask_file_mode
-
-    text = yaml_roundtrip_to_str(data)
-    target = Path(path)
-    if target.is_symlink():
-        target = Path(os.path.realpath(target))
-    atomic_write_text(target, text, new_file_mode=umask_file_mode(target))
+    write_text_lf(Path(path), yaml_roundtrip_to_str(data))
 
 
 def yaml_roundtrip_to_str(data: Any) -> str:
