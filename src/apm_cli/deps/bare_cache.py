@@ -978,20 +978,14 @@ def build_no_credential_message(
     """A challenged anonymous leg that found no credential to send (AUTH D1 2(d)).
 
     A missing and a private repository look the same anonymously, so the
-    failure says both; the remedy is the auth owner's advice for *host*.
+    failure says both; the wording is the shared remedy owner's, the same as
+    the ref listing's (R132r).
     """
-    port = dep_ref.port if dep_ref else None
-    display = auth_resolver.classify_host(host, port=port).display_name
-    return (
-        f"Repository {repo_url_base} was not found on {display}, or it is not "
-        "accessible without a credential. "
-        + auth_resolver.build_error_context(
-            host,
-            "clone",
-            org=dependency_repository_owner(dep_ref) if dep_ref else None,
-            port=port,
-            dep_url=dep_ref.repo_url if dep_ref else None,
-        )
+    from ..core.token_manager import inaccessible_repository_message
+
+    del auth_resolver  # the remedy names sources only; nothing is resolved
+    return inaccessible_repository_message(
+        repo_url_base, host, dep_ref.host_type if dep_ref else None, credential_presented=False
     )
 
 
