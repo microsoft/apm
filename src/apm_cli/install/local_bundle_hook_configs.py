@@ -195,6 +195,12 @@ def config_key(project_root: Path, value: str) -> str:
     return os.path.normcase(os.path.join(os.path.realpath(path.parent), path.name))
 
 
+def claims_of(project_root: Path, configs: Collection[str], claims: Collection[str]) -> set[str]:
+    """Every claim in *claims* that names one of *configs*, in any recorded spelling."""
+    keys = {config_key(project_root, value) for value in configs}
+    return {value for value in claims if config_key(project_root, value) in keys}
+
+
 def _relative(value: str, project_root: Path) -> str:
     from apm_cli.install.local_bundle_hook_trust import _relative_value
 

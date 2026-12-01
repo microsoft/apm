@@ -25,6 +25,7 @@ from typing import Any
 from apm_cli.core.remediation import BUNDLE_HOOKS_RETIRED, kept_note
 from apm_cli.install.hook_script_refs import hook_commands, runs_script, script_refs
 from apm_cli.install.local_bundle_hook_configs import (
+    claims_of,
     config_key,
     set_aside_edited_scripts,
     set_aside_running_entries,
@@ -768,9 +769,7 @@ def retire_bundle_hooks(
     lockfile = LockFile.read(get_lockfile_path(lock_dir)) if lock_dir is not None else None
     lock_paths = local_bundle_paths(lock_dir)
     state, hook_files, scripts = _bundle_hook_inputs(project_root, targets, slug, lock_paths)
-    rows = scripts | {
-        value for value in lock_paths if _relative_value(value, project_root) in hook_files
-    }
+    rows = scripts | claims_of(project_root, hook_files, lock_paths)
     withdrawn = reason is not None if revoked is None else revoked
     if withdrawn and scripts:
         # Revoked: an entry not recorded as the bundle's (an edited one) that runs
@@ -818,7 +817,7 @@ def retire_bundle_hooks(
             )
         undeleted = _remove_unedited(project_root, scripts, recorded, targets, linked)
         rows -= undeleted
-    rows -= {value for value in rows if _relative_value(value, project_root) in kept | retained}
+    rows -= claims_of(project_root, kept | retained, rows)
     if rows and lock_dir is not None:
         _drop_lock_rows(lock_dir, rows)
     failed_paths = tuple(sorted(kept | unwritten | undeleted))

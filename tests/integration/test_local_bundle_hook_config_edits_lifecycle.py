@@ -358,6 +358,37 @@ def test_a_config_recorded_in_two_spellings_moves_once(
     assert _named(text, f"Moved hook config {rel} ") == 1, text
 
 
+def test_a_retired_config_settles_every_lock_spelling_of_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The lock may name one config in two spellings (slash and backslash): the
+    revocation moves it once and drops the claim in both spellings (R186b)."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    consumer, _producer, _bundle, _key = _installed(world, tmp_path, "lock-spellings")
+    config = _config(consumer)
+    rel = _rel(consumer, config)
+    spelled = rel.replace("/", "\\")
+    lock_path = consumer / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
+    lock["local_deployed_files"] = [*lock["local_deployed_files"], spelled]
+    dump_yaml(lock, lock_path)
+    config.write_bytes(config.read_bytes() + _EDIT.encode())
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["executables"] = {}
+    dump_yaml(manifest, consumer / "apm.yml")
+
+    result = world.apm(consumer, "install", expect=None)
+
+    text = _squeezed(result)
+    assert result.returncode == 0, text
+    assert "Could not retire" not in text, text
+    assert "incomplete" not in text, text
+    assert _named(text, f"Moved hook config {rel} ") == 1, text
+    assert len(_asides(consumer)) == 1
+    claims = load_yaml(lock_path).get("local_deployed_files") or []
+    assert rel not in claims and spelled not in claims, claims
+
+
 def test_user_scope_revocation_with_apm_home_at_home(tmp_path: Path, apm_binary_path: Path) -> None:
     """-g with APM_HOME == HOME (R132r): the aside lands in $APM_HOME/disabled-hooks,
     once, exit 0; nothing of the bundle stays active; the rerun is silent (I2)."""

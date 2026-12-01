@@ -26,6 +26,7 @@
     "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_uninstall_judges_the_other_lock_only_for_configs_it_cleans",
     "tests/integration/test_local_bundle_merged_entry_revocation_lifecycle.py::test_an_unusable_aside_directory_disables_the_hook_script_in_place",
     "tests/unit/install/test_local_bundle_hook_configs.py::test_a_completed_move_stays_moved_when_the_mode_cannot_be_set",
-    "tests/unit/install/test_local_bundle_hook_configs.py::test_a_dropped_bundle_config_names_the_reinstall_before_the_copy_back"
+    "tests/unit/install/test_local_bundle_hook_configs.py::test_a_dropped_bundle_config_names_the_reinstall_before_the_copy_back",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_a_retired_config_settles_every_lock_spelling_of_it"
   ]
 }
