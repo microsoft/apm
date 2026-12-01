@@ -121,6 +121,10 @@ runs:
           scripts/architecture_linter/ \
           scripts/windows_native_symlink_probe_entry.py
 
+    - name: Lint - committed symlinks stay inside the repository (#5696)
+      shell: bash
+      run: python3 scripts/check_committed_symlinks.py
+
     - name: Lint - auth-protocol boundary (#1212 anti-regression)
       shell: bash
       run: bash scripts/lint-auth-signals.sh
