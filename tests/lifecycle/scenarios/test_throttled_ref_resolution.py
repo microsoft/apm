@@ -736,3 +736,70 @@ def test_package_and_file_of_one_repository_list_once_per_run(
     assert frozen.returncode == 0, _out(frozen)
     assert _listings(world, "gitlab") == 1
     assert world.services.proxy.hosts_receiving(_GITLAB_PAT) <= {git_host}
+
+
+# -- #5643: a listing 403 git shows without its body, then a clone, same origin --
+
+SECOND = "throttle5552/skills"
+_THROTTLE_BODY = b'{"message": "API rate limit exceeded for 203.0.113.7."}'
+
+
+def _second_package(world) -> None:
+    factory = LocalGitRepositoryFactory(world.root / "throttle-repos-2", env=world.env)
+    tree = world.root / "throttle-src-2"
+    (tree / ".apm" / "instructions").mkdir(parents=True)
+    (tree / "apm.yml").write_text("name: skills\nversion: 1.0.0\n", encoding="ascii")
+    (tree / ".apm" / "instructions" / "go.instructions.md").write_text(
+        RULE.format("go"), encoding="ascii"
+    )
+    repository = factory.create("throttle5552-skills", source_tree=tree)
+    factory.commit(repository, message="v1")
+    serve_repository(world, SECOND, repository.origin)
+
+
+def _throttle_origin(world) -> None:
+    """The commits API and every git ref listing on the origin are throttled; git
+    reports the listing as a plain 403 (it never shows the body)."""
+    world.services.script(API_HOST, "/repos/throttle5552/", 403, {"X-RateLimit-Remaining": "0"})
+    world.services.script(
+        GITHUB_HOST,
+        "/throttle5552/",
+        403,
+        {"X-RateLimit-Remaining": "0", "Content-Type": "application/json"},
+        body=_THROTTLE_BODY,
+        when=lambda request: "/info/refs" in request.path,
+    )
+
+
+@pytest.mark.parametrize("deps", ["file-and-package", "package"])
+@pytest.mark.parametrize("github_host", ["github.com", "github.com.", "GITHUB.COM"])
+def test_a_throttled_listing_and_clone_never_send_the_credential(
+    lifecycle_world, github_host, deps
+) -> None:
+    """Throttled commits API, then a listing and a clone (a package dependency) on the
+    same origin, both throttled behind a body git hides: exit 1 naming the dependency
+    and APM_GITHUB_AUTH_FIRST, no lock row, and no request carries Authorization."""
+    world = lifecycle_world
+    _Repo(world)
+    _second_package(world)
+    _project(world)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"] = [DEP, SECOND] if deps == "file-and-package" else [SECOND]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    world.env["GITHUB_HOST"] = github_host
+    _throttle_origin(world)
+
+    result = _install(world)
+
+    assert result.returncode == 1, _out(result)
+    named = (SECOND,) if deps == "package" else (SLUG, SECOND, "csharp.instructions.md")
+    assert any(name in _out(result) for name in named), _out(result)
+    assert "APM_GITHUB_AUTH_FIRST" in _out(result)
+    assert _row(world) is None and not _null_rows(world)
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+    authorized = [
+        observation.host
+        for observation in world.services.proxy.observations
+        if any(name.lower() == "authorization" for name, _value in observation.headers)
+    ]
+    assert authorized == []
