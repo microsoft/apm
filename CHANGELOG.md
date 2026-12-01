@@ -12,20 +12,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Highlights
 
 - `apm install` fails by name on a dependency commit it cannot resolve instead of locking the dependency without one, on every host. (#5566, #5591)
-- Hook configs shared by a home-rooted project and `-g` keep each scope's entries, and the hook entries you wrote or edited are kept. (#5598, #5645, #5677, #5684)
+- Hook configs shared by a home-rooted project and `-g` keep each scope's entries, `-g` writes through dotfiles links you own and `uninstall -g` removes through them only what it wrote, and the hook entries you wrote or edited are kept. (#5598, #5645, #5677, #5684)
 - Git credentials stay on the host they were configured for, and a GitHub rate limit never sends one. (#5631, #5643)
-- Before you upgrade: many hook and lockfile safety refusals now exit 1 with a named fix; read the upgrade notes below.
 
-### Breaking changes and upgrade notes
+Before you upgrade, read the upgrade notes: several safety checks now stop with exit 1 and name the fix, and a few behaviors changed.
 
-- **BREAKING:** Use `-g` for dotfiles-managed hook configs: a home-rooted project refuses a linked one (exit 1); `-g` writes through links you own, refuses links another user owns, and `uninstall -g` removes through them only what it wrote there. In a home-rooted project, run `apm install` in `~` to restore `~/.apm/` hooks; `apm audit --ci` checks only project entries, and `--frozen` over an edited managed hook exits 1. (#5598, #5645, #5648, closes #5658, #5688, #5662)
-- **BREAKING:** Restore, rewrite or replace the hook named: `apm uninstall` exits 1 without changes on an edited, unrecorded or linked hook config, commands that escape the package or use shell expansion are not deployed, and edited or unrecorded local-bundle hooks move to `.apm/disabled-hooks/`. (#5569, #5602, #5600, #5677, #5686, #5695)
-- **BREAKING:** Fix or replace the file named: a hook config that is not valid JSON, or a non-regular `apm.lock.yaml` (FIFO, socket, directory), exits 1 in every command. (#5609, #5678)
-- **BREAKING:** Pin a commit or make the repository readable: `apm install` exits 1 naming a dependency whose commit neither the API nor same-host `git ls-remote` resolves. Artifactory is unchanged. (#5566, #5573, #5591, #5603)
-- Prefer `path` in marketplace sources: `github` sources honour `subdir` and `apm update` migrates a v0.39.2 root lock, while an invalid catalog subdirectory, traversal, `%2e` or a control character is refused by name. (#5638, #5676, #5615)
-- **BREAKING:** Add new MCP or hook config paths to `unmanaged_files.exclude`, or use `warn`: `unmanaged_files: deny` counts the configs an install writes, except `.claude/settings.local.json`. (closes #5472, #5453, #5482)
+### Upgrade notes: stricter checks
+
+- Use `-g` for dotfiles-managed hook configs: a home-rooted project refuses a linked hook config at install, uninstall and prune (exit 1). (#5598)
+- Keep links under your home directory owned by you: `-g` refuses a link another user owns, and the other scope's unreadable lock or hook copy exits 1. (#5598, #5645)
+- In a home-rooted project, run `apm install` in `~` to restore `~/.apm/` hooks after `apm install -g`; `apm audit --ci` checks only project entries, and `--frozen` over an edited managed hook exits 1. (#5648, closes #5658, #5688, #5662)
+- Restore or replace an edited, unrecorded or linked hook config before `apm uninstall`, which otherwise exits 1 without changes. (#5569, #5602)
+- Rewrite hook commands that escape the package or use shell expansion (`$(...)`, backticks, `eval`, here-docs, subshells); such entries are not deployed. (#5600)
+- Look in `.apm/disabled-hooks/` (`$APM_HOME/disabled-hooks/` with `-g`) for edited or unrecorded local-bundle hooks once their bundle's hooks retire. (#5677, #5686, #5695)
+- Fix or replace the file named: a hook config that is not valid JSON, or a non-regular `apm.lock.yaml` (FIFO, socket, directory), exits 1 in every command. (#5609, #5678)
+- Pin a commit or make the repository readable: `apm install` exits 1 naming a dependency whose commit neither the API nor same-host `git ls-remote` resolves. Artifactory is unchanged. (#5566, #5573, #5591, #5603)
+- Add new MCP or hook config paths to `unmanaged_files.exclude`, or use `warn`: `unmanaged_files: deny` counts the configs an install writes, except `.claude/settings.local.json`. (closes #5472, #5453, #5482)
+- Use Antigravity tool names such as `run_command` in hook matchers: an entry naming no Antigravity or mapped Claude tool is skipped with a warning. (#5590)
+
+### Behavior changes
+
+- Set `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` if you used `~/.copilot/AGENTS.md`: `apm compile -g` no longer writes it. (#5558)
+- Set `GITHUB_URL` to a full `https://` URL (mixed-case hosts keep working), and on GHE.com allow `https://api.<subdomain>.ghe.com` through your proxy. (#5581, #5606)
 - Run `apm approve` again after reinstalling a package, and once for MCP servers of a local package outside the project: uninstall removes its `executables.allow` approval, and such packages lock by relative path. `apm.yml` rewrites are atomic. (#5699, closes #5418, #5485)
-- Set `GITHUB_URL` to a full `https://` URL (mixed-case hosts keep working), allow `https://api.<subdomain>.ghe.com` on GHE.com, set `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` if you used the `~/.copilot/AGENTS.md` that `compile -g` no longer writes, and use Antigravity tool names such as `run_command` in hook matchers. (#5581, #5606, #5558, #5590)
+- Prefer `path` in marketplace sources: `github` sources honour `subdir` and `apm update` migrates a v0.39.2 root lock, while an invalid catalog subdirectory, traversal, `%2e` or a control character is refused by name. (#5638, #5676, #5615)
 
 ### Changed
 
