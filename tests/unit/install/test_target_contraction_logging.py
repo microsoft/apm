@@ -89,27 +89,30 @@ def test_contraction_deletion_is_surfaced_at_default_verbosity(tmp_path):
 
 
 def test_contraction_user_edit_skip_is_surfaced(tmp_path):
-    """A user-edited dropped-target file MUST be kept AND reported via
-    ``logger.cleanup_skipped_user_edit`` so the user learns APM preserved it."""
+    """A user-edited dropped-target file MUST be kept AND named exactly once, by the
+    cleanup owner's diagnostic with its remedy; the logger never repeats it (R137b)."""
     lockfile, _claude_rel, cursor_rel, _claude_abs, cursor_abs = _seed_lockfile(tmp_path)
     evidence = receipted_evidence(tmp_path)
     cursor_abs.write_text("# cursor rule\nUSER EDIT\n", encoding="utf-8")
     logger = _RecordingLogger()
+    diagnostics = DiagnosticCollector()
 
     reconcile_target_deployed_files(
         project_root=tmp_path,
         lockfile=lockfile,
         active_targets=[KNOWN_TARGETS["claude"]],
         declared_targets=[KNOWN_TARGETS["claude"]],
-        diagnostics=DiagnosticCollector(),
+        diagnostics=diagnostics,
         evidence=evidence,
         logger=logger,
     )
 
     assert cursor_abs.exists(), "a user-edited file MUST be preserved, not deleted"
-    assert cursor_rel in {path for path, _key in logger.user_edit_calls}, (
-        "the preserved user-edited file MUST be surfaced via cleanup_skipped_user_edit"
-    )
+    named = [
+        d.message for d in diagnostics.by_category().get("warning", []) if cursor_rel in d.message
+    ]
+    assert len(named) == 1 and "Delete it manually" in named[0], named
+    assert logger.user_edit_calls == [], "the logger must not name it a second time"
     assert sum(count for _key, count in logger.stale_cleanup_calls) == 0, (
         "nothing was deleted, so no stale_cleanup count should be reported"
     )

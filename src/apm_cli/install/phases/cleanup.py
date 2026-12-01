@@ -225,9 +225,6 @@ def _run_cleanup(
                     path: _orphan_dep.deployed_file_hashes.get(path)
                     for path in _orphan_result.retained
                 }
-            for _skipped in _orphan_result.skipped_user_edit:
-                if logger:
-                    logger.cleanup_skipped_user_edit(_skipped, _orphan_key)
         if _orphan_deleted_targets:
             BaseIntegrator.cleanup_empty_parents(_orphan_deleted_targets, project_root)
         if logger:
@@ -331,9 +328,6 @@ def _run_cleanup(
                 }
             if cleanup_result.deleted_targets:
                 BaseIntegrator.cleanup_empty_parents(cleanup_result.deleted_targets, project_root)
-            for _skipped in cleanup_result.skipped_user_edit:
-                if logger:
-                    logger.cleanup_skipped_user_edit(_skipped, dep_key)
             if logger:
                 for _aliased in cleanup_result.aliased:
                     logger.verbose_detail(
@@ -537,6 +531,19 @@ def _warn_kept_hook(ctx: InstallContext, dependency, subject: str, reason: str, 
     ctx.diagnostics.warn(kept_note(f"{subject} of {key}", reason, step), package=key)
 
 
+def _declared_hook_markers(ctx: InstallContext) -> frozenset[str]:
+    """The hook source markers of every dependency this install still deploys."""
+    from apm_cli.integration.hook_ownership import dependency_hook_source_marker
+
+    markers = set()
+    for dep in ctx.deps_to_install or ():
+        try:
+            markers.add(dependency_hook_source_marker(dep))
+        except (AttributeError, TypeError, ValueError):
+            continue
+    return frozenset(markers)
+
+
 def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
     """Retire the merged hook entries APM recorded for an undeclared dependency (#5057).
 
@@ -561,6 +568,10 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
             install_path=ref.get_install_path(apm_modules_dir), dependency_ref=ref
         )
         marker = dependency_hook_source_marker(ref)
+        # A still-declared dependency that renders the same marker (the same
+        # local package name moved to a new path) just wrote these entries (#5641).
+        if marker in _declared_hook_markers(ctx):
+            return True
     except (ValueError, TypeError) as exc:
         _warn_kept_hook(
             ctx,

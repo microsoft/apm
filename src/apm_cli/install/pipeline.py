@@ -365,6 +365,24 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
             _trace(f"Preflight: {host_display} -- accepted")
 
 
+def _refuse_unreadable_shared_scope(scope, logger, *, dry_run: bool) -> None:
+    """Refuse before any write when a shared hook config's other scope is unreadable.
+
+    A project rooted at HOME and ``-g`` merge hooks into one config; with the
+    other scope's lockfile unreadable its entries cannot be told apart, so
+    install, update and lock exit 1 with nothing changed (#5645, R130).
+    """
+    from apm_cli.core.scope import InstallScope, get_deploy_root
+    from apm_cli.integration.hook_shared_scope import refuse_unreadable_shared_lockfile
+
+    if dry_run or logger is None:
+        return
+    if refuse_unreadable_shared_lockfile(
+        get_deploy_root(scope), logger, user_scope=scope is InstallScope.USER
+    ):
+        raise SystemExit(1)
+
+
 @transactional_pipeline
 def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     apm_package: APMPackage,
@@ -456,6 +474,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     from .phases.targets import reject_undeployable_manifest_targets
 
     reject_undeployable_manifest_targets(apm_package, logger)  # before any write
+    _refuse_unreadable_shared_scope(scope, logger, dry_run=dry_run)  # before any write
 
     apm_deps = apm_package.get_apm_dependencies()
     dev_apm_deps = apm_package.get_dev_apm_dependencies()

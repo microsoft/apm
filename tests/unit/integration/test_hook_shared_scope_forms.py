@@ -3,13 +3,19 @@
 PROMISE: P-LAW-ownership.preserve_unowned -- in a config a HOME-rooted project
 and user scope share, retiring one scope removes only its own rendering of a
 package's hook and keeps the other scope's, whatever path separator the
-rendering uses (owner: integration/hook_shared_scope.py).
+rendering uses; an inline copy both scopes render alike stays only while the
+other scope still ships it (owner: integration/hook_shared_scope.py).
 """
 
 from __future__ import annotations
 
+import json
+import os
+import signal
+
 import pytest
 
+from apm_cli.hook_contract import HOOK_COMMAND_KEYS
 from apm_cli.integration.hook_shared_scope import (
     SharedScopeOwner,
     _covered,
@@ -50,6 +56,15 @@ def test_a_user_rendering_is_user_scoped(form: str) -> None:
 
 def test_an_inline_command_is_scope_neutral() -> None:
     assert entry_scope_form(_entry("echo hi"), ".claude") is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    ['echo "$CLAUDE_PROJECT_DIR"', "echo ${CLAUDE_PROJECT_DIR}", "cat .claude/settings.json"],
+)
+def test_command_text_without_a_script_reference_never_decides_a_scope(command: str) -> None:
+    """#5650: only APM's rewritten <root>/hooks/ reference tells two renderings apart."""
+    assert entry_scope_form(_entry(command), ".claude") is None
 
 
 @pytest.mark.parametrize("form", ["posix", "windows"])
@@ -126,3 +141,115 @@ def test_covered_costs_depth_lookups_per_path_not_claims():
     directories = _CountingSet(c for c in claims if c.endswith("/"))
     assert not any(_covered(path, exact, directories) for path in stale)
     assert _CountingSet.lookups <= len(stale) * (depth + 2)
+
+
+def _source(root, command: str) -> None:
+    hooks = {
+        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}]
+    }
+    (root / ".apm" / "hooks").mkdir(parents=True)
+    (root / ".apm" / "hooks" / "p.json").write_text(json.dumps({"hooks": hooks}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("retiring_user", [False, True], ids=["project-retires", "user-retires"])
+def test_an_inline_copy_stays_only_while_the_other_scope_still_ships_it(
+    tmp_path, retiring_user: bool
+) -> None:
+    """#5641: X is the other scope's while its installed package ships X; Y is not."""
+    other = tmp_path / "other" / "pkga"
+    _source(other, 'echo "x"')
+    owner = SharedScopeOwner(
+        markers=frozenset({"pkga"}),
+        retiring_user_scope=retiring_user,
+        root_dir=".claude",
+        sources=(("pkga", other),),
+    )
+    assert owner.keeps(_entry('echo "x"')) is True
+    assert owner.keeps(_entry('echo "y"')) is False
+
+
+def test_an_inline_entry_with_no_readable_source_is_kept(tmp_path) -> None:
+    """Fail closed: without the other scope's source, its marker's inline entry stays."""
+    owner = SharedScopeOwner(
+        markers=frozenset({"pkga"}), root_dir=".claude", sources=(("pkga", tmp_path / "gone"),)
+    )
+    assert owner.keeps(_entry("echo y")) is True
+
+
+@pytest.mark.parametrize(
+    "command", ["echo caf\u00e9-x", "bash -c 'cat a/b.txt'"], ids=["non-ascii", "slash"]
+)
+@pytest.mark.parametrize("ensure_ascii", [True, False], ids=["escaped", "raw"])
+def test_a_shipped_command_matches_whatever_its_json_escaping(
+    tmp_path, command: str, ensure_ascii: bool
+) -> None:
+    """AUD R2: commands compare parsed, so \\u or \\/ escaping never retires the other's copy."""
+    other = tmp_path / "other" / "pkga"
+    hooks = {
+        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}]
+    }
+    text = json.dumps({"hooks": hooks}, ensure_ascii=ensure_ascii).replace("/", "\\/")
+    (other / ".apm" / "hooks").mkdir(parents=True)
+    (other / ".apm" / "hooks" / "p.json").write_text(text, encoding="utf-8")
+    owner = SharedScopeOwner(
+        markers=frozenset({"pkga"}), root_dir=".claude", sources=(("pkga", other),)
+    )
+    assert owner.keeps(_entry(command)) is True
+    assert owner.unverified(_entry(command)) is False
+
+
+@pytest.mark.parametrize("key", HOOK_COMMAND_KEYS)
+def test_every_canonical_command_key_counts_as_shipped(tmp_path, key: str) -> None:
+    """T2: a source declaring its command under any canonical key ships that command."""
+    other = tmp_path / "other" / "pkga"
+    hooks = {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", key: "echo k"}]}]}
+    (other / ".apm" / "hooks").mkdir(parents=True)
+    (other / ".apm" / "hooks" / "p.json").write_text(json.dumps({"hooks": hooks}), encoding="utf-8")
+    owner = SharedScopeOwner(
+        markers=frozenset({"pkga"}), root_dir=".claude", sources=(("pkga", other),)
+    )
+    assert owner.keeps(_entry("echo k")) is True
+    assert owner.keeps(_entry("echo other")) is False
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+def test_a_fifo_hook_file_is_unknown_without_blocking(tmp_path) -> None:
+    """T3: a FIFO named like a hook file is never opened: the source is unknown (kept)."""
+    other = tmp_path / "other" / "pkga"
+    (other / ".apm" / "hooks").mkdir(parents=True)
+    os.mkfifo(other / ".apm" / "hooks" / "p.json")
+    owner = SharedScopeOwner(
+        markers=frozenset({"pkga"}), root_dir=".claude", sources=(("pkga", other),)
+    )
+    previous = signal.signal(signal.SIGALRM, lambda *_: pytest.fail("blocked on a FIFO"))
+    signal.alarm(10)
+    try:
+        assert owner.keeps(_entry("echo k")) is True
+        assert owner.unverified(_entry("echo k")) is True
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def test_a_scope_lockfile_is_read_once_per_invocation(tmp_path, monkeypatch) -> None:
+    """T3 cost budget: P=50 packages x (other-scope owner + retiring markers) read the
+    lockfile ONCE (base: 100 reads); a rewrite within the command is read again."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.integration.hook_shared_scope import _lockfile_owner, _retiring_markers
+
+    lock = tmp_path / "apm.lock.yaml"
+    lock.write_text('lockfile_version: "1"\ndependencies: []\n', encoding="utf-8")
+    reads: list = []
+    original = LockFile.read.__func__
+    monkeypatch.setattr(
+        LockFile, "read", classmethod(lambda cls, path: reads.append(path) or original(cls, path))
+    )
+    with invocation_scope():
+        for _ in range(50):
+            _lockfile_owner(tmp_path)
+            _retiring_markers(tmp_path)
+        assert len(reads) == 1
+        lock.write_text('lockfile_version: "1"\ndependencies: []\n\n', encoding="utf-8")
+        _lockfile_owner(tmp_path)
+        assert len(reads) == 2

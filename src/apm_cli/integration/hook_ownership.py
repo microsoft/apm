@@ -13,6 +13,7 @@ from typing import Any, NoReturn
 from apm_cli.core.scope import manifest_file
 from apm_cli.deps.lockfile_write_authority import lockfile_exists
 from apm_cli.integration import write_seam
+from apm_cli.integration.hook_config_ownership import read_hook_sidecar, scope_owns_hook_config
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
@@ -131,62 +132,12 @@ def linked_config_refusal(root: Path, json_path: Path) -> PathTraversalError:
     )
 
 
-def _marked_entries(value: Any):
-    """Every dict carrying an ``_apm_source`` marker inside a hook config or sidecar."""
-    stack = [value]
-    while stack:
-        item = stack.pop()
-        if isinstance(item, dict):
-            if "_apm_source" in item:
-                yield item
-            stack.extend(item.values())
-        elif isinstance(item, list):
-            stack.extend(item)
-
-
-def _read_config_json(path: Path) -> Any:
-    """Parse *path* (links resolved, never blocking); ``None`` when it does not exist."""
-    from apm_cli.utils.path_security import open_regular_file
-
-    try:
-        with open_regular_file(Path(os.path.realpath(path))) as handle:
-            return json.loads(handle.read().decode("utf-8"))
-    except FileNotFoundError:
-        return None
-
-
-def scope_owns_hook_config(target: Any, json_path: Path) -> bool:
-    """Whether the command's scope has an APM entry in the merged config *json_path*.
-
-    Ownership is an ``apm-hooks.json`` sidecar row (Claude) or an inline
-    ``_apm_source`` marker (every other merged target), less the entries the
-    other scope sharing the file records (#5595). An unreadable config or
-    sidecar counts as owned, so a caller fails closed.
-    """
-    from apm_cli.integration.hook_shared_scope import other_scope_owner
-
-    shared = other_scope_owner(target, json_path, user_scope=target_user_scope(target))
-    try:
-        documents = [_read_config_json(json_path)]
-        sidecar = json_path.parent / "apm-hooks.json"
-        if os.path.lexists(sidecar):
-            documents.append(_read_config_json(sidecar))
-    except (OSError, ValueError):
-        return True
-    return any(
-        not shared.keeps(entry) for document in documents for entry in _marked_entries(document)
-    )
-
-
 def refused_hook_config_links(project_root: Path, targets: Any) -> list[str]:
     """The merged hook configs a project-scope command must refuse, each ``link -> target``.
 
-    A config, or a directory above it below the project root, that is a link
-    is refused at project scope, HOME-rooted projects included (#5587), when
-    the scope has an APM entry in it (:func:`scope_owns_hook_config`): a link
-    APM never wrote through is left alone. A command checks this before any
-    change so a refusal changes nothing. Targets resolved at user scope yield
-    nothing: ``-g`` writes through.
+    A linked config (or directory above it below the project root) holding an
+    APM entry of this scope is refused at project scope, HOME included (#5587);
+    a link APM never wrote is left alone. Checked before any change. ``-g`` yields nothing.
     """
     from apm_cli.integration.hook_bundle import hook_cleanup_root
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
@@ -282,7 +233,7 @@ def read_cleanup_hook_configs(
     project = project_hook_config(root, json_path, user_scope=user_scope)
     if project and has_symlink_component(root, json_path.parent):
         raise OSError(errno.ELOOP, "refusing a linked hook config directory", str(json_path))
-    sidecar = read_hook_object(sidecar_path, regular_only=True) if sidecar_path else {}
+    sidecar = read_hook_sidecar(sidecar_path) if sidecar_path else {}
     # A user-scope link was resolved by user_link_target: the file read is never
     # a link, FIFO or device, so a special target raises instead of blocking.
     config = user_link_target(json_path, root, user_scope=user_scope)
