@@ -529,6 +529,9 @@ class GitCache:
             checkout_dir.is_symlink() or not checkout_dir.is_dir()
         ):
             # Before any trust check reads it: a FIFO, file or link is discarded (#5652).
+            # Its parent is contained first, so a linked shard or SHA directory never
+            # lets the lock or the eviction touch a path outside the cache.
+            ensure_path_within(checkout_dir.parent, self._checkouts_root)
             with shard_lock(checkout_dir):
                 self._evict_obstruction(checkout_dir)
 
