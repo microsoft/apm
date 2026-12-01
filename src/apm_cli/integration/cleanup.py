@@ -67,6 +67,7 @@ from apm_cli.utils.file_ops import retry_on_sharing_violation
 from apm_cli.utils.paths import SpellingAliasIndex
 
 from .base_integrator import BaseIntegrator
+from .cleanup_kept_links import keep_rejected_path
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
@@ -1483,31 +1484,15 @@ def uninstall_evidence_remedies(
 def _keep_without_evidence(
     result: CleanupResult, diagnostics, stale_path: str, verdict: str, dep_key: str
 ) -> None:
-    """Keep a file whose deployment evidence does not authorize deletion."""
+    """Keep a file whose deployment evidence does not authorize deletion, named once."""
+    from apm_cli.integration.cleanup_verdict import kept_file_line
+
     if verdict == UNPROVEN:
         result.skipped_unmanaged.append(stale_path)
         result.unproven.append(stale_path)
-        from apm_cli.core.remediation import (
-            KEPT_DELETE_MANUALLY,
-            KEPT_UNPROVEN_REASON,
-            kept_note,
-        )
-
-        message = kept_note(stale_path, KEPT_UNPROVEN_REASON, KEPT_DELETE_MANUALLY)
-    elif verdict == UNREADABLE:
-        result.skipped_user_edit.append(stale_path)
-        message = (
-            f"Skipped removing {stale_path}: could not verify file content. "
-            "Inspect the file and delete it manually if no longer needed."
-        )
     else:
         result.skipped_user_edit.append(stale_path)
-        message = (
-            f"Skipped removing {stale_path}: file has been edited since APM "
-            "deployed it. Delete it manually if you no longer need it, or "
-            "ignore this warning to keep your changes."
-        )
-    diagnostics.warn(message, package=dep_key)
+    diagnostics.warn(kept_file_line(stale_path, verdict), package=dep_key)
 
 
 def remove_stale_deployed_files(
@@ -1571,10 +1556,8 @@ def remove_stale_deployed_files(
         responsible for any post-deletion bookkeeping (extending the
         new ``deployed_files`` list with ``failed`` so they are retried,
         invoking :meth:`BaseIntegrator.cleanup_empty_parents` on
-        ``deleted_targets``, calling
-        :meth:`InstallLogger.cleanup_skipped_user_edit` for each entry
-        in ``skipped_user_edit`` so the inline yellow warning renders,
-        and naming ``announced_paths`` to the user via
+        ``deleted_targets`` (each kept file is already named once,
+        R143), and naming ``announced_paths`` to the user via
         :meth:`CommandLogger.stale_cleanup` /
         :meth:`InstallLogger.orphan_cleanup`).
     """
@@ -1946,7 +1929,8 @@ def _stale_path_outcome(
         stale_path, project_root, evidence, targets=targets, user_scope=user_scope
     ):
         return lambda: _keep_noncanonical(result, diagnostics, stale_path, dep_key)
-    return lambda: result.reject(stale_path, REJECTED_UNSAFE_PATH)
+    keep = (result, diagnostics, stale_path, dep_key, project_root, user_scope)
+    return lambda: keep_rejected_path(*keep)
 
 
 def _stale_content_outcome(

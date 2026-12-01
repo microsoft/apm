@@ -1074,7 +1074,7 @@ def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: st
             id="bundle-hook-retire-raw-unlink",
         ),
         pytest.param(
-            "src/apm_cli/install/local_bundle_hook_trust.py",
+            "src/apm_cli/install/local_bundle_hook_scripts.py",
             "                write_seam.unlink(path)\n                removed.setdefault(",
             "                path.unlink()\n                removed.setdefault(",
             id="bundle-script-retire-raw-unlink",
@@ -2281,6 +2281,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A per-file hook target is read with a blocking open again (#5626).",
     ),
     MutationCase(
+        guard_id="contracts-tooling-kept-note-owner",
+        rule_id="contracts-tooling-kept-note-owner",
+        path="src/apm_cli/install/phases/cleanup.py",
+        old='ctx.diagnostics.warn(kept_note(f"{subject} of {key}", reason, step), package=key)',
+        new='ctx.diagnostics.warn(f"Kept {subject} of {key}: {reason}.", package=key)',
+        intent="A kept-item notice is spelled by hand and drops its next step.",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-lifecycle-policy-errors",
         rule_id="contracts-tooling-lifecycle-policy-errors",
         path="src/apm_cli/core/lifecycle_scripts.py",
@@ -2333,6 +2341,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
             " or Path(dep_ref.local_path).is_absolute()) and dict("
         ),
         intent="Local sources re-decide the user-scope anchor instead of calling the owner.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-lock-commit-backstop",
+        rule_id="contracts-tooling-lock-commit-backstop",
+        path="src/apm_cli/install/phases/lockfile.py",
+        old="            commit_guard.refuse_throttle_unresolved_rows(self.ctx)\n",
+        new="",
+        intent="The lockfile is built without refusing a row a throttle left without its commit.",
     ),
     MutationCase(
         guard_id="contracts-tooling-lockfile-generator-gate",
@@ -2984,8 +3000,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-local-bundle-hook-retirement",
         rule_id="install-deployment-local-bundle-hook-retirement",
         path="src/apm_cli/install/local_bundle_hooks.py",
-        old="        retire_merged_bundle_entries(project_root, targets, slug)\n",
-        new="        HookIntegrator().retire_local_bundle_hooks(slug, project_root, targets)\n",
+        old="            retire_merged_bundle_entries(project_root, targets, slug, current, keep=keep)\n",
+        new="            HookIntegrator().retire_local_bundle_hooks(slug, project_root, targets, current)\n",
         intent="A bundle reinstall retires merged hook entries outside the hook trust owner.",
     ),
     MutationCase(

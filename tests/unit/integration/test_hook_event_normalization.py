@@ -109,6 +109,9 @@ def test_claude_alias_collisions_merge_in_source_order(tmp_path: Path) -> None:
     ]
 
 
+# R77: Copilot .github/hooks loader ignores unknown events
+# (docs.github.com/en/copilot/reference/hooks-reference; native check CLI 1.0.115-7);
+# passthrough with warning is correct. The Claude twin below is the #5584 flip.
 def test_unknown_event_warns_and_is_not_renamed(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -133,6 +136,30 @@ def test_unknown_event_warns_and_is_not_renamed(
     target = project / ".github" / "hooks" / "native-event-kit-events.json"
     hooks = json.loads(target.read_text(encoding="utf-8"))["hooks"]
     assert list(hooks) == ["UnsupportedEvent"]
+
+
+def test_unknown_event_is_not_written_for_claude(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#5584: Claude Code documents its events; an unknown one is skipped with a warning."""
+    project = tmp_path / "project"
+    package = _package(
+        tmp_path,
+        {"UnsupportedEvent": [_entry("echo unsupported")], "Stop": [_entry("echo stop")]},
+    )
+
+    HookIntegrator().integrate_hooks_for_target(
+        KNOWN_TARGETS["claude"],
+        package,
+        project,
+    )
+
+    warning = capsys.readouterr().out
+    assert warning.count("Hook entry not supported by Claude Code") == 1, warning
+    assert "'native-event-kit'" in warning and "event 'UnsupportedEvent'" in warning
+    hooks = json.loads((project / ".claude" / "settings.json").read_text(encoding="utf-8"))["hooks"]
+    assert list(hooks) == ["Stop"]
 
 
 def test_reinstall_repairs_owned_stop_without_touching_user_hook(tmp_path: Path) -> None:

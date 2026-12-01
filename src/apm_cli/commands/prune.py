@@ -83,17 +83,40 @@ def _orphan_decision(
     )
 
 
-def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger) -> bool:
+def _rewrites_no_hook_config(project_root: Path, decision) -> bool:
+    """Whether this prune leaves every merged hook config alone (#5602 review).
+
+    Hook reconciliation runs only for pruned packages, and the bundle-hook
+    re-check only for recorded local bundle paths; with neither, a linked
+    config is no reason to stop.
+    """
+    if decision is None or decision.removed_keys or decision.stale_keys:
+        return False
+    try:
+        lockfile = LockFile.read(get_lockfile_path(project_root))
+        return lockfile is None or not DeploymentLedgerCodec.local_bundle_paths(lockfile)
+    except Exception:
+        return False
+
+
+def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger, decision=None) -> bool:
     """Refuse before any change when a merged hook config prune would rewrite is linked (#5587).
 
     Prune's hook reconciliation runs after the lock commit, so a link it must
-    refuse would leave a partial prune; the refusal comes first instead.
+    refuse would leave a partial prune; the refusal comes first instead. A
+    prune that rewrites no hook config never refuses (*decision*, R132r).
+    A config holding the pruned packages' entries that cannot be read (a
+    directory, FIFO, malformed JSON, no permission) refuses too, through
+    uninstall's owner (R171a, #5663): its scripts would go while its entries
+    stayed.
     """
     from ..integration.hook_ownership import refused_hook_config_links
     from ..integration.hook_shared_scope import refuse_unreadable_shared_lockfile
     from ..integration.targets import resolve_targets
     from ..utils.path_security import PathTraversalError
 
+    if _rewrites_no_hook_config(project_root, decision):
+        return False
     if refuse_unreadable_shared_lockfile(project_root, logger, user_scope=False):
         return True  # another scope's entries cannot be told apart (#5595)
     try:
@@ -116,7 +139,31 @@ def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger) -> b
             "Prune stopped: project scope never writes through a linked hook config. "
             "Replace the link with a regular file or remove it, then retry; nothing was changed."
         )
-    return bool(refused)
+        return True
+    if decision is not None:
+        pruned = frozenset(decision.removed_keys) | frozenset(decision.stale_keys)
+        if pruned:
+            _refuse_unreadable_pruned_hooks(project_root, targets, pruned, logger)
+    return False
+
+
+def _refuse_unreadable_pruned_hooks(project_root: Path, targets, pruned_keys, logger) -> None:
+    """Exit 1, naming each config once, when one holding pruned entries cannot be read."""
+    from ..core.remediation import PRUNE_HOOK_CONFIG_REFUSED
+    from ..integration.hook_ownership import lock_hook_markers, refused_uninstall_hook_configs
+    from .uninstall.recorded_targets import stop_refused_uninstall
+
+    lockfile = LockFile.read(get_lockfile_path(project_root))
+    unreadable = refused_uninstall_hook_configs(
+        project_root, targets, lock_hook_markers(lockfile, pruned_keys)
+    )
+    if unreadable:
+        stop_refused_uninstall(
+            logger,
+            [f"Preserved managed hook path: {shown}" for shown in unreadable],
+            PRUNE_HOOK_CONFIG_REFUSED.sentence(),
+            command="Prune",
+        )
 
 
 def _refuse_lock_graph(lockfile: LockFile | None, removed: set[str], logger, note: str) -> None:
@@ -247,7 +294,9 @@ def prune(ctx, dry_run):
 
         early = _decide_before_any_change(apm_package, apm_modules_dir, logger)
         # Before the first change, including the bundle-hook re-check below (#5587).
-        if not dry_run and pruned_hooks_preflight_refused(apm_package, Path.cwd(), logger):
+        if not dry_run and pruned_hooks_preflight_refused(
+            apm_package, Path.cwd(), logger, early[1]
+        ):
             sys.exit(1)
 
         # Runs before the lockfile is read: retiring a revoked bundle's hooks

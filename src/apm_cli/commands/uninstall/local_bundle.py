@@ -10,6 +10,7 @@ Other files a bundle deployed share one lockfile owner and are kept.
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from dataclasses import dataclass
@@ -240,14 +241,95 @@ def _refuse_unsafe_cleanup(bundle_scope: _BundleScope, *, logger: Any, dry_run: 
             "file or directory, or repair the file, then retry."
         )
         sys.exit(1)
+    lock_path = get_lockfile_path(bundle_scope.lock_dir)
+    _refuse_corrupt_bundle_hash(LockFile.read(lock_path), logger)
     if dry_run:
         return
-    lock_path = get_lockfile_path(bundle_scope.lock_dir)
     refuse_lockfile_before_mutation(
         LockFile.read(lock_path),
         lock_path,
         would_mutate=bool(local_bundle_paths(bundle_scope.lock_dir)),
     )
+
+
+def _refuse_corrupt_bundle_hash(lockfile: Any, logger: Any) -> None:
+    """A malformed recorded bundle hash refuses before any change, as on install (R140)."""
+    from ...core.deployment_ledger import DeploymentLedgerCodec
+    from ...core.deployment_state import MalformedBundleHashError
+
+    try:
+        if lockfile is not None:
+            DeploymentLedgerCodec.local_bundle_paths(lockfile)
+    except MalformedBundleHashError as exc:
+        logger.error(str(exc))
+        sys.exit(1)
+
+
+def _unproven_bundle_hooks(root: Path, targets: Any, slug: str, lock_dir: Path) -> list[str]:
+    """Refusal lines for *slug*'s hooks APM cannot prove it wrote (R94b).
+
+    Merged entries follow the one identity rule; a hook file or script whose
+    bytes no longer match its lock hash, that has no lock hash, or that is
+    no longer a regular file is refused. A file the user deleted is not named.
+    """
+    from ...deps.lockfile import LockFile, get_lockfile_path
+    from ...install.local_bundle_hook_trust import (
+        _bundle_hook_inputs,
+        _relative_value,
+        _script_path,
+        local_bundle_paths,
+    )
+    from ...integration.hook_ownership import (
+        LocalBundleMarkers,
+        _refusal_note,
+        edited_entry_notice,
+    )
+    from ...utils.content_hash import compute_file_hash
+
+    lines = [
+        line
+        for target in targets or ()
+        for line in edited_entry_notice(root, target, LocalBundleMarkers(slug), slug, refusing=True)
+    ]
+    lockfile = LockFile.read(get_lockfile_path(lock_dir))
+    recorded = dict(lockfile.local_deployed_file_hashes) if lockfile is not None else {}
+    lock_paths = local_bundle_paths(lock_dir)
+    _state, hook_files, scripts = _bundle_hook_inputs(root, targets, slug, lock_paths)
+    configs = {v for v in lock_paths if _relative_value(v, root) in hook_files} - scripts
+    for value in sorted(configs | scripts):
+        found = _script_path(root, value, targets) if value in scripts else None
+        path = found[0] if found else root / _relative_value(value, root)
+        shown = f"hook file {_relative_value(value, root)}"
+        if not os.path.lexists(path):
+            continue
+        if path.is_symlink() or not path.is_file():
+            lines.append(_refusal_note(shown, "it is no longer a regular file"))
+        elif value not in recorded:
+            lines.append(_refusal_note(shown, "APM has no record of its content"))
+        elif compute_file_hash(path) != recorded[value]:
+            lines.append(_refusal_note(shown, "it changed since APM deployed it"))
+    return list(dict.fromkeys(lines))
+
+
+def _refuse_unproven_bundle_hooks(
+    bundle_scope: _BundleScope, slugs: list, logger: Any, *, user_scope: bool = False
+) -> None:
+    """Refuse, before any write and in a dry run too, a bundle hook APM cannot prove (R94b)."""
+    from ...core.remediation import UNINSTALL_HOOK_ENTRY_UNPROVEN
+    from .recorded_targets import scoped_uninstall_remedy, stop_refused_uninstall
+
+    root, targets, lock_dir = bundle_scope.root, bundle_scope.targets, bundle_scope.lock_dir
+    lines = [
+        line for slug in slugs for line in _unproven_bundle_hooks(root, targets, slug, lock_dir)
+    ]
+    if lines:
+        stop_refused_uninstall(
+            logger,
+            lines,
+            scoped_uninstall_remedy(
+                UNINSTALL_HOOK_ENTRY_UNPROVEN, " ".join(slugs), user_scope=user_scope
+            ),
+        )
 
 
 _PENDING_RECORD = "apm_modules/.local-bundle-pending.json"
@@ -312,6 +394,12 @@ def uninstall_local_bundles(
             )
         sys.exit(1)
     _refuse_unsafe_cleanup(bundle_scope, logger=logger, dry_run=dry_run)
+    # An entry or file APM cannot prove it wrote refuses first, naming it (R94b).
+    from ...core.scope import is_user_scope
+
+    _refuse_unproven_bundle_hooks(
+        bundle_scope, [s for s in slugs if s in deployed], logger, user_scope=is_user_scope(scope)
+    )
     # A hook still running a bundle's script refuses before the resume note is
     # written, so a refused uninstall leaves every file as it was (#5291);
     # read-only, so a dry run refuses the same way.
@@ -342,7 +430,9 @@ def uninstall_local_bundles(
     for slug in slugs:
         if slug not in deployed:
             continue
-        retired = retire_bundle_hooks(root, targets, slug, lock_dir=lock_dir, reason=None)
+        retired = retire_bundle_hooks(
+            root, targets, slug, lock_dir=lock_dir, reason=None, logger=logger
+        )
         if retired.failed_paths:
             unconfirmed[slug] = retired.failed_paths
     left = _owned(bundle_scope)
@@ -362,13 +452,11 @@ def uninstall_local_bundles(
         logger.success(f"Removed hooks from local bundle '{slug}'", symbol="check")
     _names, kept = installed_local_bundles(scope, bundle_scope.apm_package)
     if kept:
-        from ...core.remediation import kept_note
-
-        logger.warning(
-            kept_note(
-                f"{kept} other file(s) from local bundles",
-                "'apm uninstall' removes a local bundle's hooks only",
-            )
+        # Out of uninstall's reach by design (#3700, R132a): context, not a kept item.
+        logger.info(
+            f"{kept} other file(s) from local bundles stay installed: 'apm uninstall' "
+            "removes a local bundle's hooks only. See "
+            "https://microsoft.github.io/apm/reference/cli/uninstall/#local-bundles"
         )
 
 

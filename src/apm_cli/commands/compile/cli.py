@@ -553,8 +553,8 @@ def _handle_global_flag(dry_run: bool, logger: CommandLogger, *, clean: bool = F
                 else "symlink"
             )
             logger.warning(
-                f"{tname}: retained {display_path} ({reason}). "
-                "Review and rename or remove it manually before regenerating."
+                f"{tname}: kept {display_path} ({reason}); APM never overwrites or "
+                "deletes it. Rename or remove it yourself if you no longer need it."
             )
         elif status in {"removed", "would-remove"}:
             removed_count += 1

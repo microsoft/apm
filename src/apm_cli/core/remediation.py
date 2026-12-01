@@ -118,6 +118,11 @@ def kept_note(subject: str, reason: str, next_step: str | None = None) -> str:
     return f"{text} {next_step}" if next_step else text
 
 
+def would_keep_note(subject: str, reason: str, next_step: str) -> str:
+    """Render a dry run's predicted keep: ``Would keep <subject>: <reason>. <next step>``."""
+    return f"Would keep {subject}: {reason}. {next_step}"
+
+
 def kept_file_message(
     path: str, reason: str, remedy: Remediation, *alternatives: Remediation
 ) -> str:
@@ -152,6 +157,8 @@ KEPT_UNPROVEN_REASON = (
     "no local deployment receipt or render of the locked package version proves APM deployed it"
 )
 KEPT_DELETE_MANUALLY = "Delete it manually if you no longer need it."
+# A kept file whose claim stays (R134): the next install finishes its cleanup.
+KEPT_CLAIM_NEXT_STEP = "Move it aside or restore it, then rerun `apm install` to finish cleanup."
 
 
 _CATALOG: dict[str, Remediation] = {}
@@ -304,6 +311,18 @@ HOOK_PATH_ESCAPES_PACKAGE = _entry(
     "apm install",
     "redeploy the hook",
     before="keep the path inside the package",
+)
+HOOK_SCRIPT_UNVERIFIABLE = _entry(
+    "hook-script-unverifiable",
+    "apm install",
+    "redeploy the hook",
+    before="write the script path plainly",
+)
+HOOK_SCRIPT_SHELL_EXPANSION = _entry(
+    "hook-script-shell-expansion",
+    "apm install",
+    "redeploy the hook",
+    before="rename the script without '$' or backticks",
 )
 CODEX_AGENT_CLAUDE_MODEL = _entry(
     "codex-agent-claude-model",
@@ -986,6 +1005,39 @@ BUNDLE_EXECUTABLES_ALLOW = _entry(
 LOCKFILE_UNMANAGED_PATHS = _entry(
     "lockfile-unmanaged-paths", "apm install", "repair it", then="retry"
 )
+UNINSTALL_HOOK_CONFIG_REFUSED = _entry(
+    "uninstall-hook-config-refused",
+    "apm uninstall {packages}",
+    "remove the packages and their hook entries",
+    before="repair the hook config, or replace a linked one with a regular file",
+)
+PRUNE_HOOK_CONFIG_REFUSED = _entry(
+    "prune-hook-config-refused",
+    "apm prune",
+    "remove the orphaned packages and their hook entries",
+    before="repair the hook config, or replace a linked one with a regular file",
+)
+UNINSTALL_MANIFEST_INVALID = _entry(
+    "uninstall-manifest-invalid",
+    "apm uninstall {packages}",
+    "remove the packages and their hook entries",
+    before="fix {manifest}",
+)
+
+UNINSTALL_MCP_CONFIG_REFUSED = _entry(
+    "uninstall-mcp-config-refused",
+    "apm uninstall {packages}",
+    "remove the packages and their MCP servers",
+    before="replace the linked MCP config with a regular file",
+)
+
+UNINSTALL_HOOK_ENTRY_UNPROVEN = _entry(
+    "uninstall-hook-entry-unproven",
+    "apm uninstall {packages}",
+    "remove the packages",
+    before="restore or delete each hook entry or file named above",
+)
+
 UNINSTALL_NEW_TARGET_UNDEPLOYED = _entry(
     "uninstall-new-target-undeployed",
     "apm install",

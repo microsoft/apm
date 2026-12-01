@@ -35,6 +35,7 @@ def install_governance(
     """
     file_prefixes: set[str] = set()
     uri_schemes: set[str] = set()
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
     from apm_cli.integration.targets import target_lockfile_uri_schemes
 
     for target in targets or []:
@@ -48,11 +49,14 @@ def install_governance(
             file_prefixes.add(root + "/")
         primitives = getattr(target, "primitives", None)
         if isinstance(primitives, dict):
-            for mapping in primitives.values():
+            for primitive, mapping in primitives.items():
                 deploy_root = getattr(mapping, "deploy_root", None)
                 base = str(deploy_root or root or "").rstrip("/")
                 if not base or (base != ".agents" and not bounded):
                     continue
+                if primitive == "hooks" and base == ".agents":
+                    # Copied hook scripts live beside the shared config (#5570).
+                    file_prefixes.add(hook_scripts_parent(target.name, base))
                 subdir = getattr(mapping, "subdir", None)
                 if subdir:
                     file_prefixes.add(f"{base}/{str(subdir).strip('/')}/")
@@ -178,3 +182,26 @@ def retired_native_declarations(
             ):
                 found[PROJECT_SETTINGS_RELATIVE[harness]] = harness
     return found
+
+
+def reattribute_hook_script(record, target_for):
+    """Attribute a ``legacy`` row for a shared-root hook script to its target (#5570).
+
+    Earlier installs recorded Antigravity's copied hook scripts under
+    ``.agents/hooks/`` as unattributed, so stale cleanup never removed them.
+    Only such rows move; every other row is returned unchanged.
+    """
+    from dataclasses import replace
+
+    from apm_cli.core.deployment_ledger import UNATTRIBUTED_TARGET
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+
+    locator = record.locator
+    if locator.target != UNATTRIBUTED_TARGET or not locator.value.startswith(
+        hook_scripts_parent("antigravity", ".agents")
+    ):
+        return record
+    target = target_for(locator.value)
+    if target == UNATTRIBUTED_TARGET:
+        return record
+    return replace(record, locator=replace(locator, target=target))

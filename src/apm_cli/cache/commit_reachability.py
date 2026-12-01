@@ -760,6 +760,7 @@ def admit_ref_commit(downloader, dep_ref, ref: str) -> tuple[str, str | None]:
         CommitNotReachableError: The ref names no origin branch or tag, its
             commit is not admitted, or it cannot be resolved.
     """
+    from ..deps.github_rate_limit import CommitResolutionThrottledError
     from ..deps.tiered_ref_resolver import _ABBREVIATED_COMMIT_RE, _exact_ref_queries
 
     full = len(ref) in (40, 64) and bool(_COMMIT_RE.match(ref))
@@ -787,6 +788,8 @@ def admit_ref_commit(downloader, dep_ref, ref: str) -> tuple[str, str | None]:
         for query in _exact_ref_queries(ref):
             try:
                 sha = downloader._resolve_commit_sha_for_ref(dep_ref, query)
+            except CommitResolutionThrottledError:
+                raise
             except Exception:
                 sha = None
             if sha and len(sha) == 40 and _COMMIT_RE.match(sha):

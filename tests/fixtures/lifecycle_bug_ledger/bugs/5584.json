@@ -1,0 +1,26 @@
+{
+  "issue": 5584,
+  "fixed_in": "Unreleased",
+  "summary": "An unknown PascalCase Claude hook event such as PreToolUseX passed the first-letter check and was written to .claude/settings.json, where Claude Code ignores it; events are now checked against the documented Claude Code list, an unknown one is skipped for Claude only with one warning naming the package and event, and the refusal never retires an entry the package already owns.",
+  "failure_modes": [
+    "routing",
+    "outcome"
+  ],
+  "properties": [
+    "hooks.untranslatable_fail_closed",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_file_routing.py::test_unknown_claude_event_is_skipped_and_other_targets_keep_their_bytes",
+    "tests/unit/integration/test_hook_event_normalization.py::test_unknown_event_is_not_written_for_claude",
+    "tests/unit/integration/test_hook_configured_routing.py::test_every_documented_claude_event_is_written",
+    "tests/unit/integration/test_hook_configured_routing.py::test_refused_claude_event_never_retires_an_owned_entry",
+    "tests/lifecycle/scenarios/test_file_routing.py::test_unknown_claude_event_never_retires_the_deployed_entries",
+    "tests/unit/integration/test_hook_configured_routing.py::test_malformed_claude_event_name_fails_closed_before_any_write",
+    "tests/unit/integration/test_hook_configured_routing.py::test_refused_claude_event_keeps_the_script_its_kept_entry_runs",
+    "tests/unit/integration/test_hook_configured_routing.py::test_local_bundle_retire_keeps_entries_of_a_refused_claude_event",
+    "tests/unit/integration/test_hook_configured_routing.py::test_dropped_owned_unknown_event_entry_is_retired_on_install",
+    "tests/unit/integration/test_hook_configured_routing.py::test_owned_unknown_event_entry_is_retired_on_uninstall",
+    "tests/lifecycle/scenarios/test_file_routing.py::test_an_owned_unknown_event_entry_the_package_no_longer_ships_is_retired"
+  ]
+}

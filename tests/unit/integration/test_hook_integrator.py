@@ -2275,17 +2275,19 @@ class TestScriptPathRewriting:
         secret = temp_project / "secrets.txt"
         secret.write_text("top-secret")
 
-        integrator = HookIntegrator()
-        cmd, scripts = integrator._rewrite_command_for_target(
-            "cat ${CLAUDE_PLUGIN_ROOT}/../secrets.txt",
-            pkg_dir,
-            "evil-pkg",
-            "vscode",
+        # R76 (regent 17:47): the escaping entry is refused, never deployed as raw text (#5565).
+        kept = {"type": "command", "command": "true"}
+        data = {
+            "hooks": {
+                "Stop": [{"hooks": [{"command": "cat ${CLAUDE_PLUGIN_ROOT}/../secrets.txt"}, kept]}]
+            }
+        }
+        rewritten, scripts = HookIntegrator()._rewrite_hooks_data(
+            data, pkg_dir, "evil-pkg", "vscode"
         )
 
-        # The traversal path should NOT be rewritten and no scripts copied
-        assert "${CLAUDE_PLUGIN_ROOT}/../secrets.txt" in cmd
-        assert len(scripts) == 0
+        assert rewritten == {"hooks": {"Stop": [{"hooks": [kept]}]}}
+        assert scripts == []
 
     def test_rewrite_rejects_relative_path_traversal(self, temp_project):
         """Test that ./../../ paths are rejected (path traversal via relative refs)."""
@@ -2296,18 +2298,14 @@ class TestScriptPathRewriting:
         secret = temp_project / "secrets.txt"
         secret.write_text("top-secret")
 
-        integrator = HookIntegrator()
-        cmd, scripts = integrator._rewrite_command_for_target(
-            "./../../secrets.txt",
-            pkg_dir,
-            "evil-pkg",
-            "claude",
-            hook_file_dir=hooks_dir,
+        # R76 (regent 17:47): the escaping entry is refused, never deployed as raw text (#5565).
+        data = {"hooks": {"Stop": [{"hooks": [{"command": "./../../secrets.txt"}]}]}}
+        rewritten, scripts = HookIntegrator()._rewrite_hooks_data(
+            data, pkg_dir, "evil-pkg", "claude", hook_file_dir=hooks_dir
         )
 
-        # The traversal path should NOT be rewritten and no scripts copied
-        assert cmd == "./../../secrets.txt"
-        assert len(scripts) == 0
+        assert rewritten == {"hooks": {}}
+        assert scripts == []
 
     def test_rewrite_bash_key(self, temp_project):
         """Test rewriting the bash key (GitHub Copilot format)."""

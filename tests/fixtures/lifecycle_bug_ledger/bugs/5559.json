@@ -18,6 +18,17 @@
     "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_metadata_naming_a_script_is_not_attributed",
     "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_an_entry_the_user_deleted_is_not_named",
     "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_a_users_twin_of_a_retired_entry_survives_and_is_named",
-    "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_unedited_entry_is_retired_without_a_notice"
+    "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_unedited_entry_is_retired_without_a_notice",
+    "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_drop_keeps_only_the_script_a_kept_entry_runs",
+    "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_orphan_keeps_exactly_the_scripts_a_kept_entry_runs",
+    "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_a_lookalike_script_path_keeps_nothing",
+    "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_an_unrecorded_script_nothing_runs_is_not_kept",
+    "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_a_siblings_merge_keeps_an_edited_entrys_record",
+    "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_an_emptied_hook_file_keeps_the_edited_entrys_record",
+    "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_reinstall_keeps_an_edited_entry_and_writes_the_deployed_one",
+    "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_update_keeps_an_edited_entry_and_writes_the_new_one",
+    "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_a_retire_before_a_sibling_merge_states_the_end_state",
+    "tests/integration/test_install_undeclared_dependency_hooks_lifecycle.py::test_a_failed_target_does_not_drop_another_targets_claim",
+    "tests/integration/test_cleanup_deployment_evidence_lifecycle.py::test_root_apm_edited_stale_file_is_named_once"
   ]
 }

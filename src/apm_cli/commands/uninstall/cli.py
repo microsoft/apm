@@ -586,6 +586,7 @@ def _preflight_uninstall_writes(
     lockfile,
     removed_keys,
     kept_paths=frozenset(),
+    packages=(),
 ):
     """Refuse before the first write; return the survivors' trust context (#4185).
 
@@ -594,24 +595,29 @@ def _preflight_uninstall_writes(
     command while apm.yml, the lockfile and deployed files are untouched.
     """
     from ...core.scope import InstallScope
-    from ...security.executables import resolve_project_exec_allow_map
-
-    if dry_run:
-        return (None, False)
-    _refuse_unvalidated_paths(lockfile, removed_keys, deploy_root, scope, logger, kept_paths)
     from ...integration.hook_shared_scope import (
         refuse_special_merged_hook_configs,
         refuse_unreadable_shared_lockfile,
     )
-    from .recorded_targets import cleanup_target_names
+    from ...security.executables import resolve_project_exec_allow_map
+    from .recorded_targets import cleanup_target_names, refuse_refused_hook_cleanup
 
     user_scope = scope is InstallScope.USER
     names = cleanup_target_names(deploy_root, manifest_path, lockfile, user_scope=user_scope)
-    if refuse_special_merged_hook_configs(
-        deploy_root, logger, user_scope=user_scope, targets=names
-    ) or refuse_unreadable_shared_lockfile(
+    # A non-regular config is named for what it is before any other refusal (#5622).
+    if not dry_run and refuse_special_merged_hook_configs(
         deploy_root, logger, user_scope=user_scope, targets=names
     ):
+        sys.exit(1)
+    refusal_scope = {"user_scope": user_scope, "packages": packages, "dry_run": dry_run}
+    refusal_scope["kept_paths"] = kept_paths
+    refuse_refused_hook_cleanup(  # dry run included (#5593)
+        deploy_root, manifest_path, lockfile, removed_keys, logger, **refusal_scope
+    )
+    if dry_run:
+        return (None, False)
+    _refuse_unvalidated_paths(lockfile, removed_keys, deploy_root, scope, logger, kept_paths)
+    if refuse_unreadable_shared_lockfile(deploy_root, logger, user_scope=user_scope, targets=names):
         sys.exit(1)
     if not surviving_deps:
         return (None, False)
@@ -1570,6 +1576,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             lockfile=lockfile,
             removed_keys=removed_keys | builtins.set(projected_orphans) | profile_keys,
             kept_paths=profile_survivors,
+            packages=tuple(packages),
         )
         if not dry_run:
             staged_local_refreshes = _stage_shared_local_survivors(

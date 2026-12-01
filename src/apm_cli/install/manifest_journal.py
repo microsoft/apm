@@ -394,8 +394,13 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
 
 
 def restore_manifest_from_snapshot(manifest_path: Path, snapshot: bytes) -> None:
-    """Atomically replace *manifest_path* with byte-exact *snapshot*."""
-    destination = manifest_path  # APM's own state is never written through a link (R105)
+    """Atomically replace *manifest_path* (a link's referent) with byte-exact *snapshot*.
+
+    apm.yml is user-authored: a link the user made stays a link and its target
+    gets the restored bytes, as :meth:`ManifestJournal.publish` writes it (R105
+    as amended); renaming onto the link would replace it.
+    """
+    destination = _resolved(manifest_path)
     fd, temporary_name = tempfile.mkstemp(
         prefix="apm-restore-",
         dir=str(destination.parent),
