@@ -29,13 +29,17 @@ def kept_file_line(
     verdict: str,
     *,
     predicted: bool = False,
+    shared_entry: str | None = None,
     owner: str | None = None,
     claim_kept: bool = False,
 ) -> str:
     """Render the kept line for *path* refused with *verdict*; *predicted* for a dry run.
 
-    *owner* names who deployed it (a local bundle); *claim_kept* is a keep whose
-    lock claim stays (R134), so the next install finishes the cleanup.
+    *shared_entry* names the hook entry (its ownership marker) APM kept in a
+    config another install scope also uses (R143a): the next step is about
+    that entry, never about moving or deleting the shared file. *owner* names
+    who deployed it (a local bundle); *claim_kept* is a keep whose lock claim
+    stays (R134), so the next install finishes the cleanup.
     """
     from apm_cli.core.remediation import (
         KEPT_CLAIM_NEXT_STEP,
@@ -48,7 +52,21 @@ def kept_file_line(
     if owner:
         reason = f"{reason} ({owner})"
     render = would_keep_note if predicted else kept_note
-    return render(path, reason, KEPT_CLAIM_NEXT_STEP if claim_kept else KEPT_FILE_NEXT_STEP)
+    if shared_entry is not None:
+        step = shared_entry_next_step(shared_entry, path)
+    else:
+        step = KEPT_CLAIM_NEXT_STEP if claim_kept else KEPT_FILE_NEXT_STEP
+    return render(path, reason, step)
+
+
+def shared_entry_next_step(marker: str, path: str) -> str:
+    """The next step for an entry kept in a config both install scopes use (R143a)."""
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    return (
+        f"Remove or restore the entry {printable_ascii_text(marker)} in {path} yourself; "
+        "the other install scope still uses this file, so keep the file."
+    )
 
 
 def predicted_keeps(
