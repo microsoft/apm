@@ -1,0 +1,321 @@
+"""APMLifecycle: a withdrawn bundle approval disables its edited merged hook entries (#5667).
+
+PROMISE: P-OWN-local-bundle-hook-trust, P-LAW-ownership.preserve_unowned -- when a
+local bundle's hook approval is withdrawn, install, update and prune (project and
+user scope) move a merged entry the user edited (its matcher changed in
+``.claude/settings.json``) that resolves to a bundle script out of the active
+config. It is kept, byte-identical as JSON, under APM's own ``disabled-hooks``
+state and named once with how to restore it; an unedited entry is retired as
+before (source: #5667 apm-scope:v1 record v3).
+CELL: OP=install <bundle>|install <hookless rebuild>|install|update|prune
+SRC=local-bundle PRIM=hooks(merged) TGT=claude SCOPE=project|user CHANGE=edited|unedited
+GATE=revoked
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from apm_cli.bundle.local_bundle import detect_local_bundle
+from apm_cli.security.executables import local_bundle_approval_key
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.integration._marketplace_pack_kit import (
+    MarketplacePackWorld,
+    output,
+    skill_md,
+    write,
+)
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.skipif(os.name == "nt", reason="runs the hook commands with bash"),
+    pytest.mark.promise(
+        "P-OWN-local-bundle-hook-trust",
+        "P-LAW-ownership.preserve_unowned",
+    ),
+]
+
+_OPS = ("explicit", "explicit-hookless", "plain", "update", "prune")
+_CELLS = [
+    *((op, "project", change) for op in _OPS for change in ("edited", "unedited")),
+    *((op, "user", change) for op in _OPS if op != "prune" for change in ("edited", "unedited")),
+]
+
+
+def _producer(root: Path, *, hooks: bool = True, version: str = "1.0.0") -> None:
+    write(
+        root / "apm.yml",
+        f"name: zprod\nversion: {version}\ndescription: z\nlicense: MIT\ntargets: [claude]\n"
+        "dependencies:\n  apm: []\n",
+    )
+    write(root / ".apm" / "skills" / "zs" / "SKILL.md", skill_md("zs"))
+    hooks_dir = root / ".apm" / "hooks"
+    if not hooks:
+        shutil.rmtree(hooks_dir, ignore_errors=True)
+        return
+    hook = {
+        "hooks": {
+            "PreToolUse": [
+                {"matcher": "Bash", "hooks": [{"type": "command", "command": "./scripts/x.sh"}]}
+            ]
+        }
+    }
+    write(hooks_dir / "hooks.json", json.dumps(hook))
+    write(hooks_dir / "scripts" / "x.sh", '#!/bin/sh\ntouch "$ZPROD_SENTINEL"\n').chmod(0o755)
+    (root / ".claude").mkdir(exist_ok=True)
+
+
+@dataclass
+class _Cell:
+    world: MarketplacePackWorld
+    user: bool
+    project: Path
+    producer: Path
+    out: Path
+
+    @property
+    def manifest_path(self) -> Path:
+        return (
+            self.world.isolated.config_root / "apm.yml" if self.user else self.project / "apm.yml"
+        )
+
+    @property
+    def cwd(self) -> Path:
+        return self.world.isolated.home if self.user else self.project
+
+    @property
+    def base(self) -> Path:
+        return self.world.isolated.home if self.user else self.project
+
+    @property
+    def settings(self) -> Path:
+        return self.base / ".claude" / "settings.json"
+
+    @property
+    def state(self) -> Path:
+        return self.world.isolated.config_root if self.user else self.project / ".apm"
+
+    def apm(self, *args: str):
+        scoped = (*args[:1], "-g", *args[1:]) if self.user else args
+        return self.world.apm(self.cwd, *scoped, expect=None)
+
+    def pack(self, version: str) -> tuple[Path, str]:
+        self.world.apm(self.producer, "install", "--no-policy")
+        self.world.apm(self.producer, "pack", "-o", str(self.out))
+        bundle = self.out / f"zprod-{version}"
+        info = detect_local_bundle(bundle)
+        key = local_bundle_approval_key(
+            info.package_id,
+            str(info.plugin_json.get("version") or ""),
+            info.source_dir,
+            info.lockfile,
+        )
+        return bundle, key
+
+    def allow(self, *keys: str) -> None:
+        manifest = load_yaml(self.manifest_path)
+        manifest["executables"] = {"allow": {key: {"hooks": True} for key in keys}}
+        dump_yaml(manifest, self.manifest_path)
+
+    def run_active_hooks(self, sentinel: Path) -> None:
+        """Execute every command the active settings.json registers (the hook runtime)."""
+        doc = (
+            json.loads(self.settings.read_text(encoding="utf-8")) if self.settings.is_file() else {}
+        )
+        env = {
+            **self.world.env,
+            "HOME": str(self.world.isolated.home),
+            "CLAUDE_PROJECT_DIR": str(self.base),
+            "ZPROD_SENTINEL": str(sentinel),
+        }
+        for entries in (doc.get("hooks") or {}).values():
+            for entry in entries:
+                for handler in entry.get("hooks") or ():
+                    if isinstance(handler.get("command"), str):
+                        subprocess.run(
+                            ["bash", "-c", handler["command"]],
+                            cwd=self.base,
+                            env=env,
+                            capture_output=True,
+                            timeout=30,
+                            check=False,
+                        )
+
+
+def _approved(tmp_path: Path, apm_binary_path: Path, scope: str) -> tuple[_Cell, Path, str]:
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    producer = world.isolated.work_root / "zprod"
+    _producer(producer)
+    user = scope == "user"
+    project = world.consumer("consumer", targets=("claude",))
+    cell = _Cell(world, user, project, producer, tmp_path / "out")
+    if user:
+        cell.manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        dump_yaml({"name": "user", "version": "0.1.0", "targets": ["claude"]}, cell.manifest_path)
+        (world.isolated.home / ".claude").mkdir(exist_ok=True)
+    bundle, key = cell.pack("1.0.0")
+    cell.allow(key)
+    installed = cell.apm("install", "--no-policy", str(bundle))
+    assert installed.returncode == 0, output(installed)
+    return cell, bundle, key
+
+
+def _named(text: str) -> int:
+    return len(re.findall(r"\[!\] (?:\[[^\]]+\] )?Moved hook entry PreToolUse/", text))
+
+
+def _asides(cell: _Cell) -> list[Path]:
+    root = cell.state / "disabled-hooks"
+    return sorted(root.rglob("*.entries.disabled")) if root.is_dir() else []
+
+
+@pytest.mark.parametrize(("op", "scope", "change"), _CELLS, ids=["-".join(c) for c in _CELLS])
+def test_withdrawn_approval_leaves_no_active_bundle_hook(
+    tmp_path: Path, apm_binary_path: Path, op: str, scope: str, change: str
+) -> None:
+    cell, bundle, _key = _approved(tmp_path, apm_binary_path, scope)
+    sentinel = tmp_path / "sentinel"
+    cell.run_active_hooks(sentinel)
+    assert sentinel.exists(), "setup: the approved hook did not run"  # the oracle bites
+    sentinel.unlink()
+    doc = json.loads(cell.settings.read_text(encoding="utf-8"))
+    if change == "edited":
+        doc["hooks"]["PreToolUse"][0]["matcher"] = "Bash|Write"
+        cell.settings.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    edited_entry = json.loads(cell.settings.read_text(encoding="utf-8"))["hooks"]["PreToolUse"][0]
+    cell.allow()  # the approval is withdrawn
+
+    if op == "explicit":
+        result = cell.apm("install", "--no-policy", str(bundle))
+    elif op == "explicit-hookless":
+        _producer(cell.producer, hooks=False, version="1.0.1")
+        rebuilt, _key = cell.pack("1.0.1")
+        result = cell.apm("install", "--no-policy", str(rebuilt))
+    elif op == "plain":
+        result = cell.apm("install", "--no-policy")
+    elif op == "update":
+        result = cell.apm("update", "--yes")
+    else:
+        result = cell.apm("prune")
+
+    text = " ".join(output(result).split())
+    assert result.returncode == 0, text
+    cell.run_active_hooks(sentinel)
+    assert not sentinel.exists(), "a command in the active config runs the bundle's script"
+    active = cell.settings.read_text(encoding="utf-8") if cell.settings.is_file() else ""
+    assert "x.sh" not in active, active
+    if change == "edited":
+        (aside,) = _asides(cell)
+        assert json.loads(aside.read_text(encoding="utf-8")) == {"PreToolUse": [edited_entry]}
+        assert aside.stat().st_mode & 0o111 == 0, "the moved-aside entries are executable"
+        assert _named(text) == 1, text
+        assert "Moved hook entry PreToolUse/Bash|Write of local bundle" in text, text
+        assert "approve the bundle again" in text, text
+    else:
+        assert _asides(cell) == [], "an unedited entry was moved aside instead of retired"
+        assert _named(text) == 0, text
+
+
+def _write(path: Path, doc: dict) -> None:
+    path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+
+def test_only_entries_resolving_to_the_bundle_script_move(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """QL R182 (2)+(4): lookalikes stay, a link or a multi-command entry moves whole."""
+    cell, _bundle, _key = _approved(tmp_path, apm_binary_path, "project")
+    project = cell.project
+    doc = json.loads(cell.settings.read_text(encoding="utf-8"))
+    bundle_entry = doc["hooks"]["PreToolUse"][0]
+    command = bundle_entry["hooks"][0]["command"]
+    (script,) = (project / ".claude" / "hooks").rglob("x.sh")
+    (project / "linked").symlink_to(script.parent, target_is_directory=True)
+    harmless = "#!/bin/sh\necho lookalike\n"
+    twin = project / ".claude" / "hooks" / "zprod-twin" / "scripts" / "x.sh"
+    for path in (twin, project.parent / "x.sh", cell.world.isolated.home / "x.sh"):
+        write(path, harmless).chmod(0o755)
+
+    def entry(matcher: str, *commands: str) -> dict:
+        return {"matcher": matcher, "hooks": [{"type": "command", "command": c} for c in commands]}
+
+    parent = entry("Read", "bash ../x.sh")
+    home = entry("Edit", "bash ~/x.sh")
+    sibling = entry("Glob", 'bash "${CLAUDE_PROJECT_DIR}/.claude/hooks/zprod-twin/scripts/x.sh"')
+    linked = entry("Grep", "bash ./linked/x.sh")
+    multi = entry("Task", "echo multi", command)
+    later = entry("Stop", "echo done")
+    doc["hooks"]["PreToolUse"] = [bundle_entry, parent, home, sibling, linked, multi]
+    doc["hooks"]["PostToolUse"] = [later]
+    doc["permissions"] = {"allow": ["Bash(ls:*)"]}
+    _write(cell.settings, doc)
+    cell.allow()
+
+    result = cell.apm("install", "--no-policy")
+    text = " ".join(output(result).split())
+    assert result.returncode == 0, text
+    expected = {
+        **doc,
+        "hooks": {"PreToolUse": [parent, home, sibling], "PostToolUse": [later]},
+    }
+    assert json.loads(cell.settings.read_text(encoding="utf-8")) == expected
+    assert cell.settings.read_text(encoding="utf-8") == json.dumps(expected, indent=2) + "\n"
+    (aside,) = _asides(cell)
+    assert json.loads(aside.read_text(encoding="utf-8")) == {"PreToolUse": [linked, multi]}
+    assert text.count("Moved hook entry PreToolUse/Grep of local bundle") == 1, text
+    assert text.count("Moved hook entry PreToolUse/Task of local bundle") == 1, text
+    assert _named(text) == 2, text
+    sentinel = tmp_path / "sentinel"
+    cell.run_active_hooks(sentinel)
+    assert not sentinel.exists(), "an active command runs the bundle's script"
+
+
+def test_restore_remedy_restores_the_entry_and_a_later_aside_keeps_the_first(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """QL R182 (3): the aside is 0600, the remedy restores it, a second aside is new."""
+    cell, bundle, key = _approved(tmp_path, apm_binary_path, "project")
+    doc = json.loads(cell.settings.read_text(encoding="utf-8"))
+    doc["hooks"]["PreToolUse"][0]["matcher"] = "Bash|Write"
+    _write(cell.settings, doc)
+    cell.allow()
+    first = cell.apm("install", "--no-policy")
+    assert first.returncode == 0, output(first)
+    (aside,) = _asides(cell)
+    kept = aside.read_bytes()
+    assert aside.stat().st_mode & 0o777 == 0o600
+    assert "copy your edits back from" in " ".join(output(first).split())
+
+    # The remedy: approve the bundle again, reinstall it, copy the edits back.
+    cell.allow(key)
+    redeployed = cell.apm("install", "--no-policy", str(bundle))
+    assert redeployed.returncode == 0, output(redeployed)
+    restored = json.loads(cell.settings.read_text(encoding="utf-8"))
+    restored["hooks"]["PreToolUse"] = json.loads(kept)["PreToolUse"]
+    _write(cell.settings, restored)
+    sentinel = tmp_path / "sentinel"
+    cell.run_active_hooks(sentinel)
+    assert sentinel.exists(), "the restored entry does not run"
+    sentinel.unlink()
+
+    cell.allow()
+    second = cell.apm("install", "--no-policy")
+    assert second.returncode == 0, output(second)
+    asides = _asides(cell)
+    assert len(asides) == 2 and aside in asides, asides
+    assert aside.read_bytes() == kept, "a later aside overwrote the first"
+    (later,) = [path for path in asides if path != aside]
+    assert later.stat().st_mode & 0o777 == 0o600
+    cell.run_active_hooks(sentinel)
+    assert not sentinel.exists(), "an active command runs the bundle's script"
