@@ -32,6 +32,11 @@ on:
         required: false
         default: ''
         type: string
+      net_variant:
+        description: 'Network world variant (AX_NET_VARIANT: mirror-throttle | mirror-401; empty: none)'
+        required: false
+        default: ''
+        type: string
       max_rows:
         description: 'Cap rows per shard (sample runs; empty: no cap)'
         required: false
@@ -116,6 +121,7 @@ jobs:
           AX_SHARD: ${{ matrix.shard }}
           AX_FILTER: ${{ inputs.filter }}
           AX_KEYS: ${{ inputs.keys }}
+          AX_NET_VARIANT: ${{ inputs.net_variant }}
           AX_MAX_ROWS: ${{ needs.plan.outputs.max_rows }}
           AX_RESULTS: ${{ runner.temp }}/ax/results.jsonl
         run: |
