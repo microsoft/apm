@@ -230,7 +230,9 @@ def drop_other_scope_files(managed_files, project_root: Path, *, user_scope: boo
     A project rooted at HOME and user scope deploy to the same tree, so a
     package installed in both records the same hook scripts; deleting them for
     one scope would leave the other scope's kept entries running a missing
-    script. An unreadable other lockfile keeps every file (fail closed).
+    script. An unreadable other lockfile keeps every file below a root the
+    other scope deploys to (fail closed) and names them once; a file no other
+    scope could have deployed is removed as usual (I7, #5622).
     *user_scope* is the caller's declared scope; ``None`` (unknown) changes nothing.
     """
     managed_files = set(managed_files)
@@ -242,12 +244,74 @@ def drop_other_scope_files(managed_files, project_root: Path, *, user_scope: boo
         shared = False
     if not shared:
         return managed_files
-    claims = _other_scope_claims(_other_scope_root(user_scope=user_scope))
+    lock_root = _other_scope_root(user_scope=user_scope)
+    claims = _other_scope_claims(lock_root)
     if claims is _UNREADABLE:
-        return set()
+        roots = other_scope_roots(user_scope=user_scope)
+        kept = {path for path in managed_files if any(_below(path, root) for root in roots)}
+        _name_kept_for_unreadable(kept, lock_root, user_scope=user_scope)
+        return managed_files - kept
     if claims is None:
         return managed_files
     return {path for path in managed_files if not _covered(path, claims)}
+
+
+def _below(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+def other_scope_roots(*, user_scope: bool) -> frozenset[str]:
+    """The HOME-relative roots the other install scope may deploy to (the caller's inverted).
+
+    From the KNOWN_TARGETS owner table: each target's root for the other scope
+    as this environment resolves it AND, at user scope, its default root, so a
+    file deployed before a root variable (CODEX_HOME, COPILOT_HOME, ...) moved is
+    still the other scope's (fail closed).
+    """
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    roots = set()
+    for profile in KNOWN_TARGETS.values():
+        try:
+            other = profile.for_scope(user_scope=not user_scope)
+        except Exception:
+            other = None
+        candidates = [getattr(other, "root_dir", None)]
+        if not user_scope and getattr(profile, "user_supported", True):
+            candidates.append(profile.user_root_dir or profile.root_dir)  # default user root
+        roots.update(str(root).replace("\\", "/") for root in candidates if root)
+    return frozenset(roots)
+
+
+def _name_kept_for_unreadable(kept: set, lock_root: Path, *, user_scope: bool) -> None:
+    """One [!] line per command naming files kept for an unreadable other-scope lock."""
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.core.remediation import SHARED_SCOPE_LOCKFILE_UNREADABLE, kept_note
+    from apm_cli.utils.console import _rich_warning
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    if not kept:
+        return
+    memo = invocation_memo("hook-shared-scope-kept")
+    key = os.fspath(lock_root)
+    if memo is not None:
+        if key in memo:
+            return
+        memo[key] = True
+    # Every file is named: this command drops its record, so only the user can retire them.
+    shown = ", ".join(printable_ascii_text(path) for path in sorted(kept))
+    lockfile = printable_ascii_text(os.path.join(key, "apm.lock.yaml"))
+    remedy = SHARED_SCOPE_LOCKFILE_UNREADABLE.bind(lockfile=lockfile)
+    # The other scope repairs its own lockfile: -g for user scope, plain for HOME.
+    remedy = remedy if user_scope else remedy.with_command("apm install -g")
+    _rich_warning(
+        kept_note(
+            f"{len(kept)} deployed file(s) the other install scope may still use ({shown})",
+            f"its lockfile {lockfile} is unreadable",
+            remedy.sentence() + " Then delete any of these files no install scope uses.",
+        ),
+        symbol="warning",
+    )
 
 
 def other_scope_owner(target, json_path: Path, *, user_scope: bool) -> SharedScopeOwner:

@@ -14,6 +14,7 @@ CELL: OP=uninstall SCOPE={project,home-root} PRIM=hook(merged) FTYPE=fifo
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import sys
@@ -194,16 +195,39 @@ def test_an_unreadable_other_scope_lock_never_blocks_a_target_uninstall_does_not
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """A Copilot-only uninstall in a HOME project never touches the shared Claude config,
-    so the user scope's unreadable lockfile does not block it (R139): exit 0, package gone,
-    the shared config and the unreadable lock left as they were."""
+    so the user scope's unreadable lockfile does not block it (R139): exit 0, the package's
+    lock row and Copilot files are removed, and the other scope's config entry and its
+    unreadable lock are left byte-for-byte."""
     world = _world(tmp_path, apm_binary_path)
     home = world.isolated.home
     _hook_package(home / "vendor" / "p")
     _manifest(home / "apm.yml", "./vendor/p", "copilot")
     world.apm("install", cwd=home)
+    lock = yaml.safe_load((home / "apm.lock.yaml").read_text(encoding="utf-8"))
+    recorded = {
+        path for row in lock.get("dependencies") or () for path in row.get("deployed_files") or ()
+    } | {
+        row["value"]
+        for row in lock.get("deployments") or ()
+        if isinstance(row, dict) and row.get("runtime") is None and row.get("target") == "copilot"
+    }
+    deployed = [home / path for path in sorted(recorded)]
+    assert deployed and all(os.path.lexists(path) for path in deployed), lock
     shared = home / ".claude" / "settings.json"
     shared.parent.mkdir(parents=True, exist_ok=True)
-    shared.write_text("{}\n", encoding="utf-8")
+    other_entry = {
+        "hooks": {
+            "PreToolUse": [
+                {
+                    "matcher": "Bash",
+                    "hooks": [{"type": "command", "command": "bash ~/.claude/hooks/u/run.sh"}],
+                    "_apm_source": "u",
+                }
+            ]
+        }
+    }
+    shared.write_text(json.dumps(other_entry, indent=2) + "\n", encoding="utf-8")
+    shared_bytes = shared.read_bytes()
     other_lock = world.isolated.config_root / "apm.lock.yaml"
     other_lock.write_text("version: [broken\n", encoding="utf-8")
 
@@ -214,5 +238,67 @@ def test_an_unreadable_other_scope_lock_never_blocks_a_target_uninstall_does_not
     assert "another scope shares" not in output, output
     manifest = yaml.safe_load((home / "apm.yml").read_text(encoding="utf-8"))
     assert not (manifest.get("dependencies") or {}).get("apm"), manifest
-    assert shared.read_text(encoding="utf-8") == "{}\n"
+    lock_path = home / "apm.lock.yaml"
+    # The last package gone: the lockfile is removed, or kept with no dependency rows.
+    after = yaml.safe_load(lock_path.read_text(encoding="utf-8")) if lock_path.exists() else {}
+    assert not (after or {}).get("dependencies"), after
+    assert not any(os.path.lexists(path) for path in deployed), output
+    assert shared.read_bytes() == shared_bytes
     assert other_lock.read_text(encoding="utf-8") == "version: [broken\n"
+
+
+def test_an_unreadable_user_lock_keeps_only_shared_files_and_names_them_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I7 (QL): a HOME project uninstall with an unreadable user-scope lock keeps only the
+    files the user scope could have deployed (.claude/), names them in ONE kept line with
+    the repair step, and cleans the rest (.github/): exit 0. Following the printed hint
+    (repair the user lock, delete the named file) leaves nothing behind."""
+    world = _world(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    package = home / "vendor" / "p"
+    write_text = {
+        "apm.yml": "name: p\nversion: 1.0.0\n",
+        ".apm/instructions/keep.instructions.md": '---\napplyTo: "**"\n---\nKeep.\n',
+    }
+    for rel, text in write_text.items():
+        (package / rel).parent.mkdir(parents=True, exist_ok=True)
+        (package / rel).write_text(text, encoding="utf-8")
+    (home / "apm.yml").write_text(
+        yaml.safe_dump(
+            {
+                "name": "proj",
+                "version": "1.0.0",
+                "targets": ["claude", "copilot"],
+                "dependencies": {"apm": ["./vendor/p"]},
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    world.apm("install", cwd=home)
+    lock = yaml.safe_load((home / "apm.lock.yaml").read_text(encoding="utf-8"))
+    recorded = {
+        path for row in lock.get("dependencies") or () for path in row.get("deployed_files") or ()
+    }
+    shared = sorted(path for path in recorded if path.startswith(".claude/"))
+    project_only = sorted(path for path in recorded if path.startswith(".github/"))
+    assert shared and project_only, recorded
+    user_lock = world.isolated.config_root / "apm.lock.yaml"
+    user_lock.write_text("version: [broken\n", encoding="utf-8")
+
+    result = world.apm("uninstall", "./vendor/p", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
+    assert text.count("the other install scope may still use") == 1, text
+    assert all(path in text for path in shared), text
+    assert "apm install -g" in text, text
+    assert all((home / path).exists() for path in shared), "a shared file was deleted"
+    assert not any((home / path).exists() for path in project_only), "a .github file was kept"
+
+    # The printed hint: move the user lock aside, then delete the named files.
+    user_lock.unlink()
+    for path in shared:
+        (home / path).unlink()
+    assert not any((home / path).exists() for path in recorded)

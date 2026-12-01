@@ -13,6 +13,7 @@
   ],
   "regression_tests": [
     "tests/integration/test_compile_linked_output_directory_lifecycle.py::test_global_compile_refuses_a_fifo_user_root_context_without_blocking",
-    "tests/integration/test_compile_linked_output_directory_lifecycle.py::test_project_compile_refuses_a_fifo_root_context_without_blocking"
+    "tests/integration/test_compile_linked_output_directory_lifecycle.py::test_project_compile_refuses_a_fifo_root_context_without_blocking",
+    "tests/integration/test_compile_linked_output_directory_lifecycle.py::test_compile_refuses_a_fifo_copilot_root_before_writing_agents_md"
   ]
 }
