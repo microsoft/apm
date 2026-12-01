@@ -340,7 +340,10 @@ recorded at install. An edited config moves to
 `.apm/disabled-hooks/<timestamp>/<path>.disabled` (under `$APM_HOME` with
 `-g`), where it no longer runs, when the approval is revoked or denied; a
 reinstall that ships no hooks keeps it in place instead. A config with no
-recorded hash always moves there. Each case prints one `[!]` line naming the file and
+recorded hash always moves there. On a revocation or denial, a merged hook
+entry you edited (for example in `.claude/settings.json`) that runs the
+bundle's scripts leaves the active config: it is written as JSON to
+`.apm/disabled-hooks/<timestamp>/<config>.entries.disabled`. Each case prints one `[!]` line naming the file and
 how to restore it. The folder is in your project tree, so review it and
 delete it once you no longer need it. A key with a wrong digest, a key
 printed before the bundle's bytes changed, or a key another layer (org policy

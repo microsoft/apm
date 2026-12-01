@@ -642,3 +642,30 @@ def test_the_audit_reads_each_hook_config_and_record_once(
     assert read[".claude/apm-hooks.json"] == 1, read
     assert read[".github/apm-hooks.json"] == 1, read
     assert max(read.values()) == 1, read
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged directory symlink")
+def test_resolves_to_script_follows_links_and_ignores_lookalikes(tmp_path: Path) -> None:
+    """#5667: a revoked entry moves only when its command certainly resolves to a bundle script."""
+    from apm_cli.install.hook_script_refs import resolves_to_script
+
+    script = tmp_path / ".claude" / "hooks" / "zprod" / "scripts" / "x.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
+    sibling = tmp_path / ".claude" / "hooks" / "zprod2" / "scripts" / "x.sh"
+    sibling.parent.mkdir(parents=True)
+    sibling.write_text("#!/bin/sh\n", encoding="utf-8")
+    (tmp_path / "linked").symlink_to(script.parent, target_is_directory=True)
+    bases = (tmp_path, tmp_path / ".claude")
+
+    def resolves(command: str) -> bool:
+        return resolves_to_script(command, [script], bases)
+
+    assert resolves('"${CLAUDE_PROJECT_DIR}/.claude/hooks/zprod/scripts/x.sh"')
+    assert resolves("bash ./linked/x.sh")
+    assert resolves(f"echo hi && sh {script}")
+    assert not resolves("bash ../x.sh")
+    assert not resolves("bash ~/x.sh")
+    assert not resolves('"${CLAUDE_PROJECT_DIR}/.claude/hooks/zprod2/scripts/x.sh"')
+    assert not resolves("bash ./x.sh")
+    assert not resolves("echo x.sh")

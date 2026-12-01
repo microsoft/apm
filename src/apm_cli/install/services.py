@@ -1158,7 +1158,6 @@ def integrate_local_bundle(
         )
 
     _record_md_hooks(scope, project_root, targets, str(slug), approval_key, deployed_files, dry_run)
-    from .local_bundle_hooks import hooks_denied_bundle as _hooks_denied_bundle
     from .local_bundle_hooks import integrate_local_bundle_hooks
 
     hook_result = integrate_local_bundle_hooks(
@@ -1167,11 +1166,7 @@ def integrate_local_bundle(
         project_root,
         targets=targets,
         slug=str(slug),
-        hooks_approved=(
-            None
-            if not _hooks_approved_bundle and _hooks_denied_bundle(allow_executables, approval_key)
-            else _hooks_approved_bundle
-        ),
+        allow_executables=allow_executables,
         approval_key=approval_key,
         force=force,
         dry_run=dry_run,

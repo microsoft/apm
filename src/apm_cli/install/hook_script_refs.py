@@ -134,6 +134,38 @@ def runs_script(
     return _runs(text, pattern, paths, tuple(bases), moved=False, from_cwd=from_cwd)
 
 
+def resolves_to_script(command: str, scripts: Collection[Path], bases: Collection[Path]) -> bool:
+    """Whether a word of *command* certainly resolves, links followed, to one of *scripts* (#5667).
+
+    The positive counterpart of :func:`runs_script`: only a plain path (after the
+    ``${CLAUDE_PROJECT_DIR}``, ``$HOME`` and ``~`` anchors) whose real path is a
+    bundle script counts, so ``../x.sh``, ``~/x.sh`` or a same-named sibling
+    directory never does, while a link to the bundle's script directory does.
+    """
+    import os
+
+    real = {caseless(os.path.realpath(path)) for path in scripts}
+    if not real or "$(" in command or "`" in command:
+        return False
+    text = command
+    if not _ASSIGNED_ANCHOR.search(command):
+        home = Path.home().as_posix()
+        project = Path(next(iter(bases), Path.cwd())).as_posix()
+        text = _ANCHOR_VARIABLES.sub(lambda m: home if "HOME" in m.groups() else project, command)
+    for word in _words(text) or ():
+        if word.startswith("~/"):
+            word = Path.home().as_posix() + word[1:]
+        if word in _SEPARATORS or _NOT_PLAIN.search(word.replace(" ", "")):
+            continue
+        anchored = word.startswith("/") or _DRIVE.match(word)
+        for base in () if anchored else bases:
+            if caseless(os.path.realpath(Path(base) / word)) in real:
+                return True
+        if anchored and caseless(os.path.realpath(word)) in real:
+            return True
+    return False
+
+
 def _runs(
     text: str,
     pattern: re.Pattern[str],

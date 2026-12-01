@@ -24,11 +24,20 @@ from typing import Any
 
 from apm_cli.core.remediation import BUNDLE_HOOKS_RETIRED
 from apm_cli.install.hook_script_refs import hook_commands, runs_script, script_refs
-from apm_cli.install.local_bundle_hook_configs import config_key, settle_edited_configs
+from apm_cli.install.local_bundle_hook_configs import (
+    config_key,
+    set_aside_running_entries,
+    settle_edited_configs,
+)
 from apm_cli.install.local_bundle_hook_cwd import commands_without_cwd, runs_through_cwd
+from apm_cli.install.local_bundle_hook_entries import (
+    add_record_only_bundles,
+    configs_still_running,
+)
 from apm_cli.install.local_bundle_hook_states import (
     BundleHookStates,
     _BundleHookState,
+    _markers,
     _merged_hook_documents,
     _MergedHookState,
     _modified_slugs,
@@ -114,6 +123,7 @@ def deployed_bundle_hook_keys(
 
     states = states or read_bundle_hook_states(project_root, targets)
     found: dict[str, _BundleHookState] = {}
+    recorded: set[str] = set()
     for data, sidecar, container in _merged_hook_documents(project_root, targets, states.merged):
         if data is None:
             continue
@@ -121,6 +131,7 @@ def deployed_bundle_hook_keys(
         if not isinstance(hooks, dict):
             continue
         if sidecar:
+            recorded.update(_markers(sidecar))
             reinject_apm_source_from_sidecar(hooks, sidecar)
         for entries in hooks.values():
             for entry in entries if isinstance(entries, list) else ():
@@ -131,6 +142,7 @@ def deployed_bundle_hook_keys(
                 )
                 if parsed is not None:
                     found.setdefault(parsed[0], _BundleHookState()).keys.add(parsed[1])
+    add_record_only_bundles(found, recorded)
     _collect_per_file(project_root, states, bundle_paths, found)
     return found
 
@@ -596,74 +608,6 @@ def _per_file_configs_running(
     return found
 
 
-def _configs_still_running(
-    project_root: Path, targets: Any, slug: str, scripts: Collection[str]
-) -> set[str]:
-    """Return merged hook configs with an entry *slug* no longer owns that runs its scripts.
-
-    Read before retirement removes anything: an entry the user edited (another
-    matcher) lost the bundle's ownership marker, so retirement would leave it
-    registered while discarding the ownership that keeps the bundle visible to
-    trust checks. Only the target's hook event container counts; permissions
-    or environment values naming a script do not run it.
-    """
-    from apm_cli.hook_contract import HOOK_COMMAND_KEYS
-    from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
-    from apm_cli.integration.hook_ownership import (
-        LocalBundleMarkers,
-        read_hook_object,
-        reinject_apm_source_from_sidecar,
-    )
-
-    def commands(entry: Any) -> list[str]:
-        # Only a hook's command fields run anything, at the entry level
-        # (flat format) or in its nested handlers (matcher groups).
-        if not isinstance(entry, dict):
-            return []
-        handlers = [entry, *(h for h in entry.get("hooks") or () if isinstance(h, dict))]
-        return [
-            value
-            for handler in handlers
-            for key in HOOK_COMMAND_KEYS
-            if isinstance(value := handler.get(key), str)
-        ]
-
-    markers = LocalBundleMarkers(slug)
-    found: set[str] = set()
-    refs = script_refs(project_root, scripts)
-    for target in targets or ():
-        config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", None))
-        if config is None:
-            continue
-        target_root = project_root / target.root_dir
-        json_path = target_root / config.config_filename
-        # A hook in any target may run a script by any spelling (#5106).
-        if not refs[0] or not json_path.is_file():
-            continue
-        try:
-            hooks = read_hook_object(json_path).get(config.event_container_key)
-            sidecar = read_hook_object(json_path.parent / _APM_HOOKS_SIDECAR, regular_only=True)
-        except (OSError, ValueError, TypeError):
-            continue
-        if not isinstance(hooks, dict):
-            continue
-        if sidecar:
-            reinject_apm_source_from_sidecar(hooks, sidecar)
-        foreign = [
-            entry
-            for entries in hooks.values()
-            if isinstance(entries, list)
-            for entry in entries
-            if not (isinstance(entry, dict) and entry.get("_apm_source") in markers)
-        ]
-        texts = [text for entry in foreign for text in commands(entry)]
-        if any(
-            runs_script(text, refs, (project_root, target_root), project_root) for text in texts
-        ):
-            found.add(_record_value(json_path, project_root))
-    return found
-
-
 def _script_path(project_root: Path, value: str, targets: Any) -> tuple[Path, Path] | None:
     """Return ``(path, root)`` for a bundle script row, or ``None`` when it is refused.
 
@@ -736,7 +680,7 @@ def _bundle_hook_inputs(project_root: Path, targets: Any, slug: str, lock_paths)
 
 def _still_running(project_root: Path, targets: Any, slug: str, hook_files, scripts) -> set[str]:
     """Hook configs the bundle does not own that still run its scripts."""
-    return _configs_still_running(project_root, targets, slug, scripts) | (
+    return configs_still_running(project_root, targets, slug, scripts) | (
         _per_file_configs_running(project_root, targets, hook_files, scripts)
     )
 
@@ -787,7 +731,17 @@ def retire_bundle_hooks(
     rows = scripts | {
         value for value in lock_paths if _relative_value(value, project_root) in hook_files
     }
-    still_running = _still_running(project_root, targets, slug, hook_files, scripts)
+    withdrawn = reason is not None if revoked is None else revoked
+    if withdrawn and scripts:
+        # Revoked: an entry not recorded as the bundle's (an edited one) that runs
+        # its scripts is moved aside first, so it does not run (#5667).
+        report = (diagnostics, logger, user_scope)
+        set_aside_running_entries(project_root, targets, slug, scripts, lock_dir, reason, report)
+    # A revocation retires the scripts whatever else names them; a drop keeps
+    # them while an unowned hook may still run one (#5106).
+    still_running = (
+        set() if withdrawn else _still_running(project_root, targets, slug, hook_files, scripts)
+    )
     if still_running:
         # Nothing is retired: the bundle keeps the ownership trust checks read.
         return BundleHookRetirement(True, tuple(sorted(still_running)))
