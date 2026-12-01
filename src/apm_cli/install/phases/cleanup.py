@@ -35,9 +35,10 @@ from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
 from apm_cli.core.remediation import ORPHANED_PACKAGES_PRUNE, kept_note
 from apm_cli.core.scope import is_user_scope
 from apm_cli.drift import detect_stale_files
+from apm_cli.install.deployed_paths import user_link_relpath
 from apm_cli.integration.base_integrator import BaseIntegrator
 from apm_cli.integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
-from apm_cli.utils.paths import portable_relpath, user_link_relpath
+from apm_cli.utils.paths import portable_relpath
 
 if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
