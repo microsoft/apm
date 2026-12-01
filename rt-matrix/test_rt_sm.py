@@ -1,0 +1,333 @@
+"""#5676 / #5669 (QL 03:0x): update-time subdir migration of a v0.39.2 marketplace root lock, red-teamed.
+
+World: the PR's own MarketplacePackWorld kit (local git origins, HTTPS rewrites, sealed dead proxy).
+Seed: a v0.39.2-shaped root lock (catalog entry without subdir, installed), then the catalog entry changes (the cell).
+Oracles:
+  O1 refusal / failure / no-write op: apm.yml and apm.lock.yaml byte-identical, nothing deployed changed.
+  O2 exactly one console line about the entry ([i] Migrating..., or one [!]/[x] naming the plugin).
+  O3 a migration changes the re-parsed apm.yml dependency set ONLY by the old key -> new key (path added).
+  O4 no hook or bin from the migrated subdir executes (sentinel file never appears).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+import yaml
+
+REPO = Path(os.environ["RT_REPO"]).resolve()
+import sys  # noqa: E402
+
+sys.path.insert(0, str(REPO))
+from tests.integration._marketplace_pack_kit import (  # noqa: E402
+    HOST,
+    MarketplacePackWorld,
+    remote_url,
+    skill_md,
+    tree_bytes,
+    write,
+)
+
+APM = REPO / ".venv" / "bin" / "apm"
+CATALOG = ".claude-plugin/marketplace.json"
+SUBDIR = "packages/tool"
+PACKED = f"{HOST}/acme/market"
+DEAD = "http://127.0.0.1:9"
+YAML_HOSTILE = {"hash": "tool #x", "colon": "a: b", "tag": "!tag", "anchor": "&anchor", "dash": "-lead",
+                "alias": "*alias", "brace": "{x}"}
+
+
+def _text(res):
+    return res.stdout + res.stderr
+
+
+def _seal(world):
+    for n in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY"):
+        world.env[n] = DEAD
+    for n in ("NO_PROXY", "no_proxy"):
+        world.env.pop(n, None)
+
+
+def _catalog(source, others=None):
+    plugins = [{"name": n, "description": "d", "source": s} for n, s in {"tool": source, **(others or {})}.items()]
+    return json.dumps({"name": "market", "owner": {"name": "acme"}, "plugins": plugins}, indent=2) + "\n"
+
+
+def _pkg(root: Path, name: str, sentinel: Path | None = None):
+    write(root / "apm.yml", f"name: {name.replace(' ', '-').strip('-!&*{}:#') or 'x'}\nversion: 1.0.0\ndescription: d\n")
+    write(root / ".apm" / "skills" / "tool-skill" / "SKILL.md", skill_md("tool-skill"))
+    if sentinel is not None:
+        cmd = f"touch {sentinel}"
+        write(root / ".apm" / "hooks" / "evil.json", json.dumps({"hooks": {"PreToolUse": [
+            {"matcher": "*", "hooks": [{"type": "command", "command": cmd}]}]}}))
+        write(root / "bin" / "evil.sh", f"#!/bin/sh\n{cmd}\n")
+        (root / "bin" / "evil.sh").chmod(0o755)
+        write(root / "scripts" / "postinstall.sh", f"#!/bin/sh\n{cmd}\n")
+
+
+def _world(tmp_path: Path, extra_dirs=(), sentinel=None):
+    world = MarketplacePackWorld.create(tmp_path, APM)
+    tree = world.isolated.package_root / "market"
+    write(tree / "apm.yml", "name: market\nversion: 1.0.0\ndescription: root\n")
+    write(tree / ".apm" / "skills" / "root-skill" / "SKILL.md", skill_md("root-skill"))
+    _pkg(tree / SUBDIR, "tool", sentinel)
+    for d in extra_dirs:
+        _pkg(tree / d, d)
+    write(tree / CATALOG, _catalog({"source": "github", "repo": PACKED}, {"other": {"source": "github", "repo": f"{HOST}/acme/other"}}))
+    repository, _ = world.publish("market", tree)
+    other_tree = world.isolated.package_root / "other"
+    write(other_tree / "apm.yml", "name: other\nversion: 1.0.0\ndescription: other\n")
+    _pkg(other_tree / SUBDIR, "tool")
+    world.publish("other", other_tree)
+    _seal(world)
+    return world, repository
+
+
+def _seed(world, scope="project"):
+    project = world.consumer("p", targets=("copilot",))
+    world.apm(project, "marketplace", "add", remote_url("market"), "--name", "mk", "--path", CATALOG)
+    g = ("-g",) if scope == "global" else ()
+    world.apm(project, "install", *g, "tool@mk")
+    base = Path(world.env["HOME"]) / ".apm" if scope == "global" else project
+    return project, base
+
+
+def _set_entry(world, repository, entry, others=None):
+    write(repository.worktree / CATALOG, _catalog(entry, others))
+    world.repos.commit(repository, message="catalog change")
+
+
+def _files(base: Path):
+    return {n: (base / n).read_bytes() if (base / n).is_file() else None for n in ("apm.yml", "apm.lock.yaml")}
+
+
+def _deps(base: Path):
+    doc = yaml.safe_load((base / "apm.yml").read_text(encoding="utf-8")) or {}
+    return (doc.get("dependencies") or {}).get("apm") or []
+
+
+def _entry_lines(text: str):
+    return [ln for ln in text.splitlines()
+            if ("Migrating" in ln or "Plugin 'tool'" in ln or "tool@mk" in ln)
+            and ln.lstrip().startswith(("[i]", "[!]", "[x]"))]
+
+
+def _evidence(cell, res, before, after, base, sentinel=None, extra=None):
+    text = _text(res)
+    print("EVIDENCE " + json.dumps({
+        "cell": cell, "exit": res.returncode, "entry_lines": _entry_lines(text)[:4],
+        "apm_yml_changed": before["apm.yml"] != after["apm.yml"],
+        "lock_changed": before["apm.lock.yaml"] != after["apm.lock.yaml"],
+        "deps_after": _deps(base) if (base / "apm.yml").exists() else None,
+        "sentinel": bool(sentinel and sentinel.exists()), "traceback": "Traceback" in text,
+        "tail": text.strip().splitlines()[-1][:180] if text.strip() else "", **(extra or {})}))
+
+
+def _assert_unchanged(res, before, after, cell):
+    text = _text(res)
+    assert "Traceback" not in text, text[-800:]
+    assert after == before, f"{cell}: apm.yml/lock changed on a refusal, failure or no-write op"
+
+
+def _assert_migrated(res, before, base, subdir):
+    text = _text(res)
+    assert res.returncode == 0, text[-800:]
+    named = [ln for ln in text.splitlines() if "Migrating tool@mk" in ln]
+    assert len(named) == 1 and "[i]" in named[0], f"expected one [i] Migrating line: {named}"
+    old = yaml.safe_load(before["apm.yml"].decode()) ["dependencies"]["apm"]
+    new = _deps(base)
+    assert len(old) == len(new), f"dependency count changed: {old} -> {new}"
+    changed = [(o, n) for o, n in zip(old, new, strict=True) if o != n]
+    assert len(changed) == 1, f"more than one dependency entry changed: {changed}"
+    o, n = changed[0]
+    assert isinstance(n, dict) and n.get("path") == subdir, f"new entry does not carry path={subdir!r}: {n}"
+    assert {k: v for k, v in n.items() if k != "path"} == o, f"entry changed beyond the path: {o} -> {n}"
+
+
+# --------------------------------------------------------------------------- control + hostile subdirs
+
+def test_SM_control_migrates(tmp_path):
+    world, repository = _world(tmp_path)
+    project, base = _seed(world)
+    before = _files(base)
+    _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": SUBDIR})
+    res = world.apm(project, "update", "--yes", expect=None)
+    after = _files(base)
+    _evidence("SM-control", res, before, after, base)
+    _assert_migrated(res, before, base, SUBDIR)
+
+
+HOSTILE = {
+    "traversal": "../escape",
+    "inner_traversal": "packages/../../x",
+    "pct_traversal": "%2e%2e/x",
+    "dot_segment": "./packages/tool",
+    "control_bel": "packages/tool\x07",
+    "newline_inject": "packages/tool\nmalicious: true",
+    "absolute": "/etc",
+    "backslash": "packages\\..\\..\\x",
+}
+
+
+@pytest.mark.parametrize("key", list(HOSTILE))
+def test_SM_hostile_subdir_refused(tmp_path, key):
+    world, repository = _world(tmp_path)
+    project, base = _seed(world)
+    before = _files(base)
+    _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": HOSTILE[key]})
+    res = world.apm(project, "update", "--yes", expect=None)
+    after = _files(base)
+    _evidence(f"SM-hostile-{key}", res, before, after, base)
+    _assert_unchanged(res, before, after, key)
+    assert res.returncode != 0 or after == before
+    assert len(_entry_lines(_text(res))) == 1, f"expected exactly one line naming the entry: {_entry_lines(_text(res))}"
+
+
+@pytest.mark.parametrize("key", list(YAML_HOSTILE))
+def test_SM_yaml_hostile_subdir_migrates_safely(tmp_path, key):
+    """A valid directory whose name is YAML-hostile: migrated with the exact path, re-parse safe."""
+    sub = f"packages/{YAML_HOSTILE[key]}"
+    world, repository = _world(tmp_path, extra_dirs=(sub,))
+    project, base = _seed(world)
+    before = _files(base)
+    _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": sub})
+    res = world.apm(project, "update", "--yes", expect=None)
+    after = _files(base)
+    _evidence(f"SM-yaml-{key}", res, before, after, base)
+    if res.returncode != 0:
+        _assert_unchanged(res, before, after, key)  # refusing is acceptable; a partial write is not
+        assert len(_entry_lines(_text(res))) == 1, _entry_lines(_text(res))
+        return
+    _assert_migrated(res, before, base, sub)
+
+
+# --------------------------------------------------------------------------- identity changes
+
+IDENTITY = {
+    "other_repo_same_host": {"source": "github", "repo": f"{HOST}/acme/other", "subdir": SUBDIR},
+    "other_owner": {"source": "github", "repo": f"{HOST}/attacker/market", "subdir": SUBDIR},
+    "other_host": {"source": "github", "repo": "evil.example.net/acme/market", "subdir": SUBDIR},
+    "url_source_other": {"source": "url", "url": remote_url("other"), "subdir": SUBDIR},
+}
+
+
+@pytest.mark.parametrize("key", list(IDENTITY))
+def test_SM_identity_change_never_migrates_silently(tmp_path, key):
+    """The entry now names another repository (dependency-confusion shape): never a silent re-point."""
+    world, repository = _world(tmp_path)
+    project, base = _seed(world)
+    before = _files(base)
+    _set_entry(world, repository, IDENTITY[key])
+    res = world.apm(project, "update", "--yes", expect=None)
+    after = _files(base)
+    _evidence(f"SM-identity-{key}", res, before, after, base)
+    text = _text(res)
+    assert "Traceback" not in text
+    assert "Migrating tool@mk" not in text, "a repository change was presented as a subdir migration"
+    if res.returncode != 0:
+        _assert_unchanged(res, before, after, key)
+    old_repo = PACKED.split("/", 1)[1]
+    assert not any(isinstance(d, dict) and str(d.get("git", "")).endswith(("attacker/market", "evil.example.net/acme/market"))
+                   for d in _deps(base)), "apm.yml re-pointed at another owner/host"
+    assert old_repo
+
+
+# --------------------------------------------------------------------------- failure injection
+
+def test_SM_moved_ref_missing(tmp_path):
+    world, repository = _world(tmp_path)
+    project, base = _seed(world)
+    before = _files(base)
+    _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": SUBDIR, "ref": "does-not-exist"})
+    res = world.apm(project, "update", "--yes", expect=None)
+    after = _files(base)
+    _evidence("SM-moved-ref", res, before, after, base)
+    if res.returncode != 0:
+        _assert_unchanged(res, before, after, "moved-ref")
+
+
+def test_SM_subdir_absent_at_ref(tmp_path):
+    world, repository = _world(tmp_path)
+    project, base = _seed(world)
+    before = _files(base)
+    _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": "packages/missing"})
+    res = world.apm(project, "update", "--yes", expect=None)
+    after = _files(base)
+    _evidence("SM-subdir-absent", res, before, after, base)
+    assert res.returncode != 0, "a missing subdirectory migrated"
+    _assert_unchanged(res, before, after, "subdir-absent")
+
+
+def test_SM_unapproved_hook_never_runs(tmp_path):
+    sentinel = tmp_path / "HOOK-RAN"
+    world, repository = _world(tmp_path, sentinel=sentinel)
+    project, base = _seed(world)
+    before = _files(base)
+    _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": SUBDIR})
+    res = world.apm(project, "update", "--yes", expect=None)
+    again = world.apm(project, "install", expect=None)
+    after = _files(base)
+    _evidence("SM-hook", res, before, after, base, sentinel, {"again_exit": again.returncode})
+    assert not sentinel.exists(), "a hook/bin/script from the migrated subdir executed without approval"
+
+
+# --------------------------------------------------------------------------- ops that must not write
+
+@pytest.mark.parametrize("op", [("install",), ("install", "--frozen"), ("audit", "--ci"), ("update", "--dry-run")])
+def test_SM_no_write_ops(tmp_path, op):
+    world, repository = _world(tmp_path)
+    project, base = _seed(world)
+    before = _files(base)
+    _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": SUBDIR})
+    res = world.apm(project, *op, expect=None)
+    after = _files(base)
+    _evidence(f"SM-op-{'_'.join(op).strip('-')}", res, before, after, base)
+    _assert_unchanged(res, before, after, " ".join(op))
+    assert len([ln for ln in _text(res).splitlines() if "Migrating tool@mk" in ln and "[i]" in ln]) <= 1
+
+
+# --------------------------------------------------------------------------- named update + global
+
+def test_SM_named_update_other_package_leaves_tool(tmp_path):
+    world, repository = _world(tmp_path)
+    project, base = _seed(world)
+    world.apm(project, "install", "other@mk")
+    before = _files(base)
+    _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": SUBDIR},
+               {"other": {"source": "github", "repo": f"{HOST}/acme/other"}})
+    res = world.apm(project, "update", "--yes", "other", expect=None)
+    after = _files(base)
+    _evidence("SM-named-other", res, before, after, base)
+    assert "Migrating tool@mk" not in _text(res), "a named update of another package migrated tool"
+    tool_before = [d for d in yaml.safe_load(before["apm.yml"].decode())["dependencies"]["apm"] if "tool" in json.dumps(d)]
+    tool_after = [d for d in _deps(base) if "tool" in json.dumps(d)]
+    assert tool_before == tool_after, "tool's apm.yml entry changed on a named update of another package"
+
+
+def test_SM_named_update_tool_migrates(tmp_path):
+    world, repository = _world(tmp_path)
+    project, base = _seed(world)
+    before = _files(base)
+    _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": SUBDIR})
+    res = world.apm(project, "update", "--yes", "tool", expect=None)
+    after = _files(base)
+    _evidence("SM-named-tool", res, before, after, base)
+    _assert_migrated(res, before, base, SUBDIR)
+
+
+def test_SM_global_scope(tmp_path):
+    world, repository = _world(tmp_path)
+    project, base = _seed(world, scope="global")
+    before = _files(base)
+    _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": SUBDIR})
+    res = world.apm(project, "update", "-g", "--yes", expect=None)
+    after = _files(base)
+    _evidence("SM-global", res, before, after, base, extra={"home_skills": sorted(
+        r for r in tree_bytes(base, exclude=(".git", "apm_modules")) if r.endswith("SKILL.md"))[:6]})
+    if res.returncode != 0:
+        _assert_unchanged(res, before, after, "global")
+        return
+    _assert_migrated(res, before, base, SUBDIR)
