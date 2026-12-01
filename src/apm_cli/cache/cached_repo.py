@@ -386,9 +386,10 @@ def cached_repo_env(
     fenced = dict(env)
     if repo is not None:
         fenced["GIT_CEILING_DIRECTORIES"] = os.path.realpath(Path(repo).parent)
+    from apm_cli.utils.git_env import set_non_answering_prompts
+
+    set_non_answering_prompts(fenced)
     fenced["GIT_TERMINAL_PROMPT"] = "0"
-    if fenced.get("GIT_ASKPASS") not in {"", "echo"}:
-        fenced["GIT_ASKPASS"] = "echo"
     fenced["GIT_ALLOW_PROTOCOL"] = "none" if offline else _ALLOWED_PROTOCOLS
     if offline:
         fenced["GIT_NO_LAZY_FETCH"] = "1"

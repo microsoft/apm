@@ -164,7 +164,8 @@ def _run(name: str, throttle, ls_remote, *, token: str | None = _SECRET, extra_e
         patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
-        ctx = resolver.resolve(host, "acme")
+        # The dependency's repository-scoped resolution (#5672): the REST call reuses it.
+        ctx = resolver.resolve(host, "acme", path="acme/widgets")
         expected_env = (
             resolver.git_env_for_context(ctx, base_env=downloader.git_env) if token else None
         )
@@ -183,7 +184,9 @@ def test_enterprise_throttle_resolves_the_commit_through_ls_remote(name, throttl
     """Throttled REST -> ls-remote on the same git host with the same credential and env."""
     calls: list[tuple[str, dict[str, str]]] = []
 
-    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+    def ls_remote(
+        url: str, *_patterns: str, env: dict[str, str], options: tuple[str, ...]
+    ) -> MagicMock:
         calls.append((url, dict(env)))
         return MagicMock(returncode=0, stdout=f"{_SHA}\trefs/heads/main\n", stderr="")
 
@@ -203,7 +206,9 @@ def test_enterprise_throttle_resolves_the_commit_through_ls_remote(name, throttl
 def test_enterprise_throttle_and_failed_listing_raise_naming_the_dependency(name, throttle) -> None:
     """Both legs fail -> typed error naming the dep, no auth-first hint, repo recorded."""
 
-    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+    def ls_remote(
+        url: str, *_patterns: str, env: dict[str, str], options: tuple[str, ...]
+    ) -> MagicMock:
         return MagicMock(returncode=128, stdout="", stderr="fatal: unable to access")
 
     error, (downloader, _env) = _run(name, throttle, ls_remote)
@@ -221,7 +226,9 @@ def test_tokenless_ghes_throttle_lists_without_any_credential() -> None:
     """GHES with no credential: the listing stays credential-free and the error has no hint."""
     envs: list[dict[str, str]] = []
 
-    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+    def ls_remote(
+        url: str, *_patterns: str, env: dict[str, str], options: tuple[str, ...]
+    ) -> MagicMock:
         envs.append(dict(env))
         return MagicMock(returncode=128, stdout="", stderr="fatal: Authentication failed")
 
@@ -242,7 +249,9 @@ def test_https_insteadof_to_another_origin_never_carries_the_token() -> None:
     }
     calls: list[tuple[str, dict[str, str]]] = []
 
-    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+    def ls_remote(
+        url: str, *_patterns: str, env: dict[str, str], options: tuple[str, ...]
+    ) -> MagicMock:
         calls.append((url, dict(env)))
         return MagicMock(returncode=0, stdout=f"{_SHA}\trefs/heads/main\n", stderr="")
 
@@ -267,7 +276,9 @@ def test_ssh_insteadof_clears_the_token_and_resolves_nothing() -> None:
     }
     envs: list[dict[str, str]] = []
 
-    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+    def ls_remote(
+        url: str, *_patterns: str, env: dict[str, str], options: tuple[str, ...]
+    ) -> MagicMock:
         envs.append(dict(env))
         return MagicMock(returncode=0, stdout=f"{_SHA}\trefs/heads/main\n", stderr="")
 
@@ -316,7 +327,9 @@ def test_github_auth_first_https_insteadof_to_another_origin_never_carries_the_t
         assert (kwargs.get("headers") or {}).get("Authorization"), "auth-first sends the token"
         return _response(403, {"X-RateLimit-Remaining": "0"}, b"")
 
-    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+    def ls_remote(
+        url: str, *_patterns: str, env: dict[str, str], options: tuple[str, ...]
+    ) -> MagicMock:
         calls.append((url, dict(env)))
         return MagicMock(returncode=0, stdout=f"{_SHA}\trefs/heads/main\n", stderr="")
 

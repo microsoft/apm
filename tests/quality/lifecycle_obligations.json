@@ -28656,7 +28656,7 @@
     "src/apm_cli/commands/install.py::install",
     "src/apm_cli/models/dependency/reference.py::DependencyReference.parse_from_dict",
     "src/apm_cli/marketplace/registration.py::MarketplaceManifestNotFoundError.__init__",
-    "src/apm_cli/commands/uninstall/engine.py::_mcp_server_hint",
+    "src/apm_cli/commands/uninstall/engine_support.py::_mcp_server_hint",
     "src/apm_cli/commands/uninstall/engine.py::_validate_uninstall_packages",
     "src/apm_cli/commands/uninstall/local_bundle.py::uninstall_local_bundles",
     "src/apm_cli/commands/update.py::_handle_service_only_update",

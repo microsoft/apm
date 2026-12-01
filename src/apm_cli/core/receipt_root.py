@@ -1,0 +1,278 @@
+"""A deployment receipt whose root was recreated (#5611).
+
+The materialization session's ``binds`` stays the single binding decision.
+When the root's inode changed while path, scope and installation identity still
+match (for example a container started from a rebuilt image), the receipt binds
+only if every file it records is a regular file under the root that still holds
+the recorded bytes (:func:`rebinds`). The receipt carries no secret, so its own
+content is tamper evidence, not authentication: anyone who can write APM_HOME
+could already set ``root_identity``. The proof is the on-disk bytes. Otherwise
+the rejection names the likely cause and the remedy (:func:`unbound_receipt_error`).
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import stat
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+from apm_cli.core.remediation import RECEIPT_ROOT_RECREATED
+
+INVALID_RECEIPT_REMEDY = (
+    "Preserve local skill edits, then remove the invalid receipt file and retry."
+)
+
+
+_RECEIPT_SLOT = "<receipt-file>"
+
+
+class RecreatedRootError(ValueError):
+    """A receipt of this root path, scope and installation whose root inode changed."""
+
+    def __init__(self, message: str, remedy: str) -> None:
+        super().__init__(message)
+        self.remedy = remedy
+
+
+def rebinds(session: Any, data: Mapping[str, Any]) -> bool:
+    """Whether receipt *data* still binds after its root identity changed.
+
+    The caller has matched version, path, scope and installation identity. A
+    device-only change rebinds (#3421); an inode change rebinds only when every
+    recorded file proves the root is APM's. Bound and device-only receipts hash
+    nothing; the pass costs one ``lstat`` per record and at most one read each.
+    """
+    if session._root_device_changed_only(data):
+        return True
+    from apm_cli.core import deployment_ledger
+
+    if not deployment_ledger._ROOT_DEVICE_REBIND_SUPPORTED:
+        return False
+    return memoized_proof(session, data, "files", lambda: _recorded_files_hold(session, data))
+
+
+def inode_changed(session: Any, data: Mapping[str, Any]) -> bool:
+    """Whether the already-matched receipt *data* records another integer root inode."""
+    identity = data["root_identity"]
+    return (
+        isinstance(identity, list)
+        and len(identity) == 2
+        and all(type(value) is int for value in identity)
+        and identity[1] != session._root_stat().st_ino
+    )
+
+
+def memoized_proof(
+    session: Any, data: Mapping[str, Any], kind: str, prove: Callable[[], bool]
+) -> bool:
+    """*prove* (a *kind* of proof) once per command for the same receipt bytes and root inode.
+
+    It runs only on an inode change.
+
+    Several sessions of one command bind the same receipt; outside a command
+    there is no memo and the proof runs each time. Any error proves nothing.
+    """
+    import hashlib
+    import json
+
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    if not inode_changed(session, data):
+        return False
+    memo = invocation_memo("recreated-root-proofs")
+    digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode("utf-8")).hexdigest()
+    key = (kind, session.root.as_posix(), session.scope.value, digest, session._root_stat().st_ino)
+    if memo is not None and key in memo:
+        return memo[key]
+    try:
+        proven = prove()
+    except (OSError, ValueError, KeyError, TypeError, UnicodeError):
+        proven = False
+    if memo is not None:
+        memo[key] = proven
+    return proven
+
+
+def proof_file_ok(root: Path, path: Path) -> bool:
+    """Whether *path* is a regular, singly linked file under *root* with no linked component."""
+    from apm_cli.utils.path_security import ensure_path_within, has_symlink_component
+
+    if not path.is_absolute():
+        return False
+    ensure_path_within(path, root)
+    if has_symlink_component(root, path):
+        return False
+    metadata = os.lstat(path)
+    return stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1
+
+
+def _recorded_files_hold(session: Any, data: Mapping[str, Any]) -> bool:
+    """Whether every file the receipt records holds its recorded bytes under the root."""
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.core.deployment_state import LocatorKind
+    from apm_cli.core.receipt_history import is_canonical_bundle_hash
+
+    records = DeploymentLedgerCodec.from_rows(data["records"]).records
+    destinations = data["destinations"]
+    if not records or len(records) != len(data["records"]):
+        return False  # nothing recorded proves nothing
+    if not isinstance(destinations, dict) or set(destinations) != set(records):
+        return False
+    root = session.root
+    checked: list[tuple[Path, str]] = []
+    for key, record in records.items():
+        physical = destinations[key]
+        if (
+            record.locator.kind == LocatorKind.URI
+            or not DeploymentLedgerCodec.locator_in_scope(record.locator, session.scope.value)
+            or not is_canonical_bundle_hash(record.content_hash)
+            or not isinstance(physical, str)
+            or not proof_file_ok(root, Path(physical))
+        ):
+            return False
+        checked.append((Path(physical), record.content_hash))
+    return all(recorded_bytes_hash(path) == expected for path, expected in checked)
+
+
+_CHUNK = 1024 * 1024
+
+
+class _ProfileConfig:
+    """A parsed config of another profile, shaped as its adapter reads it (#5633)."""
+
+    def __init__(self, data: Any, key: str) -> None:
+        self.data, self.mcp_servers_key = data, key
+
+    def get_current_config(self) -> Any:
+        return self.data
+
+
+def profile_mcp_entries(client: Any, config: Path) -> dict[str, Any] | None:
+    """The native MCP entries of another profile's *config* (#5633); None when unreadable.
+
+    Read like a recorded file: one non-following, non-blocking open of a singly
+    linked regular file, then parsed and extracted by the harness's own adapter
+    (#5649): its ``config_from_text`` for a non-JSON format or layout, else the
+    user-config JSON owner its own read uses (BOM-aware, object required).
+    Any read, parse or shape failure (a server table that is not an object,
+    by the detector's ``server_table`` rule) fails the proof closed.
+    """
+    from apm_cli.core.conflict_detector import MCPConflictDetector
+    from apm_cli.integration.user_config_reader import parse_user_json
+
+    key = getattr(client, "mcp_servers_key", None) if client is not None else None
+    if not key:
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        with os.fdopen(os.open(config, flags), "rb") as handle:
+            metadata = os.fstat(handle.fileno())
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                return None
+            text = handle.read().decode("utf-8")
+    except (OSError, ValueError):
+        return None
+    parse = getattr(client, "config_from_text", None)
+    try:
+        data = parse(text, config) if parse else parse_user_json(text, config, require_object=True)
+        if not isinstance(data, dict):
+            return None
+        # The detector's one "object server table" rule, shared with the cleanup proof.
+        return MCPConflictDetector(_ProfileConfig(data, key)).server_table()
+    except Exception as exc:  # any adapter parse failure is an unproven profile (#5649)
+        # Type and position only: a config's content may hold a secret.
+        position = getattr(exc, "position", "")
+        logging.getLogger(__name__).debug(
+            "Unproven MCP profile %s: %s %s", config, type(exc).__name__, position
+        )
+        return None
+
+
+def recorded_bytes_hash(path: Path) -> str:
+    """The content hash of the regular file at *path*, read without following a link.
+
+    Equal to :func:`apm_cli.utils.content_hash.compute_file_hash`, computed in
+    1 MiB chunks: text (valid UTF-8 without NUL) hashes with CRLF as LF,
+    anything else hashes raw.
+    """
+    import codecs
+    import hashlib
+
+    # Non-blocking: a FIFO swapped in after the lstat check is refused, never waited on.
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    descriptor = os.open(path, flags)
+    with os.fdopen(descriptor, "rb") as handle:
+        metadata = os.fstat(handle.fileno())
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+            raise ValueError("not a singly linked regular file")
+        raw, text = hashlib.sha256(), hashlib.sha256()
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        is_text, carry = True, b""
+        while chunk := handle.read(_CHUNK):
+            raw.update(chunk)
+            if not is_text:
+                continue
+            if b"\x00" in chunk:
+                is_text = False
+                continue
+            try:
+                decoder.decode(chunk)
+            except UnicodeDecodeError:
+                is_text = False
+                continue
+            pending = carry + chunk
+            carry = b"\r" if pending.endswith(b"\r") else b""
+            text.update((pending[:-1] if carry else pending).replace(b"\r\n", b"\n"))
+        if is_text:
+            try:
+                decoder.decode(b"", final=True)
+            except UnicodeDecodeError:
+                is_text = False
+        if is_text:
+            text.update(carry)
+        return f"sha256:{(text if is_text else raw).hexdigest()}"
+
+
+def unbound_receipt_error(
+    session: Any, data: Mapping[str, Any], receipt: Path | None = None
+) -> ValueError:
+    """The error for receipt *data* (at *receipt*, default the session's) that did not bind."""
+    identity = data.get("root_identity")
+    root, scope = session.root, session.scope.value
+    recreated = (
+        [data.get("version"), data.get("root"), data.get("scope")] == [1, root.as_posix(), scope]
+        and data.get("installation") == session._installation
+        and isinstance(identity, list)
+        and len(identity) == 2
+        and (identity[1] != session._root_stat().st_ino or _birth_changed(session, data))
+    )
+    if not recreated:
+        return ValueError("installation binding does not match")
+    where = "home directory" if scope == "user" else "project root"
+    # The path is spliced in after rendering: a path may hold "{" or "}".
+    remedy = RECEIPT_ROOT_RECREATED.bind(receipt=_RECEIPT_SLOT)
+    if scope == "user":
+        remedy = remedy.with_command(f"{remedy.command} -g")
+    return RecreatedRootError(
+        f"the {where} {root} appears to have been recreated (for example a container "
+        "started from a rebuilt image): its inode or creation time changed while its "
+        "path, scope and installation identity still match, and not every file it "
+        "records still holds the bytes APM wrote there, so this receipt no longer binds",
+        remedy.sentence().replace(_RECEIPT_SLOT, str(receipt or session.state_path)),
+    )
+
+
+def _birth_changed(session: Any, data: Mapping[str, Any]) -> bool:
+    """A reused inode with another creation time (macOS): the root was recreated."""
+    current = session._root_birth_time()
+    return current is not None and data.get("root_birth_time") not in (None, current)
+
+
+def receipt_remedy(error: BaseException) -> str:
+    """The remedy sentence for an invalid receipt *error*."""
+    if isinstance(error, RecreatedRootError):
+        return error.remedy
+    return INVALID_RECEIPT_REMEDY

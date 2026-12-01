@@ -1,0 +1,18 @@
+{
+  "issue": 5619,
+  "fixed_in": "Unreleased",
+  "summary": "A FIFO at apm.lock.yaml made install, update, uninstall and bundle install hang forever waiting for a writer; they now refuse it by name, exit 1 and leave every file as it was.",
+  "failure_modes": [
+    "outcome",
+    "transaction"
+  ],
+  "properties": [
+    "filesystem.regular_files_only",
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_lockfile_not_regular.py::test_a_fifo_lockfile_is_refused_without_hanging",
+    "tests/lifecycle/scenarios/test_lockfile_not_regular.py::test_a_regular_lockfile_still_installs"
+  ]
+}

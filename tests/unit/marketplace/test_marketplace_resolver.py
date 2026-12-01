@@ -1664,7 +1664,7 @@ class TestResolveMarketplacePluginGHECloud:
     def test_dict_github_source_mixed_case_host_qualified_not_double_prefixed(
         self, mock_get, mock_fetch, ghe_marketplace_source
     ):
-        """Case-insensitive idempotent check: manifests may write host in any case."""
+        """Case-insensitive idempotent check: manifests may write host in any case (#5608)."""
         plugin = MarketplacePlugin(
             name="dict-mixed",
             source={
@@ -1677,8 +1677,11 @@ class TestResolveMarketplacePluginGHECloud:
         mock_fetch.return_value = self._manifest_with_plugin(plugin)
 
         result = resolve_marketplace_plugin("dict-mixed", "my-marketplace")
-        # Manifest-supplied case is preserved; no second prefix is added
-        assert result.canonical == "Corp.GHE.com/myorg/my-marketplace/plugins/my-plugin"
+        # #5608: the dependency host is lowercased once, at parse, so every
+        # consumer sees one host; the manifest's spelling is not preserved.
+        assert result.canonical == "corp.ghe.com/myorg/my-marketplace/plugins/my-plugin"
+        # No second host prefix is added to an already host-qualified repo.
+        assert result.canonical.lower().count("corp.ghe.com/") == 1
 
     @patch("apm_cli.marketplace.resolver.fetch_or_cache")
     @patch("apm_cli.marketplace.resolver.get_marketplace_by_name")

@@ -36,6 +36,7 @@
       "owner": "integration/mcp_integrator_install.py (_resolve_target_runtimes; mcp_dependency_runtimes narrows each dependency by its targets: for writes, claim pruning and --frozen claims)",
       "selectors": [
         "src/apm_cli/integration/mcp_integrator_install.py",
+        "src/apm_cli/integration/mcp_install_support.py",
         "src/apm_cli/integration/mcp_registry_hints.py",
         "src/apm_cli/install/mcp/entry_integration.py"
       ],
@@ -53,13 +54,18 @@
         "src/apm_cli/integration/hook_integrator.py",
         "src/apm_cli/integration/copilot_hook_paths.py",
         "src/apm_cli/integration/hook_ownership.py",
+        "src/apm_cli/integration/hook_config_io.py",
         "src/apm_cli/integration/hook_exact_twin.py",
         "src/apm_cli/integration/hook_merge_keeps.py",
         "src/apm_cli/integration/hook_shared_scope.py",
         "src/apm_cli/integration/hook_candidate_scope.py",
         "src/apm_cli/install/local_bundle_hooks.py"
       ],
-      "guards": ["hooks-integrations-neutral-hook-contract", "hooks-integrations-sidecar-rebuild-owner"]
+      "guards": [
+        "contracts-tooling-hook-target-regular-read",
+        "hooks-integrations-neutral-hook-contract",
+        "hooks-integrations-sidecar-rebuild-owner"
+      ]
     },
     {
       "id": "plugin-root-hook-command-vocabulary",
@@ -120,6 +126,13 @@
       "owner": "utils/json_config.py (write_json_config, detect_json_config_style, render_json_config)",
       "selectors": ["src/apm_cli/utils/json_config.py"],
       "guards": ["hooks-integrations-mcp-json-config-writer"]
+    },
+    {
+      "id": "mcp-server-table-shape",
+      "decision": "Whether an MCP config's server table is an object: a missing or null table holds no servers, and a non-object table (a list) is never coerced into entries, so it proves, removes and names nothing; the receipt cleanup proof, the profile proof, the retired-destination proofs and every adapter read share the rule (#5653)",
+      "owner": "core/conflict_detector.py (object_server_table, MCPConflictDetector.server_table)",
+      "selectors": ["src/apm_cli/core/conflict_detector.py"],
+      "guards": ["hooks-integrations-mcp-server-table-shape"]
     },
     {
       "id": "mcp-remote-shape-table",

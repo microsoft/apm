@@ -34,7 +34,6 @@ At project scope APM only writes to ``opencode.json`` when the
 """
 
 import json
-import os
 import re
 from pathlib import Path
 from typing import Any
@@ -229,7 +228,15 @@ class OpenCodeClientAdapter(CopilotClientAdapter):
         A server still in the v1 layout then counts as not installed, so a
         reinstall writes its native entry and retires the v1 one.
         """
-        config = self._read_config_file()
+        return self._native_view(self._read_config_file())
+
+    def config_from_text(self, text: str, path: Path):
+        """The native view of another profile's ``opencode.json`` *text* (#5649)."""
+        from ...integration.user_config_reader import parse_user_json
+
+        return self._native_view(parse_user_json(text, path, require_object=True))
+
+    def _native_view(self, config: dict) -> dict:
         if not self.uses_native_v2(config):
             return config
         return {**config, "mcp": dict(config["mcp"][_V2_SERVERS_KEY])}
@@ -237,13 +244,11 @@ class OpenCodeClientAdapter(CopilotClientAdapter):
     def _read_config_file(self) -> dict:
         """Return the parsed config file, or ``{}`` when it is absent or unreadable."""
         config_path = self.get_config_path()
-        if not os.path.exists(config_path):
-            return {}
-        try:
-            with open(config_path, encoding="utf-8") as f:
-                return json.load(f)
-        except (OSError, json.JSONDecodeError):
-            return {}
+        from ...integration.user_config_reader import read_user_json_view
+
+        return read_user_json_view(
+            Path(config_path), None if self.user_scope else self.project_root
+        )
 
     def render_server_config(
         self,

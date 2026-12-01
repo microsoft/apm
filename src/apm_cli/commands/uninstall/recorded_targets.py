@@ -73,6 +73,28 @@ def uninstall_hook_targets(
     return lock_recorded_targets(targets, lockfile)[0]
 
 
+def cleanup_target_names(
+    deploy_root: Any, manifest_path: Any, lockfile: Any, *, user_scope: bool
+) -> set[str] | None:
+    """Names of the targets this uninstall's merged-hook cleanup touches, or ``None``.
+
+    The same selection the engine cleans (``_resolved_targets``): the manifest's
+    targets, kept to the ones the lockfile records. ``None`` when it cannot be
+    decided, so a preflight then checks every target (fail closed).
+    """
+    from apm_cli.integration.skill_layout import resolve_reintegration_targets
+    from apm_cli.models.apm_package import APMPackage
+
+    try:
+        explicit = list(APMPackage.from_apm_yml(manifest_path).canonical_targets) or None
+        targets = resolve_reintegration_targets(
+            deploy_root, user_scope=user_scope, explicit_target=explicit, create_config=False
+        )
+    except Exception:
+        return None
+    return {target.name for target in lock_recorded_targets(targets, lockfile)[0]}
+
+
 class _SurvivingRows:
     """The lockfile as uninstall leaves it: every row but the removed ones."""
 
@@ -151,11 +173,12 @@ def refuse_refused_hook_cleanup(
         return scoped_uninstall_remedy(entry, packages, user_scope=user_scope, trust_lockfile=trust)
 
     targets = uninstall_hook_targets(deploy_root, manifest_path, lockfile, user_scope=user_scope)
-    refused = refused_uninstall_hook_configs(deploy_root, targets)
-    if refused:
+    unparseable: list[str] = []
+    refused = refused_uninstall_hook_configs(deploy_root, targets, unparseable)
+    if unparseable or refused:  # one block: each config named once, one remedy (#5609)
         stop_refused_uninstall(
             logger,
-            [f"Preserved managed hook path: {shown}" for shown in refused],
+            [*unparseable, *(f"Preserved managed hook path: {shown}" for shown in refused)],
             remedy(UNINSTALL_HOOK_CONFIG_REFUSED),
         )
     # Files a selected-profile uninstall keeps are never a reason to refuse (#5602 review).
@@ -191,6 +214,14 @@ def refuse_refused_hook_cleanup(
             remedy(UNINSTALL_MCP_CONFIG_REFUSED),
             cleanup="MCP config",
         )
+    if unreadable := unreadable_uninstall_mcp_configs(
+        deploy_root, lockfile, removed_keys, manifest_path, user_scope=user_scope
+    ):
+        from apm_cli.core.remediation import UNINSTALL_MCP_CONFIG_UNREADABLE
+
+        stop_refused_uninstall(
+            logger, unreadable, remedy(UNINSTALL_MCP_CONFIG_UNREADABLE), cleanup="MCP config"
+        )
 
 
 def _project_mcp_config(deploy_root: Path, runtime: str) -> Path | None:
@@ -204,6 +235,92 @@ def _project_mcp_config(deploy_root: Path, runtime: str) -> Path | None:
         return Path(client.peek_config_path())
     except (ValueError, OSError):
         return None
+
+
+def _cleaned_mcp_runtimes(
+    deploy_root: Path,
+    lockfile: Any,
+    removed_keys: Any,
+    manifest_path: Path,
+    *,
+    user_scope: bool,
+    unprovable: bool = False,
+) -> list[str]:
+    """Runtimes whose MCP config this uninstall's stale cleanup rewrites.
+
+    Those whose ownership (``_cleanup_mcp_ownership``: recorded, or a legacy
+    lock's adopted baseline) includes one of the single plan's stale servers
+    (``uninstall_mcp_plan``, the derivation cleanup itself uses); every owning
+    runtime when the plan cannot be derived (fail closed). With *unprovable*
+    (the readability leg), a legacy lock with stale servers judges every
+    runtime: adoption reads only a config it can parse, so an unreadable one
+    may hold a stale server and cannot be proven not to (#5653).
+    """
+    from apm_cli.integration.user_config_reader import unnamed_view_reads
+
+    with unnamed_view_reads():
+        ownership = _cleanup_mcp_ownership(deploy_root, lockfile, user_scope=user_scope)
+        legacy = unprovable and not _records_mcp_ownership(lockfile)
+        if not ownership and not legacy:
+            return []
+        from .mcp_plan import uninstall_mcp_plan
+
+        try:  # the plan cleanup reads; unreadable state judges every runtime (fail closed)
+            plan = uninstall_mcp_plan(
+                deploy_root, manifest_path, lockfile, removed_keys, user_scope=user_scope
+            )
+            stale = plan.stale if plan is not None else frozenset()
+        except Exception:
+            stale = None
+    runtimes = [
+        runtime
+        for runtime, servers in sorted(ownership.items())
+        if stale is None or stale & set(servers or ())
+    ]
+    if legacy and (stale is None or stale):
+        from apm_cli.factory import ClientFactory
+
+        runtimes += [r for r in sorted(ClientFactory.supported_clients()) if r not in runtimes]
+    return runtimes
+
+
+def _records_mcp_ownership(lockfile: Any) -> bool:
+    """Whether *lockfile* records per-runtime MCP ownership (an older APM did not)."""
+    recorded = getattr(lockfile, "mcp_target_servers", None)
+    return bool(recorded) or bool(getattr(lockfile, "_mcp_target_servers_present", False))
+
+
+def unreadable_uninstall_mcp_configs(
+    deploy_root: Path, lockfile: Any, removed_keys: Any, manifest_path: Path, *, user_scope: bool
+) -> list[str]:
+    """One line per MCP config cleanup would refuse after the removal (#5593, #5653).
+
+    Asked in the uninstall preflight, before apm.yml or the lock change: an
+    unparseable config, or a server table that is not an object, would stop
+    the cleanup only after the package was gone. Read-only. Prune reuses it.
+    """
+    from apm_cli.factory import ClientFactory
+    from apm_cli.integration.user_config_reader import display_path, mcp_cleanup_refusal
+
+    lines: list[str] = []
+    for runtime in _cleaned_mcp_runtimes(
+        deploy_root, lockfile, removed_keys, manifest_path, user_scope=user_scope, unprovable=True
+    ):
+        try:
+            client = ClientFactory.create_client(
+                runtime, project_root=deploy_root, user_scope=user_scope
+            )
+            path = (
+                deploy_root / ".vscode" / "mcp.json"
+                if runtime == "vscode"
+                else Path(client.peek_config_path())
+            )
+        except (ValueError, OSError, NotImplementedError, KeyError):
+            continue  # a runtime with no config at this scope has nothing to judge
+        shown = display_path(path, None if user_scope else deploy_root)
+        if (refusal := mcp_cleanup_refusal(client, path, shown)) is not None:
+            lines.append(refusal)
+    return list(dict.fromkeys(lines))
 
 
 def refused_uninstall_mcp_configs(
@@ -220,19 +337,10 @@ def refused_uninstall_mcp_configs(
     from apm_cli.integration.hook_ownership import named_link
     from apm_cli.utils.path_security import first_symlink_component
 
-    from .mcp_plan import uninstall_mcp_plan
-
-    try:  # the plan cleanup reads; unreadable state judges every runtime (fail closed)
-        plan = uninstall_mcp_plan(
-            deploy_root, manifest_path, lockfile, removed_keys, user_scope=False
-        )
-        stale = plan.stale if plan is not None else frozenset()
-    except Exception:
-        stale = None
     named: list[str] = []
-    for runtime, servers in sorted(_cleanup_mcp_ownership(deploy_root, lockfile).items()):
-        if stale is not None and not stale & set(servers or ()):
-            continue
+    for runtime in _cleaned_mcp_runtimes(
+        deploy_root, lockfile, removed_keys, manifest_path, user_scope=False
+    ):
         path = _project_mcp_config(deploy_root, runtime)
         if path is None or not path.is_relative_to(deploy_root):
             continue
@@ -245,7 +353,9 @@ def refused_uninstall_mcp_configs(
     return list(dict.fromkeys(named))
 
 
-def _cleanup_mcp_ownership(deploy_root: Path, lockfile: Any) -> dict[str, set[str]]:
+def _cleanup_mcp_ownership(
+    deploy_root: Path, lockfile: Any, *, user_scope: bool = False
+) -> dict[str, set[str]]:
     """Per-runtime MCP ownership exactly as uninstall cleanup resolves it.
 
     A lock without ``mcp_target_servers`` adopts its exact legacy baseline
@@ -262,5 +372,5 @@ def _cleanup_mcp_ownership(deploy_root: Path, lockfile: Any) -> dict[str, set[st
         server_names=set(getattr(lockfile, "mcp_servers", None) or ()),
         stored_configs=getattr(lockfile, "mcp_configs", None) or {},
         project_root=deploy_root,
-        user_scope=False,
+        user_scope=user_scope,
     )

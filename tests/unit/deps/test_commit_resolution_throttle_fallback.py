@@ -166,11 +166,15 @@ def test_throttled_unpinned_file_resolves_commit_through_ls_remote(
     resolver, manager = _resolver()
     envs: list[dict[str, str]] = []
 
-    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+    def ls_remote(
+        url: str, *_patterns: str, env: dict[str, str], options: tuple[str, ...]
+    ) -> MagicMock:
         envs.append(dict(env))
         assert urlparse(url).hostname == "github.com"
         assert urlparse(url).username is None and urlparse(url).password is None
-        return _ls_remote(f"{_SHA}\trefs/heads/main\n{_OTHER}\trefs/tags/v1\n")
+        return _ls_remote(
+            f"ref: refs/heads/main\tHEAD\n{_SHA}\tHEAD\n{_SHA}\trefs/heads/main\n{_OTHER}\trefs/tags/v1\n"
+        )
 
     with (
         patch.dict(os.environ, {"GITHUB_TOKEN": _SECRET}, clear=True),
@@ -220,18 +224,14 @@ def test_throttle_and_failed_ls_remote_raise_actionable_error(
     manager.resolve_credential_from_git.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    ("listing", "expected"),
-    (
-        (f"{_SHA}\trefs/heads/master\n", _SHA),
-        (f"{_SHA}\trefs/heads/main\n{_OTHER}\trefs/heads/master\n", _SHA),
-    ),
-)
-def test_throttled_undeclared_ref_mirrors_the_main_then_master_download(
-    listing: str, expected: str
-) -> None:
-    """The default branch resolves like the file download: ``main``, then ``master``."""
+@pytest.mark.parametrize("branch", ("master", "trunk"))
+def test_throttled_undeclared_ref_resolves_the_head_symref(branch: str) -> None:
+    """The default branch is the origin's HEAD symref, never a guessed ``main`` (#5560)."""
     resolver, _manager = _resolver()
+    listing = (
+        f"ref: refs/heads/{branch}\tHEAD\n{_SHA}\tHEAD\n"
+        f"{_OTHER}\trefs/heads/main\n{_SHA}\trefs/heads/{branch}\n"
+    )
     with (
         patch.dict(os.environ, {}, clear=True),
         _patch_get(side_effect=_http(_THROTTLES["429"])) as get,
@@ -239,7 +239,7 @@ def test_throttled_undeclared_ref_mirrors_the_main_then_master_download(
         _no_credential(resolver),
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
-        assert downloader._resolve_commit_sha_for_ref(_dep(), "main") == expected
+        assert downloader._resolve_commit_sha_for_ref(_dep(), "HEAD") == _SHA
 
     _assert_requests(get, authorized=False)
 
@@ -336,7 +336,9 @@ def test_authenticated_throttle_also_falls_back_to_the_listing() -> None:
 
     envs: list[dict[str, str]] = []
 
-    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+    def ls_remote(
+        url: str, *_patterns: str, env: dict[str, str], options: tuple[str, ...]
+    ) -> MagicMock:
         envs.append(dict(env))
         return _ls_remote(f"{_SHA}\trefs/heads/main\n")
 
@@ -505,7 +507,9 @@ def test_insteadof_ssh_rewrite_keeps_the_fallback_credential_free(
     }
     envs: list[dict[str, str]] = []
 
-    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+    def ls_remote(
+        url: str, *_patterns: str, env: dict[str, str], options: tuple[str, ...]
+    ) -> MagicMock:
         envs.append(dict(env))
         return _ls_remote(f"{_SHA}\trefs/heads/main\n")
 
@@ -600,16 +604,14 @@ def test_not_found_is_not_recorded_for_a_declared_ref() -> None:
     _assert_requests(get, authorized=None)
 
 
-@pytest.mark.parametrize(("listing", "resolved"), (("master", _SHA), ("none", None)))
-def test_undeclared_default_branch_404_resolves_master_through_the_listing(
-    listing, resolved
-) -> None:
-    """A repository whose default branch is not ``main`` locks the listed ``master``."""
+@pytest.mark.parametrize(("listing", "resolved"), (("trunk", _SHA), ("none", None)))
+def test_undeclared_default_branch_404_resolves_head_through_the_listing(listing, resolved) -> None:
+    """The default branch is the listed HEAD symref (``trunk``), never a guessed name (#5560)."""
     resolver, _manager = _resolver()
     listed = (
-        _ls_remote(f"{_SHA}\trefs/heads/master\n")
-        if listing == "master"
-        else _ls_remote(f"{_SHA}\trefs/heads/trunk\n")
+        _ls_remote(f"ref: refs/heads/trunk\tHEAD\n{_SHA}\tHEAD\n{_SHA}\trefs/heads/trunk\n")
+        if listing == "trunk"
+        else _ls_remote(f"{_OTHER}\trefs/heads/main\n{_SHA}\trefs/heads/master\n")
     )
     with (
         patch.dict(os.environ, {}, clear=True),
@@ -617,7 +619,7 @@ def test_undeclared_default_branch_404_resolves_master_through_the_listing(
         patch("apm_cli.utils.git_env.git_remote_refs", return_value=listed) as ls_remote,
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
-        assert downloader._resolve_commit_sha_for_ref(_dep(), "main") == resolved
+        assert downloader._resolve_commit_sha_for_ref(_dep(), "HEAD") == resolved
         unresolved = dict(downloader.unresolved_commit_repositories())
 
     assert ls_remote.call_count == 1
@@ -834,7 +836,9 @@ def test_non_github_throttle_listing_resolves_no_credential(dep, status, headers
     resolver = AuthResolver(token_manager=manager)
     envs: list[dict[str, str]] = []
 
-    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+    def ls_remote(
+        url: str, *_patterns: str, env: dict[str, str], options: tuple[str, ...]
+    ) -> MagicMock:
         envs.append(dict(env))
         assert urlparse(url).hostname == dep.host
         return _listing()
@@ -883,7 +887,9 @@ def test_baseline_listing_env_is_noninteractive_and_carries_no_token() -> None:
     )
     envs: list[dict[str, str]] = []
 
-    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+    def ls_remote(
+        url: str, *_patterns: str, env: dict[str, str], options: tuple[str, ...]
+    ) -> MagicMock:
         envs.append(dict(env))
         assert urlparse(url).username is None and urlparse(url).password is None
         return _listing()
@@ -1079,7 +1085,9 @@ def test_ssh_remote_resolves_through_a_tokenless_listing(host: str) -> None:
     )
     calls: list[tuple[str, dict[str, str]]] = []
 
-    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+    def ls_remote(
+        url: str, *_patterns: str, env: dict[str, str], options: tuple[str, ...]
+    ) -> MagicMock:
         calls.append((url, dict(env)))
         return _listing()
 
@@ -1464,7 +1472,9 @@ def _gitlab_run(answer, *, fill: str | None, during=(), refill: bool = False):
     resolver = AuthResolver(token_manager=manager)
     envs: list[dict[str, str]] = []
 
-    def ls_remote(url: str, *, env: dict[str, str], options: tuple[str, ...]) -> MagicMock:
+    def ls_remote(
+        url: str, *_patterns: str, env: dict[str, str], options: tuple[str, ...]
+    ) -> MagicMock:
         assert urlparse(url).hostname == "gitlab.com"
         envs.append(dict(env))
         if refill:

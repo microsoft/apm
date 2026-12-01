@@ -317,8 +317,10 @@ def stage_lockfile(path: Path, serialized: str | StagedDocument) -> bool:
 
 
 def _disk_text(path: Path) -> str | None:
+    from .lockfile_regular import read_lockfile_text
+
     try:
-        return path.read_text(encoding="utf-8")
+        return read_lockfile_text(path)
     except FileNotFoundError:
         return None
 

@@ -22,16 +22,24 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from apm_cli.core.remediation import BUNDLE_HOOKS_RETIRED
-from apm_cli.install.hook_script_refs import (
-    hook_commands,
-    runs_script,
-    script_refs,
+from apm_cli.core.remediation import BUNDLE_HOOKS_RETIRED, kept_note
+from apm_cli.install.hook_script_refs import hook_commands, runs_script, script_refs
+from apm_cli.install.local_bundle_hook_configs import (
+    claims_of,
+    config_key,
+    set_aside_edited_scripts,
+    set_aside_running_entries,
+    settle_edited_configs,
 )
 from apm_cli.install.local_bundle_hook_cwd import commands_without_cwd, runs_through_cwd
+from apm_cli.install.local_bundle_hook_entries import (
+    add_record_only_bundles,
+    configs_still_running,
+)
 from apm_cli.install.local_bundle_hook_states import (
     BundleHookStates,
     _BundleHookState,
+    _markers,
     _merged_hook_documents,
     _MergedHookState,
     _modified_slugs,
@@ -77,18 +85,18 @@ def _collect_per_file(
             state.keys.add(key)
             state.hook_files.update(files)
             recorded.update(files)
-        # A bundle hook file the lock records without an approval record is
-        # unapproved (written before the record existed, or the record is gone).
+        # A lock-recorded bundle hook file with no approval record (none yet, or gone) is unapproved.
         hooks_dir = target_root / "hooks"
         if not hooks_dir.is_dir() or not any(hooks_dir.glob("*.json")):
             continue
         if callable(bundle_paths):
             bundle_paths = bundle_paths()
+        known = {config_key(project_root, value) for value in recorded}  # one key per file
         for value in bundle_paths:
             path = Path(value) if Path(value).is_absolute() else Path(project_root) / value
-            if path.suffix != ".json" or path.parent != hooks_dir or value in recorded:
+            if path.suffix != ".json" or path.parent != hooks_dir:
                 continue
-            if _record_value(path, Path(project_root)) in recorded:
+            if config_key(project_root, value) in known:
                 continue
             slug = path.stem.removesuffix("-hooks")
             state = found.setdefault(slug, _BundleHookState())
@@ -117,6 +125,7 @@ def deployed_bundle_hook_keys(
 
     states = states or read_bundle_hook_states(project_root, targets)
     found: dict[str, _BundleHookState] = {}
+    recorded: set[str] = set()
     for data, sidecar, container in _merged_hook_documents(project_root, targets, states.merged):
         if data is None:
             continue
@@ -124,6 +133,7 @@ def deployed_bundle_hook_keys(
         if not isinstance(hooks, dict):
             continue
         if sidecar:
+            recorded.update(_markers(sidecar))
             reinject_apm_source_from_sidecar(hooks, sidecar)
         for entries in hooks.values():
             for entry in entries if isinstance(entries, list) else ():
@@ -134,6 +144,7 @@ def deployed_bundle_hook_keys(
                 )
                 if parsed is not None:
                     found.setdefault(parsed[0], _BundleHookState()).keys.add(parsed[1])
+    add_record_only_bundles(found, recorded)
     _collect_per_file(project_root, states, bundle_paths, found)
     return found
 
@@ -328,14 +339,13 @@ def _hooks_prefixes(targets: Any) -> tuple[str, ...]:
 
 
 def _retire_per_file(
-    project_root: Path, targets: Any, item: UnadmittedBundleHooks
+    project_root: Path, targets: Any, item: UnadmittedBundleHooks, retain: Collection[str] = ()
 ) -> tuple[set[str], set[str]]:
     """Remove one bundle's per-file hook files; return ``(kept, unwritten_sidecars)``.
 
-    A file that cannot be removed (a symlink, an unsafe path) keeps its
-    approval record, so it stays owned and visible instead of orphaned. A
-    sidecar that cannot be rewritten keeps its record and is reported, so the
-    deleted files' lock rows are still reconciled.
+    A file that cannot be removed (a symlink, an unsafe path) keeps its approval record, so it
+    stays owned and visible instead of orphaned. A sidecar that cannot be rewritten keeps its
+    record and is reported, so the deleted files' lock rows are still reconciled.
     """
     from apm_cli.integration import write_seam
     from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR
@@ -366,7 +376,7 @@ def _retire_per_file(
                 continue
             key, files = records[item.slug]
             write_per_file_bundle_record(
-                sidecar, item.slug, key, [value for value in files if value in kept]
+                sidecar, item.slug, key, [v for v in files if v in kept or v in retain]
             )
         except (OSError, ValueError, TypeError):
             unwritten.add(_record_value(sidecar, Path(project_root)))
@@ -419,6 +429,7 @@ def retire_unadmitted_bundle_hooks(
     lock_dir: Path | None = None,
     logger: Any = None,
     dry_run: bool = False,
+    user_scope: bool | None = None,
 ) -> list[UnadmittedBundleHooks]:
     """Retire every local-bundle hook trust no longer admits."""
     # The lockfile is read only when a per-file hooks directory holds files.
@@ -428,6 +439,7 @@ def retire_unadmitted_bundle_hooks(
     if not unadmitted:
         return []
     failed: dict[str, tuple[str, ...]] = {}
+    linked: dict[str, tuple[str, ...]] = {}
     for item in unadmitted:
         if not dry_run:
             retired = retire_bundle_hooks(
@@ -437,16 +449,18 @@ def retire_unadmitted_bundle_hooks(
                 lock_dir=lock_dir,
                 reason=item.reason,
                 logger=logger,
+                user_scope=user_scope,
             )
             if retired.failed_paths:
                 failed[item.slug] = retired.failed_paths
+                linked[item.slug] = retired.linked_paths
         elif logger is not None:
             logger.warning(
                 f"Would retire hooks from local bundle '{item.slug}' ({item.reason}). "
                 f"To keep them, {BUNDLE_HOOKS_RETIRED.clause()}."
             )
     if failed:
-        raise BundleHookRetirementIncomplete(failed)
+        raise BundleHookRetirementIncomplete(failed, linked)
     return unadmitted
 
 
@@ -464,13 +478,33 @@ def retire_merged_bundle_entries(
 class BundleHookRetirementIncomplete(RuntimeError):
     """Hooks trust no longer admits could not all be retired; the rest stays for a retry."""
 
-    def __init__(self, failed: dict[str, Collection[str]]):
+    def __init__(
+        self,
+        failed: dict[str, Collection[str]],
+        linked: dict[str, Collection[str]] | None = None,
+    ):
         self.failed = {slug: tuple(paths) for slug, paths in failed.items()}
-        detail = "; ".join(f"{slug}: {', '.join(paths)}" for slug, paths in self.failed.items())
-        super().__init__(
-            f"Could not retire local bundle hooks ({detail}). They were kept; "
-            "fix the file permissions, then re-run the command."
-        )
+        links = {slug: set(paths) for slug, paths in (linked or {}).items()}
+        other = {
+            slug: [path for path in paths if path not in links.get(slug, ())]
+            for slug, paths in self.failed.items()
+        }
+        parts = [
+            kept_note(
+                f"hook script {path} of local bundle '{slug}'",
+                "a user link replaced the hook script, so APM left the link and its target "
+                "in place",
+                "Remove the link, or reinstall the bundle to restore its script.",
+            )
+            for slug, paths in sorted(links.items())
+            for path in sorted(paths)
+        ]
+        if detail := "; ".join(f"{s}: {', '.join(ps)}" for s, ps in other.items() if ps):
+            parts.append(
+                f"Could not retire local bundle hooks ({detail}). They were kept; "
+                "fix the file permissions, then re-run the command."
+            )
+        super().__init__(" ".join(parts))
 
 
 @dataclass(frozen=True)
@@ -479,6 +513,7 @@ class BundleHookRetirement:
 
     deployed: bool
     failed_paths: tuple[str, ...] = ()
+    linked_paths: tuple[str, ...] = ()  # failed: a user link replaced the script
 
     def __bool__(self) -> bool:
         return self.deployed
@@ -598,74 +633,6 @@ def _per_file_configs_running(
     return found
 
 
-def _configs_still_running(
-    project_root: Path, targets: Any, slug: str, scripts: Collection[str]
-) -> set[str]:
-    """Return merged hook configs with an entry *slug* no longer owns that runs its scripts.
-
-    Read before retirement removes anything: an entry the user edited (another
-    matcher) lost the bundle's ownership marker, so retirement would leave it
-    registered while discarding the ownership that keeps the bundle visible to
-    trust checks. Only the target's hook event container counts; permissions
-    or environment values naming a script do not run it.
-    """
-    from apm_cli.hook_contract import HOOK_COMMAND_KEYS
-    from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
-    from apm_cli.integration.hook_ownership import (
-        LocalBundleMarkers,
-        read_hook_object,
-        reinject_apm_source_from_sidecar,
-    )
-
-    def commands(entry: Any) -> list[str]:
-        # Only a hook's command fields run anything, at the entry level
-        # (flat format) or in its nested handlers (matcher groups).
-        if not isinstance(entry, dict):
-            return []
-        handlers = [entry, *(h for h in entry.get("hooks") or () if isinstance(h, dict))]
-        return [
-            value
-            for handler in handlers
-            for key in HOOK_COMMAND_KEYS
-            if isinstance(value := handler.get(key), str)
-        ]
-
-    markers = LocalBundleMarkers(slug)
-    found: set[str] = set()
-    refs = script_refs(project_root, scripts)
-    for target in targets or ():
-        config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", None))
-        if config is None:
-            continue
-        target_root = project_root / target.root_dir
-        json_path = target_root / config.config_filename
-        # A hook in any target may run a script by any spelling (#5106).
-        if not refs[0] or not json_path.is_file():
-            continue
-        try:
-            hooks = read_hook_object(json_path).get(config.event_container_key)
-            sidecar = read_hook_object(json_path.parent / _APM_HOOKS_SIDECAR, regular_only=True)
-        except (OSError, ValueError, TypeError):
-            continue
-        if not isinstance(hooks, dict):
-            continue
-        if sidecar:
-            reinject_apm_source_from_sidecar(hooks, sidecar)
-        foreign = [
-            entry
-            for entries in hooks.values()
-            if isinstance(entries, list)
-            for entry in entries
-            if not (isinstance(entry, dict) and entry.get("_apm_source") in markers)
-        ]
-        texts = [text for entry in foreign for text in commands(entry)]
-        if any(
-            runs_script(text, refs, (project_root, target_root), project_root) for text in texts
-        ):
-            found.add(_record_value(json_path, project_root))
-    return found
-
-
 def _script_path(project_root: Path, value: str, targets: Any) -> tuple[Path, Path] | None:
     """Return ``(path, root)`` for a bundle script row, or ``None`` when it is refused.
 
@@ -692,16 +659,17 @@ def _script_path(project_root: Path, value: str, targets: Any) -> tuple[Path, Pa
 
 
 def _remove_unedited(
-    project_root: Path, rows: Collection[str], recorded: dict[str, str], targets: Any
+    project_root: Path,
+    rows: Collection[str],
+    recorded: dict[str, str],
+    targets: Any,
+    linked: set[str] | None = None,
 ) -> set[str]:
-    """Remove deployed hook scripts whose bytes still match the lock; edits are kept.
-
-    Returns the rows whose file could not be removed, including a present file
-    whose path is refused; their claims must stay.
-    """
+    """Remove hook scripts still matching the lock (edits kept); return rows not removed."""
     from apm_cli.integration import write_seam
     from apm_cli.integration.base_integrator import BaseIntegrator
     from apm_cli.utils.content_hash import compute_file_hash
+    from apm_cli.utils.path_security import has_symlink_component
 
     removed: dict[Path, list[Path]] = {}
     failed: set[str] = set()
@@ -710,9 +678,18 @@ def _remove_unedited(
         if found is None:
             spelled = Path(value) if Path(value).is_absolute() else project_root / value
             if os.path.lexists(spelled):
+                through_link = os.path.islink(spelled) or has_symlink_component(
+                    project_root, spelled
+                )
                 failed.add(value)
+                if through_link and linked is not None:
+                    linked.add(value)
             continue
         path, root = found
+        if linked is not None and os.path.islink(path):
+            failed.add(value)  # a user link in a scope that admits links (-g)
+            linked.add(value)
+            continue
         if not path.is_file():
             continue
         try:
@@ -738,7 +715,7 @@ def _bundle_hook_inputs(project_root: Path, targets: Any, slug: str, lock_paths)
 
 def _still_running(project_root: Path, targets: Any, slug: str, hook_files, scripts) -> set[str]:
     """Hook configs the bundle does not own that still run its scripts."""
-    return _configs_still_running(project_root, targets, slug, scripts) | (
+    return configs_still_running(project_root, targets, slug, scripts) | (
         _per_file_configs_running(project_root, targets, hook_files, scripts)
     )
 
@@ -746,11 +723,7 @@ def _still_running(project_root: Path, targets: Any, slug: str, hook_files, scri
 def bundle_hooks_in_use(
     project_root: Path, targets: Any, slug: str, *, lock_dir: Path | None
 ) -> tuple[str, ...]:
-    """Hook configs that still run *slug*'s scripts, read before anything is written (#5291).
-
-    The same check :func:`retire_bundle_hooks` refuses on; a caller runs it
-    first so a refused uninstall writes nothing, not even its resume note.
-    """
+    """Hook configs still running *slug*'s scripts, read before any write (#5291)."""
     project_root = Path(project_root)
     _state, hook_files, scripts = _bundle_hook_inputs(
         project_root, targets, slug, local_bundle_paths(lock_dir)
@@ -767,18 +740,18 @@ def retire_bundle_hooks(
     reason: str | None,
     logger: Any = None,
     diagnostics: Any = None,
+    revoked: bool | None = None,
+    user_scope: bool | None = None,
 ) -> BundleHookRetirement:
     """Retire every hook one local bundle deployed earlier; its reinstall registers none.
 
-    Removes merged entries, per-file hook files with their approval record,
-    the hook scripts copied for *slug*, and their lockfile rows. A *reason*
-    announces the retirement; ``None`` retires silently (the new bundle ships
-    no hooks). The result is truthy when anything was deployed and names the
-    merged configs that could not be rewritten; then nothing else is removed,
-    so the bundle's scripts, records and lock rows stay for a retry. A hook
-    config or script that cannot be deleted, or a sidecar that cannot be
-    rewritten, is named too; then the scripts and retained claims stay and no
-    retirement is announced.
+    Removes merged entries, per-file hook files with their approval record, the hook scripts
+    copied for *slug*, and their lockfile rows. A *reason* announces the retirement; ``None``
+    retires silently (the new bundle ships no hooks). The result is truthy when anything was
+    deployed and names the merged configs that could not be rewritten; then nothing else is
+    removed, so the bundle's scripts, records and lock rows stay for a retry. A hook config or
+    script that cannot be deleted, or a sidecar that cannot be rewritten, is named too; then the
+    scripts and retained claims stay and no retirement is announced.
     """
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
 
@@ -786,10 +759,18 @@ def retire_bundle_hooks(
     lockfile = LockFile.read(get_lockfile_path(lock_dir)) if lock_dir is not None else None
     lock_paths = local_bundle_paths(lock_dir)
     state, hook_files, scripts = _bundle_hook_inputs(project_root, targets, slug, lock_paths)
-    rows = scripts | {
-        value for value in lock_paths if _relative_value(value, project_root) in hook_files
-    }
-    still_running = _still_running(project_root, targets, slug, hook_files, scripts)
+    rows = scripts | claims_of(project_root, hook_files, lock_paths, lockfile)
+    withdrawn = reason is not None if revoked is None else revoked
+    if withdrawn and scripts:
+        # Revoked: an entry not recorded as the bundle's (an edited one) that runs
+        # its scripts is moved aside first, so it does not run (#5667).
+        report = (diagnostics, logger, user_scope)
+        set_aside_running_entries(project_root, targets, slug, scripts, lock_dir, reason, report)
+    # A revocation retires the scripts whatever else names them; a drop keeps
+    # them while an unowned hook may still run one (#5106).
+    still_running = (
+        set() if withdrawn else _still_running(project_root, targets, slug, hook_files, scripts)
+    )
     if still_running:
         # Nothing is retired: the bundle keeps the ownership trust checks read.
         return BundleHookRetirement(True, tuple(sorted(still_running)))
@@ -801,21 +782,32 @@ def retire_bundle_hooks(
         return BundleHookRetirement(True, tuple(failed))
     if state is None and not rows:
         return BundleHookRetirement(False)
-    # Hook configs register executables and always go; an edited script is kept.
-    configs = tuple(sorted(state.hook_files)) if state else ()
+    # An edited hook config is kept, or moved aside when trust is revoked (#5667).
+    recorded = dict(lockfile.local_deployed_file_hashes) if lockfile is not None else {}
+    revoked = reason is not None if revoked is None else revoked
+    report = (diagnostics, logger, user_scope)
+    configs, retained, unmoved = settle_edited_configs(
+        project_root, targets, state, lock_paths, recorded, lock_dir, slug, revoked, reason, report
+    )
     item = UnadmittedBundleHooks(slug, reason or "", configs)
-    kept, unwritten = _retire_per_file(project_root, targets, item)
-    kept = {_relative_value(value, project_root) for value in kept}
+    kept, unwritten = _retire_per_file(project_root, targets, item, retained | unmoved)
+    kept = {_relative_value(value, project_root) for value in kept | unmoved}
+    retained = {_relative_value(value, project_root) for value in retained}
     undeleted: set[str] = set()
-    if kept or unwritten:
+    linked: set[str] = set()
+    if kept or unwritten or retained:
         # A retained hook config still points at the scripts: they and every
         # retained claim stay until the config itself can be removed.
         rows -= scripts
     else:
-        recorded = dict(lockfile.local_deployed_file_hashes) if lockfile is not None else {}
-        undeleted = _remove_unedited(project_root, scripts, recorded, targets)
+        if revoked:  # an edited script is still the bundle's: it moves aside (#5667)
+            report = (slug, reason, diagnostics, logger, user_scope)
+            unwritten |= set_aside_edited_scripts(
+                project_root, scripts, recorded, targets, lock_dir, report
+            )
+        undeleted = _remove_unedited(project_root, scripts, recorded, targets, linked)
         rows -= undeleted
-    rows -= {value for value in rows if _relative_value(value, project_root) in kept}
+    rows -= claims_of(project_root, kept | retained, rows)
     if rows and lock_dir is not None:
         _drop_lock_rows(lock_dir, rows)
     failed_paths = tuple(sorted(kept | unwritten | undeleted))
@@ -828,7 +820,7 @@ def retire_bundle_hooks(
             diagnostics.warn(message=message, package=slug)
         elif logger is not None:
             logger.warning(message)
-    return BundleHookRetirement(True, failed_paths)
+    return BundleHookRetirement(True, failed_paths, tuple(sorted(linked)))
 
 
 def local_bundle_paths(lock_dir: Path | None) -> frozenset[str]:
@@ -896,8 +888,10 @@ class BundleHookTargetsUnresolved(RuntimeError):
     """The scope's targets could not be resolved, so no hook was re-checked."""
 
 
-def scope_bundle_hook_inputs(scope: Any, apm_package: Any, *, no_policy: bool, logger: Any):
-    """Return ``(deploy_root, targets, allow_provider)`` for one command scope."""
+def scope_bundle_hook_inputs(
+    scope: Any, apm_package: Any, *, no_policy: bool, logger: Any, trust_root: Path | None = None
+):
+    """Return ``(deploy_root, targets, allow_provider)``; grants are read at *trust_root* if set."""
     from apm_cli.core.scope import get_deploy_root, is_user_scope
     from apm_cli.integration.targets import resolve_targets
     from apm_cli.security.executables import resolve_project_exec_allow_map
@@ -911,8 +905,9 @@ def scope_bundle_hook_inputs(scope: Any, apm_package: Any, *, no_policy: bool, l
         raise BundleHookTargetsUnresolved(str(exc)) from exc
 
     def allow_provider() -> dict[str, dict[str, bool]]:
+        grants = trust_root or root
         return resolve_project_exec_allow_map(
-            root, apm_package, user_scope=user_scope, no_policy=no_policy, logger=logger
+            grants, apm_package, user_scope=user_scope, no_policy=no_policy, logger=logger
         )
 
     return root, targets, allow_provider
@@ -925,17 +920,19 @@ def reconcile_scope_bundle_hooks(
     no_policy: bool = False,
     logger: Any = None,
     dry_run: bool = False,
+    trust_root: Path | None = None,
 ) -> list[UnadmittedBundleHooks]:
-    """Re-check one scope's local-bundle hooks and canvas extensions.
+    """Re-check one scope's local-bundle hooks and canvas extensions; return the unadmitted.
 
-    Install, update and prune call this. Returns the unadmitted hooks.
+    Install, update and prune call this; an explicit bundle install reads its grants
+    at the source root (*trust_root*), as the bundle handler does.
     """
     from apm_cli.core.scope import get_apm_dir, is_user_scope
 
     from .local_bundle_canvas import retire_unadmitted_bundle_canvas
 
     root, targets, allow_provider = scope_bundle_hook_inputs(
-        scope, apm_package, no_policy=no_policy, logger=logger
+        scope, apm_package, no_policy=no_policy, logger=logger, trust_root=trust_root
     )
     # A bundle installed with --target may hold hooks in a target the manifest
     # does not name: every hook target of the scope is re-checked.
@@ -946,7 +943,13 @@ def reconcile_scope_bundle_hooks(
     # Every Markdown hook record is read before the first retirement (#5254).
     preflight_bundle_markdown_records(root, targets, scope=scope, logger=logger)
     hooks = retire_unadmitted_bundle_hooks(
-        root, targets, allow_provider, lock_dir=lock_dir, logger=logger, dry_run=dry_run
+        root,
+        targets,
+        allow_provider,
+        lock_dir=lock_dir,
+        logger=logger,
+        dry_run=dry_run,
+        user_scope=is_user_scope(scope),
     )
     retire_unadmitted_bundle_canvas(
         root, targets, allow_provider, lock_dir=lock_dir, logger=logger, dry_run=dry_run

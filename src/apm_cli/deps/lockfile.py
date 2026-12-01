@@ -9,7 +9,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -24,9 +24,11 @@ from ..core.host_providers import accepted_host_types
 from ..models.apm_package import DependencyReference
 from ..models.dependency.identity import (
     build_port_blind_dependency_key,
+    canonical_dependency_key,
     is_case_insensitive_package_identity,
     normalize_package_repo_url,
 )
+from ..models.dependency.manifest_host import dependency_host
 from ..models.dependency.object_fields import parse_alias_override
 from ..models.dependency.reference import (
     build_canonical_dependency_string,
@@ -51,6 +53,20 @@ from .lockfile_container import parse_lockfile_text, records_mcp_target_servers
 from .lockfile_container import validate_lockfile_container as _validate_lockfile_container
 from .lockfile_extensions import carry_unknown_fields, unknown_top_level
 from .lockfile_fields import DEPENDENCY_FIELDS
+from .lockfile_support import (  # noqa: F401
+    LockfileConflictError,
+    LockfileFormatError,
+    LockfileRefusal,
+    LockfileSymlinkError,
+    UnsupportedLockfileValueError,
+    _copy_extension_map,
+    _declared_target_names,
+    _ledger_without_owner,
+    _normalize_exec_allowed_types,
+    _normalized_mcp_provenance,
+    _replay_pairing,
+    recorded_generator,
+)
 from .lockfile_version_remedy import with_version_remedy
 
 logger = logging.getLogger(__name__)
@@ -77,32 +93,6 @@ def lockfile_parent_identity(
     return (
         dependency.get_unique_key() if replacements is not None else dependency.canonical_repo_url
     )
-
-
-def _copy_extension_map(value: object) -> dict[str, Any]:
-    """Copy a vendor-extension mapping, or return {} for empty/invalid input.
-
-    Non-mapping values (corrupt lockfiles) become an empty map so readers do
-    not raise. String-coerced keys keep declaration order.
-    """
-    if not isinstance(value, dict) or not value:
-        return {}
-    return {str(key): item for key, item in value.items()}
-
-
-def _replay_pairing(
-    skill_subset: list[str], target_subset: list[str], records: Any
-) -> SkillTargetSelection | None:
-    """Return the exact pairing a lock entry replays, or ``None`` for a product.
-
-    Invalid records degrade to the flat product (what earlier writers
-    deployed); audit and frozen install reject them via ``selection()``.
-    """
-    try:
-        pairing = SkillTargetSelection.from_lock_fields(skill_subset, target_subset, records)
-    except ValueError:
-        return None
-    return None if pairing.is_product else pairing
 
 
 class _ExistingLockfileUnset:
@@ -147,20 +137,6 @@ def suppress_lockfile_writes() -> Iterator[list[str]]:
         _suppressed_writes.reset(token)
 
 
-def _declared_target_names(root: Path, *, user_scope: bool) -> list[str] | None:
-    """Targets the apm.yml beside a lockfile declares ([] for auto-detect).
-
-    ``None`` when no manifest sits beside it (a scratch snapshot).
-    """
-    from apm_cli.core.scope import manifest_file
-
-    if not manifest_file(root).is_file():
-        return None
-    from apm_cli.install.manifest_reconcile import declared_target_names
-
-    return declared_target_names(root, user_scope=user_scope)
-
-
 def installed_apm_version() -> str:
     """Return the running APM version stamped into lockfile metadata.
 
@@ -196,17 +172,6 @@ def _keeps_untranslated_mcp_stamp(lock: LockFile, existing: LockFile | None) -> 
     return lock_holds_untranslated_mcp_claims(existing.apm_version, carried)
 
 
-def recorded_generator(data: Mapping[str, Any]) -> object:
-    """The ``apm_version`` a parsed lockfile records for the generator gate.
-
-    An explicit ``apm_version: null`` is unverifiable, unlike an absent key, so
-    both the project and the bundle reader warn on it the same way (#3963).
-    """
-    if "apm_version" in data and data["apm_version"] is None:
-        return "null"
-    return data.get("apm_version")
-
-
 def resolve_reproducible_timestamp(
     explicit: str | None,
     lockfile_generated_at: str | None,
@@ -226,67 +191,8 @@ def resolve_reproducible_timestamp(
     return lockfile_generated_at or _REPRODUCIBLE_EPOCH
 
 
-class LockfileFormatError(ValueError):
-    """Raised when a lockfile container does not match its schema."""
-
-
 class UnsupportedLockfileVersionError(LockfileFormatError):
     """Raised when a lockfile declares a version this client cannot read."""
-
-
-class UnsupportedLockfileValueError(LockfileFormatError):
-    """A known lockfile field holds a value only a newer APM writes (#5549).
-
-    The format gate and the parser share this type, so both refuse the same
-    values. *located* marks a message that already names its row.
-    """
-
-    def __init__(self, message: str, *, field: str, value: object, located: bool = False):
-        super().__init__(message)
-        self.field, self.value, self.located = field, value, located
-
-    def at(self, path: Path) -> UnsupportedLockfileValueError:
-        """This error as :meth:`LockFile.read` reports it for *path*."""
-        if self.located:
-            return self
-        return type(self)(f"Invalid lockfile at {path}: {self}", field=self.field, value=self.value)
-
-
-class LockfileConflictError(LockfileFormatError):
-    """Raised when a lockfile still contains git merge conflict markers."""
-
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        super().__init__(
-            f"{path} contains unresolved git merge conflict markers.\n"
-            "Resolve the conflict in that file or restore a known-good lockfile, "
-            "then retry your original command."
-        )
-
-
-class LockfileRefusal(Exception):
-    """Marker for canonical refusals to write a lockfile.
-
-    Its message is the user's next step; render sites show it verbatim
-    instead of a generic write-failure hint.
-    """
-
-
-class LockfileSymlinkError(OSError, LockfileRefusal):
-    """Raised instead of replacing a symlinked lockfile with a regular file."""
-
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        try:
-            self.target = os.readlink(path)
-        except OSError:
-            self.target = "<unreadable>"
-        super().__init__(
-            f"{path} is a symbolic link to {self.target}. APM does not write "
-            "lockfiles through symbolic links, so the link and its target were "
-            "left unchanged.\nReplace the link with a regular file (for example, "
-            "copy the target over it), then retry your original command."
-        )
 
 
 def ensure_lockfile_writable(path: Path) -> None:
@@ -301,6 +207,9 @@ def ensure_lockfile_writable(path: Path) -> None:
     """
     if path.is_symlink():
         raise LockfileSymlinkError(path)
+    from .lockfile_regular import refuse_non_regular
+
+    refuse_non_regular(path)
     from .lockfile_generator import assert_writable
 
     assert_writable(path, action="rewrite", before_mutation=False)
@@ -365,16 +274,6 @@ def require_supported_lockfile_version(data: object) -> str:
     return version
 
 
-def _normalized_mcp_provenance(
-    provenance: dict[str, str | list[str]],
-) -> dict[str, str | list[str]]:
-    """Return deterministic MCP provenance with list-valued owners sorted."""
-    return {
-        server: sorted(owners) if isinstance(owners, list) else owners
-        for server, owners in sorted(provenance.items())
-    }
-
-
 def _known_row(dep: LockedDependency) -> dict[str, Any]:
     """A row as APM means it: fields this APM does not know carry no semantics (#5549)."""
     return {k: v for k, v in dep.to_dict().items() if k not in dep._unknown_fields}
@@ -417,35 +316,6 @@ def _normalize_exec_status(raw: Any) -> str | None:
             value=raw,
         )
     return value
-
-
-def _normalize_exec_allowed_types(raw: Any) -> tuple[str, ...]:
-    """Validate the executable types a partially gated row deployed (#3991)."""
-    if raw is None:
-        return ()
-    from apm_cli.security.executables import ALL_EXEC_TYPES
-
-    message = f"lockfile exec_allowed_types must be a list of executable types: {', '.join(ALL_EXEC_TYPES)}"
-    if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
-        raise ValueError(message)
-    for item in raw:
-        if item not in ALL_EXEC_TYPES:
-            raise UnsupportedLockfileValueError(message, field="exec_allowed_types", value=item)
-    return tuple(sorted(set(raw)))
-
-
-def _ledger_without_owner(ledger: DeploymentLedger, owner: str) -> DeploymentLedger:
-    """Return *ledger* with *owner*'s claims removed (records it alone owned drop)."""
-    records = {}
-    for key, record in ledger.records.items():
-        owners = tuple(claimant for claimant in record.owners if claimant != owner)
-        if not owners:
-            continue
-        if owners != record.owners:
-            active = record.active_owner if record.active_owner in owners else owners[0]
-            record = replace(record, owners=owners, active_owner=active)
-        records[key] = record
-    return DeploymentLedger(records=records)
 
 
 def _dedupe_preserving_order(values: list[str]) -> list[str]:
@@ -782,7 +652,7 @@ class LockedDependency:
             repo_url=data["repo_url"],
             materialization_repo_url=data.get("materialization_repo_url"),
             alias=data.get("alias"),
-            host=data.get("host"),
+            host=dependency_host(data.get("host")),
             host_type=host_type,
             port=port,
             registry_prefix=data.get("registry_prefix"),
@@ -792,13 +662,17 @@ class LockedDependency:
             virtual_path=data.get("virtual_path"),
             is_virtual=data.get("is_virtual", False),
             depth=data.get("depth", 1),
-            resolved_by=data.get("resolved_by"),
+            resolved_by=canonical_dependency_key(data["resolved_by"])
+            if data.get("resolved_by")
+            else data.get("resolved_by"),
             package_type=data.get("package_type"),
             deployed_files=deployed_files,
             deployed_file_hashes=dict(data.get("deployed_file_hashes") or {}),
             source=data.get("source"),
             local_path=data.get("local_path"),
-            declaring_parent=data.get("declaring_parent"),
+            declaring_parent=canonical_dependency_key(data["declaring_parent"])
+            if data.get("declaring_parent")
+            else data.get("declaring_parent"),
             anchored_local_path=data.get("anchored_local_path"),
             content_hash=data.get("content_hash"),
             is_dev=data.get("is_dev", False),
@@ -1735,7 +1609,12 @@ class LockFile:
         from ..utils.yaml_io import machine_yaml_to_str
         from . import lockfile_write_authority as authority
         from .lockfile_container import plain_lockfile_document, remember_lockfile_text
-        from .lockfile_document import holds_document, read_destination, same_document
+        from .lockfile_document import (
+            canonical_twin,
+            holds_document,
+            read_destination,
+            same_document,
+        )
 
         legacy_timestamp_present = False
         unset = isinstance(existing_lockfile, _ExistingLockfileUnset)
@@ -1787,15 +1666,22 @@ class LockFile:
             # The generator gate's only signal: whoever changes it owns it (#3962).
             self.apm_version = installed_apm_version()
         document = self._document(user_scope=user_scope)
+        twin = canonical_twin(existing, user_scope=user_scope) if unchanged else None
         if (plain := plain_lockfile_document(document)) is not None:
             assert_no_staging_paths(plain, path.name)  # the emitted text holds these strings
-            if unchanged and holds_document(existing_text, plain, existing_document):
+            if unchanged and (
+                holds_document(existing_text, plain, existing_document)
+                or (twin is not None and plain_lockfile_document(twin) == plain)
+            ):
                 return True  # a proven no-op keeps the file's own bytes
             if authority.stage_document(path, plain):  # emitted once, at commit (#4939)
                 return True
         serialized = machine_yaml_to_str(document)
         assert_no_staging_paths(serialized, path.name)
-        if unchanged and same_document(existing_text, serialized, existing_document):
+        if unchanged and (
+            same_document(existing_text, serialized, existing_document)
+            or (twin is not None and machine_yaml_to_str(twin) == serialized)
+        ):
             # A proven no-op keeps the file's own bytes (comments, key style).
             return True
         if not authority.stage_lockfile(path, serialized):
@@ -1819,7 +1705,9 @@ class LockFile:
         if not path.exists() and not path.is_symlink():
             return None
         try:
-            text = path.read_text(encoding="utf-8")
+            from .lockfile_regular import read_lockfile_text
+
+            text = read_lockfile_text(path)
             if has_conflict_markers(text):
                 raise LockfileConflictError(path)
             lock = cls.from_yaml(text)

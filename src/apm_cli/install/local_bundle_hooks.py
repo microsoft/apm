@@ -45,7 +45,7 @@ def integrate_local_bundle_hooks(
     *,
     targets: Any,
     slug: str,
-    hooks_approved: bool | None,
+    allow_executables: Any,
     approval_key: str | None,
     force: bool,
     dry_run: bool,
@@ -55,9 +55,11 @@ def integrate_local_bundle_hooks(
 ) -> BundleHookResult:
     """Register the bundle's plugin hooks for every hook-capable target.
 
-    *hooks_approved* is ``True`` when approved, ``False`` when pending
-    approval, and ``None`` when the user denied this exact bundle's hooks.
+    *allow_executables* is the trust map: it approves, leaves pending or
+    denies this exact bundle's hooks, and a reinstall shipping no hooks
+    retires earlier hooks it no longer admits as a revocation (#5667).
     """
+    hooks_approved = bundle_hooks_approval(allow_executables, approval_key)
     from .local_bundle_paths import bundle_pack_files, bundle_slug_validation_error
 
     result = BundleHookResult()
@@ -66,12 +68,26 @@ def integrate_local_bundle_hooks(
     retire = not dry_run and bundle_slug_validation_error(slug) is None
     if not hook_paths:
         if retire:
-            _retire_bundle_hooks(project_root, targets, slug, scope=scope, diagnostics=diagnostics)
+            _retire_bundle_hooks(
+                project_root,
+                targets,
+                slug,
+                scope=scope,
+                diagnostics=diagnostics,
+                logger=logger,
+                revoked=_withdrawn(project_root, targets, slug, scope, allow_executables),
+            )
         return result
     if not hooks_approved:
         result.skipped = len(hook_paths)
         retired = retire and _retire_bundle_hooks(
-            project_root, targets, slug, scope=scope, diagnostics=diagnostics
+            project_root,
+            targets,
+            slug,
+            scope=scope,
+            diagnostics=diagnostics,
+            logger=logger,
+            revoked=True,
         )
         from ..core.scope import InstallScope
         from ..security.executables import local_bundle_approval_hint
@@ -101,7 +117,15 @@ def integrate_local_bundle_hooks(
     if not verified_files:
         result.skipped = len(hook_paths)
         if retire:
-            _retire_bundle_hooks(project_root, targets, slug, scope=scope, diagnostics=diagnostics)
+            _retire_bundle_hooks(
+                project_root,
+                targets,
+                slug,
+                scope=scope,
+                diagnostics=diagnostics,
+                logger=logger,
+                revoked=True,
+            )
         _warn(
             f"Skipped {len(hook_paths)} bundle hook file(s) from {slug}: the bundle has "
             "no integrity manifest. Repack it with 'apm pack' to register its hooks.",
@@ -407,8 +431,13 @@ def _retire_bundle_hooks(
     *,
     scope: Any,
     diagnostics: Any = None,
+    logger: Any = None,
+    revoked: bool = False,
 ) -> bool:
     """Retire what this bundle deployed earlier through the hook trust owner (#4216).
+
+    *revoked* is true when the bundle's hooks are no longer admitted: an
+    edited hook config is then moved aside instead of kept in place (#5667).
 
     True when the bundle had deployed hooks and all of them were retired. Hooks
     that could not be retired stay for a retry and fail the install: recorded
@@ -424,14 +453,79 @@ def _retire_bundle_hooks(
         slug,
         lock_dir=get_apm_dir(InstallScope.USER) if user_scope else project_root,
         reason=None,
+        diagnostics=diagnostics,
+        logger=logger,
+        revoked=revoked,
+        user_scope=user_scope,
     )
     if not retired.failed_paths:
         return bool(retired)
-    error = BundleHookRetirementIncomplete({slug: retired.failed_paths})
+    error = BundleHookRetirementIncomplete(
+        {slug: retired.failed_paths}, {slug: retired.linked_paths}
+    )
     if diagnostics is None:
         raise error
     diagnostics.error(str(error), package=slug)
     return False
+
+
+def preflight_scope_manifest(*, user_scope: bool, logger: Any):
+    """Parse the scope's SOURCE manifest before an explicit bundle install reads it (#5667).
+
+    The source manifest (:func:`get_manifest_path`, so ``--root`` reads the
+    original directory's) is parsed before policy discovery, so one that cannot be
+    parsed is one named refusal with its fix, before any read or write. Returns the
+    parsed package, or ``None`` when the scope has no manifest.
+    """
+    import click
+
+    from ..core.scope import InstallScope, get_manifest_path
+    from ..models.apm_package import APMPackage
+    from .errors import InstallFailureAlreadyRendered
+
+    manifest = get_manifest_path(InstallScope.USER if user_scope else InstallScope.PROJECT)
+    if not manifest.is_file():
+        return None
+    try:
+        return APMPackage.from_apm_yml(manifest)
+    except click.UsageError:
+        raise
+    except Exception as exc:
+        if logger is not None:
+            reason = " ".join(str(exc).split())
+            logger.error(f"Failed to parse {manifest}: {reason}. Fix it, then rerun the install.")
+        raise InstallFailureAlreadyRendered("Failed to parse the scope manifest") from exc
+
+
+def recheck_scope_bundle_hooks(
+    package: Any, *, user_scope: bool, no_policy: bool, logger: Any, dry_run: bool
+):
+    """Re-check the scope's deployed bundle hooks during an explicit bundle install (#5667).
+
+    An explicit ``apm install <bundle>`` skips the install pipeline that runs
+    this re-check, so an edited hook config whose approval was withdrawn would
+    otherwise stay active through a hookless reinstall. The one re-check owner
+    retires (or moves aside) whatever current trust no longer admits, for every
+    local bundle of the scope (not only the one being installed). It runs after
+    the bundle is validated and admitted, so a refused install changes nothing.
+    A scope with no manifest (local bundles create none) is still re-checked
+    against its user-level grants; one whose lock records no local bundle has
+    nothing to re-check. Grants are read at the source root, as the handler reads them. *package* is :func:`preflight_scope_manifest`'s result.
+    """
+    from ..core.scope import InstallScope, get_apm_dir, get_source_root
+    from .local_bundle_hook_trust import local_bundle_paths, reconcile_scope_bundle_hooks
+
+    scope = InstallScope.USER if user_scope else InstallScope.PROJECT
+    if not local_bundle_paths(get_apm_dir(scope)):
+        return
+    reconcile_scope_bundle_hooks(
+        scope,
+        package,
+        no_policy=no_policy,
+        logger=logger,
+        dry_run=dry_run,
+        trust_root=get_source_root(scope),  # the grants the bundle handler reads (--root)
+    )
 
 
 def _prior_bundle_claims(project_root: Path, *, user_scope: bool = False) -> set[str]:
@@ -493,6 +587,28 @@ def _record_path(dest: Path, project_root: Path, *, user_scope: bool) -> str:
     if not user_scope and dest.is_relative_to(project_root):
         return dest.relative_to(project_root).as_posix()
     return dest.as_posix()
+
+
+def _withdrawn(
+    project_root: Path, targets: Any, slug: str, scope: Any, allow_executables: Any
+) -> bool:
+    """Whether the bundle's earlier hooks are no longer admitted (#5667)."""
+    from ..core.scope import InstallScope, get_apm_dir
+    from .local_bundle_hook_entries import bundle_hooks_withdrawn
+
+    user_scope = scope == InstallScope.USER
+    lock_dir = get_apm_dir(InstallScope.USER) if user_scope else project_root
+    return bundle_hooks_withdrawn(project_root, targets, slug, allow_executables, lock_dir)
+
+
+def bundle_hooks_approval(allow_executables: Any, approval_key: str | None) -> bool | None:
+    """``True`` approved, ``False`` pending, ``None`` denied: this exact bundle's hooks."""
+    from ..security.executables import EXEC_TYPE_HOOKS, package_type_approved
+
+    keys = () if approval_key is None else (approval_key,)
+    if package_type_approved(allow_executables, keys, EXEC_TYPE_HOOKS):
+        return True
+    return None if hooks_denied_bundle(allow_executables, approval_key) else False
 
 
 def _warn(message: str, slug: str, diagnostics: Any, logger: Any) -> None:

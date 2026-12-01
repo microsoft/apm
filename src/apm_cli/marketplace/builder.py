@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from ..core.auth import AuthContext, HostInfo
 
 from ..core.host_providers import github_api_base
-from ..utils.github_host import default_host, is_azure_devops_hostname
+from ..utils.github_host import InvalidGitHubHostError, default_host, is_azure_devops_hostname
 from ..utils.http_credentials import (
     CredentialScopedSession,
     RedirectRefusedError,
@@ -1229,6 +1229,8 @@ class MarketplaceBuilder:
             else:
                 try:
                     host_info = AuthResolver.classify_host(effective_host)
+                except InvalidGitHubHostError:
+                    raise
                 except Exception:
                     host_info = None
 
@@ -1426,6 +1428,8 @@ class MarketplaceBuilder:
             if ctx.token:
                 logger.debug("Resolved GitHub token for metadata fetch (source=%s)", ctx.source)
                 return ctx.token
+        except InvalidGitHubHostError:
+            raise
         except Exception:
             logger.debug("Could not resolve GitHub token for metadata fetch", exc_info=True)
         return None

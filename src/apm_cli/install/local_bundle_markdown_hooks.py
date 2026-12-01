@@ -261,13 +261,20 @@ def _contained(frames: dict[Path, tuple[str, ...]], value: str) -> Path | None:
 
 
 def _hooked_rows(project_root: Path, targets: Any, lock_paths: Collection[str]) -> set[str]:
-    """Return the local-bundle lock rows, inside a target root, that declare hooks."""
-    from .local_bundle_hook_trust import _relative_value
+    """Return the local-bundle lock rows, inside a target root, that declare hooks.
+
+    A row under a target's ``hooks/`` directory is a hook script, owned by the
+    hook trust owner, never a Markdown primitive.
+    """
+    from .local_bundle_hook_trust import _hooks_prefixes, _relative_value
     from .local_bundle_paths import markdown_declares_hooks
 
     frames = _frames(Path(project_root), targets)
+    scripts = _hooks_prefixes(targets)
     rows: set[str] = set()
     for value in lock_paths:
+        if scripts and _relative_value(value, Path(project_root)).startswith(scripts):
+            continue
         path = _contained(frames, value)
         if path is not None and path.is_file() and markdown_declares_hooks(path):
             rows.add(_relative_value(value, Path(project_root)))
