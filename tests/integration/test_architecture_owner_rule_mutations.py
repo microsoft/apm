@@ -948,9 +948,9 @@ def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: st
         pytest.param(
             "src/apm_cli/integration/hook_integrator.py",
             "                with provenance.recorded_config_write(json_path, skeleton=defaults or {}):\n"
-            "                    write_seam.atomic_write_text(json_path, render_user_json(data))\n",
+            "                    write_seam.atomic_write_text(json_path, user_config.render_user_json(data))\n",
             "                with provenance.recorded_config_write(json_path, skeleton=defaults or {}):\n"
-            "                    json_path.write_text(render_user_json(data))\n",
+            "                    json_path.write_text(user_config.render_user_json(data))\n",
             id="raw-write-text",
         ),
         pytest.param(
