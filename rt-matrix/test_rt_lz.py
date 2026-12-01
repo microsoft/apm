@@ -226,7 +226,7 @@ def _r185(tmp_path, host_key, form, *, private, rest_mode, auth_ok, git_fault_mo
 
 
 @pytest.mark.parametrize("form", ["package", "shorthand"])
-@pytest.mark.parametrize("host_key", ["github", "gitlab", "generic"])
+@pytest.mark.parametrize("host_key", ["github", "ghes", "gitlab", "generic"])
 def test_LZ_r185_private_404_escalates_once(tmp_path, host_key, form):
     """An anonymous 404 on a PRIVATE resource escalates exactly one credential (same origin) and the install succeeds.
     An under-send (fails where v0.39.2 installed) is a gate fail like an over-send."""
@@ -276,3 +276,50 @@ def test_LZ_r185_challenge_only(tmp_path, row, form):
                                                             for o in res.server):
         pytest.skip("LIMITATION: the file path did not reach git (REST served it)")
     assert len(resolves) == expected, f"{row}: expected {expected} resolutions, got {len(resolves)}"
+
+
+# ---------------- QL 04:5x R185a (masks_private_as_not_found: github/ghes/gitlab/generic True, ado False)
+
+def test_LZ_r185a_ado_404_with_pat_no_extra_fill(tmp_path):
+    res, resolves, shim = _r185(tmp_path, "ado", "package", private=True, rest_mode="404", auth_ok=False,
+                                exists=False)
+    fills = [e for e in res.shim if e["event"] == "credential-fill"]
+    named = [ln for ln in res.out.splitlines() if "[x]" in ln or "+-" in ln]
+    print("EVIDENCE " + json.dumps({"cell": "R185a-ado-404", "exit": res.rc, "resolves": len(resolves),
+                                    "fills": len(fills), "named": [n.strip()[:200] for n in named][:3]}))
+    assert res.rc != 0
+    assert not fills, f"ADO 404 with a PAT triggered {len(fills)} credential fills"
+    assert len(resolves) <= 1, f"ADO: expected only the up-front resolution, got {len(resolves)}"
+    assert any(ln.lstrip().startswith(("[x]", "+-")) for ln in named), "no [x] line naming the dependency"
+
+
+def test_LZ_r185a_repeated_origin_path_escalates_at_most_once(tmp_path):
+    """Two declarations of the same private repository in one command: at most one escalation for (origin, path)."""
+    repo = "rt-org/rules"
+    s = Scenario(tmp_path, [Repo(repo, FILES, private=True)])
+    s.manifest([repo, f"{repo}/instructions/x.instructions.md"])
+    res = s.run(INSTALL, tokens=True, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, env_extra=dict(ALL_PATS),
+                server_password=ENV_TOKEN, auth_ok=True, default_mode="404", spy=True)
+    resolves, _s, _p, shim = _count(res, "github.com")
+    print("EVIDENCE " + json.dumps({"cell": "R185a-repeated", "exit": res.rc, "resolves": len(resolves),
+                                    "keys": sorted({f"{e.get('host')}/{e.get('org')}" for e in resolves}),
+                                    "callers": sorted({e.get("callers", "") for e in resolves})[:3]}))
+    assert not res.leaked()
+    assert len(resolves) <= 1, f"repeated (origin, path) escalated {len(resolves)} times"
+
+
+def test_LZ_r185a_cross_origin_mirror_404(tmp_path):
+    """The user's insteadOf sends github.com to a mirror that answers 404: 0 resolutions for the origin host."""
+    repo = "rt-org/rules"
+    s = Scenario(tmp_path, [Repo(repo, FILES, private=True, mapped=False)])
+    s.manifest([repo])
+    res = s.run(INSTALL, tokens=True, api_v3_hosts=API_V3, git_hosts=(), env_extra=dict(ALL_PATS),
+                auth_ok=False, default_mode="404", insteadof_fault=(("https://github.com/rt-org/rules", repo, "404"),),
+                spy=True)
+    resolves, _s, _p, shim = _count(res, "github.com")
+    refused = "must not rewrite" in res.out
+    print("EVIDENCE " + json.dumps({"cell": "R185a-mirror404", "exit": res.rc, "resolves": len(resolves),
+                                    "refused_before_contact": refused, "shim": shim,
+                                    "callers": sorted({e.get("callers", "") for e in resolves})[:3]}))
+    assert not res.leaked()
+    assert len(resolves) == 0, f"origin host resolved {len(resolves)} credentials for a mirror 404"
