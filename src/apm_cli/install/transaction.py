@@ -713,8 +713,7 @@ class InstallTransaction:
         if not moved:
             return
         if not self._lock_keeps_legacy_keys():
-            # Native registration flushed the re-keyed lock before this attempt
-            # ended: the slots stay where the lock on disk names them.
+            # Native registration flushed the re-keyed lock: slots stay where it names them.
             self._remove_emptied_parents(moved)
             return
         from apm_cli.core.deployment_reanchor import restore_materializations
@@ -791,8 +790,7 @@ class InstallTransaction:
             self._journal_released = True
             if self._journal_held_until_commit:
                 return
-        # Mark the journal with the lockfile about to commit, so a kill after
-        # the write settles it instead of rolling it back (#4863).
+        # Mark the journal with the lockfile about to commit: a kill then settles (#4863).
         before_lockfile_commit(self._mark_deploy_commit)
         # Settle at the durable commit, before receipt binding or any other
         # fallible post-commit action: the lockfile then records the deploys.
@@ -852,8 +850,7 @@ class InstallTransaction:
         journal = self._take_deploy_journal()
         if journal is None:
             return
-        # Even with nothing deployed (a lockfile-only attempt) the staged
-        # lockfile of a rolled-back attempt must not be published.
+        # A rolled-back attempt never publishes its staged lockfile, even lockfile-only.
         discard_staged_lockfile_writes()
         if not journal.units:
             journal.discard()

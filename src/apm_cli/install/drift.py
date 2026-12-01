@@ -139,9 +139,8 @@ class DriftFinding:
     kind: str
     package: str = ""
     inline_diff: str = ""
-    # The drift in a config shared with the user (merged hooks) is only
-    # APM-owned entries of packages the current gate no longer deploys:
-    # 'apm install' retires them, so it is never a local edit (RA-028).
+    # Drift in a shared merged-hook config is only APM entries the gate no longer
+    # deploys: 'apm install' retires them, so never a local edit (RA-028).
     owned_entries_only: bool = False
 
 
@@ -875,10 +874,9 @@ def diff_scratch_against_project(
 
     linked = merged_config_paths(project_root, targets) if user_scope else frozenset()
     project_files = _walk_managed(project_root, governed, linked_configs=linked)
-    # Hook merge targets are shared with the user and never claimed in
-    # deployed_files, so they can never be "unrecorded". Their APM-owned slice
-    # is compared through hook_ownership; sidecars compare all owned content
-    # while ignoring JSON object-key ordering from the live merge.
+    # Hook merge targets are shared with the user, never in deployed_files, so never
+    # "unrecorded": their APM-owned slice compares through hook_ownership; sidecars
+    # compare all owned content, ignoring the live merge's JSON key order.
     from apm_cli.install.drift_replay_support import own_hook_entries_remain, own_scope
     from apm_cli.install.manifest_reconcile import merge_hook_config_projection_specs
 
