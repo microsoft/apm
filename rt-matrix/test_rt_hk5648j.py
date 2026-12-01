@@ -152,8 +152,9 @@ def test_HK48J_cycle_shapes(tmp_path, shape):
     r = w.install()
     named = [ln for ln in r.text.splitlines() if ("[!]" in ln or "[x]" in ln or "+-" in ln) and
              (".claude" in ln or ".cursor" in ln or "cycle" in ln.lower() or "loop" in ln.lower())]
+    rv = w.install("--verbose")
     evidence(f"5648j/cycle/{shape}", P, "gate", rc=r.rc, hang=r.hang, named=named[:3], warns=r.warns()[:3],
-             tail=r.text[-400:])
+             full=r.text[-3000:], rcv=rv.rc, fullv=rv.text[-3000:])
     assert not r.hang and "RecursionError" not in r.text and "Traceback" not in r.text, r.tail()
     assert r.rc == 1, f"expected rc 1, got {r.rc}\n" + r.tail()
     assert sorted(os.listdir(w.home)) == before or set(os.listdir(w.home)) - set(before) <= {".apm"}, "wrote into HOME"

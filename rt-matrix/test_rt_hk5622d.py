@@ -14,28 +14,48 @@ from test_rt_hk5645 import _write_pkg
 P = "P-OWN-install-scope-authority"
 
 
+@pytest.mark.parametrize("shape", ["d2", "d3", "link_file", "link_dir"])
 @pytest.mark.parametrize("op", ["uninstall", "drop", "prune"])
 @pytest.mark.parametrize("retiring", ["project", "user"])
-def test_HK22D_deferred_dir_keeps_other_scope_deep_file(tmp_path, retiring, op):
+def test_HK22D_deferred_dir_keeps_other_scope_deep_file(tmp_path, retiring, op, shape):
+    if shape != "d2" and retiring == "user":
+        pytest.skip("N/A: variants run project-retiring only")
     if op == "prune" and retiring == "user":
         pytest.skip("N/A: prune is project scope")
     s = Shared(tmp_path, "inline", f"dd{retiring}{op}")
     gpkg = s.w.iso.root / "gsrc" / "pkga"
     _write_pkg(s.w.pkgdir, "echo dd-p")
     _write_pkg(gpkg, "echo dd-g")
-    deep = gpkg / "hooks/scripts/deep"
+    sub = "deep/er" if shape == "d3" else "deep"
+    deep = gpkg / "hooks/scripts" / sub
     deep.mkdir(parents=True)
     (deep / "extra.py").write_text("print('g')\n")
     doc = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
-        {"type": "command", "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/deep/extra.py"}]}]}}
+        {"type": "command", "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/" + sub + "/extra.py"}]}]}}
     (gpkg / "hooks/hooks.json").write_text(__import__("json").dumps(doc))
     s.manifest("user", [str(gpkg)])
     s.manifest("project", [str(s.w.pkgdir)])
     first, second = ("user", "project") if retiring == "project" else ("project", "user")
     r1, r2 = s.install(first), s.install(second)
-    extra = s.w.home / ".claude/hooks/pkga/hooks/scripts/deep/extra.py"
+    extra = s.w.home / ".claude/hooks/pkga/hooks/scripts" / sub / "extra.py"
     if not (r1.rc == 0 and r2.rc == 0 and extra.is_file()):
         pytest.skip(f"N/A: setup (rc {r1.rc}/{r2.rc}, deep file {extra.is_file()})")
+    tgt = None
+    if shape == "link_file":
+        # the user replaced the -g scope's claimed file with a link to a dotfiles copy (same bytes)
+        tgt = s.w.iso.root / "dotfiles/extra.py"
+        tgt.parent.mkdir(parents=True, exist_ok=True)
+        tgt.write_bytes(extra.read_bytes())
+        extra.unlink()
+        extra.symlink_to(tgt)
+    elif shape == "link_dir":
+        tgt = s.w.iso.root / "dotfiles/deep"
+        import shutil as _sh
+        _sh.copytree(extra.parent, tgt)
+        _sh.rmtree(extra.parent)
+        extra.parent.symlink_to(tgt, target_is_directory=True)
+        tgt = tgt / "extra.py"
+    tgt_before = read_bytes(tgt) if tgt else None
     keeper = "user" if retiring == "project" else "project"
     klock = (s.gdir if keeper == "user" else s.w.home) / "apm.lock.yaml"
     if retiring == "user":
@@ -49,13 +69,17 @@ def test_HK22D_deferred_dir_keeps_other_scope_deep_file(tmp_path, retiring, op):
     else:
         s.manifest("project", [])
         r = s.w.apm("prune", cwd=s.w.home)
-    survived = extra.is_file()
-    claimed = b"deep/extra.py" in (read_bytes(klock) or b"")
-    evidence(f"5622d/{retiring}/{op}", P, "gate", rc=r.rc, hang=r.hang, survived=survived, claimed=claimed,
+    survived = extra.is_file() and (shape == "d2" or shape == "d3" or extra.is_symlink() or extra.parent.is_symlink())
+    tgt_ok = tgt is None or read_bytes(tgt) == tgt_before
+    claimed = (sub + "/extra.py").encode() in (read_bytes(klock) or b"")
+    evidence(f"5622d/{retiring}/{op}/{shape}", P, "gate", rc=r.rc, hang=r.hang, survived=survived, claimed=claimed,
+             tgt_ok=tgt_ok, link_kept=extra.is_symlink() or extra.parent.is_symlink(),
              lock_same=read_bytes(klock) == lock_before, warns=r.warns()[:3])
     assert not r.hang and "Traceback" not in r.text, r.tail()
     if keeper == "user":
-        assert survived, "the -g scope's deep file was removed by the project's deferred dir removal\n" + r.tail()
+        assert survived, "the -g scope's deep file (or its link) was removed by the project's deferred dir removal\n" + r.tail()
+        assert tgt_ok, "the link target changed or was deleted\n" + r.tail()
+        assert claimed, "the keeper's claim was dropped\n" + r.tail()
         assert read_bytes(klock) == lock_before, "the keeper's lock changed\n" + r.tail()
 
 

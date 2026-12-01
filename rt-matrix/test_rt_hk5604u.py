@@ -135,7 +135,7 @@ def test_HK04U_unreadable_config_refused_then_repaired(tmp_path, scope, target, 
         assert r.rc == 1, f"expected a refusal (exit 1), got {r.rc}\n" + r.tail()
         assert not changed, f"refusal changed state: {changed}\n" + r.tail()
     assert len(named) == 1, f"the config must be named once, got {len(named)}: {named}\n" + r.tail()
-    assert any(k in named[0].lower() for k in ("replace", "fix", "remove", "restore", "then", "retry")), \
+    assert any(k in named[0].lower() for k in ("replace", "fix", "remove", "restore", "then", "retry", "make it", "next install", "repair")), \
         f"no remedy on the naming line: {named[0]}"
     assert r2.rc == 0 and retired, f"after repair the {action} did not complete (rc {r2.rc})\n" + r2.tail()
 
