@@ -32,6 +32,8 @@ class SharedScopeOwner:
     # renderings of one package apart.
     retiring_user_scope: bool = False
     root_dir: str = ""
+    # Marker -> the other scope's installed sources of that marker (#5641).
+    sources: tuple[tuple[str, Path], ...] = ()
 
     def keeps(self, entry: object) -> bool:
         """Whether *entry* is the other scope's and stays when this scope retires (#5595).
@@ -46,7 +48,39 @@ class SharedScopeOwner:
         if marker not in self.markers:
             return False
         form = entry_scope_form(entry, self.root_dir)
-        return form is None or form != ("user" if self.retiring_user_scope else "project")
+        if form is None:
+            # Both scopes render an inline entry alike: it stays only while the other
+            # scope's installed package still ships it (#5641).
+            return self.claims_inline(entry, marker)
+        return form != ("user" if self.retiring_user_scope else "project")
+
+    def _shipped(self, marker: str) -> frozenset[str] | None:
+        """Every command the other scope's readable sources of *marker* ship, or ``None``."""
+        found = [
+            commands
+            for owner, root in self.sources
+            if owner == marker and (commands := _shipped_commands(root)) is not None
+        ]
+        return frozenset().union(*found) if found else None
+
+    def claims_inline(self, entry: dict, marker: str) -> bool:
+        """Whether the other scope's installed sources of *marker* still ship *entry*.
+
+        Every command of the entry must equal (parsed, not by text) a command
+        in a hook file of those sources. A marker with no readable source keeps
+        the entry (fail closed: one the other scope may still own is never removed).
+        """
+        shipped = self._shipped(marker)
+        return shipped is None or all(command in shipped for command in _commands(entry))
+
+    def unverified(self, entry: object) -> bool:
+        """Whether *entry* is kept only because the other scope's source is unreadable (#5641)."""
+        marker = entry.get("_apm_source") if isinstance(entry, dict) else None
+        return (
+            marker in self.markers
+            and entry_scope_form(entry, self.root_dir) is None
+            and self._shipped(marker) is None
+        )
 
 
 NO_SHARED_OWNER = SharedScopeOwner()
@@ -67,6 +101,69 @@ def entry_scope_form(entry: dict, root_dir: str) -> str | None:
     # A project rendering references the target root relatively; a user one under a path.
     relative = re.search(r"(?<![\w/.~$}-])" + re.escape(root), text)
     return "project" if relative else "user"
+
+
+def _commands(value: object):
+    """Every hook ``command`` string inside a merged entry."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "command" and isinstance(item, str):
+                yield item
+            else:
+                yield from _commands(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _commands(item)
+
+
+_SHIPPED_MEMO = "hook-shared-scope-shipped-commands"
+
+
+def _read_hook_source(path: Path) -> object:
+    """Parse one hook source file; a special file (FIFO, device) raises, never blocks."""
+    import stat
+
+    from apm_cli.utils.path_security import open_regular_file
+
+    if not stat.S_ISREG(os.lstat(path).st_mode):
+        raise OSError(f"{path} is not a regular file")
+    with open_regular_file(path) as handle:
+        return json.loads(handle.read().decode("utf-8"))
+
+
+def _shipped_commands(root: Path) -> frozenset[str] | None:
+    """Every hook command an installed package (or ``.apm`` root) ships.
+
+    ``None`` (unknown, so callers fail closed) when the root is missing or any
+    of its hook files cannot be read or parsed, a special file included; an
+    empty set for a readable root that ships no hooks. Files are found by the
+    hook owner (``HookIntegrator.find_hook_files``), parsed, and their commands
+    read through the canonical grammar (``hook_contract.walk_hook_commands``:
+    every accepted command key), so a command compares by value whatever its
+    JSON escaping or source key. Computed once per command invocation.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.hook_contract import walk_hook_commands
+    from apm_cli.integration.hook_integrator import HookIntegrator
+
+    memo = invocation_memo(_SHIPPED_MEMO)
+    key = str(root)
+    if memo is not None and key in memo:
+        return memo[key]
+    result: frozenset[str] | None
+    try:
+        if not root.is_dir():
+            raise OSError(f"{root} is missing")
+        commands: set[str] = set()
+        for path in HookIntegrator().find_hook_files(root):
+            document = _read_hook_source(path)
+            commands.update(declaration.command for declaration in walk_hook_commands(document))
+        result = frozenset(commands)
+    except (OSError, UnicodeError, ValueError):
+        result = None
+    if memo is not None:
+        memo[key] = result
+    return result
 
 
 def _same_file(left: Path, right: Path) -> bool:
@@ -109,6 +206,11 @@ def _read_other_lockfile(lock_root: Path):
     lockfile_path = resolve_lockfile_path_for_read(lock_root, read_only=True)
     if not lockfile_exists(lockfile_path) and not lockfile_path.is_symlink():
         return lockfile_path, None
+    import stat
+
+    # A FIFO or device is never opened (a read would block): it is unreadable.
+    if os.path.lexists(lockfile_path) and not stat.S_ISREG(os.stat(lockfile_path).st_mode):
+        raise OSError(f"{lockfile_path} is not a regular file")
     lockfile = LockFile.read(lockfile_path)
     if lockfile is None:
         raise ValueError(f"unreadable lockfile {lockfile_path}")
@@ -154,16 +256,19 @@ def _markers(lockfile, lock_root: Path) -> SharedScopeOwner:
     apm_modules = lock_root / "apm_modules"
     # The scope's own root-local hooks are its entries too (#5595).
     markers: set[str] = _root_local_markers(lock_root)
+    sources = [(marker, lock_root) for marker in markers]
     # The synthesized root-local self-entry has no dependency marker; the
     # root-local markers above cover it (#5595).
     dependencies = lockfile.get_package_dependencies()
     for locked in dependencies:
         dependency = locked.to_dependency_ref()
-        markers.add(dependency_hook_source_marker(dependency))
+        install_path = dependency.get_install_path(apm_modules)
         # Entries written before collision-resistant markers carry the leaf name.
-        markers.add(dependency.get_install_path(apm_modules).name)
+        for marker in (dependency_hook_source_marker(dependency), install_path.name):
+            markers.add(marker)
+            sources.append((marker, install_path))
     claims = bool(dependencies) or bool(lockfile.local_deployed_files)
-    return SharedScopeOwner(frozenset(markers), claims)
+    return SharedScopeOwner(frozenset(markers), claims, sources=tuple(sources))
 
 
 def _covered(path: str, claims: frozenset[str]) -> bool:
@@ -280,13 +385,8 @@ def unreadable_shared_lockfiles(project_root: Path, *, user_scope: bool) -> list
 
 
 def refuse_unreadable_shared_lockfile(project_root: Path, logger, *, user_scope: bool) -> bool:
-    """Name every shared config :func:`unreadable_shared_lockfiles` finds; return whether any."""
+    """Refuse in ONE line (config, lockfile, remedy, I9) when a shared config's other lock is unreadable."""
     named = unreadable_shared_lockfiles(project_root, user_scope=user_scope)
-    for config, lockfile in named:
-        logger.warning(
-            f"Refusing to clean a hook config another scope shares: {config} "
-            f"(shared with the lockfile {lockfile})"
-        )
     if named:
         from apm_cli.core.remediation import SHARED_SCOPE_LOCKFILE_UNREADABLE
 
@@ -294,8 +394,57 @@ def refuse_unreadable_shared_lockfile(project_root: Path, logger, *, user_scope:
         remedy = SHARED_SCOPE_LOCKFILE_UNREADABLE.bind(lockfile=named[0][1])
         if not user_scope:
             remedy = remedy.with_command("apm install -g")
+        configs = ", ".join(str(config) for config, _lockfile in named)
         logger.error(
-            "Stopped: another install scope's lockfile is unreadable, so its hook entries "
-            f"cannot be told apart; nothing was changed. {remedy.sentence()}"
+            f"Stopped: another install scope shares {configs} and its lockfile is unreadable, "
+            f"so its hook entries cannot be told apart; nothing was changed. {remedy.sentence()}"
         )
     return bool(named)
+
+
+def refuse_install_on_unreadable_lockfile(scope, logger, *, dry_run: bool) -> None:
+    """Refuse install/update/lock before any write when the other scope's lockfile is unreadable.
+
+    A project rooted at HOME and ``-g`` merge hooks into one config; with the
+    other scope's lockfile unreadable its entries cannot be told apart, so
+    install, update and lock exit 1 with nothing changed (#5645, R130).
+    """
+    from apm_cli.core.scope import InstallScope, get_deploy_root
+
+    if dry_run or logger is None:
+        return
+    if refuse_unreadable_shared_lockfile(
+        get_deploy_root(scope), logger, user_scope=scope is InstallScope.USER
+    ):
+        raise SystemExit(1)
+
+
+def report_unverified_entries(hooks: dict, shared: SharedScopeOwner, config: Path, stats) -> None:
+    """Name each entry a cleanup kept only because the other scope's source is unreadable.
+
+    The entry may still be the other scope's, so it stays (fail closed). It is
+    named once (kept_note) and counted in ``stats["kept_unverified"]``, apart
+    from errors, so no caller reports it as an unreadable config (#5641).
+    """
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.utils.console import _rich_warning
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    for entries in hooks.values():
+        for entry in entries if isinstance(entries, list) else ():
+            if not shared.unverified(entry):
+                continue
+            commands = ", ".join(sorted(set(_commands(entry)))) or "an inline hook"
+            subject = printable_ascii_text(
+                f"hook entry '{commands}' of {entry['_apm_source']} in {config}"
+            )
+            _rich_warning(
+                kept_note(
+                    subject,
+                    "the other install scope's copy of that package cannot be read, so APM "
+                    "cannot tell whether that scope still ships it",
+                    "Reinstall the package in the other scope (or remove it there), then retry.",
+                ),
+                symbol="warning",
+            )
+            stats["kept_unverified"] = stats.get("kept_unverified", 0) + 1

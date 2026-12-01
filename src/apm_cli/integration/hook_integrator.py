@@ -102,6 +102,7 @@ from apm_cli.integration.hook_shared_scope import (
     SharedScopeOwner,
     drop_other_scope_files,
     other_scope_owner,
+    report_unverified_entries,
     retirement_keep,
 )
 from apm_cli.integration.hook_source_selection import (
@@ -1878,7 +1879,8 @@ class HookIntegrator(BaseIntegrator):
                     user_scope=target_user_scope(t),
                     shared=other_scope_owner(t, json_path, user_scope=target_user_scope(t)),
                 )
-
+        # A kept entry whose owner is unknown leaves uninstall incomplete (R130, #5641).
+        stats["errors"] += stats.get("kept_unverified", 0)
         return stats
 
     def reconcile_after_removal(
@@ -2031,6 +2033,7 @@ class HookIntegrator(BaseIntegrator):
             # Local-bundle hooks are not dependency-owned; keep them (#3700).
             # Another scope's entries in a shared config stay, with the file (#5595).
             modified = drop_dependency_owned_entries(data[container], shared.keeps)
+            report_unverified_entries(data[container], shared, json_path, stats)
             kept = _extract_apm_source_sidecar(data[container]) if had_sidecar else {}
             if not data[container]:
                 del data[container]
