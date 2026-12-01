@@ -476,6 +476,42 @@ class GitReferenceResolver:
             base_env=host.git_env,
         )
 
+    def _listing_git_env(
+        self,
+        dep_ref: DependencyReference,
+        transport_attempt,
+        dep_token: str | None,
+        dep_auth_ctx,
+        *,
+        reuse_attempt: tuple[str | None, object] | None,
+        rewrite_candidate: str,
+    ) -> dict[str, str]:
+        """The git env of a listing that is not the public github.com anonymous leg."""
+        host = self._host
+        if transport_attempt.scheme == "ssh":
+            from ..utils.git_env import clear_git_auth_env
+
+            ls_env = host._build_noninteractive_git_env()
+            clear_git_auth_env(ls_env)
+            ls_env.pop("GIT_ASKPASS", None)
+            return ls_env
+        if dep_token and transport_attempt.use_token:
+            return self._token_git_env(dep_ref, dep_token, dep_auth_ctx)
+        if dep_ref.is_azure_devops():
+            if reuse_attempt is not None:
+                raise RuntimeError("Azure DevOps listing needs a credential lookup")
+            ado_context = dep_auth_ctx or host.auth_resolver.resolve_for_dep(dep_ref)
+            return host.auth_resolver.git_env_for_remote(
+                ado_context,
+                transport_attempt.effective_url or rewrite_candidate,
+                base_env=host.git_env,
+            )
+        return host._build_noninteractive_git_env(
+            preserve_config_isolation=bool(getattr(dep_ref, "is_insecure", False)),
+            suppress_credential_helpers=reuse_attempt is not None
+            or bool(getattr(dep_ref, "is_insecure", False)),
+        )
+
     def _list_remote_refs(
         self,
         dep_ref: DependencyReference,
@@ -546,32 +582,19 @@ class GitReferenceResolver:
         transport_attempt = transport_plan.attempts[0]
         use_ssh = transport_attempt.scheme == "ssh"
 
-        if public_github_https_first:
-            ls_env: dict[str, str] = {}
-            remote_url = ""
-        elif use_ssh:
-            ls_env = host._build_noninteractive_git_env()
-            from ..utils.git_env import clear_git_auth_env
-
-            clear_git_auth_env(ls_env)
-            ls_env.pop("GIT_ASKPASS", None)
-        elif dep_token and transport_attempt.use_token:
-            ls_env = self._token_git_env(dep_ref, dep_token, dep_auth_ctx)
-        elif is_ado:
-            if reuse_attempt is not None:
-                raise RuntimeError("Azure DevOps listing needs a credential lookup")
-            ado_context = dep_auth_ctx or host.auth_resolver.resolve_for_dep(dep_ref)
-            ls_env = host.auth_resolver.git_env_for_remote(
-                ado_context,
-                transport_attempt.effective_url or rewrite_candidate,
-                base_env=host.git_env,
+        remote_url = ""
+        ls_env = (
+            {}
+            if public_github_https_first
+            else self._listing_git_env(
+                dep_ref,
+                transport_attempt,
+                dep_token,
+                dep_auth_ctx,
+                reuse_attempt=reuse_attempt,
+                rewrite_candidate=rewrite_candidate,
             )
-        else:
-            ls_env = host._build_noninteractive_git_env(
-                preserve_config_isolation=bool(getattr(dep_ref, "is_insecure", False)),
-                suppress_credential_helpers=reuse_attempt is not None
-                or bool(getattr(dep_ref, "is_insecure", False)),
-            )
+        )
 
         if transport_attempt.requested_url is not None:
             remote_url = transport_attempt.requested_url
