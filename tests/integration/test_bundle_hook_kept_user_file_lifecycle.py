@@ -114,7 +114,7 @@ def _tree(project: Path) -> dict[str, bytes]:
 def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
     tmp_path: Path, apm_binary_path: Path, target: str, state: str
 ) -> None:
-    """R94b S2 (edited), S4 (unprovable: no recorded bytes) and S3 (deleted by the user)."""
+    """R94b S2 (edited), S4 (unprovable: the record no longer proves the bytes), S3 (deleted)."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
     env = isolated.subprocess_env()
     project = isolated.work_root / "project"
@@ -147,10 +147,14 @@ def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
     if state == "edited":
         script.write_text(_SCRIPT + "echo my-own-step\n", encoding="ascii")
     elif state == "unprovable":
+        # The record no longer proves these bytes: a canonical hash APM never wrote
+        # (a local-bundle row must carry one, so an absent hash is not a real state).
         lock_path = project / "apm.lock.yaml"
-        lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
-        assert lock["local_deployed_file_hashes"].pop(rel)
-        lock_path.write_text(yaml.safe_dump(lock), encoding="utf-8")
+        text = lock_path.read_text(encoding="utf-8")
+        recorded = yaml.safe_load(text)["local_deployed_file_hashes"][rel]
+        unknown = "sha256:" + hashlib.sha256(b"not what APM deployed").hexdigest()
+        assert recorded in text and recorded != unknown
+        lock_path.write_text(text.replace(recorded, unknown), encoding="utf-8")
     else:
         script.unlink()
     tree = _tree(project)
@@ -181,8 +185,8 @@ def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
     assert len(named) == 1, _describe(second)
     assert "so APM did not remove it" in named[0] and "no longer managed" not in named[0], named
     assert "rerun install to finish cleanup" in named[0], named
-    reason = "edited since APM deployed it" if state == "edited" else "no record of the bytes"
-    assert reason in named[0], named
+    # Both read as a mismatch against the record, so both name the file as edited.
+    assert "edited since APM deployed it" in named[0], named
     assert _tree(project) == tree  # full state: script, configs, sidecar, skills
     # R134: until it is resolved, every later run names it once again; the claim stays.
     third = install(v2)

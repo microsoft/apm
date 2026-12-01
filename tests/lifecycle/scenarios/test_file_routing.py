@@ -501,6 +501,9 @@ def test_unknown_claude_event_never_retires_the_deployed_entries(lifecycle_world
         json.dumps({"hooks": hooks}), encoding="ascii"
     )
     scenario.source_moved()  # the package source changed: this install is not a no-op
+    # The approval is content-bound: the edited hooks need a fresh approve, as a user does.
+    kinds = {"skill", "hook"}
+    scenario.run(("approve", str(root)), requested=scenario.model.approve("f-prior", kinds))
     step = scenario.run("install")
     assert step.result.returncode == 0, step.output
     assert step.output.count(f"[!] {_ENTRY_NOTICE} Claude Code:") == 1, step.output
