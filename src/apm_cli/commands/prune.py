@@ -2,6 +2,7 @@
 
 import contextlib
 import copy
+import os
 import sys
 from pathlib import Path
 
@@ -311,6 +312,7 @@ def _prune_may_rewrite_hooks(apm_package, decision, lockfile, ledger) -> bool:
     from ..install.local_bundle_hook_trust import (
         bundle_hook_recheck_targets,
         deployed_bundle_hook_keys,
+        read_bundle_hook_states,
         scope_bundle_hook_inputs,
     )
 
@@ -319,9 +321,36 @@ def _prune_may_rewrite_hooks(apm_package, decision, lockfile, ledger) -> bool:
             InstallScope.PROJECT, apm_package, no_policy=True, logger=None
         )
         targets = bundle_hook_recheck_targets(targets, root=root, user_scope=False)
-        return bool(deployed_bundle_hook_keys(root, targets, bundle_paths))
+        states = read_bundle_hook_states(root, targets)
+        if deployed_bundle_hook_keys(root, targets, bundle_paths, states):
+            return True
+        return bool(bundle_paths) and _unreadable_config_holds_a_bundle(root, states)
     except Exception:
         return True
+
+
+def _unreadable_config_holds_a_bundle(root: Path, states) -> bool:
+    """Whether a merged config prune cannot read may still run a local bundle's hook (zp).
+
+    A linked or unreadable config proves no approval, so deployed_bundle_hook_keys skips it;
+    its sidecar still records the bundle entry, and a withdrawn approval must stop the
+    prune at the link refusal. An existing sidecar that cannot be read fails closed.
+    """
+    from ..install.local_bundle_hook_states import _markers
+    from ..integration.hook_integrator import _APM_HOOKS_SIDECAR
+    from ..integration.hook_ownership import parse_local_bundle_hook_source
+
+    for state in states.merged:
+        if not state.config_unreadable:
+            continue
+        if state.sidecar_unreadable:
+            sidecar = root / Path(state.label).parent / _APM_HOOKS_SIDECAR
+            if os.path.lexists(sidecar):
+                return True
+            continue
+        if any(parse_local_bundle_hook_source(m) for m in _markers(state.sidecar)):
+            return True
+    return False
 
 
 def _refuse_linked_hooks_before_any_change(apm_package, early, logger, dry_run: bool):

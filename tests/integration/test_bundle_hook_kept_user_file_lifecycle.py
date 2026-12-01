@@ -319,3 +319,52 @@ def test_a_no_op_prune_beside_a_skill_only_bundle_ignores_a_linked_hook_config(
     assert config.is_symlink() and os.readlink(config) == str(outside)
     after = (_tree(project), (project / "apm.lock.yaml").read_bytes(), outside.read_bytes())
     assert after == before, _describe(pruned)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize("withdrawn", [True, False])
+def test_prune_refuses_a_linked_hook_config_holding_a_bundle_entry(
+    tmp_path: Path, apm_binary_path: Path, withdrawn: bool
+) -> None:
+    """zp (AUD/QL release gate): a hooked local bundle's entry sits in a project
+    .claude/settings.json that the user then links into dotfiles. The re-check cannot read
+    the linked config, but its sidecar still records the bundle entry, so prune refuses the
+    link before any change -- whether the approval was withdrawn (a withdrawn hook must not
+    keep running silently) or is intact: rc 1, the link named once, every byte unchanged."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    project = isolated.work_root / "project"
+    (project / ".claude").mkdir(parents=True)
+    bundle = _bundle(tmp_path / "hooked", ("Bash",))
+    manifest = {"name": "consumer", "version": "1.0.0", "targets": ["claude"]}
+    manifest["executables"] = {"allow": {_key(bundle): {"hooks": True}}}
+    (project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+
+    def run(*args: str) -> CommandResult:
+        return runner.run(args, scenario_id="-".join(args)[:40], cwd=project, env=env)
+
+    installed = run("install", str(bundle), "--target", "claude")
+    assert installed.returncode == 0, _describe(installed)
+    config = project / ".claude" / "settings.json"
+    assert "x.sh" in config.read_text(encoding="utf-8"), _describe(installed)
+    outside = isolated.root / "dotfiles" / "settings.json"
+    outside.parent.mkdir()
+    outside.write_bytes(config.read_bytes())
+    config.unlink()
+    config.symlink_to(outside)
+    if withdrawn:
+        manifest["executables"] = {"allow": {}}
+        (project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    before = (_tree(project), (project / "apm.lock.yaml").read_bytes(), outside.read_bytes())
+
+    pruned = run("prune")
+
+    text = " ".join((pruned.stdout + pruned.stderr).split())
+    assert pruned.returncode == 1, _describe(pruned)
+    assert text.count("Refusing to rewrite a linked hook config: .claude/settings.json") == 1, text
+    assert text.count("Prune stopped") == 1, text
+    assert "Traceback" not in text, text
+    assert config.is_symlink() and os.readlink(config) == str(outside)
+    after = (_tree(project), (project / "apm.lock.yaml").read_bytes(), outside.read_bytes())
+    assert after == before, _describe(pruned)
