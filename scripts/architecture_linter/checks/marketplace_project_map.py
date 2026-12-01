@@ -49,6 +49,11 @@ _REQUIRED_CALLS = (
     ("src/apm_cli/commands/outdated.py", "outdated", "bind_project_marketplaces"),
     ("src/apm_cli/commands/update.py", "_reverified_lock", "bind_project_marketplaces"),
     (
+        "src/apm_cli/commands/update.py",
+        "_stage_subdir_migrations",
+        "bind_project_marketplaces",
+    ),
+    (
         "src/apm_cli/deps/apm_resolver.py",
         "_resolve_marketplace_dep",
         "require_root_declared_marketplace",

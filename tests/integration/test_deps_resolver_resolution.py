@@ -410,7 +410,7 @@ class TestGitHubDownloaderDownloadVirtualFilePackage:
         content = b"---\ndescription: My awesome prompt\n---\n\nContent here"
 
         with (
-            patch.object(dl, "_resolve_commit_sha_for_ref", return_value=None),
+            patch.object(dl, "_resolve_commit_sha_for_ref", return_value="a" * 40),
             patch.object(dl, "download_raw_file", return_value=content),
         ):
             info = dl.download_virtual_file_package(dep, target)
@@ -428,7 +428,7 @@ class TestGitHubDownloaderDownloadVirtualFilePackage:
         mock_progress = MagicMock()
 
         with (
-            patch.object(dl, "_resolve_commit_sha_for_ref", return_value=None),
+            patch.object(dl, "_resolve_commit_sha_for_ref", return_value="a" * 40),
             patch.object(dl, "download_raw_file", return_value=b"content"),
         ):
             dl.download_virtual_file_package(

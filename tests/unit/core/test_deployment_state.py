@@ -1172,3 +1172,24 @@ def test_a_corrupt_project_lock_keeps_its_project_name(
 
     assert message.startswith("apm.lock.yaml local_deployed_file_hashes[x]")
     assert "then run 'apm install' to" in message
+
+
+def test_a_project_lock_under_apm_home_keeps_the_project_remedy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5717 M1: with APM_HOME=$HOME a project lock below it is not the -g lock."""
+    from apm_cli.core.deployment_state import MalformedBundleHashError
+
+    home = tmp_path / "home"
+    project = home / "project"
+    project.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APM_HOME", str(home))
+    monkeypatch.chdir(project)
+
+    message = MalformedBundleHashError("x").at(project / "apm.lock.yaml")
+
+    assert message.startswith("apm.lock.yaml local_deployed_file_hashes[x]")
+    assert "then run 'apm install' to" in message
+    assert "apm install -g" not in message

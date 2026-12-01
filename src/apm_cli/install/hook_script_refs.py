@@ -223,9 +223,20 @@ def executed_paths(command: str) -> frozenset[str]:
     interpreter or launcher (``/bin/bash``, ``/usr/bin/env``) is anyone's too,
     even spelled as a path: only the script it runs counts.
     """
-    words = _words(command) or ()
-    return frozenset(
-        _normalized(word.replace("\\", "/"))
+    return frozenset(_normalized(word) for word in executed_script_words(command))
+
+
+def executed_script_words(command: str) -> tuple[str, ...]:
+    """:func:`executed_paths` as spelled (``/`` separators, case kept), for a resolver.
+
+    On Windows a backslash is a path separator, never a shell escape: it becomes
+    ``/`` before splitting, so ``C:\\Users\\...`` stays one absolute path.
+    """
+    import os
+
+    words = _words(command.replace("\\", "/") if os.name == "nt" else command) or ()
+    return tuple(
+        word.replace("\\", "/")
         for word in _executed_words(list(words))
         if "/" in word.replace("\\", "/")
         and posixpath.basename(word.replace("\\", "/")) not in _LAUNCHERS
