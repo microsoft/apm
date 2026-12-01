@@ -3072,7 +3072,7 @@ def test_a_journaled_write_through_a_link_is_kept_named_and_never_partly_restore
     assert (_tree(project), outside.read_bytes()) == before  # no partial restore
     text = "\n".join(logger.errors)
     assert "cannot be replayed safely; nothing was restored" in text, text
-    assert "the deployment ledger cannot vouch for a symbolic link" in text, text
+    assert "  .claude/settings.json: " in text, text  # the unproven link is named
     kept = [line for line in logger.errors if line.startswith("The journal is kept at ")]
     assert len(kept) == 1, text
     kept_store = Path(kept[0].removeprefix("The journal is kept at ").split(". ")[0])
