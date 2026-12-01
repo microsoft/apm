@@ -106,6 +106,7 @@ LIFECYCLE_SMOKE_SHARD_JOBS = (
     "lifecycle-smoke-shard-3",
     "lifecycle-smoke-shard-4",
     "lifecycle-smoke-shard-5",
+    "lifecycle-smoke-shard-6",
 )
 LIFECYCLE_SMOKE_SHARDS = tuple(range(1, len(LIFECYCLE_SMOKE_SHARD_JOBS) + 1))
 # The aggregate also requires the cross-shard GATE cell coverage check (#4031).
@@ -1531,9 +1532,9 @@ def test_lifecycle_shard_binding_drift_fails(
         ("python -m pytest", "pytest"),
         ('--shard-index "$LIFECYCLE_SHARD"', ""),
         (f"@{SHARD_FILE_LIST}", " ".join(LIFECYCLE_SMOKE_ROOTS)),
-        ("--durations=20", "--durations=20 -p scripts.ci_sharding --shard-count 5"),
+        ("--durations=20", "--durations=20 -p scripts.ci_sharding --shard-count 6"),
         ('--shard-index "$LIFECYCLE_SHARD"', "--shard-index 1"),
-        ("--shard-count 5", "--shard-count 4"),
+        ("--shard-count 6", "--shard-count 5"),
         (f"--shard-durations {LIFECYCLE_SMOKE_DURATIONS}", ""),
         ("--durations=20", "--durations=20 --splits 2 --group 1"),
         ("--durations=20", "--durations=20 -k partial"),
