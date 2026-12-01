@@ -3832,13 +3832,14 @@ def _assert_lint_chain_single_owner(ci: WorkflowNode, train: WorkflowNode) -> No
     assert [str(step.get("uses", "")).partition("@")[0] for step in lint_steps] == [
         "actions/checkout",
         "astral-sh/setup-uv",
-        LINT_CHAIN_ACTION,
         "",
+        LINT_CHAIN_ACTION,
     ]
-    assert lint_steps[2]["with"] == {"base-sha": LINT_CHAIN_BASE}
-    # H4 reads the PR's commits from git: the whole history must be present (#5682).
+    assert lint_steps[3]["with"] == {"base-sha": LINT_CHAIN_BASE}
+    # H4 reads the PR's commits from git: the whole history must be present, and H4
+    # runs before the lint chain's --depth=1 base fetch marks the clone shallow (#5682).
     assert lint_steps[0].get("with") == {"fetch-depth": 0}
-    _assert_h4_step(lint_steps[3])
+    _assert_h4_step(lint_steps[2])
     guard = workflow_job(train, TRAIN_GUARD_JOB)
     assert guard["permissions"] == {"contents": "read", "issues": "read", "pull-requests": "read"}
     chain = [step for step in _run_steps(guard) if step.get("uses") == LINT_CHAIN_ACTION]
@@ -4305,7 +4306,7 @@ def test_lint_chain_owner_drift_fails(mutation: str) -> None:
         steps = train["jobs"][TRAIN_GUARD_JOB]["steps"]
         steps[:] = [step for step in steps if step.get("uses") != LINT_CHAIN_ACTION]
     else:
-        ci["jobs"]["lint"]["steps"][2]["with"]["base-sha"] = (
+        ci["jobs"]["lint"]["steps"][3]["with"]["base-sha"] = (
             "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}"
         )
     with pytest.raises(AssertionError):

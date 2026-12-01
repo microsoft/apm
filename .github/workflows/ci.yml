@@ -57,12 +57,6 @@ jobs:
       with:
         save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
 
-    # The chain has one owner, shared with merge-train.yml's guard job.
-    - name: Lint chain
-      uses: ./.github/actions/lint-chain
-      with:
-        base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || inputs.base_sha }}
-
     # Rule H4 (#4565): a PR that closes an issue a strict known cell cites
     # must flip that cell in the same PR. It reads the PR body and the PR's
     # own commit messages (merge commits land them on main, where their
@@ -70,7 +64,8 @@ jobs:
     # commit in merge-base(fresh base tip)..PR head, which the pull request
     # commits API would cap at 250. Shallow history, an unresolvable range
     # or a count mismatch fails closed. The body and the refs only reach the
-    # step through env, never inlined in the script.
+    # step through env, never inlined in the script. H4 runs before the lint
+    # chain, whose --depth=1 base fetch marks the clone shallow.
     - name: Known cells cite no issue this PR closes
       if: github.event_name == 'pull_request'
       env:
@@ -82,6 +77,12 @@ jobs:
         printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
         git fetch --no-tags origin "+refs/heads/$PR_BASE_REF:refs/h4/base-tip" || { echo "::error::H4: could not fetch the base branch tip; rerun the job"; exit 1; }
         uv run --frozen --extra dev python -m tests.quality.known_cell_closing "$RUNNER_TEMP/pr-body.md" --head-sha "$PR_HEAD_SHA" --base-tip refs/h4/base-tip --commit-count "$PR_COMMIT_COUNT"
+
+    # The chain has one owner, shared with merge-train.yml's guard job.
+    - name: Lint chain
+      uses: ./.github/actions/lint-chain
+      with:
+        base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || inputs.base_sha }}
 
   # Windows compatibility gate -- runs at PR time (not just post-merge
   # in build-release.yml) so Windows-only path, encoding, process, and
