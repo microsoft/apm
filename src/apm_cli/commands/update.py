@@ -983,6 +983,42 @@ def _handle_unchanged_plan_no_op(
     return False
 
 
+def _stage_subdir_migrations(existing_lock, declared: list, only_packages, logger) -> list:
+    """Plan and stage the v0.39.2 root-to-subdir migrations of a full update (#5669)."""
+    if only_packages:
+        return []
+    from apm_cli.marketplace import subdir_migration
+
+    migrations = subdir_migration.plan_subdir_migrations(
+        existing_lock, declared, warn=logger.warning
+    )
+    subdir_migration.stage(declared, migrations)
+    return list(migrations)
+
+
+def _announce_subdir_migrations(logger, migrations: list) -> None:
+    """One named line per staged migration, old -> new, before consent."""
+    for migration in migrations:
+        logger.info(migration.summary())
+
+
+def _write_subdir_migrations(migrations: list) -> None:
+    """Persist staged migrations in apm.yml once, after consent; exit before any lock write."""
+    if not migrations:
+        return
+    from apm_cli.marketplace.subdir_migration import rewrite_manifest
+
+    try:
+        rewrite_manifest(manifest_file(Path(".")), migrations)
+    except Exception as e:
+        _rich_error(f"Failed to migrate apm.yml to the catalog's subdirectory: {e}")
+        sys.exit(1)
+    from apm_cli.models.apm_package import clear_apm_yml_cache
+
+    clear_apm_yml_cache()
+    migrations.clear()
+
+
 def _run_dep_update_locked(
     *,
     assume_yes: bool,
@@ -1082,9 +1118,13 @@ def _run_dep_update_locked(
     revision_pin_updates = revision_pin_resolution.updates
 
     plan_state = _UpdateRunState()
+    # v0.39.2 root rows of legacy marketplace subdir entries, staged after the
+    # lock is re-verified below; written to apm.yml only at the consent gate (#5669).
+    subdir_migrations: list = []
 
     def _apply_revision_pin_manifest_updates() -> None:
         """Persist staged revision-pin updates exactly once after consent."""
+        _write_subdir_migrations(subdir_migrations)
         if not revision_pin_updates or plan_state.revision_pins_applied:
             return
         try:
@@ -1122,6 +1162,7 @@ def _run_dep_update_locked(
     def _plan_callback(plan: UpdatePlan) -> bool:
         """Render plan, prompt, and decide whether to proceed."""
         plan_state.plan = plan
+        _announce_subdir_migrations(logger, subdir_migrations)
 
         revision_plan = render_revision_pin_update_plan(revision_pin_updates)
         if revision_plan:
@@ -1210,6 +1251,9 @@ def _run_dep_update_locked(
         marketplaces=None
         if scope is InstallScope.USER
         else getattr(apm_package, "marketplaces", None),
+    )
+    subdir_migrations.extend(
+        _stage_subdir_migrations(_existing_lock, all_declared_deps, only_packages, logger)
     )
     _cache_rehydration_required = _module_cache_needs_rehydration(
         _existing_lock,

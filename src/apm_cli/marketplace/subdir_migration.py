@@ -13,10 +13,11 @@ such a dependency to the subdirectory the catalog names:
   host and repository. Any other identity change is kept, with one ``[!]``
   line naming the explicit switch.
 
-The declared ref is never changed here. ``apm update`` resolves the migrated
-identity at the catalog's current pin; a plain ``apm install`` pins it at the
-locked row's ``resolved_commit`` (:func:`pin_to_locked_commit`), so it never
-moves a commit. ``apm install --frozen`` never migrates.
+The declared ref is never changed here: ``apm update`` resolves the migrated
+identity at the catalog's current pin (R150b: only ``apm update`` migrates).
+A plain ``apm install`` keeps the root and names the stale entry once, with
+``run apm update to migrate``; ``--dry-run``, ``--frozen`` and ``audit --ci``
+never migrate.
 
 :func:`rewrite_manifest` edits ``apm.yml`` line by line through the same atomic
 writer as the revision-pin repair, so comments and every other entry stay
@@ -144,17 +145,6 @@ def stage(declared: Iterable[DependencyReference], migrations: Iterable[SubdirMi
         if migration is not None:
             dep.virtual_path = migration.subdir
             dep.is_virtual = True
-
-
-def pin_to_locked_commit(
-    declared: Iterable[DependencyReference], migrations: Iterable[SubdirMigration]
-) -> None:
-    """Resolve each staged migration at its locked commit (plain install)."""
-    by_key = {migration.new_key: migration for migration in migrations}
-    for dep in declared:
-        migration = by_key.get(dep.get_unique_key())
-        if migration is not None and migration.locked_commit and not dep.reference:
-            dep.reference = migration.locked_commit
 
 
 _COMMENT = re.compile(r"\s+#.*$")
