@@ -833,13 +833,18 @@ def _owned_hook_projections(scratch, project, event_container_key: str, targets,
     other scope sharing the config owns are not this scope's (#5658).
     """
     from apm_cli.integration.hook_ownership import project_apm_owned_hook_entries
-    from apm_cli.integration.hook_shared_scope import own_scope_hook_projection
 
     s_bytes = project_apm_owned_hook_entries(*scratch, event_container_key)
     p_bytes = project_apm_owned_hook_entries(*project, event_container_key)
-    return tuple(
-        own_scope_hook_projection(side, targets, rel, config) for side in (s_bytes, p_bytes)
-    )
+    return tuple(_own_scope(side, targets, rel, config) for side in (s_bytes, p_bytes))
+
+
+def _own_scope(projection: bytes, targets, rel: str, config: Path) -> bytes:
+    """A canonical projection without the other sharing scope's entries (#5658)."""
+    from apm_cli.integration.hook_shared_scope import own_scope_hook_entries
+
+    entries = own_scope_hook_entries(json.loads(projection), targets, rel, config)
+    return json.dumps(entries, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
 def _own_hook_entries_remain(project_root: Path, rel: str, spec, targets) -> bool:
@@ -1018,14 +1023,13 @@ def diff_scratch_against_project(
                 )
             elif rel in merge_sidecar_paths:
                 from apm_cli.integration.hook_ownership import canonicalize_hook_sidecar
-                from apm_cli.integration.hook_shared_scope import own_scope_hook_projection
 
                 s_bytes = canonicalize_hook_sidecar(s_bytes)
                 p_bytes = canonicalize_hook_sidecar(p_bytes)
                 # The shared sidecar holds both scopes' rows: judge only this scope's (#5658).
                 config_rel = next(c for c, (sc, _) in merge_config_specs.items() if sc == rel)
                 s_bytes, p_bytes = (
-                    own_scope_hook_projection(side, targets, config_rel, project_root / config_rel)
+                    _own_scope(side, targets, config_rel, project_root / config_rel)
                     for side in (s_bytes, p_bytes)
                 )
         except (OSError, ValueError) as exc:

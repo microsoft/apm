@@ -456,11 +456,11 @@ def other_scope_owner(target, json_path: Path, *, user_scope: bool) -> SharedSco
     )
 
 
-def own_scope_hook_projection(projection: bytes, targets, rel: str, config_path: Path) -> bytes:
-    """*projection* without the entries the other scope sharing *config_path* owns (#5658).
+def own_scope_hook_entries(entries: dict, targets, rel: str, config_path: Path) -> dict:
+    """*entries* without the ones the other scope sharing *config_path* owns (#5658).
 
-    *projection* is the APM-owned slice of the merged config or its canonical
-    ownership sidecar: ``{event: [entries carrying _apm_source]}``.
+    *entries* is the parsed APM-owned slice of the merged config or of its
+    canonical ownership sidecar: ``{event: [entries carrying _apm_source]}``.
 
     Audit compares one scope's rendering against a merged config two scopes
     share; the other scope's entries are judged by the same owner uninstall
@@ -483,11 +483,10 @@ def own_scope_hook_projection(projection: bytes, targets, rel: str, config_path:
         None,
     )
     if target is None:
-        return projection
+        return entries
     owner = other_scope_owner(target, config_path, user_scope=target_user_scope(target))
     if not owner.markers:
-        return projection
-    entries = json.loads(projection)
+        return entries
     kept: dict[str, object] = {}
     for event, rows in entries.items():
         if not isinstance(rows, list):
@@ -496,9 +495,7 @@ def own_scope_hook_projection(projection: bytes, targets, rel: str, config_path:
         for entry in rows:
             if not _other_scope_only(owner, entry):
                 kept.setdefault(event, []).append(entry)
-    return json.dumps(
-        {event: rows for event, rows in kept.items() if rows}, sort_keys=True, separators=(",", ":")
-    ).encode("utf-8")
+    return {event: rows for event, rows in kept.items() if rows}
 
 
 def _other_scope_only(owner: SharedScopeOwner, entry: object) -> bool:
