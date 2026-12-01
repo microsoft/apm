@@ -1591,6 +1591,15 @@ BUNDLE_INSTRUCTIONS_STAGED = _entry(
     "apm compile",
     "merge the staged instructions into AGENTS.md / GEMINI.md / equivalent",
 )
+# An edited bundle hook config a trust revocation moved aside (#5667): restore,
+# never auto-restore and never delete.
+BUNDLE_HOOK_CONFIG_RESTORE = _entry(
+    "bundle-hook-config-restore",
+    "apm install <bundle>",
+    "redeploy its hooks",
+    before="approve the bundle again",
+    then="copy your edits back from {aside}",
+)
 BUNDLE_HOOKS_RETIRED = _entry(
     "bundle-hooks-retired",
     "apm install <bundle>",

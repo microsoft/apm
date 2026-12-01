@@ -1272,3 +1272,41 @@ def test_a_replacement_installed_for_one_target_retires_the_old_entries_elsewher
     assert "pkgr-old" not in claude_text, "the old Claude entry outlived its package"
     lock = (world.project / "apm.lock.yaml").read_text(encoding="utf-8").replace("\\", "/")
     assert "old/pkgr" not in lock and "new/pkgr" in lock, lock
+
+
+@pytest.mark.parametrize("touched", ["unrelated", "related"])
+def test_uninstall_judges_the_other_lock_only_for_configs_it_cleans(
+    tmp_path: Path, apm_binary_path: Path, touched: str
+) -> None:
+    """The shared-lockfile refusal reads only the targets this uninstall cleans: with the
+    user lockfile corrupt, a HOME project whose package touches only an unshared target
+    uninstalls (rc 0, the shared config unchanged); one that touches the shared config
+    refuses once, naming the config and the lockfile, and changes nothing."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.apm("install", "-g")  # pkgb writes the shared ~/.claude/settings.json
+    if touched == "unrelated":
+        _set_targets(shared.home, ["windsurf"])  # its user config lives elsewhere
+        (shared.home / KNOWN_TARGETS["windsurf"].root_dir).mkdir(exist_ok=True)
+    shared.apm("install")
+    other_lock = shared.user_dir / "apm.lock.yaml"
+    corrupt = _corrupt(other_lock)
+    config_before = shared.config.read_bytes()
+    before = _home_state(shared)
+
+    result = shared.world.apm("uninstall", str(shared.pkga), cwd=shared.home, expect=None)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    stopped = "Stopped: another install scope shares"
+    if touched == "unrelated":
+        assert result.returncode == 0, output
+        assert output.count(stopped) == 0, output
+        declared = (load_yaml(shared.home / "apm.yml") or {}).get("dependencies") or {}
+        assert str(shared.pkga) not in (declared.get("apm") or []), declared
+        assert shared.config.read_bytes() == config_before
+        assert other_lock.read_bytes() == corrupt
+    else:
+        assert result.returncode == 1, output
+        assert output.count(stopped) == 1, output
+        assert output.count(str(shared.config)) == 1, output
+        assert output.count(str(other_lock)) == 1, output
+        assert _home_state(shared) == before, "a refused uninstall left a change"

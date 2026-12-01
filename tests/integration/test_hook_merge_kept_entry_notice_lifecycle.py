@@ -342,7 +342,10 @@ def test_cursor_refuses_an_unreadable_record(tmp_path: Path, apm_binary_path: Pa
 
     text = _text(result)
     assert result.returncode == 1, text  # the shipped refusal (v0.39.2)
-    assert text.count("cannot read hook configuration apm-hooks.json") == 1, text
+    # The record is read by the strict config reader (B2 #5609): one named refusal (R126).
+    shown = ".cursor/apm-hooks.json"
+    assert text.count(f"Refusing to change {shown}: it is not valid JSON") == 1, text
+    assert text.count(f"Fix or remove {shown}, then re-run.") == 1, text
     assert tree_digest(cell.world.project) == before
 
 

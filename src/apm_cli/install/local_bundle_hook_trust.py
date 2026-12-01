@@ -23,11 +23,8 @@ from pathlib import Path
 from typing import Any
 
 from apm_cli.core.remediation import BUNDLE_HOOKS_RETIRED
-from apm_cli.install.hook_script_refs import (
-    hook_commands,
-    runs_script,
-    script_refs,
-)
+from apm_cli.install.hook_script_refs import hook_commands, runs_script, script_refs
+from apm_cli.install.local_bundle_hook_configs import config_key, settle_edited_configs
 from apm_cli.install.local_bundle_hook_cwd import commands_without_cwd, runs_through_cwd
 from apm_cli.install.local_bundle_hook_states import (
     BundleHookStates,
@@ -77,18 +74,18 @@ def _collect_per_file(
             state.keys.add(key)
             state.hook_files.update(files)
             recorded.update(files)
-        # A bundle hook file the lock records without an approval record is
-        # unapproved (written before the record existed, or the record is gone).
+        # A lock-recorded bundle hook file with no approval record (none yet, or gone) is unapproved.
         hooks_dir = target_root / "hooks"
         if not hooks_dir.is_dir() or not any(hooks_dir.glob("*.json")):
             continue
         if callable(bundle_paths):
             bundle_paths = bundle_paths()
+        known = {config_key(project_root, value) for value in recorded}  # one key per file
         for value in bundle_paths:
             path = Path(value) if Path(value).is_absolute() else Path(project_root) / value
-            if path.suffix != ".json" or path.parent != hooks_dir or value in recorded:
+            if path.suffix != ".json" or path.parent != hooks_dir:
                 continue
-            if _record_value(path, Path(project_root)) in recorded:
+            if config_key(project_root, value) in known:
                 continue
             slug = path.stem.removesuffix("-hooks")
             state = found.setdefault(slug, _BundleHookState())
@@ -328,14 +325,13 @@ def _hooks_prefixes(targets: Any) -> tuple[str, ...]:
 
 
 def _retire_per_file(
-    project_root: Path, targets: Any, item: UnadmittedBundleHooks
+    project_root: Path, targets: Any, item: UnadmittedBundleHooks, retain: Collection[str] = ()
 ) -> tuple[set[str], set[str]]:
     """Remove one bundle's per-file hook files; return ``(kept, unwritten_sidecars)``.
 
-    A file that cannot be removed (a symlink, an unsafe path) keeps its
-    approval record, so it stays owned and visible instead of orphaned. A
-    sidecar that cannot be rewritten keeps its record and is reported, so the
-    deleted files' lock rows are still reconciled.
+    A file that cannot be removed (a symlink, an unsafe path) keeps its approval record, so it
+    stays owned and visible instead of orphaned. A sidecar that cannot be rewritten keeps its
+    record and is reported, so the deleted files' lock rows are still reconciled.
     """
     from apm_cli.integration import write_seam
     from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR
@@ -366,7 +362,7 @@ def _retire_per_file(
                 continue
             key, files = records[item.slug]
             write_per_file_bundle_record(
-                sidecar, item.slug, key, [value for value in files if value in kept]
+                sidecar, item.slug, key, [v for v in files if v in kept or v in retain]
             )
         except (OSError, ValueError, TypeError):
             unwritten.add(_record_value(sidecar, Path(project_root)))
@@ -419,6 +415,7 @@ def retire_unadmitted_bundle_hooks(
     lock_dir: Path | None = None,
     logger: Any = None,
     dry_run: bool = False,
+    user_scope: bool | None = None,
 ) -> list[UnadmittedBundleHooks]:
     """Retire every local-bundle hook trust no longer admits."""
     # The lockfile is read only when a per-file hooks directory holds files.
@@ -437,6 +434,7 @@ def retire_unadmitted_bundle_hooks(
                 lock_dir=lock_dir,
                 reason=item.reason,
                 logger=logger,
+                user_scope=user_scope,
             )
             if retired.failed_paths:
                 failed[item.slug] = retired.failed_paths
@@ -767,18 +765,18 @@ def retire_bundle_hooks(
     reason: str | None,
     logger: Any = None,
     diagnostics: Any = None,
+    revoked: bool | None = None,
+    user_scope: bool | None = None,
 ) -> BundleHookRetirement:
     """Retire every hook one local bundle deployed earlier; its reinstall registers none.
 
-    Removes merged entries, per-file hook files with their approval record,
-    the hook scripts copied for *slug*, and their lockfile rows. A *reason*
-    announces the retirement; ``None`` retires silently (the new bundle ships
-    no hooks). The result is truthy when anything was deployed and names the
-    merged configs that could not be rewritten; then nothing else is removed,
-    so the bundle's scripts, records and lock rows stay for a retry. A hook
-    config or script that cannot be deleted, or a sidecar that cannot be
-    rewritten, is named too; then the scripts and retained claims stay and no
-    retirement is announced.
+    Removes merged entries, per-file hook files with their approval record, the hook scripts
+    copied for *slug*, and their lockfile rows. A *reason* announces the retirement; ``None``
+    retires silently (the new bundle ships no hooks). The result is truthy when anything was
+    deployed and names the merged configs that could not be rewritten; then nothing else is
+    removed, so the bundle's scripts, records and lock rows stay for a retry. A hook config or
+    script that cannot be deleted, or a sidecar that cannot be rewritten, is named too; then the
+    scripts and retained claims stay and no retirement is announced.
     """
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
 
@@ -801,21 +799,26 @@ def retire_bundle_hooks(
         return BundleHookRetirement(True, tuple(failed))
     if state is None and not rows:
         return BundleHookRetirement(False)
-    # Hook configs register executables and always go; an edited script is kept.
-    configs = tuple(sorted(state.hook_files)) if state else ()
+    # An edited hook config is kept, or moved aside when trust is revoked (#5667).
+    recorded = dict(lockfile.local_deployed_file_hashes) if lockfile is not None else {}
+    revoked = reason is not None if revoked is None else revoked
+    report = (diagnostics, logger, user_scope)
+    configs, retained, unmoved = settle_edited_configs(
+        project_root, targets, state, lock_paths, recorded, lock_dir, slug, revoked, reason, report
+    )
     item = UnadmittedBundleHooks(slug, reason or "", configs)
-    kept, unwritten = _retire_per_file(project_root, targets, item)
-    kept = {_relative_value(value, project_root) for value in kept}
+    kept, unwritten = _retire_per_file(project_root, targets, item, retained | unmoved)
+    kept = {_relative_value(value, project_root) for value in kept | unmoved}
+    retained = {_relative_value(value, project_root) for value in retained}
     undeleted: set[str] = set()
-    if kept or unwritten:
+    if kept or unwritten or retained:
         # A retained hook config still points at the scripts: they and every
         # retained claim stay until the config itself can be removed.
         rows -= scripts
     else:
-        recorded = dict(lockfile.local_deployed_file_hashes) if lockfile is not None else {}
         undeleted = _remove_unedited(project_root, scripts, recorded, targets)
         rows -= undeleted
-    rows -= {value for value in rows if _relative_value(value, project_root) in kept}
+    rows -= {value for value in rows if _relative_value(value, project_root) in kept | retained}
     if rows and lock_dir is not None:
         _drop_lock_rows(lock_dir, rows)
     failed_paths = tuple(sorted(kept | unwritten | undeleted))
@@ -946,7 +949,13 @@ def reconcile_scope_bundle_hooks(
     # Every Markdown hook record is read before the first retirement (#5254).
     preflight_bundle_markdown_records(root, targets, scope=scope, logger=logger)
     hooks = retire_unadmitted_bundle_hooks(
-        root, targets, allow_provider, lock_dir=lock_dir, logger=logger, dry_run=dry_run
+        root,
+        targets,
+        allow_provider,
+        lock_dir=lock_dir,
+        logger=logger,
+        dry_run=dry_run,
+        user_scope=is_user_scope(scope),
     )
     retire_unadmitted_bundle_canvas(
         root, targets, allow_provider, lock_dir=lock_dir, logger=logger, dry_run=dry_run

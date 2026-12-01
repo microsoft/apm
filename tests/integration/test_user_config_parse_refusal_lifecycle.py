@@ -296,7 +296,7 @@ def test_uninstall_names_an_unparseable_and_a_linked_hook_config_in_one_refusal(
     assert result.returncode == 1, text
     assert text.count("Refusing to change .claude/settings.json: it is not ") == 1, text
     assert text.count("Preserved managed hook path: ") == 1, text
-    assert _HOOK_CONFIGS["gemini"] in text, text
+    assert text.count(f"Preserved managed hook path: {_HOOK_CONFIGS['gemini']}") == 1, text
     assert text.count("Uninstall refused before any change.") == 1, text
     assert text.count("Repair each hook config named above") == 1, text
     assert tree_digest(world.project) == before

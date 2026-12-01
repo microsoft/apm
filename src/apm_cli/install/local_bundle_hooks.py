@@ -66,12 +66,20 @@ def integrate_local_bundle_hooks(
     retire = not dry_run and bundle_slug_validation_error(slug) is None
     if not hook_paths:
         if retire:
-            _retire_bundle_hooks(project_root, targets, slug, scope=scope, diagnostics=diagnostics)
+            _retire_bundle_hooks(
+                project_root, targets, slug, scope=scope, diagnostics=diagnostics, logger=logger
+            )
         return result
     if not hooks_approved:
         result.skipped = len(hook_paths)
         retired = retire and _retire_bundle_hooks(
-            project_root, targets, slug, scope=scope, diagnostics=diagnostics
+            project_root,
+            targets,
+            slug,
+            scope=scope,
+            diagnostics=diagnostics,
+            logger=logger,
+            revoked=True,
         )
         from ..core.scope import InstallScope
         from ..security.executables import local_bundle_approval_hint
@@ -101,7 +109,15 @@ def integrate_local_bundle_hooks(
     if not verified_files:
         result.skipped = len(hook_paths)
         if retire:
-            _retire_bundle_hooks(project_root, targets, slug, scope=scope, diagnostics=diagnostics)
+            _retire_bundle_hooks(
+                project_root,
+                targets,
+                slug,
+                scope=scope,
+                diagnostics=diagnostics,
+                logger=logger,
+                revoked=True,
+            )
         _warn(
             f"Skipped {len(hook_paths)} bundle hook file(s) from {slug}: the bundle has "
             "no integrity manifest. Repack it with 'apm pack' to register its hooks.",
@@ -407,8 +423,13 @@ def _retire_bundle_hooks(
     *,
     scope: Any,
     diagnostics: Any = None,
+    logger: Any = None,
+    revoked: bool = False,
 ) -> bool:
     """Retire what this bundle deployed earlier through the hook trust owner (#4216).
+
+    *revoked* is true when the bundle's hooks are no longer admitted: an
+    edited hook config is then moved aside instead of kept in place (#5667).
 
     True when the bundle had deployed hooks and all of them were retired. Hooks
     that could not be retired stay for a retry and fail the install: recorded
@@ -424,6 +445,10 @@ def _retire_bundle_hooks(
         slug,
         lock_dir=get_apm_dir(InstallScope.USER) if user_scope else project_root,
         reason=None,
+        diagnostics=diagnostics,
+        logger=logger,
+        revoked=revoked,
+        user_scope=user_scope,
     )
     if not retired.failed_paths:
         return bool(retired)
