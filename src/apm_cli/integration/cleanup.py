@@ -999,6 +999,7 @@ def _safe_remove_skill_directory(
     failed_path_retained: bool,
     protected: Callable[[str], bool] = lambda _rel: False,
     path_gate: Callable[[str, bool], bool] = lambda _rel, _final_link: False,
+    edited: frozenset[str] = frozenset(),
 ) -> None:
     """Attempt safe removal of an APM-deployed skill directory.
 
@@ -1010,12 +1011,11 @@ def _safe_remove_skill_directory(
     - Every remaining file is tracked by the lockfile and *evidence*
       authorizes its bytes (APM-deployed, unmodified).
 
-    When the directory contains user-created or user-edited files, removal
-    is skipped with a diagnostic listing the blocking entries. A member in
-    *protected* (a surviving dependency still deploys it, in any spelling
-    naming the same file) is never removed:
-    the directory's other proven members are removed one by one and the
-    directory stays (#4750).
+    When the directory contains user-created or user-edited files, removal is
+    skipped with one diagnostic naming the blockers *edited* (this run's kept
+    lines) has not. A member in *protected* (a surviving dependency deploys it,
+    in any spelling) is never removed: the other proven members go one by one
+    and the directory stays (#4750).
     """
     if not skill_dir.exists():
         return
@@ -1084,7 +1084,7 @@ def _safe_remove_skill_directory(
         _remove_proven_members(skill_dir, proven, evidence, result, diagnostics, dep_key, path_gate)
     if blocking:
         # Name 5 blockers (PR #1767; all under consent, #4815), none a kept line named (I9).
-        unnamed = [path for path in blocking if path not in result.skipped_user_edit]
+        unnamed = [path for path in blocking if path not in edited]
         cap = len(unnamed) if evidence.lockfile_consent else 5
         preview = unnamed[:cap]
         suffix = f" (and {len(unnamed) - cap} more)" if len(unnamed) > cap else ""
@@ -1778,9 +1778,8 @@ def remove_stale_deployed_files(
                     package=dep_key,
                 )
 
-    # -- Second pass: deferred skill directories -------------------
-    # Individual files have been deleted above. Now attempt safe removal
-    # of skill directories that APM itself created.
+    # -- Second pass: skill directories APM created, after their files (one edited set, I9) --
+    edited = frozenset(result.skipped_user_edit)
     for _dir_path, _dir_target in _deferred_dirs:
         _safe_remove_skill_directory(
             _dir_target,
@@ -1794,6 +1793,7 @@ def remove_stale_deployed_files(
             failed_path_retained,
             protected,
             path_gate,
+            edited,
         )
 
     # One-time warnings for cowork edge cases (mirrors sync_remove_files).

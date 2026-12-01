@@ -294,7 +294,11 @@ def other_scope_roots(*, user_scope: bool) -> frozenset[str]:
 
 
 def _name_kept_for_unreadable(kept: set, lock_root: Path, *, user_scope: bool) -> None:
-    """One [!] line per command naming files kept for an unreadable other-scope lock."""
+    """Name each file kept for an unreadable other-scope lock once per command.
+
+    Packages are cleaned one by one, so a later package's kept files get their own
+    line; the repair step is printed once per lockfile (#5622 review, I7/I9).
+    """
     from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.core.remediation import SHARED_SCOPE_LOCKFILE_UNREADABLE, kept_note
     from apm_cli.utils.console import _rich_warning
@@ -304,10 +308,11 @@ def _name_kept_for_unreadable(kept: set, lock_root: Path, *, user_scope: bool) -
         return
     memo = invocation_memo("hook-shared-scope-kept")
     key = os.fspath(lock_root)
-    if memo is not None:
-        if key in memo:
-            return
-        memo[key] = True
+    named = memo.setdefault(key, set()) if memo is not None else set()
+    first, kept = not named, set(kept) - named
+    if not kept:
+        return
+    named |= kept
     # Every file is named: this command drops its record, so only the user can retire them.
     shown = ", ".join(printable_ascii_text(path) for path in sorted(kept))
     lockfile = printable_ascii_text(os.path.join(key, "apm.lock.yaml"))
@@ -318,7 +323,9 @@ def _name_kept_for_unreadable(kept: set, lock_root: Path, *, user_scope: bool) -
         kept_note(
             f"{len(kept)} deployed file(s) the other install scope may still use ({shown})",
             f"its lockfile {lockfile} is unreadable",
-            remedy.sentence() + " Then delete any of these files no install scope uses.",
+            remedy.sentence() + " Then delete any of these files no install scope uses."
+            if first
+            else "Once that lockfile is repaired, delete any of these no install scope uses.",
         ),
         symbol="warning",
     )
