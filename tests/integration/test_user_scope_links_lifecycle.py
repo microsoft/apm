@@ -1023,7 +1023,11 @@ def test_a_claude_only_g_install_ignores_an_unusable_cursor_config_link(
 
     text = " ".join((refused.stdout + refused.stderr).split())
     assert refused.returncode == 1, text
-    assert text.count(".cursor/hooks.json") == 1, text  # named once (I9)
+    if kind == "fifo":
+        assert text.count(".cursor/hooks.json") == 1, text  # named once (I9)
+    else:  # the deployed Claude hook would also run through Cursor's import: refused first
+        assert text.count("Cursor native hooks overlap Claude import") == 1, text
+        assert referent.read_bytes() == before
     assert link.is_symlink() and os.readlink(link) == pointer
 
 
