@@ -77,8 +77,6 @@ def test_an_inline_command_is_scope_neutral() -> None:
         'echo "$CLAUDE_PROJECT_DIR"',
         "echo ${CLAUDE_PROJECT_DIR}",
         "cat .claude/settings.json",
-        "echo .claude/hooks/cache",
-        'ls "$CLAUDE_PROJECT_DIR/.claude/hooks/pkga/scripts"',
     ],
 )
 def test_command_text_without_a_script_reference_never_decides_a_scope(command: str) -> None:
@@ -439,3 +437,48 @@ def test_one_owner_defines_a_renderings_scope_form() -> None:
         if isinstance(node, ast.FunctionDef) and node.name == "entry_scope_form"
     ]
     assert owners == ["integration/hook_shared_scope.py"]
+
+
+@pytest.mark.parametrize("retiring_user", [False, True], ids=["project-retires", "user-retires"])
+@pytest.mark.parametrize(
+    "command",
+    ["echo .claude/hooks/cache", 'ls "$CLAUDE_PROJECT_DIR/.claude/hooks/pkga/scripts"'],
+)
+def test_an_inline_entry_naming_the_hooks_dir_stays_while_the_other_scope_ships_it(
+    tmp_path, command: str, retiring_user: bool
+) -> None:
+    """R159d: author text that only looks like a <root>/hooks/ reference names no deployed
+    script; both scopes render it alike, so either retirement keeps it while the other
+    scope still ships it."""
+    other = tmp_path / "other" / "pkga"
+    _source(other, command)
+    owner = SharedScopeOwner(
+        markers=frozenset({"pkga"}),
+        retiring_user_scope=retiring_user,
+        root_dir=".claude",
+        target_name="claude",
+        sources=(("pkga", other),),
+    )
+    assert owner.keeps(_entry(command), "PreToolUse") is True
+
+
+@pytest.mark.parametrize("retiring_user", [False, True], ids=["project-retires", "user-retires"])
+def test_the_other_scopes_rendering_stays_even_when_its_script_is_missing(
+    tmp_path, retiring_user: bool
+) -> None:
+    """R159d (AUD widening edge): a rendered reference is never demoted. The other scope's
+    rendering stays though its script is gone from HOME, and no source ships it."""
+    other = tmp_path / "other" / "pkga"
+    _source(other, "bash ./scripts/gone.sh")
+    owner = SharedScopeOwner(
+        markers=frozenset({"pkga"}),
+        retiring_user_scope=retiring_user,
+        root_dir=".claude",
+        target_name="claude",
+        sources=(("pkga", other),),
+    )
+    user = "bash $HOME/.claude/hooks/pkga/scripts/gone.sh"
+    project = 'bash "${CLAUDE_PROJECT_DIR}/.claude/hooks/pkga/scripts/gone.sh"'
+    other_form, own_form = (project, user) if retiring_user else (user, project)
+    assert owner.keeps(_entry(other_form), "PreToolUse") is True
+    assert owner.keeps(_entry(own_form), "PreToolUse") is False

@@ -1500,3 +1500,60 @@ def test_a_replacement_installed_for_one_target_retires_the_old_entries_elsewher
     assert "pkgr-old" not in claude_text, "the old Claude entry outlived its package"
     lock = (world.project / "apm.lock.yaml").read_text(encoding="utf-8").replace("\\", "/")
     assert "old/pkgr" not in lock and "new/pkgr" in lock, lock
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["unedited", "user-edited"])
+def test_the_user_rendering_stays_when_its_script_is_missing(
+    tmp_path: Path, apm_binary_path: Path, edited: bool
+) -> None:
+    """R159d (AUD widening edge): pkga in both scopes; the user rendering's script is gone
+    from HOME (and the user may have edited the entry). A HOME project uninstall removes
+    only the project rendering; the user rendering is never demoted and retired."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared._manifest(shared.user_dir, "user", shared.pkga)
+    shared._manifest(shared.home, "home", shared.pkga)
+    shared.install("project-first")
+    (user_entry,) = _user_form(shared.entries("pkga"))
+    for script in shared.home.joinpath(".claude").rglob("pkga.sh"):
+        script.unlink()
+    if edited:
+        doc = json.loads(shared.config.read_text(encoding="utf-8"))
+        for entry in doc["hooks"]["PreToolUse"]:
+            if entry == user_entry:
+                entry["hooks"][0]["command"] += " --mine"
+        shared.config.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    (kept,) = _user_form(shared.entries("pkga"))
+    user_before = shared.scope_state(user=True)
+
+    result = shared.apm("uninstall", str(shared.pkga))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _user_form(shared.entries("pkga")) == [kept], "the user rendering was retired"
+    assert _project_form(shared.entries("pkga")) == [], "the project rendering stayed"
+    assert shared.scope_state(user=True) == user_before
+
+
+@pytest.mark.parametrize("retiring", ["project", "user"])
+def test_classification_sees_the_shared_script_before_any_unlink(
+    tmp_path: Path, apm_binary_path: Path, retiring: str
+) -> None:
+    """R159d order: a script both scopes record is never unlinked by one scope's retirement,
+    so it is still deployed when that retirement classifies the shared config; the other
+    scope's rendering stays, runs its script, and its claim stays recorded."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared._manifest(shared.user_dir, "user", shared.pkga)
+    shared._manifest(shared.home, "home", shared.pkga)
+    shared.install("project-first")
+    retiring_user = retiring == "user"
+    entries = shared.entries("pkga")
+    other = _project_form(entries) if retiring_user else _user_form(entries)
+    scripts = sorted(p for p in shared.home.joinpath(".claude").rglob("pkga.sh") if p.is_file())
+    assert scripts and len(other) == 1
+
+    result = _retire(shared, user=retiring_user, phase="uninstall", package=shared.pkga)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert shared.entries("pkga") == other, "the other scope's rendering was not the one kept"
+    assert all(p.is_file() for p in scripts), "a script the other scope records was unlinked"
+    other_lock = shared.scope_state(user=not retiring_user)["apm.lock.yaml"] or b""
+    assert b"pkga.sh" in other_lock, "the other scope's script claim was dropped"
