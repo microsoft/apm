@@ -162,6 +162,8 @@ def test_ZB3_malformed_hand_edit(tmp_path, shape, scope, op):
         want = ".claude/settings.json" if scope == "project" else "~/.claude/settings.json"
         assert named and all(want in x and str(w.base) not in x for x in named), \
             f"(iii) not named with the relative spelling {want}: {named}"
+    if shape == "hooks_list" and op == "retire":
+        assert not named and "resync" not in r.text, f"(iv-retire) named {len(named)}, resync {'resync' in r.text}"
     if shape == "hooks_list" and op == "uninstall":
         assert len(named) == 1 and "resync" not in r.text, f"(iv) named {len(named)}, resync {'resync' in r.text}"
 
