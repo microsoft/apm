@@ -669,7 +669,9 @@ class GitCache:
             raise LookupError("read-only git cache needs a pinned commit")
         checkout_dir = self._checkouts_root / shard_key / sha.lower() / _variant_key(sparse_paths)
         if not (
+            # A linked entry is a miss, never followed into a trust check (#5652).
             checkout_dir.is_dir()
+            and not checkout_dir.is_symlink()
             and self._checkout_trusted(checkout_dir)
             and verify_checkout_sha(checkout_dir, sha.lower())
             and _checkout_has_materialization_pins(checkout_dir)
