@@ -1517,14 +1517,13 @@ class HookIntegrator(BaseIntegrator):
                 )
             )
 
-        # Cursor's strict config must not be observable half-written by its watcher.
-        changed = False
-        if not settle_reserved_container(config.target_key, json_config, container, disk_config):
+        # Atomic for Cursor's watcher; recorded even when unchanged (R135 adoption reads it).
+        settled = settle_reserved_container(config.target_key, json_config, container, disk_config)
+        with provenance.recorded_install_write(json_path, project_root, user_scope):
             rendered = json.dumps(json_config, indent=2) + "\n"
-            with provenance.recorded_install_write(json_path, project_root, user_scope):
-                changed = self.write_text_if_changed(
-                    config_file, rendered, write_seam.atomic_write_text
-                )
+            changed = not settled and self.write_text_if_changed(
+                config_file, rendered, write_seam.atomic_write_text
+            )
 
         return HookIntegrationResult(
             files_integrated=hooks_integrated if changed else 0,
