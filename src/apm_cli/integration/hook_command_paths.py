@@ -105,6 +105,19 @@ def iter_relative_script_paths(
     )
 
 
+# Hook targets whose runners use only shells where single quotes keep ``$`` and
+# backticks literal: bash or POSIX sh on Linux and macOS, PowerShell on Windows
+# (#5613; vendor evidence in PR #5600). Copilot renders as "vscode".
+SINGLE_QUOTE_SAFE_HOOK_TARGETS = frozenset({"vscode", "copilot", "cursor", "gemini", "windsurf"})
+
+
+def shell_literal_path(path: str) -> str:
+    """Single-quote a rendered script path a shell would expand (``$`` or a backtick)."""
+    if any(char in path for char in "$`") and "'" not in path:
+        return f"'{path}'"
+    return path
+
+
 def plugin_root_script_reference(relative_path: str, quote: str) -> str:
     """Anchor a packed script path on ``${CLAUDE_PLUGIN_ROOT}`` within *quote*.
 

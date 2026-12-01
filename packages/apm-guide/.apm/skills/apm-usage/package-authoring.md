@@ -336,6 +336,22 @@ unresolved plugin-root token, follow the package-specific repair: balance the
 quotes, add a relative path, or keep the path inside the package. Then run
 `apm install` again.
 
+A hook entry whose script resolves outside the package (`../`, a link out, or
+an absolute, drive-letter or `~/` script, in any `&&`, `||`, `;`, `|` or newline
+segment) is not deployed to any target; install warns and deploys the
+package's other entries. Interpreter operands (`python3 /opt/x.py`, also
+behind `env`, `sudo`, `timeout` or `uv run`) and script files run directly
+(`/opt/x.sh`) count; `/usr/bin/env`, data arguments and redirections do not.
+Entries APM cannot verify are refused too: `$(...)`, backticks,
+here-documents, `eval`, `source`, escaped or unbalanced quotes, subshells,
+background jobs, `env -S`, `ruby -e`/`perl -e` and unknown wrapper options.
+`npx`, `bunx`, `pnpm dlx` and `yarn dlx` running a registry package deploy; a
+path they run is checked like any script path.
+Name hook scripts without `$` or backticks: Claude rejects such a path;
+Copilot, Cursor, Gemini and Windsurf render it single-quoted after an
+interpreter (`bash '<path>'`); Codex, Kiro, Antigravity, user scope and a script
+run directly as the program skip the entry with a warning.
+
 Root hook JSON descriptors, symlinks, and `.apm-pin` markers are not
 deployed. JavaScript and TypeScript hook bundles get a minimal
 `package.json` sidecar with the source package's Node `type` (defaulting
