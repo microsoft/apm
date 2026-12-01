@@ -81,7 +81,12 @@ def _assert_incomplete_cleanup(result: Result, hook_file: Path) -> None:
     """Assert the user-visible incomplete-cleanup contract."""
     assert result.exit_code == 1
     assert hook_file.exists()
-    assert "Preserved managed hook path" in result.output
+    text = " ".join(result.output.split())
+    assert text.count("Kept managed hook path ") == 1, text  # I9: named once
+    assert (
+        "APM could not clean its hook entries, so it left the file as it was. Repair it, or "
+        "replace a linked one with a regular file, then rerun the command to finish cleanup."
+    ) in text, text
     assert "managed hook cleanup is incomplete" in result.output
     assert "Uninstall complete" not in result.output
 

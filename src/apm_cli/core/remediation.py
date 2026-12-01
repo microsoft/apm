@@ -157,6 +157,11 @@ KEPT_UNPROVEN_REASON = (
     "no local deployment receipt or render of the locked package version proves APM deployed it"
 )
 KEPT_DELETE_MANUALLY = "Delete it manually if you no longer need it."
+# A hook config cleanup could not rewrite; its entries stay until it is repaired.
+KEPT_HOOK_PATH_NEXT_STEP = (
+    "Repair it, or replace a linked one with a regular file, then rerun the command "
+    "to finish cleanup."
+)
 # A kept file whose claim stays (R134): the next install finishes its cleanup.
 KEPT_CLAIM_NEXT_STEP = "Move it aside or restore it, then rerun `apm install` to finish cleanup."
 

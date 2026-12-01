@@ -124,7 +124,11 @@ def test_uninstall_warns_when_managed_hook_fails_containment(
             "Skipped 1 managed hook path that failed containment validation. "
             "Inspect or repair symlinked parents before removing anything."
         ),
-        call("Preserved managed hook path: ~/.copilot/hooks/pkg-hooks.json"),
+        call(
+            "Kept managed hook path ~/.copilot/hooks/pkg-hooks.json: APM could not clean its "
+            "hook entries, so it left the file as it was. Repair it, or replace a linked one "
+            "with a regular file, then rerun the command to finish cleanup."
+        ),
     ]
 
 

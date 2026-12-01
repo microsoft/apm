@@ -284,6 +284,10 @@ def name_merge_kept_entries(
         for path in (*map(str, managed_files or ()), *portable_relpaths(deployed, project_root))
         if path.startswith(scripts)
     }
+    if claimed and config.target_key == "antigravity":
+        # Antigravity runs a hook from the hooks.json folder: ./hooks/<pkg>/... (#5551).
+        rooted = f"{target.root_dir}/"
+        claimed |= {path[len(rooted) :] for path in claimed if path.startswith(rooted)}
     if claimed:
         pattern = _claimed_script_pattern(
             claimed, _root_forms(target, project_root, user_scope), bare=not user_scope
