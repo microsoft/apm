@@ -15,7 +15,7 @@ permissions:
 
 env:
   PYTHON_VERSION: '3.12'
-  QL_TESTS: "tests/integration/test_uninstall_unproven_hook_refusal_lifecycle.py tests/integration/test_hook_unproven_entry_notice_lifecycle.py"
+  QL_TESTS: "tests/integration/test_hook_duplicate_record_lifecycle.py tests/integration/test_hook_unproven_entry_notice_lifecycle.py tests/integration/test_uninstall_unproven_hook_refusal_lifecycle.py tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py tests/integration/test_install_undeclared_dependency_hooks_lifecycle.py tests/integration/test_user_scope_mcp_config_links_lifecycle.py tests/integration/test_mcp_portable_approval_lifecycle.py tests/unit/integration/test_hook_merge_keeps.py tests/unit/integration/test_hook_candidate_scope.py tests/integration/test_architecture_owner_rule_mutations.py tests/unit/scripts/test_architecture_runner.py"
 
 jobs:
   run:
@@ -27,9 +27,9 @@ jobs:
       matrix:
         include:
           - side: before
-            ref: 'fce33e2803639826393116830c2187d1b32acb0c'
+            ref: '633f31bb3554cf3d4422ea1f192275170aac8d28'
           - side: head
-            ref: '731c1e63480ce9b3cc74092b1f6f8c4ac249e4bd'
+            ref: 'eac57b2eae85d82b639d81a065d1d19990799ec3'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
