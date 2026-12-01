@@ -18,7 +18,6 @@ See also: ``apm approve`` / ``apm deny`` CLI commands.
 from __future__ import annotations
 
 import contextlib
-import fnmatch
 import os
 import sys
 from collections.abc import Collection, Iterator
@@ -27,6 +26,19 @@ from pathlib import Path
 from typing import Any
 
 from apm_cli.core.scope import manifest_file
+from apm_cli.security.executables_support import (
+    ExecDecision,
+    LockedApproval,
+    _deny_glob_match,
+    build_approval_key,
+    trust_remedy,
+)
+from apm_cli.security.executables_support import (
+    local_bundle_approval_hint as local_bundle_approval_hint,
+)
+from apm_cli.security.executables_support import (
+    write_allow_executables as write_allow_executables,
+)
 
 from ..core.remediation import (
     EXECUTABLES_IDENTITY_UNLOCKED,
@@ -285,25 +297,6 @@ REGISTRABLE_EXEC_STATUSES: frozenset[str | None] = frozenset({None, TRUST_ABSENT
 
 
 @dataclass(frozen=True)
-class ExecDecision:
-    """The resolved trust decision for one (package, exec_type) pair.
-
-    Attributes:
-        allowed: Whether the executable may run / be materialised.
-        deciding_layer: Which precedence rung decided (one of the
-            ``LAYER_*`` constants) -- surfaced by ``apm policy explain``.
-        trust_state: One of ``TRUST_*`` for the lockfile ``exec_status``.
-        shadowed_layers: Lower-authority layers that held a contrary
-            opinion but were overridden (for ``apm policy explain`` honesty).
-    """
-
-    allowed: bool
-    deciding_layer: str
-    trust_state: str
-    shadowed_layers: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
 class ExecTrustContext:
     """Resolved trust inputs across the org / project / user layers.
 
@@ -442,25 +435,6 @@ def _map_denies(
     )
 
 
-def _deny_glob_match(name: str, patterns: Any) -> bool:
-    """Return True if *name* matches any DENY *pattern* (exact, glob, or parent).
-
-    A pattern also covers sub-packages below it (``owner/repo`` covers
-    ``owner/repo/skills/x``). Deny is the org ceiling, so in v1 it supports ``fnmatch`` globs such as
-    ``evil/*`` to block a whole publisher fleet-wide. Allow / recommend /
-    require remain exact-match only -- widening the GRANT side with a glob is
-    a larger blast radius (a typo over-trusts), whereas broad denial is
-    safety-positive (#1873).
-    """
-    if name in patterns:
-        return True
-    return any(
-        fnmatch.fnmatchcase(name, p) or name.startswith(f"{str(p).rstrip('/')}/")
-        for p in patterns
-        if str(p).rstrip("/")
-    )
-
-
 def _org_denies(ctx: ExecTrustContext, name: str, exec_type: str) -> tuple[bool, str | None]:
     """Return ``(denied, layer)`` for the org DENY ceiling (rule 1)."""
     if ctx.org_deny_all:
@@ -557,41 +531,6 @@ def _shadowed_grants(ctx: ExecTrustContext, name: str, exec_type: str) -> tuple[
 # -------------------------------------------------------------------
 # Approval key construction
 # -------------------------------------------------------------------
-
-
-def build_approval_key(package_name: str, version: str) -> str:
-    """Build the ``allowExecutables`` key for a resolved package.
-
-    Uses the format ``<name>#<version>`` which works for all package
-    sources (marketplace, git, registry).  The caller is responsible for
-    providing the canonical *package_name* (e.g. ``owner/repo`` for git,
-    ``name@marketplace`` for marketplace packages).
-    """
-    if not version:
-        return package_name
-    return f"{package_name}#{version}"
-
-
-@dataclass(frozen=True)
-class LockedApproval:
-    """The trust principal a locked dependency is granted under.
-
-    Attributes:
-        identity: Approval name the install gate checks.
-        version: Version bound into the grant key; empty for a replaced row,
-            whose identity already carries the selected ``with:`` ref.
-        original_identity: Locked identity a ``replace:`` rule redirected,
-            or None for a row that was not replaced.
-    """
-
-    identity: str
-    version: str
-    original_identity: str | None = None
-
-    @property
-    def key(self) -> str:
-        """Return the full approval key (``identity#version``)."""
-        return build_approval_key(self.identity, self.version)
 
 
 def locked_dependency_approval(dependency: Any, version: str | None = None) -> LockedApproval:
@@ -747,36 +686,6 @@ def local_bundle_approval_key(
     return f"{package_id}#{artifact_version}@{digest}"
 
 
-def local_bundle_approval_hint(approval_key: str, exec_type: str, *, user_scope: bool) -> str:
-    """Name the ``apm approve`` command that grants *approval_key*, then its manifest entry.
-
-    Grants live in the scope's manifest: the project ``apm.yml``, or the user
-    manifest (``$APM_HOME/apm.yml``) that ``apm install -g`` reads. The command
-    and its next step come from the remediation catalog (#4436); the entry is
-    the same grant written by hand.
-    """
-    from apm_cli.core.remediation import LOCAL_BUNDLE_EXECUTABLES_UNAPPROVED
-    from apm_cli.core.scope import InstallScope, get_manifest_path
-    from apm_cli.security.trust import approve_command
-
-    target = (
-        f"the user manifest {get_manifest_path(InstallScope.USER)}" if user_scope else "apm.yml"
-    )
-    install = "apm install -g <bundle-path>" if user_scope else "apm install <bundle-path>"
-    remedy = LOCAL_BUNDLE_EXECUTABLES_UNAPPROVED.bind(
-        key=approval_key, exec_type=exec_type, install=install
-    ).with_command(approve_command(approval_key, user_scope=user_scope))
-    return (
-        f"To {remedy.fixes_promise}, run:\n"
-        f"    {remedy.command}\n"
-        f"then {remedy.then}. The same grant as this entry in {target}:\n"
-        "executables:\n"
-        "  allow:\n"
-        f'    "{approval_key}":\n'
-        f"      {exec_type}: true"
-    )
-
-
 # -------------------------------------------------------------------
 # Package scanning
 # -------------------------------------------------------------------
@@ -913,26 +822,6 @@ def _is_interactive() -> bool:
     if os.environ.get("APM_NON_INTERACTIVE") or os.environ.get("CI"):
         return False
     return hasattr(sys.stdin, "isatty") and sys.stdin.isatty()
-
-
-def trust_remedy(package: str, recommend: Collection[str] = (), *, user_scope: bool = False) -> str:
-    """One remediation line for parked executables.
-
-    Offers ``apm approve --recommended`` only when the org policy declares an
-    ``executables.recommend`` set; otherwise that command finds nothing. A
-    user-scope install names the ``-g`` commands (#4154).
-    """
-    from apm_cli.security.trust import approve_command, explain_command
-
-    bulk = (
-        f"Trust the org-vetted set: {approve_command('--recommended', user_scope=user_scope)}  |  "
-        if recommend
-        else ""
-    )
-    return (
-        f"{bulk}Trust one: {approve_command(package, user_scope=user_scope)}  |  "
-        f"Inspect: {explain_command(package, user_scope=user_scope)}"
-    )
 
 
 def prompt_executable_approval(
@@ -1107,37 +996,6 @@ def parse_allow_executables(data: dict[str, Any]) -> dict[str, dict[str, bool]] 
         result[str(pkg_key)] = parsed_entry
 
     return result
-
-
-def write_allow_executables(
-    manifest_path: Path,
-    allow_executables: dict[str, dict[str, bool]],
-) -> None:
-    """Persist *allow_executables* back to the project's ``apm.yml``.
-
-    Reads the existing YAML through the manifest owner, updates the
-    ``allowExecutables`` key, and writes it back round-trip so comments,
-    key order and anchors survive.
-
-    Note: this writes only the project gate opt-in signal
-    (``allowExecutables: {}``) and the CI/automated-context approvals that are
-    intentionally committed.  Personal, machine-local consent lives in
-    ``~/.apm/config.json`` under ``executables: {allow, deny}`` (see
-    :func:`save_user_executables`); there is no standalone approvals file.
-    """
-    from ..models.manifest_io import load_manifest_roundtrip
-    from ..utils.yaml_io import dump_yaml_roundtrip
-
-    data = load_manifest_roundtrip(manifest_path)
-    if not isinstance(data, dict):
-        return
-
-    if allow_executables:
-        data["allowExecutables"] = allow_executables
-    elif "allowExecutables" in data:
-        del data["allowExecutables"]
-
-    dump_yaml_roundtrip(data, manifest_path)
 
 
 class EffectiveExecMap(dict):

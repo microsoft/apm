@@ -61,7 +61,7 @@ Unix self-update inherits [archive verification](../../../getting-started/instal
 | `APM_NO_DIRECT_FALLBACK` | _(unset)_ | Set to `1` to fail closed instead of using public GitHub, `aka.ms`, or PyPI fallback. |
 | `APM_SELF_UPDATE_CHANNEL` | `stable` | Invocation-scoped channel override: `stable` or `prerelease`. Overrides `apm config set self-update.channel ...`. |
 | `APM_INSTALL_DIR` | preserve detected Unix installation / Windows installer default | Overrides `self-update.install-dir`. On Unix it must match the existing launcher directory and cannot redirect the installation. |
-| `GITHUB_URL` | `https://github.com` | Legacy GitHub/GHES base URL. When the installer mirror is unset, a resolved release downloads the raw script from this host at its exact tag. |
+| `GITHUB_URL` | `https://github.com` | Legacy GitHub/GHES base URL, an `http(s)://` URL; a value without one (such as `github.com` or `//github.com`) exits `1` before any request. When the installer mirror is unset, a resolved release downloads the raw script from this host at its exact tag. |
 | `APM_REPO` | `microsoft/apm` | Repository in `owner/repo` form for GitHub/GHES metadata and raw installer paths. |
 | `VERSION` | _(unset)_ | Pin a release tag and skip release metadata lookup. |
 

@@ -20,7 +20,6 @@ unit-testable in isolation and mirrors the existing
 
 from __future__ import annotations
 
-import os
 import re
 import subprocess
 import time
@@ -38,6 +37,7 @@ from ..core.auth_outcome import (
 from ..models.apm_package import DependencyReference
 from ..models.dependency.host_virtual import repository_owner
 from ..utils.github_host import (
+    configured_github_host,
     default_host,
     is_github_hostname,
 )
@@ -480,7 +480,7 @@ class CloneEngine:
             has_ado_token=host.has_ado_token,
             has_token=has_token or authenticated_fallback_used,
             auth_resolver=host.auth_resolver,
-            configured_github_host=os.environ.get("GITHUB_HOST", ""),
+            configured_github_host=configured_github_host(),
             default_host_fn=default_host,
             last_error=last_error,
             last_attempt_scheme=prev_scheme,

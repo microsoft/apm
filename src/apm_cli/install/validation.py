@@ -742,7 +742,7 @@ def _validate_github_package(
             verbose_log(f"API {api_url} -> {resp.status_code}")
         if resp.ok:
             return True
-        raise_for_github_throttle(resp, host_info.display_name)
+        raise_for_github_throttle(resp, host_info.display_name, read_body=True)
         raise _GitHubRestStatusError(resp.status_code, resp.reason)
 
     try:
@@ -844,7 +844,7 @@ def _validate_parse_failure_fallback(
             return True
         if verbose_log:
             verbose_log(f"API fallback -> {resp.status_code} {resp.reason}")
-        raise_for_github_throttle(resp, host_info.display_name)
+        raise_for_github_throttle(resp, host_info.display_name, read_body=True)
         raise _GitHubRestStatusError(resp.status_code, resp.reason)
 
     try:

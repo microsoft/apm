@@ -70,8 +70,16 @@ def get_pypi_index_url() -> str | None:
 
 
 def is_public_github_url(github_url: str | None) -> bool:
-    """Return True when the configured GitHub URL is the public host."""
-    return (github_url or _PUBLIC_GITHUB_URL).rstrip("/") == _PUBLIC_GITHUB_URL
+    """Return True when a release or self-update route for *github_url* reaches public GitHub.
+
+    Classifies the hosts the routes themselves contact
+    (``version_checker.release_route_hosts``), so gate and route cannot drift.
+    An invalid GITHUB_URL raises ``InvalidGitHubUrlError`` before any request.
+    """
+    from apm_cli.core.host_providers import is_public_github_host
+    from apm_cli.utils.version_checker import release_route_hosts
+
+    return any(is_public_github_host(host) for host in release_route_hosts(github_url))
 
 
 def release_metadata_public_lookup_blocked(github_url: str | None = None) -> bool:

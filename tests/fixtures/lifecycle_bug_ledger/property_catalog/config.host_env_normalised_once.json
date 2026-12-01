@@ -1,0 +1,6 @@
+{
+  "id": "config.host_env_normalised_once",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "GITHUB_HOST and GITHUB_URL are normalised once by one owner (scheme, case, trailing slash and dot); every host identity, credential lookup and API base derives from it, and an unusable value fails closed before any host contact."
+}

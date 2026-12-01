@@ -72,6 +72,7 @@ from apm_cli.utils.credential_rendering import redact_secrets as _redact_secrets
 from apm_cli.utils.github_host import (
     default_host,
     is_gitlab_hostname,
+    strict_credential_host,
 )
 
 if TYPE_CHECKING:
@@ -156,17 +157,6 @@ def _first_strict_warning(key: str) -> bool:
             return False
         _strict_warnings_emitted.add(key)
         return True
-
-
-def _strict_configured_host() -> str:
-    """The one host strict mode lets GitHub-class environment tokens reach.
-
-    ``GITHUB_HOST`` may carry a scheme (``https://ghe.example.com``); only its
-    hostname counts. Unset or unparsable means ``github.com``.
-    """
-    raw = os.environ.get("GITHUB_HOST", "").strip()
-    host = urlsplit(raw).hostname if "://" in raw else raw.split("/")[0].split(":")[0]
-    return (host or "").lower() or "github.com"
 
 
 # ---------------------------------------------------------------------------
@@ -888,19 +878,16 @@ class AuthResolver:
                 verbose_callback(msg)
 
         def _escalates(exc: BaseException, token: str | None) -> bool:
-            """Outcome-reported failures escalate only on a classified auth failure.
-
-            Arbitrary operation exceptions keep the historical escalate-on-any
-            behavior for GitHub-class, GitLab, and generic hosts.
-            """
-            if not isinstance(exc, AuthAttemptFailed):
-                return True
-            return classify_auth_outcome(
+            """Escalate a classified auth failure, or other errors unless throttled (#3185)."""
+            outcome = classify_auth_outcome(
                 host_info=host_info,
                 error=exc,
                 credential_presented=bool(token),
                 public_github_anonymous=lazy_public_github and not token,
-            ).is_auth_failure
+            )
+            if not isinstance(exc, AuthAttemptFailed):
+                return outcome.kind is not AuthOutcomeKind.THROTTLED
+            return outcome.is_auth_failure
 
         def _try_credential_fallback(exc: Exception, ctx: AuthContext) -> T:
             """Retry the operation when the originally-resolved token fails.
@@ -1524,7 +1511,7 @@ class AuthResolver:
         self._warn_unrecognised_strict_value()
         return (
             host_info.kind in _GITHUB_CLASS_KINDS
-            and (host_info.host or "").lower() != _strict_configured_host()
+            and (host_info.host or "").lower() != strict_credential_host()
         )
 
     def _strict_withheld_notice(self, host_info: HostInfo) -> tuple[str, str]:
@@ -1533,7 +1520,7 @@ class AuthResolver:
         return (
             f"Strict host credentials ({STRICT_HOST_CREDENTIALS_ENV}) withheld the "
             f"environment token from {display}; it is not the configured GitHub host "
-            f"({_strict_configured_host()}).",
+            f"({strict_credential_host()}).",
             f"Check that {display} is an expected dependency host and sign in for it "
             f"with 'gh auth login --hostname {display}' or a git credential helper; set "
             f"GITHUB_HOST={display} only if the environment token belongs to that host.",

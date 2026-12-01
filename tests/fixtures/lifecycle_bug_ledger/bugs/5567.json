@@ -1,0 +1,22 @@
+{
+  "issue": 5567,
+  "fixed_in": "Unreleased",
+  "summary": "A throttled commits API on *.ghe.com or GitHub Enterprise Server never fell back to git ls-remote, so an unpinned dependency could not resolve its commit; the listing now runs on the same host with the throttled call's credential and no new resolution, and a failed listing exits non-zero naming the dependency.",
+  "failure_modes": [
+    "reference",
+    "auth"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "source.ref_cache_coherent",
+    "auth.credentials_isolated"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution_enterprise.py::test_enterprise_throttle_locks_the_commit_through_ls_remote",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution_enterprise.py::test_enterprise_throttle_and_failed_ls_remote_fail_naming_the_dependency",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution_enterprise.py::test_enterprise_update_keeps_the_good_row_until_the_listing_recovers",
+    "tests/unit/deps/test_enterprise_throttle_ls_remote_fallback.py::test_enterprise_throttle_resolves_the_commit_through_ls_remote",
+    "tests/unit/deps/test_enterprise_throttle_ls_remote_fallback.py::test_tokenless_ghes_throttle_lists_without_any_credential",
+    "tests/unit/deps/test_enterprise_throttle_ls_remote_fallback.py::test_https_insteadof_to_another_origin_never_carries_the_token"
+  ]
+}

@@ -8,6 +8,7 @@ object is actually built.
 
 from __future__ import annotations
 
+import contextlib
 import sys
 from typing import Any
 
@@ -64,3 +65,13 @@ def bind_git_name(namespace: dict[str, Any], name: str) -> Any:
     value = git if name == "git" else getattr(git, name)
     namespace[name] = value
     return value
+
+
+def close_repo(repo) -> None:
+    """Release GitPython handles so directories can be deleted on Windows."""
+    if repo is None:
+        return
+    with contextlib.suppress(Exception):
+        repo.git.clear_cache()
+    with contextlib.suppress(Exception):
+        repo.close()

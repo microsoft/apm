@@ -1,0 +1,28 @@
+{
+  "issue": 5592,
+  "fixed_in": "Unreleased",
+  "summary": "GITHUB_URL with a trailing dot or upper case (https://acme.ghe.com.) made the release check call https://acme.ghe.com./api/v3 without a token, and self-update and the no-direct gate compared it raw; one reader now normalises GITHUB_URL through the host_providers owner.",
+  "failure_modes": [
+    "routing",
+    "auth"
+  ],
+  "properties": [
+    "auth.credentials_isolated",
+    "config.host_env_normalised_once",
+    "routing.authorized_targets_only"
+  ],
+  "regression_tests": [
+    "tests/unit/utils/test_github_host_env_owner.py::test_release_check_url_derives_from_the_host_owner",
+    "tests/unit/utils/test_github_host_env_owner.py::test_release_check_token_follows_the_normalised_host",
+    "tests/unit/utils/test_github_host_env_owner.py::test_unqualified_dependency_parses_to_the_bare_host",
+    "tests/unit/utils/test_github_host_env_owner.py::test_every_reader_agrees_on_a_ghes_host",
+    "tests/unit/utils/test_github_host_env_owner.py::test_every_github_url_reader_sees_the_normalised_url",
+    "tests/lifecycle/scenarios/test_github_host_env_shapes.py::test_github_host_shape_keeps_one_identity_and_one_credential_host",
+    "tests/unit/utils/test_github_host_env_owner.py::test_ipv6_github_url_keeps_its_brackets",
+    "tests/unit/utils/test_github_host_env_owner.py::test_no_direct_mode_blocks_every_public_github_alias",
+    "tests/unit/utils/test_github_host_env_owner.py::test_self_update_installer_receives_the_normalised_github_url",
+    "tests/unit/utils/test_github_host_env_owner.py::test_github_url_without_an_http_authority_is_refused_before_any_route",
+    "tests/unit/utils/test_github_host_env_owner.py::test_no_direct_gate_classifies_the_hosts_the_routes_contact",
+    "tests/integration/test_github_host_env_fail_closed.py::test_self_update_refuses_a_github_url_without_an_http_authority"
+  ]
+}

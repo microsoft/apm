@@ -14,7 +14,7 @@
     "tests/lifecycle/scenarios/test_same_repo_path_commit.py::test_files_come_from_the_plugin_commit_when_the_branch_moves",
     "tests/lifecycle/scenarios/test_same_repo_path_commit.py::test_lock_written_without_file_commits_heals_on_install",
     "tests/lifecycle/scenarios/test_same_repo_path_commit.py::test_two_plugins_sharing_a_file_at_different_commits_install",
-    "tests/lifecycle/scenarios/test_same_repo_path_commit.py::test_a_file_with_no_known_commit_still_warns",
+    "tests/lifecycle/scenarios/test_same_repo_path_commit.py::test_a_file_with_no_known_commit_locks_through_ls_remote",
     "tests/unit/deps/test_same_repo_pin.py::test_the_commit_the_parent_was_fetched_at_wins",
     "tests/unit/deps/test_same_repo_pin.py::test_a_self_listed_file_is_fetched_at_the_plugin_commit",
     "tests/unit/deps/test_same_repo_pin.py::test_a_cached_semver_parent_resolves_at_its_lock_row_commit",

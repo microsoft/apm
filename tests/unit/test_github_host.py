@@ -332,6 +332,22 @@ def test_build_ado_ssh_url_server():
     assert url == "git@ssh.dev.azure.com:v3/myorg/myproject/myrepo"
 
 
+def test_build_ado_api_url_types_a_full_commit_as_a_commit_version():
+    """A full commit is requested as a commit, never as a branch of that name (#5583)."""
+    from urllib.parse import parse_qs, urlsplit
+
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    commit_query = parse_qs(
+        urlsplit(github_host.build_ado_api_url("o", "p", "r", "a.md", ref=sha)).query
+    )
+    assert commit_query["versionDescriptor.version"] == [sha]
+    assert commit_query["versionDescriptor.versionType"] == ["commit"]
+    branch_query = parse_qs(
+        urlsplit(github_host.build_ado_api_url("o", "p", "r", "a.md", ref="main")).query
+    )
+    assert "versionDescriptor.versionType" not in branch_query
+
+
 def test_build_ado_api_url():
     """Test Azure DevOps API URL construction."""
     url = github_host.build_ado_api_url(

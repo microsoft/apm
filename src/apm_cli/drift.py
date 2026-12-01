@@ -57,7 +57,7 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.core.host_providers import effective_host_provider_identity
 from apm_cli.core.remediation import FROZEN_MARKETPLACE_UNLOCKED, MARKETPLACE_CATALOG_REPINNED
 from apm_cli.install.phases._skip_logic import _should_use_locked_ref
-from apm_cli.utils.github_host import default_host
+from apm_cli.utils.github_host import InvalidGitHubHostError, default_host
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockedDependency, LockFile
@@ -529,6 +529,8 @@ def detect_ref_change(
                 _optional_string_attr(selected_locked, "host") or default_host(),
                 host_type=_optional_string_attr(selected_locked, "host_type"),
             )
+        except InvalidGitHubHostError:
+            raise
         except (ValueError, RuntimeError):
             # An unclassifiable lock cannot safely authorize replay.
             return True
