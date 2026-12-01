@@ -9,8 +9,8 @@ callback, and the uninstall MCP plan (``commands/uninstall/mcp_plan.py::
 stale_mcp_plan``) asks it too, then derives the surviving servers with the same
 admission, never an admit-all admission. That plan is the ONE post-removal MCP
 derivation (#5602 review): uninstall cleanup and the pre-write preflight
-(``recorded_targets.refused_uninstall_mcp_configs`` through
-``uninstall_mcp_plan``) both read it and never derive the set themselves. Uninstall also
+(``recorded_targets._cleaned_mcp_runtimes`` through ``uninstall_mcp_plan``, for
+the link and readability legs) both read it and never derive the set themselves. Uninstall also
 asks it which survivors' hooks are retired (``locked_hooks_retired``, install's
 executables verdict) and redeploys those survivors in full.
 
@@ -55,7 +55,9 @@ _REQUIRED = (
     (_MCP_PLAN, "stale_mcp_plan", "CurrentMcpConfigView.derive"),
     (_MCP_PLAN, "uninstall_mcp_plan", "stale_mcp_plan"),
     (_UNINSTALL, "_cleanup_stale_mcp", "stale_mcp_plan"),
-    (_PREFLIGHT, "refused_uninstall_mcp_configs", "uninstall_mcp_plan"),
+    (_PREFLIGHT, "_cleaned_mcp_runtimes", "uninstall_mcp_plan"),
+    (_PREFLIGHT, "refused_uninstall_mcp_configs", "_cleaned_mcp_runtimes"),
+    (_PREFLIGHT, "unreadable_uninstall_mcp_configs", "_cleaned_mcp_runtimes"),
     (_UNINSTALL, "gate_retired_hook_survivors", "gate_retirements"),
     (_UNINSTALL, "gate_retired_hook_survivors", "retired_kinds_warnings"),
     (_UNINSTALL_CLI, "uninstall", "gate_retired_hook_survivors"),
@@ -66,9 +68,15 @@ _FORBIDDEN = (
     (_UNINSTALL, "_cleanup_stale_mcp", "McpAdmission.admit_all"),
     (_UNINSTALL, "_cleanup_stale_mcp", "CurrentMcpConfigView.derive"),
     (_UNINSTALL, "_cleanup_stale_mcp", "gate_retirements"),
-    (_PREFLIGHT, "refused_uninstall_mcp_configs", "CurrentMcpConfigView.derive"),
-    (_PREFLIGHT, "refused_uninstall_mcp_configs", "get_mcp_dependencies"),
-    (_PREFLIGHT, "refused_uninstall_mcp_configs", "get_server_names"),
+    *(
+        (_PREFLIGHT, function, banned)
+        for function in (
+            "_cleaned_mcp_runtimes",
+            "refused_uninstall_mcp_configs",
+            "unreadable_uninstall_mcp_configs",
+        )
+        for banned in ("CurrentMcpConfigView.derive", "get_mcp_dependencies", "get_server_names")
+    ),
 )
 # A kind-retirement warning worded outside the kinds owner (#4816).
 _HARD_CODED_KIND_WARNING = "are no longer allowed"

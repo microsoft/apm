@@ -2902,7 +2902,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         path="src/apm_cli/commands/uninstall/recorded_targets.py",
         old=(
             "        plan = uninstall_mcp_plan(\n"
-            "            deploy_root, manifest_path, lockfile, removed_keys, user_scope=False\n"
+            "            deploy_root, manifest_path, lockfile, removed_keys, user_scope=user_scope\n"
             "        )\n"
             "        stale = plan.stale if plan is not None else frozenset()\n"
         ),

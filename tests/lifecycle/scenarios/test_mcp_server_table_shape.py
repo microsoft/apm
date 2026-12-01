@@ -139,3 +139,36 @@ def test_a_list_table_claude_config_is_named_on_install_and_uninstall(lifecycle_
     if removed.returncode != 0:
         assert _out(removed).count(".mcp.json") >= 1, _out(removed)
         assert _out(removed).count(_STOPPED) == 1, _out(removed)
+
+
+def test_a_list_table_holding_a_survivors_server_does_not_block_uninstall(lifecycle_world) -> None:
+    """The readability leg follows the single plan's stale set (#5602 stale_mcp_plan):
+    a server a surviving package still declares is not stale, so its unreadable
+    config is not this uninstall's to judge -- uninstall succeeds, the bytes stay."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    factory = LocalPackageFactory(world.root / "owned")
+    first = factory.create("o-mcp", version="1.0.0", mcp_dependencies=[_DECLARATION])
+    second = factory.create("o-mcp-twin", version="1.0.0", mcp_dependencies=[_DECLARATION])
+    for args in (
+        ["install", str(first.root), "--target", "copilot"],
+        ["install", str(second.root), "--target", "copilot"],
+        ["approve", str(first.root)],
+        ["approve", str(second.root)],
+        ["install", "--target", "copilot"],
+    ):
+        step = driver.run(world, args, scope="user")
+        assert step.returncode == 0, _out(step)
+    (evidence,) = world.apm_home.glob("deployment-receipts/mcp/*.json")
+    (config,) = {Path(w["config"]) for w in json.loads(evidence.read_text("utf-8"))["writes"]}
+    data = json.loads(config.read_text("utf-8"))
+    data["mcpServers"] = [[_SERVER, data["mcpServers"][_SERVER]]]
+    config.write_text(json.dumps(data, indent=2) + "\n", "utf-8")
+    before = config.read_bytes()
+
+    result = driver.run(world, ["uninstall", str(first.root)], scope="user")
+
+    assert result.returncode == 0, _out(result)
+    assert _REFUSAL not in _out(result), _out(result)
+    assert _STOPPED not in _out(result), _out(result)
+    assert config.read_bytes() == before
