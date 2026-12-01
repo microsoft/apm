@@ -125,7 +125,21 @@ def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:
         for record in records
         if isinstance(record, dict) and isinstance(record.get("_apm_source"), str)
     }
-    retained = edited_records(hooks, sidecar, owners, kept_unproven_entries(hooks, sidecar, owners))
+    # A twin byte-identical to a proving record is a user's copy, not an edit (R163): it
+    # keeps no record, so a repeated record collapses instead of being retained.
+    proving_any = {
+        _content_key(r)
+        for rs in sidecar.values()
+        if isinstance(rs, list)
+        for r in rs
+        if isinstance(r, dict) and isinstance(r.get("_apm_source"), str) and _KEPT not in r
+    }
+    edits = [
+        (event, entry)
+        for event, entry in kept_unproven_entries(hooks, sidecar, owners)
+        if _content_key(entry) not in proving_any
+    ]
+    retained = edited_records(hooks, sidecar, owners, edits)
     candidates = kept_unproven_entries(hooks, sidecar, markers)
     # A candidate byte-identical to a proving record is a user's twin, not an edit (R163).
     proving = {

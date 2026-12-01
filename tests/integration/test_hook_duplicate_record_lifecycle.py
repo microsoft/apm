@@ -22,7 +22,7 @@ import pytest
 
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from tests.integration._install_audit_replay_kit import write
-from tests.integration.test_hook_unproven_entry_notice_lifecycle import _Scoped
+from tests.integration.test_hook_unproven_entry_notice_lifecycle import _USER_TARGETS, _Scoped
 
 pytestmark = [
     pytest.mark.integration,
@@ -171,3 +171,70 @@ def test_a_twin_no_record_covers_is_kept_and_named(tmp_path: Path, apm_binary_pa
 
     assert rerun.returncode == 0 and "Kept " not in _text(rerun), _text(rerun)
     assert cell.config.read_bytes() == settled
+
+
+_OTHER = [
+    *(
+        (target, "project", op)
+        for target in ("claude", "cursor", "gemini")
+        for op in ("prune", "uninstall")
+    ),
+    *(
+        (target, "user", "uninstall")
+        for target in ("claude", "cursor", "gemini")
+        if target in _USER_TARGETS
+    ),
+]
+
+
+def _foreign_copy(cell: _Scoped) -> None:
+    """Add a record identical to p's, carrying another package's marker (RT-HK other_pkg)."""
+    sidecar = json.loads(cell.sidecar.read_text(encoding="utf-8"))
+    for records in sidecar.values():
+        records += [{**r, "_apm_source": "other-pkg"} for r in records if "p.sh" in json.dumps(r)]
+    cell.sidecar.write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(("target", "scope", "op"), _OTHER)
+def test_another_packages_identical_record_never_proves_the_user_twin(
+    tmp_path: Path, apm_binary_path: Path, target: str, scope: str, op: str
+) -> None:
+    """R163: one content proves ONE entry; a second identical record, even another
+    package's, never authorises retiring the user's byte-identical twin."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
+    event, entry = _deployed(cell)
+    _foreign_copy(cell)
+    _add_twin(cell, event, entry)
+    assert _entries(cell).count((event, entry)) == 2
+
+    if op == "prune":
+        cell.manifest([])
+        result = cell.apm("prune")
+    else:
+        result = cell.apm("uninstall", cell.spec)
+
+    assert result.returncode == 0, _text(result)
+    left = [pair for pair in _entries(cell) if "p.sh" in pair[1]]
+    assert left == [(event, entry)], left  # exactly the user twin, byte-identical
+
+
+@pytest.mark.parametrize("target", ["claude", "cursor"])
+def test_a_repeated_record_collapses_beside_a_user_twin(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """A repeated record beside a user twin is not an edit's record: install writes it once."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, target, "project")
+    event, entry = _deployed(cell)
+    sidecar = json.loads(cell.sidecar.read_text(encoding="utf-8"))
+    cell.sidecar.write_text(
+        json.dumps({e: rs + rs for e, rs in sidecar.items()}, indent=2) + "\n", encoding="utf-8"
+    )
+    _add_twin(cell, event, entry)
+
+    result = cell.apm("install")
+
+    assert result.returncode == 0, _text(result)
+    assert _entries(cell).count((event, entry)) == 2, _entries(cell)  # APM's and the twin
+    assert (_records(cell), _records(cell, kept=True)) == (1, 0), cell.sidecar.read_text(
+        encoding="utf-8"
+    )
