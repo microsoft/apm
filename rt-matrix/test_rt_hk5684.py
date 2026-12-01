@@ -188,12 +188,13 @@ def test_HK84_twin_owned_by_declared_other(tmp_path, target, scope, order):
     tool = w.iso.root / "shared" / "tool.py"
     tool.parent.mkdir(parents=True)
     tool.write_text("print('shared')\n")
-    shared = f"python3 {tool}"
+    shared = "echo RTSHARED-HOOK"  # inline and identical in both packages (no path that could escape a root)
     a = _mkpkg(w.iso.root, "pkga", [shared, "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pkga.py"])
     b = _mkpkg(w.iso.root, "pkgb", [shared, "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pkgb.py"])
     w.manifest(deps=[str(a), str(b)])
     r0 = w.install()
     cfg = w.cfg(target)
+    tool = "RTSHARED-HOOK"
     n0 = _count(cfg, str(tool))
     if r0.rc != 0 or n0 < 1:
         evidence(f"5684/declared/{target}/{scope}/{order}", P, "gate", setup_rc=r0.rc, n0=n0, tail=r0.text[-400:])
