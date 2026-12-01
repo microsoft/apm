@@ -169,10 +169,40 @@ def _rt_send(self, request, **kwargs):
     if pl and p.path.endswith("/info/refs"):
         # The in-process anonymous listing probe (#5643 ListingProbe): answered with the configured status.
         import io as _rtio
-        body = b"001e# service=git-upload-pack\n0000" if int(pl["status"]) == 200 else b""
-        resp.status_code = int(pl["status"]); resp._content = body
+        body = b""
+        if int(pl["status"]) == 200:
+            # A real smart-HTTP v0 advertisement of the repository (refs included), as GitHub serves it.
+            _segs = [x for x in p.path.split("/") if x]
+            _key = "/".join(_segs[:2]).removesuffix(".git") if len(_segs) >= 2 else ""
+            _bare = cfg["bare"].get(_key)
+            if _bare:
+                _r = _rtsp.run([_rtos.environ["APM_TEST_REAL_GIT"], "upload-pack", "--stateless-rpc",
+                                "--advertise-refs", _bare], capture_output=True)
+                body = b"001e# service=git-upload-pack\n0000" + _r.stdout
+            else:
+                body = b"001e# service=git-upload-pack\n0000"
+
+        class _RtRaw(_rtio.BytesIO):
+            def read1(self, n=-1, decode_content=False):  # urllib3-style signature
+                return _rtio.BytesIO.read1(self, n)
+
+            def read(self, n=-1, decode_content=False, **_k):
+                return _rtio.BytesIO.read(self, n)
+
+            def stream(self, n=65536, decode_content=False):
+                while True:
+                    c = _rtio.BytesIO.read(self, n)
+                    if not c:
+                        return
+                    yield c
+
+            def release_conn(self):
+                pass
+
+        resp.status_code = int(pl["status"])
         resp.headers["Content-Type"] = "application/x-git-upload-pack-advertisement"
-        resp.raw = _rtio.BytesIO(body); resp._content_consumed = True
+        resp.headers["Content-Length"] = str(len(body))
+        resp.raw = _RtRaw(body)
         with open(_rtos.environ["APM_RT_HTTP_LOG"], "a", encoding="utf-8") as fh:
             fh.write(_rtjson.dumps({"ts": __import__("time").time(), "host": host, "port": p.port, "path": p.path,
                 "status": resp.status_code, "mode": "probe-listing", "auth": auth, "auth_kinds": _rtkinds}) + "\n")

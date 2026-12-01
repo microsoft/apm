@@ -58,7 +58,13 @@ def test_TO_transient_403_open_counts(tmp_path, tls_pair, form, variant, rest):
     anon = sum(n for k, n in git.items() if k.endswith("anon")) + sum(n for k, n in probes.items() if k.endswith("anon"))
     authed = sum(n for k, n in git.items() if k.endswith("auth")) + sum(n for k, n in probes.items() if k.endswith("auth"))
     rows = [r for r in res.rows() if r.get("repo_url")]
-    print("EVIDENCE " + json.dumps({"cell": f"TO-{form}-{variant}-rest{rest}", "exit": res.rc, "anon_requests": anon,
+    seq = [f"{m} {('info/refs#403' if pth.endswith('#403') else pth)} {'auth' if a else 'anon'}" for m, pth, a in res.git_auth_values]
+    probe_seq = [f"GET probe {e['host']}{e['path']} {e['status']} {'auth' if e.get('auth') else 'anon'}" for e in res.http
+                 if e.get("mode") == "probe-listing"]
+    info_refs_get = sum(1 for m, pth, a in res.git_auth_values if m == "GET" and "info/refs" in pth) + len(probe_seq)
+    print("EVIDENCE " + json.dumps({"cell": f"TO-{form}-{variant}-rest{rest}", "info_refs_gets": info_refs_get,
+                                    "probe_seq": probe_seq, "git_seq": [x for x in seq if "info/refs" in x or "upload-pack" in x],
+                                    "exit": res.rc, "anon_requests": anon,
                                     "authed_requests": authed, "git": dict(git), "probes": dict(probes),
                                     "rest": dict(rest_c), "cred_events": len(res.cred_events()),
                                     "rows": [bool(r.get("resolved_commit")) for r in rows],
@@ -66,3 +72,6 @@ def test_TO_transient_403_open_counts(tmp_path, tls_pair, form, variant, rest):
                                                if "[x]" in ln or "+-" in ln][:3]}))
     assert not res.leaked()
     assert not res.remote_null_rows(), "null lock row"
+    assert authed == 0, f"Authorization sent on the transient-403 path: {authed}"
+    if variant == "direct" and form == "package" and res.rc == 0:
+        assert info_refs_get <= 3, f"{info_refs_get} info/refs GETs per (origin, path) > 3: {probe_seq} {seq}"
