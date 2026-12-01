@@ -409,7 +409,8 @@ class AuthResolver:
             remote_url=remote_url,
             native_lookup=native,
         )
-        canonical = {**scope, "path": path, "remote_url": None if native else remote_url}
+        canonical = {k: v for k, v in scope.items() if k != "remote_url" or not native}
+        canonical["path"] = path
         return shared_handle(
             self._handles, self._lock, key, lambda: self.resolve(host, org, **canonical)
         )

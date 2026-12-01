@@ -354,6 +354,24 @@ def _diagnostic_reason(exc: BaseException) -> str:
     return text if len(text) <= 300 else f"{text[:297]}..."
 
 
+def _git_answer_is_challenge(exc: BaseException, host_kind: str) -> bool:
+    """Whether git's own answer to the listing was an auth challenge.
+
+    The listing wraps git's failure (with auth advice) in a RuntimeError, and
+    git's error may have been raised while an earlier commits-API refusal was
+    handled; classify git's answer alone, never the advice or that refusal.
+    """
+    import copy
+
+    answer = exc.__cause__ or exc
+    try:
+        answer = copy.copy(answer)
+        answer.__cause__ = answer.__context__ = None
+    except Exception:
+        return False
+    return classify_auth_outcome(host_kind=host_kind, error=answer).is_auth_failure
+
+
 def _inaccessible_remedy(dep_ref: DependencyReference, exc: BaseException) -> str | None:
     """One "not found or not accessible" reason when the listing could not see the
     repository (AUTH D1 2(d)): anonymously a missing and a private repository look
@@ -364,9 +382,8 @@ def _inaccessible_remedy(dep_ref: DependencyReference, exc: BaseException) -> st
 
     host = dep_ref.host or default_host()
     provider = classify_host_provider(host, host_type=dep_ref.host_type)
-    if (
-        not isinstance(exc, RepositoryNotFoundError)
-        and not classify_auth_outcome(host_kind=provider.kind, error=exc).is_auth_failure
+    if not isinstance(exc, RepositoryNotFoundError) and not _git_answer_is_challenge(
+        exc, provider.kind
     ):
         return None
     names = [*GitHubTokenManager.TOKEN_PRECEDENCE.get(provider.credential_purpose, ())]

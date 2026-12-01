@@ -1538,7 +1538,7 @@ class TestDownloaderCredentialFallback:
             ) as mock_cred,
         ):
             # Return None for default host, enterprise token for custom host
-            mock_cred.side_effect = lambda host, port=None: (
+            mock_cred.side_effect = lambda host, port=None, **_scope: (
                 "enterprise-token" if host == "ghes.company.com" else None
             )
             downloader = GitHubPackageDownloader()

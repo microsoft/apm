@@ -1158,7 +1158,8 @@ class DownloadDelegate:
                 token = escalate()
                 if token:
                     headers = AuthResolver.gitlab_rest_headers(token)
-                    gitlab_get = partial(self._host._resilient_get, allow_netrc=False)
+                    # The same token-scoped session rule as the first read (no netrc).
+                    gitlab_get = partial(self._host._resilient_get, allow_netrc=not token)
                     response = gitlab_get(api_url, headers=headers, timeout=30)
             response.raise_for_status()
             if verbose_callback:
