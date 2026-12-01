@@ -545,7 +545,7 @@ def test_codex_mcp_servers_scalar_is_refused_by_name(tmp_path: Path, apm_binary_
     assert config.read_text(encoding="utf-8") == content
 
 
-@pytest.mark.parametrize("command", ["install", "compile"])
+@pytest.mark.parametrize("command", ["install", "compile", "update --verbose"])
 def test_dropped_target_cleanup_refuses_an_unparseable_hook_config(
     tmp_path: Path, apm_binary_path: Path, command: str
 ) -> None:
@@ -561,7 +561,7 @@ def test_dropped_target_cleanup_refuses_an_unparseable_hook_config(
     (world.project / ".codex").mkdir()
     _hook_manifest(world, "codex", ["h"])
 
-    result = world.apm(command, expect=None)
+    result = world.apm(*command.split(), expect=None)
 
     _assert_kept_by_name(result, ".claude/settings.json", f"line {broken.count(chr(10))} column 1")
     assert settings.read_text(encoding="utf-8") == broken
