@@ -654,7 +654,11 @@ def test_uninstall_bundle_removes_its_hooks_and_claims(
     removed = world.apm(consumer, "uninstall", str(bundle))
     text = output(removed)
     assert "Removed hooks from local bundle 'hookpkg'" in text, text
-    assert "Kept 1 other file(s) from local bundles" in text, text
+    # R132a: exit 0; the bundle's other files are context with a docs pointer, not a kept item.
+    other = "1 other file(s) from local bundles stay installed"
+    assert text.count(other) == 1, text
+    assert "reference/cli/uninstall/#local-bundles" in text, text
+    assert "Kept 1 other file(s)" not in text, text
     assert "cannot remove local-bundle content" not in text, text
     assert removed.stdout.isascii() and removed.stderr.isascii()
     after = tree_bytes(consumer)
@@ -2169,3 +2173,35 @@ def test_uninstall_bundle_refuses_an_edited_hook_before_any_change(
     assert "Removed hooks from local bundle 'hookpkg'" in text, text
     assert _bundle_hook_claims(world, consumer) == []
     assert _hook_entries(consumer) == {}
+
+
+def test_reinstalling_a_bundle_rewrites_no_hook_config_or_receipt(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I2 (G1 ax-7fdd852105, ax-b2b763c0ed): the same bundle install twice changes no bytes.
+
+    Retiring the bundle's entries under its current key, then merging them back,
+    rewrote .claude/settings.json twice, so its config-file receipt in APM_HOME
+    changed on every rerun. Entries under the current key are merged in place.
+    """
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    producer, bundle, key = _packed_bundle(world, tmp_path)
+    consumer = _approved_consumer(world, "rerun-consumer", key)
+    world.apm(consumer, "install", str(bundle))
+    receipts = world.isolated.config_root / "deployment-receipts"
+    project, recorded = tree_bytes(consumer), tree_bytes(receipts)
+    assert any("config-files" in path for path in recorded), sorted(recorded)
+
+    world.apm(consumer, "install", str(bundle))
+
+    assert tree_bytes(consumer) == project
+    assert tree_bytes(receipts) == recorded
+
+    # The skip is narrow: an entry under an earlier key is still retired on reinstall.
+    updated, new_key = _repack(world, producer, tmp_path, "1.0.1", "#!/bin/sh\necho v2\n")
+    _allow(consumer, key, new_key)
+    world.apm(consumer, "install", str(updated))
+    sidecar = (consumer / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
+    assert key not in sidecar and new_key in sidecar, sidecar
+    assert _hook_entries(consumer) == {"PreToolUse": ["Bash"]}
+    assert _run_hook(world, consumer, "Bash") == "v2\n"

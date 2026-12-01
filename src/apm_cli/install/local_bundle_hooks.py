@@ -155,16 +155,18 @@ def integrate_local_bundle_hooks(
             package_info.install_path, tuple(target.name for target in hook_targets)
         ).require_deployable(package_info, _HOOK_EVENT_MAP)
         # Entries recorded under an earlier key are replaced, never kept beside.
+        from ..integration.hook_ownership import local_bundle_hook_source_marker
         from .local_bundle_hook_trust import retire_merged_bundle_entries
 
         keep = _refused_claude_events(integrator, package_info, hook_targets)
+        current = local_bundle_hook_source_marker(slug, approval_key)
         refused_all = _antigravity_refused_all(integrator, package_info, hook_targets)
         if refused_all:
             # Nothing would deploy: name each refusal and leave the earlier version to the
             # drop path below, which retires it or, for a kept edited script, holds it.
             _warn_antigravity_refusals(integrator, package_info, project_root)
         else:
-            retire_merged_bundle_entries(project_root, targets, slug, keep=keep)
+            retire_merged_bundle_entries(project_root, targets, slug, current, keep=keep)
         registered = 0
         for outcome in (
             ()
@@ -325,12 +327,14 @@ def _preview_hook_claims(
         except ValueError:
             return  # the real install refuses the same bytes
         package_info.local_bundle_approval = approval_key
+        from ..integration.hook_ownership import local_bundle_hook_source_marker
         from .local_bundle_hook_trust import retire_merged_bundle_entries
 
         integrator = HookIntegrator()
         scripts: set[str] = set()
         with replay_render():  # a preview records no receipts
-            retire_merged_bundle_entries(scratch, hook_targets, slug)  # as the real run does
+            current = local_bundle_hook_source_marker(slug, approval_key)
+            retire_merged_bundle_entries(scratch, hook_targets, slug, current)  # as the real run
             outcomes = list(
                 _integrate_hook_targets(
                     integrator,

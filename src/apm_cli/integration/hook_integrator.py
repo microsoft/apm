@@ -71,6 +71,7 @@ from apm_cli.integration.hook_native_formats import (
     validate_copilot_payload,
 )
 from apm_cli.integration.hook_ownership import (
+    EarlierBundleMarkers,
     LocalBundleMarkers,
     canonical_hook_order,
     clean_source_entries,
@@ -87,9 +88,7 @@ from apm_cli.integration.hook_ownership import (
     read_merged_hook_config,
     remove_emptied_hook_file,
     remove_hook_sidecar,
-    reserved_container_snapshot,
     retire_unshipped_hooks,
-    settle_reserved_container,
     sidecar_records_nothing,
     target_user_scope,
     write_hook_sidecar,
@@ -101,6 +100,10 @@ from apm_cli.integration.hook_ownership import (
     reinject_apm_source_from_sidecar as _reinject_apm_source_from_sidecar,
 )
 from apm_cli.integration.hook_ownership import require_hook_event_lists as _hook_lists
+from apm_cli.integration.hook_reserved_container import (
+    reserved_container_snapshot,
+    settle_reserved_container,
+)
 from apm_cli.integration.hook_shared_scope import (
     NO_SHARED_OWNER,
     SharedScopeOwner,
@@ -1723,9 +1726,14 @@ class HookIntegrator(BaseIntegrator):
         markers = frozenset({source_marker, *legacy_source_markers})
         return self._retire_source_markers(project_root, excluded_targets, markers, dry_run)
 
-    def retire_local_bundle_hooks(self, bundle_id: str, project_root: Path, targets, keep=()):
-        """Remove one local bundle's merged hooks, except Claude events in *keep* (#3700)."""
+    def retire_local_bundle_hooks(
+        self, bundle_id: str, project_root: Path, targets, current: str | None = None, keep=()
+    ):
+        """Remove one local bundle's merged hooks (#3700); entries under *current* stay, and
+        so do entries under a Claude event in *keep* (#5584)."""
         markers = LocalBundleMarkers(bundle_id)
+        if current is not None:
+            markers = EarlierBundleMarkers(bundle_id, current)
         return self._retire_source_markers(project_root, targets, markers, keep_events=keep)
 
     def _retire_source_markers(

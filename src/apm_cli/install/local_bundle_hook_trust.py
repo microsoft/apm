@@ -450,17 +450,23 @@ def retire_unadmitted_bundle_hooks(
 
 
 def retire_merged_bundle_entries(
-    project_root: Path, targets: Any, slug: str, keep: Collection[str] = ()
+    project_root: Path,
+    targets: Any,
+    slug: str,
+    current: str | None = None,
+    keep: Collection[str] = (),
 ) -> list[str]:
-    """Drop one bundle's merged hook entries, except refused Claude events in *keep*.
+    """Drop one bundle's merged hook entries but *current*'s and refused Claude events in *keep*.
 
     Return the configs that could not be rewritten.
     """
     from apm_cli.integration.hook_integrator import HookIntegrator
 
     hook_targets = [target for target in targets if target.supports("hooks")]
-    stats = HookIntegrator().retire_local_bundle_hooks(slug, project_root, hook_targets, keep)
-    return list(stats["failed_paths"])
+    out = HookIntegrator().retire_local_bundle_hooks(
+        slug, project_root, hook_targets, current, keep
+    )
+    return list(out["failed_paths"])
 
 
 class BundleHookRetirementIncomplete(RuntimeError):

@@ -499,7 +499,7 @@ def test_only_antigravity_snapshots_the_merged_config(
     tmp_path: Path, target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """REQ5 (R82): the pre-merge config copy runs for Antigravity only; output is unchanged."""
-    from apm_cli.integration import hook_ownership
+    from apm_cli.integration import hook_reserved_container as reserved
 
     def install(project: Path) -> dict[str, bytes]:
         package_info = _package(project.parent / "src", {"hooks.json": _command_hook("echo ok")})
@@ -510,13 +510,13 @@ def test_only_antigravity_snapshots_the_merged_config(
         }
 
     copies: list[object] = []
-    real = hook_ownership.copy.deepcopy
+    real = reserved.copy.deepcopy
 
     def spy(value, *args, **kwargs):
         copies.append(value)
         return real(value, *args, **kwargs)
 
-    monkeypatch.setattr(hook_ownership, "copy", SimpleNamespace(deepcopy=spy))
+    monkeypatch.setattr(reserved, "copy", SimpleNamespace(deepcopy=spy))
     gated = install(tmp_path / "gated" / "project")
     assert len(copies) == (1 if target == "antigravity" else 0)
     config = Path(KNOWN_TARGETS[target].root_dir, native_hook_config(target).config_filename)
@@ -528,7 +528,7 @@ def test_only_antigravity_snapshots_the_merged_config(
     copies.clear()
 
     def forced(_target, config):
-        return hook_ownership.copy.deepcopy(config)
+        return reserved.copy.deepcopy(config)
 
     monkeypatch.setattr("apm_cli.integration.hook_integrator.reserved_container_snapshot", forced)
     assert install(tmp_path / "forced" / "project") == gated
