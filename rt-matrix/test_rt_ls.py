@@ -1,9 +1,4 @@
-"""QL 13:4x (d3e73594 dirfd-batching perf PR): link-swap-on-delete cells. A deployed directory (or a nested child)
-becomes a link -- before the command (static) or at the first delete inside the command (race: an in-process
-injector swaps it between verify and unlink) -- then `apm uninstall` runs, at project and -g.
-Oracle: user bytes outside the deploy root (sentinel + sibling) are byte-identical; the link target never gains
-files; a dangling target is never created; a refusal names the link once; and versus the 100d05d0 baseline
-(local only, R-REG-199: ls_baseline.json) the rc matches and the head deletes no outside file the base kept."""
+"""rt ls matrix: uninstall delete-path cells (ls01..ls32). Details live in the private RT notes."""
 
 from __future__ import annotations
 
@@ -153,10 +148,12 @@ CELLS = [
 ]
 
 
-@pytest.mark.parametrize("artifact", ["skill", "hook"])
-@pytest.mark.parametrize("scope", ["project", "global"])
-@pytest.mark.parametrize(("cid", "which", "kind", "when"), CELLS, ids=[c[0] for c in CELLS])
-def test_LS_link_swap_on_delete(tmp_path, artifact, scope, cid, which, kind, when):
+_GRID = [(c, s, a) for c in CELLS for s in ("project", "global") for a in ("skill", "hook")]
+
+
+@pytest.mark.parametrize("case", _GRID, ids=[f"ls{i + 1:02d}" for i in range(len(_GRID))])
+def test_ls(tmp_path, case):
+    (cid, which, kind, when), scope, artifact = case
     w = _World(tmp_path, scope, artifact)
     d = w.parent if which == "parent" else w.nested
     if kind == "outside":
@@ -183,8 +180,9 @@ def test_LS_link_swap_on_delete(tmp_path, artifact, scope, cid, which, kind, whe
     link_s = str(d)
     named = sum(1 for ln in text.splitlines() if ln.lstrip().startswith(("[!]", "[x]")) and
                 (link_s in ln or os.path.relpath(link_s, w.base).replace(os.sep, "/") in ln.replace("\\", "/")))
-    key = f"{cid}-{scope}-{artifact}-{'win' if WIN else 'posix'}"
-    obs = {"cell": key, "exit": cp.returncode, "swaps": swaps[:2], "deleted_outside": deleted,
+    bkey = f"{cid}-{scope}-{artifact}-{'win' if WIN else 'posix'}"
+    key = f"ls{_GRID.index(case) + 1:02d}" if REDACT else bkey
+    obs = {"cell": bkey, "exit": cp.returncode, "swaps": swaps[:2], "deleted_outside": deleted,
            "added_outside": added, "changed_outside": changed, "named": named,
            "lines": [ln.strip()[:220] for ln in text.splitlines() if ln.lstrip().startswith(("[x]", "[!]"))][:3]}
     print("EVIDENCE " + json.dumps({"cell": key, "exit": cp.returncode, "swapped": bool(swaps)} if REDACT else obs))
@@ -193,21 +191,23 @@ def test_LS_link_swap_on_delete(tmp_path, artifact, scope, cid, which, kind, whe
             f.write(json.dumps(obs) + "\n")
     assert "Traceback" not in text, out(cp)
     if when == "race" and not swaps:
-        pytest.skip("LIMITATION: no delete under the swapped dir reached the injector: " + out(cp)[-300:])
+        pytest.skip(f"LIMITATION {key}: injector not reached")
     # Absolute oracle: the user's own bytes and the link target's extra files.
     assert "user.txt" not in deleted and "user.txt" not in changed, f"{key}: a user file at the link target changed"
     if kind != "owntree":
         assert _digest(w.outside).get("sibling.txt") == before_sib.get("sibling.txt"), obs
-    assert not added, f"files appeared at the link target: {added}"
+    assert not added, f"{key}: link target gained files"
+    if when == "race" and not WIN and not RECORD and os.environ.get("RT_LS_TIGHT"):
+        assert not deleted, f"{key}: a delete landed outside the deploy root"
     if kind == "dangling":
-        assert not (w.outside / "missing").exists(), "the dangling link's target was created"
+        assert not (w.outside / "missing").exists(), f"{key}: target created"
     if cp.returncode != 0:
         assert named >= 1 or any("link" in ln.lower() for ln in obs["lines"]), "a refusal that names nothing"
     # Parity versus the 100d05d0 baseline (recorded locally, never on public CI).
-    base = json.loads(BASELINE.read_text()).get(key) if BASELINE and BASELINE.exists() else None
+    base = json.loads(BASELINE.read_text()).get(bkey) if BASELINE and BASELINE.exists() else None
     if base is None:
         return
-    assert cp.returncode == base["exit"], f"rc {cp.returncode} != base {base['exit']}: {obs}"
+    assert cp.returncode == base["exit"], f"{key}: rc {cp.returncode} != base {base['exit']}"
     extra = sorted(set(deleted) - set(base["deleted_outside"]))
-    assert not extra, f"the head deleted outside files the base kept: {extra}"
+    assert not extra, f"{key}: deletes beyond base {extra}"
     assert named == 1 or named == base["named"], f"the link was named {named} times (base {base['named']})"

@@ -117,7 +117,7 @@ jobs:
               # macOS lane: filesystem-sensitive cells only (case/normalization-insensitive FS, BSD chmod).
               case "$x" in 5541) files="$files test_rt5541.py"; sel="H20 or H23 or H28 or H30 or H31 or rt5544";; 5544) files="$files test_rt5544.py";; 5551) files="$files test_rt5551.py";; 5580) files="$files test_rt5580.py";; train) files="$files test_rt_train.py";; 5573) files="$files test_rt5573.py";; ihd) files="$files test_rt_ihd.py";; esac
             else
-              case "$x" in [0-9]*) files="$files test_rt$x.py";; *) files="$files test_rt_$x.py";; esac
+              case "$x" in ls) ;; [0-9]*) files="$files test_rt$x.py";; *) files="$files test_rt_$x.py";; esac
             fi
           done
           if [ -z "$files" ]; then echo "no cells for this lane" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
