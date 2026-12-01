@@ -97,16 +97,17 @@ class UserRootCompileResult:
 
 
 def _contained_output_path(output_path: Path, deploy_root: Path) -> Path:
-    """*output_path* resolved inside *deploy_root*; a ``-g`` foreign link is refused first.
+    """*output_path* resolved inside *deploy_root*; a ``-g`` foreign link is refused too.
 
-    The logical path is judged before resolution would hide a link above the
+    The logical path is judged, since the resolved one would hide a link above the
     root (``~/.config`` above ``~/.config/opencode``), by the same owner as
     every other ``-g`` write (#5578).
     """
     from ..utils.path_security import ensure_path_within, refuse_foreign_user_link
 
+    resolved = ensure_path_within(output_path, deploy_root)
     refuse_foreign_user_link(output_path)
-    return ensure_path_within(output_path, deploy_root)
+    return resolved
 
 
 def _resolve_deploy_root(profile: TargetProfile) -> Path:

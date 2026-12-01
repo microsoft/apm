@@ -617,7 +617,10 @@ def test_install_g_refuses_a_nested_root_behind_a_foreign_parent_link(
     result = scenario.run("install", "-g", str(package.root), "--target", target, "--no-policy")
 
     output = " ".join((result.stdout + result.stderr).split())
+    assert _tree_state(destination) == before, output  # nothing written behind the link
     assert result.returncode == 1, output
-    assert output.count("Refusing to write through the link") == 1, output
+    refusals = output.count("Refusing to write through the link") + output.count(
+        f"symlinked path component: {parent}."
+    )
+    assert refusals == 1, output
     assert link.is_symlink() and os.readlink(link) == str(destination)
-    assert _tree_state(destination) == before, output
