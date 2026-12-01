@@ -1025,6 +1025,22 @@ def _audit_state(shared: SharedWorld) -> tuple:
     )
 
 
+def _assert_frozen_agrees(shared: SharedWorld, audits: dict) -> None:
+    """I3: per scope, install --frozen exits 0 iff audit --ci did on the same state.
+
+    Run after the audits (frozen may write); the other scope first, so an edited
+    scope's repair cannot change what the other scope's frozen install sees.
+    """
+    for user in sorted(audits, key=lambda scope: audits[scope].returncode):
+        args = ("install", "--frozen", "-g") if user else ("install", "--frozen")
+        frozen = shared.apm(*args, expect=None)
+        assert (frozen.returncode == 0) == (audits[user].returncode == 0), (
+            f"{' '.join(args)} -> {frozen.returncode}, audit -> {audits[user].returncode}\n"
+            + frozen.stdout
+            + frozen.stderr
+        )
+
+
 def _edit_entries(shared: SharedWorld, needle: str) -> None:
     """Hand-edit the shared config's entries that mention *needle*, as a user would."""
     config = json.loads(shared.config.read_text(encoding="utf-8"))
@@ -1072,6 +1088,7 @@ def test_an_edit_to_one_scopes_entry_fails_only_that_scopes_audit(
     other = shared.apm(*_AUDITS[not user], expect=None)
 
     assert _audit_state(shared) == before, "audit wrote to the shared config or a scope's files"
+    _assert_frozen_agrees(shared, {user: own, not user: other})
 
     assert own.returncode == 1, own.stdout + own.stderr
     assert "settings.json" in own.stdout + own.stderr
@@ -1115,8 +1132,31 @@ def test_an_edit_to_an_entry_both_scopes_claim_fails_both_audits(
     _edit_entries(shared, "pkgc-inline")
     before = _audit_state(shared)
 
-    for user in (False, True):
-        result = shared.apm(*_AUDITS[user], expect=None)
+    audits = {user: shared.apm(*_AUDITS[user], expect=None) for user in (False, True)}
+    for result in audits.values():
         assert result.returncode == 1, result.stdout + result.stderr
         assert "settings.json" in result.stdout + result.stderr
+    assert _audit_state(shared) == before, "audit wrote to the shared config or a scope's files"
+    _assert_frozen_agrees(shared, audits)
+
+
+@pytest.mark.parametrize("duplicated", ["project", "user"])
+def test_a_duplicated_owned_entry_fails_its_scopes_audit(
+    tmp_path: Path, apm_binary_path: Path, duplicated: str
+) -> None:
+    """A hand-duplicated copy of one scope's own entry is reported, as in v0.39.2 (gate 6)."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.install("project-first")
+    user = duplicated == "user"
+    needle = "pkgb.sh" if user else "pkga.sh"
+    config = json.loads(shared.config.read_text(encoding="utf-8"))
+    rows = config["hooks"]["PreToolUse"]
+    rows.extend([dict(entry) for entry in rows if needle in json.dumps(entry)])
+    shared.config.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    before = _audit_state(shared)
+
+    result = shared.apm(*_AUDITS[user], expect=None)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "settings.json" in result.stdout + result.stderr
     assert _audit_state(shared) == before, "audit wrote to the shared config or a scope's files"

@@ -445,8 +445,8 @@ def own_scope_hook_projection(projection: bytes, targets, rel: str, config_path:
     share; the other scope's entries are judged by the same owner uninstall
     and prune keep them by (:meth:`SharedScopeOwner.keeps`), so each scope's
     audit judges only its own entries. An entry both scopes claim (one package,
-    one scope-neutral rendering) stays in both audits, so an edit fails both;
-    identical copies of it compare as one.
+    one scope-neutral rendering) stays in both audits, so an edit fails both.
+    Nothing is deduplicated: a duplicated owned entry still compares as two.
     """
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
     from apm_cli.integration.hook_ownership import target_user_scope
@@ -473,8 +473,8 @@ def own_scope_hook_projection(projection: bytes, targets, rel: str, config_path:
             kept[event] = rows  # a sidecar's non-list value compares as written
             continue
         for entry in rows:
-            if not _other_scope_only(owner, entry) and entry not in kept.setdefault(event, []):
-                kept[event].append(entry)
+            if not _other_scope_only(owner, entry):
+                kept.setdefault(event, []).append(entry)
     return json.dumps(
         {event: rows for event, rows in kept.items() if rows}, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")
