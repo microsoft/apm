@@ -219,7 +219,8 @@ only when its expected native rule matches the install renderer's output.
 Missing, unrelated, changed, or unsafe rules leave that instruction in the
 compiled fallback. This uses the user rules directory, including an absolute
 `CLAUDE_CONFIG_DIR` outside your home, not the current project's rules. Other
-targets retain their existing output.
+targets retain their existing output. A native rule reached through your own
+symlink counts as delivered, so it is not repeated in the CLAUDE.md fallback.
 
 For Copilot, `apm compile -g` writes no root file. Copilot reads user-scope
 instructions from `~/.copilot/instructions/`, which `apm install -g` already
