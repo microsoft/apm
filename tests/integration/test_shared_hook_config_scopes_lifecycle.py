@@ -464,8 +464,9 @@ def test_home_root_local_hook_survives_the_other_scopes_uninstall(
     assert shared.entries(marker) == entries, "exactly the project's entry is restored"
 
 
+@pytest.mark.parametrize("ownership", ["sidecar", "legacy-inline"])
 def test_upgrade_retires_the_user_scope_copy_of_a_home_root_local_hook(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, ownership: str
 ) -> None:
     """#5646 upgrade: v0.39.2 `-g` had replaced the HOME project's root-local entry with
     its own user-form copy and recorded the script in the user lock. The upgraded `-g`
@@ -486,6 +487,14 @@ def test_upgrade_retires_the_user_scope_copy_of_a_home_root_local_hook(
             encoding="utf-8",
         )
     assert "CLAUDE_PROJECT_DIR" not in json.dumps(shared.entries(marker)), shared.entries(marker)
+    if ownership == "legacy-inline":
+        # A config from before the sidecar: the marker sits on the entry itself.
+        config = json.loads(shared.config.read_text(encoding="utf-8"))
+        for row in config["hooks"]["PreToolUse"]:
+            if f"{marker}.sh" in json.dumps(row):
+                row["_apm_source"] = "_local/home"
+        shared.config.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+        shared.sidecar.unlink()
     user_lock = shared.user_dir / "apm.lock.yaml"
     data = load_yaml(user_lock)
     project_rows = load_yaml(shared.home / "apm.lock.yaml")["local_deployed_files"]
@@ -524,3 +533,36 @@ def test_home_project_audit_replays_its_hooks_only_root(
     audit = shared.world.apm("audit", "--ci", cwd=shared.home, expect=None)
 
     assert audit.returncode == 0, audit.stdout + audit.stderr
+
+
+@pytest.mark.parametrize("change", ["changed", "removed"])
+def test_same_named_manifests_never_pin_the_projects_stale_root_local_hook(
+    tmp_path: Path, apm_binary_path: Path, change: str
+) -> None:
+    """#5646: with the HOME project and user manifests both named "home", user scope
+    claims none of ~/.apm/ (install -g skips it), so a root-local inline hook the
+    project changes or removes is retired, never kept as -g's."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared._manifest(shared.user_dir, "home", shared.pkgb)
+    hooks_dir = shared.home / ".apm" / "hooks"
+
+    def root_hook(command: str) -> None:
+        entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+        write(hooks_dir / "home.json", json.dumps({"hooks": {"PreToolUse": [entry]}}))
+
+    def commands() -> str:
+        return shared.config.read_text(encoding="utf-8") if shared.config.exists() else ""
+
+    root_hook("echo home-v1")
+    shared.install("project-first")
+    assert commands().count("echo home-v1") == 1, commands()
+
+    if change == "changed":
+        root_hook("echo home-v2")
+    else:
+        (hooks_dir / "home.json").unlink()
+    result = shared.apm("install")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "echo home-v1" not in commands(), "the project's stale root-local hook was kept"
+    assert commands().count("echo home-v2") == (1 if change == "changed" else 0), commands()

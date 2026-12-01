@@ -149,11 +149,14 @@ def _root_local_markers(manifest_root: Path) -> set[str]:
 
 
 def _markers(lockfile, lock_root: Path) -> SharedScopeOwner:
+    from apm_cli.core.scope import InstallScope, home_project_owns_root_local, is_user_scope_root
     from apm_cli.integration.hook_ownership import dependency_hook_source_marker
 
     apm_modules = lock_root / "apm_modules"
-    # The scope's own root-local hooks are its entries too (#5595).
-    markers: set[str] = _root_local_markers(lock_root)
+    # The scope's own root-local hooks are its entries too (#5595), except at
+    # user scope when ~/.apm/ is a HOME project's: -g owns none of it (#5646).
+    user_skips = is_user_scope_root(lock_root) and home_project_owns_root_local(InstallScope.USER)
+    markers: set[str] = set() if user_skips else _root_local_markers(lock_root)
     # The synthesized root-local self-entry has no dependency marker; the
     # root-local markers above cover it (#5595).
     dependencies = lockfile.get_package_dependencies()
@@ -323,9 +326,12 @@ def _sidecar_names_local(project_root: Path, target) -> bool:
     config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
     if config is None:
         return False
-    sidecar = project_root / target.root_dir / config.config_filename
-    sidecar = sidecar.parent / _APM_HOOKS_SIDECAR
+    json_path = project_root / target.root_dir / config.config_filename
+    sidecar = json_path.parent / _APM_HOOKS_SIDECAR
+    if not os.path.lexists(sidecar):
+        # A config written before the sidecar carries its markers inline: let the owner read it.
+        return os.path.lexists(json_path)
     try:
-        return sidecar.is_file() and '"_local' in sidecar.read_text(encoding="utf-8")
+        return not sidecar.is_file() or '"_local' in sidecar.read_text(encoding="utf-8")
     except (OSError, UnicodeError):
         return True  # unreadable: let the owner refuse and name it
