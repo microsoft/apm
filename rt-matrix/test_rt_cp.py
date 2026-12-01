@@ -125,7 +125,8 @@ def test_CP1_retired_root_replacement_bound_descendant(tmp_path, named):
         seed_exit=seed.returncode, seed_has_replacement=has_repl, exit=res.returncode,
         lock_keys=sorted(map(str, keys)),
         rows=[{k: d.get(k) for k in ("repo_url", "virtual_path", "resolved_by", "depth")} for d in rows],
-        dangling=dangling, migrating="Migrating tool@mk" in _text(res), tail=_text(res).strip().splitlines()[-2:])
+        dangling=dangling, migrating="Migrating tool@mk" in _text(res), tail=_text(res).strip().splitlines()[-2:],
+        errors=[ln.strip()[:400] for ln in _text(res).splitlines() if ln.lstrip().startswith(("[x]", "+-", "Error"))][:6])
     if seed.returncode != 0 or not has_repl:
         pytest.skip("LIMITATION: could not seed a replacement-bound descendant: " + _text(seed)[-300:])
     assert not dangling, f"REAL: child row(s) left pointing at a removed parent: {dangling}"
@@ -276,3 +277,31 @@ def test_CP6_scalar_with_port(tmp_path, decl):
     if seed.returncode != 0:
         pytest.skip("LIMITATION: could not seed a ported root: " + _text(seed)[-300:])
     assert "found 0" not in out, "REAL: the ported scalar root aborted the update with 0 matching entries"
+
+
+@pytest.mark.parametrize("value", ["ssh://alice@git.example.invalid/acme/market#main",
+                                   "ssh://alice@git.example.invalid:2222/acme/market.git#main",
+                                   "git@git.example.invalid:acme/market.git"])
+def test_CP2u_writer_scalar_transport(value):
+    """Writer-level row (the SSH clone cannot be faked offline through the kit): what the migration writes for an
+    SSH scalar root, and the URL the next resolve would use."""
+    from apm_cli.marketplace.subdir_migration import SubdirMigration, rewrite_manifest_text
+    from apm_cli.models.dependency.reference import DependencyReference
+    text = f"name: p\nversion: 0.1.0\ndependencies:\n  apm:\n    - {value}\n"
+    old_key = DependencyReference.parse(value).get_unique_key()
+    try:
+        out = rewrite_manifest_text(text, [SubdirMigration(old_key, "packages/tool", "tool", "mk", None)])
+        err = None
+    except Exception as e:  # noqa: BLE001
+        out, err = text, repr(e)[:300]
+    doc = yaml.safe_load(out)
+    entry = doc["dependencies"]["apm"][0]
+    git = entry.get("git") if isinstance(entry, dict) else entry
+    nxt = DependencyReference.parse(git) if isinstance(entry, dict) else None
+    _ev(f"CP2u-{value.split('@')[0][:6]}", value=value, old_key=old_key, error=err, written=out.splitlines()[4:],
+        next_scheme=(str(git).split("://")[0] if "://" in str(git) else "scp"),
+        next_user_kept="alice@" in str(git) or str(git).startswith("git@"),
+        next_port=getattr(nxt, "port", None), next_ref=entry.get("ref") if isinstance(entry, dict) else None)
+    assert err is None, err
+    assert ("alice@" in str(git)) or str(git).startswith("git@"), f"REAL: user/transport dropped: {value} -> {git}"
+    assert not str(git).startswith("https://"), f"REAL: SSH scalar rewritten to HTTPS: {value} -> {git}"
