@@ -138,6 +138,7 @@ def test_ax_row(row: axes.AxRow, tmp_path: Path, net_worlds, lifecycle_entry_poi
     detail = f"{row.key}\ncommand: {' '.join(outcome.command)}\nexpected: {outcome.expected}"
     if outcome.status == "N/A":
         pytest.skip(f"N/A: {outcome.reason}")
+    assert outcome.exit_code is not None, f"the measured command never ran\n{detail}"
     assert outcome.asserted, f"no oracle asserted\n{detail}"
     assert outcome.status == "PASS", "\n".join([detail, *outcome.problems])
 

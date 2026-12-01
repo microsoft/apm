@@ -28,7 +28,8 @@ import json
 import os
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from itertools import product
 from pathlib import Path
 
 import yaml
@@ -141,7 +142,7 @@ class RowOutcome:
     reason: str | None = None
     seconds: float = 0.0
     command: tuple[str, ...] = ()
-    exit: int | None = None
+    exit_code: int | None = None
     expected: dict[str, object] = field(default_factory=dict)
 
     def record(self) -> dict[str, object]:
@@ -154,7 +155,7 @@ class RowOutcome:
             "reason": self.reason,
             "seconds": round(self.seconds, 3),
             "command": list(self.command),
-            "exit": self.exit,
+            "exit": self.exit_code,
             "expected": dict(self.expected),
         }
 
@@ -168,15 +169,38 @@ def run_apm(
     )
 
 
-def merge(expectations: Sequence[Expected]) -> Expected:
-    """The earliest failing phase wins; all success is success."""
+def _merge_plain(expectations: Sequence[Expected], *, keep_ruling: bool = False) -> Expected:
+    """The earliest failing phase wins; else a LAW cell; else success.
+
+    *keep_ruling* keeps a success branch that carries a ruling (an alternative
+    must cite one).
+    """
     failing = [e for e in expectations if e.fails_at is not None]
     if failing:
         return min(failing, key=lambda e: AX_PHASES.index(e.fails_at or ""))
-    return next(
-        (e for e in expectations if e.exit is None),
-        next((e for e in expectations if e.alt), Expected()),
-    )
+    success = next((e for e in expectations if e.ruling), Expected()) if keep_ruling else Expected()
+    return next((e for e in expectations if e.exit is None), success)
+
+
+def merge(expectations: Sequence[Expected]) -> Expected:
+    """The earliest failing phase wins; all success is success.
+
+    Alternatives compose across worlds: every combination of one branch per
+    world is merged on its own, so an alternative of one world never lifts
+    another world's unconditional failure.
+    """
+    if not any(e.alt for e in expectations):
+        return _merge_plain(expectations)
+    branches: list[Expected] = []
+    for combo in product(*((replace(e, alt=()), *e.alt) for e in expectations)):
+        branch = _merge_plain(combo, keep_ruling=True)
+        if branch not in branches:
+            branches.append(branch)
+    if len(branches) == 1:
+        return branches[0]
+    ruling = next(b.ruling for b in branches if b.ruling)
+    first, *rest = (b if b.ruling else replace(b, ruling=ruling) for b in branches)
+    return replace(first, alt=tuple(rest))
 
 
 def _record(expected: Expected) -> dict[str, object]:
@@ -370,7 +394,7 @@ def execute(
             if contribution.disarm:
                 contribution.disarm(ctx)
     after = _trees(ctx, roots)
-    outcome.exit = result.returncode
+    outcome.exit_code = result.returncode
 
     options = (expected, *expected.alt)
     candidates = [option for option in options if option.exit in (None, result.returncode)]

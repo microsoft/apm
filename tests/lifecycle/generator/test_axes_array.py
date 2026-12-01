@@ -93,6 +93,18 @@ def test_the_durable_tree_sees_a_fifo_removed_or_replaced(tmp_path: Path) -> Non
     assert durable_tree(tmp_path) != with_fifo
     fifo.write_bytes(b"")
     assert durable_tree(tmp_path) != with_fifo
+    fifo.write_bytes(b"special:fifo")
+    assert durable_tree(tmp_path) != with_fifo
+
+
+def test_an_alternative_never_lifts_another_worlds_failure() -> None:
+    early = Expected("resolve", 1, "refused", ruling="P-INV-I7", alt=(Expected(ruling="P-INV-I2"),))
+    late = Expected(
+        "integrate", 1, "refused", ruling="P-LAW-transaction.failed_command_preserves_state"
+    )
+    merged = merge([early, late])
+    outcomes = {(option.fails_at, option.exit) for option in (merged, *merged.alt)}
+    assert outcomes == {("resolve", 1), ("integrate", 1)}
 
 
 def test_a_narrowed_rerun_is_not_reported_as_a_lost_shard(tmp_path: Path) -> None:

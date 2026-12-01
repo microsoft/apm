@@ -43,10 +43,11 @@ def _special_kind(path: Path) -> bytes | None:
 
 
 def durable_tree(root: Path, *, exclude: Sequence[str] = (".git",)) -> dict[str, bytes]:
-    """Map every file under *root* to its bytes (a link to ``symlink:<target>``).
+    """Map every file under *root* to a tagged value: ``file:<bytes>``,
+    ``symlink:<target>`` or, for a FIFO, socket or device, ``special:<kind>``.
 
-    A special file (FIFO, socket, device) maps to ``special:<kind>``, so its
-    removal or replacement is a change too.
+    The tags keep the kinds apart, so replacing one kind with another is a
+    change even when a regular file holds another kind's encoding.
 
     *exclude* lists root-relative path prefixes that are not durable state (git
     metadata, module caches). Empty lifecycle lock files are never listed, so a
@@ -63,7 +64,7 @@ def durable_tree(root: Path, *, exclude: Sequence[str] = (".git",)) -> dict[str,
             tree[rel] = b"symlink:" + os.readlink(path).encode()
         elif path.is_file():
             if not is_lifecycle_lock(path):
-                tree[rel] = path.read_bytes()
+                tree[rel] = b"file:" + path.read_bytes()
         elif (kind := _special_kind(path)) is not None:
             tree[rel] = kind
     return tree
