@@ -158,10 +158,11 @@ def _refuse_unreadable_pruned_hooks(project_root: Path, targets, pruned_keys, lo
         project_root, targets, lock_hook_markers(lockfile, pruned_keys)
     )
     if unreadable:
+        step = PRUNE_HOOK_CONFIG_REFUSED.sentence()  # on each line: one line per item (R171c)
         stop_refused_uninstall(
             logger,
-            [f"Preserved managed hook path: {shown}" for shown in unreadable],
-            PRUNE_HOOK_CONFIG_REFUSED.sentence(),
+            [f"Preserved managed hook path: {shown}. {step}" for shown in unreadable],
+            None,
             command="Prune",
         )
 

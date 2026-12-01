@@ -307,8 +307,13 @@ def test_an_unreadable_hook_config_refuses_uninstall_before_any_change(
         text = " ".join((result.stdout + result.stderr).split())
         assert result.returncode == 1, _describe(result)
         assert "Traceback" not in text and text.count(rel) == 1, text
-        assert f"Preserved managed hook path: {rel}" in text, text
-        assert "Repair the hook config, or replace a linked one with a regular file" in text, text
+        # R171c / I9: one line per item, carrying its remedy.
+        assert text.count("Preserved managed hook path:") == 1, text
+        assert (
+            f"Preserved managed hook path: {rel}. Repair the hook config, or replace a linked "
+            "one with a regular file, then run"
+        ) in text, text
+        assert text.count("Repair the hook config") == 1, text
         assert "Uninstall refused before any change." in text, text
         assert _tree(consumer.root) == tree, _describe(result)  # apm_modules, apm.yml, lock
 
@@ -435,8 +440,12 @@ def test_prune_refuses_an_unreadable_hook_config_before_any_change(
             text = " ".join((refused.stdout + refused.stderr).split())
             assert refused.returncode == 1, _describe(refused)
             assert "Traceback" not in text and text.count(rel) == 1, text
-            assert f"Preserved managed hook path: {rel}" in text, text
-            assert "Repair the hook config, or replace a linked one with a regular file" in text
+            assert text.count("Preserved managed hook path:") == 1, text  # R171c / I9
+            assert (
+                f"Preserved managed hook path: {rel}. Repair the hook config, or replace a "
+                "linked one with a regular file, then run 'apm prune'"
+            ) in text, text
+            assert text.count("Repair the hook config") == 1, text
             assert "then run 'apm prune'" in text and "Prune refused before any change." in text
             assert _tree_without(consumer.root, rel) == tree, _describe(refused)
     finally:

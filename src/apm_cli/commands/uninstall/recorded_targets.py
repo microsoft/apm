@@ -94,7 +94,7 @@ class _SurvivingRows:
 def stop_refused_uninstall(
     logger: Any,
     lines: list[str],
-    remedy: str,
+    remedy: str | None,
     *,
     cleanup: str = "managed hook",
     command: str = "Uninstall",
@@ -102,6 +102,7 @@ def stop_refused_uninstall(
     """Name each refusal, say nothing changed, give the remedy, exit 1 (R42, R94b, #5625).
 
     *command* is ``Prune`` when prune refuses through the same owner (R171a).
+    *remedy* is ``None`` when each line already carries it (I9, R171c).
     """
     import sys
 
@@ -111,7 +112,8 @@ def stop_refused_uninstall(
         f"{command} stopped: {cleanup} cleanup is incomplete; apm.yml, apm.lock.yaml "
         "and deployed files were not changed."
     )
-    logger.progress(remedy)
+    if remedy:
+        logger.progress(remedy)
     logger.error(f"{command} refused before any change.")
     sys.exit(1)
 
@@ -189,10 +191,9 @@ def refuse_refused_hook_cleanup(
         deploy_root, targets, lock_hook_markers(lockfile, removed_keys)
     )
     if refused:
+        step = remedy(UNINSTALL_HOOK_CONFIG_REFUSED)  # on each line: one line per item (R171c)
         stop_refused_uninstall(
-            logger,
-            [f"Preserved managed hook path: {shown}" for shown in refused],
-            remedy(UNINSTALL_HOOK_CONFIG_REFUSED),
+            logger, [f"Preserved managed hook path: {shown}. {step}" for shown in refused], None
         )
     # Files a selected-profile uninstall keeps are never a reason to refuse (#5602 review).
     removed_files = {
