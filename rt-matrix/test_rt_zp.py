@@ -144,6 +144,10 @@ class _Zp:
         return cp, " ".join((cp.stdout + cp.stderr).split())
 
 
+def _changed(before, after):
+    return sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))[:8]
+
+
 def _ev(cell, cp, text, **kw):
     print("EVIDENCE " + json.dumps({"cell": cell, "exit": cp.returncode, **kw, "tail": text[-600:]}))
 
@@ -161,7 +165,7 @@ def test_ZP_linked_config_holding_bundle_entry(tmp_path, withdrawn):
     cp, text = z.prune()
     after = z.snap()
     _ev(f"ZP-{'withdrawn' if withdrawn else 'bundle_intact'}", cp, text, stopped=text.count("Prune stopped"),
-        named=text.count(REFUSE), digests_equal=after == before)
+        named=text.count(REFUSE), digests_equal=after == before, changed=_changed(before, after))
     assert "Traceback" not in text, out(cp)
     assert cp.returncode == 1, out(cp)
     assert text.count("Prune stopped") == 1, text
@@ -302,7 +306,7 @@ def test_ZP_T1_codex_dropped_from_targets_linked_withdrawn(tmp_path):
     after = z.snap()
     refuse = "Refusing to rewrite a linked hook config: .codex/hooks.json"
     _ev("ZP-T1-codex_dropped", cp, text, stopped=text.count("Prune stopped"), named=text.count(refuse),
-        digests_equal=after == before)
+        digests_equal=after == before, changed=_changed(before, after))
     assert "Traceback" not in text, out(cp)
     assert cp.returncode == 1, out(cp)
     assert text.count(refuse) == 1 and text.count("Prune stopped") == 1, text
