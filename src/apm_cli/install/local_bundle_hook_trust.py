@@ -769,7 +769,7 @@ def retire_bundle_hooks(
     lockfile = LockFile.read(get_lockfile_path(lock_dir)) if lock_dir is not None else None
     lock_paths = local_bundle_paths(lock_dir)
     state, hook_files, scripts = _bundle_hook_inputs(project_root, targets, slug, lock_paths)
-    rows = scripts | claims_of(project_root, hook_files, lock_paths)
+    rows = scripts | claims_of(project_root, hook_files, lock_paths, lockfile)
     withdrawn = reason is not None if revoked is None else revoked
     if withdrawn and scripts:
         # Revoked: an entry not recorded as the bundle's (an edited one) that runs
