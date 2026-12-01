@@ -432,6 +432,7 @@ def name_merge_kept_entries(
         markers=set(markers),
         managed_files=managed_files,
         user_scope=user_scope,
+        end_state=hooks,  # an adopted twin is APM's entry, not a kept one (R135, R151)
     )
     if lines and _writes_record(hooks):
         # R151: the line describes the state when the command ends. This merge rewrites
