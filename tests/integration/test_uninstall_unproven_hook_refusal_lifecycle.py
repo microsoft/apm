@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+from apm_cli.utils.yaml_io import load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld
 from tests.integration.test_hook_unproven_entry_notice_lifecycle import (
     _CELLS,
@@ -115,18 +116,24 @@ def test_uninstall_refuses_an_entry_whose_ownership_record_is_deleted(
 
 
 def test_a_users_twin_survives_uninstall(tmp_path: Path, apm_binary_path: Path) -> None:
-    """The user's unmarked byte-identical twin is unproven: refused, named, nothing changed."""
+    """R189 (v0.39.2 contract): the user's unmarked byte-identical twin is no refusal.
+
+    Uninstall completes (exit 0): only APM's proven copy goes, the twin stays
+    (R135, named at most once by rule F), and apm.yml and the lock lose p.
+    """
     cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
     twin = _add_twin(cell)
-    before = _uninstall_state(cell)
 
     result = _uninstall(cell)
 
-    assert result.returncode == 1, _text(result)
-    assert "p's former PreToolUse/Bash" in _text(result), _text(result)
-    assert _uninstall_state(cell) == before
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert "Cannot remove" not in text and "Uninstall stopped" not in text, text
+    assert text.count("p's former PreToolUse/Bash") <= 1, text
     remaining = json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
-    assert twin in remaining, _text(result)
+    assert remaining == [twin], text
+    manifest = load_yaml(cell.world.project / "apm.yml")
+    assert cell.spec not in ((manifest.get("dependencies") or {}).get("apm") or []), text
 
 
 def _legacy_leaf_markers(cell: _Scoped) -> None:
