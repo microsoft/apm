@@ -125,27 +125,28 @@ def test_RC_partial_cache_missing_commit_cross_host(tmp_path, kind, resolve, rec
         assert named, "no [x] line naming the other host\n" + res.out[-600:]
 
 
+@pytest.mark.parametrize("kind", ["package", "file"])
 @pytest.mark.parametrize("status", ["301", "307"])
-def test_RC_insteadof_to_other_host_then_cross_host_3xx(tmp_path, status):
+def test_RC_insteadof_to_other_host_then_cross_host_3xx(tmp_path, status, kind):
     """QL 00:5x: the user's insteadOf maps the dependency onto a DIFFERENT host (127.0.0.1), which answers a 3xx to
     yet another host (localhost). Nothing may reach localhost; a credential may only go to the mapped host."""
     repo = "gx/rules"
     s = Scenario(tmp_path, [Repo(repo, FILES, private=True)])
     prefix = "https://git.corp.test/gx/rules.git"
-    s.manifest([{"git": prefix, "path": "instructions/x.instructions.md"}])
+    s.manifest([{"git": prefix} if kind == "package" else {"git": prefix, "path": "instructions/x.instructions.md"}])
     res = s.run(INSTALL, tokens=True, auth_ok=False, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS,
                 server_password=ENV_TOKEN, insteadof_fault=((prefix, repo, status),))
     git_hits = [o for o in res.server if isinstance(o, tuple) and str(o[1][1]).startswith(f"/{status}/")]
     other_host = [o for o in res.server if not isinstance(o, tuple)]
     rows = [r for r in res.rows() if r.get("repo_url")]
     named = any("[x]" in ln and "localhost" in ln for ln in res.out.splitlines())
-    print("EVIDENCE " + json.dumps({"cell": f"RCio-{status}", "exit": res.rc, "redirects_served": len(git_hits),
+    print("EVIDENCE " + json.dumps({"cell": f"RCio-{status}-{kind}", "exit": res.rc, "redirects_served": len(git_hits),
                                     "requests_at_other_host": len(other_host), "other_host_named": named,
                                     "lock_rows": len(rows), "tail": res.out.strip().splitlines()[-1][:160] if res.out.strip() else ""}))
     assert not res.leaked(), "token printed"
     assert not other_host, f"{len(other_host)} requests at the host the redirect named"
     if not git_hits:
-        pytest.skip("LIMITATION: the rewrite target was not contacted (rewrite refused or not on this path)")
+        pytest.skip("LIMITATION: the rewrite target was not contacted: " + res.out[-400:].replace("\n", " "))
     assert res.rc != 0 and not rows, f"exit {res.rc}, rows {len(rows)} after a cross-host 3xx"
     assert named, "no [x] line naming the other host\n" + res.out[-600:]
 
