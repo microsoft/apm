@@ -24,7 +24,7 @@ jobs:
         run: |
           git fetch -q https://github.com/microsoft/apm.git main:refs/remotes/origin/main 916a4d2e4274290e0468053c4c66d3b6a5ce549c
           git checkout 916a4d2e4274290e0468053c4c66d3b6a5ce549c -- tests/quality/known_cell_closing.py
-          pip install -q -e . markdown-it-py
+          pip install -q -e ".[dev]" markdown-it-py
           N=$(gh api repos/microsoft/apm/pulls/5705 -q .commits)
           gh api repos/microsoft/apm/pulls/5705 -q .body > "$RUNNER_TEMP/body.md"
           echo "event commits=$N git=$(git rev-list --count origin/main..a50ef396dd6c777b09266629993592237260888a)"
