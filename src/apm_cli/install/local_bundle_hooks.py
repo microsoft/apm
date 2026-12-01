@@ -45,7 +45,7 @@ def integrate_local_bundle_hooks(
     *,
     targets: Any,
     slug: str,
-    hooks_approved: bool | None,
+    allow_executables: Any,
     approval_key: str | None,
     force: bool,
     dry_run: bool,
@@ -55,9 +55,11 @@ def integrate_local_bundle_hooks(
 ) -> BundleHookResult:
     """Register the bundle's plugin hooks for every hook-capable target.
 
-    *hooks_approved* is ``True`` when approved, ``False`` when pending
-    approval, and ``None`` when the user denied this exact bundle's hooks.
+    *allow_executables* is the trust map: it approves, leaves pending or
+    denies this exact bundle's hooks, and a reinstall shipping no hooks
+    retires earlier hooks it no longer admits as a revocation (#5667).
     """
+    hooks_approved = bundle_hooks_approval(allow_executables, approval_key)
     from .local_bundle_paths import bundle_pack_files, bundle_slug_validation_error
 
     result = BundleHookResult()
@@ -67,7 +69,13 @@ def integrate_local_bundle_hooks(
     if not hook_paths:
         if retire:
             _retire_bundle_hooks(
-                project_root, targets, slug, scope=scope, diagnostics=diagnostics, logger=logger
+                project_root,
+                targets,
+                slug,
+                scope=scope,
+                diagnostics=diagnostics,
+                logger=logger,
+                revoked=_withdrawn(project_root, targets, slug, scope, allow_executables),
             )
         return result
     if not hooks_approved:
@@ -452,7 +460,9 @@ def _retire_bundle_hooks(
     )
     if not retired.failed_paths:
         return bool(retired)
-    error = BundleHookRetirementIncomplete({slug: retired.failed_paths})
+    error = BundleHookRetirementIncomplete(
+        {slug: retired.failed_paths}, {slug: retired.linked_paths}
+    )
     if diagnostics is None:
         raise error
     diagnostics.error(str(error), package=slug)
@@ -577,6 +587,28 @@ def _record_path(dest: Path, project_root: Path, *, user_scope: bool) -> str:
     if not user_scope and dest.is_relative_to(project_root):
         return dest.relative_to(project_root).as_posix()
     return dest.as_posix()
+
+
+def _withdrawn(
+    project_root: Path, targets: Any, slug: str, scope: Any, allow_executables: Any
+) -> bool:
+    """Whether the bundle's earlier hooks are no longer admitted (#5667)."""
+    from ..core.scope import InstallScope, get_apm_dir
+    from .local_bundle_hook_entries import bundle_hooks_withdrawn
+
+    user_scope = scope == InstallScope.USER
+    lock_dir = get_apm_dir(InstallScope.USER) if user_scope else project_root
+    return bundle_hooks_withdrawn(project_root, targets, slug, allow_executables, lock_dir)
+
+
+def bundle_hooks_approval(allow_executables: Any, approval_key: str | None) -> bool | None:
+    """``True`` approved, ``False`` pending, ``None`` denied: this exact bundle's hooks."""
+    from ..security.executables import EXEC_TYPE_HOOKS, package_type_approved
+
+    keys = () if approval_key is None else (approval_key,)
+    if package_type_approved(allow_executables, keys, EXEC_TYPE_HOOKS):
+        return True
+    return None if hooks_denied_bundle(allow_executables, approval_key) else False
 
 
 def _warn(message: str, slug: str, diagnostics: Any, logger: Any) -> None:

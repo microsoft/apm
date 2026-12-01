@@ -125,8 +125,12 @@ def move_aside(
         write_seam.rename(path, aside)
     except OSError:
         write_seam.copyfile(path, aside)
+        write_seam.chmod(aside, 0o600)  # set before the source goes
         write_seam.unlink(path)
-    write_seam.chmod(aside, 0o600)
+        return aside
+    # The move is complete: a mode the filesystem refuses does not make it unmoved.
+    with contextlib.suppress(OSError):
+        write_seam.chmod(aside, 0o600)
     return aside
 
 
@@ -165,10 +169,12 @@ def moved_aside_notice(
     remedy = BUNDLE_HOOK_CONFIG_RESTORE
     if user_scope:  # a -g bundle is restored at user scope
         remedy = remedy.with_command("apm install -g <bundle>")
+    command = "apm install -g <bundle>" if user_scope else "apm install <bundle>"
     restore = (
         f"To restore it, {remedy.bind(aside=shown).clause()}."
         if revoked
-        else f"Copy {shown} back to {rel} if you still need it."
+        else f"If you still need it, reinstall a version of local bundle '{slug}' that "
+        f"ships its hooks ('{command}'), then copy {shown} back to {rel}."
     ) + f" Delete {shown} once you have reviewed it."
 
     return (
@@ -184,8 +190,20 @@ def config_key(project_root: Path, value: str) -> str:
     linked parent directory (a user link such as ``~/.copilot``) are normalised. The
     file name itself is not followed, so a linked config never merges with its target.
     """
+    value = value.replace("\\", "/")  # one spelling per file, as contained_bundle_path reads it
     path = Path(value) if Path(value).is_absolute() else Path(project_root) / value
     return os.path.normcase(os.path.join(os.path.realpath(path.parent), path.name))
+
+
+def claims_of(project_root: Path, configs, claims, lockfile=None) -> set[str]:
+    """Every claim that names one of *configs*, in any recorded spelling.
+
+    *claims* plus, with *lockfile*, its raw ``local_deployed_files`` rows: a
+    legacy spelling the ledger view does not carry is still the file's claim.
+    """
+    keys = {config_key(project_root, value) for value in configs}
+    raw = getattr(lockfile, "local_deployed_files", None) or ()
+    return {value for value in {*claims, *raw} if config_key(project_root, value) in keys}
 
 
 def _relative(value: str, project_root: Path) -> str:
@@ -271,3 +289,272 @@ def settle_edited_configs(
         elif logger is not None:
             logger.warning(notice)
     return retirable, retained, unmoved
+
+
+def set_aside_running_entries(
+    project_root: Path,
+    targets,
+    slug: str,
+    scripts,
+    lock_dir: Path | None,
+    reason: str | None,
+    report=(None, None, None),
+) -> set[str]:
+    """Move each merged entry that runs *slug*'s scripts out of its config (#5667).
+
+    On a trust revocation, an entry not recorded as the bundle's (the user
+    edited it) whose command resolves, links followed, to a bundle script is
+    removed from the active config as a whole and written,
+    byte-identical as JSON, under APM's own state (``disabled-hooks``), never
+    deleted; the sidecar is untouched. One line names each entry and how to
+    restore it. Returns the configs that could not be rewritten.
+    """
+    import json
+
+    from apm_cli.install.hook_script_refs import resolves_to_script
+    from apm_cli.install.local_bundle_hook_entries import hook_entry_commands
+    from apm_cli.integration import config_file_provenance as provenance
+    from apm_cli.integration import write_seam
+    from apm_cli.integration.hook_bundle import hook_cleanup_root
+    from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
+    from apm_cli.integration.hook_ownership import (
+        LocalBundleMarkers,
+        cleanup_config_target,
+        read_cleanup_hook_configs,
+        reinject_apm_source_from_sidecar,
+        remove_emptied_hook_file,
+        target_user_scope,
+    )
+    from apm_cli.utils.path_security import PathTraversalError
+
+    diagnostics, logger, scoped = (*report, None, None, None)[:3]
+    markers = LocalBundleMarkers(slug)
+    paths = [Path(v) if Path(v).is_absolute() else project_root / v for v in scripts]
+    failed: set[str] = set()
+    if not paths:
+        return failed
+    for target in targets or ():
+        config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", None))
+        if config is None:
+            continue
+        target_root = project_root / target.root_dir
+        json_path = target_root / config.config_filename
+        if not json_path.is_file():
+            continue
+        user_scope = target_user_scope(target) if scoped is None else scoped
+        try:
+            path, root = cleanup_config_target(
+                json_path, hook_cleanup_root(target, project_root), user_scope=user_scope
+            )
+            data, sidecar = read_cleanup_hook_configs(
+                path, json_path.parent / _APM_HOOKS_SIDECAR, root, user_scope=user_scope
+            )
+        except (OSError, ValueError, TypeError, PathTraversalError):
+            continue  # an unreadable config is refused by the retirement
+        hooks = data.get(config.event_container_key)
+        if not isinstance(hooks, dict):
+            continue
+        view = json.loads(json.dumps(hooks))
+        if sidecar:
+            reinject_apm_source_from_sidecar(view, sidecar)
+        moved: dict[str, list] = {}
+        for event, entries in view.items():
+            for index, entry in enumerate(entries if isinstance(entries, list) else ()):
+                if isinstance(entry, dict) and entry.get("_apm_source") in markers:
+                    continue
+                if any(
+                    resolves_to_script(text, paths, (project_root, target_root))
+                    for text in hook_entry_commands(entry)
+                ):
+                    moved.setdefault(event, []).append(hooks[event][index])
+        if not moved:
+            continue
+        shown = f"{target.root_dir}/{config.config_filename}"
+        refuse_linked_aside(
+            project_root,
+            scripts,
+            targets,
+            lock_dir,
+            (slug, reason, diagnostics, logger, user_scope),
+        )
+        try:
+            aside = _write_entries_aside(
+                project_root, shown, moved, lock_dir=lock_dir, user_scope=user_scope
+            )
+            for event, entries in moved.items():
+                hooks[event] = [e for e in hooks[event] if not any(e is m for m in entries)]
+                if not hooks[event]:
+                    del hooks[event]
+            if not hooks:
+                data.pop(config.event_container_key, None)
+            if not remove_emptied_hook_file(path, data, config.top_level_defaults or {}, root):
+                with provenance.recorded_config_write(
+                    path, skeleton=config.top_level_defaults or {}
+                ):
+                    write_seam.atomic_write_text(path, json.dumps(data, indent=2) + "\n")
+        except (OSError, PathTraversalError) as exc:
+            failed.add(shown)
+            _report(diagnostics, logger, slug, f"Cannot move hook entries in {shown} aside: {exc}")
+            continue
+        for event, entries in moved.items():
+            for entry in entries:
+                _report(
+                    diagnostics,
+                    logger,
+                    slug,
+                    moved_entry_notice(
+                        project_root, shown, event, entry, aside, slug, reason, user_scope
+                    ),
+                )
+    return failed
+
+
+def _write_entries_aside(
+    project_root: Path, shown: str, moved: dict, *, lock_dir: Path | None, user_scope: bool
+) -> Path:
+    """Write *moved* entries, as JSON, to a fresh file under APM's state; return it."""
+    import json
+
+    from apm_cli.install.deployed_paths import refuse_symlinked_deploy
+    from apm_cli.integration import write_seam
+
+    root = disabled_hooks_root(project_root, lock_dir, user_scope)
+    base = Path(lock_dir) if user_scope and lock_dir is not None else Path(project_root)
+    stamp = time.strftime("%Y%m%dT%H%M%S")
+    refuse_symlinked_deploy(root / stamp, base)
+    folder = _exclusive_dir(root, stamp)
+    aside = folder / f"{shown.lstrip('/')}.entries{DISABLED_SUFFIX}"
+    write_seam.mkdir(aside.parent, parents=True, exist_ok=True)
+    refuse_symlinked_deploy(aside, base)
+    write_seam.atomic_write_text(aside, json.dumps(moved, indent=2) + "\n")
+    write_seam.chmod(aside, 0o600)
+    return aside
+
+
+def moved_entry_notice(
+    project_root: Path,
+    shown: str,
+    event: str,
+    entry: dict,
+    aside: Path,
+    slug: str,
+    reason: str | None,
+    user_scope: bool,
+) -> str:
+    """The one line naming a merged entry moved aside on a trust revocation (#5667)."""
+    from apm_cli.core.remediation import BUNDLE_HOOK_CONFIG_RESTORE
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    where = aside.as_posix()
+    with contextlib.suppress(ValueError):
+        where = aside.relative_to(project_root).as_posix()
+    matcher = entry.get("matcher") if isinstance(entry.get("matcher"), str) else "(no matcher)"
+    remedy = BUNDLE_HOOK_CONFIG_RESTORE
+    if user_scope:  # a -g bundle is restored at user scope
+        remedy = remedy.with_command("apm install -g <bundle>")
+    return (
+        f"Moved hook entry {printable_ascii_text(f'{event}/{matcher}')} of local bundle "
+        f"'{slug}' in {shown} aside to {where}: its hooks are no longer admitted "
+        f"({reason or 'not approved'}), so it does not run. "
+        f"To restore it, {remedy.bind(aside=where).clause()}. "
+        f"Delete {where} once you have reviewed it."
+    )
+
+
+def _report(diagnostics, logger, slug: str, line: str) -> None:
+    if diagnostics is not None:
+        diagnostics.warn(message=line, package=slug)
+    elif logger is not None:
+        logger.warning(line)
+
+
+def set_aside_edited_scripts(
+    project_root: Path, scripts, recorded: dict, targets, lock_dir: Path | None, report
+) -> set[str]:
+    """On a withdrawal, move each edited bundle hook script aside; return those that failed.
+
+    A script whose bytes no longer match the lock is still the bundle's file,
+    so a withdrawn approval must not leave it where any hook entry may run it.
+    It moves, byte-identical and not executable, under APM's ``disabled-hooks``
+    state (never overwritten), and one line names it and how to restore it.
+    An unedited script is retired by the byte check as before.
+    """
+    from apm_cli.core.remediation import BUNDLE_HOOK_CONFIG_RESTORE
+    from apm_cli.install.local_bundle_hook_trust import _script_path
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    slug, reason, diagnostics, logger, user_scope = report
+    failed: set[str] = set()
+    for value in sorted(scripts):
+        found = _script_path(project_root, value, targets)
+        if found is None or os.path.islink(found[0]) or not found[0].is_file():
+            continue  # refused or linked paths are the byte check's to name
+        digest = recorded.get(value)
+        try:
+            if digest is None or digest == compute_file_hash(found[0]):
+                continue
+            refuse_linked_aside(project_root, scripts, targets, lock_dir, report)
+            aside = move_aside(
+                project_root, found[0], value, lock_dir=lock_dir, user_scope=user_scope
+            )
+        except OSError as exc:
+            failed.add(value)
+            _report(diagnostics, logger, slug, f"Cannot move hook script {value} aside: {exc}")
+            continue
+        shown = aside.as_posix()
+        with contextlib.suppress(ValueError):
+            shown = aside.relative_to(project_root).as_posix()
+        remedy = BUNDLE_HOOK_CONFIG_RESTORE
+        if user_scope:
+            remedy = remedy.with_command("apm install -g <bundle>")
+        _report(
+            diagnostics,
+            logger,
+            slug,
+            f"Moved hook script {_relative(value, project_root)} of local bundle '{slug}' "
+            f"aside to {shown}: its hooks are no longer admitted "
+            f"({reason or 'not approved'}), so it does not run. "
+            f"To restore it, {remedy.bind(aside=shown).clause()}. "
+            f"Delete {shown} once you have reviewed it.",
+        )
+    return failed
+
+
+def refuse_linked_aside(project_root: Path, scripts, targets, lock_dir, report) -> None:
+    """Before any move aside: when APM's aside root is refused (a link), neutralise and raise.
+
+    Each of the withdrawn bundle's hook scripts is renamed in place to
+    ``<script>.disabled`` (same directory, bytes kept, never through a link),
+    so no hook entry runs it in any form; one refusal names the link and how
+    to restore. Nothing is written outside the project.
+    """
+    from apm_cli.install.deployed_paths import refuse_symlinked_deploy
+    from apm_cli.install.local_bundle_hook_trust import _script_path
+    from apm_cli.integration import write_seam
+    from apm_cli.utils.path_security import SymlinkedDeployError
+
+    slug, _reason, _diagnostics, _logger, user_scope = report
+    user = _user_scope(project_root, lock_dir) if user_scope is None else user_scope
+    root = disabled_hooks_root(project_root, lock_dir, user)
+    base = Path(lock_dir) if user and lock_dir is not None else Path(project_root)
+    try:
+        refuse_symlinked_deploy(root, base)
+    except SymlinkedDeployError as exc:
+        renamed = []
+        for value in sorted(scripts):
+            found = _script_path(project_root, value, targets)
+            if found is None or os.path.islink(found[0]) or not found[0].is_file():
+                continue  # a linked script is the byte check's to name; nothing follows it
+            suffix = next(
+                f"{DISABLED_SUFFIX}{n or ''}"
+                for n in range(10_000)
+                if not os.path.lexists(f"{found[0]}{DISABLED_SUFFIX}{n or ''}")
+            )  # never replace a file the user already has there
+            write_seam.rename(found[0], found[0].with_name(found[0].name + suffix))
+            renamed.append(f"{_relative(value, project_root)}{suffix}")
+        exc.args = (
+            f"{exc} The hook scripts of local bundle '{slug}' were renamed in place so they "
+            f"do not run: {', '.join(renamed) or 'none'}. To restore them, rename each back, "
+            "approve the bundle again and reinstall.",
+        )
+        raise

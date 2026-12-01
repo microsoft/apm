@@ -76,6 +76,7 @@ def test_config_key_collapses_spellings_of_one_file_only(tmp_path: Path) -> None
     key = config_key(tmp_path, _VALUE)
     assert config_key(tmp_path, config.as_posix()) == key
     assert config_key(tmp_path, f"./{_VALUE}") == key
+    assert config_key(tmp_path, _VALUE.replace("/", "\\")) == key
     assert config_key(tmp_path, ".github/hooks/other.json") != key
     if sys.platform == "win32":
         return
@@ -83,3 +84,37 @@ def test_config_key_collapses_spellings_of_one_file_only(tmp_path: Path) -> None
     assert config_key(tmp_path, "linked/hooks/b.json") == key
     (config.parent / "link.json").symlink_to(config)
     assert config_key(tmp_path, ".github/hooks/link.json") != key
+
+
+def test_a_completed_move_stays_moved_when_the_mode_cannot_be_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.integration import write_seam
+
+    config = _config(tmp_path, "mine")
+
+    def refuse(path, mode):
+        raise PermissionError("mode")
+
+    monkeypatch.setattr(write_seam, "chmod", refuse)
+    moved = move_aside(tmp_path, config, _VALUE, lock_dir=tmp_path, stamp="S")
+
+    assert moved.read_text(encoding="utf-8") == "mine"
+    assert not config.exists()
+
+
+@pytest.mark.parametrize("user_scope", [False, True])
+def test_a_dropped_bundle_config_names_the_reinstall_before_the_copy_back(
+    tmp_path: Path, user_scope: bool
+) -> None:
+    """Its scripts left with the hooks, so copying the config back alone runs nothing."""
+    aside = tmp_path / ".apm" / "disabled-hooks" / "S" / f"{_VALUE}.disabled"
+    notice = moved_aside_notice(
+        tmp_path, _VALUE, aside, "b", "why", revoked=False, user_scope=user_scope
+    )
+    command = "apm install -g <bundle>" if user_scope else "apm install <bundle>"
+    shown = f".apm/disabled-hooks/S/{_VALUE}.disabled"
+    assert (
+        f"If you still need it, reinstall a version of local bundle 'b' that ships its hooks "
+        f"('{command}'), then copy {shown} back to {_VALUE}."
+    ) in notice, notice

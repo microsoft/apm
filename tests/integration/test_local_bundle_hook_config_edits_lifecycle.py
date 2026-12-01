@@ -187,7 +187,10 @@ def test_reinstall_without_hooks_keeps_an_edited_config(
         assert "no recorded hash proves it unedited" in text, text
         assert "you edited it" not in text, text
         shown = _rel(consumer, aside)
-        assert f"Copy {shown} back to {rel} if you still need it" in text, text
+        assert "If you still need it, reinstall a version of local bundle " in text, text
+        assert f"ships its hooks ('apm install <bundle>'), then copy {shown} back to {rel}." in (
+            text
+        ), text
         assert f"Delete {shown} once you have reviewed it" in text, text
         assert rel not in _claims(world, consumer)
         assert not _scripts(consumer), "the dropped bundle's script stayed"
@@ -354,6 +357,40 @@ def test_a_config_recorded_in_two_spellings_moves_once(
     (aside,) = _asides(consumer)
     assert aside.read_bytes() == edited
     assert _named(text, f"Moved hook config {rel} ") == 1, text
+
+
+def test_a_retired_config_settles_every_lock_spelling_of_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The lock may name one config in two spellings (slash and backslash): the
+    revocation moves it once and drops the claim in both spellings (R186b)."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    consumer, _producer, _bundle, _key = _installed(world, tmp_path, "lock-spellings")
+    config = _config(consumer)
+    rel = _rel(consumer, config)
+    spelled = rel.replace("/", "\\")
+    lock_path = consumer / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
+    lock["local_deployed_files"] = [*lock["local_deployed_files"], spelled]
+    dump_yaml(lock, lock_path)
+    config.write_bytes(config.read_bytes() + _EDIT.encode())
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["executables"] = {}
+    dump_yaml(manifest, consumer / "apm.yml")
+
+    result = world.apm(consumer, "install", expect=None)
+
+    text = _squeezed(result)
+    assert result.returncode == 0, text
+    assert "Could not retire" not in text, text
+    assert "incomplete" not in text, text
+    assert _named(text, f"Moved hook config {rel} ") == 1, text
+    assert len(_asides(consumer)) == 1
+    after = load_yaml(lock_path)
+    claims = after.get("local_deployed_files") or []
+    assert rel not in claims and spelled not in claims, claims
+    rows = [row.get("value") for row in after.get("deployments") or []]
+    assert rel not in rows and spelled not in rows, rows
 
 
 def test_user_scope_revocation_with_apm_home_at_home(tmp_path: Path, apm_binary_path: Path) -> None:
