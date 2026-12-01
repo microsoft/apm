@@ -83,20 +83,34 @@ def _make_integrators():
     }
 
 
-def _walk_managed(root: Path, governed_roots: set[str]) -> dict[str, Path]:
-    """Return a mapping of project-relative posix paths to absolute paths."""
+def _walk_managed(
+    root: Path, governed_roots: set[str], *, user_scope: bool = False
+) -> dict[str, Path]:
+    """Return a mapping of project-relative posix paths to absolute paths.
+
+    At user scope a file that is a link ``-g`` writes through (a dotfiles
+    ``~/.claude/settings.json``) is read through it, as install wrote it
+    (#5662 review); every other link, and every link at project scope, is skipped.
+    """
     out: dict[str, Path] = {}
     if not root.exists():
         return out
+
+    def managed(path: Path) -> bool:
+        if not path.is_symlink():
+            return path.is_file()
+        return user_scope and _permitted_user_link(path)
+
     for top in governed_roots:
         base = root / top
         if not base.exists():
             continue
-        if base.is_file() and not base.is_symlink():
-            out[top] = base
+        if base.is_file():
+            if managed(base):
+                out[top] = base
             continue
         for p in base.rglob("*"):
-            if p.is_file() and not p.is_symlink():
+            if managed(p):
                 rel = p.relative_to(root).as_posix()
                 out[rel] = p
     # AGENTS.md is a flat top-level file in some target layouts.
@@ -104,6 +118,14 @@ def _walk_managed(root: Path, governed_roots: set[str]) -> dict[str, Path]:
     if agents_md.is_file() and not agents_md.is_symlink():
         out["AGENTS.md"] = agents_md
     return out
+
+
+def _permitted_user_link(path: Path) -> bool:
+    """Whether a ``-g`` command writes through the file link *path* (read-only check)."""
+    from apm_cli.utils.path_security import owned_link_target
+
+    target = owned_link_target(path)
+    return target is not None and target.is_file()
 
 
 def own_scope(pair: tuple[bytes, ...], targets, rel: str, project_root: Path) -> tuple:

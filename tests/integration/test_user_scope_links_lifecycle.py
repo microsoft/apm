@@ -163,6 +163,10 @@ def test_user_scope_writes_through_a_linked_hook_config(
     world.apm("install", "-g", cwd=home)
     _assert_logical_lock_rows(world)
     assert link.is_symlink() and os.readlink(link) == pointer
+    # I3 (#5662 review): the user-scope audit reads the config through the link,
+    # as install wrote it, so a converged install is clean (no unintegrated drift).
+    world.audit_clean(cwd=world.isolated.config_root)
+    assert link.is_symlink() and os.readlink(link) == pointer
 
     world.apm("uninstall", "-g", str(package), cwd=home)
 
