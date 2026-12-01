@@ -7,11 +7,13 @@ is named (``APM_HOME`` may be ``$HOME``).
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
 
 from apm_cli.install.local_bundle_hook_configs import (
+    config_key,
     disabled_hooks_root,
     move_aside,
     moved_aside_notice,
@@ -65,3 +67,19 @@ def test_user_scope_decides_the_aside_root_when_apm_home_is_home(tmp_path: Path)
     assert "'apm install -g <bundle>'" in notice, notice
     project = moved_aside_notice(home, _VALUE, moved, "b", "why", revoked=True, user_scope=False)
     assert "'apm install <bundle>'" in project, project
+
+
+def test_config_key_collapses_spellings_of_one_file_only(tmp_path: Path) -> None:
+    """One key per file: relative, absolute, ``./`` and a linked parent agree; a linked
+    config file never merges with its target, and two files never share a key."""
+    config = _config(tmp_path, "x")
+    key = config_key(tmp_path, _VALUE)
+    assert config_key(tmp_path, config.as_posix()) == key
+    assert config_key(tmp_path, f"./{_VALUE}") == key
+    assert config_key(tmp_path, ".github/hooks/other.json") != key
+    if sys.platform == "win32":
+        return
+    (tmp_path / "linked").symlink_to(tmp_path / ".github", target_is_directory=True)
+    assert config_key(tmp_path, "linked/hooks/b.json") == key
+    (config.parent / "link.json").symlink_to(config)
+    assert config_key(tmp_path, ".github/hooks/link.json") != key
