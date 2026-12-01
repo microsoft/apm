@@ -90,4 +90,46 @@ def test_shared_hook_config_drift_gets_local_edit_advice_only_for_user_edits(ret
             assert advice not in text
         assert "Run 'apm install' to re-sync deployed files with the lockfile." in text
     else:
-        assert "1 local edit(s) to managed files" in text
+        # R191b/c: a merged hook config gets the entry-level remedy, never an export
+        # hint or a whole-file move (the file holds other entries).
+        for advice in ("local edit", "export-patch", "Move the edited files aside"):
+            assert advice not in text
+        assert (
+            "  [i] Remove or restore the entry edited in .claude/settings.json yourself; "
+            "keep the file. Then run 'apm install' to restore a removed entry.\n"
+        ) in text + "\n"
+
+
+def test_apm_home_at_home_is_still_user_scope(tmp_path, monkeypatch) -> None:
+    """APM_HOME=$HOME: the workspace is the deploy root, yet it is user scope (-g remedy)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("APM_HOME", str(tmp_path))
+    finding = DriftFinding(path=".claude/agents/a.md", kind="modified", package="org/pkg")
+
+    text = render_drift_text([finding], project_root=tmp_path)
+
+    assert "apm install -g" in text, text
+    assert "export-patch" not in text, text
+
+
+@pytest.mark.parametrize(
+    "path",
+    [".codeium/windsurf/hooks.json", ".gemini/config/hooks.json", "<claude-config>/settings.json"],
+)
+def test_user_scope_merged_hook_configs_are_merged(tmp_path, monkeypatch, path: str) -> None:
+    """R191c applies at every user-scope root: windsurf, antigravity, a relocated Claude dir."""
+    from apm_cli.install.local_edits import is_merged_hook_config
+
+    claude = tmp_path / "claude-config"
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
+    resolved = path.replace("<claude-config>", claude.resolve().as_posix())
+
+    assert is_merged_hook_config(resolved)
+    assert not is_merged_hook_config(
+        resolved.replace("hooks.json", "other.json").replace("settings.json", "other.json")
+    )
+
+    text = render_drift_text([DriftFinding(path=resolved, kind="modified", package="org/pkg")])
+    assert text.count("Remove or restore the entry") == 1, text
+    assert "Move the edited files aside" not in text and "export-patch" not in text, text

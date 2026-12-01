@@ -11,6 +11,7 @@ counted at the token-manager boundary (environment, gh, git credential fill).
 from __future__ import annotations
 
 import os
+import re
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -688,7 +689,8 @@ def test_an_unanswered_github_clone_names_one_failure_after_one_resolution(
             )
 
     message = str(failure.value)
-    assert "acme/private" in message and "github.com" in message
+    assert "acme/private" in message
+    assert re.search(r"(?<![\w.-])github\.com(?![\w.-])", message), message  # a host named
     assert message.count(remedy) == 1
     assert presented == [False]
     assert _walks(manager) == 1

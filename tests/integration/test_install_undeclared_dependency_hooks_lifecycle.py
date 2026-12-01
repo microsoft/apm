@@ -364,7 +364,7 @@ def test_a_failed_target_does_not_drop_another_targets_claim(
 
     text = " ".join((result.stdout + result.stderr).split())
     assert gemini.read_text(encoding="utf-8") == "{not json"
-    _assert_refused_once(text, ".gemini/settings.json")  # the failed target is named (R6)
+    _assert_refused_once(text, ".gemini/settings.json")  # the failed target is named
     assert settings.read_bytes() == claude_before
     _assert_kept_once(text, "echo h --strict")
     # The Claude claim survives the Gemini failure, and the lock row stays.
@@ -429,7 +429,7 @@ def test_an_edited_entry_stays_claimed_when_a_sibling_target_fails(
     # Class 3 housekeeping (#5609): exit 0, the unwritable config named once with [!].
     assert result.returncode == 0, output
     text = " ".join(output.split())
-    _assert_refused_once(text, ".codex/hooks.json")  # #5609's full refusal line (R6)
+    _assert_refused_once(text, ".codex/hooks.json")
     assert "--strict" in settings.read_text(encoding="utf-8"), output
     sidecar = (world.project / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
     assert "h.sh" in sidecar, "the edited entry lost its claim"

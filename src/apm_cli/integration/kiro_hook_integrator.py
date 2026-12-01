@@ -22,7 +22,7 @@ from apm_cli.integration.hook_integrator import (
     _emit_hook_event_diagnostics,
 )
 from apm_cli.integration.hook_ir import HookBinding, HookHandler
-from apm_cli.integration.hook_native_formats import _entries_to_ir
+from apm_cli.integration.hook_native_formats import _entries_to_ir, representable_hooks
 from apm_cli.integration.write_seam import atomic_write_text
 from apm_cli.utils.path_security import ensure_path_within
 from apm_cli.utils.paths import portable_relpath
@@ -102,7 +102,7 @@ def _write_kiro_hook_docs(
     files_integrated = 0
     files_skipped = 0
     files_adopted = 0
-    hooks = rewritten.get("hooks", {})
+    hooks, _ = representable_hooks(rewritten, "kiro", {}, (package_name, hook_file))
     _emit_hook_event_diagnostics(list(hooks.keys()), "kiro", _KIRO_EVENT_MAP)
     per_event_counts: dict[str, int] = {}
     for raw_event_name, entries in hooks.items():

@@ -79,11 +79,12 @@ def _remove(path: Path) -> None:
 def _lock_identity(workspace: Path) -> str | None:
     """The identity of the lockfile on disk, read as install reads it (legacy ``apm.lock`` too)."""
     from apm_cli.deps.lockfile import resolve_lockfile_path_for_read
+    from apm_cli.deps.lockfile_regular import read_lockfile_text
     from apm_cli.install.deploy_snapshot import lockfile_identity
 
     try:
         path = resolve_lockfile_path_for_read(workspace, read_only=True)
-        return lockfile_identity(path.read_text(encoding="utf-8"))
+        return lockfile_identity(read_lockfile_text(path))
     except (OSError, UnicodeDecodeError):
         return None
 

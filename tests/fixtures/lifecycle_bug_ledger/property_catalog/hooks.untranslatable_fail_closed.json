@@ -1,0 +1,6 @@
+{
+  "id": "hooks.untranslatable_fail_closed",
+  "phase": 1,
+  "oracle_tier": "open-world",
+  "law": "A hook event, shape, matcher or path with no faithful native rendering is refused or skipped with a warning. It is never written raw."
+}

@@ -52,7 +52,7 @@ from ...install.locking import serialized_lifecycle
 from ...install.phases.finalize import hint_compile_after_removal, snapshot_compile_inputs
 from ...models.apm_package import APMPackage
 from ...models.dependency.selection import manifest_declarations_of
-from ...utils.path_security import PathTraversalError
+from ...utils.path_security import PathTraversalError, foreign_link_refusal
 from .engine import (
     IntegrationCleanupOutcome,
     LocalSurvivorRefreshError,
@@ -88,6 +88,7 @@ from .local_reanchor import (
     _undo_reanchor,
     discard_set_aside_copies,
 )
+from .profile_scope import report_selected_profile_packages as _report_selected_profile_packages
 from .selection_shrink import (
     _shrink_surviving_selections,
     shrink_retired_paths,
@@ -488,6 +489,16 @@ def _preflight_uninstall_writes(
     # A non-regular config is named by refuse_refused_hook_cleanup above, the one owner (R1).
     if refuse_unreadable_shared_lockfile(deploy_root, logger, **scoped):
         sys.exit(1)
+    refusal_scope = {"user_scope": user_scope, "packages": packages, "dry_run": dry_run}
+    refusal_scope["kept_paths"] = kept_paths
+    refuse_refused_hook_cleanup(  # dry run included (#5593)
+        deploy_root, manifest_path, lockfile, removed_keys, logger, **refusal_scope
+    )
+    if dry_run:
+        return (None, False)
+    _refuse_unvalidated_paths(lockfile, removed_keys, deploy_root, scope, logger, kept_paths)
+    if refuse_unreadable_shared_lockfile(deploy_root, logger, user_scope=user_scope, targets=names):
+        sys.exit(1)
     if not surviving_deps:
         return (None, False)
     try:
@@ -524,6 +535,9 @@ def _refuse_unvalidated_paths(
     )
     if not rejected:
         return
+    if refusal := foreign_link_refusal(Path(deploy_root) / path for path in rejected):
+        logger.error(f"Uninstall stopped: {refusal} No APM writes were made.")  # named once
+        sys.exit(1)
     logger.error("Uninstall stopped: apm.lock.yaml records paths APM does not manage:")
     for path in rejected:
         logger.error(f"  - {path}")
@@ -1007,22 +1021,23 @@ def _report_package_removal_failure(
     logger.verbose_detail(traceback.format_exc().rstrip())
 
 
-def _report_selected_profile_packages(
-    retained_packages: list, logger: CommandLogger, *, dry_run: bool
-) -> None:
-    """Explain why packages removed from the selected profile stay declared."""
-    for package in retained_packages:
-        label = _dependency_public_label(package)
-        if dry_run:
-            logger.progress(
-                f"Dry run: Would remove {label} from the selected profile only; "
-                "another profile still uses it"
-            )
-        else:
-            logger.progress(
-                f"Removed {label} from the selected profile; kept in apm.yml "
-                "because another profile still uses it"
-            )
+def _split_selected_profile_packages(
+    packages_to_remove: list, lockfile, *, user_scope: bool
+) -> tuple[list, list]:
+    """Split requested packages into full removals and selected-profile removals.
+
+    A package still deployed to another Claude/Hermes/Codex profile is removed
+    only from the selected profile and stays declared (#3425).
+    """
+    if not user_scope or not lockfile:
+        return packages_to_remove, []
+    from .profile_scope import split_profile_retained
+
+    return split_profile_retained(
+        packages_to_remove,
+        lockfile,
+        lambda package: _removed_lock_key(package, lockfile),
+    )
 
 
 def _dry_run_with_selected_profile(
@@ -1873,10 +1888,11 @@ class _NativeBefore:
 def _native_ownership_before(lockfile, lockfile_path) -> _NativeBefore:
     """Snapshot what a failed native reconcile must restore (req-na-004)."""
     from ...claude_plugins.registrar import native_ownership
+    from ...deps.lockfile_regular import read_lockfile_bytes
 
     if lockfile is None:
         return _NativeBefore({}, None)
-    return _NativeBefore(native_ownership(lockfile), lockfile_path.read_bytes())
+    return _NativeBefore(native_ownership(lockfile), read_lockfile_bytes(lockfile_path))
 
 
 def _resync_native_registration_after_uninstall(

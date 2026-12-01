@@ -8,6 +8,8 @@ Design
 ------
 * ``validate_path_segments`` rejects traversal sequences (``.`` / ``..``)
   at parse time -- before any path is constructed or written.
+* ``is_anchored_path`` flags a root-, drive- or UNC-anchored path string the
+  same way on every OS, before it is joined onto a base.
 * ``ensure_path_within`` is the single predicate for filesystem
   containment -- resolves both paths and asserts via
   ``Path.is_relative_to``.
@@ -27,7 +29,7 @@ import errno
 import os
 import urllib.parse as _up
 from collections.abc import Iterable, Iterator
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from stat import S_ISDIR, S_ISLNK, S_ISREG
 from typing import BinaryIO
 
@@ -136,17 +138,28 @@ def user_owned_link(link: Path) -> bool:
     a directory or a regular file; anything foreign or special is refused.
     Judged once per link per command.
     """
-    # Keyed by the link's identity and where it points now: a link replaced or
-    # re-pointed mid-command (or any hop of its chain) is judged afresh.
-    text = os.path.abspath(link)
+    key = _link_identity(os.path.abspath(link))
+    if key is None:
+        return _user_owned_link(link)
+    return _per_command("path-security-user-owned-link", key, lambda: _user_owned_link(link))
+
+
+def _link_identity(text: str) -> tuple | None:
+    """The per-command memo key of a link verdict, or ``None`` when it cannot be read.
+
+    The link's own identity and readlink target, and the final target's
+    identity (one ``stat``): a link replaced or re-pointed mid-command, or any
+    hop of its chain moved to another target, is judged afresh. One lstat, one
+    readlink and one stat, instead of a realpath walk of the target per ask.
+    """
     try:
         info = os.lstat(text)
         pointed = os.readlink(text) if S_ISLNK(info.st_mode) else None
+        final = os.stat(text)
     except OSError:
-        return _user_owned_link(link)
+        return None
     identity = (info.st_dev, info.st_ino, info.st_mode, info.st_ctime_ns, pointed)
-    key = (text, identity, os.path.realpath(text))
-    return _per_command("path-security-user-owned-link", key, lambda: _user_owned_link(link))
+    return (text, identity, (final.st_dev, final.st_ino, final.st_mode))
 
 
 def _user_owned_link(link: Path) -> bool:
@@ -182,11 +195,28 @@ def _user_owned_link(link: Path) -> bool:
         return False
 
 
+def _on_root_path(text: str, roots: Iterable[str]) -> bool:
+    """Whether the absolute *text* is a root, below one, or between HOME and one (R193)."""
+    for root in roots:
+        stem = root.rstrip(os.sep)
+        if text == root or text.startswith(stem + os.sep):
+            return True
+        if stem.startswith(text.rstrip(os.sep) + os.sep) and _strictly_below_home(text):
+            return True
+    return False
+
+
+def _strictly_below_home(text: str) -> bool:
+    home = os.path.abspath(Path.home()).rstrip(os.sep)
+    return text.startswith(home + os.sep)
+
+
 def followed_user_link(link: Path) -> bool:
     """Whether *link* is one a user-scope command writes through (#5578).
 
-    It lies at or below an active harness root and :func:`user_owned_link`
-    holds: the user owns the link, every hop and the target, which is a
+    It lies at or below an active harness root, or between HOME and one (a
+    dotfiles ``~/.config`` above ``~/.config/opencode``, R193), and
+    :func:`user_owned_link` holds: the user owns the link, every hop and the target, which is a
     directory or a regular file. A dangling link, a loop, a FIFO, a device or
     anything another user owns is never followed, so it stays refused.
     """
@@ -194,11 +224,18 @@ def followed_user_link(link: Path) -> bool:
     if not roots:
         return False
     text = os.path.abspath(link)
-    if not any(text == root or text.startswith(root.rstrip(os.sep) + os.sep) for root in roots):
+    if not _on_root_path(text, roots):
         return False
     if os.path.basename(text) in APM_OWN_STATE_NAMES:
         return False
-    return user_owned_link(Path(text)) and not _reaches_apm_or_package_source(text)
+    key = _link_identity(text)
+
+    def verdict() -> bool:
+        return user_owned_link(Path(text)) and not _reaches_apm_or_package_source(text)
+
+    if key is None:
+        return verdict()
+    return _per_command("path-security-followed-user-link", key, verdict)
 
 
 def owned_link_target(link: Path) -> Path | None:
@@ -222,7 +259,9 @@ def _reaches_apm_or_package_source(link: str) -> bool:
     package is any directory below HOME (HOME itself excluded: a project may
     be rooted there) that holds an ``apm.yml``.
     """
-    key = (link, os.path.realpath(link))
+    key = _link_identity(link)
+    if key is None:
+        return _apm_or_package_source(link)
     return _per_command("path-security-apm-source", key, lambda: _apm_or_package_source(link))
 
 
@@ -265,22 +304,42 @@ def package_source_reached(link: str) -> Path | None:
 
 
 def foreign_user_link(path: Path) -> Path | None:
-    """The first link on *path*, under a user-scope root, that ``-g`` must not follow.
+    """The first link on *path* that a ``-g`` write must not follow, or ``None``.
 
-    ``None`` outside a user-scope command or when every such link is one the
-    user owns (:func:`followed_user_link`). A write that resolves its
-    destination first would never meet the link again, so every ``-g`` write
-    asks here with the path as configured (#5578).
+    The one owner for every ``-g`` write and directory, compile included
+    (#5578): each link between HOME and *path* is judged, not only those under
+    a harness root, so a foreign ``~/.config`` above ``~/.config/opencode``
+    is refused too. Under a root a link must be :func:`followed_user_link`;
+    above one, :func:`user_owned_link`. ``None`` outside a user-scope command.
+    A write that resolves its destination first would never meet the link
+    again, so every ``-g`` write asks here with the path as configured, at
+    write time: one ``lstat`` per component under HOME, so a component
+    flipped into a link after planning is still met. Only the verdict on a
+    link is memoized per command, keyed by its identity and target
+    (:func:`user_owned_link`), so a retargeted link is judged afresh.
     """
     roots = _USER_LINK_ROOTS.get()
     if not roots:
         return None
+    home = os.path.abspath(Path.home()).rstrip(os.sep) + os.sep
     current = Path(os.path.abspath(path))
+    return _walk_foreign_link(current, roots, home)
+
+
+def _walk_foreign_link(current: Path, roots: tuple[str, ...], home: str) -> Path | None:
+    """:func:`foreign_user_link`'s walk: one ``lstat`` per component under HOME."""
     for candidate in reversed((current, *current.parents)):
         text = str(candidate)
-        if not any(text == r or text.startswith(r.rstrip(os.sep) + os.sep) for r in roots):
+        on_root_path = _on_root_path(text, roots)
+        if not on_root_path and not text.startswith(home):
             continue
-        if candidate.is_symlink() and not followed_user_link(candidate):
+        try:
+            info = os.lstat(text)
+        except OSError:
+            return None  # the walk stops at the first missing component
+        if S_ISLNK(info.st_mode) and not (
+            followed_user_link(candidate) if on_root_path else user_owned_link(candidate)
+        ):
             return candidate
     return None
 
@@ -288,15 +347,31 @@ def foreign_user_link(path: Path) -> Path | None:
 def refuse_foreign_user_link(path: Path) -> None:
     """Raise :class:`PathTraversalError` naming ``link -> target`` for :func:`foreign_user_link`."""
     link = foreign_user_link(path)
-    if link is None:
-        return
+    if link is not None:
+        raise PathTraversalError(_foreign_link_refusal(link))
+
+
+def foreign_link_refusal(paths: Iterable[Path]) -> str | None:
+    """The one refusal naming the first ``-g`` foreign link on any of *paths*, or ``None``.
+
+    For a command that judges recorded paths before it changes anything
+    (uninstall -g): the link is named once, as install names it.
+    """
+    for path in paths:
+        link = foreign_user_link(path)
+        if link is not None:
+            return _foreign_link_refusal(link)
+    return None
+
+
+def _foreign_link_refusal(link: Path) -> str:
     from apm_cli.utils.diagnostics import printable_ascii_text
 
     try:
         shown = printable_ascii_text(f"{link} -> {os.readlink(link)}")
     except OSError:
         shown = printable_ascii_text(str(link))
-    raise PathTraversalError(
+    return (
         f"Refusing to write through the link {shown}: -g writes through only links "
         "you own whose target and directory are yours. Replace the link, then retry."
     )
@@ -318,12 +393,13 @@ def user_link_logical_path(path: Path) -> Path | None:
 def _logical_name(text: str, roots: tuple[str, ...]) -> Path | None:
     """:func:`user_link_logical_path` of the absolute *text*, memoized per path.
 
-    Only a link at or below a root is ever followed, so the walk stops at the
-    root, and a path inherits its directory's spelling (cost: one listing per
-    directory per command, not a stat per component per file). A name is not
+    Only a link on a root's path (at or below it, or between HOME and it) is
+    ever followed, so the walk stops there, and a path inherits its
+    directory's spelling (cost: one listing per directory per command, not a
+    stat per component per file). A name is not
     a write decision: every write still checks its own path (TOCTOU).
     """
-    if not any(text == r or text.startswith(r.rstrip(os.sep) + os.sep) for r in roots):
+    if not _on_root_path(text, roots):
         return None
     from apm_cli.core.invocation_memo import invocation_memo
 
@@ -373,7 +449,8 @@ def escapes_through_user_link(path: Path, resolved: Path, resolved_base: Path) -
     Consulted only after a containment check fails, so the common path pays
     nothing.
     """
-    if not _USER_LINK_ROOTS.get():
+    roots = _USER_LINK_ROOTS.get()
+    if not roots:
         return False
     current = Path(os.path.abspath(path))
     base = _strip_extended_prefix(resolved_base)
@@ -604,6 +681,18 @@ def validate_path_segments(
             )
 
 
+def is_anchored_path(path_str: str) -> bool:
+    """Return whether *path_str* is anchored at a root, drive or UNC share on any OS.
+
+    POSIX joins ``C:/x`` onto a base as a plain directory while Windows
+    replaces the base with it, so a containment check alone gives different
+    verdicts per platform. Callers treat an anchored string as an escape.
+    """
+    return PurePosixPath(path_str.replace("\\", "/")).is_absolute() or bool(
+        PureWindowsPath(path_str).anchor
+    )
+
+
 def _strip_extended_prefix(p: Path) -> Path:
     """Strip the ``\\\\?\\`` extended-length prefix that Windows' resolve() may add.
 
@@ -663,18 +752,41 @@ def ensure_path_within_resolved(path: Path, resolved_base: Path) -> Path:
     resolved = _strip_extended_prefix(resolve_path(path))
     resolved_base = _strip_extended_prefix(resolved_base)
     try:
-        if not is_within(resolved, resolved_base) and not escapes_through_user_link(
+        outside = not is_within(resolved, resolved_base) and not escapes_through_user_link(
             path, resolved, resolved_base
-        ):
-            raise PathTraversalError(
-                f"Path '{path}' resolves to '{resolved}' which is outside "
-                f"the allowed base directory '{resolved_base}'"
-            )
+        )
     except (TypeError, ValueError) as exc:
         raise PathTraversalError(
             f"Cannot verify containment of '{path}' within '{resolved_base}': {exc}"
         ) from exc
+    if outside:
+        # At -g a link under HOME is the usual cause: name it, as a write does.
+        raise PathTraversalError(
+            _home_link_refusal(path)
+            or (
+                f"Path '{path}' resolves to '{resolved}' which is outside "
+                f"the allowed base directory '{resolved_base}'"
+            )
+        )
     return resolved
+
+
+def _home_link_refusal(path: Path) -> str | None:
+    """The named refusal for the first link between HOME and *path* at ``-g``, or ``None``."""
+    if not _USER_LINK_ROOTS.get():
+        return None
+    home = Path(os.path.abspath(Path.home()))
+    current = Path(os.path.abspath(path))
+    if not current.is_relative_to(home):
+        return None
+    for candidate in reversed(current.parents):
+        if candidate == home or not candidate.is_relative_to(home):
+            continue
+        if candidate.is_symlink():
+            if not user_owned_link(candidate):
+                return _foreign_link_refusal(candidate)
+            return symlinked_deploy_refusal(candidate.relative_to(home).as_posix())
+    return None
 
 
 def _caseless(path: Path) -> str:
@@ -788,12 +900,31 @@ class NotRegularFileError(OSError):
     """Raised by :func:`open_regular_file` for a FIFO, socket, device or directory."""
 
 
+# errnos an open of a non-regular file fails with before fstat can judge it: a
+# socket (ENXIO; EOPNOTSUPP on macOS) and, on Windows, a directory (EACCES).
+_SPECIAL_OPEN_ERRORS = frozenset(
+    code
+    for code in (errno.ENXIO, getattr(errno, "EOPNOTSUPP", None), errno.EACCES, errno.EISDIR)
+    if code is not None
+)
+
+
+def _not_regular(path: Path, *, follow_links: bool) -> bool:
+    """Whether *path* exists and is not a regular file (a permission error on one stays)."""
+    try:
+        mode = os.stat(path).st_mode if follow_links else os.lstat(path).st_mode
+    except OSError:
+        return False
+    return not S_ISREG(mode)
+
+
 def open_regular_file(path: Path, *, follow_links: bool = False) -> BinaryIO:
     """Open *path* for binary reading only as a regular file.
 
     Never blocking: the file is opened non-blocking, then judged on the
-    opened descriptor, so a FIFO or device raises ``NotRegularFileError``
-    instead of waiting for a writer. Unless *follow_links*, never through a
+    opened descriptor, so a FIFO, device or directory raises
+    ``NotRegularFileError`` instead of waiting for a writer; so does a socket
+    or (on Windows) a directory, which fail to open before ``fstat``. Unless *follow_links*, never through a
     final-component link; where ``O_NOFOLLOW`` is unavailable (Windows) a
     link is refused by ``lstat`` first. With *follow_links* the file a link
     points at must itself be regular.
@@ -802,7 +933,13 @@ def open_regular_file(path: Path, *, follow_links: bool = False) -> BinaryIO:
         raise OSError(errno.ELOOP, "refusing to read through a link", str(path))
     nofollow = 0 if follow_links else getattr(os, "O_NOFOLLOW", 0)
     flags = os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    descriptor = os.open(path, flags)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as exc:
+        # Judge the file, not the errno: a socket or a Windows directory never opens.
+        if exc.errno in _SPECIAL_OPEN_ERRORS and _not_regular(path, follow_links=follow_links):
+            raise NotRegularFileError(errno.EINVAL, "not a regular file", str(path)) from exc
+        raise
     try:
         if not S_ISREG(os.fstat(descriptor).st_mode):
             raise NotRegularFileError(errno.EINVAL, "not a regular file", str(path))

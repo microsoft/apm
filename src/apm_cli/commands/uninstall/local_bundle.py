@@ -430,7 +430,9 @@ def uninstall_local_bundles(
     for slug in slugs:
         if slug not in deployed:
             continue
-        retired = retire_bundle_hooks(root, targets, slug, lock_dir=lock_dir, reason=None)
+        retired = retire_bundle_hooks(
+            root, targets, slug, lock_dir=lock_dir, reason=None, logger=logger
+        )
         if retired.failed_paths:
             unconfirmed[slug] = retired.failed_paths
     left = _owned(bundle_scope)

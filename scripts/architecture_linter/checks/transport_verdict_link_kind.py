@@ -63,8 +63,9 @@ def verdict_link_routing(
             inv,
             rule_id,
             "src/apm_cli/integration/hook_ownership.py",
-            (("sub", "if not user_owned_link(json_path):", 2, "eq"),),
-            "Hook config merge and cleanup must refuse a foreign link through user_owned_link",
+            (("sub", "if owned_link_target(json_path) is None:", 2, "eq"),),
+            "Hook config merge and cleanup must refuse a link -g does not follow through "
+            "owned_link_target",
         ),
         *_forbid_scan(
             provider,

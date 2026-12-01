@@ -2,7 +2,6 @@
 
 import builtins
 import contextlib
-import json
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,7 +14,6 @@ from apm_cli.core.remediation import (
     LOCKFILE_RECORDS_INCONSISTENT,
     MARKETPLACE_REF_UNRESOLVED,
     REGISTRY_CANONICAL_UNRECORDED,
-    kept_note,
 )
 
 from ...bundle.local_bundle import looks_like_local_bundle
@@ -39,6 +37,7 @@ from ...native_plugins.scopes import native_harnesses, native_source_current
 from ...utils.path_security import PathTraversalError, ensure_path_within, safe_rmtree
 from ...utils.paths import portable_relpath
 from ...utils.realpath_win import release_held
+from .hook_keeps import _hook_keeps_before_cleanup, _warn_emptied_hook_files_kept
 from .local_survivors import (
     _reintegration_error_detail,
     _surviving_local_refs_at_install_path,
@@ -1276,6 +1275,7 @@ def _sync_integrations_after_uninstall(
         integrate_package_primitives,
     )
     from ...install.target_filter import resolve_effective_package_targets
+    from ...integration._hook_dropped_targets import retire_removed_on_dropped_targets
     from ...integration.base_integrator import BaseIntegrator
     from ...integration.dispatch import get_dispatch_table
     from ...integration.hook_reintegration import preflight_survivor_hooks
@@ -1520,7 +1520,9 @@ def _sync_integrations_after_uninstall(
     # Phase 2 rebuild loop below iterates -- so a harness dropped from
     # this project's `targets:` list is never wiped for packages that
     # remain declared and installed (#2250).
-    _keep_former_twin_scripts(_buckets, project_root, _resolved_targets, logger)
+    shared_kept = _hook_keeps_before_cleanup(
+        project_root, lockfile, _resolved_targets, _buckets, logger, user_scope=user_scope
+    )
     result = _integrators["hooks"].sync_integration(
         apm_package,
         project_root,
@@ -1528,6 +1530,10 @@ def _sync_integrations_after_uninstall(
         managed_file_hashes=deployed_file_hashes,
         targets=_resolved_targets,
         evidence=evidence,
+    )
+    result.setdefault("kept_notices", []).extend(shared_kept)
+    result = retire_removed_on_dropped_targets(  # a target dropped from targets: (R149)
+        result, project_root, lockfile, _resolved_targets, user_scope=user_scope, logger=logger
     )
     counts["hooks"] = result.get("files_removed", 0)
     for refusal in result.get("refusals", []):
@@ -1553,9 +1559,16 @@ def _sync_integrations_after_uninstall(
                 display_path = path.as_posix()
         else:
             display_path = path.as_posix()
+        from apm_cli.core.remediation import KEPT_HOOK_PATH_NEXT_STEP, kept_note
         from apm_cli.integration.hook_ownership import named_link
 
-        logger.warning(f"Preserved managed hook path: {named_link(path, display_path)}")
+        logger.warning(  # one kept-note owner, with its next step (R143, class 3)
+            kept_note(
+                f"managed hook path {named_link(path, display_path)}",
+                "APM could not clean its hook entries, so it left the file as it was",
+                KEPT_HOOK_PATH_NEXT_STEP,
+            )
+        )
 
     # Phase 2: Re-integrate from remaining installed packages.
     #
@@ -1634,23 +1647,6 @@ def _sync_integrations_after_uninstall(
         materialization_session=materialization_session,
         package_failures=reintegration_diagnostics.failed_package_count,
     )
-
-
-def _warn_emptied_hook_files_kept(logger, kept_paths) -> None:
-    """Name each emptied hook file kept without deletion evidence and still hook-free (#4962)."""
-    for kept_path in sorted(kept_paths):
-        try:
-            data = json.loads(Path(kept_path).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(data, dict) and not data.get("hooks"):
-            logger.warning(
-                kept_note(
-                    kept_path,
-                    "it holds no hooks, but APM cannot show it created this file",
-                    "Delete it manually if it is no longer needed.",
-                )
-            )
 
 
 def _restage_changed_local_survivors(

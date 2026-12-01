@@ -101,9 +101,17 @@ def _merged_hook_states(
         user_scope = target_user_scope(target)
         project = project_hook_config(root, json_path, user_scope=user_scope)
         linked = project and has_symlink_component(root, json_path.parent)
-        config_file = user_link_target(json_path, root, user_scope=user_scope)
-        for path in (config_file, json_path.parent / _APM_HOOKS_SIDECAR):
+
+        # The link is resolved inside the guarded read: a link -g refuses (special or
+        # another user's) only marks this target's config unreadable; merge and the
+        # ownership checks decide on a refusal for the targets they write (#5707).
+        for sidecar in (False, True):
             try:
+                path = (
+                    json_path.parent / _APM_HOOKS_SIDECAR
+                    if sidecar
+                    else user_link_target(json_path, root, user_scope=user_scope)
+                )
                 documents.append(None if linked else read_hook_object(path, regular_only=True))
             except (OSError, ValueError, TypeError):
                 documents.append(None)

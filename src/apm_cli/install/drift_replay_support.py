@@ -83,20 +83,34 @@ def _make_integrators():
     }
 
 
-def _walk_managed(root: Path, governed_roots: set[str]) -> dict[str, Path]:
-    """Return a mapping of project-relative posix paths to absolute paths."""
+def _walk_managed(
+    root: Path, governed_roots: set[str], *, user_scope: bool = False
+) -> dict[str, Path]:
+    """Return a mapping of project-relative posix paths to absolute paths.
+
+    At user scope a file that is a link ``-g`` writes through (a dotfiles
+    ``~/.claude/settings.json``) is read through it, as install wrote it
+    (#5662 review); every other link, and every link at project scope, is skipped.
+    """
     out: dict[str, Path] = {}
     if not root.exists():
         return out
+
+    def managed(path: Path) -> bool:
+        if not path.is_symlink():
+            return path.is_file()
+        return user_scope and _permitted_user_link(path)
+
     for top in governed_roots:
         base = root / top
         if not base.exists():
             continue
-        if base.is_file() and not base.is_symlink():
-            out[top] = base
+        if base.is_file():
+            if managed(base):
+                out[top] = base
             continue
         for p in base.rglob("*"):
-            if p.is_file() and not p.is_symlink():
+            if managed(p):
                 rel = p.relative_to(root).as_posix()
                 out[rel] = p
     # AGENTS.md is a flat top-level file in some target layouts.
@@ -104,3 +118,111 @@ def _walk_managed(root: Path, governed_roots: set[str]) -> dict[str, Path]:
     if agents_md.is_file() and not agents_md.is_symlink():
         out["AGENTS.md"] = agents_md
     return out
+
+
+def _permitted_user_link(path: Path) -> bool:
+    """Whether a ``-g`` command writes through the file link *path* (read-only check).
+
+    Only a merged hook config is written through; every other deployed file that is
+    a link is refused by the integrators, so the audit reports it as drift (I6).
+    """
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.utils.path_security import owned_link_target
+
+    if path.name not in {config.config_filename for config in _MERGE_HOOK_TARGETS.values()}:
+        return False
+    target = owned_link_target(path)
+    return target is not None and target.is_file()
+
+
+def own_scope(pair: tuple[bytes, ...], targets, rel: str, project_root: Path) -> tuple:
+    """Canonical hook projections without the other sharing scope's entries (#5658)."""
+    from apm_cli.integration.hook_shared_scope import own_scope_hook_entries
+
+    def one(raw: bytes) -> bytes:
+        entries = own_scope_hook_entries(json.loads(raw), targets, rel, project_root)
+        return json.dumps(entries, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+    return tuple(one(side) for side in pair)
+
+
+def own_hook_entries_remain(project_root: Path, rel: str, spec, targets) -> bool:
+    """Whether this scope still owns entries in a merged hook config replay leaves empty.
+
+    Unreadable or non-hook JSON is user-owned (#3924); entries the other scope
+    sharing the config owns are not this scope's (#5658).
+    """
+    from apm_cli.integration.hook_ownership import project_apm_owned_hook_entries
+    from apm_cli.utils.normalization import _normalize
+
+    sidecar = project_root / spec[0]
+    try:
+        raw = _normalize(sidecar.read_bytes()) if sidecar.is_file() else b"{}"
+        (rows,) = own_scope((raw,), targets, spec[0], project_root)
+        own = project_apm_owned_hook_entries(
+            _normalize((project_root / rel).read_bytes()), rows, spec[1]
+        )
+    except (OSError, ValueError, TypeError):
+        return False
+    return own != b"{}"
+
+
+def _owned_rows(raw: bytes) -> dict[str, list[str]]:
+    """Each event's owned entries as canonical JSON, in order (audit compares order too).
+
+    The sidecar records rows in the config's order after ``canonical_hook_order``,
+    so a reordered managed entry is an edit for frozen install as for audit.
+    """
+    parsed = json.loads(raw)
+    return {
+        event: [json.dumps(entry, sort_keys=True) for entry in rows]
+        for event, rows in parsed.items()
+        if isinstance(rows, list) and rows
+    }
+
+
+def _unmatched_markers(recorded: dict, live: dict) -> list[str]:
+    """The ``_apm_source`` markers of recorded entries the live config no longer holds."""
+    from collections import Counter
+
+    markers: set[str] = set()
+    for event, rows in recorded.items():
+        for row in (Counter(rows) - Counter(live.get(event, []))).elements():
+            marker = json.loads(row).get("_apm_source")
+            if isinstance(marker, str):
+                markers.add(marker)
+    return sorted(markers)
+
+
+def owned_hook_entry_drift(deploy_root: Path, targets) -> list[tuple[str, list[str]]]:
+    """Merged hook configs where an entry this scope recorded is edited or gone (#5688).
+
+    The ownership sidecar records each APM-written entry; an entry the user
+    edited no longer matches its row. The other sharing scope's entries are
+    filtered from both sides (#5658), so each scope judges only its own.
+    Returns each such config with the markers of its unmatched recorded entries.
+    """
+    from apm_cli.install.manifest_reconcile import merge_hook_config_projection_specs
+    from apm_cli.integration.hook_ownership import (
+        canonicalize_hook_sidecar,
+        project_apm_owned_hook_entries,
+    )
+    from apm_cli.utils.normalization import _normalize
+
+    edited: list[tuple[str, list[str]]] = []
+    for rel, (sidecar_rel, key) in sorted(merge_hook_config_projection_specs(targets).items()):
+        sidecar, config = deploy_root / sidecar_rel, deploy_root / rel
+        if not sidecar.is_file():
+            continue
+        try:
+            # This scope's rows only, before the duplicate check (#5658).
+            raw = canonicalize_hook_sidecar(_normalize(sidecar.read_bytes()))
+            (rows,) = own_scope((raw,), targets, sidecar_rel, deploy_root)
+            live = _normalize(config.read_bytes()) if config.is_file() else None
+            present = project_apm_owned_hook_entries(live, rows, key) if live else b"{}"
+            recorded, live_rows = _owned_rows(rows), _owned_rows(present)
+            if recorded != live_rows:
+                edited.append((rel, _unmatched_markers(recorded, live_rows)))
+        except (OSError, ValueError, TypeError):
+            edited.append((rel, []))
+    return edited

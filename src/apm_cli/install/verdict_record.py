@@ -70,6 +70,9 @@ ENV_ALLOWLIST = (
     "APM_REPO",
     "APM_RESOLVE_PARALLEL",
     "APM_TEMP_DIR",
+    # Test seam (path_security._owner_uid): only adds -g link refusals; keyed so a
+    # run with it never replays a verdict recorded without it.
+    "APM_TEST_FOREIGN_OWNED",
     "APM_TIERED_RESOLVER",
     "APM_VERBOSE",
     "APPDATA",

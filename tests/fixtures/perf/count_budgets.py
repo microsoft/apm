@@ -33,7 +33,12 @@ TREE_JOURNEYS = (
 )
 # One local package of 50 skills, installed at project scope and at user scope
 # (-g): the path-call cost per deployed skill (QL R198, v0.39.2 parity bar).
-SKILL_JOURNEYS = ("install-50-skills", "install-g-50-skills")
+SKILL_JOURNEYS = (
+    "install-50-skills",
+    "install-g-50-skills",
+    # ~/.claude a link the user owns (dotfiles): -g writes through it (#5598, R-REG-203).
+    "install-g-50-skills-linked",
+)
 JOURNEYS = TREE_JOURNEYS + SKILL_JOURNEYS
 _FS_COUNTERS = (
     "files_written",

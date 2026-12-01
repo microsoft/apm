@@ -534,6 +534,7 @@ def _retire_orphan_hooks(
     """
     from types import SimpleNamespace
 
+    from apm_cli.integration._hook_dropped_targets import shared_edited_entry_lines
     from apm_cli.integration.hook_integrator import HookIntegrator
     from apm_cli.integration.hook_ownership import (
         dependency_hook_source_marker,
@@ -583,7 +584,11 @@ def _retire_orphan_hooks(
     key = dependency.get_unique_key()
     claims = []
     for target in safe:
-        for notice in edited_entry_notice(project_root, target, {marker}, key):
+        # A config both install scopes use names the entry, never the file (R143a).
+        shared = shared_edited_entry_lines(
+            project_root, None, [target], user_scope=False, markers=frozenset({marker})
+        )
+        for notice in shared or edited_entry_notice(project_root, target, {marker}, key):
             ctx.diagnostics.warn(notice, package=key)
         claims.append((target.name, kept_entry_claims(project_root, target, {marker})))
     integrator = HookIntegrator()

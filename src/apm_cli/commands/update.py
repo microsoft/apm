@@ -1487,15 +1487,18 @@ def _run_dep_update_locked(
     )
     if plan_state.proceeded or reconcile_noop:
         from apm_cli.install.manifest_reconcile import reconcile_project_deployed_state
+        from apm_cli.utils.diagnostics import DiagnosticCollector
 
+        reconciled = DiagnosticCollector(verbose=verbose)
         reconcile_project_deployed_state(
             Path.cwd(),
             explicit_target=target_decision.value if target_decision else target,
             deploy_root=_mcp_lsp_project_root,
             lock_root=_apm_dir,
             user_scope=scope is InstallScope.USER,
-            verbose=verbose,
+            diagnostics=reconciled,
         )
+        reconciled.render_summary()
 
     if plan_state.proceeded:
         if revision_pin_updates:

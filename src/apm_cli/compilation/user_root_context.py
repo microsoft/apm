@@ -96,6 +96,20 @@ class UserRootCompileResult:
     has_critical_security: bool = False
 
 
+def _contained_output_path(output_path: Path, deploy_root: Path) -> Path:
+    """*output_path* resolved inside *deploy_root*; a ``-g`` foreign link is refused too.
+
+    The logical path is judged, since the resolved one would hide a link above the
+    root (``~/.config`` above ``~/.config/opencode``), by the same owner as
+    every other ``-g`` write (#5578).
+    """
+    from ..utils.path_security import ensure_path_within, refuse_foreign_user_link
+
+    resolved = ensure_path_within(output_path, deploy_root)
+    refuse_foreign_user_link(output_path)
+    return resolved
+
+
 def _resolve_deploy_root(profile: TargetProfile) -> Path:
     """Return the absolute deploy root for a user-scoped TargetProfile.
 
@@ -314,7 +328,7 @@ def compile_user_root_contexts(
     import yaml
 
     from ..integration.instruction_integrator import InstructionIntegrator
-    from ..utils.path_security import PathTraversalError, ensure_path_within
+    from ..utils.path_security import PathTraversalError
     from .constants import AGENTS_MD_GENERATED_MARKER
     from .output_writer import CompiledOutputPolicyError, CompiledOutputWriter
     from .root_context_protection import (
@@ -378,9 +392,10 @@ def compile_user_root_contexts(
         root_filename = _ROOT_FILENAME[family]
         output_path = deploy_root / root_filename
         try:
-            resolved_output_path = ensure_path_within(output_path, deploy_root)
+            resolved_output_path = _contained_output_path(output_path, deploy_root)
         except PathTraversalError as exc:
-            log.warning("user_root_context: unsafe output path for %s: %s", scoped.name, exc)
+            # The error result names it to the user once (I9); this is a debug trace.
+            log.debug("user_root_context: unsafe output path for %s: %s", scoped.name, exc)
             results.append(
                 UserRootCompileResult(scoped.name, deploy_root / root_filename, f"error:{exc}")
             )
