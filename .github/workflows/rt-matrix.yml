@@ -25,6 +25,8 @@ jobs:
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, re
           rows = []
+          BASE_SHAS = {"7c7f799310c4333c4584c18a09e2c974c465d9a4", "de6159f59ce37112b202734c28e188f77cc95b51",
+                       "5ddaf6ed857d5b0924012e1b4798b07c02341079"}
           for line in open("rt-matrix/targets.txt"):
               line = line.split("#", 1)[0].split()
               if not line:
@@ -32,6 +34,10 @@ jobs:
               label, sha, suites = (line + ["both"])[:3]
               assert re.fullmatch(r"[0-9a-f]{40}", sha), sha
               assert re.fullmatch(r"[A-Za-z0-9._-]+", label), label
+              # Regent: public CI is green-at-head only; base or shipped code (v0.39.2, main, parents of a
+              # fix) never runs here. Those controls run locally.
+              assert sha not in BASE_SHAS and not re.search(r"v0?39|base|main|parent|ctl|control", label, re.I), \
+                  f"refused: base/shipped target {label} {sha[:12]} must run locally"
               rows.append({"label": label, "sha": sha, "suites": suites})
           print("targets=" + json.dumps(rows))
           PY
