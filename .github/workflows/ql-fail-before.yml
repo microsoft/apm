@@ -15,7 +15,7 @@ permissions:
 
 env:
   PYTHON_VERSION: '3.12'
-  QL_TESTS: "tests/integration/test_uninstall_unproven_hook_refusal_lifecycle.py"
+  QL_TESTS: "tests/integration/test_uninstall_unproven_hook_refusal_lifecycle.py tests/integration/test_uninstall_trust_lockfile_lifecycle.py tests/integration/test_user_scope_mcp_config_links_lifecycle.py"
 
 jobs:
   run:
@@ -27,9 +27,9 @@ jobs:
       matrix:
         include:
           - side: before
-            ref: '8833ea63b8d5b67766f2dcf375038ae7b970d290'
+            ref: '8091008724fe5370ca817b86a752c5f99250a10b'
           - side: head
-            ref: '902fb711b33aa1ea0cd7dd1c90bb4497ec5e09d4'
+            ref: 'b962a7cc5257a59a43993aa0fb4373390dc0e893'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
