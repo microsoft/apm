@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.core.auth_outcome import AuthOutcomeKind, classify_auth_outcome
+from apm_cli.utils import git_env
 from apm_cli.utils.git_env import (
     git_subprocess_env,
     non_answering_askpass,
@@ -89,6 +91,11 @@ def test_a_401_is_never_answered_and_core_askpass_never_runs(tmp_path: Path) -> 
     assert seen, "the server was asked"
     assert [value for value in seen if value] == []
     assert not marker.exists()
+    # P1: git gives up on its own; P3: the classifier owner reads that as a challenge.
+    assert "could not read Username" in result.stderr
+    assert "terminal prompts disabled" in result.stderr
+    outcome = classify_auth_outcome(host_kind="generic", error=result.stderr)
+    assert outcome.kind is AuthOutcomeKind.AUTH_REQUIRED
 
 
 def test_the_askpass_prints_nothing_and_fails() -> None:
@@ -105,6 +112,29 @@ def test_the_askpass_prints_nothing_and_fails() -> None:
 
     assert result.returncode != 0
     assert result.stdout == ""
+
+
+def test_the_askpass_lives_in_apm_state_and_is_rewritten_when_tampered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The script sits in APM_HOME/askpass (never the project); a script that stops
+    being private, or goes missing, is replaced by a fresh one."""
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(git_env, "_NO_ANSWER_ASKPASS", None)
+
+    askpass = Path(non_answering_askpass())
+
+    assert askpass.parent == tmp_path / "apm-home" / "askpass"
+    if sys.platform != "win32":
+        assert askpass.parent.stat().st_mode & 0o777 == 0o700
+        assert askpass.stat().st_mode & 0o777 == 0o700
+        askpass.write_text("#!/bin/sh\necho secret\n")
+        askpass.chmod(0o777)
+        assert Path(non_answering_askpass()).read_text() == "#!/bin/sh\nexit 1\n"
+        assert askpass.stat().st_mode & 0o777 == 0o700
+    askpass.unlink()
+    assert Path(non_answering_askpass()).is_file()
 
 
 @pytest.mark.parametrize("inherited", ["echo", "/usr/local/bin/gui-askpass"])
