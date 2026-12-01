@@ -231,11 +231,11 @@ def _icon_refusal(root: Path, manifest: dict[str, Any]) -> str | None:
     if not isinstance(icon, str) or not icon or Path(icon).is_absolute():
         return f"{field} must be a relative path to a file in the plugin"
     path = root / icon
-    if not path.resolve().is_relative_to(root.resolve()):
-        return f"{field} points outside the plugin"
-    try:
+    try:  # ValueError: an embedded NUL names no file
+        if not path.resolve().is_relative_to(root.resolve()):
+            return f"{field} points outside the plugin"
         mode = path.lstat().st_mode
-    except OSError:
+    except (OSError, ValueError):
         return f"{field} does not name a regular file in the plugin"
     if stat.S_ISLNK(mode) or has_symlink_component(root, path):
         return f"{field} is a symlink"

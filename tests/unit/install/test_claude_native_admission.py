@@ -595,6 +595,7 @@ def test_icon_naming_a_regular_file_in_the_plugin_is_admitted(tmp_path: Path) ->
         ("assets/../../outside.png", "points outside the plugin"),
         ("assets", "does not name a regular file"),
         ("assets/missing.png", "does not name a regular file"),
+        ("a\x00b.png", "does not name a regular file"),
         ("", "must be a relative path"),
         (["assets/logo.png"], "must be a relative path"),
     ],

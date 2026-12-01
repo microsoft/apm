@@ -137,8 +137,9 @@ def test_descriptive_manifest_fields_deploy_the_plugin_whole(
         ({"icon": "../outside.png"}, "manifest field 'icon' ('../outside.png') points outside"),
         ({"displayName": {"text": "x"}}, "manifest field 'displayName' must be a string"),
         ({"totallyBogusField": "x"}, "it ships totallyBogusField,"),
+        ({"icon": "a\x00b.png"}, "does not name a regular file in the plugin"),
     ],
-    ids=["icon-escape", "non-string", "unknown-key"],
+    ids=["icon-escape", "non-string", "unknown-key", "icon-nul"],
 )
 def test_unvetted_manifest_fields_still_park_with_the_field_named(
     tmp_path: Path, apm_binary_path: Path, fields: dict, named: str
