@@ -1146,7 +1146,8 @@ def test_every_lockfile_route_is_guarded_against_a_blocking_read(
     report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: mutated})
 
     assert report.failures == ()
-    assert [(v.rule_id, v.path) for v in report.violations] == [(rule_id, path)]
+    # Caught at that path (by the routes guard, and by the scan where the path is lexical).
+    assert {(v.rule_id, v.path) for v in report.violations} == {(rule_id, path)}
 
 
 def test_marketplace_source_parsing_guard_covers_packed_sources() -> None:
