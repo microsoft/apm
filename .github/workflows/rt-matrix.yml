@@ -59,31 +59,31 @@ jobs:
     name: ${{ matrix.target.label }} @ ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: matrix.os != 'windows-latest' || contains(matrix.target.suites, 'rv') || contains(matrix.target.suites, 'sd')
+        if: matrix.os != 'windows-latest' || contains(matrix.target.suites, 'rv') || contains(matrix.target.suites, 'sd') || contains(matrix.target.suites, 'ls')
         with:
           path: harness
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: matrix.os != 'windows-latest' || contains(matrix.target.suites, 'rv') || contains(matrix.target.suites, 'sd')
+        if: matrix.os != 'windows-latest' || contains(matrix.target.suites, 'rv') || contains(matrix.target.suites, 'sd') || contains(matrix.target.suites, 'ls')
         with:
           repository: microsoft/apm
           ref: ${{ matrix.target.sha }}
           path: target
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: matrix.os != 'windows-latest' || contains(matrix.target.suites, 'rv') || contains(matrix.target.suites, 'sd')
+        if: matrix.os != 'windows-latest' || contains(matrix.target.suites, 'rv') || contains(matrix.target.suites, 'sd') || contains(matrix.target.suites, 'ls')
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        if: matrix.os != 'windows-latest' || contains(matrix.target.suites, 'rv') || contains(matrix.target.suites, 'sd')
+        if: matrix.os != 'windows-latest' || contains(matrix.target.suites, 'rv') || contains(matrix.target.suites, 'sd') || contains(matrix.target.suites, 'ls')
       - name: Install target
-        if: matrix.os != 'windows-latest' || contains(matrix.target.suites, 'rv') || contains(matrix.target.suites, 'sd')
+        if: matrix.os != 'windows-latest' || contains(matrix.target.suites, 'rv') || contains(matrix.target.suites, 'sd') || contains(matrix.target.suites, 'ls')
         working-directory: target
         run: |
           test "$(git rev-parse HEAD)" = "${{ matrix.target.sha }}"
           uv sync --frozen --extra dev
       - name: Checkout v0.39.2 reference
-        if: (contains(matrix.target.suites, 'gc') && matrix.os == 'ubuntu-latest') && (matrix.os != 'windows-latest' || contains(matrix.target.suites, 'rv') || contains(matrix.target.suites, 'sd'))
+        if: (contains(matrix.target.suites, 'gc') && matrix.os == 'ubuntu-latest') && (matrix.os != 'windows-latest' || contains(matrix.target.suites, 'rv') || contains(matrix.target.suites, 'sd') || contains(matrix.target.suites, 'ls'))
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: microsoft/apm
@@ -91,11 +91,11 @@ jobs:
           path: ref
           persist-credentials: false
       - name: Install reference
-        if: (contains(matrix.target.suites, 'gc') && matrix.os == 'ubuntu-latest') && (matrix.os != 'windows-latest' || contains(matrix.target.suites, 'rv') || contains(matrix.target.suites, 'sd'))
+        if: (contains(matrix.target.suites, 'gc') && matrix.os == 'ubuntu-latest') && (matrix.os != 'windows-latest' || contains(matrix.target.suites, 'rv') || contains(matrix.target.suites, 'sd') || contains(matrix.target.suites, 'ls'))
         working-directory: ref
         run: uv sync --frozen --extra dev
       - name: Run cells
-        if: matrix.os != 'windows-latest' || contains(matrix.target.suites, 'rv') || contains(matrix.target.suites, 'sd')
+        if: matrix.os != 'windows-latest' || contains(matrix.target.suites, 'rv') || contains(matrix.target.suites, 'sd') || contains(matrix.target.suites, 'ls')
         env:
           RT_REPO: ${{ github.workspace }}/target
           RT_REF_REPO: ${{ github.workspace }}/ref
@@ -112,7 +112,7 @@ jobs:
           files=""; sel=""
           for x in $suites; do
             if [ "$OS_NAME" = windows-latest ]; then
-              case "$x" in rv) files="$files test_rt_rv.py";; sd) files="$files test_rt_sd.py";; esac
+              case "$x" in rv) files="$files test_rt_rv.py";; sd) files="$files test_rt_sd.py";; ls) files="$files test_rt_ls.py";; esac
             elif [ "$OS_NAME" = macos-latest ]; then
               # macOS lane: filesystem-sensitive cells only (case/normalization-insensitive FS, BSD chmod).
               case "$x" in 5541) files="$files test_rt5541.py"; sel="H20 or H23 or H28 or H30 or H31 or rt5544";; 5544) files="$files test_rt5544.py";; 5551) files="$files test_rt5551.py";; 5580) files="$files test_rt5580.py";; train) files="$files test_rt_train.py";; 5573) files="$files test_rt5573.py";; ihd) files="$files test_rt_ihd.py";; esac
@@ -144,7 +144,7 @@ jobs:
           tail -n 400 out.log
           echo "pytest exit $rc (RED cells are expected on a baseline commit)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: (always()) && (matrix.os != 'windows-latest' || contains(matrix.target.suites, 'rv') || contains(matrix.target.suites, 'sd'))
+        if: (always()) && (matrix.os != 'windows-latest' || contains(matrix.target.suites, 'rv') || contains(matrix.target.suites, 'sd') || contains(matrix.target.suites, 'ls'))
         with:
           name: rt-${{ matrix.target.label }}-${{ matrix.os }}
           path: |
