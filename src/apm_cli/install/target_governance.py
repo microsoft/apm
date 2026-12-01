@@ -48,11 +48,16 @@ def install_governance(
             file_prefixes.add(root + "/")
         primitives = getattr(target, "primitives", None)
         if isinstance(primitives, dict):
-            for mapping in primitives.values():
+            for primitive, mapping in primitives.items():
                 deploy_root = getattr(mapping, "deploy_root", None)
                 base = str(deploy_root or root or "").rstrip("/")
                 if not base or (base != ".agents" and not bounded):
                     continue
+                if primitive == "hooks" and base == ".agents":
+                    # The hook config's copied scripts (antigravity: .agents/hooks/<pkg>/).
+                    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+
+                    file_prefixes.add(hook_scripts_parent(target.name, base))
                 subdir = getattr(mapping, "subdir", None)
                 if subdir:
                     file_prefixes.add(f"{base}/{str(subdir).strip('/')}/")
