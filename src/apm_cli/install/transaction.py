@@ -308,21 +308,9 @@ def _report_kept_journal(exc: Any, logger: Any) -> None:
         )
     for path, reason in exc.issues:
         logger.error(f"  {path}: {reason}")
-    logger.error(kept_journal_remedy(exc.store))
-
-
-def kept_journal_remedy(store: Path, *, windows: bool = os.name == "nt") -> str:
-    """The one next step after a kept journal: review, remove the journal, rerun (#5648)."""
-    import shlex
-
-    if windows:  # PowerShell: a literal path, single quotes doubled
-        quoted = "'" + str(store).replace("'", "''") + "'"
-        remove = f"Remove-Item -Recurse -LiteralPath {quoted}"
-    else:
-        remove = f"rm -r {shlex.quote(str(store))}"
-    return (
-        f"Review the listed paths against their pre-install copies in {store}, then run "
-        f'"{remove}" and run the command again.'
+    logger.error(
+        f"The journal is kept at {exc.store}. Restore or remove the listed paths "
+        "by hand, then run the command again."
     )
 
 
