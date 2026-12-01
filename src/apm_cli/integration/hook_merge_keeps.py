@@ -171,7 +171,12 @@ def kept_script_claims(project_root: Path, target, name, markers, managed):
             for event, entries in view.items()
             if isinstance(entries, list)
         }
-        kept = kept_unproven_entries(mine, {}, set(markers), (prefix,))
+        # Cursor and Antigravity render a script relative to their config dir.
+        root_prefix = f"{target.root_dir}/"
+        local = prefix[len(root_prefix) :] if prefix.startswith(root_prefix) else ""
+        kept = kept_unproven_entries(
+            mine, {}, set(markers), (prefix, local) if local else (prefix,)
+        )
         commands = [
             command.replace("\\", "/")
             for event, entry in kept
@@ -181,14 +186,17 @@ def kept_script_claims(project_root: Path, target, name, markers, managed):
         # anchored whole token); a retired entry's script goes (R94d).
         user_scope = target_user_scope(target)
         forms = _root_forms(target, project_root, user_scope)
+
+        def runs(path: str) -> bool:
+            patterns = [_claimed_script_pattern({path}, forms, bare=not user_scope)]
+            if local and path.startswith(root_prefix):
+                patterns.append(_claimed_script_pattern({path[len(root_prefix) :]}, [r"\./"]))
+            return any(pattern.search(c) for pattern in patterns for c in commands)
+
         paths = [
             project_root / path
             for path in claimed
-            if (project_root / path).is_file()
-            and any(
-                _claimed_script_pattern({path}, forms, bare=not user_scope).search(c)
-                for c in commands
-            )
+            if (project_root / path).is_file() and runs(path)
         ]
     return HookIntegrationResult(
         files_integrated=0, files_updated=0, files_skipped=0, target_paths=paths
