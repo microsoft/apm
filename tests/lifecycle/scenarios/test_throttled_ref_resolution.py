@@ -22,7 +22,10 @@ that received it.
 from __future__ import annotations
 
 import gzip
+import shlex
 import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import unquote
 
@@ -45,6 +48,7 @@ pytestmark = [
         "P-LAW-auth.credentials_isolated",
         "P-OWN-host-credential-resolution",
         "P-LAW-transaction.failed_command_preserves_state",
+        "P-LAW-config.host_env_normalised_once",
         "P-INV-I2",
         "P-INV-I7",
         "P-INV-I8",
@@ -132,6 +136,34 @@ def _install(world):
     return driver.run(world, "install --target copilot")
 
 
+def _tree(root: Path) -> dict[str, bytes | None]:
+    if not root.is_dir():
+        return {}
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes() if path.is_file() else None
+        for path in sorted(root.rglob("*"))
+    }
+
+
+def test_the_non_answering_askpass_is_never_durable_state(lifecycle_world) -> None:
+    """I5 (#5643, AUTH D1 v1.5): a dry run leaves APM_HOME and HOME byte-identical, and
+    no command, even one whose git children went to the network, leaves an askpass
+    anywhere in the world: it lives in one private temporary directory per process."""
+    world = lifecycle_world
+    _Repo(world)
+    _project(world)
+    apm_home = Path(world.env["APM_HOME"])
+    before = (_tree(apm_home), _tree(world.home))
+
+    preview = driver.run(world, "install --target copilot --dry-run")
+
+    assert preview.returncode == 0, _out(preview)
+    assert (_tree(apm_home), _tree(world.home)) == before
+    result = _install(world)
+    assert result.returncode == 0, _out(result)
+    assert [path for path in world.root.rglob("*askpass*")] == []
+
+
 @pytest.mark.parametrize("throttle", THROTTLES.values(), ids=THROTTLES.keys())
 def test_throttled_unpinned_file_locks_the_served_commit(lifecycle_world, throttle) -> None:
     """Row A: throttle + ls-remote ok -> exit 0, the row locks the served HEAD."""
@@ -170,8 +202,8 @@ def test_throttle_and_failed_ls_remote_fail_without_a_null_row(lifecycle_world, 
     result = _install(world)
 
     assert result.returncode == 1, _out(result)  # I8: the documented error exit
-    assert "csharp.instructions.md" in _out(result) or SLUG in _out(result)
-    assert "APM_GITHUB_AUTH_FIRST" in _out(result)
+    assert SLUG in _out(result), _out(result)
+    assert _out(result).count("APM_GITHUB_AUTH_FIRST") == 1, _out(result)
     after = (
         (world.project / "apm.lock.yaml").read_bytes()
         if (world.project / "apm.lock.yaml").exists()
@@ -338,6 +370,46 @@ def test_gitlab_commits_api_id_locks_the_served_commit(lifecycle_world) -> None:
     assert (_row(world) or {}).get("resolved_commit") == repo.head
     assert not _null_rows(world)
     assert world.services.proxy.hosts_receiving(TOKEN) == set()
+
+
+@pytest.mark.parametrize("written", ["GitLab.com", "GITLAB.COM."])
+def test_gitlab_mixed_case_file_host_locks_the_served_commit(lifecycle_world, written) -> None:
+    """#5606 D1: a GitLab file declared with a mixed-case or dotted host locks its commit.
+
+    The host is normalised once at parse, so the row is the lowercase host
+    with the served commit (never a commitless row at exit 0), the file
+    deploys, the token stays home, and a rerun and ``audit --ci`` change nothing.
+    """
+    world = lifecycle_world
+    repo = _Repo(world)
+    manifest = {
+        "name": "mixed-case-gitlab-consumer",
+        "version": "1.0.0",
+        "dependencies": {"apm": [f"{written}/{SLUG}/{FILE}"]},
+    }
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    world.env["GITHUB_APM_PAT"] = TOKEN
+    world.env.pop("APM_GITHUB_AUTH_FIRST", None)
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    data = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    rows = [r for r in data.get("dependencies") or () if r.get("repo_url")]
+    assert [(r.get("host"), r.get("repo_url"), r.get("resolved_commit")) for r in rows] == [
+        (EVERY_HOST["gitlab"][0], SLUG, repo.head)
+    ], rows
+    assert not _null_rows(world)
+    deployed = world.project / ".github" / "instructions" / "csharp.instructions.md"
+    assert deployed.read_text(encoding="ascii") == RULE.format("v1")
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+    lock = (world.project / "apm.lock.yaml").read_bytes()
+    again = _install(world)
+    assert again.returncode == 0, _out(again)
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock
+    audit = driver.run(world, "audit --ci")
+    assert audit.returncode == 0, _out(audit)
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock
 
 
 @pytest.mark.parametrize("status", (429, 500, 502), ids=("429", "500", "bad-gateway"))
@@ -629,3 +701,487 @@ def test_a_file_and_the_package_of_one_repo_share_one_listing(lifecycle_world) -
     assert {r.get("resolved_commit") for r in _rows(world)} == {repo.head}
     assert len(_rows(world)) == 2
     assert _listings(world, "gitlab") == 1
+
+
+# -- #5552 M2/M4: a package and a file of one repository share ONE listing --------
+_GITLAB_PAT = "glpat-" + "ListingMemo5552Pat".ljust(20, "0")
+
+
+@pytest.mark.parametrize(
+    ("status", "package_first", "token"),
+    (
+        (429, False, True),
+        (500, False, True),
+        (429, True, True),
+        (429, True, False),
+    ),
+    ids=("429", "500", "package-first-429", "package-first-no-token-429"),
+)
+def test_package_and_file_of_one_repository_list_once_per_run(
+    lifecycle_world, status, package_first, token
+) -> None:
+    """R-d: the package (admission) and the file (degraded API) share one listing,
+    in either manifest order and with or without an APM token; the no-op rerun
+    and ``--frozen`` list nothing."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    (repo.repository.worktree / "apm.yml").write_text(
+        "name: rules\nversion: 1.0.0\n", encoding="ascii"
+    )
+    # A package needs a primitive under .apm/ to install (QL 19:20: the oracle must run).
+    primitive = repo.repository.worktree / ".apm" / "instructions" / "pkg.instructions.md"
+    primitive.parent.mkdir(parents=True)
+    primitive.write_text(RULE.format("pkg"), encoding="ascii")
+    repo.head = repo.factory.commit(repo.repository, message="package").sha
+    git_host, prefix = EVERY_HOST["gitlab"]
+    manifest = {
+        "name": "every-host-consumer",
+        "version": "1.0.0",
+        "dependencies": {"apm": [f"{git_host}/{SLUG}/{FILE}", f"{git_host}/{SLUG}"]},
+    }
+    if package_first:
+        manifest["dependencies"]["apm"].reverse()
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    if token:
+        world.env["GITLAB_APM_PAT"] = _GITLAB_PAT
+    else:
+        world.env.pop("GITLAB_APM_PAT", None)
+    world.env.pop("APM_GITHUB_AUTH_FIRST", None)
+    world.services.script(git_host, prefix, status)
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    assert _commits_hits(world, "gitlab", status) >= 1
+    assert {r.get("resolved_commit") for r in _rows(world) if r.get("repo_url") == SLUG} == {
+        repo.head
+    }
+    assert not _null_rows(world)
+    assert _listings(world, "gitlab") == 1
+    lock = (world.project / "apm.lock.yaml").read_bytes()
+    again = _install(world)
+    assert again.returncode == 0, _out(again)
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock
+    assert _listings(world, "gitlab") == 1
+    frozen = driver.run(world, "install --frozen --target copilot")
+    assert frozen.returncode == 0, _out(frozen)
+    assert _listings(world, "gitlab") == 1
+    assert world.services.proxy.hosts_receiving(_GITLAB_PAT) <= {git_host}
+
+
+# -- #5643: a listing 403 git shows without its body, then a clone, same origin --
+
+SECOND = "throttle5552/skills"
+_THROTTLE_BODY = b'{"message": "API rate limit exceeded for 203.0.113.7."}'
+
+
+def _second_package(world) -> None:
+    factory = LocalGitRepositoryFactory(world.root / "throttle-repos-2", env=world.env)
+    tree = world.root / "throttle-src-2"
+    (tree / ".apm" / "instructions").mkdir(parents=True)
+    (tree / "apm.yml").write_text("name: skills\nversion: 1.0.0\n", encoding="ascii")
+    (tree / ".apm" / "instructions" / "go.instructions.md").write_text(
+        RULE.format("go"), encoding="ascii"
+    )
+    repository = factory.create("throttle5552-skills", source_tree=tree)
+    factory.commit(repository, message="v1")
+    serve_repository(world, SECOND, repository.origin)
+
+
+def _throttle_origin(world) -> None:
+    """The commits API and every git ref listing on the origin are throttled; git
+    reports the listing as a plain 403 (it never shows the body)."""
+    world.services.script(API_HOST, "/repos/throttle5552/", 403, {"X-RateLimit-Remaining": "0"})
+    world.services.script(
+        GITHUB_HOST,
+        "/throttle5552/",
+        403,
+        {"X-RateLimit-Remaining": "0", "Content-Type": "application/json"},
+        body=_THROTTLE_BODY,
+        when=lambda request: "/info/refs" in request.path,
+    )
+
+
+@pytest.mark.parametrize("deps", ["file-and-package", "package"])
+@pytest.mark.parametrize("github_host", ["github.com", "github.com.", "GITHUB.COM"])
+def test_a_throttled_listing_and_clone_never_send_the_credential(
+    lifecycle_world, github_host, deps
+) -> None:
+    """Throttled commits API, then a listing and a clone (a package dependency) on the
+    same origin, both throttled behind a body git hides: exit 1 naming the dependency
+    and APM_GITHUB_AUTH_FIRST, no lock row, and no request carries Authorization."""
+    world = lifecycle_world
+    _Repo(world)
+    _second_package(world)
+    _project(world)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"] = [DEP, SECOND] if deps == "file-and-package" else [SECOND]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    world.env["GITHUB_HOST"] = github_host
+    _throttle_origin(world)
+
+    result = _install(world)
+
+    out = _out(result)
+    assert result.returncode == 1, out
+    assert SECOND in out, out  # the package dependency fails in both variants
+    if deps == "file-and-package":
+        assert SLUG in out, out  # both dependencies fail and are listed
+    assert "HTTP 403" in out and "rate limit" in out, out
+    # One remedy per failing dependency.
+    assert out.count("APM_GITHUB_AUTH_FIRST") == (1 if deps == "package" else 2), out
+    assert _row(world) is None and not _null_rows(world)
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+    assert _authorized(world) == []
+
+
+def _authorized(world) -> list[tuple[str, str]]:
+    """``(host, path)`` of every request that carried an Authorization header."""
+    return [
+        (observation.host, observation.path)
+        for observation in world.services.proxy.observations
+        if any(name.lower() == "authorization" for name, _value in observation.headers)
+    ]
+
+
+def _git_paths(world, prefix: str) -> list[str]:
+    """Git smart-HTTP requests on github.com under *prefix* (listing, clone, fetch)."""
+    return [
+        entry["path"]
+        for entry in world.services.egress_log()
+        if entry["host"] == GITHUB_HOST
+        and entry["path"].startswith(prefix)
+        and ("/info/refs" in entry["path"] or entry["path"].endswith("git-upload-pack"))
+    ]
+
+
+# -- R160: the probe asks the origin git contacts after url.insteadOf --
+
+MIRROR = "mirror5643/skills"
+
+
+def _mirror(world) -> None:
+    """``https://github.com/throttle5552/skills`` reaches ``github.com/mirror5643/skills``
+    through the user's url.insteadOf; the mirror serves the same repository."""
+    serve_repository(world, MIRROR, world.services.served_repository(SECOND))
+    count = int(world.env.get("GIT_CONFIG_COUNT", "0") or "0")
+    world.env["GIT_CONFIG_COUNT"] = str(count + 1)
+    world.env[f"GIT_CONFIG_KEY_{count}"] = f"url.https://{GITHUB_HOST}/{MIRROR}.insteadOf"
+    world.env[f"GIT_CONFIG_VALUE_{count}"] = f"https://{GITHUB_HOST}/{SECOND}"
+
+
+def _mirror_project(world) -> None:
+    _second_package(world)
+    _project(world)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"] = [SECOND]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    _mirror(world)
+
+
+_HELPER = """import sys
+from pathlib import Path
+
+if sys.argv[1:] == ["get"]:
+    sys.stdin.read()
+    with Path({log!r}).open("a", encoding="utf-8") as log:
+        log.write("get\\n")
+    sys.stdout.write("username=x-access-token\\npassword={token}\\n")
+"""
+
+
+def _counting_credential_helper(world) -> Path:
+    """The only credential source: a git credential helper that records each lookup."""
+    log = world.root / "credential-lookups.log"
+    script = world.root / "credential-helper.py"
+    script.write_text(_HELPER.format(log=str(log), token=TOKEN), encoding="utf-8")
+    world.env.pop("GITHUB_APM_PAT", None)
+    count = int(world.env.get("GIT_CONFIG_COUNT", "0") or "0")
+    world.env["GIT_CONFIG_COUNT"] = str(count + 1)
+    world.env[f"GIT_CONFIG_KEY_{count}"] = "credential.helper"
+    world.env[f"GIT_CONFIG_VALUE_{count}"] = (
+        f"!{shlex.quote(sys.executable)} {shlex.quote(str(script))}"
+    )
+    return log
+
+
+@pytest.mark.parametrize("rest", ["ok", "throttled"])
+def test_a_mirror_auth_challenge_gets_the_credential_on_its_own_origin_only(
+    lifecycle_world, rest
+) -> None:
+    """The mirror asks for credentials (401 to anonymous requests): the credential is
+    resolved once and goes only to the dependency's origin, on the mirror's repository;
+    nothing is asked of the rewritten URL. With the commits API throttled first, the
+    throttle resolves nothing and never masks the mirror's own challenge (#3185)."""
+    world = lifecycle_world
+    _mirror_project(world)
+    lookups = _counting_credential_helper(world)
+    if rest == "throttled":
+        world.services.script(API_HOST, "/repos/", 403, {"X-RateLimit-Remaining": "0"})
+    world.services.script(
+        GITHUB_HOST,
+        f"/{MIRROR}",
+        401,
+        {"WWW-Authenticate": 'Basic realm="GitHub"'},
+        when=lambda request: TOKEN not in "".join(request.header_values()),
+    )
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    # One resolution at the owner, for the mirror's challenge (the throttle adds none).
+    resolved = lookups.read_text(encoding="utf-8").splitlines() if lookups.exists() else []
+    assert resolved == ["get"], resolved
+    authorized = _authorized(world)
+    assert authorized, "the mirror's challenge was answered"
+    # Every credentialed request goes to the dependency's origin (github.com:443),
+    # on the mirror's repository; none anywhere else.
+    assert {host for host, _path in authorized} == {GITHUB_HOST}, authorized
+    assert all(path.startswith(f"/{MIRROR}") for _host, path in authorized), authorized
+    assert _git_paths(world, f"/{SECOND}") == []
+    # Several git operations (listing, clone, reachability) may each carry the managed
+    # token; every Authorization sent is that token, never prompt text.
+    junk = [
+        (observation.host, observation.path)
+        for observation in world.services.proxy.observations
+        if any(name.lower() == "authorization" for name, _v in observation.headers)
+        and TOKEN not in "".join(observation.header_values())
+    ]
+    assert junk == []
+
+
+def test_a_throttled_mirror_never_receives_the_credential(lifecycle_world) -> None:
+    """The mirror answers the anonymous listing with a throttle git hides: exit 1 naming
+    the dependency and APM_GITHUB_AUTH_FIRST, no lock row, no Authorization anywhere."""
+    world = lifecycle_world
+    _mirror_project(world)
+    world.services.script(API_HOST, "/repos/", 403, {"X-RateLimit-Remaining": "0"})
+    world.services.script(
+        GITHUB_HOST,
+        f"/{MIRROR}",
+        403,
+        {"X-RateLimit-Remaining": "0", "Content-Type": "application/json"},
+        body=_THROTTLE_BODY,
+        when=lambda request: "/info/refs" in request.path,
+    )
+
+    result = _install(world)
+
+    out = _out(result)
+    assert result.returncode == 1, out
+    assert SECOND in out and out.count("APM_GITHUB_AUTH_FIRST") == 1, out
+    assert _row(world) is None and not _null_rows(world)
+    assert _authorized(world) == []
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+    assert _git_paths(world, f"/{SECOND}") == []
+
+
+def test_a_rewrite_to_another_host_is_refused_before_any_contact(lifecycle_world) -> None:
+    """A url.insteadOf to another host is refused before git contacts either host, and
+    no credential is sent."""
+    world = lifecycle_world
+    _second_package(world)
+    _project(world)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"] = [SECOND]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    other = HOST_ALIASES["generic"][0]
+    count = int(world.env.get("GIT_CONFIG_COUNT", "0") or "0")
+    world.env["GIT_CONFIG_COUNT"] = str(count + 1)
+    world.env[f"GIT_CONFIG_KEY_{count}"] = f"url.https://{other}/.insteadOf"
+    world.env[f"GIT_CONFIG_VALUE_{count}"] = f"https://{GITHUB_HOST}/"
+
+    result = _install(world)
+
+    assert result.returncode == 1, _out(result)
+    assert [e for e in world.services.egress_log() if e["host"] == other] == []
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+
+
+def test_a_mirror_on_another_host_is_refused_before_any_contact(lifecycle_world) -> None:
+    """A url.insteadOf to a second server (which would answer 401) is refused before git
+    contacts it: no request reaches the mirror, none carries a credential, and the
+    command fails naming the mirror once."""
+    world = lifecycle_world
+    _second_package(world)
+    _project(world)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"] = [SECOND]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    other = HOST_ALIASES["generic"][0]
+    world.services.script(other, "/", 401, {"WWW-Authenticate": 'Basic realm="mirror"'})
+    count = int(world.env.get("GIT_CONFIG_COUNT", "0") or "0")
+    world.env["GIT_CONFIG_COUNT"] = str(count + 1)
+    world.env[f"GIT_CONFIG_KEY_{count}"] = f"url.https://{other}/.insteadOf"
+    world.env[f"GIT_CONFIG_VALUE_{count}"] = f"https://{GITHUB_HOST}/"
+
+    result = _install(world)
+
+    out = _out(result)
+    assert result.returncode == 1, out
+    assert [e for e in world.services.egress_log() if e["host"] == other] == []
+    assert _authorized(world) == []
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+    assert out.count(other) == 1, out
+    # One line names the dependency, the rule and the remedy.
+    assert (
+        f"{GITHUB_HOST}/{SECOND}: Git remote must not rewrite to a different network host" in out
+    ), out
+    assert "remove the unsafe rule" in out, out
+
+
+_MIRROR_PORT = 8443
+
+
+def test_a_challenging_mirror_on_another_port_gets_no_credential(lifecycle_world) -> None:
+    """A url.insteadOf to the same host on another port (another origin) that answers
+    401: the challenge is served, yet no request carries the credential; the command
+    fails naming the mirror once, with the credential-helper remedy."""
+    world = lifecycle_world
+    _second_package(world)
+    _project(world)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"] = [SECOND]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    serve_repository(world, MIRROR, world.services.served_repository(SECOND))
+    world.services.script(
+        GITHUB_HOST,
+        f"/{MIRROR}",
+        401,
+        {"WWW-Authenticate": 'Basic realm="mirror"'},
+    )
+    mirror = f"{GITHUB_HOST}:{_MIRROR_PORT}"
+    count = int(world.env.get("GIT_CONFIG_COUNT", "0") or "0")
+    world.env["GIT_CONFIG_COUNT"] = str(count + 1)
+    world.env[f"GIT_CONFIG_KEY_{count}"] = f"url.https://{mirror}/{MIRROR}.insteadOf"
+    world.env[f"GIT_CONFIG_VALUE_{count}"] = f"https://{GITHUB_HOST}/{SECOND}"
+
+    result = _install(world)
+
+    out = _out(result)
+    assert result.returncode == 1, out
+    challenged = [
+        e
+        for e in world.services.egress_log()
+        if e["host"] == GITHUB_HOST and e["path"].startswith(f"/{MIRROR}") and e["status"] == 401
+    ]
+    assert challenged, "the mirror's 401 was served"
+    assert _authorized(world) == []
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+    assert out.count(f"{mirror}, which git uses for") == 1, out
+    assert f"Configure a git credential helper for {mirror}" in out, out
+
+
+# -- R146: GHE Cloud and GHES under the same listing and clone throttle --
+
+
+@pytest.mark.parametrize("alias", ["ghe", "ghes"])
+def test_an_enterprise_listing_throttle_keeps_the_credential_on_its_host(
+    lifecycle_world, alias
+) -> None:
+    """Every listing and clone on the enterprise host answers a throttle git hides: exit
+    1 naming the dependency, no lock row, and the credential reaches no other host."""
+    world = lifecycle_world
+    _second_package(world)
+    host, _org = HOST_ALIASES[alias]
+    api = f"api.{host}" if alias == "ghe" else host
+    manifest = {
+        "name": "throttle-consumer",
+        "version": "1.0.0",
+        "dependencies": {"apm": [f"{host}/{SECOND}"]},
+    }
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    world.env["GITHUB_APM_PAT"] = TOKEN
+    world.env.pop("APM_GITHUB_AUTH_FIRST", None)
+    if alias == "ghes":
+        world.env["GITHUB_HOST"] = host
+    world.services.script(
+        api,
+        "/",
+        403,
+        {"X-RateLimit-Remaining": "0"},
+        when=lambda request: "/repos/" in request.path,
+    )
+    world.services.script(
+        host,
+        "/throttle5552/",
+        403,
+        {"X-RateLimit-Remaining": "0", "Content-Type": "application/json"},
+        body=_THROTTLE_BODY,
+        when=lambda request: "/info/refs" in request.path,
+    )
+
+    result = _install(world)
+
+    out = _out(result)
+    assert result.returncode == 1, out
+    assert SECOND in out, out
+    assert _row(world) is None and not _null_rows(world)
+    assert world.services.proxy.hosts_receiving(TOKEN) <= {host, api}
+    assert {h for h, _p in _authorized(world)} <= {host, api}
+
+
+# -- RT 46555712929: a throttle git shows as text while verifying a commit --
+
+_TEXT_THROTTLE = (
+    b"You have exceeded a secondary rate limit. Please wait a few minutes before you try again.\n"
+)
+
+
+def _text_throttle_after_first_listing(world) -> None:
+    """The first listing is served; every later info/refs on the origin answers 403
+    with a plain-text throttle body, which git prints as a ``remote:`` line."""
+    seen = {"listings": 0}
+
+    def later(request) -> bool:
+        if "/info/refs" not in request.path:
+            return False
+        seen["listings"] += 1
+        return seen["listings"] > 1
+
+    world.services.script(
+        GITHUB_HOST,
+        "/throttle5552/",
+        403,
+        {"Content-Type": "text/plain; charset=utf-8"},
+        body=_TEXT_THROTTLE,
+        when=later,
+    )
+
+
+@pytest.mark.parametrize("op", ["install", "update"])
+def test_a_text_throttle_while_verifying_a_commit_fails_naming_the_remedy(
+    lifecycle_world, op
+) -> None:
+    world = lifecycle_world
+    _second_package(world)
+    _project(world)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"] = [SECOND]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    if op == "update":
+        assert _install(world).returncode == 0
+        repo = world.services.served_repository(SECOND)
+        tree = world.root / "throttle-update"
+        subprocess.run(["git", "clone", "-q", str(repo), str(tree)], check=True, env=world.env)
+        (tree / ".apm" / "instructions" / "go.instructions.md").write_text(
+            RULE.format("go v2"), encoding="ascii"
+        )
+        ident = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run(["git", "-C", str(tree), "add", "."], check=True, env=world.env)
+        subprocess.run(
+            ["git", "-C", str(tree), *ident, "commit", "-q", "-m", "v2"], check=True, env=world.env
+        )
+        subprocess.run(["git", "-C", str(tree), "push", "-q"], check=True, env=world.env)
+    _text_throttle_after_first_listing(world)
+
+    result = _install(world) if op == "install" else _refresh_lock(world)
+
+    out = _out(result)
+    assert result.returncode == 1, out
+    assert (
+        "GitHub rate-limited the anonymous request to github.com while verifying that commit" in out
+    ), out
+    assert "is reachable (HTTP 403 rate limit)" in out, out
+    assert out.count("APM_GITHUB_AUTH_FIRST") == 1, out
+    assert _authorized(world) == []

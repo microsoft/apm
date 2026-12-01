@@ -624,6 +624,7 @@ contracts-tooling-lock-commit-backstop
 contracts-tooling-lockfile-generator-gate
 contracts-tooling-lockfile-generator-stamp
 contracts-tooling-lockfile-read
+contracts-tooling-lockfile-regular-read
 contracts-tooling-lockfile-symlink-write-guard
 contracts-tooling-lockfile-timestamp
 contracts-tooling-lockfile-timestamp-constructor
@@ -853,6 +854,7 @@ transport-platform-archive-extraction-limits
 transport-platform-artifactory-full-commit-sha
 transport-platform-artifactory-netrc-isolation
 transport-platform-auth-outcome-owner
+transport-platform-auth-phrase-owner
 transport-platform-authenticated-egress
 transport-platform-cache-cleanup-outcome
 transport-platform-cached-repo-git
@@ -870,10 +872,12 @@ transport-platform-git-credential-origin
 transport-platform-git-semver-preflight
 transport-platform-github-api-base-owner
 transport-platform-github-credential-class
+transport-platform-github-host-env-owner
 transport-platform-github-throttle
 transport-platform-gitlab-sparse-plan
 transport-platform-held-directory-release
 transport-platform-held-root-registration
+transport-platform-hidden-forbidden-routing
 transport-platform-host-credential-resolution
 transport-platform-host-reference-coordinates
 transport-platform-http-session-construction

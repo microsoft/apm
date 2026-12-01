@@ -17,6 +17,10 @@ RULE_ID = "contracts-tooling-lockfile-read"
 OWNER = "src/apm_cli/deps/lockfile.py"
 # #4067 registered the lock-row lookup beside the lockfile owner.
 LOOKUP = "src/apm_cli/deps/lockfile_lookup.py"
+# The 0.39.3 length-cap extraction moved lockfile helpers beside the owner.
+SUPPORT = "src/apm_cli/deps/lockfile_support.py"
+# #5619 registered the regular-file lockfile reader beside the lockfile owner.
+REGULAR = "src/apm_cli/deps/lockfile_regular.py"
 
 
 def test_bundle_lockfile_reads_have_one_registered_owner() -> None:
@@ -30,7 +34,7 @@ def test_bundle_lockfile_reads_have_one_registered_owner() -> None:
 
     report = run_selected_rules(ROOT, (RULE_ID,))
 
-    assert owner.selectors == (OWNER, LOOKUP)
+    assert owner.selectors == (OWNER, LOOKUP, SUPPORT, REGULAR)
     assert RULE_ID in owner.guards
     assert rule.guard_ids == (RULE_ID,)
     assert report.failures == ()

@@ -14,6 +14,7 @@ from typing import Any, NoReturn
 from apm_cli.core.scope import manifest_file
 from apm_cli.deps.lockfile_write_authority import lockfile_exists
 from apm_cli.integration import write_seam
+from apm_cli.integration.hook_config_io import regular_bytes, shown_config_path
 from apm_cli.utils.path_security import (
     NotRegularFileError,
     PathTraversalError,
@@ -96,7 +97,7 @@ def user_link_target(json_path: Path, root: Path | None, *, user_scope: bool) ->
                 # The file-type verdict comes first (R125): a FIFO, socket,
                 # device or directory is refused for what it is (#5561).
                 raise PathTraversalError(
-                    special_hook_config_refusal(json_path, json_path.parent.parent, user_scope=True)
+                    special_hook_config_refusal(json_path, json_path.parent, user_scope=True)
                 )
             raise foreign_link_refusal(json_path)
         return json_path
@@ -108,7 +109,7 @@ def user_link_target(json_path: Path, root: Path | None, *, user_scope: bool) ->
 
 def foreign_link_refusal(json_path: Path) -> PathTraversalError:
     """The user-scope refusal of a config link another user owns, naming ``link -> target``."""
-    shown = named_link(json_path, f"{json_path.parent.name}/{json_path.name}")
+    shown = shown_config_path(json_path, None, user_scope=True)
     return PathTraversalError(
         f"Refusing to write hooks through a link you do not own: {shown}. "
         "The link, its target and the target's directory must be yours; "
@@ -295,7 +296,7 @@ def merge_config_target(json_path: Path, *, user_scope: bool) -> Path:
         if not user_owned_link(json_path):
             raise foreign_link_refusal(json_path)
     if not usable:
-        shown = named_link(json_path, f"{json_path.parent.name}/{json_path.name}")
+        shown = shown_config_path(json_path, None, user_scope=True)
         raise PathTraversalError(
             f"Refusing to merge hooks through a linked config that is not a regular file: "
             f"{shown}. Point the link at a regular file or remove it, then retry."
@@ -376,28 +377,26 @@ def special_hook_config_refusal(
     reason: str = "is not a regular file",
     *,
     user_scope: bool = False,
+    subject: str = "merge hooks into a config",
 ) -> str:
-    """The one refusal of a merged hook config install cannot read safely (#5561).
+    """The one refusal of a hook config install cannot read safely (#5561).
 
     *reason* completes "a config that ...". The path is shown as the user
     spelled it; a link is named ``link -> target``. The next step is the
-    ``hook-config-not-regular`` catalog entry.
+    ``hook-config-not-regular`` catalog entry. *subject* names a per-file hook
+    target's write or an uninstall cleanup instead of a merge.
     """
     from apm_cli.core.remediation import HOOK_CONFIG_NOT_REGULAR
     from apm_cli.utils.diagnostics import printable_ascii_text
-    from apm_cli.utils.paths import relative_posix
 
-    shown = relative_posix(path, project_root) or path.as_posix()
-    # A link is named with where it points, as every link refusal is (#5587).
-    shown = named_link(path, shown) if path.is_symlink() else printable_ascii_text(shown)
+    shown = shown_config_path(path, project_root, user_scope=user_scope)
     remedy = (
         HOOK_CONFIG_NOT_REGULAR.with_command("apm install -g")
         if user_scope
         else HOOK_CONFIG_NOT_REGULAR
     )
     return (
-        f"Refusing to merge hooks into a config that {printable_ascii_text(reason)}: "
-        f"{shown}. {remedy.sentence()}"
+        f"Refusing to {subject} that {printable_ascii_text(reason)}: {shown}. {remedy.sentence()}"
     )
 
 
@@ -501,7 +500,7 @@ def drop_source_entries(
     hooks: dict,
     markers: frozenset[str] | set[str],
     keep_events: frozenset[str] | set[str] = frozenset(),
-    keep: Callable[[Any], bool] = lambda _entry: False,
+    keep: Callable[..., bool] = lambda _entry, _event=None: False,
 ) -> None:
     """Remove entries owned by *markers* from every event outside *keep_events*.
 
@@ -515,10 +514,9 @@ def drop_source_entries(
         entries = hooks[event_name]
         if event_name in keep_events or not isinstance(entries, list):
             continue
+        owned = [isinstance(e, dict) and e.get("_apm_source") in markers for e in entries]
         kept = [
-            e
-            for e in entries
-            if keep(e) or not (isinstance(e, dict) and e.get("_apm_source") in markers)
+            e for e, mine in zip(entries, owned, strict=True) if not mine or keep(e, event_name)
         ]
         if len(kept) == len(entries):
             continue
@@ -563,7 +561,7 @@ def canonical_hook_order(hooks: dict) -> None:
 
 
 def drop_dependency_owned_entries(
-    hooks: dict, keep: Callable[[Any], bool] = lambda _entry: False
+    hooks: dict, keep: Callable[..., bool] = lambda _entry, _event=None: False
 ) -> bool:
     """Remove APM-owned entries except local-bundle ones and drop emptied events.
 
@@ -582,7 +580,7 @@ def drop_dependency_owned_entries(
                 isinstance(entry, dict)
                 and "_apm_source" in entry
                 and not is_local_bundle_hook_source(entry["_apm_source"])
-                and not keep(entry)
+                and not keep(entry, event_name)
             )
         ]
         modified = modified or len(kept) != len(entries)
@@ -735,8 +733,8 @@ def apm_owned_hook_entries_remain(
 
     try:
         owned = project_apm_owned_hook_entries(
-            _normalize(config_path.read_bytes()),
-            _normalize(sidecar_path.read_bytes()) if sidecar_path.is_file() else b"{}",
+            _normalize(regular_bytes(config_path)),
+            _normalize(regular_bytes(sidecar_path)) if sidecar_path.is_file() else b"{}",
             event_container_key,
         )
     except (OSError, ValueError):
@@ -1381,7 +1379,7 @@ def clean_source_entries(
     defaults: dict[str, Any] | None = None,
     root: Path | None = None,
     user_scope: bool,
-    keep: Callable[[Any], bool] | None = None,
+    keep: Callable[..., bool] | None = None,
 ) -> None:
     """Remove one package owner while preserving user and sibling entries.
 
@@ -1392,9 +1390,9 @@ def clean_source_entries(
     from apm_cli.integration.hook_merge_keeps import retained_records  # R179, R192
     from apm_cli.integration.hook_merge_keeps import sidecar_with_retained as rebuilt
 
-    def retired(entry: Any) -> bool:
+    def retired(entry: Any, event: str) -> bool:
         owned = isinstance(entry, dict) and entry.get("_apm_source") in source_markers
-        return owned and not (keep is not None and keep(entry))
+        return owned and not (keep is not None and keep(entry, event))
 
     if not os.path.lexists(json_path) and not sidecar_path.exists():
         return
@@ -1413,7 +1411,7 @@ def clean_source_entries(
                 entries = hooks[event_name]
                 if not isinstance(entries, list):
                     continue
-                filtered = [entry for entry in entries if not retired(entry)]
+                filtered = [entry for entry in entries if not retired(entry, event_name)]
                 if len(filtered) == len(entries):
                     continue
                 native_modified = True
@@ -1425,8 +1423,8 @@ def clean_source_entries(
                 data.pop(container, None)
 
         sidecar_had_source = any(
-            retired(entry)
-            for entries in sidecar_data.values()
+            retired(entry, event_name)
+            for event_name, entries in sidecar_data.items()
             if isinstance(entries, list)
             for entry in entries
         )
@@ -1434,7 +1432,7 @@ def clean_source_entries(
             sidecar_out = rebuilt(hooks, retained_records(hooks, sidecar_data, source_markers))
         else:
             sidecar_out = {
-                event_name: [entry for entry in entries if not retired(entry)]
+                event_name: [entry for entry in entries if not retired(entry, event_name)]
                 for event_name, entries in sidecar_data.items()
                 if isinstance(entries, list)
             }

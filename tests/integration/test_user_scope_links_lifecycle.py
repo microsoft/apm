@@ -238,7 +238,9 @@ def test_user_scope_refusal_creates_no_other_target_root(
     assert _home_state(home) == before, text
 
 
-def _home_project(tmp_path: Path, apm_binary_path: Path) -> tuple[ReplayWorld, Path, Path, Path]:
+def _home_project(
+    tmp_path: Path, apm_binary_path: Path, *, link_config: bool = True
+) -> tuple[ReplayWorld, Path, Path, Path]:
     """A project rooted at HOME (no -g) whose installed settings.json is then linked."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     home = world.isolated.home
@@ -256,6 +258,8 @@ def _home_project(tmp_path: Path, apm_binary_path: Path) -> tuple[ReplayWorld, P
         home / "apm.yml",
     )
     world.apm("install", cwd=home)
+    if not link_config:
+        return world, package, home / ".claude" / "settings.json", home / "dotfiles"
     link = home / ".claude" / "settings.json"
     real = home / "dotfiles" / "settings.json"
     real.parent.mkdir()
@@ -302,6 +306,59 @@ def test_home_rooted_project_refuses_a_linked_config(
         line = f"[!] Refusing to rewrite a linked hook config: .claude/settings.json -> {pointer}"
         assert line in result.stdout + result.stderr, text
     assert _home_state(home) == before, f"state changed after a refused {op}: {text}"
+
+
+def test_a_prune_with_nothing_to_do_ignores_a_linked_config(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R132r (red at 2a7fed09): a clean project prunes nothing and rewrites no hook config,
+    so a linked settings.json never stops it. Exit 0 as in v0.39.2, no refusal line, and
+    the link, its target and the durable state stay byte-for-byte."""
+    world, _package, link, real = _home_project(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    pointer, kept, before = os.readlink(link), real.read_bytes(), _home_state(home)
+
+    result = world.apm("prune", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
+    assert "Nothing to prune." in text, text
+    assert "Refusing to rewrite a linked hook config" not in text, text
+    assert "Prune stopped" not in text, text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert real.read_bytes() == kept
+    assert _home_state(home) == before, f"state changed after a no-op prune: {text}"
+
+
+def test_an_orphan_prune_passes_a_linked_skills_dir_beside_a_regular_config(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5674 review (red at 90615bc8): the hook-config link preflight judges only the
+    merged config and its ancestors. A linked .claude/skills next to a regular
+    settings.json never stops an orphan prune, as in v0.39.2 (exit 0); the link and
+    its target stay byte-for-byte and p's lock row goes."""
+    world, _package, config, dotfiles = _home_project(tmp_path, apm_binary_path, link_config=False)
+    home = world.isolated.home
+    skills = home / ".claude" / "skills"
+    if skills.exists():
+        shutil.rmtree(skills)
+    (dotfiles / "skills" / "mine").mkdir(parents=True)
+    (dotfiles / "skills" / "mine" / "SKILL.md").write_text("mine\n", encoding="utf-8")
+    skills.symlink_to(dotfiles / "skills", target_is_directory=True)
+    pointer = os.readlink(skills)
+    dump_yaml({"name": "proj", "version": "1.0.0", "targets": ["claude"]}, home / "apm.yml")
+    assert not config.is_symlink()
+
+    result = world.apm("prune", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
+    assert "Prune stopped" not in text, text
+    assert "Refusing to rewrite a linked hook config" not in text, text
+    assert skills.is_symlink() and os.readlink(skills) == pointer
+    assert (dotfiles / "skills" / "mine" / "SKILL.md").read_text(encoding="utf-8") == "mine\n"
+    lock = load_yaml(home / "apm.lock.yaml") if (home / "apm.lock.yaml").exists() else {}
+    assert not (lock or {}).get("dependencies"), lock
 
 
 @pytest.mark.parametrize("op", ["install-drop", "uninstall"])
@@ -519,6 +576,35 @@ def test_user_scope_install_refuses_a_link_another_user_owns(
     assert _tree(foreign) == owned, text
     assert _home_state(home) == before, text
     assert link.name in text, text
+
+
+def test_foreign_link_refusal_names_the_full_user_path(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A foreign-owned -g config link below a nested harness root is named in full,
+    ``~/.codeium/windsurf/hooks.json -> <target>``, never by its last two parts (R81)."""
+    world, _ = _user_world(tmp_path, apm_binary_path, "windsurf")
+    home = world.isolated.home
+    profile = KNOWN_TARGETS["windsurf"]
+    rel = f"{profile.user_root_dir or profile.root_dir}/{_MERGE_HOOK_TARGETS['windsurf'].config_filename}"
+    link = home / rel
+    link.parent.mkdir(parents=True)
+    real = home / "dotfiles" / link.name
+    real.parent.mkdir()
+    real.write_text("{}\n", encoding="utf-8")
+    os.symlink(real, link)
+    pointer = os.readlink(link)
+    _foreign(world, link)
+    before = _home_state(home)
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert f"link you do not own: ~/{rel} -> {pointer}" in text, text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert real.read_text(encoding="utf-8") == "{}\n"
+    assert _home_state(home) == before, text
 
 
 @pytest.mark.parametrize("kind", _FOREIGN_KINDS)

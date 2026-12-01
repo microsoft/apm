@@ -73,6 +73,28 @@ def uninstall_hook_targets(
     return lock_recorded_targets(targets, lockfile)[0]
 
 
+def cleanup_target_names(
+    deploy_root: Any, manifest_path: Any, lockfile: Any, *, user_scope: bool
+) -> set[str] | None:
+    """Names of the targets this uninstall's merged-hook cleanup touches, or ``None``.
+
+    The same selection the engine cleans (``_resolved_targets``): the manifest's
+    targets, kept to the ones the lockfile records. ``None`` when it cannot be
+    decided, so a preflight then checks every target (fail closed).
+    """
+    from apm_cli.integration.skill_layout import resolve_reintegration_targets
+    from apm_cli.models.apm_package import APMPackage
+
+    try:
+        explicit = list(APMPackage.from_apm_yml(manifest_path).canonical_targets) or None
+        targets = resolve_reintegration_targets(
+            deploy_root, user_scope=user_scope, explicit_target=explicit, create_config=False
+        )
+    except Exception:
+        return None
+    return {target.name for target in lock_recorded_targets(targets, lockfile)[0]}
+
+
 class _SurvivingRows:
     """The lockfile as uninstall leaves it: every row but the removed ones."""
 

@@ -60,12 +60,22 @@ def test_unresolved_key_carries_the_port() -> None:
 
 
 def test_memo_never_shares_anonymous_and_authenticated_listings() -> None:
-    from apm_cli.deps.git_reference_resolver import _reuse_state
+    """Anonymous and each token are distinct memo identities; no identity holds the token."""
+    from apm_cli.core.auth import AuthResolver
+    from apm_cli.core.token_manager import GitHubTokenManager
+    from apm_cli.deps.github_downloader import GitHubPackageDownloader
 
+    resolver = AuthResolver(token_manager=MagicMock(spec=GitHubTokenManager))
+    refs = GitHubPackageDownloader(auth_resolver=resolver)._refs
+    dep = DependencyReference(repo_url="acme/widgets", host="gitlab.com")
     ctx = MagicMock(source="GITLAB_TOKEN")
-    assert _reuse_state((None, None)) == "reuse:anonymous"
-    assert _reuse_state(("t", ctx)) == "reuse:GITLAB_TOKEN"
-    assert "baseline" not in {_reuse_state((None, None)), _reuse_state(("t", ctx))}
+    identities = {
+        refs._credential_identity(dep, (None, None)),
+        refs._credential_identity(dep, ("token-one", ctx)),
+        refs._credential_identity(dep, ("token-two", ctx)),
+    }
+    assert len(identities) == 3
+    assert not any("token-one" in i[0] or "token-two" in i[0] for i in identities)
 
 
 def test_unresolved_key_keeps_case_on_a_case_sensitive_host() -> None:

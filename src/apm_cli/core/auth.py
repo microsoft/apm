@@ -58,10 +58,12 @@ from apm_cli.core.auth_outcome import (  # noqa: F401 -- SecretRedactionFilter r
 from apm_cli.core.catalog_credentials import CatalogCredential, resolve_catalog_credential
 from apm_cli.core.host_providers import (
     HOST_PROVIDERS,
+    bare_host,
     classify_host_provider,
     git_transport_cache_key,
     git_transport_policy,
 )
+from apm_cli.core.listing_route import ESCALATE, route_hidden_forbidden
 from apm_cli.core.remediation import GITHUB_AUTH_FIRST_ENABLED
 from apm_cli.core.token_manager import GitHubTokenManager
 from apm_cli.models.dependency.host_virtual import (
@@ -72,6 +74,7 @@ from apm_cli.utils.credential_rendering import redact_secrets as _redact_secrets
 from apm_cli.utils.github_host import (
     default_host,
     is_gitlab_hostname,
+    strict_credential_host,
 )
 
 if TYPE_CHECKING:
@@ -156,17 +159,6 @@ def _first_strict_warning(key: str) -> bool:
             return False
         _strict_warnings_emitted.add(key)
         return True
-
-
-def _strict_configured_host() -> str:
-    """The one host strict mode lets GitHub-class environment tokens reach.
-
-    ``GITHUB_HOST`` may carry a scheme (``https://ghe.example.com``); only its
-    hostname counts. Unset or unparsable means ``github.com``.
-    """
-    raw = os.environ.get("GITHUB_HOST", "").strip()
-    host = urlsplit(raw).hostname if "://" in raw else raw.split("/")[0].split(":")[0]
-    return (host or "").lower() or "github.com"
 
 
 # ---------------------------------------------------------------------------
@@ -422,7 +414,7 @@ class AuthResolver:
             host=host,
             kind=provider.kind,
             has_public_repos=provider.has_public_repos,
-            api_base=provider.build_api_base(host.lower(), port),
+            api_base=provider.build_api_base(bare_host(host), port),
             port=port,
             credential_purpose=provider.credential_purpose,
         )
@@ -990,6 +982,12 @@ class AuthResolver:
                     host_info.display_name,
                     exc,
                 )
+                # A 403 git hid the body of: probe before any credential lookup (#5643).
+                routed = route_hidden_forbidden(
+                    host_info, path, exc, lambda: operation(None, unauth_env), unauth_env
+                )
+                if routed is not ESCALATE:
+                    return routed
                 if (
                     lazy_public_github
                     and path is not None
@@ -1521,7 +1519,7 @@ class AuthResolver:
         self._warn_unrecognised_strict_value()
         return (
             host_info.kind in _GITHUB_CLASS_KINDS
-            and (host_info.host or "").lower() != _strict_configured_host()
+            and (host_info.host or "").lower() != strict_credential_host()
         )
 
     def _strict_withheld_notice(self, host_info: HostInfo) -> tuple[str, str]:
@@ -1530,7 +1528,7 @@ class AuthResolver:
         return (
             f"Strict host credentials ({STRICT_HOST_CREDENTIALS_ENV}) withheld the "
             f"environment token from {display}; it is not the configured GitHub host "
-            f"({_strict_configured_host()}).",
+            f"({strict_credential_host()}).",
             f"Check that {display} is an expected dependency host and sign in for it "
             f"with 'gh auth login --hostname {display}' or a git credential helper; set "
             f"GITHUB_HOST={display} only if the environment token belongs to that host.",
@@ -1625,12 +1623,10 @@ class AuthResolver:
         env = dict(base_env) if base_env is not None else os.environ.copy()
         AuthResolver._clear_platform_token_env(env)
         AuthResolver._clear_git_auth_env(env)
-        env["GIT_TERMINAL_PROMPT"] = "0"
-        # ADO credentials arrive only as an APM-managed header. An echo
-        # askpass would make Git answer a 401 with its own prompt text as
-        # Basic credentials, so ADO children get no askpass (POSIX) and fail
-        # with "terminal prompts disabled", which the auth chain classifies.
-        env["GIT_ASKPASS"] = "" if host_kind == "ado" and sys.platform != "win32" else "echo"
+        from ..utils.git_env import set_non_answering_prompts
+
+        # A 401 fails with "could not read Username": never prompt text as Basic.
+        set_non_answering_prompts(env)
         env.update(_GIT_MESSAGE_LOCALE_ENV)
         if host_kind == "ado" and not token:
             from ..deps.git_auth_env import GitAuthEnvBuilder

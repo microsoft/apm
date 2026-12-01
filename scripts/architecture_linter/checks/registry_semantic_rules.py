@@ -203,7 +203,7 @@ _USER_ROOT_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         (
             "if path.is_symlink():\n    return 'skipped-symlink'",
             "ensure_path_within(path, deploy_root)",
-            "existing = path.read_text(encoding='utf-8')",
+            "existing = read_compiled_root(path)",
             "protected = protected_user_root_status(path, existing)",
             "if protected is not None:\n    return protected",
             "if existing != expected:\n    return 'skipped-modified'",
@@ -560,6 +560,80 @@ def _function_contract_violations(
                     path,
                     f"{qualname} must retain canonical routing: {statement!r}",
                 )
+
+
+_HIDDEN_FORBIDDEN_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    (
+        "src/apm_cli/core/auth.py",
+        "AuthResolver.try_with_fallback",
+        (
+            "routed = route_hidden_forbidden(host_info, path, exc, lambda: operation(None, unauth_env), unauth_env)",
+        ),
+    ),
+    (
+        "src/apm_cli/core/listing_route.py",
+        "route_hidden_forbidden",
+        ("probe = probe_listing_url(effective) if effective else ListingProbe.UNKNOWN",),
+    ),
+    (
+        "src/apm_cli/cache/commit_reachability.py",
+        "_throttled_listing",
+        ("probe = probe_listing_url(effective) if effective else ListingProbe.UNKNOWN",),
+    ),
+    (
+        "src/apm_cli/core/host_providers.py",
+        "classify_host_provider",
+        ("normalized_host = bare_host(host)",),
+    ),
+)
+
+
+def _check_hidden_forbidden_routing(provider: FactsProvider) -> Iterable[Violation]:
+    """A git-hidden GitHub 403 is typed by one anonymous probe before any credential (#5643).
+
+    Host classification normalises through ``bare_host`` so every host form
+    ('github.com.', 'GITHUB.COM') reaches the same throttle rules.
+    """
+    rule_id = "transport-platform-hidden-forbidden-routing"
+    paths = tuple(dict.fromkeys(path for path, _, _ in _HIDDEN_FORBIDDEN_CONTRACTS))
+    _, failures = _read_required(provider, rule_id, paths)
+    if failures:
+        return failures
+    return list(_function_contract_violations(provider, rule_id, _HIDDEN_FORBIDDEN_CONTRACTS))
+
+
+_AUTH_PHRASE_OWNER = "src/apm_cli/core/auth_outcome.py"
+_THROTTLE_WORDING = ("rate limit", "throttl", "too many requests", "abuse detection")
+
+
+def _check_auth_phrase_owner(provider: FactsProvider) -> Iterable[Violation]:
+    """Throttle wording is classified in one table, ``core/auth_outcome`` (R27/R146, #5643).
+
+    A second table elsewhere drifts from the classifier: a string tuple, list
+    or set that names a throttle outside the owner is a finding.
+    """
+    rule_id = "transport-platform-auth-phrase-owner"
+    findings: list[Violation] = []
+    for path in _python_paths(provider, under=_SRC, exclude=(_AUTH_PHRASE_OWNER,)):
+        index = provider.tree_index(path)
+        if index is None or index.root is None:
+            continue
+        for node in index.walk(index.root):
+            if not isinstance(node, (ast.Tuple, ast.List, ast.Set)) or len(node.elts) < 2:
+                continue
+            texts = [e.value for e in node.elts if isinstance(e, ast.Constant)]
+            if len(texts) != len(node.elts) or not all(isinstance(t, str) for t in texts):
+                continue
+            if any(word in text.lower() for text in texts for word in _THROTTLE_WORDING):
+                findings.append(
+                    violation(
+                        rule_id,
+                        path,
+                        f"line {node.lineno}: a throttle phrase table belongs in "
+                        f"{_AUTH_PHRASE_OWNER}; import it from there",
+                    )
+                )
+    return findings
 
 
 def _check_mcp_native_comparison(provider: FactsProvider) -> Iterable[Violation]:
@@ -920,6 +994,20 @@ RULES: tuple[Rule, ...] = (
         guard_ids=("contracts-tooling-root-context-write-eligibility",),
         description="Project and user root mutations must retain canonical ownership protection.",
         check=_check_root_context_write_eligibility,
+    ),
+    Rule(
+        id="transport-platform-hidden-forbidden-routing",
+        group=GROUP,
+        guard_ids=("transport-platform-hidden-forbidden-routing",),
+        description="A git-hidden GitHub 403 is typed by one anonymous probe before any credential.",
+        check=_check_hidden_forbidden_routing,
+    ),
+    Rule(
+        id="transport-platform-auth-phrase-owner",
+        group=GROUP,
+        guard_ids=("transport-platform-auth-phrase-owner",),
+        description="Throttle wording is classified only in core/auth_outcome.py.",
+        check=_check_auth_phrase_owner,
     ),
     Rule(
         id="install-deployment-mcp-native-comparison",

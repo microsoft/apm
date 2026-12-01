@@ -36,6 +36,7 @@
       "owner": "integration/mcp_integrator_install.py (_resolve_target_runtimes; mcp_dependency_runtimes narrows each dependency by its targets: for writes, claim pruning and --frozen claims)",
       "selectors": [
         "src/apm_cli/integration/mcp_integrator_install.py",
+        "src/apm_cli/integration/mcp_install_support.py",
         "src/apm_cli/integration/mcp_registry_hints.py",
         "src/apm_cli/install/mcp/entry_integration.py"
       ],
@@ -53,13 +54,18 @@
         "src/apm_cli/integration/hook_integrator.py",
         "src/apm_cli/integration/copilot_hook_paths.py",
         "src/apm_cli/integration/hook_ownership.py",
+        "src/apm_cli/integration/hook_config_io.py",
         "src/apm_cli/integration/hook_exact_twin.py",
         "src/apm_cli/integration/hook_merge_keeps.py",
         "src/apm_cli/integration/hook_shared_scope.py",
         "src/apm_cli/integration/hook_candidate_scope.py",
         "src/apm_cli/install/local_bundle_hooks.py"
       ],
-      "guards": ["hooks-integrations-neutral-hook-contract", "hooks-integrations-sidecar-rebuild-owner"]
+      "guards": [
+        "contracts-tooling-hook-target-regular-read",
+        "hooks-integrations-neutral-hook-contract",
+        "hooks-integrations-sidecar-rebuild-owner"
+      ]
     },
     {
       "id": "plugin-root-hook-command-vocabulary",

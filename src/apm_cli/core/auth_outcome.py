@@ -206,6 +206,14 @@ def is_ado_signin_location(location: str | None) -> bool:
 # ---------------------------------------------------------------------------
 
 _THROTTLE_PHRASES = ("rate limit", "throttle", "too many requests")
+# GitHub's documented throttle bodies (docs.github.com rate-limits-for-the-rest-api:
+# "secondary rate limit"; the other two are the primary-limit and legacy
+# secondary-limit bodies). The one table of throttle wording; never a bare word.
+GITHUB_THROTTLE_BODY_SIGNALS = (
+    "api rate limit exceeded",
+    "secondary rate limit",
+    "abuse detection mechanism",
+)
 _NETWORK_PHRASES = (
     "could not resolve host",
     "connection refused",
@@ -252,9 +260,28 @@ _STATUS_PREFIX = (
 )
 _REJECTED_STATUS_RE = re.compile(_STATUS_PREFIX + r"401\b", re.IGNORECASE)
 _FORBIDDEN_STATUS_RE = re.compile(_STATUS_PREFIX + r"403\b", re.IGNORECASE)
+# Git prints only "The requested URL returned error: 429" for an HTTP 429.
+_THROTTLED_STATUS_RE = re.compile(_STATUS_PREFIX + r"429\b", re.IGNORECASE)
 # A proxy challenge is about the proxy credential, never the host credential.
 _PROXY_SIGNAL_RE = re.compile(r"proxy|\b407\b", re.IGNORECASE)
 _URL_RE = re.compile(r"[a-z][a-z0-9+.-]*://[^\s'\"<>]+", re.IGNORECASE)
+_QUOTED_RE = re.compile(r"'[^'\n]*'")
+
+
+def _names_throttle_status(text: str) -> bool:
+    """Whether *text* reports HTTP 429 as its own status (never inside a URL or quote)."""
+    return _THROTTLED_STATUS_RE.search(_QUOTED_RE.sub(" ", _URL_RE.sub(" ", text))) is not None
+
+
+def _says_throttled(text: str) -> bool:
+    """Whether *text*'s own wording names a throttle.
+
+    URLs and single-quoted spans (git's quoted URLs, paths and command
+    arguments) are not wording: a repository named ``throttle-rules`` or a
+    workspace path never reads as a rate limit.
+    """
+    prose = _QUOTED_RE.sub(" ", _URL_RE.sub(" ", text)).lower()
+    return any(phrase in prose for phrase in _THROTTLE_PHRASES)
 
 
 _DEFAULT_PORTS = {"https": 443, "http": 80}
@@ -295,14 +322,52 @@ _NOT_FOUND_RE = re.compile(
 
 
 def _cause_chain(error: object) -> Iterator[BaseException]:
-    """Yield *error* and its causes; tolerate objects that are not exceptions."""
+    """Yield *error* and its causes; tolerate objects that are not exceptions.
+
+    An explicit ``__cause__`` is always followed. The implicit ``__context__``
+    (the exception being handled when this one was raised) is not followed past
+    a failure that carries its own answer (an HTTP response or status, or a
+    credential challenge): a later attempt's 401 or 403 is never read as the
+    earlier rate limit it was raised while handling.
+    """
     current = error if isinstance(error, BaseException) else None
     seen: set[int] = set()
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         yield current
-        nxt = getattr(current, "__cause__", None) or getattr(current, "__context__", None)
+        nxt = getattr(current, "__cause__", None)
+        if nxt is None and not _own_answer(current):
+            nxt = getattr(current, "__context__", None)
         current = nxt if isinstance(nxt, BaseException) else None
+
+
+_OWN_CHALLENGE_RE = re.compile(r"(?:returned error:|\bhttp(?: error)?)\s*401\b", re.IGNORECASE)
+
+
+def _own_answer(error: BaseException) -> bool:
+    """Whether *error* itself (not its context) carries a server answer to classify.
+
+    An HTTP response or status of its own (a REST 403 SAML refusal, a 401), or
+    git's own report of a credential challenge.
+    """
+    response = getattr(error, "response", None)
+    status = getattr(error, "status_code", None) or getattr(response, "status_code", None)
+    if isinstance(status, int) or response is not None:
+        return True
+    texts = [str(error)]
+    for name in ("stderr", "stdout"):
+        value = getattr(error, name, None)
+        if isinstance(value, bytes):
+            value = value.decode("utf-8", errors="replace")
+        if isinstance(value, str):
+            texts.append(value)
+    prose = _URL_RE.sub(" ", "\n".join(texts))
+    lowered = prose.lower()
+    return (
+        bool(_OWN_CHALLENGE_RE.search(prose))
+        or _names_throttle_status(prose)
+        or any(phrase in lowered for phrase in _REJECTED_PHRASES)
+    )
 
 
 def _normalize_error(error: object) -> BaseException | str | None:
@@ -418,6 +483,11 @@ def _github_throttle(response: Any) -> bool:
     """Whether a GitHub 403 *response* is a rate limit, per the throttle owner."""
     from apm_cli.deps.github_rate_limit import github_throttle_error
 
+    try:  # rate-limit headers first: a body that cannot be read never hides them
+        if github_throttle_error(response, "") is not None:
+            return True
+    except Exception:
+        pass
     try:
         return github_throttle_error(response, "", read_body=True) is not None
     except Exception:
@@ -495,7 +565,7 @@ def _classify_text(
 ) -> AuthOutcome:
     detail = sanitize_diagnostic_detail(text)
     lowered = text.lower()
-    if any(phrase in lowered for phrase in _THROTTLE_PHRASES):
+    if _says_throttled(text) or 429 in statuses or _names_throttle_status(text):
         return AuthOutcome(AuthOutcomeKind.THROTTLED, detail)
     if any(phrase in lowered for phrase in _TLS_PHRASES):
         return AuthOutcome(AuthOutcomeKind.TLS, detail)
@@ -591,6 +661,64 @@ def classify_auth_outcome(
         public_github_anonymous=public_github_anonymous,
         host=getattr(host_info, "host", None),
         port=getattr(host_info, "port", None),
+    )
+
+
+def hides_forbidden_body(error: object) -> bool:
+    """Whether *error* is a git failure reporting HTTP 403 whose body git never showed.
+
+    Git prints only "returned error: 403", so a body-only GitHub throttle is
+    indistinguishable from a challenge here (#5643): the caller must type it
+    with :func:`apm_cli.deps.github_rate_limit.probe_listing` before any
+    credential. An HTTP response's body was already read by
+    :func:`classify_auth_outcome`, so it never needs the probe.
+
+    A REST error carrying its own status (a ``status_code`` of 403, no body)
+    is never a git failure: it keeps its authenticated REST retry (#5679).
+    """
+    error = _normalize_error(error)
+    if error is None or _is_throttle_error(error) or _transport_kind(error) is not None:
+        return False
+    text, statuses, responses = _flatten_error(error)
+    if responses or statuses or _says_throttled(text):
+        return False
+    return any(
+        _FORBIDDEN_STATUS_RE.search(_URL_RE.sub(" ", _git_failure_text(current))) is not None
+        for current in _cause_chain(error)
+        if _is_git_failure(current)
+    )
+
+
+def _git_failure_text(error: BaseException) -> str:
+    """The failed git child's own message and output (not its causes)."""
+    parts = [str(error)]
+    for name in ("stderr", "stdout"):
+        value = getattr(error, name, None)
+        if isinstance(value, bytes):
+            value = value.decode("utf-8", errors="replace")
+        if isinstance(value, str):
+            parts.append(value)
+    return " ".join(parts)
+
+
+def _is_git_failure(error: BaseException) -> bool:
+    """A failed git child: ``CalledProcessError`` or GitPython's ``GitCommandError``."""
+    import subprocess
+    import sys
+
+    git_error = getattr(sys.modules.get("git.exc"), "GitCommandError", None)
+    return isinstance(error, subprocess.CalledProcessError) or (
+        git_error is not None and isinstance(error, git_error)
+    )
+
+
+def reports_http_429(error: object) -> bool:
+    """Whether *error*'s own answer is an HTTP 429 (a status, a response, or git's report)."""
+    text, statuses, responses = _flatten_error(_normalize_error(error))
+    return (
+        429 in statuses
+        or any(getattr(response, "status_code", None) == 429 for response in responses)
+        or _names_throttle_status(text)
     )
 
 

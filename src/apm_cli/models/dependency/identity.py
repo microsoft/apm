@@ -35,6 +35,11 @@ _PERCENT_ENCODED_NON_ADO_PATH_SEGMENT_RE = r"^(?:[a-zA-Z0-9._~-]|%[0-9A-Fa-f]{2}
 
 _RANGE_PREFIX_RE = re.compile(r"^(>=|<=|>|<|\^|~|=)")
 _POLICY_HOST_PORT_RE = re.compile(r":[0-9]{1,5}$")
+# The host segment of a dependency key as an older lockfile or receipt spelled it.
+# A single-label host is recognised only by its trailing dot: an owner never ends in one.
+_KEY_HOST_SEGMENT_RE = re.compile(
+    r"(?P<host>[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+\.?|[A-Za-z0-9_-]+\.)(?P<port>:[0-9]{1,5})?"
+)
 _DEFAULT_SCHEME_PORTS: dict[str, int] = {"https": 443, "http": 80, "ssh": 22}
 _ASCII_LOWER_TRANSLATION = str.maketrans(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
@@ -301,6 +306,35 @@ def build_dependency_unique_key(
     if normalized_host and normalized_host != "github.com":
         return f"{normalized_host}/{key}"
     return key
+
+
+def canonical_dependency_key(key: str) -> str:
+    """Return *key* with its host segment in the parse-time canonical form (#5608).
+
+    Lockfile rows, deployment owners and receipts written before host
+    normalisation may spell the host segment with upper case or a trailing
+    dot; :func:`build_dependency_unique_key` writes it lowercase without the
+    dot. Keys without a host segment (``owner/repo``, local paths and
+    ``local:`` keys) are returned unchanged.
+    """
+    from ...core.host_providers import bare_host
+
+    first, _, rest = key.partition("/")
+    if "/" not in rest or first.startswith((".", "~")):
+        return key
+    match = _KEY_HOST_SEGMENT_RE.fullmatch(first)
+    if match is None:
+        return key
+    host = bare_host(match["host"])
+    if not match["port"] and is_github_hostname(host):
+        # The owner/repository segments follow the host's casing rule, as the key
+        # builder writes them; a virtual path keeps its case.
+        owner, _, tail = rest.partition("/")
+        repo, sep, virtual = tail.partition("/")
+        rest = f"{owner.lower()}/{repo.lower()}{sep}{virtual}"
+    if host == "github.com" and not match["port"]:
+        return rest  # the key builder elides the implicit default host
+    return f"{host}{match['port'] or ''}/{rest}"
 
 
 def build_port_blind_dependency_key(dependency: Any) -> str:

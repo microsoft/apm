@@ -58,6 +58,7 @@
         "src/apm_cli/models/dependency/materialization.py",
         "src/apm_cli/models/dependency/object_fields.py",
         "src/apm_cli/models/dependency/reference.py",
+        "src/apm_cli/models/dependency/reference_support.py",
         "src/apm_cli/models/dependency/replacement.py",
         "src/apm_cli/primitives/discovery.py",
         "src/apm_cli/deps/apm_resolver.py",
@@ -110,6 +111,7 @@
       "selectors": [
         "src/apm_cli/core/invocation_memo.py",
         "src/apm_cli/policy/discovery.py",
+        "src/apm_cli/policy/discovery_support.py",
         "src/apm_cli/policy/_cache_verify.py",
         "src/apm_cli/policy/_cached_candidates.py",
         "src/apm_cli/core/policy_fetch_ledger.py"
@@ -192,10 +194,18 @@
     {
       "id": "read-only-lockfile-path",
       "decision": "Lockfile read path, timestamp emission, reproducible fallback, and marketplace declaration association",
-      "owner": "deps/lockfile.py (resolve_lockfile_path_for_read, LockFile.write, resolve_reproducible_timestamp, LockedDependency alias projection, LockFile.get_dependency; deps/lockfile_lookup.py locked_row_for reads the row from_dependency_ref wrote)",
-      "selectors": ["src/apm_cli/deps/lockfile.py", "src/apm_cli/deps/lockfile_lookup.py"],
+      "owner": "deps/lockfile.py (resolve_lockfile_path_for_read, LockFile.write, resolve_reproducible_timestamp, LockedDependency alias projection, LockFile.get_dependency; deps/lockfile_lookup.py locked_row_for reads the row from_dependency_ref wrote; deps/lockfile_support.py holds the helpers the length-cap extraction moved beside the owner; deps/lockfile_regular.py read_lockfile_text reads a lockfile only as a regular file, never blocking on a FIFO)",
+      "selectors": [
+        "src/apm_cli/deps/lockfile.py",
+        "src/apm_cli/deps/lockfile_lookup.py",
+        "src/apm_cli/deps/lockfile_support.py",
+        "src/apm_cli/deps/lockfile_regular.py"
+      ],
       "guards": [
         "contracts-tooling-lockfile-read",
+        "contracts-tooling-lockfile-regular-read",
+        "contracts-tooling-lockfile-regular-routes",
+        "contracts-tooling-lockfile-regular-write",
         "contracts-tooling-lockfile-symlink-write-guard",
         "contracts-tooling-lockfile-timestamp",
         "contracts-tooling-lockfile-timestamp-constructor",

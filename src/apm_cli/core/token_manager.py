@@ -168,8 +168,9 @@ def credential_fill_env(base_env: Mapping[str, str]) -> dict[str, str]:
     unattended run never waits on an interactive sign-in.
     """
     env = dict(base_env)
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    env["GIT_ASKPASS"] = "" if sys.platform != "win32" else "echo"
+    from apm_cli.utils.git_env import set_non_answering_prompts
+
+    set_non_answering_prompts(env)
     if _truthy_env(env.get("CI")) or not _stdin_is_interactive():
         env["GCM_INTERACTIVE"] = "0"
     return env
@@ -679,6 +680,18 @@ class GitHubTokenManager:
 
 
 # Convenience functions for common use cases
+def credential_sources_hint(purpose: str) -> str:
+    """The token variables a host class reads (precedence order), then a credential helper.
+
+    Pure: names only, nothing is read or resolved. Error remedies use it so each
+    host names its own variables (never another host's).
+    """
+    names = [*GitHubTokenManager.TOKEN_PRECEDENCE.get(purpose, ()), "a git credential helper"]
+    if len(names) < 3:
+        return " or ".join(names)
+    return f"{', '.join(names[:-1])}, or {names[-1]}"
+
+
 def setup_runtime_environment(env: dict[str, str] | None = None) -> dict[str, str]:
     """Set up complete runtime environment for all AI CLIs."""
     manager = GitHubTokenManager()

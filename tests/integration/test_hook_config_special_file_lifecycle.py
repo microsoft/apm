@@ -256,6 +256,8 @@ def test_user_scope_install_refuses_a_link_to_a_special_file(
     else:
         assert "Refusing to merge hooks" in text and config.name in text, text
         assert "not a regular file" in text, text
+        # The full path as the user spells it, and where the link points (R81, #5587).
+        assert f"~/{rel} -> {pointer}" in text, text
     assert _full_state(home) == before
     assert os.readlink(config) == str(pointer)
     assert special != "fifo" or stat.S_ISFIFO(pointer.lstat().st_mode)

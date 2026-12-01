@@ -104,7 +104,10 @@ write `github.com/owner/repo` for packages on GitHub:
 
 The same works from one command, for example for user scope. Keep
 `GITHUB_HOST` set whenever you reinstall: APM writes the server's entries as
-shorthand and keeps the `github.com/` prefix on the others:
+shorthand and keeps the `github.com/` prefix on the others. `GITHUB_HOST`
+takes a host name, optionally with `:port`. Case, a leading `https://` and a
+trailing slash or dot are ignored; a path, query or credentials make APM stop
+with an error before it contacts any host:
 
 ```bash frame="terminal"
 export GITHUB_HOST=github.contoso.com

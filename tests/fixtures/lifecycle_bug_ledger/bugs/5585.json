@@ -1,0 +1,24 @@
+{
+  "issue": 5585,
+  "fixed_in": "Unreleased",
+  "summary": "GITHUB_HOST with a scheme (https://acme.ghe.com) parsed to the host 'https', so shorthand dependencies and GHES credential routing broke; one owner now normalises GITHUB_HOST to a bare host and fails closed, without echoing the value, on a port, path, query, userinfo or invalid name.",
+  "failure_modes": [
+    "routing",
+    "auth"
+  ],
+  "properties": [
+    "auth.credentials_isolated",
+    "config.host_env_normalised_once",
+    "routing.authorized_targets_only"
+  ],
+  "regression_tests": [
+    "tests/unit/utils/test_github_host_env_owner.py::test_unqualified_dependency_parses_to_the_bare_host",
+    "tests/unit/utils/test_github_host_env_owner.py::test_every_reader_agrees_on_a_ghes_host",
+    "tests/unit/utils/test_github_host_env_owner.py::test_unusable_github_host_fails_closed_without_echoing_it",
+    "tests/integration/test_github_host_env_fail_closed.py::test_install_with_invalid_github_host_contacts_no_host",
+    "tests/integration/test_github_host_env_fail_closed.py::test_version_runs_with_invalid_github_host",
+    "tests/unit/utils/test_github_host_env_owner.py::test_host_shapes_that_resolved_in_v0_39_2_still_resolve",
+    "tests/lifecycle/scenarios/test_github_host_env_shapes.py::test_github_host_shape_keeps_one_identity_and_one_credential_host",
+    "tests/unit/utils/test_github_host_env_owner.py::test_host_port_credential_routing_matches_v0_39_2"
+  ]
+}

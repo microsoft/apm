@@ -55,6 +55,7 @@ from apm_cli.integration.hook_command_paths import (
     wrapping_quote,
 )
 from apm_cli.integration.hook_command_warnings import warn_unresolved_plugin_root
+from apm_cli.integration.hook_config_io import read_per_file_hook
 from apm_cli.integration.hook_cursor_preflight import preflight_cursor_hooks
 from apm_cli.integration.hook_file_routing import hook_package_label
 from apm_cli.integration.hook_merge_keeps import merge_edited_keeps, name_merge_kept_entries
@@ -1078,6 +1079,8 @@ class HookIntegrator(BaseIntegrator):
 
             target_path = copilot_hook_target(hooks_dir, package_name, hook_file)
             rel_path = portable_relpath(target_path, project_root)
+            # A FIFO or other special file is refused by name, never read (#5561).
+            read_per_file_hook(target_path, project_root, user_scope=user_scope)
 
             if self.check_collision(
                 target_path, rel_path, managed_files, force, diagnostics=diagnostics
@@ -1396,7 +1399,7 @@ class HookIntegrator(BaseIntegrator):
                     kept_entries = [
                         e
                         for e in prior_entries
-                        if keeps(e)
+                        if keeps(e, event_name)
                         or not self._should_remove_prior_merged_entry(
                             e,
                             source_marker=source_marker,
@@ -1435,7 +1438,7 @@ class HookIntegrator(BaseIntegrator):
                             json_config[container][alias] = [
                                 e
                                 for e in json_config[container][alias]
-                                if keeps(e)
+                                if keeps(e, alias)
                                 or not self._should_remove_prior_merged_entry(
                                     e,
                                     source_marker=source_marker,

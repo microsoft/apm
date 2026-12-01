@@ -157,6 +157,7 @@ from apm_cli.models.results import InstallDisposition, InstallResult
 from apm_cli.policy.install_preflight import identity_policy_refuses, identity_policy_scope
 from apm_cli.policy.outcome_routing import discover_trust_policy
 from apm_cli.utils.diagnostics import DiagnosticCollector  # noqa: F401
+from apm_cli.utils.github_host import refuse_unusable_github_host
 
 from ..constants import (
     APM_YML_FILENAME,
@@ -1105,6 +1106,7 @@ def _handle_mcp_install(  # noqa: PLR0913
     ),
 )
 @click.pass_context
+@refuse_unusable_github_host  # before the lifecycle lock: a refusal writes nothing
 @serialized_lifecycle_unless_fresh_preview("dry_run")
 def install(  # noqa: PLR0913
     ctx,

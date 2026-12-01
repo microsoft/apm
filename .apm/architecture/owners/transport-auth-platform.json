@@ -62,16 +62,18 @@
     {
       "id": "host-credential-resolution",
       "decision": "Host + credential resolution and effective provider identity consumed by dependency drift and dependency-scoped lock seeds, including registry-proxy route equivalence of lock rows; authenticated host access: escalation chain entry point and auth-outcome classification; helper credential outcome reporting (git credential approve after acceptance, reject after a verified rejection); the GitHub-family REST API base each credentialed request targets",
-      "owner": "core/auth.py (AuthResolver, AuthResolver.try_with_fallback, AuthResolver.github_rest_headers, AuthResolver.bearer_headers, AuthResolver.gitlab_rest_headers), core/auth_outcome.py (classify_auth_outcome), install/repository_access.py (inaccessible and not-found install diagnostics), core/auth_chain.py (run_ado_chain, report_helper_outcome), core/token_manager.py (GitHubTokenManager.report_git_helper_credential), core/host_providers.py (effective_host_provider_identity, github_api_base: GitHub-family REST API base, GHE.com at https://api.<subdomain>.ghe.com), deps/artifactory_orchestrator.py (ArtifactoryRouter.routing_target, routes_to_locked_proxy); consumers: drift.py, tiered_ref_resolver.py, deps/outdated_ref_cache.py (ls-remote cache key), and every Azure DevOps egress (install/validation.py, install/pipeline.py, deps/download_strategies.py, deps/clone_engine.py, deps/git_reference_resolver.py, deps/github_downloader_validation.py, marketplace/ref_resolver.py, marketplace/client.py, policy/discovery.py, policy/_gitlab.py)",
+      "owner": "core/auth.py (AuthResolver, AuthResolver.try_with_fallback, AuthResolver.github_rest_headers, AuthResolver.bearer_headers, AuthResolver.gitlab_rest_headers), core/auth_outcome.py (classify_auth_outcome), core/listing_route.py (route_hidden_forbidden: a hidden git 403 is probed before any credential), install/repository_access.py (inaccessible and not-found install diagnostics), core/auth_chain.py (run_ado_chain, report_helper_outcome), core/token_manager.py (GitHubTokenManager.report_git_helper_credential), utils/github_host.py (configured_github_host: the one GITHUB_HOST reader, normalised and fail-closed), core/host_providers.py (effective_host_provider_identity, github_api_base: GitHub-family REST API base, GHE.com at https://api.<subdomain>.ghe.com), deps/artifactory_orchestrator.py (ArtifactoryRouter.routing_target, routes_to_locked_proxy); consumers: drift.py, tiered_ref_resolver.py, deps/outdated_ref_cache.py (ls-remote cache key), and every Azure DevOps egress (install/validation.py, install/pipeline.py, deps/download_strategies.py, deps/clone_engine.py, deps/git_reference_resolver.py, deps/github_downloader_validation.py, marketplace/ref_resolver.py, marketplace/client.py, policy/discovery.py, policy/_gitlab.py)",
       "selectors": [
         "src/apm_cli/core/auth.py",
         "src/apm_cli/core/auth_chain.py",
         "src/apm_cli/core/auth_outcome.py",
         "src/apm_cli/core/host_providers.py",
+        "src/apm_cli/core/listing_route.py",
         "src/apm_cli/core/token_manager.py",
         "src/apm_cli/deps/artifactory_orchestrator.py",
         "src/apm_cli/drift.py",
-        "src/apm_cli/install/repository_access.py"
+        "src/apm_cli/install/repository_access.py",
+        "src/apm_cli/policy/_github_family.py"
       ],
       "guards": [
         "transport-platform-ado-validation-bearer-fallback",
@@ -79,10 +81,13 @@
         "transport-platform-ado-validation-clone-bearer-fallback",
         "transport-platform-ado-validation-helper-suppression",
         "transport-platform-auth-outcome-owner",
+        "transport-platform-auth-phrase-owner",
         "transport-platform-authenticated-egress",
         "transport-platform-credential-report-owner",
         "transport-platform-github-api-base-owner",
         "transport-platform-github-credential-class",
+        "transport-platform-github-host-env-owner",
+        "transport-platform-hidden-forbidden-routing",
         "transport-platform-host-credential-resolution"
       ]
     },
@@ -143,7 +148,7 @@
       "id": "git-child-repository-isolation",
       "decision": "Git child-process repository location and URL rewrite safety",
       "owner": "utils/git_env.py (network execution config, URL rewrite validation and its per-invocation effective-config probe memo in utils/git_config_memo.py, the strict GIT_CONFIG_PARAMETERS parser in utils/git_config_parameters.py, Git auth-channel scrubbing, the dependency core.symlinks and line-ending pins, and trusted_executable: every helper program APM launches or probes resolves on PATH outside the project, never the working directory)",
-      "selectors": ["src/apm_cli/utils/git_env.py", "src/apm_cli/utils/git_config_memo.py", "src/apm_cli/utils/git_config_parameters.py", "src/apm_cli/utils/git_config_once.py", "src/apm_cli/utils/executable_exclusion.py"],
+      "selectors": ["src/apm_cli/utils/git_env.py", "src/apm_cli/utils/git_env_support.py", "src/apm_cli/utils/git_config_memo.py", "src/apm_cli/utils/git_config_parameters.py", "src/apm_cli/utils/git_config_once.py", "src/apm_cli/utils/executable_exclusion.py"],
       "guards": [
         "transport-platform-external-executable-owner",
         "transport-platform-git-child-environment",

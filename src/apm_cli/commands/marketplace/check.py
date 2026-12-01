@@ -17,7 +17,7 @@ from ...marketplace.ref_resolver import (
     package_entry_coordinates,
 )
 from ...marketplace.semver import satisfies_range
-from ...utils.github_host import default_host, is_azure_devops_hostname
+from ...utils.github_host import InvalidGitHubHostError, default_host, is_azure_devops_hostname
 from . import (
     _CheckResult,
     _extract_tag_versions,
@@ -200,6 +200,8 @@ def check(offline, verbose):
                     )
                 )
                 failure_count += 1
+            except InvalidGitHubHostError:
+                raise
             except Exception as exc:
                 results.append(
                     _CheckResult(

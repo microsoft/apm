@@ -20,7 +20,6 @@ unit-testable in isolation and mirrors the existing
 
 from __future__ import annotations
 
-import os
 import re
 import subprocess
 import time
@@ -38,11 +37,13 @@ from ..core.auth_outcome import (
 from ..models.apm_package import DependencyReference
 from ..models.dependency.host_virtual import repository_owner
 from ..utils.github_host import (
+    configured_github_host,
     default_host,
     is_github_hostname,
 )
 from .bare_cache import build_clone_failure_message
 from .git_lazy import git_command_error
+from .github_rate_limit import GitHubThrottleError, mark_credential_presented
 from .transport_selection import (
     TransportAttempt,
     TransportPlan,
@@ -377,18 +378,19 @@ class CloneEngine:
             if _should_warn:
                 _rich_warning(port_warning, symbol="warning")
 
+        public_presented: list[bool] = []
+
         def _run_public_github_attempt() -> tuple[str, bool]:
             if dep_ref is None:
                 raise RuntimeError("Public GitHub attempt requires a dependency reference")
             winning_url = ""
-            winning_token = False
 
             def _clone_public_github(
                 token: str | None,
                 git_env: dict[str, str],
             ) -> None:
-                nonlocal winning_token, winning_url
-                winning_token = token is not None
+                nonlocal winning_url
+                public_presented.append(token is not None)
                 winning_url = host._build_repo_url(
                     repo_url_base,
                     use_ssh=False,
@@ -408,7 +410,7 @@ class CloneEngine:
                 base_env=host.git_env,
                 verbose_callback=verbose_callback,
             )
-            return winning_url, winning_token
+            return winning_url, public_presented[-1]
 
         prev_label: str | None = None
         prev_scheme: str | None = None
@@ -492,13 +494,17 @@ class CloneEngine:
                 subprocess.CalledProcessError,
                 subprocess.TimeoutExpired,
                 AdoAuthChainExhaustedError,
+                GitHubThrottleError,
             ) as e:
                 last_error = e
                 prev_label = attempt.label
                 prev_scheme = attempt.scheme
-                if plan.strict:
+                # A rate limit never moves on to a credentialed attempt (D1, #5643).
+                if plan.strict or isinstance(e, GitHubThrottleError):
                     break
 
+        if last_error is not None and public_presented and public_presented[-1]:
+            mark_credential_presented(last_error)
         repository_not_found = last_error is not None and is_repository_not_found(last_error)
         error_msg = build_clone_failure_message(
             repo_url_base=repo_url_base,
@@ -510,7 +516,7 @@ class CloneEngine:
             has_ado_token=host.has_ado_token,
             has_token=has_token or authenticated_fallback_used,
             auth_resolver=host.auth_resolver,
-            configured_github_host=os.environ.get("GITHUB_HOST", ""),
+            configured_github_host=configured_github_host(),
             default_host_fn=default_host,
             last_error=last_error,
             last_attempt_scheme=prev_scheme,

@@ -1577,7 +1577,9 @@ class DownloadDelegate:
         a non-``*.ghe.com`` FQDN as GitHub-family. Centralised so the routing
         check, header builder, and Contents-API URL builder cannot drift.
         """
-        configured = os.environ.get("GITHUB_HOST", "").strip().lower()
+        from ..utils.github_host import configured_github_host
+
+        configured = configured_github_host()
         if not configured:
             return False
         return (host or "").lower() == configured
