@@ -383,6 +383,27 @@ def _covered(path: str, claims: frozenset[str]) -> bool:
     return False
 
 
+def other_scope_claim(project_root: Path, *, user_scope: bool | None):
+    """A predicate: does the other scope sharing HOME record this path (#5595)?
+
+    Decided once per call site: a project not rooted at HOME, or an unknown
+    *user_scope*, never shares a file. An unreadable other lockfile claims
+    every path (fail closed). Lookups are O(path depth) set probes.
+    """
+    if user_scope is None:
+        return lambda _path: False
+    try:
+        shared = os.path.realpath(project_root) == os.path.realpath(Path.home())
+    except (OSError, ValueError):
+        shared = False
+    if not shared:
+        return lambda _path: False
+    claims = _other_scope_claims(_other_scope_root(user_scope=user_scope))
+    if claims is None:
+        return lambda _path: True
+    return lambda path: _covered(path, claims)
+
+
 def drop_other_scope_files(managed_files, project_root: Path, *, user_scope: bool | None) -> set:
     """*managed_files* without the files the other scope sharing HOME still records (#5595).
 
@@ -393,18 +414,10 @@ def drop_other_scope_files(managed_files, project_root: Path, *, user_scope: boo
     *user_scope* is the caller's declared scope; ``None`` (unknown) changes nothing.
     """
     managed_files = set(managed_files)
-    if not managed_files or user_scope is None:
+    if not managed_files:
         return managed_files
-    try:
-        shared = os.path.realpath(project_root) == os.path.realpath(Path.home())
-    except (OSError, ValueError):
-        shared = False
-    if not shared:
-        return managed_files
-    claims = _other_scope_claims(_other_scope_root(user_scope=user_scope))
-    if claims is None:
-        return set()
-    return {path for path in managed_files if not _covered(path, claims)}
+    claimed = other_scope_claim(project_root, user_scope=user_scope)
+    return {path for path in managed_files if not claimed(path)}
 
 
 def _other_scope_claims(lock_root: Path) -> frozenset[str] | None:
