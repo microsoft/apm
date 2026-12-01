@@ -1866,15 +1866,15 @@ def _refusal_note(subject: str, reason: str) -> str:
 def _edited_notice(kept: list, owner: str, shown: str, *, refusing: bool = False) -> list[str]:
     """One [!] line per remaining candidate of *owner*, with its next step (R100, R132r).
 
-    A candidate is not proven *owner*'s, so the line never calls it theirs:
-    it says what it matches and what to do. Its record stays (R134), so a
-    later run names it again until it is removed or restored. Exit stays 0.
+    Never called theirs (not proven): it says what it matches and what to do;
+    its record stays (R134). A twin the R189c owner named is skipped. Exit 0.
     """
     from apm_cli.core.remediation import kept_note
+    from apm_cli.integration.hook_exact_twin import named_twin
     from apm_cli.utils.diagnostics import printable_ascii_text
 
     lines = []
-    for event, entry in kept:
+    for event, entry in (pair for pair in kept if refusing or not named_twin(shown, *pair)):
         matcher = entry.get("matcher") if isinstance(entry.get("matcher"), str) else "(no matcher)"
         slot = printable_ascii_text(f"{owner}'s former {event}/{matcher}")
         subject = f"a hook entry in {shown} that matches {slot} entry"
