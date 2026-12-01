@@ -219,6 +219,12 @@ def _assert_scripts_kept(cell: _Scoped, scripts: list[str]) -> None:
     _assert_no_dangling(cell)
 
 
+def _assert_no_dangling_script(cell: _Scoped, script: str) -> None:
+    """The kept entry's command names a script that is on disk."""
+    assert script in cell.config.read_text(encoding="utf-8")
+    assert (cell.base / script).is_file(), script
+
+
 def _assert_no_dangling(cell: _Scoped) -> None:
     """RT-HK: while the config still runs p's script, the deployed script is on disk."""
     if "p.sh" not in cell.config.read_text(encoding="utf-8"):
@@ -576,29 +582,60 @@ def test_a_retire_before_a_sibling_merge_states_the_end_state(
     assert "k.sh" in cell.sidecar.read_text(encoding="utf-8")  # the end state
 
 
-@pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))
-def test_drop_keeps_only_the_script_a_kept_entry_runs(
-    tmp_path: Path, apm_binary_path: Path, target: str
-) -> None:
-    """R94d: the edited entry's a.sh stays deployed and claimed; the retired entry's b.sh goes."""
+def _two_script_cell(tmp_path: Path, apm_binary_path: Path, target: str, name: str = "p"):
+    """*name* ships two hook rows (a.sh on Bash, b.sh on Write); returns the cell and claims."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
-    cell = _Scoped(world, target, False, world.project / "vendor" / "p", "./vendor/p")
-    _hook_package(cell.package)
+    cell = _Scoped(world, target, False, world.project / "vendor" / name, f"./vendor/{name}")
+    _hook_package(cell.package, name)
     rows = [
         {"matcher": m, "hooks": [{"type": "command", "command": f"bash ./scripts/{s}.sh"}]}
         for m, s in (("Bash", "a"), ("Write", "b"))
     ]
-    write(cell.package / ".apm" / "hooks" / "p.json", json.dumps({"hooks": {"PreToolUse": rows}}))
-    for name in ("a", "b"):
-        write(cell.package / ".apm" / "hooks" / "scripts" / f"{name}.sh", "#!/bin/bash\nexit 0\n")
+    hooks = cell.package / ".apm" / "hooks"
+    write(hooks / f"{name}.json", json.dumps({"hooks": {"PreToolUse": rows}}))
+    for script in ("a", "b"):
+        write(hooks / "scripts" / f"{script}.sh", "#!/bin/bash\nexit 0\n")
     cell.config.parent.mkdir(parents=True, exist_ok=True)
     cell.manifest([cell.spec])
     cell.apm("install")
     claimed = {Path(path).name: path for path in _claimed_files(cell)}
     assert {"a.sh", "b.sh"} <= set(claimed), claimed
-    text = cell.config.read_text(encoding="utf-8")
-    assert "a.sh" in text and "b.sh" in text, text
-    cell.config.write_text(text.replace("a.sh", "a.sh --user-flag", 1), encoding="utf-8")
+    return cell, claimed
+
+
+def _edit_command(cell: _Scoped, change) -> None:
+    """Rewrite the one deployed command that runs a.sh, as a user would."""
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    edited = 0
+
+    def walk(node) -> None:
+        nonlocal edited
+        if isinstance(node, dict):
+            if isinstance(node.get("command"), str) and "a.sh" in node["command"]:
+                node["command"] = change(node["command"])
+                edited += 1
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(doc)
+    assert edited == 1, doc
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+
+def _claims(cell: _Scoped) -> set[str]:
+    return {Path(path).name for path in _claimed_files(cell)}
+
+
+@pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))
+def test_drop_keeps_only_the_script_a_kept_entry_runs(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """R94d: the edited entry's a.sh stays deployed and claimed; the retired entry's b.sh goes."""
+    cell, claimed = _two_script_cell(tmp_path, apm_binary_path, target)
+    _edit_command(cell, lambda command: command.replace("a.sh", "a.sh --user-flag"))
 
     _drop_hooks(cell.package)
     result = cell.apm("install")
@@ -609,3 +646,91 @@ def test_drop_keeps_only_the_script_a_kept_entry_runs(
     assert "a.sh" in after and (cell.base / claimed["a.sh"]).is_file()
     assert "b.sh" not in after and not (cell.base / claimed["b.sh"]).exists()
     assert "b.sh" not in cell.config.read_text(encoding="utf-8")
+
+
+def test_orphan_keeps_exactly_the_scripts_a_kept_entry_runs(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R94d orphan path (red at 37ef48bb): removing p from apm.yml keeps a.sh, which the
+    user's edited entry still runs, deployed and claimed; b.sh goes with its entry."""
+    cell, claimed = _two_script_cell(tmp_path, apm_binary_path, "claude")
+    _edit_command(cell, lambda command: command + " --user-flag")
+
+    cell.manifest([])
+    result = cell.apm("install")
+
+    assert result.returncode == 0, _text(result)
+    assert "--user-flag" in cell.config.read_text(encoding="utf-8")
+    assert "b.sh" not in cell.config.read_text(encoding="utf-8")
+    assert (cell.base / claimed["a.sh"]).is_file() and "a.sh" in _claims(cell)
+    assert not (cell.base / claimed["b.sh"]).exists() and "b.sh" not in _claims(cell)
+    _assert_no_dangling_script(cell, claimed["a.sh"])
+
+
+@pytest.mark.parametrize(
+    "lookalike",
+    [
+        pytest.param(lambda path: f"bash ../{path}", id="parent-dir"),
+        pytest.param(lambda path: f"bash {path}.bak", id="bak-suffix"),
+    ],
+)
+def test_a_lookalike_script_path_keeps_nothing(
+    tmp_path: Path, apm_binary_path: Path, lookalike
+) -> None:
+    """R94d: an edited entry running ../<script> or <script>.bak does not run p's a.sh,
+    so a.sh is retired and unclaimed on drop (an anchored whole-path match only)."""
+    cell, claimed = _two_script_cell(tmp_path, apm_binary_path, "claude")
+    _edit_command(cell, lambda _command: lookalike(claimed["a.sh"]))
+
+    _drop_hooks(cell.package)
+    result = cell.apm("install")
+
+    assert result.returncode == 0, _text(result)
+    assert not (cell.base / claimed["a.sh"]).exists() and "a.sh" not in _claims(cell)
+    assert not (cell.base / claimed["b.sh"]).exists() and "b.sh" not in _claims(cell)
+
+
+def test_a_siblings_merge_keeps_an_edited_entrys_record(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R134 (red at 37ef48bb): q's merge rebuilds apm-hooks.json after p's; p's edited entry
+    keeps its record, so the next install names it again."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    cell = _Scoped(world, "claude", False, world.project / "vendor" / "p", "./vendor/p")
+    _hook_package(cell.package)
+    _hook_package(world.project / "vendor" / "q", "q")
+    cell.config.parent.mkdir(parents=True, exist_ok=True)
+    cell.manifest(["./vendor/p", "./vendor/q"])
+    cell.apm("install")
+    cell.edit_entry()
+    subject = f"Kept an edited hook entry in {cell.shown} that matches p's "
+
+    _assert_named_once(cell.apm("install"), subject, _MERGE_REMEDY)
+    record = cell.sidecar.read_text(encoding="utf-8")
+    assert record.count("p.sh") == 2 and "q.sh" in record, record
+
+    _assert_named_once(cell.apm("install"), subject, _MERGE_REMEDY)
+
+
+def test_an_emptied_hook_file_keeps_the_edited_entrys_record(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R134 + I1 (red at 37ef48bb): p ships an empty hook file; its edited entry stays named
+    and its record keeps apm-hooks.json. Restored to the deployed bytes, the entry and
+    its record both retire on the next install."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    original = cell.config.read_bytes()
+    cell.edit_entry()
+    write(cell.package / ".apm" / "hooks" / "p.json", json.dumps({"hooks": {}}))
+
+    result = cell.apm("install")
+
+    _assert_named_once(result, f"Kept an edited hook entry in {cell.shown} that matches p's ")
+    assert cell.sidecar.is_file() and "p.sh" in cell.sidecar.read_text(encoding="utf-8")
+
+    cell.config.write_bytes(original)  # the user restores the deployed entry
+    again = cell.apm("install")
+
+    assert again.returncode == 0, _text(again)
+    assert "p.sh" not in cell.config.read_text(encoding="utf-8")
+    assert "p.sh" not in _sidecar_text(cell)
