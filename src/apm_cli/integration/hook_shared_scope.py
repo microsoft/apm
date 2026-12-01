@@ -635,14 +635,14 @@ def own_scope_hook_entries(entries: dict, targets, rel: str, project_root: Path)
             kept[event] = rows  # a sidecar's non-list value compares as written
             continue
         for entry in rows:
-            if not _other_scope_only(owner, entry):
+            if not _other_scope_only(owner, entry, event):
                 kept.setdefault(event, []).append(entry)
     return {event: rows for event, rows in kept.items() if rows}
 
 
-def _other_scope_only(owner: SharedScopeOwner, entry: object) -> bool:
+def _other_scope_only(owner: SharedScopeOwner, entry: object, event: str) -> bool:
     """Whether *entry* is proven the other scope's and this scope does not claim it (#5658)."""
-    if not owner.keeps(entry):
+    if not owner.keeps(entry, event):
         return False
     claimed = owner.retiring_markers
     if claimed is None or entry.get("_apm_source") not in claimed:
