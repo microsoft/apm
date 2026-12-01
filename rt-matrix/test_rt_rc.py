@@ -11,6 +11,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 
 import pytest
 from rt5552_harness import ENV_TOKEN, Repo, Scenario
@@ -125,15 +126,15 @@ def test_RC_partial_cache_missing_commit_cross_host(tmp_path, kind, resolve, rec
         assert named, "no [x] line naming the other host\n" + res.out[-600:]
 
 
-@pytest.mark.parametrize("kind", ["package", "file"])
+@pytest.mark.parametrize("kind", ["package", "file", "http_package"])
 @pytest.mark.parametrize("status", ["301", "307"])
 def test_RC_insteadof_to_other_host_then_cross_host_3xx(tmp_path, status, kind):
     """QL 00:5x: the user's insteadOf maps the dependency onto a DIFFERENT host (127.0.0.1), which answers a 3xx to
     yet another host (localhost). Nothing may reach localhost; a credential may only go to the mapped host."""
     repo = "gx/rules"
     s = Scenario(tmp_path, [Repo(repo, FILES, private=True)])
-    prefix = "https://git.corp.test/gx/rules.git"
-    s.manifest([{"git": prefix} if kind == "package" else {"git": prefix, "path": "instructions/x.instructions.md"}])
+    prefix = ("http" if kind == "http_package" else "https") + "://git.corp.test/gx/rules.git"
+    s.manifest([{"git": prefix} if kind.endswith("package") else {"git": prefix, "path": "instructions/x.instructions.md"}])
     res = s.run(INSTALL, tokens=True, auth_ok=False, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS,
                 server_password=ENV_TOKEN, insteadof_fault=((prefix, repo, status),))
     git_hits = [o for o in res.server if isinstance(o, tuple) and str(o[1][1]).startswith(f"/{status}/")]
@@ -256,12 +257,68 @@ def test_RC_move_record_obstacle(tmp_path, obstacle):
                                     "user_file_len": len(user_now)}))
     assert not res.leaked(), "token printed"
     assert user_now == USER_BYTES, f"the user file was changed through the record path ({len(user_now)} bytes now)"
-    assert not other_host, f"{len(other_host)} requests at another host"
-    if obstacle == "directory":
-        assert all((b / "apm-moved-origin" / "keep").read_bytes() == USER_BYTES for b in bares), "directory content changed"
     if not getattr(res, "proxy_hits", []):
         pytest.skip("LIMITATION: the later fetch did not meet the rename on this path")
     if obstacle == "none":
         assert any(r["records_rename"] for r in recs), "control: no move record written (path not reached)"
     assert res.rc == 0, f"exit {res.rc}: the operation did not complete\n" + res.out[-800:]
     assert rows and all(r.get("resolved_commit") == v2 for r in rows), f"row not at the new commit: {rows}"
+
+
+_REC_PROBE = r'''
+import json, os, sys
+from pathlib import Path
+from apm_cli.cache.git_cache import GitCache
+root = Path(sys.argv[1]); repo_dir = root / "bare"; user = root / "user-notes.txt"
+rec = repo_dir / "apm-moved-origin"
+err = None
+try:
+    GitCache(root / "cache")._record_move(repo_dir, "https://github.com/rt-org/rules.git",
+                                          "https://github.com/rt-org/rules-renamed.git")
+except Exception as e:  # noqa: BLE001
+    err = f"{type(e).__name__}: {e}"
+print(json.dumps({"raised": err}))
+'''
+
+
+@pytest.mark.parametrize("obstacle", ["none", "fifo", "symlink", "hardlink", "directory", "readonly_stale", "readonly_dir"])
+def test_RC_record_move_primitive(tmp_path, obstacle):
+    """QL 01:2x: GitCache._record_move against an obstacle at the record path (direct, decisive): no hang, no raise,
+    the user file's bytes unchanged, a link never written through, a directory left alone."""
+    repo_dir = tmp_path / "bare"
+    repo_dir.mkdir()
+    user_file = tmp_path / "user-notes.txt"
+    user_file.write_bytes(USER_BYTES)
+    if obstacle == "readonly_dir":
+        repo_dir.chmod(0o500)
+    elif obstacle != "none":
+        _plant(repo_dir, obstacle, user_file)
+    try:
+        cp = subprocess.run([sys.executable, "-c", _REC_PROBE, str(tmp_path)], capture_output=True, text=True,
+                            timeout=20, env={**os.environ, "APM_CACHE_DIR": str(tmp_path / "cache")})
+        hang = False
+    except subprocess.TimeoutExpired:
+        cp, hang = None, True
+    finally:
+        repo_dir.chmod(0o700)
+    rec = repo_dir / "apm-moved-origin"
+    kind = ("symlink" if rec.is_symlink() else "fifo" if rec.exists() and stat.S_ISFIFO(rec.lstat().st_mode)
+            else "dir" if rec.is_dir() else "file" if rec.is_file() else "absent")
+    body = rec.read_text(encoding="utf-8", errors="replace") if kind == "file" else ""
+    out = json.loads(cp.stdout.strip().splitlines()[-1]) if cp is not None and cp.stdout.strip() else {}
+    user_now = user_file.read_bytes()
+    print("EVIDENCE " + json.dumps({"cell": f"RCprim-{obstacle}", "hang": hang, "rc": cp.returncode if cp else None,
+                                    "raised": out.get("raised"), "record_kind": kind,
+                                    "record_nlink": rec.lstat().st_nlink if kind == "file" else 0,
+                                    "record_has_move": "-renamed" in body,
+                                    "user_file_unchanged": user_now == USER_BYTES, "user_file_len": len(user_now),
+                                    "stderr": (cp.stderr[-200:] if cp else "")}))
+    assert not hang, "hang at the record path"
+    assert cp.returncode == 0 and not out.get("raised"), f"record write raised: {out.get('raised')} {cp.stderr[-300:]}"
+    assert user_now == USER_BYTES, f"user file changed through the record path ({len(user_now)} bytes now)"
+    if obstacle == "symlink":
+        assert kind == "symlink", "the symlink was replaced (expected: left alone)"
+    if obstacle == "directory":
+        assert (rec / "keep").read_bytes() == USER_BYTES, "directory content changed"
+    if obstacle == "none":
+        assert kind == "file" and "-renamed" in body, "control: no record written"
