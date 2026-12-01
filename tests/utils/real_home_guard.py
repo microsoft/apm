@@ -20,7 +20,6 @@ writes or chmods anything, and its report names paths only, never file contents.
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import os
 import stat
@@ -155,20 +154,13 @@ def adapter_config_paths() -> tuple[str, ...]:
                 adapter = ClientFactory.create_client(
                     client, project_root=scratch / "project", user_scope=True
                 )
+                found = [adapter.peek_config_path()]
+                legacy = getattr(adapter, "get_legacy_config_path", None)
+                if callable(legacy):
+                    found.append(legacy())
             except Exception:  # an adapter that cannot resolve here has no user file
                 continue
-            lookups = [adapter.peek_config_path]
-            legacy = getattr(adapter, "get_legacy_config_path", None)
-            if callable(legacy):
-                lookups.append(legacy)
-            for lookup in lookups:
-                # Each path is resolved on its own: one that cannot resolve (a
-                # relative XDG_DATA_HOME breaks only the legacy one) never drops
-                # the others from the watch.
-                try:
-                    value = lookup()
-                except Exception:
-                    continue
+            for value in found:
                 key = _watch_key(Path(value), scratch) if value else None
                 if key is not None:
                     paths.add(key)
@@ -182,35 +174,11 @@ def adapter_config_paths() -> tuple[str, ...]:
     return tuple(sorted(paths))
 
 
-def _read_regular(path: str):
-    """Open *path* read-only and non-blocking, only as a regular file.
-
-    The guard's own read (no product helper): a link is judged at its resolved
-    target, as before, so a dotfiles-linked config is still hashed. The target
-    must be a regular file by ``stat`` before it is opened, and again on the
-    descriptor; it is opened ``O_NONBLOCK`` (and ``O_NOFOLLOW``: the resolved
-    path has no final link). A FIFO, socket or device raises ``OSError`` and is
-    recorded as unreadable; it is never opened blocking.
-    """
-    real = os.path.realpath(path)
-    if not stat.S_ISREG(os.stat(real).st_mode):
-        raise OSError(errno.EINVAL, "not a regular file", path)
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
-    descriptor = os.open(real, flags | getattr(os, "O_BINARY", 0))
-    try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            raise OSError(errno.EINVAL, "not a regular file", path)
-        return os.fdopen(descriptor, "rb")
-    except BaseException:
-        os.close(descriptor)
-        raise
-
-
 def _section_digest(path: str, section: str) -> str:
     import json
 
-    with _read_regular(path) as handle:  # read-only
-        data = json.loads(handle.read().decode("utf-8"))
+    with open(path, encoding="utf-8") as handle:  # read-only
+        data = json.load(handle)
     value = data.get(section) if isinstance(data, dict) else None
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
@@ -230,7 +198,7 @@ def _config_state(home: Path, relative: str) -> tuple | None:
 
 def _digest(path: str) -> str:
     sha = hashlib.sha256()
-    with _read_regular(path) as handle:  # read-only
+    with open(path, "rb") as handle:  # read-only
         for block in iter(lambda: handle.read(1 << 16), b""):
             sha.update(block)
     return sha.hexdigest()
@@ -259,26 +227,6 @@ def _linked_dir(path: str) -> str | None:
         return None
     real = os.path.realpath(path)
     return real if os.path.isdir(real) else None
-
-
-def _entry_state(path: str, info: os.stat_result) -> tuple[tuple, str | None]:
-    """An entry's lstat state; a link adds its text and its target's stat.
-
-    Returns the state and, for a link to a directory, the real path to walk,
-    so a write through any link (dotfiles-managed or not) shows.
-    """
-    state: tuple = ("entry", info.st_mode, info.st_size, info.st_mtime_ns)
-    if not stat.S_ISLNK(info.st_mode):
-        return state, None
-    try:
-        state += (os.readlink(path),)
-        real = os.path.realpath(path)
-        target = os.stat(real)
-    except OSError as exc:
-        return (*state, ("dangling", exc.errno)), None
-    if stat.S_ISDIR(target.st_mode):
-        return state, real
-    return (*state, (target.st_mode, target.st_size, target.st_mtime_ns)), None
 
 
 def _record_tree(snapshot: Snapshot, root: str, name: str) -> None:
@@ -314,9 +262,19 @@ def _record_tree(snapshot: Snapshot, root: str, name: str) -> None:
                 snapshot[child] = ("dir",)
                 pending.append((os.path.realpath(entry.path), child))
                 continue
-            snapshot[child], real = _entry_state(entry.path, info)
-            if real is not None:
-                pending.append((real, child))
+            state: tuple = ("entry", info.st_mode, info.st_size, info.st_mtime_ns)
+            if entry.is_symlink():
+                real = os.path.realpath(entry.path)
+                try:
+                    target = os.stat(real)
+                except OSError as exc:
+                    state += (("dangling", exc.errno),)
+                else:
+                    if stat.S_ISDIR(target.st_mode):
+                        pending.append((real, child))
+                    else:
+                        state += ((target.st_mode, target.st_size, target.st_mtime_ns),)
+            snapshot[child] = state
 
 
 def take_snapshot(home: Path, dirs: Iterable[str], config_paths: Iterable[str] = ()) -> Snapshot:
@@ -353,13 +311,6 @@ def take_snapshot(home: Path, dirs: Iterable[str], config_paths: Iterable[str] =
             elif entry.name in deploy_dirs and _linked_dir(entry.path) is not None:
                 snapshot[name] = ("link", os.readlink(entry.path))
                 _record_tree(snapshot, entry.path, name)
-            elif entry.name in deploy_dirs:
-                # A regular file, a link to a file or a dangling link where a
-                # deploy dir would be: recorded, so a write through it shows.
-                try:
-                    snapshot[name], _ = _entry_state(entry.path, entry.stat(follow_symlinks=False))
-                except OSError as exc:
-                    snapshot[name] = ("unreadable", exc.errno)
     return snapshot
 
 
