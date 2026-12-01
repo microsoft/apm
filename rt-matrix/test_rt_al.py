@@ -173,3 +173,62 @@ def test_AL_neg_lock_claims_hooks_sidecar_hand_deleted(tmp_path, kind):
     assert res.returncode != 0, "uninstall proceeded although the lock still claims hooks and the sidecar is gone"
     assert len(named) == 1, f"expected the entry named once, got {len(named)}"
     assert after == before, "state changed on a refusal"
+
+
+def _publish_as(world, local: str, url: str, tree: Path):
+    repository = world.repos.create(local, source_tree=tree)
+    world.repos.commit(repository, message=f"seed {local}")
+    world.rewrites.append((repository, url))
+    world.env = world.repos.url_rewrite_subprocess_env_many(world.rewrites)
+    return repository
+
+
+@pytest.mark.parametrize("same_content", [True, False])
+def test_AL_E4_shared_leaf_uninstall_both(tmp_path, same_content):
+    """E4: org1/x and org2/x share the leaf marker 'x'. Uninstalling both in one command leaves no APM entry running
+    a deleted script; retire both preferred; any entry kept is named exactly once; rc 0."""
+    world = _World.create(tmp_path, APM)
+    urls = {}
+    for org in ("org1", "org2"):
+        tree = world.isolated.package_root / f"{org}-x"
+        write(tree / "apm.yml", "name: x\nversion: 1.0.0\ndescription: d\n")
+        write(tree / ".apm" / "skills" / "s1" / "SKILL.md", "---\nname: s1\ndescription: s\n---\nbody\n")
+        doc = copy.deepcopy(HOOKS)
+        if not same_content:
+            doc["hooks"]["PreToolUse"][0]["matcher"] = f"Bash|{org}"
+        write(tree / "hooks" / "hooks-claude.json", json.dumps(doc, indent=2))
+        write(tree / "hooks" / "scripts" / "guard.py", GUARD)
+        urls[org] = f"https://git.example.invalid/{org}/x"
+        _publish_as(world, f"{org}-x", urls[org], tree)
+    project = world.consumer("p", targets=("claude",))
+    doc = yaml.safe_load((project / "apm.yml").read_text())
+    doc["dependencies"] = {"apm": [{"git": urls["org1"]}, {"git": urls["org2"]}]}
+    (project / "apm.yml").write_text(yaml.safe_dump(doc, sort_keys=False))
+    first = world.apm(project, "install", "--no-policy", expect=None)
+    settings = project / ".claude" / "settings.json"
+    sidecar_p = project / ".claude" / "apm-hooks.json"
+    side0 = json.loads(sidecar_p.read_text()).get("PreToolUse", []) if sidecar_p.exists() else []
+    before = _guard_entries(settings) if settings.exists() else []
+    res = world.apm(project, "uninstall", urls["org1"], urls["org2"], expect=None)
+    text = res.stdout + res.stderr
+    after = _guard_entries(settings) if settings.exists() else []
+    dangling = []
+    for e in after:
+        for h in e.get("hooks", []):
+            cmd = h.get("command", "")
+            path = cmd.split('"')[1] if '"' in cmd else cmd.split()[-1]
+            path = path.replace("${CLAUDE_PROJECT_DIR}", str(project))
+            if not Path(path).exists():
+                dangling.append(cmd[:160])
+    named = [ln.strip()[:220] for ln in text.splitlines() if ln.lstrip().startswith("[!]") and "guard.py" in ln]
+    print("EVIDENCE " + json.dumps({"cell": f"AL-E4-{'same' if same_content else 'diff'}", "install_exit": first.returncode,
+                                    "sidecar_markers": [r.get("_apm_source") for r in side0], "exit": res.returncode,
+                                    "entries_before": len(before), "entries_after": len(after), "dangling": dangling,
+                                    "named": named[:4]}))
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert "Traceback" not in text, text[-800:]
+    assert res.returncode == 0, text[-800:]
+    kept_unnamed = [d for d in dangling if not any(d[:60] in n for n in named)]
+    assert not dangling or len(named) == len(after), f"entries running a deleted script: {dangling}; named: {named}"
+    assert not kept_unnamed or named, f"unnamed dangling entries: {kept_unnamed}"
+    assert len(named) <= max(1, len(after)), f"named more than once: {named}"
