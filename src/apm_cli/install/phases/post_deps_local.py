@@ -194,7 +194,10 @@ def _retire_user_scope_root_local(ctx: InstallContext) -> None:
 
     if getattr(ctx, "dry_run", False) or not home_project_owns_root_local(ctx.scope):
         return
-    stats = retire_user_scope_root_local(ctx.project_root, ctx.targets or ())
+    claimed = _dependency_claimed_paths(ctx)
+    stats = retire_user_scope_root_local(ctx.project_root, ctx.targets or (), claimed)
+    if stats["failed_targets"]:
+        _keep_earlier_rows(ctx, claimed)
     configs = [path for path in stats["failed_paths"] if not path.endswith("apm-hooks.json")]
     if configs and ctx.logger:
         from apm_cli.core.remediation import kept_note
@@ -206,3 +209,20 @@ def _retire_user_scope_root_local(ctx: InstallContext) -> None:
                 "Repair the file or its linked parent; the next user-scope install retries.",
             )
         )
+
+
+def _keep_earlier_rows(ctx: InstallContext, claimed: frozenset[str]) -> None:
+    """Keep the earlier -g root-local rows while their retirement failed (#5648 thread).
+
+    They are the retirement's only evidence: dropped, the promised retry on the
+    next user-scope install could never prove an entry -g's own (I2).
+    """
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+
+    try:
+        prior = LockFile.read(get_lockfile_path(ctx.apm_dir))
+    except Exception:
+        return
+    for row in prior.local_deployed_files if prior is not None else []:
+        if row not in claimed and row not in ctx.local_deployed_files:
+            ctx.local_deployed_files.append(row)

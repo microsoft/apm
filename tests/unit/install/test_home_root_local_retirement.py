@@ -67,17 +67,23 @@ def _write_entries(home: Path, *commands: str) -> list[dict]:
     return entries
 
 
-def _retire(home: Path) -> _Logger:
-    logger = _Logger()
-    ctx = SimpleNamespace(
+def _context(home: Path, claims: dict[str, list[str]] | None = None) -> SimpleNamespace:
+    return SimpleNamespace(
         dry_run=False,
         scope=InstallScope.USER,
         project_root=home,
+        apm_dir=home / ".apm",
         targets=[KNOWN_TARGETS["claude"].for_scope(user_scope=True)],
-        logger=logger,
+        logger=_Logger(),
+        package_deployed_files=claims or {},
+        local_deployed_files=[],
     )
+
+
+def _retire(home: Path, ctx: SimpleNamespace | None = None) -> _Logger:
+    ctx = ctx or _context(home)
     post_deps_local._retire_user_scope_root_local(ctx)
-    return logger
+    return ctx.logger
 
 
 def _remaining(home: Path) -> list[dict]:
@@ -132,3 +138,52 @@ def test_a_config_linked_to_a_foreign_file_is_kept_and_named_once(
     assert logger.warnings[0].startswith("Kept an earlier -g copy of ~/.apm/ hooks")
     assert config.is_symlink() and foreign.read_bytes() == before
     assert json.loads(before)["hooks"]["PreToolUse"] == entries
+
+
+def test_only_a_script_the_command_executes_counts_as_the_earlier_copy(home: Path) -> None:
+    """R135 anchoring (#5648 thread): a longer name, a mentioned path or a non-interpreter
+    never proves the earlier copy; the executed script, quoted or not, does."""
+    executed = f'bash "$HOME/{_EARLIER}"'
+    backup = f"bash $HOME/{_EARLIER}.backup"
+    echoed = f'echo "$HOME/{_EARLIER}"'
+    read = f"cat $HOME/{_EARLIER}"
+    _, *kept = _write_entries(home, executed, backup, echoed, read)
+
+    logger = _retire(home)
+
+    assert logger.warnings == []
+    assert _remaining(home) == kept
+
+
+def test_a_path_a_current_dependency_claims_is_never_retired(home: Path) -> None:
+    """#5648 thread: on upgrade, a new local dependency named like the HOME project
+    deploys to the old root-local row's path; its just-installed entry stays."""
+    entries = _write_entries(home, f"bash $HOME/{_EARLIER}")
+    ctx = _context(home, {"_local/home": [_EARLIER]})
+
+    logger = _retire(home, ctx)
+
+    assert logger.warnings == []
+    assert _remaining(home) == entries
+
+
+def test_a_failed_retirement_keeps_its_rows_and_the_rerun_retires(home: Path) -> None:
+    """#5648 thread (I2): while the config cannot be rewritten the earlier rows stay in
+    the lock, so the next user-scope install, after the repair, retires the copy."""
+    claude = home / ".claude"
+    (claude / "settings.json").mkdir()  # not a regular file: never rewritten
+    sidecar = {"PreToolUse": [{"_apm_source": "_local/home", "hooks": []}]}
+    (claude / "apm-hooks.json").write_text(json.dumps(sidecar), encoding="utf-8")
+    ctx = _context(home)
+
+    _retire(home, ctx)
+
+    assert ctx.local_deployed_files == [_EARLIER]
+    (claude / "settings.json").rmdir()  # the repair
+    _write_entries(home, f"bash $HOME/{_EARLIER}")
+    rerun = _context(home)
+
+    logger = _retire(home, rerun)
+
+    assert logger.warnings == [] and _remaining(home) == []
+    assert rerun.local_deployed_files == []

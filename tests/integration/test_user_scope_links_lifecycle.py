@@ -727,7 +727,8 @@ def test_user_scope_refuses_a_dotfiles_link_into_a_directory_holding_apm_yml(
 ) -> None:
     """#5648, pinned for QL: a dotfiles repo that is itself an APM package (it holds an
     apm.yml) is treated as a package source, as v0.39.2 refused every such link: exit
-    1, the link named once, nothing written, the link unchanged."""
+    1, the link named once with the apm.yml found and the way out (R153), nothing
+    written, the link unchanged."""
     world, _ = _user_world(tmp_path, apm_binary_path, "claude")
     home = world.isolated.home
     dotfiles = home / "dotfiles"
@@ -746,3 +747,38 @@ def test_user_scope_refuses_a_dotfiles_link_into_a_directory_holding_apm_yml(
     assert link.is_symlink() and os.readlink(link) == pointer
     assert not any((dotfiles / "claude").iterdir()), "wrote into the package"
     assert text.count("Refusing deployment through a symlinked path component: .claude.") == 1
+    remedy = (
+        f"It resolves into the APM package at {dotfiles.resolve() / 'apm.yml'}: point .claude"
+        " at a directory without an apm.yml, or install at project scope (without -g)."
+    )
+    assert text.count(remedy) == 1, text  # R153: the link, the apm.yml found, the way out
+
+
+@pytest.mark.parametrize("target", _LINKED_TARGETS)
+def test_user_scope_keeps_the_config_inside_a_linked_root_when_its_last_hook_goes(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """R158(c): with ~/.claude -> dotfiles/claude, uninstalling the last hook package
+    rewrites the APM-created config in place and never unlinks it through the user's
+    link (retain + rewrite); the link and the user's own dotfiles bytes are intact."""
+    world, package = _user_world(tmp_path, apm_binary_path, target)
+    home = world.isolated.home
+    dotfiles = home / "dotfiles" / target
+    dotfiles.mkdir(parents=True)
+    write(dotfiles / "mine.md", "the user's own file\n")
+    link = home / _root(target)
+    os.symlink(dotfiles, link, target_is_directory=True)
+    pointer = os.readlink(link)
+    world.apm("install", "-g", cwd=home)
+    config = dotfiles / _config(target)
+    assert "p.sh" in config.read_text(encoding="utf-8"), "the hook did not deploy"
+
+    result = world.apm("uninstall", "-g", str(package), cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert config.is_file() and not config.is_symlink(), "unlinked through the user's link"
+    assert "p.sh" not in config.read_text(encoding="utf-8"), "the hook entry stayed"
+    assert (dotfiles / "mine.md").read_text(encoding="utf-8") == "the user's own file\n"
+    assert not list(dotfiles.rglob("p.sh")), "the hook script stayed"

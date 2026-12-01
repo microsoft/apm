@@ -948,12 +948,14 @@ def delete_emptied_config(
     enough: only a record that APM created the file deletes it.
     """
     from apm_cli.integration.write_seam import unlink
-    from apm_cli.utils.path_security import has_symlink_component
+    from apm_cli.utils.path_security import has_symlink_component, user_link_logical_path
 
     path = Path(path)
     if not empty or root is None or not _regular(path):
         return False
-    if has_symlink_component(Path(root), path):
+    # A followed -g user link is retained and written through, never unlinked
+    # through: the emptied file inside the user's linked directory stays (R158).
+    if has_symlink_component(Path(root), path) or user_link_logical_path(path) is not None:
         return False
     try:
         store = _Store.load()
