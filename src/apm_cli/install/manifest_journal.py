@@ -541,9 +541,12 @@ def _keep_unrestored_snapshot(manifest_path: Path, snapshot: bytes, logger: Any)
     with os.fdopen(fd, "wb") as handle:
         handle.write(snapshot)
     if logger is not None:
+        from apm_cli.utils.diagnostics import printable_ascii_text
+
         logger.warning(
             f"{manifest_path.name} now links to a different file than when this install "
-            f"started, so it was not restored. Its previous content is kept at {kept}."
+            f"started, so it was not restored. "
+            f"Its previous content is kept at {printable_ascii_text(kept)}."
         )
 
 
