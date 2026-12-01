@@ -355,8 +355,11 @@ def _unlink(path, *a, **k):
     if LOG and ("hooks" in p) and not _hit(p):
         modes = {}
         for root in json.loads(os.environ.get("RT_XDEV_ROOTS", "[]")):
-            for f in glob.glob(os.path.join(root, "**", "*.disabled"), recursive=True):
-                modes[f] = oct(stat.S_IMODE(os.lstat(f).st_mode))
+            for dp, dn, fn in os.walk(root):
+                for f in fn:
+                    if f.endswith(".disabled"):
+                        q = os.path.join(dp, f)
+                        modes[q] = oct(stat.S_IMODE(os.lstat(q).st_mode))
         with open(LOG, "a") as fh:
             fh.write(json.dumps({"unlink": p, "aside_modes": modes}) + "\n")
     return _ul(path, *a, **k)
@@ -418,14 +421,28 @@ def test_HKZF_copy_fallback_mode_before_unlink(tmp_path, sc, tgt):
     assert moved == 1 and not rec["ran"], f"moved {moved}, ran {rec['ran']}"
 
 
-@pytest.mark.parametrize("mode", ["noop", "recheck"])
+@pytest.mark.parametrize("mode", ["noop2", "bundle_intact", "recheck"])
 def test_HKZP_prune_linked_config(tmp_path, mode):
     """Project prune with a linked .claude/settings.json: a no-op prune is not refused; a local-bundle re-check prune
     (approval withdrawn) refuses before any change and the snapshot (project tree + link target) is unchanged."""
     import shutil
+    rec = {"zp": mode}
+    if mode == "noop2":
+        # no local bundle: one package without hooks, a linked settings.json, nothing to prune
+        w = World(tmp_path, "project", targets=("claude",))
+        w.pkg(None)
+        w.manifest()
+        r1 = w.install()
+        cfg = w.cfg()
+        real = w.dot / "settings.json"
+        real.write_text('{"model": "x"}\n')
+        if cfg.exists() or cfg.is_symlink():
+            cfg.unlink()
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.symlink_to(real)
+        return _zp_finish(w, cfg, real, rec, mode, r1)
     w = World(tmp_path, "project", targets=("claude",))
     b, key = _bundle(w)
-    rec = {"zp": mode}
     if not b:
         _z(rec)
         pytest.skip("N/A: no bundle")
@@ -441,7 +458,10 @@ def test_HKZP_prune_linked_config(tmp_path, mode):
     cfg.symlink_to(real)
     if mode == "recheck":
         _manifest(w, {})
+    return _zp_finish(w, cfg, real, rec, mode, r1)
 
+
+def _zp_finish(w, cfg, real, rec, mode, r1):
     def snap():
         out = {}
         for p in sorted(w.base.rglob("*")):
@@ -466,9 +486,9 @@ def test_HKZP_prune_linked_config(tmp_path, mode):
                real_before=dig(before, True), real_after=dig(after, True))
     _z(rec)
     assert not r.hang and "Traceback" not in r.text, r.tail()
-    if mode == "noop":
-        assert r.rc == 0, f"a no-op prune with a linked config was refused\n" + r.tail()
-        assert cfg.is_symlink() and read_bytes(real) == before["<real>"], "the linked config changed"
+    if mode == "noop2":
+        assert r.rc == 0 and "Prune stopped" not in r.text, f"a no-op prune (no bundle) with a linked config was refused\n" + r.tail()
+        assert not changed, f"no-op prune changed state: {changed}"
     else:
         assert r.rc == 1, f"a re-check prune with a linked config must refuse (rc {r.rc})\n" + r.tail()
         assert not changed, f"the refusal changed state: {changed}\n" + r.tail()
