@@ -374,6 +374,15 @@ def inert_git_args() -> list[str]:
     return [*git_no_hooks_args(), "-c", "core.fsmonitor=false"]
 
 
+def remember_ceiling(parent: Path, real: str) -> None:
+    """Record *parent*'s real path, already resolved by a containment fence (S8)."""
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("cached-repo-ceiling")
+    if memo is not None:
+        memo[os.fspath(parent)] = real
+
+
 def _ceiling(parent: Path) -> str:
     """The real path of a cache repository's parent, resolved once per command (S8).
 
