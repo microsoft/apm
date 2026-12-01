@@ -587,6 +587,7 @@ def _preflight_uninstall_writes(
     removed_keys,
     kept_paths=frozenset(),
     packages=(),
+    trust_lockfile=False,
 ):
     """Refuse before the first write; return the survivors' trust context (#4185).
 
@@ -601,6 +602,7 @@ def _preflight_uninstall_writes(
         "user_scope": scope is InstallScope.USER,
         "packages": packages,
         "kept_paths": kept_paths,
+        "trust_lockfile": trust_lockfile,  # the printed retry keeps the flag (#5677)
     }
     from .recorded_targets import refuse_refused_hook_cleanup
 
@@ -1574,6 +1576,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             removed_keys=removed_keys | builtins.set(projected_orphans) | profile_keys,
             kept_paths=profile_survivors,
             packages=tuple(packages),
+            trust_lockfile=trust_lockfile,
         )
         if not dry_run:
             staged_local_refreshes = _stage_shared_local_survivors(
