@@ -1974,7 +1974,7 @@ class HookIntegrator(BaseIntegrator):
         json_path, root = cleanup_config_target(json_path, root, user_scope=user_scope)
         try:
             data, sidecar_data = read_cleanup_hook_configs(
-                json_path, sidecar_path, root, user_scope=user_scope
+                json_path, sidecar_path, root, user_scope=user_scope, container=container
             )
 
             if container not in data:

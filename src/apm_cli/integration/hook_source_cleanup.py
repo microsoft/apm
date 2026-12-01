@@ -58,12 +58,10 @@ def clean_source_entries(
     json_path, root = cleanup_config_target(json_path, root, user_scope=user_scope)
     try:
         data, sidecar_data = read_cleanup_hook_configs(
-            json_path, sidecar_path, root, user_scope=user_scope
+            json_path, sidecar_path, root, user_scope=user_scope, container=container
         )
 
         hooks = data.get(container)
-        if (event := _non_string_marker(hooks, sidecar_data)) is not None:
-            raise ValueError(f"{json_path.name}: an ownership marker under {event!r} is not text")
         native_modified = False
         if isinstance(hooks, dict):
             if sidecar_data:
@@ -120,17 +118,3 @@ def clean_source_entries(
             stats["files_removed"] += 1
     except (ValueError, OSError) as exc:  # a TypeError is a code defect: it must surface
         user_config.note_cleanup_failure(stats, exc)
-
-
-def _non_string_marker(*documents: Any) -> str | None:
-    """The first event whose entry carries a non-text ``_apm_source`` (never APM's)."""
-    for document in documents:
-        for event, entries in document.items() if isinstance(document, dict) else ():
-            if isinstance(entries, list) and any(
-                isinstance(entry, dict)
-                and "_apm_source" in entry
-                and not isinstance(entry["_apm_source"], str)
-                for entry in entries
-            ):
-                return str(event)
-    return None
