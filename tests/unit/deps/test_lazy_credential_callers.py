@@ -120,46 +120,117 @@ def test_an_anonymous_first_success_resolves_no_credential(form: str) -> None:
     assert _resolutions(manager) == 0
 
 
-_AUTH_FIRST = {
-    # Excluded rows (AUTH binding scope): auth-first by code, exactly 1 resolve, up front.
-    "ghes": (
-        DependencyReference(
-            repo_url="acme/widgets",
-            host=_GHES,
-            virtual_path="prompts/p.prompt.md",
-            is_virtual=True,
-        ),
-        {"GITHUB_HOST": _GHES},
+def _ghes_file() -> DependencyReference:
+    return DependencyReference(
+        repo_url="acme/widgets", host=_GHES, virtual_path="prompts/p.prompt.md", is_virtual=True
+    )
+
+
+def _no_bearer() -> MagicMock:
+    provider = MagicMock()
+    provider.is_available.return_value = False
+    return provider
+
+
+# QL (R166 matrix): GHES is auth-first ONLY for these four callers; each resolves the
+# dependency's credential exactly once, before its first request.
+def _ghes_commits(downloader: GitHubPackageDownloader) -> None:
+    assert downloader._resolve_commit_sha_for_ref(_ghes_file(), "main") == _SHA
+
+
+def _ghes_file_download(downloader: GitHubPackageDownloader) -> None:
+    assert downloader._strategies.download_github_file(_ghes_file(), "prompts/p.prompt.md", "main")
+
+
+def _ghes_cache_env(downloader: GitHubPackageDownloader) -> None:
+    assert isinstance(downloader._cache_git_env(_ghes_file()), dict)
+
+
+_GHES_AUTH_FIRST = {
+    "resolve_commit_sha_for_ref": _ghes_commits,
+    "download_github_file": _ghes_file_download,
+    "cache_git_env": _ghes_cache_env,
+}
+
+
+@pytest.mark.parametrize("caller", _GHES_AUTH_FIRST, ids=list(_GHES_AUTH_FIRST))
+def test_a_ghes_auth_first_caller_resolves_once_up_front(caller: str) -> None:
+    """GHES (#5573): this caller resolves exactly once, and its first request carries it."""
+    resolver, manager = _resolver()
+    with (
+        patch.dict(os.environ, {"GITHUB_HOST": _GHES}, clear=True),
+        _http(_SHA.encode()) as get,
+        invocation_scope(),
+    ):
+        for _ in range(2):
+            _GHES_AUTH_FIRST[caller](GitHubPackageDownloader(auth_resolver=resolver))
+
+    assert _resolutions(manager) == 1
+    if get.call_args_list:
+        first = get.call_args_list[0].kwargs.get("headers") or {}
+        assert "Authorization" in first, "an auth-first caller never sends anonymously first"
+
+
+def test_a_ghes_listing_that_succeeds_anonymously_resolves_nothing() -> None:
+    """GHES listing is anonymous-first (unauth_first): an anonymous success reads nothing."""
+    resolver, manager = _resolver()
+    with (
+        patch.dict(os.environ, {"GITHUB_HOST": _GHES}, clear=True),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=_ls_remote),
+        invocation_scope(),
+    ):
+        for _ in range(2):
+            refs = GitHubPackageDownloader(auth_resolver=resolver)._refs
+            assert refs.memoized_remote_refs(_ghes_file())
+
+    assert _resolutions(manager) == 0
+
+
+def test_github_auth_first_opt_in_resolves_once_up_front() -> None:
+    """APM_GITHUB_AUTH_FIRST=1 on github.com: the commits API resolves once, before sending."""
+    dep = DependencyReference(
+        repo_url="acme/widgets", virtual_path="prompts/p.prompt.md", is_virtual=True
+    )
+    resolver, manager = _resolver()
+    with (
+        patch.dict(os.environ, {"APM_GITHUB_AUTH_FIRST": "1"}, clear=True),
+        _http(_SHA.encode()) as get,
+        invocation_scope(),
+    ):
+        for _ in range(2):
+            downloader = GitHubPackageDownloader(auth_resolver=resolver)
+            assert downloader._resolve_commit_sha_for_ref(dep, "main") == _SHA
+
+    assert _resolutions(manager) == 1
+    first = get.call_args_list[0].kwargs.get("headers") or {}
+    assert "Authorization" in first
+
+
+# Excluded rows (AUTH binding scope): auth-first by code on every caller.
+_AUTH_ONLY = {
+    "ghe-cloud": DependencyReference(
+        repo_url="acme/widgets",
+        host="acme.ghe.com",
+        virtual_path="prompts/p.prompt.md",
+        is_virtual=True,
     ),
-    "ghe-cloud": (
-        DependencyReference(
-            repo_url="acme/widgets",
-            host="acme.ghe.com",
-            virtual_path="prompts/p.prompt.md",
-            is_virtual=True,
-        ),
-        {},
-    ),
-    "ado": (
-        DependencyReference.parse("dev.azure.com/org/project/_git/rules/rules/a.instructions.md"),
-        {},
+    "ado": DependencyReference.parse(
+        "dev.azure.com/org/project/_git/rules/rules/a.instructions.md"
     ),
 }
 
 
-@pytest.mark.parametrize("host", _AUTH_FIRST, ids=list(_AUTH_FIRST))
-def test_an_auth_first_origin_resolves_its_credential_once(host: str) -> None:
-    """GHES / GHE Cloud (#5573) / Azure DevOps: the commits API (where there is one), the
-    listing and the memo key share ONE resolution, made before the first request."""
-    dep, env = _AUTH_FIRST[host]
+@pytest.mark.parametrize("host", _AUTH_ONLY, ids=list(_AUTH_ONLY))
+def test_an_auth_only_origin_resolves_its_credential_once(host: str) -> None:
+    """*.ghe.com / Azure DevOps: commits API (where there is one), listing and memo key
+    share ONE resolution, made before the first request."""
+    dep = _AUTH_ONLY[host]
     resolver, manager = _resolver()
-    no_bearer = MagicMock()
-    no_bearer.is_available.return_value = False
     with (
-        patch.dict(os.environ, env, clear=True),
+        patch.dict(os.environ, {}, clear=True),
         _http(_SHA.encode()) as get,
         patch("apm_cli.utils.git_env.git_remote_refs", side_effect=_ls_remote),
-        patch("apm_cli.core.azure_cli.get_bearer_provider", return_value=no_bearer),
+        patch("apm_cli.core.azure_cli.get_bearer_provider", return_value=_no_bearer()),
         invocation_scope(),
     ):
         for _ in range(2):
@@ -170,7 +241,7 @@ def test_an_auth_first_origin_resolves_its_credential_once(host: str) -> None:
     assert _resolutions(manager) == 1
     if get.call_args_list:  # Azure DevOps has no commits API: the listing answers
         first = get.call_args_list[0].kwargs.get("headers") or {}
-        assert "Authorization" in first, "an auth-first host never sends an anonymous request first"
+        assert "Authorization" in first, "an auth-only host never sends anonymously first"
 
 
 def test_an_anonymous_gitlab_file_download_resolves_no_credential() -> None:
