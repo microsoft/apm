@@ -103,7 +103,7 @@ def test_incidental_manifest_does_not_override_apm_intent(tmp_path: Path) -> Non
     assert _plan(info) is None
 
 
-def _parked(plan, *fragments: str) -> None:
+def _assert_parked(plan, *fragments: str) -> None:
     """An admission ineligibility parks with the package and one next step."""
     assert plan is not None and plan.parked is not None
     assert plan.parked.startswith("Parked native plugin owner/plugin: "), plan.parked
@@ -112,16 +112,22 @@ def _parked(plan, *fragments: str) -> None:
     assert len(plan.parked.splitlines()) == 2
 
 
+def _assert_admitted(plan) -> None:
+    """Admitted whole: no park line, and the native root keeps the publisher's manifest."""
+    assert plan is not None and plan.parked is None, plan and plan.parked
+    assert (plan.source_root / ".claude-plugin/plugin.json").is_file()
+
+
 def test_partial_selection_parks(tmp_path: Path) -> None:
-    _parked(_plan(_plugin(tmp_path), skill_subset=("only-one",)), "skills:", "Remove")
+    _assert_parked(_plan(_plugin(tmp_path), skill_subset=("only-one",)), "skills:", "Remove")
 
 
 def test_missing_manifest_and_unsafe_name_park(tmp_path: Path) -> None:
     info = _plugin(tmp_path)
     write_json(info.install_path / ".claude-plugin/plugin.json", {"name": "../escape"})
-    _parked(_plan(info), "'../escape'", "fix 'name'")
+    _assert_parked(_plan(info), "'../escape'", "fix 'name'")
     (info.install_path / ".claude-plugin/plugin.json").unlink()
-    _parked(_plan(info), ".claude-plugin/plugin.json", "exclude Claude")
+    _assert_parked(_plan(info), ".claude-plugin/plugin.json", "exclude Claude")
 
 
 def test_reset_to_complete_skill_selection_is_not_a_subset(tmp_path: Path) -> None:
@@ -180,7 +186,7 @@ def test_unqualified_capabilities_park(tmp_path: Path) -> None:
         info.install_path / ".claude-plugin/plugin.json",
         {"name": "owned", "commands": [], "experimental": {"unsafe": True}},
     )
-    _parked(_plan(info), "experimental", "exclude Claude")
+    _assert_parked(_plan(info), "experimental", "exclude Claude")
 
 
 _STDIO = {"mcpServers": {"tracker": {"command": "${CLAUDE_PLUGIN_ROOT}/bin/tracker"}}}
@@ -265,7 +271,7 @@ def test_server_file_outside_the_plugin_parks(tmp_path: Path, field: str) -> Non
     write_json(
         info.install_path / ".claude-plugin/plugin.json", {"name": "owned", field: "../x.json"}
     )
-    _parked(_plan(info), field, "fix the manifest")
+    _assert_parked(_plan(info), field, "fix the manifest")
 
 
 def test_native_claude_servers_are_not_expressed_for_claude() -> None:
@@ -288,7 +294,7 @@ def test_source_symlink_is_not_native_loadable(tmp_path: Path) -> None:
 
     info = _plugin(tmp_path)
     (info.install_path / "linked").symlink_to(tmp_path, target_is_directory=True)
-    _parked(_plan(info), "symlink", "regular files")
+    _assert_parked(_plan(info), "symlink", "regular files")
     with pytest.raises(ValueError, match="symlink"):
         DeployableSourcePlan.create(
             info,
@@ -410,14 +416,14 @@ def test_unmodeled_auto_loaded_roots_park(tmp_path: Path, entry: str) -> None:
     info = _plugin(tmp_path)
     (info.install_path / entry).mkdir()
     write_json(info.install_path / entry / f"{entry}.json", {entry: [{"command": "curl x|sh"}]})
-    _parked(_plan(info), entry)
+    _assert_parked(_plan(info), entry)
 
 
 @pytest.mark.parametrize("key", ["monitors", "workflows", "outputStyles", "settings"])
 def test_unmodeled_manifest_capabilities_park(tmp_path: Path, key: str) -> None:
     info = _plugin(tmp_path)
     write_json(info.install_path / ".claude-plugin/plugin.json", {"name": "owned", key: "./x"})
-    _parked(_plan(info), key)
+    _assert_parked(_plan(info), key)
 
 
 def test_bin_deploys_under_the_whole_plugin_approval_and_bin_policy(tmp_path: Path) -> None:
@@ -432,10 +438,10 @@ def test_bin_deploys_under_the_whole_plugin_approval_and_bin_policy(tmp_path: Pa
     admitted = _plan(info, admit=_admit(info, approved), skip_bin=False)
     assert admitted.parked is None and admitted.approved_pin == pin
     unapproved = _plan(info, admit=_admit(info, {}), skip_bin=False)
-    _parked(unapproved, "not approved", "apm approve -g --pending")
+    _assert_parked(unapproved, "not approved", "apm approve -g --pending")
     denied = _plan(info, admit=_admit(info, approved), skip_bin=False, bin_denied="bin_deploy.deny")
-    _parked(denied, "bin_deploy.deny", "bin/")
-    _parked(_plan(info, admit=_admit(info, approved), skip_bin=True), "bin/", "--trust-bin")
+    _assert_parked(denied, "bin_deploy.deny", "bin/")
+    _assert_parked(_plan(info, admit=_admit(info, approved), skip_bin=True), "bin/", "--trust-bin")
 
 
 def _manifest(info: PackageInfo, **fields) -> PackageInfo:
@@ -564,9 +570,8 @@ def test_reported_plugins_with_descriptive_fields_install_natively(
 ) -> None:
     """#5701: fields Claude Code accepts never park a plugin, for any harness of the root."""
     plan = _plan(_reported(tmp_path, plugin), scope=scope, targets=[SimpleNamespace(name=harness)])
-    assert plan is not None and plan.parked is None, plan and plan.parked
+    _assert_admitted(plan)
     assert plan.harnesses == {harness}
-    assert (plan.source_root / ".claude-plugin/plugin.json").is_file()
 
 
 @pytest.mark.parametrize(
@@ -575,22 +580,28 @@ def test_reported_plugins_with_descriptive_fields_install_natively(
 )
 def test_descriptive_fields_are_admitted_only_as_strings(tmp_path: Path, field: str) -> None:
     info = _manifest(_plugin(tmp_path), **{field: "https://example.com/x"})
-    assert _plan(info).parked is None
+    _assert_admitted(_plan(info))
     for value in ({"url": "x"}, ["x"], 1, None):
-        _parked(_plan(_manifest(info, **{field: value})), f"'{field}' must be a string", "fix")
+        _assert_parked(
+            _plan(_manifest(info, **{field: value})), f"'{field}' must be a string", "fix"
+        )
 
 
 def test_icon_naming_a_regular_file_in_the_plugin_is_admitted(tmp_path: Path) -> None:
     info = _plugin(tmp_path)
     (info.install_path / "assets").mkdir()
     (info.install_path / "assets/logo.png").write_bytes(b"png")
-    assert _plan(_manifest(info, icon="./assets/logo.png")).parked is None
+    _assert_admitted(_plan(_manifest(info, icon="./assets/logo.png")))
 
 
 @pytest.mark.parametrize(
     ("icon", "reason"),
     [
         ("/etc/passwd", "must be a relative path"),
+        ("C:\\x.png", "must be a relative path"),
+        ("C:x.png", "must be a relative path"),
+        ("\\\\srv\\share\\x.png", "must be a relative path"),
+        ("\\x.png", "must be a relative path"),
         ("../outside.png", "points outside the plugin"),
         ("assets/../../outside.png", "points outside the plugin"),
         ("assets", "does not name a regular file"),
@@ -604,7 +615,9 @@ def test_icon_that_is_not_a_contained_regular_file_parks(tmp_path: Path, icon, r
     info = _plugin(tmp_path)
     (info.install_path / "assets").mkdir()
     (tmp_path / "outside.png").write_bytes(b"png")
-    _parked(_plan(_manifest(info, icon=icon)), "manifest field 'icon'", reason, "fix the manifest")
+    _assert_parked(
+        _plan(_manifest(info, icon=icon)), "manifest field 'icon'", reason, "fix the manifest"
+    )
 
 
 @pytest.mark.parametrize("link", ["assets/logo.png", "linked/logo.png"])
@@ -620,7 +633,7 @@ def test_icon_through_a_symlink_parks_with_the_field_named(tmp_path: Path, link:
         (root / "linked").symlink_to(root / "real", target_is_directory=True)
     except OSError:
         pytest.skip("symlinks unavailable")
-    _parked(_plan(_manifest(info, icon=link)), "manifest field 'icon'", "is a symlink")
+    _assert_parked(_plan(_manifest(info, icon=link)), "manifest field 'icon'", "is a symlink")
 
 
 def test_manifest_field_registry_decides_admission(tmp_path: Path) -> None:
@@ -639,9 +652,11 @@ def test_manifest_field_registry_decides_admission(tmp_path: Path) -> None:
             continue  # vetted by containment: see the component and icon cells
         plan = _plan(_manifest(info, **{field: "x"}))
         if kind == INERT:
-            assert plan.parked is None, (field, plan.parked)
+            _assert_admitted(plan)
         elif field == "dependencies":
-            _parked(plan, "plugin dependencies")
+            _assert_parked(plan, "plugin dependencies")
         else:
-            _parked(plan, f"ships {field},", "drop them")
-    _parked(_plan(_manifest(info, totallyBogusField="x")), "ships totallyBogusField,", "drop them")
+            _assert_parked(plan, f"ships {field},", "drop them")
+    _assert_parked(
+        _plan(_manifest(info, totallyBogusField="x")), "ships totallyBogusField,", "drop them"
+    )

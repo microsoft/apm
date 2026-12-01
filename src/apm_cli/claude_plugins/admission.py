@@ -216,6 +216,13 @@ def _escaping_component_path(root: Path, manifest: dict[str, Any]) -> str | None
     return None
 
 
+def _rooted(value: str) -> bool:
+    """A leading '/' or '\\', a drive or a UNC share on any OS, never a plugin path."""
+    from pathlib import PurePosixPath, PureWindowsPath
+
+    return bool(PurePosixPath(value).anchor or PureWindowsPath(value).anchor)
+
+
 def _icon_refusal(root: Path, manifest: dict[str, Any]) -> str | None:
     """Name why ``icon`` is not a regular file inside the plugin root, else ``None``.
 
@@ -228,7 +235,7 @@ def _icon_refusal(root: Path, manifest: dict[str, Any]) -> str | None:
         return None
     icon = manifest["icon"]
     field = f"manifest field 'icon' ({icon!r})"
-    if not isinstance(icon, str) or not icon or Path(icon).is_absolute():
+    if not isinstance(icon, str) or not icon or _rooted(icon):
         return f"{field} must be a relative path to a file in the plugin"
     path = root / icon
     try:  # ValueError: an embedded NUL names no file
