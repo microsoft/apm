@@ -16,13 +16,14 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import tomllib
 from pathlib import Path
 
 import pytest
 
-from apm_cli.utils.yaml_io import dump_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, tree_digest
 
 pytestmark = [
@@ -530,3 +531,69 @@ def test_uninstall_keeps_a_server_the_root_dev_dependencies_declare(
     assert config.is_symlink() and os.readlink(config) == pointer, output
     assert real.read_bytes() == before, output
     assert str(first) not in (world.project / "apm.yml").read_text(encoding="utf-8"), output
+
+
+def test_uninstall_refuses_a_linked_config_a_legacy_lock_owns(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5602 review: a lock without ``mcp_target_servers`` (an older APM) still has its
+    linked codex config refused before any change, as cleanup's legacy adoption owns it."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    package = world.isolated.package_root / "mcp-pkg"
+    _mcp_package(package, [_KEEP])
+    _package_manifest(world.project, "codex", package)
+    (world.project / ".codex").mkdir()
+    world.apm("install", "--trust-transitive-mcp")
+    lock_path = world.project / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
+    assert lock.pop("mcp_target_servers", None), lock
+    dump_yaml(lock, lock_path)
+    config = world.project / ".codex" / "config.toml"
+    real = world.isolated.work_root / "dotfiles" / config.name
+    real.parent.mkdir(parents=True)
+    real.write_bytes(config.read_bytes())
+    config.unlink()
+    os.symlink(real, config)
+    pointer, before = os.readlink(config), real.read_bytes()
+    project_before = tree_digest(world.project)
+
+    result = world.apm("uninstall", str(package), expect=None)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    assert output.count(f".codex/config.toml -> {pointer}") == 1, output
+    assert real.read_bytes() == before and os.readlink(config) == pointer
+    assert tree_digest(world.project) == project_before, output
+
+
+@pytest.mark.parametrize("kind", ["empty-directory", "dangling"])
+def test_uninstall_refuses_a_linked_config_directory_without_the_config(
+    tmp_path: Path, apm_binary_path: Path, kind: str
+) -> None:
+    """#5602 review: a recorded cursor runtime whose ``.cursor`` is a link (to an empty
+    directory, or dangling) has no mcp.json, but cleanup refuses the linked parent, so
+    the preflight names it before any change."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    package = world.isolated.package_root / "mcp-pkg"
+    _mcp_package(package, [_KEEP])
+    _package_manifest(world.project, "cursor", package)
+    (world.project / ".cursor").mkdir()
+    world.apm("install", "--trust-transitive-mcp")
+    shutil.rmtree(world.project / ".cursor")
+    target = world.isolated.work_root / "elsewhere-cursor"
+    if kind == "empty-directory":
+        target.mkdir()
+    os.symlink(target, world.project / ".cursor", target_is_directory=True)
+    pointer = os.readlink(world.project / ".cursor")
+    project_before = tree_digest(world.project)
+
+    result = world.apm("uninstall", str(package), expect=None)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    # One refusal names the linked parent once: the preflight's link line, or the
+    # deploy seam's symlinked-component refusal when that owner refuses first.
+    named = output.count(f".cursor -> {pointer}")
+    seam = output.count("symlinked path component: .cursor.")
+    assert (named, seam) in {(1, 0), (0, 1)}, output
+    assert tree_digest(world.project) == project_before, output

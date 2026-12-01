@@ -1681,7 +1681,7 @@ def edited_entries_left_by_removal(
     """
     from apm_cli.integration.hook_bundle import hook_cleanup_root
     from apm_cli.integration.hook_command_paths import hook_scripts_parent
-    from apm_cli.integration.hook_exact_twin import exact_record_twin
+    from apm_cli.integration.hook_exact_twin import never_refused
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 
     keep: set[str] = set()
@@ -1724,8 +1724,8 @@ def edited_entries_left_by_removal(
         for owner in sorted(removed):
             kept = kept_unproven_entries(hooks, sidecar, {owner})
             reported += kept  # a twin too, so the script leg never re-names it
-            if refusing:  # a byte-identical twin is kept by cleanup, never refused (R189)
-                kept = [pair for pair in kept if not exact_record_twin(*pair, sidecar, owner)]
+            if refusing:  # a twin cleanup keeps is never refused (R189, R189c)
+                kept = [pair for pair in kept if not never_refused(*pair, hooks, sidecar, owner)]
             if kept:
                 notices += _edited_notice(kept, owner, shown, refusing=refusing)
         parent = hook_scripts_parent(config.target_key, target.root_dir)

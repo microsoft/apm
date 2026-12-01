@@ -51,6 +51,7 @@ def name_merge_kept_entries(
         if path.startswith(scripts)
     }
     if claimed:
+        claimed |= _rendered_claims(claimed, target, user_scope)
         pattern = _claimed_script_pattern(
             claimed, _root_forms(target, project_root, user_scope), bare=not user_scope
         )
@@ -75,6 +76,16 @@ def name_merge_kept_entries(
         lines = _ho._unrecorded_notice(lines, shown, target.root_dir, "has no record of it")
     for line in lines:
         diagnostics.warn(line)
+
+
+def _rendered_claims(claimed: set[str], target, user_scope: bool) -> set[str]:
+    """Project-scope claims as this target renders them (Antigravity runs from .agents, #5551)."""
+    from apm_cli.integration.hook_integrator import HookIntegrator
+
+    if user_scope or target.name == "claude":
+        return set()
+    render = HookIntegrator._project_scoped_command_path
+    return {render("", target.name, path, None).removeprefix("./") for path in claimed}
 
 
 def _root_forms(target, root: Path, user_scope: bool) -> list[str]:

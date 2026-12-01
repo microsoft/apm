@@ -182,6 +182,8 @@ def _run_cleanup(
         decision = _orphan_decision(ctx, desired_owners, surviving_files, orphan_cleanup_retained)
         _orphan_results: list = []
         _orphan_deleted_targets: list = []
+        # The declared set does not change during the pass: index it once.
+        declared_markers = _declared_hook_markers(ctx)
         for _orphan_key in sorted(decision.candidate_keys):
             _orphan_dep = existing_lockfile.dependencies[_orphan_key]
             if frozen_disposition.retain_package_orphans:
@@ -192,7 +194,7 @@ def _run_cleanup(
                     for path in _orphan_dep.deployed_files
                 }
                 continue
-            if not _retire_orphan_hooks(ctx, _orphan_dep):
+            if not _retire_orphan_hooks(ctx, _orphan_dep, declared_markers):
                 # A hook config it could not rewrite keeps the row for a retry.
                 orphan_cleanup_retained.setdefault(_orphan_key, {})
             orphan_only_files = list(decision.removed_files[_orphan_key])
@@ -504,7 +506,9 @@ def _declared_hook_markers(ctx: InstallContext) -> frozenset[str]:
     return frozenset(markers)
 
 
-def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
+def _retire_orphan_hooks(
+    ctx: InstallContext, dependency, declared_markers: frozenset[str] | None = None
+) -> bool:
     """Retire the merged hook entries APM recorded for an undeclared dependency (#5057).
 
     The hook owner removes only entries carrying the dependency's ownership
@@ -512,7 +516,8 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
     one the user edited stays with a warning. A linked or escaping hook
     config is never read or written. Returns False when a config could not be
     retired, or an edited entry stays claimed, so the lock row stays for the
-    next install to retry.
+    next install to retry. *declared_markers* are the still-declared
+    dependencies' markers (``_declared_hook_markers``), computed once per pass.
     """
     from types import SimpleNamespace
 
@@ -537,7 +542,9 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
         # A still-declared dependency that renders the same marker (the same
         # local package name moved to a new path) just wrote these entries in the
         # targets this run deployed; retire the old ones elsewhere (#5641, R158).
-        if marker in _declared_hook_markers(ctx):
+        if declared_markers is None:
+            declared_markers = _declared_hook_markers(ctx)
+        if marker in declared_markers:
             written = {target.name for target in ctx.targets or ()}
             targets = [target for target in targets if target.name not in written]
             if not targets:
