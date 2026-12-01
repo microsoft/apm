@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 from pathlib import Path
 from typing import Any
 
@@ -196,57 +195,6 @@ def refuse_refused_hook_cleanup(
         )
 
 
-def _declared_mcp_servers(deploy_root: Path, rows: Any) -> set[str] | None:
-    """MCP server names the packages of lock *rows* declare; ``None`` if one is unknown.
-
-    A package whose installed apm.yml is missing or unreadable is unknown, so a
-    caller can fail closed rather than miss its servers (#5625).
-    """
-    from apm_cli.constants import APM_MODULES_DIR
-    from apm_cli.core.scope import manifest_file
-    from apm_cli.integration.mcp_integrator import MCPIntegrator
-    from apm_cli.models.apm_package import APMPackage
-
-    names: set[str] = set()
-    for row in rows:
-        try:
-            root = row.to_dependency_ref().get_install_path(deploy_root / APM_MODULES_DIR)
-            manifest = manifest_file(root)
-            if not manifest.is_file():
-                return None
-            package = APMPackage.from_apm_yml(manifest)
-            names |= MCPIntegrator.get_server_names(package.get_mcp_dependencies())
-        except (OSError, ValueError):
-            return None
-    return names
-
-
-def _stale_mcp_servers(
-    deploy_root: Path, manifest_path: Path, lockfile: Any, removed_keys: Any
-) -> set[str] | None:
-    """Servers this uninstall leaves undeclared, as stale cleanup computes them.
-
-    A server the project manifest or a surviving package still declares stays
-    (#5625 review), and a survivor whose manifest cannot be read keeps nothing,
-    as in cleanup. ``None`` when a removed package's servers cannot be known.
-    """
-    from apm_cli.integration.mcp_integrator import MCPIntegrator
-    from apm_cli.models.apm_package import APMPackage
-
-    removed_rows = [lockfile.get_dependency(key) for key in removed_keys]
-    removed = _declared_mcp_servers(deploy_root, [row for row in removed_rows if row])
-    if removed is None:
-        return None
-    kept: set[str] = set()
-    with contextlib.suppress(OSError, ValueError):
-        kept |= MCPIntegrator.get_server_names(
-            APMPackage.from_apm_yml(manifest_path).get_mcp_dependencies()
-        )
-    for row in _SurvivingRows(lockfile, removed_keys).get_all_dependencies():
-        kept |= _declared_mcp_servers(deploy_root, [row]) or set()
-    return removed - kept
-
-
 def _project_mcp_config(deploy_root: Path, runtime: str) -> Path | None:
     """The project-scope MCP config *runtime*'s cleanup rewrites, or ``None``."""
     from apm_cli.factory import ClientFactory
@@ -261,21 +209,30 @@ def _project_mcp_config(deploy_root: Path, runtime: str) -> Path | None:
 
 
 def _cleaned_mcp_runtimes(
-    deploy_root: Path, lockfile: Any, removed_keys: Any, manifest_path: Path
+    deploy_root: Path, lockfile: Any, removed_keys: Any, manifest_path: Path, *, user_scope: bool
 ) -> list[str]:
     """Runtimes whose MCP config this uninstall's stale cleanup rewrites.
 
-    Those whose recorded servers include one the removal leaves undeclared
-    (every recorded runtime when a removed package cannot be read).
+    Those whose recorded servers include one of the single plan's stale
+    servers (``uninstall_mcp_plan``, the derivation cleanup itself uses); every
+    recorded runtime when the plan cannot be derived (fail closed).
     """
     recorded = getattr(lockfile, "mcp_target_servers", None) or {}
     if not isinstance(recorded, dict) or not recorded:
         return []
-    declared = _stale_mcp_servers(deploy_root, manifest_path, lockfile, removed_keys)
+    from .mcp_plan import uninstall_mcp_plan
+
+    try:  # the plan cleanup reads; unreadable state judges every runtime (fail closed)
+        plan = uninstall_mcp_plan(
+            deploy_root, manifest_path, lockfile, removed_keys, user_scope=user_scope
+        )
+        stale = plan.stale if plan is not None else frozenset()
+    except Exception:
+        stale = None
     return [
         runtime
         for runtime, servers in sorted(recorded.items())
-        if declared is None or declared & set(servers or ())
+        if stale is None or stale & set(servers or ())
     ]
 
 
@@ -292,7 +249,9 @@ def unreadable_uninstall_mcp_configs(
     from apm_cli.integration.user_config_reader import display_path, mcp_cleanup_refusal
 
     lines: list[str] = []
-    for runtime in _cleaned_mcp_runtimes(deploy_root, lockfile, removed_keys, manifest_path):
+    for runtime in _cleaned_mcp_runtimes(
+        deploy_root, lockfile, removed_keys, manifest_path, user_scope=user_scope
+    ):
         try:
             client = ClientFactory.create_client(
                 runtime, project_root=deploy_root, user_scope=user_scope
@@ -315,9 +274,10 @@ def refused_uninstall_mcp_configs(
 ) -> list[str]:
     """Linked project MCP configs uninstall would clean a removed package's servers from (#5625).
 
-    Only runtimes whose recorded servers include one a removed package
-    declares are judged (all recorded runtimes when a removed package cannot
-    be read); configs outside the project and user scope are out of scope.
+    Only runtimes whose recorded servers include one cleanup will remove are
+    judged, by the plan cleanup itself reads (:func:`uninstall_mcp_plan`; all
+    recorded runtimes when it cannot be read); configs outside the project and
+    user scope are out of scope.
     Read-only: uninstall and its dry run refuse before any change.
     """
     import os
@@ -326,7 +286,9 @@ def refused_uninstall_mcp_configs(
     from apm_cli.utils.path_security import has_symlink_component
 
     named: list[str] = []
-    for runtime in _cleaned_mcp_runtimes(deploy_root, lockfile, removed_keys, manifest_path):
+    for runtime in _cleaned_mcp_runtimes(
+        deploy_root, lockfile, removed_keys, manifest_path, user_scope=False
+    ):
         path = _project_mcp_config(deploy_root, runtime)
         if path is None or not os.path.lexists(path) or not path.is_relative_to(deploy_root):
             continue

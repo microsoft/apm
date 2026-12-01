@@ -2887,10 +2887,32 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="install-deployment-gate-retirement",
         rule_id="install-deployment-gate-retirement",
-        path="src/apm_cli/commands/uninstall/engine.py",
-        old="        admission=McpAdmission.for_project(deploy_root, user_scope=user_scope),\n",
+        path="src/apm_cli/commands/uninstall/mcp_plan.py",
+        old=(
+            "        admission=McpAdmission.for_project(\n"
+            "            deploy_root, user_scope=user_scope, migrate_user_legacy=not preview\n"
+            "        ),\n"
+        ),
         new="        admission=McpAdmission.admit_all(),\n",
         intent="Uninstall keeps servers the gates no longer allow by admitting every recorded one.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-gate-retirement",
+        rule_id="install-deployment-gate-retirement",
+        path="src/apm_cli/commands/uninstall/recorded_targets.py",
+        old=(
+            "        plan = uninstall_mcp_plan(\n"
+            "            deploy_root, manifest_path, lockfile, removed_keys, user_scope=False\n"
+            "        )\n"
+            "        stale = plan.stale if plan is not None else frozenset()\n"
+        ),
+        new=(
+            "        from apm_cli.models.apm_package import APMPackage\n\n"
+            "        stale = MCPIntegrator.get_server_names(\n"
+            "            APMPackage.from_apm_yml(manifest_path).get_mcp_dependencies()\n"
+            "        )\n"
+        ),
+        intent="The uninstall preflight derives its own MCP set beside cleanup's plan (#5602).",
     ),
     MutationCase(
         guard_id="install-deployment-hook-pin-frozen-audit-parity",
