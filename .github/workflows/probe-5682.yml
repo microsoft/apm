@@ -7,8 +7,8 @@ permissions:
   pull-requests: read
 env:
   PR: "5604"
-  PR_HEAD: 33634a388941c7fbc4080a6ec54df78caccee8ed
-  PR_COMMITS: "271"
+  PR_HEAD: da598489389d84f346227d1fdc77f7356c6eb2c3
+  PR_COMMITS: "286"
 jobs:
   main-today:
     name: H4 today at main 45a49d9c (API) on #5604
@@ -32,22 +32,24 @@ jobs:
           echo "H4 exit at main: $rc"
           test "$rc" -ne 0
   head-fix:
-    name: H4 at fix 42ee4b43 (git) on #5604 + cells
+    name: H4 at fix e88f3a67 (git) on #5604 + cells
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 42ee4b43ccd43ae49afd775874ebe7b2136d513b
+          ref: e88f3a675a8b5565f2771a117c33e85989d845b2
           fetch-depth: 0
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-      - name: New H4 on the same 271-commit PR (expect read in full)
+      - name: Fixed H4 on the PR's head (its real body + every commit)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           git rev-parse HEAD
           start=$(date +%s)
           git fetch --no-tags origin "+refs/pull/$PR/head:refs/h4/pr-head" "+refs/heads/main:refs/h4/base-tip"
           test "$(git rev-parse refs/h4/pr-head)" = "$PR_HEAD"
           echo "git range count: $(git rev-list --count "$(git merge-base refs/h4/base-tip "$PR_HEAD")..$PR_HEAD")"
-          printf 'probe' > "$RUNNER_TEMP/b.md"
+          gh api "repos/${{ github.repository }}/pulls/$PR" --jq '.body // ""' > "$RUNNER_TEMP/b.md"
           uv run --frozen --extra dev python -m tests.quality.known_cell_closing "$RUNNER_TEMP/b.md" --head-sha "$PR_HEAD" --base-tip refs/h4/base-tip --commit-count "$PR_COMMITS"
           echo "H4 seconds: $(( $(date +%s) - start ))"
       - name: H4 cells
