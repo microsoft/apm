@@ -158,3 +158,20 @@ def test_a_fifo_hook_file_is_unknown_without_blocking(tmp_path) -> None:
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, previous)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+def test_a_fifo_other_scope_lockfile_is_unreadable_without_blocking(tmp_path) -> None:
+    """R130: a FIFO at the other scope's apm.lock.yaml is never opened; the config is refused."""
+    from apm_cli.integration.hook_shared_scope import _lockfile_owner
+
+    os.mkfifo(tmp_path / "apm.lock.yaml")
+    previous = signal.signal(signal.SIGALRM, lambda *_: pytest.fail("blocked on a FIFO"))
+    signal.alarm(10)
+    try:
+        owner = _lockfile_owner(tmp_path)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+    assert owner.unreadable == tmp_path / "apm.lock.yaml"
+    assert owner.claims_file is True

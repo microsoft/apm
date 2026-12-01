@@ -16,6 +16,8 @@ import json
 import os
 import re
 import shutil
+import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -884,3 +886,62 @@ def test_a_renamed_home_project_keeps_its_root_local_hook_through_a_user_uninsta
     text = text.replace("${CLAUDE_PROJECT_DIR}", home).replace("$HOME", home)
     scripts = re.findall(r"/[^\s\"']+\.sh", text)
     assert scripts and all(Path(script).is_file() for script in scripts), scripts
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+@pytest.mark.parametrize("command", ["install", "uninstall"])
+@pytest.mark.parametrize("acting", ["project", "user"])
+def test_a_fifo_as_the_other_scopes_lockfile_refuses_without_blocking(
+    tmp_path: Path, apm_binary_path: Path, acting: str, command: str
+) -> None:
+    """R130 class 2: a FIFO at the other scope's apm.lock.yaml is never opened. The command
+    exits 1 within 10 s, names the lockfile once with its remedy and changes nothing."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.install("project-first")
+    acting_user = acting == "user"
+    other_lock = (shared.home if acting_user else shared.user_dir) / "apm.lock.yaml"
+    other_lock.unlink()
+    os.mkfifo(other_lock)
+    if command == "install":
+        # Swap the acting scope's package, so the install would rewrite the shared config.
+        directory = shared.user_dir if acting_user else shared.home
+        swapped = shared.pkga if acting_user else shared.pkgb
+        shared._manifest(directory, "user" if acting_user else "home", swapped)
+    hooks_dir = shared.config.parent / "hooks"
+    watched = [
+        shared.config,
+        shared.sidecar,
+        *(p for p in sorted(hooks_dir.rglob("*")) if p.is_file()),
+        *(d / n for d in (shared.home, shared.user_dir) for n in ("apm.yml", "apm.lock.yaml")),
+    ]
+
+    def state() -> dict:
+        return {
+            p: ("fifo",) if p == other_lock else (p.read_bytes() if p.exists() else None)
+            for p in watched
+        }
+
+    before = state()
+    package = shared.pkgb if acting_user else shared.pkga
+    args = [
+        command,
+        *(["-g"] if acting_user else []),
+        *([str(package)] if command == "uninstall" else []),
+    ]
+
+    result = subprocess.run(
+        [str(apm_binary_path), *args],
+        cwd=shared.home,
+        env=shared.world.env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    assert state() == before, "a refused command changed state"
+    assert stat.S_ISFIFO(os.lstat(other_lock).st_mode)
+    assert output.count(str(other_lock)) == 1, output
+    assert "nothing was changed" in output and "aside" in output, output

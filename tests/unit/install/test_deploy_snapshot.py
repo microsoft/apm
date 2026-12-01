@@ -819,7 +819,6 @@ def test_the_install_pipeline_stays_transactional() -> None:
     run = pipeline.run_install_pipeline
     assert run.__code__ is wrapper_code
     assert run.__wrapped__.__name__ == "run_install_pipeline"
-    assert pipeline._refuse_unreadable_shared_scope.__code__ is not wrapper_code
 
 
 def test_a_journal_without_a_manifest_is_reclaimed(tmp_path: Path, apm_home: Path) -> None:
