@@ -1655,7 +1655,7 @@ def edited_entries_left_by_removal(
     from apm_cli.integration.hook_command_paths import hook_scripts_parent
     from apm_cli.integration.hook_exact_twin import never_refused
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
-    from apm_cli.integration.hook_shared_scope import shares_home_config
+    from apm_cli.integration.hook_shared_scope import NO_SHARED_OWNER, other_scope_owner
 
     keep: set[str] = set()
     for locked in lockfile.get_all_dependencies() if lockfile is not None else ():
@@ -1704,7 +1704,12 @@ def edited_entries_left_by_removal(
                 if users is not None:
                     users += _user_entry_notice(own, owner, shown)
                 kept = [pair for pair in kept if pair not in own]
-            if kept and refusing and shares_home_config(project_root, user_scope=user_scope):
+            if (  # R143a: another scope deploys THIS config, not merely has a lock
+                kept
+                and refusing
+                and other_scope_owner(target, json_path, user_scope=user_scope)
+                is not NO_SHARED_OWNER
+            ):
                 continue  # R143a: cleanup keeps it and names an entry-level step, rc 0
             if kept:
                 notices += _edited_notice(kept, owner, shown, refusing=refusing)

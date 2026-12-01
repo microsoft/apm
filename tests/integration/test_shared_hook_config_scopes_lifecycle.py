@@ -2246,6 +2246,52 @@ def test_classification_sees_the_shared_script_before_any_unlink(
     assert b"pkga.sh" in other_lock, "the other scope's script claim was dropped"
 
 
+def test_an_edited_entry_is_refused_when_the_other_scope_deploys_elsewhere(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R143a negative control (#5717 review): a HOME project whose -g scope has a lockfile but
+    deploys no codex hooks does NOT share ~/.codex/hooks.json, so an edited pkga entry there is
+    refused before any change (rc 1, named once), never kept as if the other scope used the file."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home, user_dir = world.isolated.home, world.isolated.config_root
+    pkga, pkgb = (world.isolated.package_root / name for name in ("pkga", "pkgb"))
+    _inline_package(pkga, "pkga", "echo pkga-marker")
+    _inline_package(pkgb, "pkgb", "echo pkgb-marker")
+    for directory, name, target, package in (
+        (home, "home", "codex", pkga),
+        (user_dir, "user", "claude", pkgb),
+    ):
+        dump_yaml(
+            {
+                "name": name,
+                "version": "1.0.0",
+                "targets": [target],
+                "dependencies": {"apm": [str(package)]},
+                "executables": {"allow": {str(package): {"hooks": True}}},
+            },
+            directory / "apm.yml",
+        )
+    config = home / KNOWN_TARGETS["codex"].root_dir / _MERGE_HOOK_TARGETS["codex"].config_filename
+    config.parent.mkdir(parents=True, exist_ok=True)
+    world.apm("install", cwd=home)
+    world.apm("install", "-g", cwd=home)
+    assert (user_dir / "apm.lock.yaml").exists()
+    assert _runs(config, "pkga-marker") and not _runs(config, "pkgb-marker")
+    config.write_text(
+        config.read_text(encoding="utf-8").replace("echo pkga-marker", "echo pkga-marker --mine"),
+        encoding="utf-8",
+    )
+    before = tree_digest(home)
+
+    result = world.apm("uninstall", str(pkga), cwd=home, expect=None)
+
+    flat = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, flat
+    assert flat.count("APM cannot prove it wrote it") == 1, flat
+    assert flat.count("Uninstall refused before any change.") == 1, flat
+    assert tree_digest(home) == before, "uninstall changed state before refusing"
+
+
 @pytest.mark.parametrize("op", ["uninstall", "install-drop"])
 def test_an_edited_entry_in_a_shared_config_names_an_entry_level_remedy(
     tmp_path: Path, apm_binary_path: Path, op: str
