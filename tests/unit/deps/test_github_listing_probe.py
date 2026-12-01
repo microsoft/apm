@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import re
 import subprocess
 import urllib.parse
@@ -16,6 +17,7 @@ from apm_cli.deps.github_rate_limit import (
     listing_throttle_error,
     non_auth_failure_advice,
     probe_listing,
+    probe_listing_url,
 )
 
 pytestmark = [
@@ -407,3 +409,79 @@ def test_a_throttle_with_an_auth_header_stays_a_throttle(
     wire.answer = answer
 
     assert probe_listing("github.com", None, "o/r") is ListingProbe.THROTTLED
+
+
+def _pkt(line: str) -> bytes:
+    data = line.encode("ascii")
+    return b"%04x" % (len(data) + 4) + data
+
+
+class _Raw:
+    def __init__(self, body: bytes) -> None:
+        self._body = io.BytesIO(body)
+
+    def read1(self, size: int, decode_content: bool = True) -> bytes:
+        return self._body.read1(size)
+
+    def close(self) -> None:
+        self._body.close()
+
+
+_ADVERTISED = (
+    _pkt("# service=git-upload-pack\n")
+    + b"0000"
+    + _pkt(f"{'a' * 40} HEAD\0multi_ack symref=HEAD:refs/heads/main\n")
+    + _pkt(f"{'a' * 40} refs/heads/main\n")
+    + _pkt(f"{'b' * 40} refs/tags/v1\n")
+    + b"0000"
+)
+
+
+@pytest.mark.parametrize(
+    ("answer", "reused"),
+    [
+        ("advertisement", True),
+        ("challenge", False),
+        ("dumb", False),
+    ],
+)
+def test_the_listing_after_an_open_probe_reuses_its_advertisement(
+    wire: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, answer: str, reused: bool
+) -> None:
+    """#5691: on the transient-403 path the probe's anonymous info/refs answer is the
+    listing that follows (1 request, no Authorization); a challenge or a response that
+    is not a smart-HTTP advertisement keeps git's own listing."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils import git_env
+
+    if answer == "advertisement":
+        response = _answer(200, {"Content-Type": "application/x-git-upload-pack-advertisement"})
+        response._content_consumed = False
+        response._content = False
+        response.raw = _Raw(_ADVERTISED)
+    elif answer == "challenge":
+        response = _answer(401, {"WWW-Authenticate": 'Basic realm="GitHub"'})
+    else:
+        response = _answer(200, {"Content-Type": "text/plain"}, body=b"refs\n")
+    wire.answer = response
+    ran: list[list[str]] = []
+
+    def git(command, **_kwargs):
+        ran.append(list(command))
+        return subprocess.CompletedProcess(command, 0, "from-git\n", "")
+
+    monkeypatch.setattr(git_env, "run_git_text", git)
+    url = "https://github.com/o/r.git"
+
+    with invocation_scope():
+        probe_listing_url(url)
+        listed = git_env.git_remote_refs(url, env={}, options=("--tags", "--heads"))
+
+    (request,) = wire.sent
+    assert "Authorization" not in request.headers
+    if reused:
+        assert ran == []
+        assert listed.stdout == f"{'a' * 40}\trefs/heads/main\n{'b' * 40}\trefs/tags/v1\n"
+    else:
+        assert len(ran) == 1
+        assert listed.stdout == "from-git\n"

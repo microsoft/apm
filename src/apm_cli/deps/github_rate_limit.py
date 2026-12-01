@@ -106,6 +106,7 @@ class ListingProbe(StrEnum):
 
 
 _PROBE_MEMO = "github-listing-probes"
+_ADVERTISEMENT_MEMO = "github-listing-advertisements"
 _PROBE_TIMEOUT = (5, 10)
 
 
@@ -167,19 +168,54 @@ def probe_listing_url(repo_url: str) -> ListingProbe:
     memo = invocation_memo(_PROBE_MEMO)
     if memo is not None and (authority in memo or key in memo):
         return memo.get(authority) or memo[key]
-    probe, signal = _probe(f"https://{authority}{path}/info/refs?service=git-upload-pack")
+    probe, signal, advertisement = _probe(
+        f"https://{authority}{path}/info/refs?service=git-upload-pack"
+    )
     if memo is not None and probe is ListingProbe.THROTTLED and signal in _ORIGIN_WIDE:
         memo[authority] = probe  # an origin-wide rate limit covers every repository
     elif memo is not None and probe in (ListingProbe.THROTTLED, ListingProbe.OPEN):
         memo[key] = probe
+    advertisements = invocation_memo(_ADVERTISEMENT_MEMO)
+    if advertisements is not None and probe is ListingProbe.OPEN and advertisement is not None:
+        advertisements[key] = advertisement  # the listing that follows reuses it (#5691)
     return probe
+
+
+def probed_advertisement(repo_url: str) -> bytes | None:
+    """The anonymous ref advertisement an OPEN probe of *repo_url* read in this command.
+
+    Only a smart-HTTP advertisement the repository served anonymously, keyed
+    by the URL git contacts (origin and repository path), within one command
+    (#5691). ``None`` otherwise: the caller lists with git as before.
+    """
+    import urllib.parse
+
+    from apm_cli.core.host_providers import bare_host
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_ADVERTISEMENT_MEMO)
+    if not memo:
+        return None
+    try:
+        parts = urllib.parse.urlsplit(repo_url)
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme.lower() != "https" or not parts.hostname or parts.username is not None:
+        return None
+    authority = bare_host(parts.hostname) + (f":{port}" if port else "")
+    return memo.get((authority, parts.path.rstrip("/").lower()))
 
 
 _ORIGIN_WIDE = frozenset({"http-429", "remaining-zero", "retry-after"})
 
 
-def _probe(url: str) -> tuple[ListingProbe, str | None]:
-    """``(answer, throttle signal)`` of one anonymous request to *url*."""
+def _probe(url: str) -> tuple[ListingProbe, str | None, bytes | None]:
+    """``(answer, throttle signal, advertisement)`` of one anonymous request to *url*.
+
+    An OPEN answer that is a smart-HTTP ref advertisement is read (size and
+    time capped) so the listing that follows needs no second request (#5691).
+    """
     from apm_cli.utils.http_credentials import CredentialScopedSession, origin_bounded_request
 
     try:
@@ -198,17 +234,36 @@ def _probe(url: str) -> tuple[ListingProbe, str | None]:
         ):
             status = response.status_code
             if status == 401:
-                return ListingProbe.CHALLENGE, None  # this URL's own challenge
+                return ListingProbe.CHALLENGE, None, None  # this URL's own challenge
             throttle = github_throttle_error(response, "", read_body=True)
             if throttle is not None:  # a throttle never unlocks a credential (D1(a))
-                return ListingProbe.THROTTLED, throttle.throttle.signal
+                return ListingProbe.THROTTLED, throttle.throttle.signal, None
             if response.headers.get("WWW-Authenticate") is not None:
-                return ListingProbe.CHALLENGE, None
+                return ListingProbe.CHALLENGE, None, None
             if 200 <= status < 300:
-                return ListingProbe.OPEN, None
-            return ListingProbe.UNKNOWN, None
+                return ListingProbe.OPEN, None, _advertisement(response)
+            return ListingProbe.UNKNOWN, None, None
     except Exception:  # a probe failure is never evidence for a credential
-        return ListingProbe.UNKNOWN, None
+        return ListingProbe.UNKNOWN, None, None
+
+
+def _advertisement(response) -> bytes | None:
+    """The body of a 200 smart-HTTP ref advertisement, or ``None`` (never an error)."""
+    import time
+
+    from apm_cli.deps.anonymous_ref_listing import (
+        _ADVERTISEMENT_TYPE,
+        _DEADLINE_SECONDS,
+        _read_body,
+    )
+
+    content_type = response.headers.get("Content-Type", "").split(";")[0].strip()
+    if response.status_code != 200 or content_type != _ADVERTISEMENT_TYPE:
+        return None
+    try:
+        return _read_body(response, time.monotonic() + _DEADLINE_SECONDS)
+    except Exception:  # an unread body only costs the listing its own request
+        return None
 
 
 def listing_throttle_error(probe: ListingProbe, host: str) -> GitHubThrottleError:
