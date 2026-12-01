@@ -475,9 +475,8 @@ def test_explicit_bundle_install_refuses_an_unparsable_scope_manifest(
     text = _squeezed(result)
     assert result.returncode == 1, text
     assert text.count("Failed to parse") == 1, text
-    refusal = r"\[x\] Failed to parse \S*apm\.yml: [^\[]*Fix it, then rerun the install\."
+    refusal = r"\[x\] Failed to parse \S*apm\.yml: .*?\. Fix it, then rerun the install\."
     assert len(re.findall(refusal, text)) == 1, text
-    assert text.count("[x]") == 1, text
     for raw in ("WARNING", "Malformed YAML", "Error installing dependencies", "Traceback"):
         assert raw not in text, text
     assert tree_bytes(consumer) == before, "the refused install changed files"

@@ -484,7 +484,9 @@ def refuse_denied_manifest_scripts(
         return
     from apm_cli.policy.policy_checks import _load_raw_apm_yml
 
-    raw = _load_raw_apm_yml(Path(manifest_path).parent) if Path(manifest_path).is_file() else None
+    # Malformed YAML stays quiet here: the manifest parse refuses it once, named, with its fix.
+    manifest = Path(manifest_path)
+    raw = _load_raw_apm_yml(manifest.parent, quiet=True) if manifest.is_file() else None
     refuse_denied_scripts(
         (raw or {}).get("scripts"),
         Path(manifest_path).parent,
