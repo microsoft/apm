@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -141,6 +142,19 @@ def _assert_kept_once(text: str, command: str) -> None:
         "Remove it yourself if it is no longer wanted, or restore the deployed entry so the "
         "next install retires it."
     ) in text, text
+
+
+def _assert_refused_once(text: str, shown: str) -> None:
+    """Housekeeping refusal (#5596 class 3): ONE [!] line from the refusal owner names the
+    unparseable config, and no other line names it (no second 'hook entries in' notice)."""
+    line = re.compile(
+        r"\[!\] (?:\[[^\]]*\] )?"
+        + re.escape(f"Refusing to change {shown}: it is not valid JSON (")
+        + r"[^)]*\)\. "
+        + re.escape(f"APM left the file unchanged. Fix or remove {shown}, then re-run.")
+    )
+    assert len(line.findall(text)) == 1, text
+    assert shown not in line.sub("", text), text
 
 
 def test_install_names_a_command_edited_entry_of_an_undeclared_dependency(
@@ -350,7 +364,7 @@ def test_a_failed_target_does_not_drop_another_targets_claim(
 
     text = " ".join((result.stdout + result.stderr).split())
     assert gemini.read_text(encoding="utf-8") == "{not json"
-    assert "hook entries in .gemini/settings.json" in text, text  # the failed target is named
+    _assert_refused_once(text, ".gemini/settings.json")  # the failed target is named
     assert settings.read_bytes() == claude_before
     _assert_kept_once(text, "echo h --strict")
     # The Claude claim survives the Gemini failure, and the lock row stays.
@@ -415,9 +429,7 @@ def test_an_edited_entry_stays_claimed_when_a_sibling_target_fails(
     # Class 3 housekeeping (#5609): exit 0, the unwritable config named once with [!].
     assert result.returncode == 0, output
     text = " ".join(output.split())
-    assert text.count(".codex/hooks.json") == 1, text
-    start = text.index(".codex/hooks.json")
-    assert "[!]" in text[max(0, start - 80) : start], text
+    _assert_refused_once(text, ".codex/hooks.json")
     assert "--strict" in settings.read_text(encoding="utf-8"), output
     sidecar = (world.project / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
     assert "h.sh" in sidecar, "the edited entry lost its claim"

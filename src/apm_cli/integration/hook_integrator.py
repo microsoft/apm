@@ -101,11 +101,12 @@ from apm_cli.integration.hook_ownership import (
 from apm_cli.integration.hook_ownership import require_hook_event_lists as _hook_lists
 from apm_cli.integration.hook_shared_scope import (
     NO_SHARED_OWNER,
-    SharedScopeOwner,
     drop_other_scope_files,
-    other_scope_owner,
+    merge_owner,
     report_unverified_entries,
     retire_marker_entries,
+    unreadable_root,
+    wipe_owner,
 )
 from apm_cli.integration.hook_source_selection import (
     HookSourceSelection,
@@ -1241,7 +1242,7 @@ class HookIntegrator(BaseIntegrator):
             source_plan=source_plan,
         )
         hook_files = hook_sources.descriptors_for(config.target_key)
-        if not hook_files:  # An earlier release's entries must not outlive it (#5541).
+        if unreadable_root(self, package_info, project_root) or not hook_files:  # #5541, R138
             return retire_unshipped_hooks(
                 self, package_info, project_root, target, diagnostics, managed_files
             )
@@ -1287,9 +1288,8 @@ class HookIntegrator(BaseIntegrator):
         cleared_events: set = set()
 
         json_path = target_dir / config.config_filename
-        # The other scope sharing this config keeps its own renderings (#5595).
-        shared = other_scope_owner(target, json_path, user_scope=user_scope) if target else None
-        keeps = (shared or NO_SHARED_OWNER).keeps
+        shared = merge_owner(self, package_info, target, json_path, project_root, user_scope)
+        keeps = shared.keeps  # the other scope's and a same-marker neighbour's (#5595, #5671)
         config_file = merge_config_target(json_path, user_scope=user_scope)
         json_config = read_merged_hook_config(config_file, project_root, user_scope=user_scope)
 
@@ -1846,7 +1846,7 @@ class HookIntegrator(BaseIntegrator):
                     defaults=config.top_level_defaults,
                     root=hook_cleanup_root(t, project_root),
                     user_scope=target_user_scope(t),
-                    shared=other_scope_owner(t, json_path, user_scope=target_user_scope(t)),
+                    shared=wipe_owner(t, json_path, project_root, merge_source),
                 )
         # A kept entry whose owner is unknown leaves uninstall incomplete (R130, #5641).
         stats["errors"] += stats.get("kept_unverified", 0)
@@ -1967,7 +1967,7 @@ class HookIntegrator(BaseIntegrator):
         defaults: dict[str, Any] | None = None,
         root: Path | None = None,
         user_scope: bool = False,
-        shared: SharedScopeOwner = NO_SHARED_OWNER,
+        shared=NO_SHARED_OWNER,
     ) -> None:
         """Remove externally-owned entries from a native hooks JSON file.
 
@@ -2022,4 +2022,4 @@ class HookIntegrator(BaseIntegrator):
         except (ValueError, OSError, TypeError) as exc:
             if sidecar_path is not None and sidecar_records_nothing(sidecar_path):
                 return  # nothing APM-owned to clean: an unrelated config never blocks
-            user_config.note_cleanup_failure(stats, exc, json_path)
+            user_config.note_cleanup_failure(stats, exc, getattr(exc, "sidecar", json_path))

@@ -986,8 +986,7 @@ def _safe_remove_skill_directory(
     blocking: list[str] = []
     proven: list[tuple[str, Path]] = []
     shared: list[str] = []
-    # True while every blocking entry is user content (untracked and never
-    # deployed); then nothing APM-owned remains and ownership is released.
+    # True while every blocking entry is user content: nothing APM-owned remains, so release.
     user_content_only = True
 
     for child in skill_dir.rglob("*"):
@@ -1021,8 +1020,8 @@ def _safe_remove_skill_directory(
         # Consent decides per file (#4295): proven members go, the rest stay named.
         _remove_proven_members(skill_dir, proven, evidence, result, diagnostics, dep_key, path_gate)
     if blocking:
-        # Show up to 5 blocking paths so the user knows which files
-        # prevented cleanup (reviewer feedback on PR #1767).
+        # Show up to 5 blocking paths so the user knows which files prevented cleanup (#1767).
+        named = set(blocking) <= {*result.skipped_user_edit, *result.unproven}  # R137b
         # Under consent every kept member is named: it decides per file (#4815).
         cap = len(blocking) if evidence.lockfile_consent else 5
         preview = blocking[:cap]
@@ -1044,7 +1043,8 @@ def _safe_remove_skill_directory(
                 f"modified since deployment: {file_list}. "
                 "Remove manually if no longer needed."
             )
-        diagnostics.warn(message, package=dep_key)
+        if not named:  # each kept file is already named once with its remedy
+            diagnostics.warn(message, package=dep_key)
         (result.released if release else result.skipped_unmanaged).append(rel_path)
         return
 
