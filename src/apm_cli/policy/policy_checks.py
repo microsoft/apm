@@ -77,22 +77,21 @@ def _load_raw_apm_yml(project_root: Path, *, quiet: bool = False) -> dict | None
         # TOCTOU: file disappeared between exists() check and open(); normal condition.
         return None
     except yaml.YAMLError as exc:
-        if not quiet:
-            _logger.warning("Malformed YAML in %s: %s", apm_yml_path, exc)
-        return None
+        warning = ("Malformed YAML in %s: %s", apm_yml_path, exc)
     except OSError as exc:
-        _logger.warning("Cannot read %s: %s", apm_yml_path, exc)
-        return None
+        warning = ("Cannot read %s: %s", apm_yml_path, exc)
     except UnicodeDecodeError as exc:
-        _logger.warning("Cannot decode %s as UTF-8: %s", apm_yml_path, exc)
-        return None
-    if not isinstance(data, dict):
-        _logger.warning(
+        warning = ("Cannot decode %s as UTF-8: %s", apm_yml_path, exc)
+    else:
+        if isinstance(data, dict):
+            return data
+        warning = (
             "apm.yml is not a YAML mapping (got %s) -- skipping raw-field checks",
             type(data).__name__,
         )
-        return None
-    return data
+    if not quiet:
+        _logger.warning(*warning)
+    return None
 
 
 # -- Individual policy checks --------------------------------------

@@ -513,14 +513,19 @@ def test_explicit_bundle_install_refuses_an_unparsable_scope_manifest(
     assert fixed.returncode == 0, output(fixed)
 
 
+@pytest.mark.parametrize(
+    "content",
+    [pytest.param(b"name: [unclosed\n", id="yaml"), pytest.param(b"name: \xff\xfe\n", id="utf8")],
+)
 def test_plain_install_refuses_an_unparsable_manifest_once(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, content: bytes
 ) -> None:
     """The install entry's raw manifest read is quiet (I9): a plain install of an
-    unparsable apm.yml is one named [x] refusal, never a raw logger line."""
+    unparsable apm.yml (bad YAML or bad UTF-8) is one named [x] refusal, never a raw
+    logger line."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     consumer = world.consumer("plain-bad-manifest", targets=("copilot",))
-    (consumer / "apm.yml").write_text("name: [unclosed\n", encoding="utf-8")
+    (consumer / "apm.yml").write_bytes(content)
     before = tree_bytes(consumer)
 
     result = world.apm(consumer, "install", expect=None)
@@ -528,7 +533,7 @@ def test_plain_install_refuses_an_unparsable_manifest_once(
     text = _squeezed(result)
     assert result.returncode == 1, text
     assert len(re.findall(r"\[x\] Failed to parse \S*apm\.yml", text)) == 1, text
-    for raw in ("WARNING apm_cli", "Malformed YAML", "Traceback"):
+    for raw in ("WARNING apm_cli", "Malformed YAML", "Cannot decode", "Traceback"):
         assert raw not in text, text
     assert tree_bytes(consumer) == before, "the refused install changed files"
 
