@@ -85,8 +85,8 @@ Where APM tries a request anonymously first, it looks up no token, `gh`
 account or credential helper until that same host denies the anonymous
 request. For REST API calls that is an auth challenge (401, or a 403 that is
 not a rate limit) or, on `github.com`, a 404 that may hide a private
-repository. For git operations it is also a network error or 5xx, except on
-`github.com`, where only an auth-shaped failure counts. A rate limit (a 403
+repository. For git operations it is any failure except a rate limit, and on
+`github.com` only an auth-shaped failure. A rate limit (a 403
 throttle or 429) never looks up or sends a credential, and an anonymous
 success reads none.
 

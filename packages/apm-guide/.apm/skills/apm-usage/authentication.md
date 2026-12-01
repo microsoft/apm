@@ -126,8 +126,8 @@ Wherever a request is tried anonymously first (`github.com`, and GHES or GitLab
 operations that start anonymously), no credential source above is consulted
 until that same host denies it. REST API calls: an auth challenge (401, or a
 403 that is not a rate limit) or, on `github.com`, a 404 that may hide a private
-repository. Git operations: also a network error or 5xx, except on `github.com`
-(auth-shaped failures only). A rate limit (403 throttle or 429) never resolves or
+repository. Git operations: any failure except a rate limit (on `github.com`,
+auth-shaped failures only). A rate limit (403 throttle or 429) never resolves or
 sends a credential; an anonymous success resolves nothing.
 
 For multi-account Git Credential Manager setups, see the [Multi-account Git Credential Manager](https://microsoft.github.io/apm/getting-started/authentication/#multi-account-git-credential-manager) section in the main authentication guide.

@@ -119,7 +119,7 @@ def test_a_throttled_anonymous_attempt_resolves_no_credential(host: str) -> None
     env = {"GITHUB_HOST": _GHES} if host == _GHES else {}
     with (
         patch.dict(os.environ, env, clear=True),
-        patch("apm_cli.core.listing_route.probe_listing", return_value=ListingProbe.THROTTLED),
+        patch("apm_cli.core.listing_route.probe_listing_url", return_value=ListingProbe.THROTTLED),
         pytest.raises(GitHubThrottleError),
     ):
         resolver.try_with_fallback(host, operation, org="acme", path=_PATH, unauth_first=True)
