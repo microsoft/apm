@@ -309,6 +309,27 @@ def drop_other_scope_files(managed_files, project_root: Path, *, user_scope: boo
     return {path for path in managed_files if not _covered(path, claims)}
 
 
+def other_scope_scripts(target, json_path: Path, *, user_scope: bool) -> frozenset[str]:
+    """Deployed paths the other scope sharing *json_path* records (#5646).
+
+    An entry running one is that scope's, never this scope's to name. Empty
+    when the scopes do not share the file, or the other lockfile is absent or
+    unreadable (nothing is excused).
+    """
+    other_config = _other_scope_config(target, json_path, user_scope=user_scope)
+    if other_config is None or not _same_file(json_path, other_config):
+        return frozenset()
+    try:
+        _path, lockfile = _read_other_lockfile(_other_scope_root(user_scope=user_scope))
+    except Exception:
+        return frozenset()
+    if lockfile is None:
+        return frozenset()
+    return frozenset(
+        path for locked in lockfile.get_all_dependencies() for path in locked.deployed_files
+    )
+
+
 def other_scope_owner(target, json_path: Path, *, user_scope: bool) -> SharedScopeOwner:
     """What the other install scope owns in *json_path* when both scopes share it.
 
