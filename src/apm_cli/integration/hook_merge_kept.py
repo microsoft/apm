@@ -31,8 +31,8 @@ def name_merge_kept_entries(
     R135 (amends R94c): an unmarked entry in this config that is
     byte-identical to the entry this merge renders and runs a script this
     package claims (in the lock, or deployed by this run: *deployed*, so a
-    first run adopts and a rerun is a fixed point) is APM's, re-marked in place and the
-    fresh copy dropped, instead of duplicating it. Anything weaker is kept
+    first run adopts and a rerun is a fixed point) is APM's: it gives way to the
+    fresh entry instead of being duplicated. Anything weaker is kept
     and named through :func:`unrecorded_entry_notices` (R133), read before
     the merge writes, so retire and merge paths share one line per config.
     """
@@ -84,8 +84,9 @@ def _adopt_identical_twins(hooks: dict, marker: str, scripts: str) -> int:
                 None,
             )
             if twin is not None:
-                twin["_apm_source"] = marker
-                del entries[next(i for i, e in enumerate(entries) if e is fresh)]
+                # Adopt by keeping the fresh entry where every merge puts it, so the
+                # first run already has the order a rerun reproduces (I2).
+                del entries[next(i for i, e in enumerate(entries) if e is twin)]
                 adopted += 1
     return adopted
 

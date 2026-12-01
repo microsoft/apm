@@ -376,7 +376,7 @@ def test_twin_claimed_by_this_runs_deploy_is_adopted_in_run_one(
 
     first = cell.apm("install")
 
-    assert "[!]" not in _text(first) and "Kept " not in _text(first), _text(first)
+    assert "[!] Kept" not in _text(first), _text(first)  # the approval [!] is unrelated
     rendered = cell.config.read_text(encoding="utf-8")
     assert rendered.count("p.sh") == 1, rendered  # adopted in run 1, the hook runs once
     assert ".claude/hooks/p/" in lock.read_text(encoding="utf-8")  # the claim is back
@@ -384,7 +384,7 @@ def test_twin_claimed_by_this_runs_deploy_is_adopted_in_run_one(
 
     second = cell.apm("install")
 
-    assert "[!]" not in _text(second) and "Kept " not in _text(second), _text(second)
+    assert "[!] Kept" not in _text(second), _text(second)  # the approval [!] is unrelated
     after = (cell.config.read_text(encoding="utf-8"), cell.sidecar.read_bytes(), lock.read_bytes())
     assert after == state
 
