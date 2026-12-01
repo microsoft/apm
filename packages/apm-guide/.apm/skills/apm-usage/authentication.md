@@ -45,6 +45,8 @@ If the anonymous attempt still fails at TLS, `--auth-first` / `APM_GITHUB_AUTH_F
 
 Only HTTP 401, 403, 404, or an equivalent Git authentication failure unlocks the fallback chain below. DNS, TLS, timeout, and GitHub throttle failures do not prompt for credentials. Ordinary credentials are cached per `(host, port, org)` for the process. A private `github.com` helper fallback adds the repository path to that scope, so later phases reuse it without applying that credential to another repository. APM never writes the credential into persistent cache keys or stored remote URLs.
 
+A Git request that carries an APM-managed credential never follows a redirect to another host (`http.followRedirects=false`). A move on the same scheme, host and port (a renamed repository) is retried once at the new URL with the same credential; a move to another host fails with an `[x]` naming both hosts. A `followRedirects` setting in your own Git config (any URL scope) does not change this. Requests without a credential keep Git's default.
+
 Individual-file API throttling can select the existing sparse-Git fallback.
 A separate Git authentication challenge then unlocks the same credential chain,
 including an existing `gh` login, without requiring a new PAT. The API throttle
@@ -55,11 +57,15 @@ Resolving a ref to a commit works the same way: when the anonymous commits API
 is throttled, APM reads the commit from `git ls-remote` (not the REST quota). If
 that also fails, the command exits non-zero naming the dependency and
 `APM_GITHUB_AUTH_FIRST`; it never locks a dependency without `resolved_commit`.
-A 5xx, an unreadable commits-API answer, or an unreachable GitHub API also fails the command, each with its own remedy. A body-only 403
+A 5xx, an unreadable commits-API answer, or an unreachable API falls back to one `git ls-remote` on the same host; only if that also fails does the command exit non-zero, with a remedy for the cause. A body-only 403
 ("secondary rate limit", "API rate limit exceeded", "abuse detection
-mechanism") is a throttle, never an auth challenge. Dependencies whose commit is
-not learnable by design (no commits API, Artifactory, Azure DevOps branches)
-keep the warn-and-lock-without-commit behaviour.
+mechanism") is a throttle on GitHub hosts, never an auth challenge. Every other
+host follows the same rule: GitLab reads the commits API JSON `id` and falls back
+to `git ls-remote` on a throttle, 5xx or unreachable API; generic Git, Bitbucket,
+Azure DevOps and SSH remotes resolve with one `git ls-remote` per repository; a
+failure exits non-zero naming the dependency. After a throttle the listing reuses
+the throttled call's credential (none if it was anonymous). Artifactory routes
+are the only exclusion and keep the warn-and-lock-without-commit behaviour.
 On `*.ghe.com` and GitHub Enterprise Server a throttled commits API also falls
 back to `git ls-remote` on the same host, reusing the credential and auth
 context of the throttled call (no new resolution, `gh` or credential fill); if

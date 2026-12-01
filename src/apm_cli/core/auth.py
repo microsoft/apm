@@ -888,19 +888,16 @@ class AuthResolver:
                 verbose_callback(msg)
 
         def _escalates(exc: BaseException, token: str | None) -> bool:
-            """Outcome-reported failures escalate only on a classified auth failure.
-
-            Arbitrary operation exceptions keep the historical escalate-on-any
-            behavior for GitHub-class, GitLab, and generic hosts.
-            """
-            if not isinstance(exc, AuthAttemptFailed):
-                return True
-            return classify_auth_outcome(
+            """Escalate a classified auth failure, or other errors unless throttled (#3185)."""
+            outcome = classify_auth_outcome(
                 host_info=host_info,
                 error=exc,
                 credential_presented=bool(token),
                 public_github_anonymous=lazy_public_github and not token,
-            ).is_auth_failure
+            )
+            if not isinstance(exc, AuthAttemptFailed):
+                return outcome.kind is not AuthOutcomeKind.THROTTLED
+            return outcome.is_auth_failure
 
         def _try_credential_fallback(exc: Exception, ctx: AuthContext) -> T:
             """Retry the operation when the originally-resolved token fails.

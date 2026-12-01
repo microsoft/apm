@@ -1,8 +1,9 @@
 """Guard the lock-write backstop for an indeterminate commit (#5552).
 
-A commits-API throttle, server error, unreadable answer or unreachable GitHub
-API says nothing about the ref, so the resolver records the repository
-(``deps/git_reference_resolver.py`` ``_record_unresolved``) and the lockfile
+A commits-API throttle, server error, unreadable answer or unreachable API
+says nothing about the ref, so on every host except Artifactory the resolver
+falls back to the origin's ref listing and, when that fails, records the
+repository (``deps/git_reference_resolver.py`` ``_record_unresolved``) and the lockfile
 phase refuses, before it builds the lock, any row of that repository without
 ``resolved_commit`` (``install/phases/lockfile_commit_guard.py``). A row
 without its commit and exit 0 is silent integrity loss.
@@ -70,14 +71,46 @@ def check_lock_commit_backstop(provider: FactsProvider) -> tuple[Violation, ...]
             or not any(isinstance(node, ast.Raise) for node in ast.walk(guard))
         ):
             findings.append(_summary(RULE, GUARD, "the backstop must refuse a recorded row"))
+    findings.extend(_resolver_findings(provider))
+    return tuple(findings)
+
+
+def _host_gated_returns(function: ast.AST) -> bool:
+    """Whether a branch returns early on the GitHub-family test (every host is in scope)."""
+    return any(
+        isinstance(node, ast.If)
+        and "github_family" in ast.unparse(node.test)
+        and any(isinstance(child, ast.Return) for child in ast.walk(node))
+        for node in ast.walk(function)
+    )
+
+
+def _resolver_findings(provider: FactsProvider) -> list[Violation]:
+    """Every non-Artifactory host resolves through the API or the listing, or is recorded."""
+    findings: list[Violation] = []
     resolve = _function(
         provider, RESOLVER, "GitReferenceResolver.resolve_commit_sha_for_ref", findings
     )
-    if resolve is not None and not _calls(resolve, "_record_unresolved"):
+    listing = _function(provider, RESOLVER, "GitReferenceResolver._resolve_by_listing", findings)
+    throttled = _function(
+        provider, RESOLVER, "GitReferenceResolver._resolve_after_throttle", findings
+    )
+    if resolve is not None and (
+        not _calls(resolve, "_resolve_by_listing") or not _calls(resolve, "_resolve_after_throttle")
+    ):
         findings.append(
-            _summary(RULE, RESOLVER, "an indeterminate commits-API failure must be recorded")
+            _summary(RULE, RESOLVER, "an indeterminate commits-API failure must reach the listing")
         )
-    return tuple(findings)
+    if listing is not None and not _calls(listing, "_record_unresolved"):
+        findings.append(_summary(RULE, RESOLVER, "a failed listing must be recorded"))
+    if resolve is not None and "is_azure_devops()" in ast.unparse(resolve):
+        findings.append(_summary(RULE, RESOLVER, "only Artifactory may skip commit resolution"))
+    for function in (resolve, throttled):
+        if function is not None and _host_gated_returns(function):
+            findings.append(
+                _summary(RULE, RESOLVER, "commit resolution must not return early per host family")
+            )
+    return findings
 
 
 RULES = (
