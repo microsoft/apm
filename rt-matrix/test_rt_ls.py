@@ -19,6 +19,23 @@ BASELINE = Path(os.environ["RT_LS_BASELINE"]) if os.environ.get("RT_LS_BASELINE"
 REDACT = bool(os.environ.get("GITHUB_ACTIONS"))  # public CI prints pass/fail only
 RECORD = os.environ.get("RT_LS_RECORD")
 
+def _named(text: str, link_s: str, rel: str) -> int:
+    """R-named-count: [!]/[x] lines, plus unprefixed lines inside an uninstall refusal/stop block, that name the
+    link or a path under it. [+]/[i]/[*] lines never count."""
+    n, block = 0, False
+    for ln in text.splitlines():
+        t = ln.strip()
+        hit = link_s in ln or rel in ln.replace("\\", "/")
+        if t.startswith(("[!]", "[x]")):
+            block = t.startswith("[x]") or any(k in t.lower() for k in ("stopped", "refus", "could not remove tracked"))
+            n += hit
+        elif t.startswith(("[+]", "[i]", "[*]", "[>]")) or not t:
+            block = False
+        elif block:
+            n += hit
+    return n
+
+
 def _m(msg):
     return "redacted" if REDACT else msg
   # path: write this run's observations (the local base run)
@@ -247,8 +264,7 @@ def test_ls(tmp_path, case):
     added = sorted(set(after_watch) - set(before_watch))
     changed = sorted(k for k in before_watch if k in after_watch and before_watch[k] != after_watch[k])
     link_s = str(d)
-    named = sum(1 for ln in text.splitlines() if ln.lstrip().startswith(("[!]", "[x]")) and
-                (link_s in ln or os.path.relpath(link_s, w.base).replace(os.sep, "/") in ln.replace("\\", "/")))
+    named = _named(text, link_s, os.path.relpath(link_s, w.base).replace(os.sep, "/"))
     bkey = f"{cid}-{scope}-{artifact}-{'win' if WIN else 'posix'}"
     key = f"ls{_GRID.index(case) + 1:02d}" if REDACT else bkey
     obs = {"cell": bkey, "exit": cp.returncode, "swaps": swaps[:2], "deleted_outside": deleted,
