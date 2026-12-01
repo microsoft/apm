@@ -26,6 +26,7 @@
     "tests/unit/integration/test_hook_shared_scope_claims.py::test_a_retiring_directory_holding_a_claimed_file_is_kept",
     "tests/unit/integration/test_hook_shared_scope_claims.py::test_an_unreadable_other_lock_keeps_every_package_file",
     "tests/unit/integration/test_hook_shared_scope_claims.py::test_an_unreadable_other_lock_keeps_every_path_the_other_scope_can_deploy",
+    "tests/unit/integration/test_hook_shared_scope_claims.py::test_every_packages_kept_files_are_named_once_with_one_repair_step",
     "tests/unit/integration/test_hook_shared_scope_claims.py::test_many_packages_read_the_other_lock_once"
   ]
 }

@@ -3012,6 +3012,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Direct MCP target resolution stops consuming the command's scope decision.",
     ),
     MutationCase(
+        guard_id="install-deployment-install-transactional-pipeline",
+        rule_id="install-deployment-install-transactional-pipeline",
+        path="src/apm_cli/install/pipeline.py",
+        old="@transactional_pipeline\ndef run_install_pipeline(",
+        new="def run_install_pipeline(",
+        intent="The install pipeline loses its rollback wrapper (#5645).",
+    ),
+    MutationCase(
         guard_id="install-deployment-lifecycle-serialization",
         rule_id="install-deployment-lifecycle-serialization",
         path="src/apm_cli/commands/config.py",
