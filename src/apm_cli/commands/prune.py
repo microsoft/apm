@@ -2,6 +2,7 @@
 
 import contextlib
 import copy
+import os
 import sys
 from pathlib import Path
 
@@ -180,7 +181,11 @@ def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger, deci
     if refuse_unreadable_shared_lockfile(project_root, logger, user_scope=False, targets=names):
         return True
     # A link holding nothing APM recorded is left alone by cleanup too (#5653 review).
-    owned = [target for target in targets if _holds_apm_hook_entries(project_root, target)]
+    from ..install.local_bundle_hook_trust import bundle_hook_recheck_targets
+
+    # One target set (zp T1): the bundle re-check's own, dropped targets included.
+    judged = bundle_hook_recheck_targets(targets, root=project_root, user_scope=False)
+    owned = [target for target in judged if _holds_apm_hook_entries(project_root, target)]
     refused = refused_hook_config_links(project_root, owned)
     for shown in refused:
         logger.warning(f"Refusing to rewrite a linked hook config: {shown}")
@@ -311,6 +316,7 @@ def _prune_may_rewrite_hooks(apm_package, decision, lockfile, ledger) -> bool:
     from ..install.local_bundle_hook_trust import (
         bundle_hook_recheck_targets,
         deployed_bundle_hook_keys,
+        read_bundle_hook_states,
         scope_bundle_hook_inputs,
     )
 
@@ -319,9 +325,40 @@ def _prune_may_rewrite_hooks(apm_package, decision, lockfile, ledger) -> bool:
             InstallScope.PROJECT, apm_package, no_policy=True, logger=None
         )
         targets = bundle_hook_recheck_targets(targets, root=root, user_scope=False)
-        return bool(deployed_bundle_hook_keys(root, targets, bundle_paths))
+        states = read_bundle_hook_states(root, targets)
+        if deployed_bundle_hook_keys(root, targets, bundle_paths, states):
+            return True
+        return _unreadable_config_holds_a_bundle(root, states, fail_closed=bool(bundle_paths))
     except Exception:
         return True
+
+
+def _unreadable_config_holds_a_bundle(root: Path, states, *, fail_closed: bool) -> bool:
+    """Whether a merged config prune cannot read may still run a local bundle's hook (zp).
+
+    A linked or unreadable config proves no approval, so deployed_bundle_hook_keys skips it;
+    its sidecar still records the bundle entry, and a withdrawn approval must stop the
+    prune at the link refusal; an inline-only bundle records no path, so the sidecar
+    decides alone. An existing sidecar that cannot be read fails closed (*fail_closed*,
+    when the lock records a local bundle).
+    """
+    from ..install.local_bundle_hook_states import _markers
+    from ..integration.hook_integrator import _APM_HOOKS_SIDECAR
+    from ..integration.hook_ownership import parse_local_bundle_hook_source
+
+    for state in states.merged:
+        if not state.config_unreadable:
+            continue
+        if state.sidecar_unreadable:
+            if not fail_closed:
+                continue
+            sidecar = root / Path(state.label).parent / _APM_HOOKS_SIDECAR
+            if os.path.lexists(sidecar):
+                return True
+            continue
+        if any(parse_local_bundle_hook_source(m) for m in _markers(state.sidecar)):
+            return True
+    return False
 
 
 def _refuse_linked_hooks_before_any_change(apm_package, early, logger, dry_run: bool):
@@ -329,14 +366,13 @@ def _refuse_linked_hooks_before_any_change(apm_package, early, logger, dry_run: 
 
     *early* is :func:`_decide_before_any_change`'s ``(bytes, decision, lockfile)``.
     """
-    early_ledger = None if dry_run else _read_ledger(early[2])
-    if (
-        not dry_run
-        and _prune_may_rewrite_hooks(apm_package, early[1], early[2], early_ledger)
-        and pruned_hooks_preflight_refused(apm_package, Path.cwd(), logger, early[1])
-    ):
+    early_ledger = _read_ledger(early[2])
+    # A dry run previews the same refusal through the same gate (RT F2): read-only.
+    if _prune_may_rewrite_hooks(
+        apm_package, early[1], early[2], early_ledger
+    ) and pruned_hooks_preflight_refused(apm_package, Path.cwd(), logger, early[1]):
         sys.exit(1)
-    return early_ledger
+    return None if dry_run else early_ledger
 
 
 def _read_ledger(lockfile):
@@ -447,6 +483,9 @@ def prune(ctx, dry_run):
             reconcile_scope_bundle_hooks(
                 InstallScope.PROJECT, apm_package, logger=logger, dry_run=dry_run
             )
+            # Lockfile writes are staged: commit the re-check's rows now, or the main
+            # pass compares stale disk bytes and writes the retired rows back (IT1).
+            flush_lockfile_writes()
         except BundleHookTargetsUnresolved as e:
             logger.warning(
                 f"Local bundle hooks were NOT re-checked: target resolution failed ({e}). "

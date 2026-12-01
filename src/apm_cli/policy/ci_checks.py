@@ -323,7 +323,9 @@ def find_missing_deployed_files(
             if (
                 abs_path is None
                 or not abs_path.exists()
-                or (Path(rel_path).is_absolute() and abs_path.is_symlink())
+                # The recorded path itself, not its resolution: a -g audit follows
+                # the user's links, but a deployed file replaced by one is not present.
+                or (Path(rel_path).is_absolute() and Path(rel_path.rstrip("/")).is_symlink())
             ):
                 missing.append(rel_path)
     if not missing:
