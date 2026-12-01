@@ -1414,14 +1414,12 @@ def remove_stale_deployed_files(
         path.replace("\\", "/"): content_hash
         for path, content_hash in (recorded_hashes or {}).items()
     }
-
     from apm_cli.integration.hook_shared_scope import drop_other_scope_files, other_scope_claim
 
     other = other_scope_claim(project_root, user_scope=user_scope)  # HOME-shared claims (#5595)
     # The same claims; an unreadable other lock names each file it keeps once (I7, #5622).
     _stale_list = sorted(drop_other_scope_files(stale_paths, project_root, user_scope=user_scope))
     _stale_set: set[str] = set(_stale_list)
-
     # Skill directory entries are deferred to a second pass so individual
     # files are removed first. After files are deleted the directory is
     # either empty (safe rmdir) or contains only verified APM-tracked
@@ -1453,7 +1451,6 @@ def remove_stale_deployed_files(
     _cowork_root_real: Path | None = None
     _cowork_orphans_skipped: int = 0
     _cowork_resolve_errors: int = 0
-
     for stale_path in _stale_list:
         # A member this install declares but did not rewrite is not stale.
         if evidence.kept(stale_path):
@@ -1526,12 +1523,10 @@ def remove_stale_deployed_files(
                 recorded_failure()
                 continue
             stale_target = project_root / stale_path
-
         if _stale_target_absent(stale_target, allow_final_symlink=allow_final_symlink):
             # File already gone -- treat as cleaned (no-op success).
             absent_targets.append(stale_target)
             continue
-
         # A case/normalization-only rename upstream makes the old and new
         # spellings one entry on macOS and Windows: adopt the live spelling
         # on disk instead of deleting the file this install just wrote.
@@ -1548,7 +1543,6 @@ def remove_stale_deployed_files(
                     package=dep_key,
                 )
             continue
-
         # Gate 2: directory handling. APM-managed primitives are
         # file-keyed; a directory entry under an integration prefix is
         # normally treated as untrusted. However, skill directories are
@@ -1571,7 +1565,6 @@ def remove_stale_deployed_files(
                     package=dep_key,
                 )
             continue
-
         # Gate 3: deployment evidence (#3701). Only a matching local receipt
         # or byte equality with the locked render proves APM deployed these
         # bytes; a lockfile hash alone never authorizes deletion. Fails
@@ -1634,7 +1627,6 @@ def remove_stale_deployed_files(
                     ),
                     package=dep_key,
                 )
-
     # -- Second pass: skill directories APM created, after their files (one edited set, I9) --
     edited = frozenset(result.skipped_user_edit)
     for _dir_path, _dir_target in _deferred_dirs:
@@ -1652,7 +1644,6 @@ def remove_stale_deployed_files(
             path_gate,
             edited,
         )
-
     # One-time warnings for cowork edge cases (mirrors sync_remove_files).
     if _cowork_orphans_skipped > 0:
         diagnostics.warn(
@@ -1674,7 +1665,6 @@ def remove_stale_deployed_files(
             ),
             package=dep_key,
         )
-
     _name_released_links(result, diagnostics, dep_key)
     from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
 
