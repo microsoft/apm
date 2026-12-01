@@ -80,7 +80,8 @@ _lf.LockFile.write = _w
 
 # ---------------------------------------------------------------- 1. retired root vs replacement-bound descendant
 
-def test_CP1_retired_root_replacement_bound_descendant(tmp_path):
+@pytest.mark.parametrize("named", [True, False])
+def test_CP1_retired_root_replacement_bound_descendant(tmp_path, named):
     world = MarketplacePackWorld.create(tmp_path, APM)
     dep = world.isolated.package_root / "dep"
     write(dep / "apm.yml", "name: dep\nversion: 1.0.0\ndescription: d\n")
@@ -109,7 +110,9 @@ def test_CP1_retired_root_replacement_bound_descendant(tmp_path):
     rows0 = {d.get("repo_url"): d for d in (lock0 or {}).get("dependencies", [])}
     has_repl = any(d.get("replacement") for d in rows0.values())
     _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": SUBDIR})
-    res = world.apm(project, "update", "--yes", expect=None)
+    res = world.apm(project, "update", "--yes", *(["tool@mk"] if named else []), expect=None)
+    if named and "not found in apm.yml" in _text(res):
+        res = world.apm(project, "update", "--yes", "acme/market", expect=None)
     lock1 = yaml.safe_load((project / "apm.lock.yaml").read_text()) or {}
     rows = lock1.get("dependencies", [])
     keys = {(d.get("repo_url"), d.get("virtual_path")) for d in rows}
@@ -117,7 +120,9 @@ def test_CP1_retired_root_replacement_bound_descendant(tmp_path):
     dangling = [(d.get("repo_url"), d.get("resolved_by")) for d in rows
                 if d.get("resolved_by") and not any(str(d["resolved_by"]).rstrip("/").removesuffix(".git").endswith(i)
                                                     for i in idents)]
-    _ev("CP1-replacement-descendant", seed_exit=seed.returncode, seed_has_replacement=has_repl, exit=res.returncode,
+    _ev(f"CP1-replacement-descendant-{'named' if named else 'full'}",
+        seed_rows=[{k: d.get(k) for k in ("repo_url", "virtual_path", "resolved_by", "depth")} for d in rows0.values()],
+        seed_exit=seed.returncode, seed_has_replacement=has_repl, exit=res.returncode,
         lock_keys=sorted(map(str, keys)),
         rows=[{k: d.get(k) for k in ("repo_url", "virtual_path", "resolved_by", "depth")} for d in rows],
         dangling=dangling, migrating="Migrating tool@mk" in _text(res), tail=_text(res).strip().splitlines()[-2:])
@@ -153,10 +158,8 @@ def test_CP2_scalar_ssh_entry_keeps_transport(tmp_path):
     _ev("CP2-ssh-scalar", pre_exit=pre.returncode, exit=res.returncode, before=before.decode(), entry_after=entry,
         next_exit=nxt.returncode, next_urls=urls, migrating="Migrating tool@mk" in _text(res),
         tail=_text(res).strip().splitlines()[-2:])
-    if b"ssh://alice@" not in before:
-        pytest.skip("LIMITATION: the scalar ssh entry did not survive the pre-install")
-    if res.returncode != 0 or after == before:
-        pytest.skip("LIMITATION: no migration written: " + _text(res)[-300:])
+    assert b"ssh://alice@" in before, "pre-install rewrote the scalar: " + before.decode()
+    assert res.returncode == 0 and after != before, "NO-MIGRATION (evidence): " + _text(res)[-900:] + " || pre: " + _text(pre)[-400:]
     assert b"ssh://alice@" in after, f"REAL: the migrated entry dropped the ssh transport and user: {entry}"
 
 
@@ -247,7 +250,8 @@ def test_CP5_symlinked_manifest_restore(tmp_path, mode):
 
 # ---------------------------------------------------------------- 6. scalar https entry with a port
 
-def test_CP6_scalar_with_port(tmp_path):
+@pytest.mark.parametrize("decl", ["scalar", "mapping_control"])
+def test_CP6_scalar_with_port(tmp_path, decl):
     world, repository = _world(tmp_path)
     ported = f"https://{HOST}:8443/acme/market"
     for form in (ported, ported + ".git"):
@@ -259,13 +263,14 @@ def test_CP6_scalar_with_port(tmp_path):
     text = (project / "apm.yml").read_text()
     new = [(ln[: ln.index("-")] + f"- {ported}\n") if ("git:" in ln and "acme/market" in ln) else ln
            for ln in text.splitlines(keepends=True)]
-    (project / "apm.yml").write_text("".join(new))
+    if decl == "scalar":
+        (project / "apm.yml").write_text("".join(new))
     before = _files(project)
     _set_entry(world, repository, {"source": "url", "url": ported + ".git", "subdir": SUBDIR})
     res = world.apm(project, "update", "--yes", expect=None)
     after = _files(project)
     out = _text(res)
-    _ev("CP6-port-scalar", seed_exit=seed.returncode, seed_rows=_lock_rows(project), exit=res.returncode,
+    _ev(f"CP6-port-{decl}", decl_before=before["apm.yml"].decode(), entry_lines=[ln for ln in out.splitlines() if "tool@mk" in ln][:3], seed_exit=seed.returncode, seed_rows=_lock_rows(project), exit=res.returncode,
         found0="found 0" in out, migrating="Migrating tool@mk" in out, apm_yml_changed=after["apm.yml"] != before["apm.yml"],
         deps_after=_deps(project), tail=out.strip().splitlines()[-3:])
     if seed.returncode != 0:
