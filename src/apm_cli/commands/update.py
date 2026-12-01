@@ -1050,17 +1050,23 @@ def _announce_subdir_migrations(logger, migrations: list) -> None:
 def _write_subdir_migrations(migrations: list, backup: list) -> None:
     """Persist staged migrations in apm.yml once, after consent; exit before any lock write.
 
-    *backup* receives the original text, then each migrated key, so a later
+    *backup* receives the original text, the lock bytes, then each migration, so a later
     failure restores apm.yml unless the lock already committed a migrated key
     (:func:`_manifest_restored_on_failure`, G6 and C1).
     """
     if not migrations:
         return
-    from apm_cli.marketplace.subdir_migration import rewrite_manifest
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.marketplace.subdir_migration import (
+        lock_bytes,
+        read_manifest_text,
+        rewrite_manifest,
+    )
 
     path = manifest_file(Path("."))
     try:
-        backup.append(path.read_text(encoding="utf-8"))
+        backup.append(read_manifest_text(path))
+        backup.append(lock_bytes(get_lockfile_path(path.parent)))
         rewrite_manifest(path, migrations)
     except Exception as e:
         backup.clear()
@@ -1108,7 +1114,8 @@ def _manifest_restored_on_failure(backup: list, staged: tuple = ()):
                 path,
                 backup[0],
                 lock_path=get_lockfile_path(path.parent),
-                new_keys=[migration.new_key for migration in backup[1:]],
+                lock_before=backup[1],
+                new_keys=[migration.new_key for migration in backup[2:]],
             )
             clear_apm_yml_cache()
         for migration in staged if restored else ():

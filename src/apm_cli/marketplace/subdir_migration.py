@@ -174,7 +174,11 @@ def _judge(
         return f"Could not read the catalog entry for {named} ({exc}); {key} is kept as locked."
     if current is None:
         return None
-    same_repo = current.repo_url == row.repo_url and _host(current.host) == _host(row.host)
+    same_repo = (
+        current.repo_url == row.repo_url
+        and _host(current.host) == _host(row.host)
+        and getattr(current, "port", None) == getattr(row, "port", None)  # another server
+    )
     if same_repo and not current.virtual_path:
         return None  # the catalog still names the root
     if not same_repo or (current.reference and current.reference != declared.reference):
@@ -441,11 +445,21 @@ def _written_path(manifest_path: Path) -> Path:
     return Path(os.path.realpath(path)) if path.is_symlink() else path
 
 
-def _write(manifest_path: Path, text: str) -> None:
-    from ..utils.yaml_io import write_yaml_text_atomic
+def read_manifest_text(manifest_path: Path) -> str:
+    """apm.yml exactly as on disk (no newline translation: a CRLF file stays CRLF)."""
+    return Path(manifest_path).read_bytes().decode("utf-8")
 
-    write_yaml_text_atomic(
-        _written_path(manifest_path), text, tmp_suffix=".apm-subdir-migration.tmp"
+
+def _write(manifest_path: Path, text: str) -> None:
+    from ..utils.atomic_io import atomic_write_text
+
+    target = _written_path(manifest_path)
+    atomic_write_text(
+        target,
+        text,
+        normalize_line_endings=False,  # keep the user's line endings byte for byte
+        temp_prefix=f".{target.name}.",
+        temp_suffix=".apm-subdir-migration.tmp",
     )
 
 
@@ -453,26 +467,39 @@ def rewrite_manifest(manifest_path: Path, migrations: Sequence[SubdirMigration])
     """Persist the migrations in ``apm.yml`` atomically; raise before any write."""
     if not migrations:
         return
-    original = Path(manifest_path).read_text(encoding="utf-8")
+    original = read_manifest_text(manifest_path)
     updated = rewrite_manifest_text(original, migrations)
     if updated != original:
         _write(manifest_path, updated)
 
 
-def restore_manifest(manifest_path: Path, original: str, *, lock_path: Path, new_keys) -> bool:
-    """Put back the pre-migration ``apm.yml`` unless the lock already holds a new key.
+def lock_bytes(lock_path: Path) -> bytes | None:
+    """The lockfile as on disk before the update, the evidence of a later commit."""
+    try:
+        return Path(lock_path).read_bytes()
+    except OSError:
+        return None
 
-    Once the lockfile phase committed a migrated key, apm.yml must keep naming
-    it, or the two would disagree (C1). Returns whether apm.yml was restored.
+
+def restore_manifest(
+    manifest_path: Path, original: str, *, lock_path: Path, lock_before: bytes | None, new_keys
+) -> bool:
+    """Put back the pre-migration ``apm.yml`` unless THIS update committed the lock.
+
+    The proof is both: the lock bytes changed since the migration wrote apm.yml,
+    and the lock now holds a migrated key. A key already locked beside the root
+    proves nothing (#5676 review). Once committed, apm.yml keeps naming the key
+    the lock holds (C1). Returns whether apm.yml was restored.
     """
     from ..deps.lockfile import LockFile
 
-    try:
-        lock = LockFile.read(lock_path)
-    except Exception:
-        lock = None
-    if lock is not None and any(key in lock.dependencies for key in new_keys):
-        return False
+    if lock_bytes(lock_path) != lock_before:
+        try:
+            lock = LockFile.read(lock_path)
+        except Exception:
+            lock = None
+        if lock is not None and any(key in lock.dependencies for key in new_keys):
+            return False
     _write(manifest_path, original)
     return True
 

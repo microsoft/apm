@@ -32,6 +32,7 @@ def _row(**fields) -> SimpleNamespace:
         "marketplace_plugin_name": "tool",
         "resolved_commit": "a" * 40,
         "is_local_source": False,
+        "port": None,
         **fields,
     }
     namespace = SimpleNamespace(**row)
@@ -236,6 +237,7 @@ def test_a_failure_after_the_lock_commit_keeps_the_migrated_manifest(tmp_path, m
 
     monkeypatch.chdir(tmp_path)
     (tmp_path / "apm.yml").write_text(_ROOT_MANIFEST, encoding="utf-8")
+    (tmp_path / "apm.lock.yaml").write_text("before\n", encoding="utf-8")
     committed: dict = {}
     monkeypatch.setattr(
         "apm_cli.deps.lockfile.LockFile.read",
@@ -246,9 +248,50 @@ def test_a_failure_after_the_lock_commit_keeps_the_migrated_manifest(tmp_path, m
         _write_subdir_migrations([_MIGRATION], backup)
         migrated = (tmp_path / "apm.yml").read_text(encoding="utf-8")
         committed[_MIGRATION.new_key] = object()  # the lockfile phase wrote the new key
+        (tmp_path / "apm.lock.yaml").write_text("after\n", encoding="utf-8")
         raise SystemExit(1)  # a post-lock step fails
     assert (tmp_path / "apm.yml").read_text(encoding="utf-8") == migrated
     assert "packages/tool" in migrated
+
+
+def test_a_new_key_already_locked_beside_the_root_does_not_disarm_the_restore(
+    tmp_path, monkeypatch
+):
+    """#5676 review: a migrated key locked BEFORE this update proves no commit; a failure
+    before the lock write restores apm.yml byte for byte."""
+    from apm_cli.commands.update import _manifest_restored_on_failure, _write_subdir_migrations
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "apm.yml").write_text(_ROOT_MANIFEST, encoding="utf-8")
+    (tmp_path / "apm.lock.yaml").write_text("unchanged\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "apm_cli.deps.lockfile.LockFile.read",
+        classmethod(lambda cls, path: SimpleNamespace(dependencies={_MIGRATION.new_key: 1})),
+    )
+    backup: list = []
+    with pytest.raises(SystemExit), _manifest_restored_on_failure(backup):
+        _write_subdir_migrations([_MIGRATION], backup)
+        raise SystemExit(1)  # resolve fails; the lock is never written
+    assert (tmp_path / "apm.yml").read_text(encoding="utf-8") == _ROOT_MANIFEST
+
+
+def test_a_crlf_manifest_keeps_its_bytes_through_the_migration_and_its_restore(
+    tmp_path, monkeypatch
+):
+    """#5676 review: no newline translation; the migrated line uses CRLF too, and a
+    failed update restores the original CRLF bytes exactly."""
+    from apm_cli.commands.update import _manifest_restored_on_failure, _write_subdir_migrations
+
+    monkeypatch.chdir(tmp_path)
+    original = _ROOT_MANIFEST.replace("\n", "\r\n").encode("utf-8")
+    (tmp_path / "apm.yml").write_bytes(original)
+    backup: list = []
+    with pytest.raises(SystemExit), _manifest_restored_on_failure(backup):
+        _write_subdir_migrations([_MIGRATION], backup)
+        migrated = (tmp_path / "apm.yml").read_bytes()
+        raise SystemExit(1)
+    assert migrated == original + b'      path: "packages/tool"\r\n'
+    assert (tmp_path / "apm.yml").read_bytes() == original
 
 
 def test_a_linked_manifest_stays_a_link_through_the_migration_and_its_restore(
@@ -424,3 +467,19 @@ def test_a_refused_rewrite_writes_nothing(tmp_path, monkeypatch):
 def test_the_writer_refuses_unless_the_entry_matches_exactly_once(text):
     with pytest.raises(SubdirMigrationError, match=r"exactly one apm\.yml entry"):
         rewrite_manifest_text(text, [_MIGRATION])
+
+
+def test_a_subdir_on_another_port_is_another_server_and_keeps_the_root():
+    """#5676 review: a non-default port is a different server; never migrate across it."""
+    warnings: list[str] = []
+    current = DependencyReference.parse_from_dict(
+        {"git": "https://git.example.invalid:9443/acme/market", "path": "packages/tool"}
+    )
+    planned = plan_subdir_migrations(
+        SimpleNamespace(dependencies={"row": _row(port=8443)}),
+        [DependencyReference.parse(f"https://{_KEY}")],
+        warn=warnings.append,
+        catalog_reference=lambda plugin, mk, lock: current,
+    )
+    assert planned == ()
+    assert len(warnings) == 1 and "stays the locked root of tool@mk" in warnings[0], warnings
