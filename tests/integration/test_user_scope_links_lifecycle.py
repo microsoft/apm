@@ -1392,3 +1392,67 @@ def test_user_uninstall_never_adopts_a_foreign_linked_dropped_target_config(
     assert "Kept .claude/settings.json" not in text, text
     assert link.is_symlink() and os.readlink(link) == pointer
     assert real.read_bytes() == kept
+
+
+def _linked_skills_world(tmp_path: Path, apm_binary_path: Path) -> tuple[ReplayWorld, Path, Path]:
+    """install -g a skill through ~/.claude/skills -> ~/dotfiles/skills, a link the user owns."""
+    world, package = _user_world(tmp_path, apm_binary_path, "claude")
+    write(
+        package / ".apm" / "skills" / "s" / "SKILL.md", "---\nname: s\ndescription: s\n---\nbody\n"
+    )
+    home = world.isolated.home
+    dotfiles = home / "dotfiles" / "skills"
+    dotfiles.mkdir(parents=True)
+    (home / ".claude").mkdir()
+    os.symlink(dotfiles, home / ".claude" / "skills", target_is_directory=True)
+    world.apm("install", "-g", cwd=home)
+    assert (dotfiles / "s" / "SKILL.md").is_file()
+    return world, package, dotfiles
+
+
+def test_user_scope_removes_through_a_user_owned_link_below_a_root(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R-5720-preflight: uninstall -g is symmetric with install -g through a
+    user-owned link below a harness root: the skill goes from the link's target, the link
+    stays, nothing is refused, and the next install is clean (I2)."""
+    world, package, dotfiles = _linked_skills_world(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    link = home / ".claude" / "skills"
+    pointer = os.readlink(link)
+    result = world.apm("uninstall", "-g", str(package), cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
+    assert not (dotfiles / "s").exists(), text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert "Refusing" not in text and "Skipped removing" not in text, text
+    again = world.apm("install", "-g", cwd=home, expect=None)
+    assert again.returncode == 0, " ".join((again.stdout + again.stderr).split())
+
+
+def test_user_scope_refuses_a_foreign_link_below_a_root_before_any_change(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R-5720-preflight: a link below a harness root another user owns is refused in the
+    preflight: rc 1, the link named once, and apm.yml, the -g lock and the link's target
+    byte-identical (no refusal after a change)."""
+    world, package, dotfiles = _linked_skills_world(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    link = home / ".claude" / "skills"
+    _foreign(world, dotfiles)
+    state = {
+        name: (world.isolated.config_root / name).read_bytes()
+        for name in ("apm.yml", "apm.lock.yaml")
+    }
+    owned = _tree(dotfiles)
+
+    result = world.apm("uninstall", "-g", str(package), cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert text.count(".claude/skills ->") == 1, text
+    assert _tree(dotfiles) == owned, text
+    assert link.is_symlink()
+    for name, data in state.items():
+        assert (world.isolated.config_root / name).read_bytes() == data, name
