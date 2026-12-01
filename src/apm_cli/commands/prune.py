@@ -83,11 +83,16 @@ def _orphan_decision(
     )
 
 
-def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger) -> bool:
+def pruned_hooks_preflight_refused(
+    apm_package, project_root: Path, logger, pruned_keys: frozenset[str] = frozenset()
+) -> bool:
     """Refuse before any change when a merged hook config prune would rewrite is linked (#5587).
 
     Prune's hook reconciliation runs after the lock commit, so a link it must
-    refuse would leave a partial prune; the refusal comes first instead.
+    refuse would leave a partial prune; the refusal comes first instead. A
+    config holding *pruned_keys*' entries that cannot be read (a directory,
+    FIFO, malformed JSON, no permission) refuses too, through uninstall's
+    owner (R171a, #5663): its scripts would go while its entries stayed.
     """
     from ..integration.hook_ownership import refused_hook_config_links
     from ..integration.hook_shared_scope import refuse_unreadable_shared_lockfile
@@ -116,7 +121,29 @@ def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger) -> b
             "Prune stopped: project scope never writes through a linked hook config. "
             "Replace the link with a regular file or remove it, then retry; nothing was changed."
         )
-    return bool(refused)
+        return True
+    if pruned_keys:
+        _refuse_unreadable_pruned_hooks(project_root, targets, pruned_keys, logger)
+    return False
+
+
+def _refuse_unreadable_pruned_hooks(project_root: Path, targets, pruned_keys, logger) -> None:
+    """Exit 1, naming each config once, when one holding pruned entries cannot be read."""
+    from ..core.remediation import PRUNE_HOOK_CONFIG_REFUSED
+    from ..integration.hook_ownership import lock_hook_markers, refused_uninstall_hook_configs
+    from .uninstall.recorded_targets import stop_refused_uninstall
+
+    lockfile = LockFile.read(get_lockfile_path(project_root))
+    unreadable = refused_uninstall_hook_configs(
+        project_root, targets, lock_hook_markers(lockfile, pruned_keys)
+    )
+    if unreadable:
+        stop_refused_uninstall(
+            logger,
+            [f"Preserved managed hook path: {shown}" for shown in unreadable],
+            PRUNE_HOOK_CONFIG_REFUSED.sentence(),
+            command="Prune",
+        )
 
 
 def _refuse_lock_graph(lockfile: LockFile | None, removed: set[str], logger, note: str) -> None:
@@ -247,7 +274,8 @@ def prune(ctx, dry_run):
 
         early = _decide_before_any_change(apm_package, apm_modules_dir, logger)
         # Before the first change, including the bundle-hook re-check below (#5587).
-        if not dry_run and pruned_hooks_preflight_refused(apm_package, Path.cwd(), logger):
+        pruned = frozenset(early[1].removed_keys) | frozenset(early[1].stale_keys)
+        if not dry_run and pruned_hooks_preflight_refused(apm_package, Path.cwd(), logger, pruned):
             sys.exit(1)
 
         # Runs before the lockfile is read: retiring a revoked bundle's hooks

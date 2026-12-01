@@ -92,19 +92,27 @@ class _SurvivingRows:
 
 
 def stop_refused_uninstall(
-    logger: Any, lines: list[str], remedy: str, *, cleanup: str = "managed hook"
+    logger: Any,
+    lines: list[str],
+    remedy: str,
+    *,
+    cleanup: str = "managed hook",
+    command: str = "Uninstall",
 ) -> None:
-    """Name each refusal, say nothing changed, give the remedy, exit 1 (R42, R94b, #5625)."""
+    """Name each refusal, say nothing changed, give the remedy, exit 1 (R42, R94b, #5625).
+
+    *command* is ``Prune`` when prune refuses through the same owner (R171a).
+    """
     import sys
 
     for line in lines:
         logger.warning(line)
     logger.warning(
-        f"Uninstall stopped: {cleanup} cleanup is incomplete; apm.yml, apm.lock.yaml "
+        f"{command} stopped: {cleanup} cleanup is incomplete; apm.yml, apm.lock.yaml "
         "and deployed files were not changed."
     )
     logger.progress(remedy)
-    logger.error("Uninstall refused before any change.")
+    logger.error(f"{command} refused before any change.")
     sys.exit(1)
 
 

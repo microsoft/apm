@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -36,6 +37,7 @@ pytestmark = [
 ]
 
 _INSTALL = ("install", "--parallel-downloads", "0")
+_POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="needs a FIFO or file modes")
 _USER_ENTRY = {"matcher": "Edit", "hooks": [{"type": "command", "command": "echo user"}]}
 
 
@@ -62,6 +64,20 @@ def _tree(root: Path) -> dict[str, bytes]:
         for path in sorted(root.rglob("*"))
         if path.is_symlink() or path.is_file()
     }
+
+
+def _tree_without(root: Path, rel: str) -> dict[str, bytes]:
+    """:func:`_tree` minus the unreadable config itself (a FIFO or a 0-mode file)."""
+    tree: dict[str, bytes] = {}
+    for path in sorted(root.rglob("*")):
+        shown = path.relative_to(root).as_posix()
+        if shown == rel or shown.startswith(f"{rel}/"):
+            continue
+        if path.is_symlink():
+            tree[shown] = b"link:" + os.readlink(path).encode()
+        elif path.is_file():
+            tree[shown] = path.read_bytes()
+    return tree
 
 
 def _state(consumer: Path) -> dict[str, bytes]:
@@ -324,8 +340,171 @@ def test_a_non_object_hook_file_is_refused_by_name(
         assert _tree(consumer.root) == tree, _describe(result)
 
 
-def test_a_schema_invalid_manifest_is_refused_before_any_change(
+_PRUNE_CELLS = [  # pairwise: every target and every unreadable shape once (R171a)
+    ("claude", "malformed"),
+    ("cursor", "directory"),
+    pytest.param("gemini", "fifo", marks=_POSIX_ONLY),
+    pytest.param("antigravity", "unreadable", marks=_POSIX_ONLY),
+]
+
+
+def _make_unreadable(config: Path, shape: str) -> None:
+    if shape == "malformed":
+        config.write_text('{"hooks": {', encoding="utf-8")
+    elif shape == "directory":
+        config.unlink()
+        config.mkdir()
+    elif shape == "fifo":
+        config.unlink()
+        os.mkfifo(config)
+    else:
+        config.chmod(0)
+
+
+def _repair(config: Path, shape: str, deployed: bytes) -> None:
+    if shape == "directory":
+        config.rmdir()
+    elif shape == "fifo":
+        config.unlink()
+    else:
+        config.chmod(0o644)
+    config.write_bytes(deployed)
+
+
+@pytest.mark.parametrize(("target", "shape"), _PRUNE_CELLS)
+def test_prune_refuses_an_unreadable_hook_config_before_any_change(
+    tmp_path: Path, apm_binary_path: Path, target: str, shape: str
+) -> None:
+    """R171a (#5663 amendment): prune runs uninstall's hook preflight before any change.
+
+    It used to delete the orphan's hook scripts, leave the unreadable config's
+    entries pointing at them, and never retire those entries after a repair.
+    Now: exit 1, the config named once with a remedy, the tree byte-identical;
+    after the repair prune completes and no hook entry points at a missing script.
+    """
+    import yaml
+
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+
+    isolated = IsolatedApmEnvironment.create(tmp_path / "prune", base_env=dict(os.environ))
+    environment = isolated.subprocess_env()
+    sources = LocalPackageFactory(isolated.package_root)
+    package = sources.create("hooked", targets=(target,))
+    sources.add_hook(
+        package,
+        "gate",
+        {
+            "hooks": {
+                "PreToolUse": [
+                    {
+                        "matcher": "Bash",
+                        "hooks": [{"type": "command", "command": "bash ./scripts/gate.sh"}],
+                    }
+                ]
+            }
+        },
+    )
+    script_source = package.root / ".apm" / "hooks" / "scripts" / "gate.sh"
+    script_source.parent.mkdir(parents=True, exist_ok=True)
+    script_source.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    consumer = LocalPackageFactory(isolated.work_root).create(
+        "consumer", dependencies=({"path": str(package.root)},), targets=(target,)
+    )
+    (consumer.root / KNOWN_TARGETS[target].root_dir).mkdir(parents=True, exist_ok=True)
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    installed = runner.run(_INSTALL, scenario_id="install", cwd=consumer.root, env=environment)
+    assert installed.returncode == 0, _describe(installed)
+    rel = f"{KNOWN_TARGETS[target].root_dir}/{_MERGE_HOOK_TARGETS[target].config_filename}"
+    config = consumer.root / rel
+    deployed = config.read_bytes()
+    assert b"gate.sh" in deployed, deployed
+    scripts = sorted(path for path in consumer.root.rglob("gate.sh") if path.is_file())
+    assert scripts, "the hook script was not deployed"
+
+    manifest = consumer.root / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["apm"] = []  # the package is now an orphan
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    _make_unreadable(config, shape)
+    try:
+        tree = _tree_without(consumer.root, rel)
+        for attempt in ("prune", "prune-again"):  # a blind retry changes nothing either
+            refused = runner.run(
+                ("prune",), scenario_id=attempt, cwd=consumer.root, env=environment
+            )
+            text = " ".join((refused.stdout + refused.stderr).split())
+            assert refused.returncode == 1, _describe(refused)
+            assert "Traceback" not in text and text.count(rel) == 1, text
+            assert f"Preserved managed hook path: {rel}" in text, text
+            assert "Repair the hook config, or replace a linked one with a regular file" in text
+            assert "then run 'apm prune'" in text and "Prune refused before any change." in text
+            assert _tree_without(consumer.root, rel) == tree, _describe(refused)
+    finally:
+        _repair(config, shape, deployed)
+
+    pruned = runner.run(("prune",), scenario_id="retry", cwd=consumer.root, env=environment)
+    assert pruned.returncode == 0, _describe(pruned)
+    left = config.read_text(encoding="utf-8") if config.exists() else ""
+    assert "gate.sh" not in left, left  # no entry points at a missing script
+    assert not any(path.exists() for path in scripts), scripts
+
+
+def test_a_no_op_prune_ignores_an_unreadable_hook_config_it_would_not_change(
     tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R171a scope: prune judges only configs holding the packages it removes."""
+    runner, environment, consumer, _package = _hooked_consumer(tmp_path, apm_binary_path)
+    config = consumer.root / ".claude" / "settings.json"
+    config.write_text('{"hooks": {', encoding="utf-8")
+    tree = _tree(consumer.root)
+
+    result = runner.run(("prune",), scenario_id="prune", cwd=consumer.root, env=environment)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, _describe(result)
+    assert "Preserved managed hook path" not in text and "refused" not in text, text
+    assert _tree(consumer.root) == tree, _describe(result)
+
+
+def test_without_a_lock_a_manifest_missing_its_version_still_uninstalls(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R132r boundary: with nothing locked, v0.39.2 removed the package and exited 0."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "nolock", base_env=dict(os.environ))
+    environment = isolated.subprocess_env()
+    manifest = isolated.work_root / "consumer" / "apm.yml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(
+        "# project comment\nname: consumer\ndependencies:\n  apm:\n"
+        "    - acme/gone # removed\n    - acme/kept # kept comment\n",
+        encoding="utf-8",
+    )
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+
+    result = runner.run(
+        ("uninstall", "acme/gone"), scenario_id="uninstall", cwd=manifest.parent, env=environment
+    )
+
+    text = manifest.read_text(encoding="utf-8")
+    assert result.returncode == 0, _describe(result)
+    assert "acme/gone" not in text and "# kept comment" in text and "# project comment" in text
+    assert not (manifest.parent / "apm.lock.yaml").exists()
+
+
+_INVALID = {  # valid YAML the schema rejects, and the reason uninstall prints
+    "includes": (lambda text: text + "includes: 42\n", "'includes' must be 'auto'"),
+    "no-version": (
+        lambda text: "".join(
+            line for line in text.splitlines(True) if not line.startswith("version:")
+        ),
+        "Missing required field 'version'",
+    ),
+}
+
+
+@pytest.mark.parametrize("invalid", sorted(_INVALID))
+def test_a_schema_invalid_manifest_is_refused_before_any_change(
+    tmp_path: Path, apm_binary_path: Path, invalid: str
 ) -> None:
     """AUD (#5604): a YAML-valid apm.yml the schema rejects fails closed before any write.
 
@@ -337,7 +516,9 @@ def test_a_schema_invalid_manifest_is_refused_before_any_change(
     runner, environment, consumer, package = _hooked_consumer(tmp_path, apm_binary_path)
     manifest = consumer.root / "apm.yml"
     valid = manifest.read_bytes()
-    manifest.write_bytes(valid + b"includes: 42\n")  # valid YAML, invalid schema
+    mutate, reason = _INVALID[invalid]
+    manifest.write_text(mutate(valid.decode("utf-8")), encoding="utf-8")
+    assert manifest.read_bytes() != valid
     tree = _tree(consumer.root)
 
     preview = runner.run(
@@ -361,7 +542,7 @@ def test_a_schema_invalid_manifest_is_refused_before_any_change(
         text = " ".join((refused.stdout + refused.stderr).split())
         assert refused.returncode == 1, _describe(refused)
         assert "Traceback" not in text and text.count("apm.yml is not valid:") == 1, text
-        assert "'includes' must be 'auto' or a list of strings" in text, text
+        assert reason in text, text
         assert "Fix apm.yml, then run" in text and "Uninstall refused before any change." in text
         assert _tree(consumer.root) == tree, _describe(refused)
 
