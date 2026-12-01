@@ -4670,6 +4670,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Registry requests bypass the origin-bounded redirect owner.",
     ),
     MutationCase(
+        guard_id="transport-platform-private-not-found-owner",
+        rule_id="transport-platform-private-not-found-owner",
+        path="src/apm_cli/core/host_providers.py",
+        old="        allow_credential_helper=False,\n        masks_private_as_not_found=False,\n",
+        new="        allow_credential_helper=False,\n",
+        intent="An Azure DevOps 404 reads as a masked private repository and unlocks a fill.",
+    ),
+    MutationCase(
         guard_id="transport-platform-proxy-http-token",
         rule_id="transport-platform-proxy-http-token",
         path="src/apm_cli/deps/registry_proxy.py",

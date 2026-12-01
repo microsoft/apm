@@ -722,7 +722,7 @@ class AuthResolver:
         return classify_auth_outcome(
             host_kind="github",
             error=exc,
-            public_github_anonymous=True,
+            anonymous_leg=True,
         ).is_auth_failure
 
     # -- fallback strategy --------------------------------------------------
@@ -881,7 +881,7 @@ class AuthResolver:
                 host_info=host_info,
                 error=exc,
                 credential_presented=bool(token),
-                public_github_anonymous=lazy_public_github and not token,
+                anonymous_leg=attempt_unauthenticated and not token,
             )
             if token and not isinstance(exc, AuthAttemptFailed):
                 return outcome.kind is not AuthOutcomeKind.THROTTLED
