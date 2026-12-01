@@ -183,21 +183,22 @@ def listing_throttle_error(probe: ListingProbe, host: str) -> GitHubThrottleErro
     return GitHubThrottleError(GitHubThrottle(403, f"listing-probe-{probe.value}"), host)
 
 
-def non_auth_failure_advice(error: object, host: str) -> str:
+def non_auth_failure_advice(error: object, host: str, *, subject: str = "") -> str:
     """The next step for a public GitHub failure that is not an auth challenge.
 
-    A throttle is named as one, with the opt-in that authenticates GitHub
-    requests up front: APM never sends a credential on a rate limit (D1,
-    #5643). Anything else is a connectivity problem.
+    A throttle is named as one, first, with the opt-in that authenticates
+    GitHub requests up front: APM never sends a credential on a rate limit
+    (D1, #5643). *subject* (``" while ..."``) names what the request was for.
+    Anything else is a connectivity problem.
     """
     if is_rate_limited(error):
         unconfirmed = _unconfirmed_listing_refusal(error)
         cause = (
-            f"GitHub refused the anonymous request to {host} (HTTP 403) without an auth "
-            "challenge, so APM sent no credential"
+            f"GitHub refused the anonymous request to {host}{subject} (HTTP 403) without "
+            "an auth challenge, so APM sent no credential"
             if unconfirmed
-            else f"GitHub rate-limited the anonymous request to {host}, and APM sends no "
-            "credential on a rate limit"
+            else f"GitHub rate-limited the anonymous request to {host}{subject} (HTTP 403 "
+            "rate limit), and APM sends no credential on a rate limit"
         )
         return (
             f"{cause}. Set APM_GITHUB_AUTH_FIRST=1 to authenticate GitHub requests up "
