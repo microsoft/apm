@@ -263,23 +263,33 @@ def test_uninstall_of_a_merged_hook_package_completes_and_restores_the_config(
         assert stream.isascii(), _describe(removed)
 
 
-def _hooked_consumer(tmp_path: Path, apm_binary_path: Path, target: str = "claude"):
-    """A consumer with one hooked package installed for *target*: (runner, env, consumer, package)."""
+def _hooked_consumer(
+    tmp_path: Path, apm_binary_path: Path, target: str = "claude", *, scripted: bool = False
+):
+    """A consumer with one hooked package installed for *target*: (runner, env, consumer, package).
+
+    *scripted*: the hook runs a bundled script, so a retire must keep its claim (R94d/R134).
+    """
     isolated = IsolatedApmEnvironment.create(tmp_path / "shape", base_env=dict(os.environ))
     environment = isolated.subprocess_env()
     sources = LocalPackageFactory(isolated.package_root)
     package = sources.create("hooked", targets=(target,))
+    command = "bash ./scripts/gate.sh" if scripted else "echo pkg"
     sources.add_hook(
         package,
         "gate",
         {
             "hooks": {
                 "PreToolUse": [
-                    {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo pkg"}]}
+                    {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
                 ]
             }
         },
     )
+    if scripted:
+        script = package.root / ".apm" / "hooks" / "scripts" / "gate.sh"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     consumer = LocalPackageFactory(isolated.work_root).create(
         "consumer", dependencies=({"path": str(package.root)},), targets=(target,)
     )
@@ -777,8 +787,11 @@ def test_a_malformed_hook_config_shape_is_one_named_decision(
     project-relative spelling, never 'resync', the config byte-identical: uninstall
     refuses before any change (rc 1); an install that drops the package keeps the entry
     and names it (housekeeping, rc 0)."""
-    runner, environment, consumer, package = _hooked_consumer(tmp_path, apm_binary_path)
+    runner, environment, consumer, package = _hooked_consumer(
+        tmp_path, apm_binary_path, scripted=op == "retire"
+    )
     config = consumer.root / ".claude" / "settings.json"
+    sidecar = config.with_name("apm-hooks.json")
     _break_shape(config, shape)
     if op == "retire":
         manifest = consumer.root / "apm.yml"
@@ -786,6 +799,12 @@ def test_a_malformed_hook_config_shape_is_one_named_decision(
         data["dependencies"] = {"apm": []}
         dump_yaml(data, manifest)
     before, tree = config.read_bytes(), _tree(consumer.root)
+    scripts = {
+        path.relative_to(consumer.root).as_posix(): path.read_bytes()
+        for path in (consumer.root / ".claude" / "hooks").rglob("*")
+        if path.is_file()
+    }
+    sidecar_bytes = sidecar.read_bytes() if sidecar.exists() else None
 
     argv = ("uninstall", str(package.root)) if op == "uninstall" else _INSTALL
     result = runner.run(argv, scenario_id=op, cwd=consumer.root, env=environment)
@@ -798,6 +817,20 @@ def test_a_malformed_hook_config_shape_is_one_named_decision(
     assert config.read_bytes() == before
     if op == "uninstall":
         assert _tree(consumer.root) == tree, _describe(result)
+        return
+    # S19 (QL A11): the kept entry keeps what it runs and its claim (R94d/R134), then I2.
+    assert scripts, "the scripted hook deployed no script"
+    lock_text = (consumer.root / "apm.lock.yaml").read_text(encoding="utf-8")
+    for rel, data in scripts.items():
+        assert (consumer.root / rel).read_bytes() == data, rel
+        assert rel in lock_text, f"{rel} is no longer claimed in apm.lock.yaml"
+    assert (sidecar.read_bytes() if sidecar.exists() else None) == sidecar_bytes
+    settled = _tree(consumer.root)
+    again = runner.run(_INSTALL, scenario_id="retire-again", cwd=consumer.root, env=environment)
+    flat = " ".join((again.stdout + again.stderr).split())
+    assert again.returncode == 0, _describe(again)
+    assert flat.count(_shape_refusal(".claude/settings.json", shape)) == 1, flat
+    assert _tree(consumer.root) == settled, _describe(again)
 
 
 def test_user_uninstall_names_a_non_object_hooks_container(
