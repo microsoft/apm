@@ -83,3 +83,34 @@ def shared_handle(
         if handle is None:
             handle = handles[key] = CredentialHandle(resolve)
         return handle
+
+
+def detect_token_type(token: str) -> str:
+    """Classify a token string by its prefix.
+
+    Note: EMU (Enterprise Managed Users) tokens use standard PAT
+    prefixes (``ghp_`` or ``github_pat_``).  There is no prefix that
+    identifies a token as EMU-scoped -- that's a property of the
+    account, not the token format.
+
+    Prefix reference (docs.github.com):
+    - ``github_pat_`` -> fine-grained PAT
+    - ``ghp_``        -> classic PAT
+    - ``ghu_``        -> OAuth user-to-server (e.g. ``gh auth login``)
+    - ``gho_``        -> OAuth app token
+    - ``ghs_``        -> GitHub App installation (server-to-server)
+    - ``ghr_``        -> GitHub App refresh token
+    """
+    if token.startswith("github_pat_"):
+        return "fine-grained"
+    if token.startswith("ghp_"):
+        return "classic"
+    if token.startswith("ghu_"):
+        return "oauth"
+    if token.startswith("gho_"):
+        return "oauth"
+    if token.startswith("ghs_"):
+        return "github-app"
+    if token.startswith("ghr_"):
+        return "github-app"
+    return "unknown"
