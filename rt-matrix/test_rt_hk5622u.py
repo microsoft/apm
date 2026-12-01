@@ -75,5 +75,9 @@ def test_HK22U_user_ownable_never_deleted(tmp_path, target, action, kind):
     assert not r.hang, f"hang on a {kind} user lock\n" + r.tail()
     assert "Traceback" not in r.text, r.tail()
     assert not bad, f"{target}: deleted user-ownable paths {bad}\n" + r.tail()
-    if any(p for p in before - set(gone) if any(p.startswith(u) for u in uroots)):
+    hint = [ln for ln in r.text.splitlines() if "apm install -g" in ln]
+    if r.rc == 1:  # class-1 refusal: nothing changed, the hint once
+        assert not gone, f"a refusal changed state: {gone[:4]}\n" + r.tail()
+        assert len(hint) == 1, f"refusal must carry 'apm install -g' exactly once, got {len(hint)}\n" + r.tail()
+    elif any(p for p in before - set(gone) if any(p.startswith(u) for u in uroots)):
         assert len(gflag) == 1, f"expected one [!] with 'apm install -g', got {len(gflag)}\n" + r.tail()

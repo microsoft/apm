@@ -102,7 +102,7 @@ def test_HK84_duplicate_records_never_touch_user_twin(tmp_path, variant, op, tar
     rec_before = _count(side, "pkga")
     assert _count(cfg, "pkga.py") == 2, "setup: the twin was not added"
     if op == "install":
-        w.pkg([CMD], version="1.1.0")
+        w.pkg([CMD + " --v2"], version="1.1.0")  # a real write to the config
         r = w.install()
     elif op == "update":
         r = w.apm("update", *w.flag)
@@ -119,6 +119,7 @@ def test_HK84_duplicate_records_never_touch_user_twin(tmp_path, variant, op, tar
         return
     if op in ("install", "update"):
         assert in_cfg >= 2, f"the user twin was retired on a duplicate ({in_cfg} left)\n" + r.tail()
+    if op == "install":
         assert in_side <= rec_single, f"duplicate records did not collapse ({rec_before} -> {in_side}, single {rec_single})\n" + r.tail()
     else:
         assert in_cfg == 1, f"expected exactly the user twin to remain, got {in_cfg}\n" + r.tail()

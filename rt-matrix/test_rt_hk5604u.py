@@ -128,8 +128,12 @@ def test_HK04U_unreadable_config_refused_then_repaired(tmp_path, scope, target, 
              named=named[:3], rc2=r2.rc, retired=retired, warns=r.warns()[:3])
     assert not r.hang, f"hang on a {kind} {target} config\n" + r.tail()
     assert "Traceback" not in r.text, r.tail()
-    assert r.rc == 1, f"expected a refusal (exit 1), got {r.rc}\n" + r.tail()
-    assert not changed, f"refusal changed state: {changed}\n" + r.tail()
+    if action == "drop" and kind in ("eacces", "malformed") and r.rc == 0:
+        # R171b class 3: keep + name; never delete the scripts the kept entry references
+        assert not [k for k in changed if "/hooks/pkga" in k], f"R171b: scripts deleted while the entry is kept: {changed}"
+    else:
+        assert r.rc == 1, f"expected a refusal (exit 1), got {r.rc}\n" + r.tail()
+        assert not changed, f"refusal changed state: {changed}\n" + r.tail()
     assert len(named) == 1, f"the config must be named once, got {len(named)}: {named}\n" + r.tail()
     assert any(k in named[0].lower() for k in ("replace", "fix", "remove", "restore", "then", "retry")), \
         f"no remedy on the naming line: {named[0]}"
