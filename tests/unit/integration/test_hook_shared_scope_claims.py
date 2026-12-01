@@ -9,6 +9,7 @@ stale path (not O(claims)).
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 
 import pytest
@@ -70,6 +71,45 @@ def test_many_packages_read_the_other_lock_once(
             hook_shared_scope.drop_other_scope_files(_MANAGED, shared_home, user_scope=False)
 
     assert len(reads) == 1, reads
+
+
+def _shared_config_paths() -> dict[str, set[str]]:
+    """Per merged-hook target both scopes deploy to at HOME, a deep claimed and a deep free path."""
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    deep = "/".join(f"d{depth}" for depth in range(8))
+    paths = {}
+    for name in sorted(_MERGE_HOOK_TARGETS):
+        user = KNOWN_TARGETS[name].for_scope(user_scope=True)
+        if user is not None and user.root_dir == KNOWN_TARGETS[name].root_dir:
+            root = str(user.root_dir).rstrip("/")
+            paths[name] = {f"{root}/hooks/p/{deep}/run.sh"}
+    paths["claude"].add(f".claude/skills/shared/{deep}/SKILL.md")  # below a dir claim
+    return paths
+
+
+@pytest.mark.parametrize("memo", [True, False], ids=["one-command", "no-memo-control"])
+def test_n_shared_configs_with_deep_paths_read_the_other_lock_once(
+    shared_home: Path, monkeypatch: pytest.MonkeyPatch, memo: bool
+) -> None:
+    """QL (cleanup.py:1591 perf): one command cleaning N >= 3 shared hook configs, each
+    path 10+ levels deep, reads the other scope's lockfile ONCE (the I/O seam count, not
+    timing) and still keeps the deep path below the directory claim. Control: the same
+    calls with no command memo read it N times, so the count is the memo's doing."""
+    configs = _shared_config_paths()
+    assert len(configs) >= 3, configs
+    reads = _counting_reads(monkeypatch)
+    scope = invocation_scope() if memo else contextlib.nullcontext()
+    with scope:
+        left = [
+            hook_shared_scope.drop_other_scope_files(paths, shared_home, user_scope=False)
+            for paths in configs.values()
+        ]
+
+    assert len(reads) == (1 if memo else len(configs)), reads
+    kept = {p for paths in configs.values() for p in paths} - set().union(*left)
+    assert kept == {p for p in configs["claude"] if p.startswith(".claude/skills/shared/")}
 
 
 def test_a_retiring_directory_holding_a_claimed_file_is_kept(shared_home: Path) -> None:

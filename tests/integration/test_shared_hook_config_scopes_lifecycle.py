@@ -805,3 +805,40 @@ def test_a_fifo_as_the_other_scopes_lockfile_refuses_without_blocking(
     assert stat.S_ISFIFO(os.lstat(other_lock).st_mode)
     assert output.count(str(other_lock)) == 1, output
     assert "nothing was changed" in output and "aside" in output, output
+
+
+def _home_bytes(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
+
+
+def test_apm_lock_never_refuses_on_an_unreadable_shared_scope_lock(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5622 review (#5654 rule): `apm lock` never rewrites a shared hook config, so an
+    unreadable user lock does not stop it: rc 0, only the project lockfile changes, no
+    refusal. `apm install` on the same world still refuses (the negative)."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.install("project-first")
+    user_lock = shared.user_dir / "apm.lock.yaml"
+    user_lock.write_text("lockfile_version: [unterminated\n", encoding="utf-8")
+    project_lock = shared.home / "apm.lock.yaml"
+    project_lock.unlink()
+    before = _home_bytes(shared.home)
+
+    locked = shared.world.apm("lock", cwd=shared.home, expect=None)
+
+    output = " ".join((locked.stdout + locked.stderr).split())
+    after = _home_bytes(shared.home)
+    changed = {p for p in before.keys() | after.keys() if before.get(p) != after.get(p)}
+    assert locked.returncode == 0, output
+    assert "Stopped:" not in output and "another install scope shares" not in output, output
+    assert changed == {"apm.lock.yaml"}, sorted(changed)
+
+    installed = shared.world.apm("install", cwd=shared.home, expect=None)
+
+    assert installed.returncode == 1, installed.stdout + installed.stderr
+    assert _home_bytes(shared.home) == after, "a refused install changed state"
