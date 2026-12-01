@@ -2539,3 +2539,81 @@ def test_upgrade_never_retires_a_user_edited_copy_of_a_home_root_local_hook(
     assert edited in shared.entries(marker), "a user-edited entry was retired"
     assert sum("--strict" in json.dumps(e) for e in shared.entries(marker)) == 1
     assert script.is_file(), "the script a kept entry runs was deleted"
+
+
+def _rows_naming(lock_path: Path, needle: str) -> list[str]:
+    """The lockfile's lines naming *needle*; none when the lockfile is gone."""
+    if not lock_path.exists():
+        return []
+    return [line for line in lock_path.read_text(encoding="utf-8").splitlines() if needle in line]
+
+
+@pytest.mark.parametrize("retiring", ["project", "user"])
+@pytest.mark.parametrize("target", ["claude", "cursor"])
+def test_a_kept_shared_entry_hands_its_script_over_on_full_uninstall(
+    tmp_path: Path, apm_binary_path: Path, target: str, retiring: str
+) -> None:
+    """R143a hand-over (QL R-143a-claim, revised): both scopes deploy into one shared config
+    and the retiring scope's entry was edited. A full uninstall keeps that entry and names it
+    once (rc 0); the script it runs stays byte-identical but is handed to the user, so the
+    retiring lock records none of the package's rows. The next install of that scope leaves
+    the entry and the script alone (I2)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home, user_dir = world.isolated.home, world.isolated.config_root
+    user = retiring == "user"
+    mine, theirs = (user_dir, home) if user else (home, user_dir)
+    packages = {}
+    for directory, name, package in ((mine, "mine", "alpha"), (theirs, "theirs", "beta")):
+        packages[package] = world.isolated.package_root / package
+        _hook_package(packages[package], package)
+        dump_yaml(
+            {
+                "name": name,
+                "version": "1.0.0",
+                "targets": [target],
+                "dependencies": {"apm": [str(packages[package])]},
+                "executables": {"allow": {str(packages[package]): {"hooks": True}}},
+            },
+            directory / "apm.yml",
+        )
+    config = home / KNOWN_TARGETS[target].root_dir / _MERGE_HOOK_TARGETS[target].config_filename
+    config.parent.mkdir(parents=True, exist_ok=True)
+    flag = ("-g",) if user else ()
+    world.apm("install", cwd=home)
+    world.apm("install", "-g", cwd=home)
+    assert _runs(config, "alpha.sh") and _runs(config, "beta.sh")
+    lock = mine / "apm.lock.yaml"
+    scripts = [
+        line.strip().lstrip("- ").strip("'\"")
+        for line in _rows_naming(lock, "alpha.sh")
+        if line.strip().startswith("- ")
+    ]
+    assert scripts, _rows_naming(lock, "alpha.sh")
+    script_bytes = {rel: (home / rel).read_bytes() for rel in scripts}
+    doc = json.loads(config.read_text(encoding="utf-8"))
+    for entries in doc["hooks"].values():
+        for entry in entries:
+            for hook in entry.get("hooks", [entry]):
+                if "alpha.sh" in hook.get("command", ""):
+                    hook["command"] += " --mine"  # a user tuning the hook keeps its script
+    config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+    result = world.apm("uninstall", *flag, str(packages["alpha"]), cwd=home, expect=None)
+
+    flat = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, flat
+    shown = f"{KNOWN_TARGETS[target].root_dir}/{_MERGE_HOOK_TARGETS[target].config_filename}"
+    segments = re.split(r"(?=\[[!ix+*>]\])", flat)
+    named = [s for s in segments if s.startswith("[!]") and shown in s]
+    assert len(named) == 1, flat
+    assert "Cannot remove" not in flat and "Uninstall stopped" not in flat, flat
+    assert json.loads(config.read_text(encoding="utf-8")) == doc, "the edited entry changed"
+    assert {rel: (home / rel).read_bytes() for rel in scripts} == script_bytes
+    assert _rows_naming(lock, "alpha") == [], "the retiring lock still names the package"
+
+    settled = config.read_bytes()
+    again = world.apm("install", *flag, cwd=home, expect=None)
+
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert config.read_bytes() == settled, "the next install touched the handed-over entry"
+    assert {rel: (home / rel).read_bytes() for rel in scripts} == script_bytes
