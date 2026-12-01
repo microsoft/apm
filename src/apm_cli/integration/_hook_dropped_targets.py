@@ -146,6 +146,7 @@ def retire_removed_on_dropped_targets(
     *,
     user_scope: bool,
     markers: frozenset[str] | None = None,
+    logger=None,
 ) -> dict:
     """Retire removed dependencies' proven entries on merged targets outside *resolved_targets*.
 
@@ -173,6 +174,8 @@ def retire_removed_on_dropped_targets(
     ]
     for target in dropped if markers else ():
         _retire_proven(result, project_root, target, frozenset(markers))
+    for line in result.get("kept_notices", []) if logger is not None else ():
+        logger.warning(line)  # each unproven entry named once (R161a)
     return result
 
 

@@ -95,12 +95,9 @@ def _retire_on_dropped_targets(hook_stats: dict, apm_package, project_root: Path
     explicit = list(apm_package.canonical_targets) or None
     targets = resolve_targets(project_root, user_scope=False, explicit_target=explicit)
     markers = frozenset(invocation_memo("hook_retiring_markers") or ())
-    hook_stats = retire_removed_on_dropped_targets(
-        hook_stats, project_root, None, targets, user_scope=False, markers=markers
+    return retire_removed_on_dropped_targets(
+        hook_stats, project_root, None, targets, user_scope=False, markers=markers, logger=logger
     )
-    for line in hook_stats.get("kept_notices", []):
-        logger.warning(line)
-    return hook_stats
 
 
 def _kept_hook_files(hook_stats: dict, project_root: Path, hook_errors: int) -> str:
