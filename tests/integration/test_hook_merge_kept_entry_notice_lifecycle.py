@@ -424,4 +424,23 @@ def test_other_scopes_rendering_is_not_adopted(tmp_path: Path, apm_binary_path: 
 
     rendered = cell.config.read_text(encoding="utf-8")
     assert rendered.count("p.sh") == 2, rendered  # the project's own adopted, the -g one kept
+    assert entry in json.loads(rendered)["hooks"]["PreToolUse"], rendered  # unchanged by run 1
     _assert_silent_rerun(cell.apm("install"), cell, rendered)
+
+
+def test_twin_whose_own_script_is_unclaimed_is_not_adopted(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R135: the claim must cover the exact script the twin runs, not a sibling script."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    write(cell.package / ".apm" / "hooks" / "scripts" / "other.sh", "#!/bin/bash\nexit 0\n")
+    cell.apm("install")  # other.sh is now claimed beside p.sh
+    script = ".claude/hooks/p/scripts/p.sh"
+    _drop_claims(cell.world.project / "apm.lock.yaml", script)  # p.sh alone loses its claim
+    (cell.world.project / script).write_text("#!/bin/bash\necho mine\n", encoding="utf-8")
+    cell.sidecar.write_text("{not json", encoding="utf-8")
+
+    _assert_kept_named_once(cell.apm("install"), cell, "is unreadable")
+
+    rendered = cell.config.read_text(encoding="utf-8")
+    assert rendered.count("p.sh") == 2, rendered  # not adopted: its own script is unclaimed

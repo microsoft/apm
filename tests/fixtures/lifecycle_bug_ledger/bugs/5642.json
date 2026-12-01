@@ -23,6 +23,7 @@
     "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_adopted_twin_beside_a_user_entry_names_the_config_once",
     "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_twin_claimed_by_this_runs_deploy_is_adopted_in_run_one",
     "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_exact_twin_without_a_claimed_script_is_not_adopted",
-    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_other_scopes_rendering_is_not_adopted"
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_other_scopes_rendering_is_not_adopted",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_twin_whose_own_script_is_unclaimed_is_not_adopted"
   ]
 }

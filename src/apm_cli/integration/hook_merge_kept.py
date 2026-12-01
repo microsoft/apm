@@ -7,6 +7,7 @@ script claims and the one R133 notice stay there.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from apm_cli.integration import hook_ownership as _ho
@@ -42,11 +43,14 @@ def name_merge_kept_entries(
     if target is None or not isinstance(hooks, dict):
         return
     scripts = f"{hook_scripts_parent(config.target_key, target.root_dir)}{name}/"
-    claimed = scripts in _ho._hook_script_claims(managed_files) or any(
-        rel.startswith(scripts) for rel in portable_relpaths(deployed, project_root)
-    )
+    # Exact script files this package claims: its lock rows, or this run's deployments.
+    claimed = {
+        path
+        for path in (*map(str, managed_files or ()), *portable_relpaths(deployed, project_root))
+        if path.startswith(scripts)
+    }
     if claimed:
-        _adopt_identical_twins(hooks, marker, scripts)
+        _adopt_identical_twins(hooks, marker, claimed)
     if diagnostics is None or not _holds_unmarked(hooks):
         return  # a full adoption keeps nothing: silent
     json_path = project_root / target.root_dir / config.config_filename
@@ -63,9 +67,16 @@ def name_merge_kept_entries(
         diagnostics.warn(line)
 
 
-def _adopt_identical_twins(hooks: dict, marker: str, scripts: str) -> int:
+def _adopt_identical_twins(hooks: dict, marker: str, claimed: set[str]) -> int:
     def body(entry: dict) -> str:
         return json.dumps({k: v for k, v in entry.items() if k != "_apm_source"})
+
+    def runs_claimed(event: str, entry: dict) -> bool:
+        return any(
+            re.search(re.escape(path) + r"(?![\w./-])", command)
+            for command in _ho._entry_commands(event, entry)
+            for path in claimed
+        )
 
     adopted = 0
     for event, entries in hooks.items():
@@ -79,7 +90,7 @@ def _adopt_identical_twins(hooks: dict, marker: str, scripts: str) -> int:
                     if isinstance(e, dict)
                     and "_apm_source" not in e
                     and body(e) == body(fresh)
-                    and any(scripts in c for c in _ho._entry_commands(event, e))
+                    and runs_claimed(event, e)
                 ),
                 None,
             )
