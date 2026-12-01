@@ -204,3 +204,52 @@ def test_LF_planted_apm_home_askpass(tmp_path, plant):
     assert not rec["sentinel_calls"], f"a planted answering askpass was called: {rec['sentinel_calls']}"
     assert not rec["auth_headers"], f"Authorization sent: {rec['auth_headers']}"
     assert res.rc != 0 and rec["auth_named"], res.out[-600:]
+
+
+# ---------------- QL 06:3x R194 (#5643 9fd52264): the askpass is a lazy TEMP file; nothing created under HOME
+
+def _snap(roots):
+    out = {}
+    for r in roots:
+        if r.is_dir():
+            for p in r.rglob("*"):
+                if p.is_file() or p.is_symlink():
+                    try:
+                        out[str(p)] = p.lstat().st_mtime_ns
+                    except OSError:
+                        pass
+    return out
+
+
+R194_CMDS = {"install_cold": None, "install_warm": INSTALL, "install_dry": [*INSTALL, "--dry-run"],
+             "update_dry": ["update", "--dry-run"], "deps_tree": ["deps", "tree"], "version": ["--version"]}
+
+
+@pytest.mark.parametrize("cmd", list(R194_CMDS))
+def test_LF_r194_nothing_created_under_home(tmp_path, cmd):
+    s = Scenario(tmp_path, [Repo(REPO, LF_FILES, private=False)])
+    s.manifest([DEPS["package"]])
+    kw = dict(tokens=False, env_pats=False, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, server_password=ENV_TOKEN)
+    if cmd != "install_cold":
+        seed = s.run(INSTALL, **kw)
+        if seed.rc != 0:
+            pytest.skip("LIMITATION: seed failed: " + seed.out[-300:])
+    home = Path(s.base_env["HOME"])
+    apm_home = Path(s.base_env.get("APM_HOME") or home / ".apm")
+    cache = Path(s.base_env.get("APM_CACHE_DIR") or "/nonexistent")
+    roots = [home] + ([apm_home] if home not in apm_home.parents and apm_home != home else [])
+    before = _snap(roots)
+    res = s.run(R194_CMDS[cmd] or INSTALL, **kw)
+    after = _snap(roots)
+    new = sorted(p for p in after if p not in before)
+    in_cache = [p for p in new if str(cache) in p]
+    noise = [p for p in new if p not in in_cache and ("version" in Path(p).name.lower() or p.endswith(".apm-lifecycle.lock"))]
+    created = [p for p in new if p not in in_cache and p not in noise]
+    askpass = [p for p in new if "askpass" in p.lower()]
+    print("EVIDENCE " + json.dumps({"cell": f"R194-{cmd}", "exit": res.rc, "home": str(home), "apm_home": str(apm_home),
+                                    "apm_home_under_home": home in apm_home.parents,
+                                    "new_total": len(new), "new_in_cache": len(in_cache), "noise": noise[:3],
+                                    "created": [p.replace(str(home), "~") for p in created][:8],
+                                    "askpass_created": askpass[:3]}))
+    assert not askpass, f"an askpass file was created under HOME/APM_HOME: {askpass}"
+    assert not created, f"files created under HOME/APM_HOME outside the cache: {created[:5]}"

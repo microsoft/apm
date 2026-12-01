@@ -590,6 +590,8 @@ def test_SM_d_prelocked_key_never_disarms_restore(tmp_path, trigger):
     The update fails after apm.yml was migrated: the restore must still run -> apm.yml byte-identical."""
     world, repository = _world(tmp_path)
     project, base = _seed(world)
+    for ci_var in ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILDKITE", "GITLAB_CI"):
+        world.env.pop(ci_var, None)  # a CI runner makes a bare install implicitly --frozen
     doc = yaml.safe_load((project / "apm.yml").read_text(encoding="utf-8"))
     doc["dependencies"]["apm"].append({"git": remote_url("market"), "path": SUBDIR})
     (project / "apm.yml").write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
