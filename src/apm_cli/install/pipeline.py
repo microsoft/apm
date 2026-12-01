@@ -696,15 +696,15 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         # PolicyViolationError halts the pipeline cleanly.
         # --------------------------------------------------------------
 
-        # Populate direct MCP deps from the manifest so the policy gate
-        # can enforce MCP allow/deny rules on them (S2 fix).
-        ctx.direct_mcp_deps = apm_package.get_all_mcp_dependencies()
+        from .phases import policy_gate as _policy_gate_phase
+        from .phases.policy_gate import PolicyViolationError, direct_mcp_policy_inputs
+
+        # The root MCP servers the policy gate enforces allow/deny rules on
+        # (S2 fix); a named install judges only its own set (#5555).
+        ctx.direct_mcp_deps = direct_mcp_policy_inputs(ctx)
 
         # Populate direct LSP deps from the manifest for LSP integration.
         ctx.direct_lsp_deps = apm_package.get_lsp_dependencies()
-
-        from .phases import policy_gate as _policy_gate_phase
-        from .phases.policy_gate import PolicyViolationError
 
         try:
             _run_phase("policy_gate", _policy_gate_phase, ctx)
