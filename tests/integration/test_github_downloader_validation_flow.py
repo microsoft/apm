@@ -17,6 +17,7 @@ from git import Actor, Repo
 
 from apm_cli.core.auth import AuthResolver
 from apm_cli.deps.github_downloader import GitHubPackageDownloader
+from apm_cli.utils.git_env import non_answering_askpass
 
 # These cases mock the cached checkout and the copy into apm_modules, so there
 # are no copied bytes to check; real copies are checked in test_checkout_verify.
@@ -441,7 +442,7 @@ class TestDownloadSubdirectoryPersistentCache:
             "http://gitlab.com/spiritt/tenants/spiritt/agent-cfg"
         )
         cache_env = persistent_cache.get_checkout.call_args.kwargs["env"]
-        assert cache_env["GIT_ASKPASS"] == "echo"
+        assert cache_env["GIT_ASKPASS"] == non_answering_askpass()
         assert cache_env["GIT_CONFIG_NOSYSTEM"] == "1"
         assert cache_env["GIT_CONFIG_GLOBAL"] == "/dev/null"
         assert cache_env["GIT_CONFIG_COUNT"] == "1"
@@ -607,7 +608,7 @@ class TestDownloadWholeRepositoryPersistentCache:
             "http://gitlab.com/spiritt/tenants/spiritt/agent-cfg"
         )
         cache_env = persistent_cache.get_checkout.call_args.kwargs["env"]
-        assert cache_env["GIT_ASKPASS"] == "echo"
+        assert cache_env["GIT_ASKPASS"] == non_answering_askpass()
         assert cache_env["GIT_CONFIG_NOSYSTEM"] == "1"
         assert cache_env["GIT_CONFIG_GLOBAL"] == "/dev/null"
         assert cache_env["GIT_CONFIG_COUNT"] == "1"

@@ -49,6 +49,7 @@ from apm_cli.install.transaction import (
     _restore_manifest_from_snapshot,
 )
 from apm_cli.models.apm_package import clear_apm_yml_cache
+from apm_cli.utils.git_env import non_answering_askpass
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -315,7 +316,7 @@ class TestAuthResolverResolve:
             resolver = AuthResolver()
             ctx = resolver.resolve("github.com")
         assert ctx.git_env.get("GIT_TERMINAL_PROMPT") == "0"
-        assert ctx.git_env.get("GIT_ASKPASS") == "echo"
+        assert ctx.git_env.get("GIT_ASKPASS") == non_answering_askpass()
 
     def test_git_env_injects_basic_authorization_header(self) -> None:
         with (

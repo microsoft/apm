@@ -168,8 +168,9 @@ def credential_fill_env(base_env: Mapping[str, str]) -> dict[str, str]:
     unattended run never waits on an interactive sign-in.
     """
     env = dict(base_env)
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    env["GIT_ASKPASS"] = "" if sys.platform != "win32" else "echo"
+    from apm_cli.utils.git_env import set_non_answering_prompts
+
+    set_non_answering_prompts(env)
     if _truthy_env(env.get("CI")) or not _stdin_is_interactive():
         env["GCM_INTERACTIVE"] = "0"
     return env

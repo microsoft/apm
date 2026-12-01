@@ -82,6 +82,7 @@
         "transport-platform-ado-validation-clone-bearer-fallback",
         "transport-platform-ado-validation-helper-suppression",
         "transport-platform-auth-outcome-owner",
+        "transport-platform-auth-phrase-owner",
         "transport-platform-authenticated-egress",
         "transport-platform-credential-report-owner",
         "transport-platform-github-api-base-owner",

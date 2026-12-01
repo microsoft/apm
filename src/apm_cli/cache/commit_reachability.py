@@ -285,7 +285,11 @@ def _throttled_listing(
     probe = probe_listing_url(effective) if effective else ListingProbe.UNKNOWN
     if probe is ListingProbe.CHALLENGE:
         return None
-    return non_auth_failure_advice(listing_throttle_error(probe, host), host, subject=subject)
+    # The server that refused: a url.insteadOf mirror is named, not the host it serves.
+    answered = urllib.parse.urlsplit(effective).netloc if effective else host
+    return non_auth_failure_advice(
+        listing_throttle_error(probe, answered), answered, subject=subject
+    )
 
 
 def _git_failure(listing, url: str) -> subprocess.CalledProcessError:

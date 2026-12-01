@@ -20,7 +20,7 @@ from collections.abc import Callable, Mapping
 from typing import TypeVar
 from urllib.parse import urlsplit
 
-from apm_cli.core.auth_outcome import hides_forbidden_body
+from apm_cli.core.auth_outcome import AuthOutcomeKind, classify_auth_outcome, hides_forbidden_body
 from apm_cli.deps.github_rate_limit import (
     GitHubThrottleError,
     ListingProbe,
@@ -107,15 +107,24 @@ def route_hidden_forbidden(
 
     *retry* repeats the anonymous attempt once, used only when the repository
     answers anonymously (the 403 was transient). *env* is the anonymous
-    attempt's git env: its ``insteadOf`` rewrites pick the origin probed.
+    attempt's git env: its ``insteadOf`` rewrites pick the origin probed. A
+    credential challenge git received from a mirror on another origin ends
+    here too: this host's credential is never offered to it.
     """
-    if host_info.kind not in _GITHUB_CLASS_KINDS or not path or not hides_forbidden_body(exc):
+    if host_info.kind not in _GITHUB_CLASS_KINDS or not path:
+        return ESCALATE
+    hidden = hides_forbidden_body(exc)
+    if not hidden and not _git_challenged(exc):
         return ESCALATE
     logical, effective = _effective_repository_url(host_info, path, env)
-    probe = probe_listing_url(effective) if effective else ListingProbe.UNKNOWN
     mirror = (
         urlsplit(effective).netloc if effective and _origin(effective) != _origin(logical) else None
     )
+    if not hidden:
+        if mirror is not None:
+            raise MirrorChallengeError(path, host_info.host, mirror) from exc
+        return ESCALATE
+    probe = probe_listing_url(effective) if effective else ListingProbe.UNKNOWN
     if probe is ListingProbe.CHALLENGE:
         if mirror is not None:
             raise MirrorChallengeError(path, host_info.host, mirror) from exc
@@ -128,6 +137,12 @@ def route_hidden_forbidden(
                 raise  # e.g. a missing ref: reported as is, never as a rate limit
             raise ListingThrottledError(probe, host_info.host, path, mirror) from retry_exc
     raise ListingThrottledError(probe, host_info.host, path, mirror) from exc
+
+
+def _git_challenged(exc: BaseException) -> bool:
+    """Whether git reported a credential challenge (401) for the anonymous attempt."""
+    outcome = classify_auth_outcome(host_kind="github", error=exc)
+    return outcome.kind is AuthOutcomeKind.AUTH_REQUIRED and outcome.status in (401, None)
 
 
 def _retry_hides_forbidden_body(retry_exc: BaseException) -> bool:
