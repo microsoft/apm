@@ -679,7 +679,7 @@ def test_intellij_bom_config_merges_and_keeps_bom_and_user_server(
         "Error installing package managed-server for intellij: JetBrains Copilot MCP "
         f"config at '{canonical}' is malformed JSON ("
     )
-    assert "".join(refusal.split()) in compact, text
-    assert "[x]Failedtoinstallmanaged-serverforJetBrainsCopilot" in compact, text
+    assert compact.count("".join(refusal.split())) == 1, text
+    assert compact.count("[x]Failedtoinstallmanaged-serverforJetBrainsCopilot") == 1, text
     # Full state: config bytes, manifest and lockfile unchanged on the refusal.
     assert {path: path.read_bytes() for path in state} == before
