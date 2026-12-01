@@ -46,6 +46,7 @@ from .git_env_support import (
     _run_git_config,
     _url_origin,
     git_long_paths_args,  # noqa: F401
+    remove_no_answer_askpass,
     write_no_answer_askpass,
 )
 
@@ -506,7 +507,7 @@ def non_answering_askpass() -> str:
             import tempfile
 
             directory = tempfile.mkdtemp(prefix="apm-askpass-")
-            atexit.register(shutil.rmtree, directory, True)
+            atexit.register(remove_no_answer_askpass, directory)
             _NO_ANSWER_ASKPASS = write_no_answer_askpass(directory, fresh=True)
         return _NO_ANSWER_ASKPASS
 
@@ -1782,7 +1783,7 @@ def _advertised_listing(
         wanted = ("refs/tags/*", "refs/heads/*") if "--heads" in options else ("refs/tags/*",)
     if not wanted or any(pattern not in _LISTED_PREFIXES for pattern in wanted):
         return None
-    values = [str(value) for key, value in env.items() if key.startswith("GIT_CONFIG")]
+    values = [str(value) for key, value in env.items() if key.startswith("GIT_CONFIG_")]
     if any("authorization" in value.lower() for value in values):
         return None  # a credentialed listing is never answered from an anonymous one
     try:

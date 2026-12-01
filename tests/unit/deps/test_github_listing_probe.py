@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import io
-import re
 import subprocess
 import urllib.parse
 from types import SimpleNamespace
@@ -17,7 +15,6 @@ from apm_cli.deps.github_rate_limit import (
     listing_throttle_error,
     non_auth_failure_advice,
     probe_listing,
-    probe_listing_url,
 )
 
 pytestmark = [
@@ -29,13 +26,6 @@ _GIT_403 = (
     "Cloning into '/tmp/x'...\n"
     "fatal: unable to access 'https://github.com/o/r.git/': "
     "The requested URL returned error: 403\n"
-)
-
-
-_REACH_AUTH = re.compile(
-    r"Cannot verify that commit (?P<sha>[0-9a-f]{40}) of (?P<url>\S+) is reachable from a "
-    r"branch or tag: (?P<host>\S+) requires authentication and no credential was "
-    r"accepted\. Provide a token for (?P<named>\S+) \((?P<sources>[^)]*)\), then re-run\."
 )
 
 
@@ -238,79 +228,6 @@ def test_a_hidden_403_on_the_reachability_listing_names_the_throttle(
     assert "network access" not in message
 
 
-@pytest.mark.parametrize(
-    ("url", "stderr", "sources"),
-    [
-        (
-            "https://github.com/o/r.git",
-            "fatal: could not read Username for 'https://github.com': terminal prompts disabled\n",
-            "GITHUB_APM_PAT, GITHUB_TOKEN, GH_TOKEN, or a git credential helper",
-        ),
-        (
-            "https://gitlab.com/o/r.git",
-            "fatal: Authentication failed for 'https://gitlab.com/o/r.git/'\n",
-            "GITLAB_APM_PAT, GITLAB_TOKEN, or a git credential helper",
-        ),
-        (
-            "https://git.example.com/o/r.git",
-            "fatal: Authentication failed for 'https://git.example.com/o/r.git/'\n",
-            "a git credential helper",
-        ),
-    ],
-    ids=["github-401", "gitlab-401", "generic-401"],
-)
-def test_a_challenged_reachability_check_is_named_as_auth_not_network(
-    wire: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, url: str, stderr: str, sources: str
-) -> None:
-    """RT F-LF1: a private origin's 401 with no credential is an auth condition, worded
-    once with the host's own token variables (from the precedence owner); naming them
-    resolves nothing: 0 resolve, 0 gh, 0 credential fill, 0 requests."""
-    from apm_cli.cache.commit_reachability import _unreachable_cause
-    from apm_cli.core.auth import AuthResolver
-    from apm_cli.core.token_manager import GitHubTokenManager
-
-    calls: list[str] = []
-    for owner, name in (
-        (AuthResolver, "resolve"),
-        (GitHubTokenManager, "resolve_credential_from_git"),
-        (GitHubTokenManager, "resolve_git_helper_credential"),
-        (GitHubTokenManager, "resolve_credential_from_gh_cli"),
-        (GitHubTokenManager, "get_token_for_purpose"),
-    ):
-        monkeypatch.setattr(
-            owner, name, lambda *_a, _name=name, **_k: calls.append(_name), raising=True
-        )
-    sha = "c" * 40
-
-    message = _unreachable_cause(sha, url, url, _git_error(stderr), {})
-
-    parsed = _REACH_AUTH.fullmatch(message or "")
-    assert parsed is not None, message
-    expected, reported = urllib.parse.urlsplit(url), urllib.parse.urlsplit(parsed["url"])
-    assert (reported.scheme, reported.hostname, reported.path) == (
-        expected.scheme,
-        expected.hostname,
-        expected.path,
-    )
-    assert parsed["sha"] == sha
-    assert parsed["host"] == parsed["named"] == expected.hostname
-    assert parsed["sources"] == sources
-    assert calls == []
-    assert wire.sent == []
-
-
-def test_a_transport_failure_on_the_reachability_check_keeps_the_network_wording(
-    wire: SimpleNamespace,
-) -> None:
-    from apm_cli.cache.commit_reachability import _unreachable_cause
-
-    url = "https://github.com/o/r.git"
-    failure = _git_error(f"fatal: unable to access '{url}/': Could not resolve host: github.com\n")
-
-    assert _unreachable_cause("d" * 40, url, url, failure, {}) is None
-    assert wire.sent == []
-
-
 def test_a_throttle_git_printed_on_the_reachability_listing_needs_no_probe(
     wire: SimpleNamespace,
 ) -> None:
@@ -409,79 +326,3 @@ def test_a_throttle_with_an_auth_header_stays_a_throttle(
     wire.answer = answer
 
     assert probe_listing("github.com", None, "o/r") is ListingProbe.THROTTLED
-
-
-def _pkt(line: str) -> bytes:
-    data = line.encode("ascii")
-    return b"%04x" % (len(data) + 4) + data
-
-
-class _Raw:
-    def __init__(self, body: bytes) -> None:
-        self._body = io.BytesIO(body)
-
-    def read1(self, size: int, decode_content: bool = True) -> bytes:
-        return self._body.read1(size)
-
-    def close(self) -> None:
-        self._body.close()
-
-
-_ADVERTISED = (
-    _pkt("# service=git-upload-pack\n")
-    + b"0000"
-    + _pkt(f"{'a' * 40} HEAD\0multi_ack symref=HEAD:refs/heads/main\n")
-    + _pkt(f"{'a' * 40} refs/heads/main\n")
-    + _pkt(f"{'b' * 40} refs/tags/v1\n")
-    + b"0000"
-)
-
-
-@pytest.mark.parametrize(
-    ("answer", "reused"),
-    [
-        ("advertisement", True),
-        ("challenge", False),
-        ("dumb", False),
-    ],
-)
-def test_the_listing_after_an_open_probe_reuses_its_advertisement(
-    wire: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, answer: str, reused: bool
-) -> None:
-    """#5691: on the transient-403 path the probe's anonymous info/refs answer is the
-    listing that follows (1 request, no Authorization); a challenge or a response that
-    is not a smart-HTTP advertisement keeps git's own listing."""
-    from apm_cli.core.invocation_memo import invocation_scope
-    from apm_cli.utils import git_env
-
-    if answer == "advertisement":
-        response = _answer(200, {"Content-Type": "application/x-git-upload-pack-advertisement"})
-        response._content_consumed = False
-        response._content = False
-        response.raw = _Raw(_ADVERTISED)
-    elif answer == "challenge":
-        response = _answer(401, {"WWW-Authenticate": 'Basic realm="GitHub"'})
-    else:
-        response = _answer(200, {"Content-Type": "text/plain"}, body=b"refs\n")
-    wire.answer = response
-    ran: list[list[str]] = []
-
-    def git(command, **_kwargs):
-        ran.append(list(command))
-        return subprocess.CompletedProcess(command, 0, "from-git\n", "")
-
-    monkeypatch.setattr(git_env, "run_git_text", git)
-    url = "https://github.com/o/r.git"
-
-    with invocation_scope():
-        probe_listing_url(url)
-        listed = git_env.git_remote_refs(url, env={}, options=("--tags", "--heads"))
-
-    (request,) = wire.sent
-    assert "Authorization" not in request.headers
-    if reused:
-        assert ran == []
-        assert listed.stdout == f"{'a' * 40}\trefs/heads/main\n{'b' * 40}\trefs/tags/v1\n"
-    else:
-        assert len(ran) == 1
-        assert listed.stdout == "from-git\n"

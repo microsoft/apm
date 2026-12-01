@@ -164,7 +164,7 @@ def probe_listing_url(repo_url: str) -> ListingProbe:
         return ListingProbe.UNKNOWN
     authority = bare_host(parts.hostname) + (f":{port}" if port else "")
     path = parts.path.rstrip("/")
-    key = (authority, path.lower())
+    key = (authority, _repository_key_path(parts.hostname, path))
     memo = invocation_memo(_PROBE_MEMO)
     if memo is not None and (authority in memo or key in memo):
         return memo.get(authority) or memo[key]
@@ -204,7 +204,20 @@ def probed_advertisement(repo_url: str) -> bytes | None:
     if parts.scheme.lower() != "https" or not parts.hostname or parts.username is not None:
         return None
     authority = bare_host(parts.hostname) + (f":{port}" if port else "")
-    return memo.get((authority, parts.path.rstrip("/").lower()))
+    return memo.get((authority, _repository_key_path(parts.hostname, parts.path.rstrip("/"))))
+
+
+def _repository_key_path(host: str, path: str) -> str:
+    """The repository path as a memo key: case-folded only where the host ignores case.
+
+    GitHub-class hosts (github.com, GHE Cloud, GHES) resolve ``Org/Repo`` and
+    ``org/repo`` to one repository; any other host or mirror may not, so its
+    path is kept exact and two such repositories never share an answer.
+    """
+    from apm_cli.core.host_providers import classify_host_provider
+
+    kind = classify_host_provider(host).kind
+    return path.lower() if kind in {"github", "ghe_cloud", "ghes"} else path
 
 
 _ORIGIN_WIDE = frozenset({"http-429", "remaining-zero", "retry-after"})

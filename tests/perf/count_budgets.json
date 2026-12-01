@@ -207,10 +207,10 @@
     },
     "outdated": {
       "fs.files_written": {
-        "budget": 23,
-        "measured": 21,
-        "reason": "baseline: tree-10, offline mirror, rtt 0; CI run 45409372587 at baa516b6 (main 784c9dae + #5340)",
-        "pr": "#5345"
+        "budget": 24,
+        "measured": 22,
+        "reason": "baseline 21 (CI run 45409372587) +1: the non-answering git askpass script, written once per process and only when a network git child runs (AUTH D1 v1.5 / QL R194); CI run 46581646269 at 9fd52264 observed 24",
+        "pr": "#5643"
       },
       "fs.hash_objects": {
         "budget": 14,

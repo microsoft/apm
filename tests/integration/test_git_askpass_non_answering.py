@@ -8,6 +8,7 @@ user's ``core.askPass``.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -154,44 +155,60 @@ def _no_answer(directory: Path) -> Path:
     return directory / ("no-answer.cmd" if sys.platform == "win32" else "no-answer")
 
 
-@pytest.fixture
-def fresh_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A new APM process: no askpass chosen yet, APM_HOME and cwd inside *tmp_path*."""
-    home = tmp_path / "apm-home"
-    monkeypatch.setenv("APM_HOME", str(home))
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(git_env, "_NO_ANSWER_ASKPASS", None)
-    return home
+_CHILD = """
+import json, os, subprocess, sys
+from pathlib import Path
+from apm_cli.utils.git_env import non_answering_askpass
+askpass = Path(non_answering_askpass())
+command = ["cmd", "/c", str(askpass)] if sys.platform == "win32" else [str(askpass)]
+answer = subprocess.run(command, capture_output=True, text=True, timeout=30)
+print(json.dumps({
+    "path": str(askpass.resolve()),
+    "bytes": askpass.read_bytes().decode("ascii"),
+    "mode": askpass.stat().st_mode & 0o777,
+    "dir_mode": askpass.parent.stat().st_mode & 0o777,
+    "rc": answer.returncode,
+    "stdout": answer.stdout,
+}))
+"""
 
 
 @pytest.mark.parametrize("apm_home", ["absent", "read-only", "not-a-directory"])
 def test_the_askpass_is_private_and_never_in_apm_state_or_the_project(
-    fresh_process: Path, tmp_path: Path, apm_home: str
+    tmp_path: Path, apm_home: str
 ) -> None:
-    """No command (a dry run included) writes it to APM_HOME or the project; an
-    unusable APM_HOME never matters."""
+    """A fresh APM process: no command (a dry run included) writes the askpass to
+    APM_HOME or the project; an unusable APM_HOME never matters; it answers nothing."""
+    home = tmp_path / "apm-home"
     if apm_home == "read-only":
         if sys.platform == "win32" or os.geteuid() == 0:
             pytest.skip("a read-only directory needs POSIX permissions and a non-root user")
-        fresh_process.mkdir(0o500)
+        home.mkdir(0o500)
     elif apm_home == "not-a-directory":
-        fresh_process.write_text("not a directory\n")
+        home.write_text("not a directory\n")
     try:
-        askpass = Path(non_answering_askpass())
-
-        assert tmp_path.resolve() not in askpass.resolve().parents
-        assert not (fresh_process.is_dir() and any(fresh_process.iterdir()))
-        assert askpass.read_bytes() == _expected_script()
-        if sys.platform != "win32":
-            assert askpass.parent.stat().st_mode & 0o777 == 0o700
-            assert askpass.stat().st_mode & 0o777 == 0o700
-        command = ["cmd", "/c", str(askpass)] if sys.platform == "win32" else [str(askpass)]
-        result = subprocess.run(command, capture_output=True, text=True, timeout=30)
-        assert result.returncode != 0
-        assert result.stdout == ""
+        child = subprocess.run(
+            [sys.executable, "-c", _CHILD],
+            env={**os.environ, "APM_HOME": str(home)},
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
     finally:
-        if fresh_process.is_dir():
-            fresh_process.chmod(0o700)
+        if home.is_dir():
+            home.chmod(0o700)
+
+    assert child.returncode == 0, child.stderr
+    seen = json.loads(child.stdout)
+    assert tmp_path.resolve() not in Path(seen["path"]).parents
+    assert not (home.is_dir() and any(home.iterdir()))
+    assert seen["bytes"].encode("ascii") == _expected_script()
+    assert seen["rc"] != 0
+    assert seen["stdout"] == ""
+    if sys.platform != "win32":
+        assert (seen["mode"], seen["dir_mode"]) == (0o700, 0o700)
+    assert not Path(seen["path"]).exists(), "removed when the process exits"
 
 
 @pytest.fixture
@@ -245,6 +262,22 @@ def test_an_answering_askpass_never_reaches_a_git_child(inherited: str) -> None:
     # Fail-closed needs no terminal fallback either (AUTH D1 v1.5 (1)).
     assert env["GIT_TERMINAL_PROMPT"] == "0"
     assert env["SSH_ASKPASS_REQUIRE"] == "never"
+    # A git child under it answers a 401 with nothing and gives up on its own.
+    seen: list[str | None] = []
+    server = _challenging_server(seen)
+    try:
+        result = subprocess.run(
+            [_GIT, "ls-remote", f"http://127.0.0.1:{server.server_port}/private.git"],
+            env={**os.environ, **env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert result.returncode != 0
+    assert seen and [value for value in seen if value] == []
 
 
 def test_a_local_git_child_never_fetches_from_a_promisor(tmp_path: Path) -> None:

@@ -212,3 +212,11 @@ def write_no_answer_askpass(directory: str, *, fresh: bool = False) -> str:
             os.unlink(staged)
         raise
     return path
+
+
+def remove_no_answer_askpass(directory: str) -> None:
+    """Remove the one script APM wrote and its private directory (no tree walk)."""
+    with contextlib.suppress(OSError):
+        os.unlink(os.path.join(directory, _NO_ANSWER_NAME))
+    with contextlib.suppress(OSError):
+        os.rmdir(directory)
