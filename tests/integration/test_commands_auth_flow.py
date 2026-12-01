@@ -395,7 +395,8 @@ class TestTryWithFallback:
             def op(token, git_env):
                 calls.append(token)
                 if token is None:
-                    raise RuntimeError("unauth failed")
+                    # D1/#5672: only a classified challenge escalates.
+                    raise RuntimeError("Unauthorized")
                 return "ok"
 
             result = resolver.try_with_fallback("github.com", op, unauth_first=True)

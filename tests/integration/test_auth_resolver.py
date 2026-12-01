@@ -227,7 +227,8 @@ class TestTryWithFallbackUnauthFirst:
             def op(token, git_env):
                 calls.append(token)
                 if token is None:
-                    raise RuntimeError("rate-limited")
+                    # D1/#5672: only a classified challenge escalates, never a throttle.
+                    raise RuntimeError("Unauthorized")
                 return "ok"
 
             result = resolver.try_with_fallback(
