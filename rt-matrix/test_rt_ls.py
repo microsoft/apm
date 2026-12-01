@@ -64,7 +64,7 @@ INJECTOR = textwrap.dedent('''
                 diag["err"] = repr(e)
             with open(_s["log"] + ".diag", "a") as f:
                 f.write(json.dumps(diag) + "\\n")
-            os.rename(d, d + ".rtorig")
+            os.rename(d, _s["aside"])
             if _s.get("junction"):
                 import _winapi
                 made = not os.path.exists(target)
@@ -194,7 +194,8 @@ class _World:
             (inj / "sitecustomize.py").write_text(INJECTOR, encoding="utf-8")
             env = dict(env)
             env["PYTHONPATH"] = str(inj) + os.pathsep + env.get("PYTHONPATH", "")
-            env["RT_SWAP_SPEC"] = json.dumps({**spec, "log": str(self.log), "junction": WIN})
+            env["RT_SWAP_SPEC"] = json.dumps({**spec, "log": str(self.log), "junction": WIN,
+                                              "aside": str(self.p.iso.root / "aside")})
         self.p.env, saved = env, self.p.env
         try:
             return self.p.apm("uninstall", *self.g, self.dep, cwd=self.base)
@@ -252,7 +253,7 @@ def test_ls(tmp_path, case):
         if kind == "foreign" else None
     before_sib = _digest(w.outside)
     if when == "static":
-        shutil.move(str(d), str(d) + ".rtorig")
+        shutil.move(str(d), str(w.p.iso.root / "aside"))
         _link(target, d)
         cp = w.run(None)
     else:
