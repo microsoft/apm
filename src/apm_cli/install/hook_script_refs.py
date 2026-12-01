@@ -192,6 +192,10 @@ _INTERPRETERS = frozenset(
 )
 
 
+# An interpreter or launcher runs anyone's script: never provenance by itself.
+_LAUNCHERS = frozenset({*_INTERPRETERS, "env"})
+
+
 def _executed_words(words: list[str]) -> Iterator[str]:
     """The words a shell executes: each command word and an interpreter's script operand."""
     start = True
@@ -212,16 +216,19 @@ def _executed_words(words: list[str]) -> Iterator[str]:
 
 
 def executed_paths(command: str) -> frozenset[str]:
-    """The paths *command* executes (a command word or script operand with a ``/``).
+    """The scripts *command* executes (a command word or script operand with a ``/``).
 
     Provenance for an edited entry (R151): an added argument keeps the script it
-    runs, while a bare command word (``echo``, ``bash``) is anyone's.
+    runs, while a bare command word (``echo``, ``bash``) is anyone's. An
+    interpreter or launcher (``/bin/bash``, ``/usr/bin/env``) is anyone's too,
+    even spelled as a path: only the script it runs counts.
     """
     words = _words(command) or ()
     return frozenset(
         _normalized(word.replace("\\", "/"))
         for word in _executed_words(list(words))
         if "/" in word.replace("\\", "/")
+        and posixpath.basename(word.replace("\\", "/")) not in _LAUNCHERS
     )
 
 
