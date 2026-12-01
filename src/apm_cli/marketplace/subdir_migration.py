@@ -177,7 +177,7 @@ def _judge(
     same_repo = (
         # The canonical identity: GitHub's casing is presentation-only, and the
         # lock row is already canonical (#5676 review); host and port stay exact.
-        current.canonical_repo_url == row.canonical_repo_url
+        current.canonical_repo_url == getattr(row, "canonical_repo_url", row.repo_url)
         and _host(current.host) == _host(row.host)
         and getattr(current, "port", None) == getattr(row, "port", None)  # another server
     )

@@ -17,6 +17,9 @@ from apm_cli.install.locking import acquire_lifecycle_lock
 from apm_cli.install.manifest_journal import (
     register_manifest_owner,
 )
+from apm_cli.install.manifest_journal import (  # noqa: F401 -- historical import path
+    restore_manifest_from_snapshot as _restore_manifest_from_snapshot,
+)
 from apm_cli.install.manifest_journal import (
     rollback_manifest as _maybe_rollback_manifest,
 )
