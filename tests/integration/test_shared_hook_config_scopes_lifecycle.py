@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -853,3 +854,33 @@ def test_an_inline_bash_key_copy_the_other_scope_ships_is_kept(
 
     assert shared.entries_matching("pkgd-b") == entries, "the other scope's entry was removed"
     assert shared.scope_state(user=not retiring_user) == other_before
+
+
+def test_a_renamed_home_project_keeps_its_root_local_hook_through_a_user_uninstall(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5654 thread (root-local marker recovery): the HOME project installs its root-local
+    hook as _local/home, then renames its manifest without reinstalling. `uninstall -g`
+    of a user dependency keeps that entry and row byte-identical, never duplicates it,
+    and leaves no command pointing at a missing script."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    marker = "home-only"
+    _home_root_local_hook(shared, marker)
+    shared.install("project-first")
+    entries, rows = shared.entries(marker), shared.owned(marker)
+    assert len(entries) == 1 and [row["_apm_source"] for row in rows] == ["_local/home"]
+    shared._manifest(shared.home, "house", shared.pkga)  # renamed, not reinstalled
+    project_before = shared.scope_state(user=False)
+
+    result = shared.apm("uninstall", "-g", str(shared.pkgb))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert shared.entries("pkgb") == []
+    assert shared.entries(marker) == entries, "the renamed project's hook was lost"
+    assert shared.owned(marker) == rows
+    assert shared.scope_state(user=False) == project_before
+    home = str(shared.home)
+    text = shared.config.read_text(encoding="utf-8")
+    text = text.replace("${CLAUDE_PROJECT_DIR}", home).replace("$HOME", home)
+    scripts = re.findall(r"/[^\s\"']+\.sh", text)
+    assert scripts and all(Path(script).is_file() for script in scripts), scripts

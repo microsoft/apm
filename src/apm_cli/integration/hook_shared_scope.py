@@ -623,7 +623,9 @@ def root_local_keep(project_root: Path, *, user_scope: bool = False):
     root's hook files ship verbatim, or a script whose resolved path is a file
     the root's lock rows (``local_deployed_files``) claim, never a file name.
     An unreadable root falls back to the wipe and is named once; the next
-    install restores its entries (no entry outlives a deleted script).
+    install restores its entries (no entry outlives a deleted script). A
+    root-local entry under a marker the root no longer spells (its manifest
+    was renamed since install) stays only on script evidence.
     """
     markers = root_local_markers(project_root)
     shipped = _shipped_commands(Path(project_root))
@@ -635,20 +637,30 @@ def root_local_keep(project_root: Path, *, user_scope: bool = False):
             return False
 
         return wipe
-    deployed = _root_deployed_scripts(project_root, user_scope=user_scope)
+    from apm_cli.core.scope import InstallScope, home_project_owns_root_local
 
-    def ships(command: str) -> bool:
+    # At -g with a project at HOME, ~/.apm/ is that project's: its lock is the evidence (#5646).
+    evidence_user = user_scope and not home_project_owns_root_local(InstallScope.USER)
+    deployed = _root_deployed_scripts(project_root, user_scope=evidence_user)
+
+    def ships(command: str, *, scripts_only: bool = False) -> bool:
         paths = _script_paths(command, Path(project_root))
         if paths is None:
             return False
         if not paths:
-            return command in shipped
+            return not scripts_only and command in shipped
         return deployed is not None and all(path in deployed for path in paths)
 
     def keep(entry: object) -> bool:
-        if not isinstance(entry, dict) or entry.get("_apm_source") not in markers:
+        marker = entry.get("_apm_source") if isinstance(entry, dict) else None
+        if not isinstance(marker, str) or not (marker == "_local" or marker.startswith("_local/")):
             return False
         commands = list(_entry_commands(entry))
-        return bool(commands) and all(ships(command) for command in commands)
+        if not commands:
+            return False
+        # A root renamed since install wrote another _local/<name>: only scripts its
+        # own lock rows claim prove the entry is still the root's (#5654 thread).
+        scripts_only = marker not in markers
+        return all(ships(command, scripts_only=scripts_only) for command in commands)
 
     return keep
