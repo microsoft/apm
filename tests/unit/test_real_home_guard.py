@@ -355,7 +355,10 @@ def test_a_linked_deploy_dir_left_alone_does_not_trip_the_guard(pytester, tmp_pa
         "inside-the-real-home",
         pytest.param(
             "relative-xdg-data-home",
-            marks=pytest.mark.skipif(sys.platform == "win32", reason="no XDG on Windows"),
+            marks=pytest.mark.skipif(
+                sys.platform == "win32",
+                reason="JetBrains reads no XDG_DATA_HOME on Windows (LOCALAPPDATA only)",
+            ),
         ),
     ],
 )
@@ -497,6 +500,7 @@ def test_a_fifo_at_a_watched_config_never_blocks_the_guard(tmp_path) -> None:
         worker.join(10)
         pytest.fail("the guard blocked opening a FIFO at ~/.claude.json")
     assert taken[0][".claude.json"][0] == "unreadable", taken[0][".claude.json"]
+    assert stat.S_ISFIFO(fifo.lstat().st_mode), "the guard must leave the FIFO as it was"
 
 
 @_POSIX_LINKS

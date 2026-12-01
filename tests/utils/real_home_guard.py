@@ -20,6 +20,7 @@ writes or chmods anything, and its report names paths only, never file contents.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import stat
@@ -182,14 +183,27 @@ def adapter_config_paths() -> tuple[str, ...]:
 
 
 def _read_regular(path: str):
-    """Open *path* read-only and non-blocking, only as a regular file (link followed).
+    """Open *path* read-only and non-blocking, only as a regular file.
 
-    A FIFO, socket or device at a watched path raises ``OSError`` instead of
-    blocking the session at startup.
+    The guard's own read (no product helper): a link is judged at its resolved
+    target, as before, so a dotfiles-linked config is still hashed. The target
+    must be a regular file by ``stat`` before it is opened, and again on the
+    descriptor; it is opened ``O_NONBLOCK`` (and ``O_NOFOLLOW``: the resolved
+    path has no final link). A FIFO, socket or device raises ``OSError`` and is
+    recorded as unreadable; it is never opened blocking.
     """
-    from apm_cli.utils.path_security import open_regular_file
-
-    return open_regular_file(Path(path), follow_links=True)
+    real = os.path.realpath(path)
+    if not stat.S_ISREG(os.stat(real).st_mode):
+        raise OSError(errno.EINVAL, "not a regular file", path)
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(real, flags | getattr(os, "O_BINARY", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", path)
+        return os.fdopen(descriptor, "rb")
+    except BaseException:
+        os.close(descriptor)
+        raise
 
 
 def _section_digest(path: str, section: str) -> str:
