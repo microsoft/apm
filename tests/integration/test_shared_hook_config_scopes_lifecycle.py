@@ -2596,7 +2596,7 @@ def test_a_kept_shared_entry_hands_its_script_over_on_full_uninstall(
     named = [s for s in segments if s.startswith("[!]") and shown in s]
     assert len(named) == 1, flat
     assert "Cannot remove" not in flat and "Uninstall stopped" not in flat, flat
-    assert _runs(config, "--mine") and _runs(config, "beta.sh"), flat
+    assert json.loads(config.read_text(encoding="utf-8")) == doc, "the edited entry changed"
     assert {rel: (home / rel).read_bytes() for rel in scripts} == script_bytes
     assert _rows_naming(lock, "alpha") == [], "the retiring lock still names the package"
 
