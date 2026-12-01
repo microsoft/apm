@@ -133,10 +133,13 @@ def plan_subdir_migrations(
                     f"{key} is kept as locked."
                 )
             continue
-        if current is None or not current.virtual_path:
+        if current is None:
             continue
-        same = current.repo_url == row.repo_url and _host(current.host) == _host(row.host)
-        if same:
+        same_repo = current.repo_url == row.repo_url and _host(current.host) == _host(row.host)
+        if same_repo and not current.virtual_path:
+            continue  # the catalog still names the root
+        same_ref = not current.reference or current.reference == roots[key].reference
+        if same_repo and same_ref:
             planned.append(
                 SubdirMigration(
                     old_key=key,
@@ -147,12 +150,17 @@ def plan_subdir_migrations(
                 )
             )
         elif warn is not None:
+            # Another repository, or the same one at another ref (G2): kept,
+            # named once, with the explicit switch.
             from ..core.remediation import MARKETPLACE_ROOT_SWITCH
 
             switch = MARKETPLACE_ROOT_SWITCH.bind(plugin=f"{plugin}@{marketplace}")
+            named = current.get_unique_key()
+            if current.reference:
+                named = f"{named} at {current.reference}"
             warn(
                 f"{key} stays the locked root of {plugin}@{marketplace}: the catalog now "
-                f"names {current.get_unique_key()}, another repository. {switch.sentence()}"
+                f"names {named}. {switch.sentence()}"
             )
     return tuple(planned)
 
@@ -181,6 +189,46 @@ def _matches(value: str, key: str) -> bool:
         return False
 
 
+_NULL_PATHS = frozenset({"", "null", "~", "Null", "NULL"})
+
+
+def _first_key(body: str) -> tuple[int, str]:
+    """Column and text of the mapping key on *body* (after a ``- `` item dash)."""
+    text = body.lstrip()
+    column = len(body) - len(text)
+    if text.startswith("- "):
+        rest = text[2:].lstrip()
+        return column + len(text) - len(rest), rest
+    return column, text
+
+
+def _sibling_path(lines: list[str], index: int, column: int) -> tuple[int, str] | None:
+    """Line and value of the ``path:`` key in the mapping whose ``git:`` is on *index*."""
+    candidates: list[int] = []
+    starts_item = lines[index].lstrip().startswith("- ")
+    for step in (1,) if starts_item else (1, -1):
+        cursor = index + step
+        while 0 <= cursor < len(lines):
+            body = lines[cursor].rstrip("\r\n")
+            text = body.lstrip()
+            indent = len(body) - len(text)
+            if not text or text.startswith("#") or indent > column:
+                cursor += step
+                continue
+            if indent == column and not text.startswith("- "):
+                candidates.append(cursor)
+                cursor += step
+                continue
+            if step == -1 and text.startswith("- ") and _first_key(body)[0] == column:
+                candidates.append(cursor)  # the line that opens this item
+            break
+    for candidate in candidates:
+        _, key = _first_key(lines[candidate].rstrip("\r\n"))
+        if key.startswith("path:"):
+            return candidate, _entry_value(key[5:])
+    return None
+
+
 def _rewrite_one(lines: list[str], migration: SubdirMigration) -> list[str]:
     hits: list[tuple[int, str, str]] = []
     for index, line in enumerate(lines):
@@ -199,7 +247,12 @@ def _rewrite_one(lines: list[str], migration: SubdirMigration) -> list[str]:
             continue
         field = item if item is not None else stripped
         if field.startswith("git:") and _matches(_entry_value(field[4:]), migration.old_key):
-            hits.append((index, "git", field))
+            sibling = _sibling_path(lines, index, body.index("git:"))
+            if sibling is None:
+                hits.append((index, "git", field))
+            elif sibling[1] in _NULL_PATHS:
+                hits.append((sibling[0], "null-path", field))
+            # a non-null path names a subdirectory entry, not this root
     if len(hits) != 1:
         raise SubdirMigrationError(
             f"Expected exactly one apm.yml entry for {migration.old_key}, found {len(hits)}. "
@@ -209,11 +262,17 @@ def _rewrite_one(lines: list[str], migration: SubdirMigration) -> list[str]:
     line = lines[index]
     newline = line[len(line.rstrip("\r\n")) :]
     body = line[: len(line) - len(newline)]
+    if kind == "null-path":
+        column = body.index("path:")
+        comment = _COMMENT.search(body[column + 5 :])
+        value = f"path: {_scalar(migration.subdir)}{comment.group(0) if comment else ''}"
+        return [*lines[:index], f"{body[:column]}{value}{newline}", *lines[index + 1 :]]
     if kind == "git":
         column = body.index("git:")
         return [
-            *lines[: index + 1],
-            f"{' ' * column}path: {_scalar(migration.subdir)}{newline or chr(10)}",
+            *lines[:index],
+            f"{body}{newline or chr(10)}",
+            f"{' ' * column}path: {_scalar(migration.subdir)}{newline}",
             *lines[index + 1 :],
         ]
     dash = body.index("- ")
@@ -229,6 +288,7 @@ def _rewrite_one(lines: list[str], migration: SubdirMigration) -> list[str]:
     ]
     if parsed.reference:
         rewritten.append(f"{pad}ref: {_scalar(parsed.reference)}{end}")
+    rewritten[-1] = rewritten[-1][: -len(end)] + newline
     return [*lines[:index], *rewritten, *lines[index + 1 :]]
 
 

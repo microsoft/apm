@@ -66,7 +66,7 @@ _STALE = f"{_ROOT_KEY} is a stale repository root for tool@mk"
 _REMEDY = "Run 'apm update' to migrate it to the catalog's subdirectory."
 _SWITCH = (
     "Run 'apm uninstall tool@mk', then run 'apm install --refresh tool@mk' to switch to the "
-    "repository the catalog now names."
+    "source the catalog now names."
 )
 
 

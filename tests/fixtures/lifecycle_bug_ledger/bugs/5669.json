@@ -17,6 +17,8 @@
     "tests/integration/test_marketplace_subdir_migration_lifecycle.py::test_an_edited_root_file_is_kept_when_the_update_migrates",
     "tests/integration/test_marketplace_subdir_migration_lifecycle.py::test_plain_install_names_a_stale_root_once",
     "tests/integration/test_marketplace_subdir_migration_lifecycle.py::test_update_dry_run_writes_nothing",
+    "tests/unit/marketplace/test_subdir_migration.py::test_a_catalog_entry_refused_by_the_admission_gate_never_migrates",
+    "tests/unit/marketplace/test_subdir_migration.py::test_a_catalog_whose_origin_moved_is_never_read_for_a_migration",
     "tests/unit/marketplace/test_subdir_migration.py::test_a_failed_update_restores_the_migrated_manifest",
     "tests/unit/marketplace/test_subdir_migration.py::test_a_hostile_subdir_is_quoted_and_reparses_exactly",
     "tests/unit/marketplace/test_subdir_migration.py::test_a_git_entry_gains_a_path_line_and_every_other_byte_is_kept",

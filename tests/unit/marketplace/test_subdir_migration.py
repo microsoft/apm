@@ -103,6 +103,73 @@ def test_a_failed_catalog_read_is_named_once_and_keeps_the_root():
     assert len(warnings) == 1 and "catalog offline" in warnings[0] and _KEY in warnings[0]
 
 
+def _same_repo_subdir_resolution(**fields) -> SimpleNamespace:
+    return SimpleNamespace(
+        canonical="acme/market/packages/tool",
+        dependency_reference=_ref("acme/market:packages/tool"),
+        cross_repo_misconfig_risk=None,
+        **fields,
+    )
+
+
+def _plan_through_the_catalog(row, *, origin_rows: tuple = ()) -> tuple[tuple, list[str]]:
+    """Plan with the real catalog read (origin check, resolve, admission)."""
+    warnings: list[str] = []
+    lock = SimpleNamespace(
+        dependencies={"row": row}, marketplace_rows=lambda mk, plugin: list(origin_rows)
+    )
+    declared = [DependencyReference.parse(f"https://{_KEY}")]
+    return plan_subdir_migrations(lock, declared, warn=warnings.append), warnings
+
+
+def test_a_catalog_entry_refused_by_the_admission_gate_never_migrates(monkeypatch):
+    """#1326: an unadmitted catalog answer never drives a manifest rewrite."""
+    from apm_cli.marketplace import resolver
+
+    risk = SimpleNamespace(
+        locator_field="repo",
+        bare_repo_field="acme/market",
+        marketplace_host="corp.ghe.com",
+        suggested_qualified_repo="corp.ghe.com/acme/market",
+    )
+    monkeypatch.setattr(
+        resolver,
+        "resolve_marketplace_plugin",
+        lambda *a, **k: _same_repo_subdir_resolution(cross_repo_misconfig_risk=risk),
+    )
+
+    planned, warnings = _plan_through_the_catalog(_row())
+
+    assert planned == ()
+    assert len(warnings) == 1, warnings
+    assert "dependency-confusion" in warnings[0] and _KEY in warnings[0]
+
+
+def test_a_catalog_whose_origin_moved_is_never_read_for_a_migration(monkeypatch):
+    """#3959: the alias must still name the catalog the lock recorded."""
+    from apm_cli.marketplace import catalog_origin, project_marketplaces, resolver
+
+    reads: list[str] = []
+
+    def _moved(locked, **_):
+        raise RuntimeError("mk now names another catalog")
+
+    monkeypatch.setattr(project_marketplaces, "project_wins_locked_origin", lambda *a: False)
+    monkeypatch.setattr(catalog_origin, "require_locked_row_origin", _moved)
+    monkeypatch.setattr(
+        resolver,
+        "resolve_marketplace_plugin",
+        lambda plugin, *a, **k: reads.append(plugin) or _same_repo_subdir_resolution(),
+    )
+
+    moved = _row(source_url="https://old.invalid/c")
+    planned, warnings = _plan_through_the_catalog(moved, origin_rows=(moved,))
+
+    assert planned == ()
+    assert reads == []
+    assert len(warnings) == 1 and "another catalog" in warnings[0], warnings
+
+
 def test_stage_retargets_only_the_migrated_declaration():
     migrated = DependencyReference.parse(f"https://{_KEY}")
     other = DependencyReference.parse("https://git.example.invalid/acme/other")

@@ -562,7 +562,7 @@ MARKETPLACE_STALE_ROOT = _entry(
 MARKETPLACE_ROOT_SWITCH = _entry(
     "marketplace-root-switch",
     "apm install --refresh {plugin}",
-    "switch to the repository the catalog now names",
+    "switch to the source the catalog now names",
     before="run 'apm uninstall {plugin}'",
 )
 # -- end W2 marketplace --

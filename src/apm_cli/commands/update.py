@@ -984,22 +984,49 @@ def _handle_unchanged_plan_no_op(
     return False
 
 
-def _stage_subdir_migrations(existing_lock, declared: list, only_packages, logger) -> list:
+def _stage_subdir_migrations(
+    existing_lock,
+    declared: list,
+    only_packages,
+    logger,
+    *,
+    marketplaces=None,
+    pinned_keys=frozenset(),
+    provenance: dict | None = None,
+) -> list:
     """Plan and stage the v0.39.2 root-to-subdir migrations of this update (#5669).
 
     A full update migrates every eligible row. A named update (QL R155)
     migrates only the named rows, selecting the migrated key in their place,
-    and names each other stale root once.
+    and names each other stale root once. A row whose revision pin moves in
+    this update is named and left for the next one: no ref change and
+    identity change in one step (G2). The catalog is read under the root
+    ``marketplaces:`` binding, as re-verification does; the migrated key
+    keeps the row's marketplace provenance in *provenance*.
     """
     from apm_cli.marketplace import subdir_migration
+    from apm_cli.marketplace.catalog_origin import locked_provenance
+    from apm_cli.marketplace.client import catalog_cache_writes_on_success
+    from apm_cli.marketplace.project_marketplaces import bind_project_marketplaces
 
-    planned = subdir_migration.plan_subdir_migrations(existing_lock, declared, warn=logger.warning)
-    selected = [m for m in planned if not only_packages or m.old_key in only_packages]
+    with bind_project_marketplaces(marketplaces), catalog_cache_writes_on_success(commit=False):
+        planned = subdir_migration.plan_subdir_migrations(
+            existing_lock, declared, warn=logger.warning
+        )
+    selected = [
+        m
+        for m in planned
+        if m.old_key not in pinned_keys and (not only_packages or m.old_key in only_packages)
+    ]
     for migration in planned:
         if migration not in selected:
             logger.warning(migration.notice())
-    for migration in selected if only_packages else ():
-        only_packages[only_packages.index(migration.old_key)] = migration.new_key
+    for migration in selected:
+        if only_packages:
+            only_packages[only_packages.index(migration.old_key)] = migration.new_key
+        row = existing_lock.dependencies.get(migration.old_key)
+        if provenance is not None and row is not None:
+            provenance[migration.new_key] = locked_provenance(row)
     subdir_migration.stage(declared, selected)
     return selected
 
@@ -1277,17 +1304,26 @@ def _run_dep_update_locked(
     _modules_dir = get_modules_dir(scope)
     _mcp_lsp_project_root = get_deploy_root(scope)
     _lock_path = get_lockfile_path(_apm_dir)
+    _marketplaces = (
+        None if scope is InstallScope.USER else getattr(apm_package, "marketplaces", None)
+    )
     _existing_lock, _restored_provenance = _reverified_lock(
         LockFile.read(_lock_path),
         _lock_path,
         logger,
         dry_run=dry_run,
-        marketplaces=None
-        if scope is InstallScope.USER
-        else getattr(apm_package, "marketplaces", None),
+        marketplaces=_marketplaces,
     )
     subdir_migrations.extend(
-        _stage_subdir_migrations(_existing_lock, all_declared_deps, only_packages, logger)
+        _stage_subdir_migrations(
+            _existing_lock,
+            all_declared_deps,
+            only_packages,
+            logger,
+            marketplaces=_marketplaces,
+            pinned_keys={update.dep_key for update in revision_pin_updates},
+            provenance=_restored_provenance,
+        )
     )
     _cache_rehydration_required = _module_cache_needs_rehydration(
         _existing_lock,
