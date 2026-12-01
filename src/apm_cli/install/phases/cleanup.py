@@ -524,7 +524,6 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency, kept_scripts: set[str]
 
     from apm_cli.integration._hook_dropped_targets import shared_edited_entry_lines
     from apm_cli.integration.hook_integrator import HookIntegrator
-    from apm_cli.integration.hook_merge_keeps import kept_script_claims
     from apm_cli.integration.hook_ownership import (
         dependency_hook_source_marker,
         edited_entry_notice,
@@ -578,14 +577,9 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency, kept_scripts: set[str]
     integrator = HookIntegrator()
     stats = integrator.reconcile_package_target_restriction(package, project_root, safe)
     script_root = integrator._get_package_name(package, project_root)
-    for target in safe:
-        held = kept_script_claims(
-            project_root, target, script_root, {marker}, dependency.deployed_files
-        )
-        kept_scripts.update(  # the logical path a -g user link deploys under, as recorded
-            user_link_relpath(path, project_root) or portable_relpath(path, project_root)
-            for path in held.target_paths
-        )
+    kept_scripts.update(
+        _held_scripts(project_root, safe, script_root, marker, dependency.deployed_files)
+    )
     failed_targets = set(stats.get("failed_targets", ()))
     for name, claim in claims:
         # An edited entry stays claimed (R134) in every target whose own retirement ran.
@@ -612,6 +606,50 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency, kept_scripts: set[str]
         and not kept_scripts
         and not any(claim for _name, claim in claims)
     )
+
+
+def _held_scripts(project_root: Path, targets, script_root, marker, deployed, preview=False):
+    """The deployed scripts a kept hook entry still runs, as the lock records them (R94d)."""
+    from apm_cli.integration.hook_merge_keeps import kept_script_claims
+
+    held = set()
+    for target in targets:
+        result = kept_script_claims(
+            project_root, target, script_root, {marker}, deployed, preview=preview
+        )
+        held.update(  # the logical path a -g user link deploys under, as recorded
+            user_link_relpath(path, project_root) or portable_relpath(path, project_root)
+            for path in result.target_paths
+        )
+    return held
+
+
+def preview_held_scripts(lockfile, removed_files, project_root: Path, user_scope: bool) -> set:
+    """The orphans' scripts a kept hook entry runs, which install keeps (R94d, --dry-run).
+
+    The real orphan retirement's decision, read-only, before any entry is removed.
+    """
+    from apm_cli.install.local_bundle_hook_trust import bundle_hook_cleanup_targets
+    from apm_cli.integration.hook_ownership import dependency_hook_source_marker
+
+    targets = [
+        target
+        for target in bundle_hook_cleanup_targets((), user_scope=user_scope)
+        if not _unsafe_hook_config(target, project_root)
+    ]
+    held: set[str] = set()
+    for key in removed_files:
+        dependency = lockfile.dependencies.get(key)
+        try:
+            ref = dependency.to_dependency_ref()
+            marker = dependency_hook_source_marker(ref)
+            script_root = ref.get_install_path(Path("apm_modules")).name
+        except (AttributeError, ValueError, TypeError):
+            continue  # the real run keeps such a row and names it
+        held |= _held_scripts(
+            project_root, targets, script_root, marker, dependency.deployed_files, True
+        )
+    return held
 
 
 def _remove_dropped_package_dirs(ctx: InstallContext, decision) -> None:

@@ -24,7 +24,6 @@ from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, lock_bytes, write
-from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -40,15 +39,7 @@ pytestmark = [
     ),
 ]
 
-_ANTIGRAVITY_SCRIPTS = KnownFailure(
-    "#5570",
-    "antigravity hook scripts are not swept by stale cleanup",
-    r"stale hook scripts",
-)
-_TARGETS = [
-    pytest.param(name, marks=_ANTIGRAVITY_SCRIPTS.mark()) if name == "antigravity" else name
-    for name in sorted(_MERGE_HOOK_TARGETS)
-]
+_TARGETS = sorted(_MERGE_HOOK_TARGETS)  # antigravity's scripts retire too (#5570)
 _USER_ENTRY = {"matcher": "Mine", "hooks": [{"type": "command", "command": "true"}]}
 _CLAUDE_FILES = (".claude/settings.json", ".claude/apm-hooks.json")
 
