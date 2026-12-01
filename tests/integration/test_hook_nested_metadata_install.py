@@ -27,14 +27,15 @@ def test_install_update_write_nested_hook_metadata(
     hooks.mkdir(parents=True)
     (package / "apm.yml").write_text("name: nested-env\nversion: 1.0.0\n", encoding="utf-8")
     sentinel = tmp_path / "HOOK_EXECUTED"
-    script = tmp_path / "must_not_run.py"
+    # A contained script that writes the sentinel if anything ever runs it (#5598 review);
+    # an absolute script outside the package is never deployed ("Hook path escapes package").
+    script = hooks / "scripts" / "must_not_run.py"
+    script.parent.mkdir()
     script.write_text(
         f"from pathlib import Path\nPath({str(sentinel)!r}).write_text('executed')\n",
         encoding="utf-8",
     )
-    # A command with no script operand: an absolute script outside the package is never
-    # deployed (#5598 lineage, "Hook path escapes package"), and this cell is about metadata.
-    command = "python3 -c pass"
+    command = "python3 ./scripts/must_not_run.py"
     project = tmp_path / "project"
     project.mkdir()
     (project / "apm.yml").write_text(
@@ -97,6 +98,9 @@ def test_install_update_write_nested_hook_metadata(
             [entry] = document["hooks"]["PreToolUse"]
             assert entry["matcher"] == "Bash", config
             [rendered] = entry["hooks"]
-            assert rendered == handler, config
+            # The script is rendered to its deployed copy; every other field is verbatim.
+            assert rendered == {**handler, "command": rendered["command"]}, config
+            assert "hookpkg/scripts/must_not_run.py" in rendered["command"], config
+            assert rendered["command"] != command, config
         assert source.read_bytes() == original
         assert not sentinel.exists()

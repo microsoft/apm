@@ -391,6 +391,8 @@ class TestWalkManaged:
 
         assert sorted(result) == [".claude/settings.json"]
         assert sorted(_walk_managed(tmp_path, {".claude"})) == []  # project scope: no link
+        assert (claude / "skills" / "x" / "settings.json").is_symlink()  # walking writes nothing
+        assert (dotfiles / "settings.json").read_text(encoding="utf-8") == "{}\n"
 
 
 # ---------------------------------------------------------------------------
