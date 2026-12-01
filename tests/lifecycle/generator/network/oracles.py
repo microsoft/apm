@@ -159,8 +159,9 @@ def throttle_reuse(world: NetWorld) -> list[str]:
 
 
 def mirror_check(world: NetWorld, result: Any, output: str) -> list[str]:
-    """R160b. mirror-throttle: no credential to any host, non-zero, the dependency
-    named. mirror-401: exactly one credentialed request, on the mirror path only."""
+    """mirror-throttle (R177a): refused up front, no request, one named [x] line.
+    mirror-401 (R160b, R160/E3): exactly one credentialed request, on the mirror
+    path only, carrying GITHUB_APM_PAT."""
     measured = list(world.observations[: world.when_requests])
     credentialed = [o for o in measured if request_auth(o) != "anon"]
     mirror_hits = [
@@ -170,32 +171,43 @@ def mirror_check(world: NetWorld, result: Any, output: str) -> list[str]:
         or (o.host == "github.com" and o.path.startswith(MIRROR_PATH))
     ]
     problems = []
-    if not mirror_hits:
-        problems.append("R160b: not decisive, no request reached the mirror")
     shown = sorted({(o.host, o.path, request_auth(o)) for o in credentialed})[:6]
     if world.faults.mirror == "mirror-throttle":
-        if credentialed:
-            problems.append(f"R160b: a credential was sent after the throttle: {shown}")
+        # R177a: the cross-host rewrite is refused up front: non-zero, no request
+        # to any host, and exactly one [x] line naming the dependency, the rewrite
+        # rule and a remedy.
         if result.returncode == 0:
-            problems.append("R160b: a throttled mirror listing exited 0")
-        elif REPO not in output:
-            problems.append(f"R160b: exit {result.returncode} does not name {REPO}")
-    else:
-        off_mirror = [
-            o
-            for o in credentialed
-            if not (o.host == "github.com" and o.path.startswith(MIRROR_PATH))
+            problems.append("R177a: a cross-host insteadOf rewrite exited 0")
+        if measured:
+            hosts = sorted({o.host for o in measured})
+            problems.append(f"R177a: {len(measured)} requests despite the refusal: {hosts}")
+        refusals = [
+            line.strip()
+            for line in output.splitlines()
+            if line.strip().startswith("[x]") and REPO in line
         ]
-        if off_mirror:
-            problems.append(f"R160b: a credential reached a throttled path: {shown}")
-        if len(credentialed) != 1:
-            problems.append(
-                f"R160b: {len(credentialed)} credentialed requests, expected 1: {shown}"
-            )
-        # R160/E3: the credential is the github.com origin's own (GITHUB_APM_PAT).
-        wrong = sorted({request_auth(o) for o in credentialed} - {"sentinel:GITHUB_APM_PAT"})
-        if wrong:
-            problems.append(f"R160/E3: the mirror credential is not GITHUB_APM_PAT: {wrong}")
+        rule = ("insteadof", MIRROR, "rewrite")
+        remedy = ("git config", "unset", "remove", "--unset")
+        if len(refusals) != 1:
+            problems.append(f"R177a: {len(refusals)} [x] lines name {REPO}, expected 1")
+        elif not any(token in refusals[0].lower() for token in rule):
+            problems.append(f"R177a: the [x] line does not name the rewrite rule: {refusals[0]!r}")
+        elif not any(token in refusals[0].lower() for token in remedy):
+            problems.append(f"R177a: the [x] line carries no remedy: {refusals[0]!r}")
+        return problems
+    if not mirror_hits:
+        problems.append("R160b: not decisive, no request reached the mirror")
+    off_mirror = [
+        o for o in credentialed if not (o.host == "github.com" and o.path.startswith(MIRROR_PATH))
+    ]
+    if off_mirror:
+        problems.append(f"R160b: a credential reached a throttled path: {shown}")
+    if len(credentialed) != 1:
+        problems.append(f"R160b: {len(credentialed)} credentialed requests, expected 1: {shown}")
+    # R160/E3: the credential is the github.com origin's own (GITHUB_APM_PAT).
+    wrong = sorted({request_auth(o) for o in credentialed} - {"sentinel:GITHUB_APM_PAT"})
+    if wrong:
+        problems.append(f"R160/E3: the mirror credential is not GITHUB_APM_PAT: {wrong}")
     return problems
 
 
