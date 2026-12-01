@@ -748,3 +748,82 @@ def test_copilot_clean_never_removes_a_personal_root(
     assert expected in cleaned
     assert "retained redundant" not in output
     assert _COPILOT in lifecycle.codex.read_text(encoding="utf-8")
+
+
+def _link_rules_to_dotfiles(lifecycle) -> tuple[Path, Path, bytes]:
+    """Move ~/.claude/rules to a dotfiles dir holding one user rule; link it back."""
+    destination = lifecycle.isolated.work_root / "dotfiles-rules"
+    lifecycle.rules.rename(destination)
+    mine = b"# My own rule\nKeep me.\n"
+    (destination / "mine.md").write_bytes(mine)
+    try:
+        lifecycle.rules.symlink_to(destination, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"Symlinks unavailable: {exc}")
+    return destination, Path(os.readlink(lifecycle.rules)), mine
+
+
+def _locked_rule_files(lifecycle) -> set[str]:
+    lock = load_yaml(lifecycle.isolated.config_root / "apm.lock.yaml") or {}
+    return {
+        path
+        for row in lock.get("dependencies") or []
+        for path in row.get("deployed_files") or []
+        if "/rules/" in f"/{path}" and path.endswith(".md")
+    }
+
+
+@pytest.mark.parametrize("owner", ["user", "foreign"])
+def test_a_rules_directory_link_delivers_each_rule_exactly_once(
+    tmp_path: Path, apm_binary_path: Path, owner: str
+) -> None:
+    """R193 (R104b, #5578): ~/.claude/rules linked to the user's own dotfiles directory.
+
+    User-owned: install -g deploys the rules THROUGH the link (destination bytes equal
+    the package's, recorded in the lock), compile -g emits no CLAUDE.md fallback, and
+    uninstall -g removes exactly APM's rules, keeping the user's file and the link.
+    Foreign-owned: the write-through is refused once with its remedy, the destination
+    stays byte-identical, and compile -g keeps the fallback.
+    """
+    lifecycle = _create_lifecycle(tmp_path, apm_binary_path)
+    native = {path.name: path.read_bytes() for path in lifecycle.rules.glob("*.md")}
+    destination, pointer, mine = _link_rules_to_dotfiles(lifecycle)
+    for path in destination.glob("*.md"):
+        if path.name != "mine.md":
+            path.unlink()
+    if owner == "foreign":
+        _foreign_owned(lifecycle, lifecycle.rules, destination)
+    before = {path.name: path.read_bytes() for path in destination.iterdir()}
+
+    installed = lifecycle.runner.run(
+        ("install", "-g", str(lifecycle.package), "--target", "claude,codex", "--no-policy"),
+        scenario_id="rules-link-install",
+        cwd=lifecycle.isolated.work_root,
+        env=lifecycle.environment,
+    )
+
+    text = " ".join((installed.stdout + installed.stderr).split())
+    assert lifecycle.rules.is_symlink() and Path(os.readlink(lifecycle.rules)) == pointer
+    if owner == "foreign":
+        assert installed.returncode != 0, text
+        assert {path.name: path.read_bytes() for path in destination.iterdir()} == before
+        assert text.count(f"-> {destination}") + text.count(f"-> {pointer}") >= 1, text
+        lifecycle.run("compile", "-g")
+        fallback = lifecycle.memory.read_text(encoding="utf-8")
+        assert fallback.count(_STYLE) == 1 and fallback.count(_WORKFLOW) == 1, fallback
+        assert {path.name: path.read_bytes() for path in destination.iterdir()} == before
+        return
+    assert installed.returncode == 0, text
+    delivered = {path.name: path.read_bytes() for path in destination.glob("*.md")}
+    assert delivered == {**native, "mine.md": mine}, sorted(delivered)
+    assert {Path(path).name for path in _locked_rule_files(lifecycle)} >= set(native), (
+        _locked_rule_files(lifecycle)
+    )
+    lifecycle.run("compile", "-g")
+    fallback = lifecycle.memory.read_text(encoding="utf-8") if lifecycle.memory.exists() else ""
+    assert _STYLE not in fallback and _WORKFLOW not in fallback, fallback  # exactly once
+
+    lifecycle.run("uninstall", "-g", str(lifecycle.package))
+
+    assert lifecycle.rules.is_symlink() and Path(os.readlink(lifecycle.rules)) == pointer
+    assert {path.name: path.read_bytes() for path in destination.iterdir()} == {"mine.md": mine}
