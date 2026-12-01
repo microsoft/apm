@@ -260,3 +260,55 @@ def test_a_gh_token_that_also_fails_ends_the_chain_without_a_fill() -> None:
         _presented(resolver, _NOT_FOUND)
     assert manager.resolve_credential_from_gh_cli.call_count == 1
     assert manager.resolve_credential_from_git.call_count == 0
+
+
+@pytest.mark.parametrize(
+    ("stderr", "inaccessible"),
+    [
+        (
+            "remote: Repository not found.\n"
+            "fatal: repository 'https://github.com/acme/private/' not found\n",
+            True,
+        ),
+        (
+            "fatal: unable to access 'https://github.com/acme/private/': "
+            "Could not resolve host: github.com\n",
+            False,
+        ),
+    ],
+    ids=["not-found", "network"],
+)
+def test_an_unseen_repository_is_named_not_found_or_not_accessible(
+    stderr: str, inaccessible: bool
+) -> None:
+    """QL R185f wording: when the listing cannot see the repository, the unresolved
+    reason is one "not found or not accessible" line with the owner's token names,
+    gh auth login and a credential helper, never "no commit for the default branch".
+    A network failure keeps its own reason."""
+    from apm_cli.deps.github_downloader import GitHubPackageDownloader
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    def ls_remote(_url, *_patterns, **_kwargs):
+        return MagicMock(returncode=128, stdout="", stderr=stderr)
+
+    resolver, _manager = _resolver()
+    dep = DependencyReference.parse("acme/private/prompts/p.prompt.md")
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("apm_cli.utils.git_env.git_remote_refs", ls_remote),
+        patch("apm_cli.deps.anonymous_ref_listing.list_refs_anonymously", return_value=None),
+        patch("apm_cli.deps.anonymous_ref_listing.list_refs_authenticated", return_value=None),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        stale = "github.com has no commit for the default branch; check the repository"
+        assert downloader._refs._resolve_by_listing(dep, "HEAD", stale) is None
+        (reason,) = downloader.unresolved_commit_repositories().values()
+
+    if inaccessible:
+        assert reason.startswith(
+            "acme/private was not found on github.com, or it is not accessible"
+        )
+        assert "GITHUB_APM_PAT" in reason and "gh auth login" in reason
+        assert "git credential helper" in reason and "default branch" not in reason
+    else:
+        assert reason.startswith(stale) and "network error" in reason

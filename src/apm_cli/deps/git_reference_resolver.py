@@ -354,6 +354,33 @@ def _diagnostic_reason(exc: BaseException) -> str:
     return text if len(text) <= 300 else f"{text[:297]}..."
 
 
+def _inaccessible_remedy(dep_ref: DependencyReference, exc: BaseException) -> str | None:
+    """One "not found or not accessible" reason when the listing could not see the
+    repository (AUTH D1 2(d)): anonymously a missing and a private repository look
+    the same, and a credential's 404 does not tell them apart either. The token
+    names come from the precedence owner; nothing is read or resolved."""
+    from ..core.host_providers import classify_host_provider
+    from ..core.token_manager import GitHubTokenManager
+
+    host = dep_ref.host or default_host()
+    provider = classify_host_provider(host, host_type=dep_ref.host_type)
+    if (
+        not isinstance(exc, RepositoryNotFoundError)
+        and not classify_auth_outcome(host_kind=provider.kind, error=exc).is_auth_failure
+    ):
+        return None
+    names = [*GitHubTokenManager.TOKEN_PRECEDENCE.get(provider.credential_purpose, ())]
+    if provider.kind in ("github", "ghe_cloud", "ghes"):
+        names.append(f"'gh auth login --hostname {bare_host(host)}'")
+    names.append("a git credential helper")
+    sources = names[0] if len(names) == 1 else f"{', '.join(names[:-1])}, or {names[-1]}"
+    return (
+        f"{dep_ref.repo_url} was not found on {bare_host(host)}, or it is not accessible "
+        f"with the credentials tried. Check the name; for a private repository, provide "
+        f"a credential for {bare_host(host)} ({sources})."
+    )
+
+
 class GitReferenceResolver:
     """Resolve and enumerate Git references for an APM dependency."""
 
@@ -1029,7 +1056,10 @@ class GitReferenceResolver:
             listed = self._memoized_listing(dep_ref, None)
             return _listed_commit(dep_ref, ref, listed)
         except Exception as exc:
-            self._record_unresolved(dep_ref, f"{remedy} (git ls-remote: {_diagnostic_reason(exc)})")
+            inaccessible = _inaccessible_remedy(dep_ref, exc)
+            self._record_unresolved(
+                dep_ref, inaccessible or f"{remedy} (git ls-remote: {_diagnostic_reason(exc)})"
+            )
             return None
 
     def memoized_remote_refs(self, dep_ref: DependencyReference) -> list[RemoteRef]:
