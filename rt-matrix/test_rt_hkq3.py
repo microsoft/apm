@@ -106,13 +106,16 @@ def test_HK60_kept_entry_script_kinds(tmp_path, script, phase):
     assert kept, "the edited (kept) entry was removed\n" + r.tail()
     assert a_ok, "the kept entry's script was removed or changed\n" + r.tail()
     assert read_bytes(user) == b"print('user')\n", "a link target was written\n" + r.tail()
-    assert not b.exists(), "the retired entry's script leaked\n" + r.tail()
+    if phase == "uninstall" and r.rc == 1 and "Nothing was removed" in r.text:
+        assert b.exists() and [c for c in _cmds(cfg) if "b.py" in c], "a preflight refusal changed state\n" + r.tail()
+    else:
+        assert not b.exists(), "the retired entry's script leaked\n" + r.tail()
     assert not dangling, f"dangling entry: {dangling}\n" + r.tail()
 
 
 @pytest.mark.parametrize("phase", ["uninstall", "drop"])
 def test_HK60_mixed_target_claims_independent(tmp_path, phase):
-    w = World(tmp_path, "project", targets=("claude", "gemini", "cursor"))
+    w = World(tmp_path, "project", targets=("claude", "gemini", "windsurf"))
     w.hooked()
     w.manifest()
     r0 = w.install()
@@ -121,12 +124,12 @@ def test_HK60_mixed_target_claims_independent(tmp_path, phase):
     gem = w.cfg("gemini")
     gem.write_bytes(b'{"hooks": {,}\n')
     gem_before = gem.read_bytes()
-    cur_before = [c for c in _cmds(w.cfg("cursor")) if "pkga.py" in c]
+    cur_before = [c for c in _cmds(w.cfg("windsurf")) if "pkga.py" in c]
     r = _act(w, phase)
     claude_kept = [c for c in _cmds(w.cfg("claude")) if "pkga.py" in c]
-    cursor_left = [c for c in _cmds(w.cfg("cursor")) if "pkga.py" in c]
+    cursor_left = [c for c in _cmds(w.cfg("windsurf")) if "pkga.py" in c]
     claude_script = [p for p in (w.base / ".claude/hooks").rglob("pkga.py")]
-    cursor_script = [p for p in (w.base / ".cursor/hooks").rglob("pkga.py")] if (w.base / ".cursor/hooks").is_dir() else []
+    cursor_script = [p for p in (w.base / ".windsurf/hooks").rglob("pkga.py")] if (w.base / ".windsurf/hooks").is_dir() else []
     dangling = _dangling(w, w.cfg("claude"))
     evidence(f"5660/mixed/{phase}", P_OWN, "gate", rc=r.rc, hang=r.hang, claude_kept=claude_kept,
              claude_script=[str(p) for p in claude_script], cursor_before=cur_before, cursor_left=cursor_left,
@@ -137,7 +140,7 @@ def test_HK60_mixed_target_claims_independent(tmp_path, phase):
     assert claude_kept and claude_script, "claude's kept entry or its script was removed\n" + r.tail()
     assert not dangling, f"dangling claude entry: {dangling}\n" + r.tail()
     assert cur_before, "setup: cursor deployed nothing"
-    assert not cursor_left and not cursor_script, "cursor's claims were not retired independently\n" + r.tail()
+    assert not cursor_left and not cursor_script, "windsurf's claims were not retired independently\n" + r.tail()
 
 
 # ------------------------------------------------------------------ #5622
@@ -202,7 +205,8 @@ def test_HK22_windsurf_g_foreign_link_named_once(tmp_path):
     w.manifest()
     r = w.install()
     full = str(cfg)
-    lines = [ln for ln in r.text.splitlines() if ("[!]" in ln or "[x]" in ln) and full in ln]
+    tilde = "~/" + str(cfg.relative_to(w.home))
+    lines = [ln for ln in r.text.splitlines() if ("[!]" in ln or "[x]" in ln) and (full in ln or tilde in ln)]
     short = [ln for ln in r.text.splitlines() if ("[!]" in ln or "[x]" in ln) and "hooks.json" in ln]
     evidence("5622/windsurf-foreign", "P-LAW-links.preserve_user_links", "gate", rc=r.rc, hang=r.hang,
              full_lines=lines[:3], short_lines=short[:3], tgt_same=tgt.read_text() == "{}\n", link=cfg.is_symlink())

@@ -102,7 +102,7 @@ def test_HK48_nested_stow_chain_deploys(tmp_path, phase):
         assert b"pkga.py" not in (read_bytes(dc / "settings.json") or b""), "the hook entry was left\n" + r.tail()
 
 
-@pytest.mark.parametrize("where", ["hooks_dir", "skills_to_source_apm", "hooks_to_apm_modules"])
+@pytest.mark.parametrize("where", ["hooks_dir", "skills_to_source_apm", "hooks_to_apm_modules", "hooks_to_cache"])
 def test_HK48_inner_link_to_package_path_refused(tmp_path, where):
     """An inner ~/.claude link resolving into a package source path or apm_modules: refused, nothing written."""
     w = World(tmp_path, "user")
@@ -116,6 +116,15 @@ def test_HK48_inner_link_to_package_path_refused(tmp_path, where):
         tgt = cands[0]
         shutil.rmtree(w.base / ".claude/hooks", ignore_errors=True)
         link = w.base / ".claude/hooks"
+    elif where == "hooks_to_cache":
+        cache = w.iso.root / "apmcache"
+        cache.mkdir()
+        w.env["APM_CACHE_DIR"] = str(cache)
+        tgt = cache / "git" / "entry"
+        tgt.mkdir(parents=True)
+        (tgt / "marker").write_text("cache\n")
+        link = w.base / ".claude/hooks"
+        shutil.rmtree(link, ignore_errors=True)
     elif where == "skills_to_source_apm":
         tgt = w.pkgdir / ".apm"
         link = w.base / ".claude/skills"
@@ -128,7 +137,7 @@ def test_HK48_inner_link_to_package_path_refused(tmp_path, where):
     before = _snap(tgt)
     r = w.install()
     after = _snap(tgt)
-    named = [ln for ln in r.text.splitlines() if ("[!]" in ln or "[x]" in ln) and str(link.relative_to(w.base)) in ln]
+    named = [ln for ln in r.text.splitlines() if str(link.relative_to(w.base)) in ln and "Refusing" in ln]
     evidence(f"5648/pkgpath/{where}", "P-LAW-links.preserve_user_links", "gate", rc=r.rc, hang=r.hang,
              named=named[:2], new=sorted(set(after) - set(before))[:3], unchanged=after == before,
              link=link.is_symlink(), warns=r.warns()[:3])
@@ -210,3 +219,25 @@ def test_HK48_legacy_inline_retirement(tmp_path, form):
     assert after_up == 1, f"upgrade left {after_up} pkga entries (expected exactly 1)\n" + r1.tail()
     assert rows("pkga.py") == [], "uninstall left a pkga entry\n" + ru.tail()
     assert len(rows("user-own")) == 1, "the user's own entry was lost\n" + ru.tail()
+
+
+@pytest.mark.parametrize("prim", ["hooks", "skills"])
+def test_HK48_dotfiles_inner_link_control_writes_through(tmp_path, prim):
+    """Control: an inner link into a plain dotfiles dir still writes through (R45)."""
+    w = World(tmp_path, "user")
+    w.hooked()
+    w.manifest()
+    tgt = w.dot / prim
+    tgt.mkdir()
+    (tgt / "user.txt").write_text("user\n")
+    link = w.base / ".claude" / prim
+    if link.is_dir() and not link.is_symlink():
+        shutil.rmtree(link)
+    os.symlink(tgt, link)
+    r = w.install()
+    new = sorted(str(p.relative_to(tgt)) for p in tgt.rglob("*") if p.is_file())
+    evidence(f"5648/control/{prim}", "P-LAW-links.preserve_user_links", "gate", rc=r.rc, hang=r.hang, new=new[:4],
+             link=link.is_symlink(), warns=r.warns()[:3])
+    assert not r.hang and r.rc == 0, r.tail()
+    assert link.is_symlink() and (tgt / "user.txt").read_text() == "user\n", r.tail()
+    assert len(new) > 1, f"the dotfiles inner link was not written through: {new}\n" + r.tail()

@@ -186,3 +186,42 @@ def test_HK54_E_edited_orphan_kept_named_once(tmp_path, phase, edited):
     assert lines[0].lstrip().startswith("[!]"), f"R137(b): the naming line must be a [!] warning: {lines[0]}"
     assert any(w in lines[0].lower() for w in ("manually", "delete", "remove")), f"no remedy: {lines[0]}"
     assert r.rc == 0, f"R137(b)/R132r: {phase} of an edited orphan exits 0, got {r.rc}\n" + r.tail()
+
+
+def test_HK54_combined_xy_r130_dl1_dl2_one_world(tmp_path):
+    """One world: X->Y (new path), an unreadable other-scope source (R130), dl1 (-g-only entry naming
+    $CLAUDE_PROJECT_DIR vs a HOME-project uninstall), dl2 (-g flipped to codex without reinstall)."""
+    from test_rt_hk5645 import _sources, _write_pkg
+
+    s = Shared(tmp_path, "inline", "cmb")
+    X, Y = "echo cmbX", "echo cmbY"
+    _write_pkg(s.w.pkgdir, X, inline_only=True)
+    g = _mkpkg(s.w.iso.root, "pkgg", ["echo $CLAUDE_PROJECT_DIR-cmbG"])
+    h = _mkpkg(s.w.iso.root, "pkgh", ["echo cmbH"])
+    s.manifest("user", [str(s.w.pkgdir), str(g)])
+    s.manifest("project", [str(s.w.pkgdir), str(h)])
+    steps = {"u1": s.install("user"), "p1": s.install("project")}
+    ydir = s.w.iso.root / "moved" / "pkga"
+    _write_pkg(ydir, Y, inline_only=True)
+    s.manifest("project", [str(ydir), str(h)])
+    steps["p2_xy"] = s.install("project")
+    mid = _commands(s)
+    for src in _sources(s.gdir):
+        hj = src / "hooks/hooks.json"
+        if hj.is_file():
+            hj.write_text('{"hooks": [ ')
+    steps["p3_dl1"] = s.w.apm("uninstall", str(h), cwd=s.w.home)
+    m = s.gdir / "apm.yml"
+    m.write_text(m.read_text().replace("targets: [claude]", "targets: [codex]"))
+    steps["p4_dl2"] = s.w.apm("uninstall", str(ydir), cwd=s.w.home)
+    end = _commands(s)
+    evidence("5654/combined", "P-OWN-install-scope-authority", "gate", rcs={k: v.rc for k, v in steps.items()},
+             hang=any(v.hang for v in steps.values()), mid=mid, end=end,
+             warns=steps["p4_dl2"].warns()[:4])
+    assert not any(v.hang for v in steps.values()), "hang"
+    assert all("Traceback" not in v.text for v in steps.values())
+    assert steps["u1"].rc == 0 and steps["p1"].rc == 0 and steps["p2_xy"].rc == 0, steps["p2_xy"].tail()
+    assert any("cmbY" in c for c in mid) and any("cmbX" in c for c in mid), f"X->Y mid-state wrong: {mid}"
+    assert any("cmbG" in c for c in end), f"dl1/dl2: the -g-only entry was lost: {end}"
+    assert any("cmbX" in c for c in end), f"dl2/R130: the -g scope's X was lost: {end}"
+    assert not any("cmbY" in c or "cmbH" in c for c in end), f"retired project entries leaked: {end}"
