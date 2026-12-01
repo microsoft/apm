@@ -109,6 +109,12 @@ COMPONENT_ONLY: dict[str, str] = {
     "staged-bundle-drift": "executed end to end by "
     "tests/integration/test_local_bundle_compile_only_targets_lifecycle.py (RA-008)",
     "target-not-deployed": _OUTSIDE,
+    "uninstall-hook-config-refused": "proved end to end by the rerun step of "
+    "tests/integration/test_hook_cleanup_linked_config_lifecycle.py (#5593)",
+    "uninstall-hook-entry-unproven": "proved end to end by the rerun step of "
+    "tests/integration/test_uninstall_unproven_hook_refusal_lifecycle.py (R94b)",
+    "uninstall-mcp-config-refused": "proved end to end by the rerun step of "
+    "tests/integration/test_user_scope_mcp_config_links_lifecycle.py (#5625)",
     "user-instructions-missing": _OUTSIDE,
     "user-manifest-invalid": _OUTSIDE,
     "user-manifest-missing": "installs a user-scope package; covered by the global lifecycle tests",

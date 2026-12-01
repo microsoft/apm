@@ -450,12 +450,14 @@ def retire_unadmitted_bundle_hooks(
     return unadmitted
 
 
-def retire_merged_bundle_entries(project_root: Path, targets: Any, slug: str) -> list[str]:
-    """Drop one bundle's merged hook entries; return the configs that could not be rewritten."""
+def retire_merged_bundle_entries(
+    project_root: Path, targets: Any, slug: str, current: str | None = None
+) -> list[str]:
+    """Drop one bundle's merged hook entries but *current*'s; return configs not rewritten."""
     from apm_cli.integration.hook_integrator import HookIntegrator
 
     hook_targets = [target for target in targets if target.supports("hooks")]
-    stats = HookIntegrator().retire_local_bundle_hooks(slug, project_root, hook_targets)
+    stats = HookIntegrator().retire_local_bundle_hooks(slug, project_root, hook_targets, current)
     return list(stats["failed_paths"])
 
 

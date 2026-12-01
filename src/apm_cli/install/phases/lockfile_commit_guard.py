@@ -9,6 +9,26 @@ if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
 
 
+class UnresolvedCommitRefusal(RuntimeError):
+    """A lock row would be written without its commit: the install fails as a whole.
+
+    Raised after this run deployed the dependency, so the lockfile owner lets
+    it fail the install transaction, which restores every deployed path (#5579).
+    """
+
+
+def fail_install_on_refusal(error: Exception) -> None:
+    """Fail the install transaction on a refusal the lockfile owner already reported.
+
+    Files this run deployed would stay on disk unrecorded; the failed
+    transaction restores them instead of reporting residue (#5579).
+    """
+    if isinstance(error, UnresolvedCommitRefusal):
+        from apm_cli.install.errors import InstallFailureAlreadyRendered
+
+        raise InstallFailureAlreadyRendered(str(error)) from error
+
+
 def refuse_throttle_unresolved_rows(ctx: InstallContext) -> None:
     """Refuse a lock row without ``resolved_commit`` for an unresolved repository.
 
@@ -18,7 +38,7 @@ def refuse_throttle_unresolved_rows(ctx: InstallContext) -> None:
     produced the row.
 
     Raises:
-        RuntimeError: A row would be written without its commit.
+        UnresolvedCommitRefusal: A row would be written without its commit.
     """
     downloader = ctx.downloader
     unresolved = downloader.unresolved_commit_repositories() if downloader else {}
@@ -32,7 +52,7 @@ def refuse_throttle_unresolved_rows(ctx: InstallContext) -> None:
             continue
         remedy = unresolved.get(throttle_repository_key(dep_ref))
         if remedy:
-            raise RuntimeError(
+            raise UnresolvedCommitRefusal(
                 f"{dep_ref} has no resolved commit: {remedy}. "
                 "APM does not lock a dependency without its commit."
             )
