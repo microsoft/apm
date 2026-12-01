@@ -993,6 +993,7 @@ def _safe_remove_skill_directory(
     shared: list[str] = []
     # True while every blocking entry is user content: nothing APM-owned remains, so release.
     user_content_only = True
+    linked_members = False
 
     for child in skill_dir.rglob("*"):
         relative_child = child.relative_to(skill_dir)
@@ -1000,6 +1001,12 @@ def _safe_remove_skill_directory(
         # Symlinks are treated as unmanaged -- APM does not deploy
         # symlinks, so any symlink is user-created content.
         if child.is_symlink():
+            tracked = (*recorded_hashes, *all_stale)
+            if _tracks_below(child_rel, tracked):
+                # A deployed subdirectory now a link: released or refused, named once (B-LS2).
+                _linked_outcome(child, child_rel, result, diagnostics, dep_key)()
+                linked_members = True
+                continue
             blocking.append(child_rel)
             continue
         if is_python_bytecode_cache_path(relative_child):
@@ -1021,6 +1028,13 @@ def _safe_remove_skill_directory(
         else:
             proven.append((child_rel, child))
 
+    if linked_members and not blocking:
+        if proven:
+            _remove_proven_members(
+                skill_dir, proven, evidence, result, diagnostics, dep_key, path_gate
+            )
+        result.released.append(rel_path)
+        return
     if blocking and evidence.lockfile_consent:
         # Consent decides per file (#4295): proven members go, the rest stay named.
         _remove_proven_members(skill_dir, proven, evidence, result, diagnostics, dep_key, path_gate)
@@ -1788,6 +1802,8 @@ def _stale_content_outcome(
     # Unlinking a managed final symlink removes no file content, so it
     # keeps its own rule (callers opt in via allow_final_symlink).
     if allow_final_symlink and stale_target.is_symlink():
+        if _tracks_below(stale_path, recorded_hashes) or stale_target.is_dir():
+            return _linked_outcome(stale_target, stale_path, result, diagnostics, dep_key)
         if _followed_user_dir_link(stale_target):
             return lambda: _release_followed_link(result, diagnostics, stale_path, dep_key)
         if _managed_link_unlinkable(recorded_hashes.get(stale_path.replace("\\", "/"))):
@@ -1801,6 +1817,8 @@ def _stale_content_outcome(
     except OSError:
         mode = None
     if mode is not None and stat.S_ISLNK(mode):
+        if _tracks_below(stale_path, recorded_hashes) or stale_target.is_dir():
+            return _linked_outcome(stale_target, stale_path, result, diagnostics, dep_key)
         if _followed_user_dir_link(stale_target):
             return lambda: _release_followed_link(result, diagnostics, stale_path, dep_key)
         return lambda: _keep_replaced_by_link(result, diagnostics, stale_path, dep_key)
@@ -1869,6 +1887,38 @@ def _followed_user_dir_link(stale_target: Path) -> bool:
         return stale_target.is_dir() and followed_user_link(stale_target)
     except OSError:
         return False
+
+
+def _tracks_below(rel: str, tracked) -> bool:
+    """Whether APM recorded a file below *rel* (a deployed directory, not a file)."""
+    prefix = rel.replace("\\", "/").rstrip("/") + "/"
+    return any(path.replace("\\", "/").startswith(prefix) for path in tracked)
+
+
+def _linked_outcome(
+    target: Path, rel: str, result: CleanupResult, diagnostics, dep_key: str
+) -> Callable[[], None]:
+    """A deployed directory now a link: -g follows a user-owned one, else it is refused.
+
+    The target is already known to be a link, so no extra filesystem call is paid
+    on ordinary paths (R198). A refusal leaves APM files behind: named once, failed.
+    """
+    if result.user_scope and _followed_user_dir_link(target):
+        return lambda: _release_followed_link(result, diagnostics, rel, dep_key)
+    return lambda: _refuse_linked_dir(result, diagnostics, rel, dep_key)
+
+
+def _refuse_linked_dir(result: CleanupResult, diagnostics, rel: str, dep_key: str) -> None:
+    """Fail a deployed directory replaced by a link APM does not remove through; name it once."""
+    key = rel.rstrip("/")
+    result.failed.append(rel)
+    if not name_refused_link_once(key):
+        return
+    diagnostics.warn(
+        f"Refusing to remove through a symlinked path component: {key}. "
+        "Replace the link with a real directory, or delete it, then retry.",
+        package=dep_key,
+    )
 
 
 def _release_followed_link(
