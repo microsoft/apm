@@ -321,14 +321,20 @@ def test_restore_remedy_restores_the_entry_and_a_later_aside_keeps_the_first(
     assert not sentinel.exists(), "an active command runs the bundle's script"
 
 
-@pytest.mark.parametrize("scope", ["project", "user"])
+_LINK_CELLS = [
+    *((op, scope) for op in ("explicit", "plain", "update") for scope in ("project", "user")),
+    ("prune", "project"),
+]
+
+
+@pytest.mark.parametrize(("op", "scope"), _LINK_CELLS, ids=["-".join(c) for c in _LINK_CELLS])
 def test_a_user_link_replacing_the_hook_script_is_named_once(
-    tmp_path: Path, apm_binary_path: Path, scope: str
+    tmp_path: Path, apm_binary_path: Path, op: str, scope: str
 ) -> None:
     """A user link replaced the bundle's hook script: a withdrawal leaves the link and
     its target, keeps the claim, and fails once naming the link (R186a: exit 1 at
     both scopes, as shipped)."""
-    cell, _bundle, _key = _approved(tmp_path, apm_binary_path, scope)
+    cell, bundle, _key = _approved(tmp_path, apm_binary_path, scope)
     (script,) = (cell.base / ".claude" / "hooks").rglob("x.sh")
     rel = script.relative_to(cell.base).as_posix()
     outside = write(tmp_path / "outside" / "mine.sh", "#!/bin/sh\necho mine\n")
@@ -337,10 +343,17 @@ def test_a_user_link_replacing_the_hook_script_is_named_once(
     script.symlink_to(outside)
     cell.allow()
 
-    result = cell.apm("install", "--no-policy")
+    command = {
+        "explicit": ("install", "--no-policy", str(bundle)),
+        "plain": ("install", "--no-policy"),
+        "update": ("update", "--yes"),
+        "prune": ("prune",),
+    }[op]
+    result = cell.apm(*command)
 
     text = " ".join(output(result).split())
     assert result.returncode == 1, text
+    assert "[x]" in text, text
     line = (
         f"{rel} of local bundle 'zprod': a user link replaced the hook script, so APM left "
         "the link and its target in place. Remove the link, or reinstall the bundle to "

@@ -672,7 +672,17 @@ def test_resolves_to_script_follows_links_and_ignores_lookalikes(tmp_path: Path)
     assert not resolves(f"echo {script}")  # a data argument is not executed
     assert resolves(f'sh {script} "$(date)"')  # a literal invocation beside a substitution
     assert resolves(f"FOO=1 bash -e {script}")
-    assert not resolves(f"echo $(cat {script})")
+    # The rule: an executed word, or any word inside a command substitution (QL R182).
+    assert resolves(f"echo $(cat {script})")
+    assert resolves(f"$(printf %s {script})")
+    assert resolves(f"`{script}`")
+    assert resolves(f"bash -c '{script}'")
+    hard = tmp_path / "hard.sh"
+    hard.hardlink_to(script)
+    assert resolves(f"bash {hard}")  # the same file
+    copy = tmp_path / "copy.sh"
+    copy.write_bytes(script.read_bytes())
+    assert not resolves(f"bash {copy}")  # identical bytes, another file: the user's
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="needs a case-sensitive filesystem")

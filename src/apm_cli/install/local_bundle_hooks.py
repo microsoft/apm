@@ -460,7 +460,9 @@ def _retire_bundle_hooks(
     )
     if not retired.failed_paths:
         return bool(retired)
-    error = BundleHookRetirementIncomplete({slug: retired.failed_paths})
+    error = BundleHookRetirementIncomplete(
+        {slug: retired.failed_paths}, {slug: retired.linked_paths}
+    )
     if diagnostics is None:
         raise error
     diagnostics.error(str(error), package=slug)

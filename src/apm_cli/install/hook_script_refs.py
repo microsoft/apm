@@ -137,29 +137,46 @@ def runs_script(
 def resolves_to_script(command: str, scripts: Collection[Path], bases: Collection[Path]) -> bool:
     """Whether *command* certainly executes one of *scripts*, links followed (#5667).
 
-    The positive counterpart of :func:`runs_script`. Only an executed word
-    counts: a command word, or the script operand of a shell, an interpreter or
-    ``source``; a data argument (``echo <path>``) does not. Command
-    substitutions are set aside and the literal words around them still count.
-    The word must be a plain path (after the ``${CLAUDE_PROJECT_DIR}``,
-    ``$HOME`` and ``~`` anchors) that is the same file as a bundle script, so
-    ``../x.sh``, ``~/x.sh``, a same-named sibling or a case-distinct file never
-    matches, while a link to the bundle's script directory does.
+    The positive counterpart of :func:`runs_script`. The rule: an entry runs a
+    script when a word the shell executes (a command word, or the script operand
+    of a shell, an interpreter or ``source``), or any word inside a command
+    substitution, is the same file as a bundle script. A data argument
+    (``echo <path>``) does not count. Words are plain paths after the
+    ``${CLAUDE_PROJECT_DIR}``, ``$HOME`` and ``~`` anchors; identity is
+    (device, inode), so ``../x.sh``, a same-named sibling, a case-distinct file
+    or a byte-identical copy never matches, while a link or hard link does.
     """
     identities = {_identity(Path(path)) for path in scripts} - {None}
     if not identities:
         return False
-    text = _SUBSTITUTIONS.sub(" ", command)
-    if "$(" in text or "`" in text:
-        return False  # nested or unbalanced: nothing literal is certain
-    if not _ASSIGNED_ANCHOR.search(text):
-        home = Path.home().as_posix()
-        project = Path(next(iter(bases), Path.cwd())).as_posix()
-        text = _ANCHOR_VARIABLES.sub(lambda m: home if "HOME" in m.groups() else project, text)
-    for word in _executed_words(_words(text) or []):
+    text = _anchored(command, Path(next(iter(bases), Path.cwd())))
+    inner = [
+        m.group(0)[2:-1] if m.group(0).startswith("$(") else m.group(0)[1:-1]
+        for m in _SUBSTITUTIONS.finditer(text)
+    ]
+    outer = _SUBSTITUTIONS.sub(" ", text)
+    if "$(" in outer or "`" in outer:
+        # Nested or unbalanced: any word naming the script may run it.
+        return _names_identity(_words(outer) or [], identities, bases)
+    return _names_identity(_executed_words(_words(outer) or []), identities, bases) or any(
+        _names_identity(_words(part) or [], identities, bases) for part in inner
+    )
+
+
+def _anchored(command: str, project_root: Path) -> str:
+    """*command* with ``${CLAUDE_PROJECT_DIR}`` and ``$HOME`` spelled out, unless assigned."""
+    if _ASSIGNED_ANCHOR.search(command):
+        return command
+    home = Path.home().as_posix()
+    project = project_root.as_posix()
+    return _ANCHOR_VARIABLES.sub(lambda m: home if "HOME" in m.groups() else project, command)
+
+
+def _names_identity(words, identities: set, bases: Collection[Path]) -> bool:
+    for word in words:
         if word.startswith("~/"):
             word = Path.home().as_posix() + word[1:]
-        if _NOT_PLAIN.search(word.replace(" ", "")):
+        if word in _SEPARATORS or _NOT_PLAIN.search(word.replace(" ", "")):
             continue
         anchored = word.startswith("/") or _DRIVE.match(word)
         candidates = [Path(word)] if anchored else [Path(base) / word for base in bases]
