@@ -253,6 +253,17 @@ def test_user_scope_install_refuses_a_link_to_a_special_file(
         )
         assert text.count(loop) == 1, text
         assert "Refusing to merge hooks" not in text, text
+    elif (target, special) == ("cursor", "fifo"):
+        # R126 rebind: B3's Cursor preflight read (3b8a7954) meets the link first; the -g
+        # link owner (path_security._foreign_link_refusal) names it once, before any write.
+        refusal = (
+            f"Refusing to write through the link {config} -> {pointer}: -g writes through "
+            "only links you own whose target and directory are yours. Replace the link, "
+            "then retry."
+        )
+        assert text.count(refusal) == 1, text
+        assert text.count("Refusing to write through the link") == 1, text
+        assert "Refusing to merge hooks" not in text, text
     else:
         assert "Refusing to merge hooks" in text and config.name in text, text
         assert "not a regular file" in text, text
