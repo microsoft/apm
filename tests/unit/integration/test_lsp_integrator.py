@@ -983,7 +983,10 @@ class TestRemoveStale:
             LSPIntegrator.remove_stale({"stale"}, user_scope=True, target_runtimes=[target])
 
         assert link.is_symlink()
-        assert os.readlink(link) == str(referent)
+        from apm_cli.utils.path_security import _strip_extended_prefix
+
+        # Windows reads a link back in its ``\\?\`` extended-length form.
+        assert _strip_extended_prefix(Path(os.readlink(link))) == referent
         assert config.is_file()
         assert json.loads(config.read_text(encoding="utf-8")) == {**owned, "lspServers": {}}
 
