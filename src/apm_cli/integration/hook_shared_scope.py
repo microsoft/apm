@@ -68,7 +68,14 @@ class SharedScopeOwner:
             # Both scopes render an inline entry alike: it stays only while the other
             # scope's installed package still ships it (#5641).
             return self.claims_inline(entry, marker, event)
-        return form != ("user" if self.retiring_user_scope else "project")
+        if form != ("user" if self.retiring_user_scope else "project"):
+            return True  # the other scope's rendering: never demoted (R159d)
+        # An author's text that only looks like a reference ('echo .claude/hooks/cache')
+        # names no script APM deployed: it may be an inline entry both scopes render
+        # alike, so it also stays while the other scope ships it (R159d, add-only).
+        return not _names_deployed_script(entry, self.root_dir) and self.claims_inline(
+            entry, marker, event
+        )
 
     def _shipped(self, marker: str) -> frozenset[Binding] | None:
         """Every binding the other scope's readable sources of *marker* ship, or ``None``."""
@@ -117,13 +124,7 @@ NO_SHARED_OWNER = SharedScopeOwner()
 
 
 def entry_scope_form(entry: dict, root_dir: str) -> str | None:
-    """``"project"``, ``"user"`` or ``None`` (scope-neutral) for one merged hook entry.
-
-    Only the script reference APM rewrote (``<root>/hooks/...``) differs between
-    the two scopes' renderings of one package. Any other text, even one naming
-    ``$CLAUDE_PROJECT_DIR`` or ``.claude/``, is the package's own command and
-    never decides a scope (#5650); a neutral entry is judged by the lockfiles.
-    """
+    """``"project"``, ``"user"`` or ``None`` (scope-neutral) for one merged hook entry."""
     from apm_cli.integration.hook_integrator import CLAUDE_PROJECT_DIR
 
     text = json.dumps({key: value for key, value in entry.items() if key != "_apm_source"})
@@ -133,20 +134,30 @@ def entry_scope_form(entry: dict, root_dir: str) -> str | None:
         return None
     # Only a rewritten script reference (<root>/hooks/...) tells the scopes apart;
     # other text naming CLAUDE_PROJECT_DIR or the root is the author's (#5659).
-    hooks_dir = Path.home() / root_dir.strip("/") / "hooks"
     scripts = re.escape(root_dir.strip("/") + "/hooks/")
-    # A reference counts only when it names a script APM deployed there (R159c):
-    # an author's 'echo .claude/hooks/cache' both scopes render alike stays neutral.
-    references = [
-        text[: match.start()]
-        for match in re.finditer(scripts + r"([^\s\"'\\$`;|&<>()]+)", text)
-        if (hooks_dir / match.group(1)).is_file()
-    ]
+    references = [text[: match.start()] for match in re.finditer(scripts, text)]
     if not references:
         return None
     # A project rendering anchors on CLAUDE_PROJECT_DIR or is relative; a user one is a path.
     project = re.compile(CLAUDE_PROJECT_DIR + r"\}?/$|(?:^|[^\w/.~$}%:-])$")
     return "project" if any(project.search(before) for before in references) else "user"
+
+
+def _names_deployed_script(entry: dict, root_dir: str) -> bool:
+    """Whether *entry* references a script that exists under HOME's ``<root>/hooks/``.
+
+    Used only to keep more (R159d), never to reclassify. Fail-safe for a
+    relocated root (``CLAUDE_CONFIG_DIR`` outside HOME): no reference is found
+    there, so the answer is ``False`` and the entry falls back to
+    :meth:`SharedScopeOwner.claims_inline`, which keeps it while the other
+    scope still ships it. A script the other scope records is never unlinked
+    before classification (:func:`drop_other_scope_files`), so a shared
+    package's deployed script is still present when this runs.
+    """
+    text = json.dumps(entry).replace("\\\\", "/")
+    hooks_dir = Path.home() / root_dir.strip("/") / "hooks"
+    named = re.findall(re.escape(root_dir.strip("/") + "/hooks/") + r"([^\s\"'\\$`;|&<>()]+)", text)
+    return any((hooks_dir / name).is_file() for name in named)
 
 
 def _commands(value: object):
@@ -229,10 +240,11 @@ def _source_bindings(document: object, target_name: str):
 
 def _read_hook_source(path: Path) -> object:
     """Parse one package-shipped hook source; a link or special file raises, never blocks."""
+    from apm_cli.integration.user_config_reader import parse_strict_json
     from apm_cli.utils.path_security import open_regular_file
 
     with open_regular_file(path) as handle:
-        return json.loads(handle.read().decode("utf-8"))
+        return parse_strict_json(handle.read(), path)  # the one JSON reader (#5596, R176)
 
 
 def _shipped_bindings(root: Path, target_name: str) -> frozenset[Binding] | None:

@@ -579,16 +579,22 @@ def test_a_retire_before_a_sibling_merge_states_the_end_state(
 
 
 def _two_script_cell(tmp_path: Path, apm_binary_path: Path, target: str, name: str = "p"):
-    """*name* ships two hook rows (a.sh on Bash, b.sh on Write); returns the cell and claims."""
+    """*name* ships two Bash hooks (a.sh before, b.sh after the tool); returns cell and claims.
+
+    Separate events keep each script in its own entry on every merged target
+    (Cursor accepts no Write matcher; Antigravity nests handlers per event).
+    """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     cell = _Scoped(world, target, False, world.project / "vendor" / name, f"./vendor/{name}")
     _hook_package(cell.package, name)
-    rows = [
-        {"matcher": m, "hooks": [{"type": "command", "command": f"bash ./scripts/{s}.sh"}]}
-        for m, s in (("Bash", "a"), ("Write", "b"))
-    ]
+    events = {
+        event: [
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": f"bash ./scripts/{s}.sh"}]}
+        ]
+        for event, s in (("PreToolUse", "a"), ("PostToolUse", "b"))
+    }
     hooks = cell.package / ".apm" / "hooks"
-    write(hooks / f"{name}.json", json.dumps({"hooks": {"PreToolUse": rows}}))
+    write(hooks / f"{name}.json", json.dumps({"hooks": events}))
     for script in ("a", "b"):
         write(hooks / "scripts" / f"{script}.sh", "#!/bin/bash\nexit 0\n")
     cell.config.parent.mkdir(parents=True, exist_ok=True)
@@ -640,8 +646,12 @@ def test_drop_keeps_only_the_script_a_kept_entry_runs(
     assert "a.sh --user-flag" in cell.config.read_text(encoding="utf-8")
     after = {Path(path).name for path in _claimed_files(cell)}
     assert "a.sh" in after and (cell.base / claimed["a.sh"]).is_file()
-    assert "b.sh" not in after and not (cell.base / claimed["b.sh"]).exists()
     assert "b.sh" not in cell.config.read_text(encoding="utf-8")
+    # One end state on every merged target (antigravity's scripts were recorded
+    # unattributed and silently kept until .agents/hooks/ mapped to its target).
+    for retired in ("b.sh", "p.sh"):
+        assert retired not in after and not (cell.base / claimed[retired]).exists(), after
+        assert f"Kept {claimed[retired]}:" not in _text(result), _text(result)
 
 
 def test_orphan_keeps_exactly_the_scripts_a_kept_entry_runs(

@@ -35,6 +35,7 @@ from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
 from apm_cli.core.remediation import ORPHANED_PACKAGES_PRUNE, kept_note
 from apm_cli.core.scope import is_user_scope
 from apm_cli.drift import detect_stale_files
+from apm_cli.install.deployed_paths import user_link_relpath
 from apm_cli.integration.base_integrator import BaseIntegrator
 from apm_cli.integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
 from apm_cli.utils.paths import portable_relpath
@@ -227,10 +228,13 @@ def _run_cleanup(
             _orphan_results.append(_orphan_result)
             _orphan_deleted_targets.extend(_orphan_result.deleted_targets)
             if _orphan_result.retained:
-                orphan_cleanup_retained[_orphan_key] = {
-                    path: _orphan_dep.deployed_file_hashes.get(path)
-                    for path in _orphan_result.retained
-                }
+                # Merge: the kept hook scripts recorded above stay claimed too (R94d).
+                orphan_cleanup_retained.setdefault(_orphan_key, {}).update(
+                    {
+                        path: _orphan_dep.deployed_file_hashes.get(path)
+                        for path in _orphan_result.retained
+                    }
+                )
             # The cleanup owner already named each kept file once (R143).
         if _orphan_deleted_targets:
             BaseIntegrator.cleanup_empty_parents(_orphan_deleted_targets, project_root)
@@ -518,6 +522,7 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency, kept_scripts: set[str]
     """
     from types import SimpleNamespace
 
+    from apm_cli.integration._hook_dropped_targets import shared_edited_entry_lines
     from apm_cli.integration.hook_integrator import HookIntegrator
     from apm_cli.integration.hook_merge_keeps import kept_script_claims
     from apm_cli.integration.hook_ownership import (
@@ -563,7 +568,11 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency, kept_scripts: set[str]
     key = dependency.get_unique_key()
     claims = []
     for target in safe:
-        for notice in edited_entry_notice(project_root, target, {marker}, key):
+        # A config both install scopes use names the entry, never the file (R143a).
+        shared = shared_edited_entry_lines(
+            project_root, None, [target], user_scope=False, markers=frozenset({marker})
+        )
+        for notice in shared or edited_entry_notice(project_root, target, {marker}, key):
             ctx.diagnostics.warn(notice, package=key)
         claims.append((target.name, kept_entry_claims(project_root, target, {marker})))
     integrator = HookIntegrator()
@@ -573,7 +582,10 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency, kept_scripts: set[str]
         held = kept_script_claims(
             project_root, target, script_root, {marker}, dependency.deployed_files
         )
-        kept_scripts.update(portable_relpath(path, project_root) for path in held.target_paths)
+        kept_scripts.update(  # the logical path a -g user link deploys under, as recorded
+            user_link_relpath(path, project_root) or portable_relpath(path, project_root)
+            for path in held.target_paths
+        )
     failed_targets = set(stats.get("failed_targets", ()))
     for name, claim in claims:
         # An edited entry stays claimed (R134) in every target whose own retirement ran.
