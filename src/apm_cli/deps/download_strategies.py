@@ -1036,7 +1036,9 @@ class DownloadDelegate:
         if attempt.scheme != "https":
             # Only an HTTPS attempt can be retried with a token (never over HTTP or SSH).
             return False, None
-        outcome = classify_auth_outcome(host_info=host_info, error=exc, credential_presented=False)
+        outcome = classify_auth_outcome(
+            host_info=host_info, error=exc, credential_presented=False, anonymous_leg=True
+        )
         if outcome.kind is AuthOutcomeKind.THROTTLED or not outcome.is_auth_failure:
             # Challenge-only (AUTH ruling, QL R185): a rate limit, network, TLS,
             # timeout, proxy or 5xx failure never resolves a credential.

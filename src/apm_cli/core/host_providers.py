@@ -43,6 +43,10 @@ class HostProviderDescriptor:
     credential_purpose: str
     allow_credential_helper: bool = True
     manifest_types: tuple[str, ...] = ()
+    # An anonymous 404 may hide a private repository (it answers "not found",
+    # not a challenge), so an anonymous-first leg may escalate on it. Azure
+    # DevOps answers a challenge, so its 404 is a real "not found" (#5672 R185).
+    masks_private_as_not_found: bool = True
 
     def build_api_base(self, host: str, port: int | None = None) -> str:
         """Return the provider API base, preserving a self-hosted port."""
@@ -231,6 +235,7 @@ _HOST_PROVIDERS = (
         has_public_repos=False,
         credential_purpose="ado_modules",
         allow_credential_helper=False,
+        masks_private_as_not_found=False,
     ),
     HostProviderDescriptor(
         kind="ghes",
@@ -257,6 +262,16 @@ _HOST_PROVIDERS = (
 )
 
 HOST_PROVIDERS = MappingProxyType({provider.kind: provider for provider in _HOST_PROVIDERS})
+
+
+def masks_private_as_not_found(kind: str) -> bool:
+    """Whether an anonymous 404 from a *kind* host may hide a private repository.
+
+    The single owner of this decision: ``classify_auth_outcome`` reads it, and
+    an unregistered kind (for example a catalog) never masks.
+    """
+    provider = HOST_PROVIDERS.get(kind)
+    return provider is not None and provider.masks_private_as_not_found
 
 
 def github_api_base(host: str, port: int | None = None) -> str:
