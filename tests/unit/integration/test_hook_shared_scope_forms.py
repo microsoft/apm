@@ -482,3 +482,30 @@ def test_the_other_scopes_rendering_stays_even_when_its_script_is_missing(
     other_form, own_form = (project, user) if retiring_user else (user, project)
     assert owner.keeps(_entry(other_form), "PreToolUse") is True
     assert owner.keeps(_entry(own_form), "PreToolUse") is False
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'\xef\xbb\xbf{"hooks": {"PreToolUse": []}}',
+        b'{"hooks": {"PreToolUse": []}, "hooks": {"Stop": []}}',
+        b"{not json",
+    ],
+    ids=["bom", "duplicate-keys", "malformed"],
+)
+def test_a_package_hook_source_parses_as_the_one_json_reader_does(tmp_path, raw: bytes) -> None:
+    """R176: _read_hook_source reads a package hook source exactly as parse_strict_json
+    (#5596) does: a BOM is accepted, duplicate keys resolve alike, a malformed file
+    raises the same error."""
+    from apm_cli.integration.hook_shared_scope import _read_hook_source
+    from apm_cli.integration.user_config_reader import parse_strict_json
+
+    path = tmp_path / "hooks.json"
+    path.write_bytes(raw)
+    try:
+        expected = parse_strict_json(raw, path)
+    except ValueError as exc:
+        with pytest.raises(type(exc)):
+            _read_hook_source(path)
+    else:
+        assert _read_hook_source(path) == expected
