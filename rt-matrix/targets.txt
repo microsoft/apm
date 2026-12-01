@@ -1,2 +1,3 @@
 # label  commit-sha  suites
-zb3d c236fbe90b0a11c8d961aeefbb7b3075e7f63ff5 hkzb3h
+s17k c292d03bdbe74f14e344e32c3e943d5687b25c43 hk5684o
+s17z c292d03bdbe74f14e344e32c3e943d5687b25c43 hkzb3
