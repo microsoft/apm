@@ -16,6 +16,7 @@ any does not, 2 when Git cannot list the index.
 from __future__ import annotations
 
 import argparse
+import ntpath
 import posixpath
 import re
 import subprocess
@@ -75,9 +76,12 @@ def offence(path: str, target: str) -> str | None:
     """Why the link at *path* (repo-relative, ``/``-separated) to *target* is refused, or None."""
     if posixpath.isabs(target) or _WINDOWS_ABSOLUTE.match(target):
         return "absolute target"
-    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
-    if resolved == ".." or resolved.startswith("../"):
-        return "target resolves outside the repository"
+    # Judged under both separator rules: on Windows "\\" separates too, so
+    # "..\\outside" escapes there even though POSIX reads it as one name.
+    for flavour in (posixpath, ntpath):
+        resolved = flavour.normpath(flavour.join(flavour.dirname(path), target))
+        if resolved.replace("\\", "/").split("/")[0] == "..":
+            return "target resolves outside the repository"
     return None
 
 

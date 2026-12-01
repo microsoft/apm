@@ -36,6 +36,10 @@ offence = _module().offence
         ("a/b/link", "../../README.md", None),
         ("a/link", "./sibling", None),
         ("link", "dir/../README.md", None),
+        ("link", "..\\outside", "target resolves outside the repository"),
+        ("a/b/link", "..\\..\\..\\outside", "target resolves outside the repository"),
+        ("a/link", "..\\../x", "target resolves outside the repository"),
+        ("a/b/link", "..\\README.md", None),
     ],
 )
 def test_absolute_and_escaping_targets_are_refused(
