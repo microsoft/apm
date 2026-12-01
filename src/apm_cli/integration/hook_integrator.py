@@ -57,7 +57,7 @@ from apm_cli.integration.hook_command_paths import (
 from apm_cli.integration.hook_command_warnings import warn_unresolved_plugin_root
 from apm_cli.integration.hook_cursor_preflight import preflight_cursor_hooks
 from apm_cli.integration.hook_file_routing import hook_package_label
-from apm_cli.integration.hook_merge_kept import name_merge_kept_entries
+from apm_cli.integration.hook_merge_keeps import merge_edited_keeps, name_merge_kept_entries
 from apm_cli.integration.hook_native_formats import (
     _legacy_hook_entries,
     _to_antigravity_hook_entries,
@@ -102,7 +102,8 @@ from apm_cli.integration.hook_shared_scope import (
     SharedScopeOwner,
     drop_other_scope_files,
     other_scope_owner,
-    retirement_keep,
+    report_unverified_entries,
+    retire_marker_entries,
 )
 from apm_cli.integration.hook_source_selection import (
     HookSourceSelection,
@@ -1306,6 +1307,7 @@ class HookIntegrator(BaseIntegrator):
 
         # Safe legacy leaf aliases retire with the canonical marker (#3665).
         owned_markers = frozenset({source_marker, *legacy_source_markers})
+        edits = merge_edited_keeps(json_config[container], sidecar_data, owned_markers)
         if config.target_key == "cursor":
             drop_source_entries(json_config[container], owned_markers, keep=keeps)
 
@@ -1523,15 +1525,9 @@ class HookIntegrator(BaseIntegrator):
         # Shared configs are cleaned by ownership, never file-level deletion.
         write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)
 
-        if config.schema_strict:
-            sidecar_out = _extract_apm_source_sidecar(json_config.get(container, {}))
-
-            # Write sidecar
-            sidecar_path = target_dir / _APM_HOOKS_SIDECAR
-            if sidecar_out:
-                write_hook_sidecar(sidecar_path, sidecar_out, project_root, user_scope)
-            elif sidecar_path.exists():
-                remove_hook_sidecar(sidecar_path)
+        if config.schema_strict:  # An edited entry keeps its claim (R134).
+            edits.write_sidecar(json_config[container], sidecar_path, project_root, user_scope)
+        edits.warn(diagnostics, self, package_info, project_root, target, json_path)
 
         # Display only finalized, schema-clean native entries.
         for _label, _path, _hook_file, _file_event_entries in pending_display:
@@ -1763,44 +1759,10 @@ class HookIntegrator(BaseIntegrator):
     def _retire_source_markers(
         self, project_root: Path, excluded_targets, source_markers: frozenset[str], dry_run=False
     ) -> HookTargetReconcileStats:
-        stats: HookTargetReconcileStats = {
-            "files_removed": 0,
-            "errors": 0,
-            "failed_targets": [],
-            "failed_paths": [],
-            "deleted_paths": [],
-        }
-        for target in excluded_targets:
-            config = _MERGE_HOOK_TARGETS.get(target.name)
-            if config is None:
-                continue
-            target_dir = project_root / target.root_dir
-            json_path = target_dir / config.config_filename
-            errors_before, existed = stats["errors"], json_path.exists()
-            # The other scope sharing this config keeps what it owns (#5595).
-            keep = retirement_keep(target, json_path, source_markers)
-            if keep is None:
-                stats["errors"] += 1
-            else:
-                self._clean_apm_source_from_json(
-                    json_path,
-                    source_markers,
-                    stats,
-                    container=config.event_container_key,
-                    sidecar_path=json_path.parent / _APM_HOOKS_SIDECAR,
-                    dry_run=dry_run,
-                    defaults=config.top_level_defaults,
-                    root=hook_cleanup_root(target, project_root),
-                    user_scope=target_user_scope(target),
-                    keep=keep,
-                )
-            if existed and not dry_run and not json_path.exists():
-                stats["deleted_paths"].append(portable_relpath(json_path, project_root))
-            if stats["errors"] != errors_before:
-                stats["failed_targets"].append(target.name)
-                for path in (json_path, json_path.parent / _APM_HOOKS_SIDECAR):
-                    stats["failed_paths"].append(portable_relpath(path, project_root))
-        return stats
+        # The one retire loop, shared with -g's root-local retirement (#5646).
+        return retire_marker_entries(
+            project_root, excluded_targets, source_markers, dry_run=dry_run
+        )
 
     _clean_apm_source_from_json = staticmethod(clean_source_entries)
 
@@ -1883,7 +1845,8 @@ class HookIntegrator(BaseIntegrator):
                     user_scope=target_user_scope(t),
                     shared=other_scope_owner(t, json_path, user_scope=target_user_scope(t)),
                 )
-
+        # A kept entry whose owner is unknown leaves uninstall incomplete (R130, #5641).
+        stats["errors"] += stats.get("kept_unverified", 0)
         return stats
 
     def reconcile_after_removal(
@@ -2036,6 +1999,7 @@ class HookIntegrator(BaseIntegrator):
             # Local-bundle hooks are not dependency-owned; keep them (#3700).
             # Another scope's entries in a shared config stay, with the file (#5595).
             modified = drop_dependency_owned_entries(data[container], shared.keeps)
+            report_unverified_entries(data[container], shared, json_path, stats)
             kept = _extract_apm_source_sidecar(data[container]) if had_sidecar else {}
             if not data[container]:
                 del data[container]

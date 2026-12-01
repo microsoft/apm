@@ -172,9 +172,11 @@ def refuse_refused_hook_cleanup(
     unproven += unproven_hook_files(deploy_root, lockfile, removed_keys, targets, kept=kept)
     if unproven:
         stop_refused_uninstall(logger, unproven, remedy(UNINSTALL_HOOK_ENTRY_UNPROVEN))
-    # Nothing refused: what cleanup still keeps is a user's exact twin, named once (R189, rule F).
-    for line in edited_entries_left_by_removal(*left, owners=owners):
-        logger.warning(line)
+    # Nothing refused: what cleanup still keeps is a user's twin, named once by the one
+    # owner that also holds the script it runs (R189 rule F, R189c; memoized per command).
+    from apm_cli.integration.hook_merge_keeps import name_former_twins
+
+    name_former_twins(deploy_root, targets, removed_files, logger.warning)
     if not user_scope and (
         linked := refused_uninstall_mcp_configs(deploy_root, lockfile, removed_keys, manifest_path)
     ):

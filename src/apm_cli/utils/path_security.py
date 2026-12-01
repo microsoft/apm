@@ -77,7 +77,7 @@ def _owner_uid(path: str, *, follow: bool) -> int:
         for root in faked.split(os.pathsep)
         if root
     ):
-        return 65534
+        return -1  # no process runs as uid -1, so the seam can only deny
     return (os.stat(path) if follow else os.lstat(path)).st_uid
 
 
@@ -110,6 +110,23 @@ def _expansion_links_owned(path: str, uid: int, budget: list[int]) -> bool:
     return True
 
 
+def _per_command(name: str, key: object, compute):
+    """*compute()* once per *key* per command (an invocation memo), else every call.
+
+    A ``-g`` install asks about the same few harness links for every file it
+    writes, so each link's chain is walked once per command, not once per file
+    (cost: O(links) syscalls, not O(files)). Nothing outlives the command.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(name)
+    if memo is None:
+        return compute()
+    if key not in memo:
+        memo[key] = compute()
+    return memo[key]
+
+
 def user_owned_link(link: Path) -> bool:
     """Whether the current user owns *link*, every link it chains through and its target.
 
@@ -117,7 +134,22 @@ def user_owned_link(link: Path) -> bool:
     link hop, the final target and, for a regular file replaced atomically,
     the directory holding it must belong to ``getuid()``. The target must be
     a directory or a regular file; anything foreign or special is refused.
+    Judged once per link per command.
     """
+    # Keyed by the link's identity and where it points now: a link replaced or
+    # re-pointed mid-command (or any hop of its chain) is judged afresh.
+    text = os.path.abspath(link)
+    try:
+        info = os.lstat(text)
+        pointed = os.readlink(text) if S_ISLNK(info.st_mode) else None
+    except OSError:
+        return _user_owned_link(link)
+    identity = (info.st_dev, info.st_ino, info.st_mode, info.st_ctime_ns, pointed)
+    key = (text, identity, os.path.realpath(text))
+    return _per_command("path-security-user-owned-link", key, lambda: _user_owned_link(link))
+
+
+def _user_owned_link(link: Path) -> bool:
     getuid = getattr(os, "getuid", None)
     uid = getuid() if getuid else None
     current = os.path.abspath(link)
@@ -166,7 +198,70 @@ def followed_user_link(link: Path) -> bool:
         return False
     if os.path.basename(text) in APM_OWN_STATE_NAMES:
         return False
-    return user_owned_link(Path(text))
+    return user_owned_link(Path(text)) and not _reaches_apm_or_package_source(text)
+
+
+def owned_link_target(link: Path) -> Path | None:
+    """The file or directory a ``-g`` write reaches through *link*, or ``None`` (#5578).
+
+    As :func:`followed_user_link` judges it without an active command: the
+    user owns the link, every hop and the target, and it reaches no APM or
+    package tree. Used to replay a journaled write through the same link.
+    """
+    text = os.path.abspath(link)
+    if not user_owned_link(Path(text)) or _reaches_apm_or_package_source(text):
+        return None
+    return Path(os.path.realpath(text))
+
+
+def _reaches_apm_or_package_source(link: str) -> bool:
+    """Whether *link* resolves into APM's home or cache, an ``apm_modules`` tree or a package.
+
+    v0.39.2 refused every such link; ``-g`` write-through must never put
+    deployed files into a package's source or APM's own trees (#5648). A
+    package is any directory below HOME (HOME itself excluded: a project may
+    be rooted there) that holds an ``apm.yml``.
+    """
+    key = (link, os.path.realpath(link))
+    return _per_command("path-security-apm-source", key, lambda: _apm_or_package_source(link))
+
+
+def _apm_or_package_source(link: str) -> bool:
+    from apm_cli.core.scope import get_apm_home
+
+    real = os.path.realpath(link)
+    guarded = [os.path.realpath(get_apm_home())]
+    try:
+        from apm_cli.cache.paths import get_cache_root
+
+        guarded.append(os.path.realpath(get_cache_root(ensure=False)))
+    except Exception:
+        return True  # the cache cannot be located: never follow (fail closed)
+    if any(real == root or real.startswith(root.rstrip(os.sep) + os.sep) for root in guarded):
+        return True
+    return package_source_reached(real) is not None
+
+
+def package_source_reached(link: str) -> Path | None:
+    """The ``apm.yml`` (or ``apm_modules`` tree) *link* resolves into, below HOME (#5648).
+
+    HOME itself is excluded: a project may be rooted there.
+    """
+    from apm_cli.core.scope import manifest_file
+
+    real = os.path.realpath(link)
+    home = os.path.realpath(os.path.expanduser("~"))
+    current = real if os.path.isdir(real) else os.path.dirname(real)
+    while current and current != home:
+        if os.path.basename(current) == "apm_modules":
+            return Path(current)
+        if manifest_file(Path(current)).is_file():
+            return manifest_file(Path(current))
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    return None
 
 
 def foreign_user_link(path: Path) -> Path | None:
@@ -214,58 +309,145 @@ def user_link_logical_path(path: Path) -> Path | None:
     (``~/.claude/...``), not the link's target, so they stay valid when the
     dotfiles move. ``None`` when no followed link lies on *path*.
     """
-    if not _USER_LINK_ROOTS.get():
+    roots = _USER_LINK_ROOTS.get()
+    if not roots:
         return None
-    current = Path(os.path.abspath(path))
-    if ".." in current.parts:
+    return _logical_name(os.path.abspath(path), roots)
+
+
+def _logical_name(text: str, roots: tuple[str, ...]) -> Path | None:
+    """:func:`user_link_logical_path` of the absolute *text*, memoized per path.
+
+    Only a link at or below a root is ever followed, so the walk stops at the
+    root, and a path inherits its directory's spelling (cost: one listing per
+    directory per command, not a stat per component per file). A name is not
+    a write decision: every write still checks its own path (TOCTOU).
+    """
+    if not any(text == r or text.startswith(r.rstrip(os.sep) + os.sep) for r in roots):
         return None
-    for candidate in reversed((current, *current.parents)):
-        if candidate.is_symlink() and followed_user_link(candidate):
-            parent = _strip_extended_prefix(resolve_path(candidate.parent))
-            return parent / current.relative_to(candidate.parent)
-    return None
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("path-security-logical-name")
+    if memo is not None and text in memo:
+        return memo[text]
+    parent, name = os.path.split(text)
+    above = _logical_name(parent, roots) if parent != text else None
+    if above is not None:
+        result = above / name
+    elif _names_link(text) and followed_user_link(Path(text)):
+        result = _strip_extended_prefix(resolve_path(Path(parent))) / name
+    else:
+        result = None
+    if memo is not None:
+        memo[text] = result
+    return result
+
+
+def _names_link(text: str) -> bool:
+    """Whether *text* is a link, from one listing of its directory per command."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("path-security-directory-links")
+    if memo is None:
+        return os.path.islink(text)
+    parent, name = os.path.split(text)
+    if parent not in memo:
+        try:
+            with os.scandir(parent) as entries:
+                memo[parent] = frozenset(e.name for e in entries if e.is_symlink())
+        except FileNotFoundError:
+            memo[parent] = frozenset()
+        except OSError:
+            memo[parent] = None  # unlistable: ask the path itself
+    links = memo[parent]
+    return os.path.islink(text) if links is None else name in links
 
 
 def escapes_through_user_link(path: Path, resolved: Path, resolved_base: Path) -> bool:
     """Whether *path* leaves *resolved_base* only through a link the user owns (#5578).
 
-    The deepest followed link on *path* must itself sit inside the base (its
-    directory resolves under *resolved_base*), and *resolved* must stay inside
-    that link's own target. A path that leaves the base first (a package
-    reference climbing into ``~/.claude``) is never admitted. Consulted only
-    after a containment check fails, so the common path pays nothing.
+    Some followed link on *path* must have its directory resolve under
+    *resolved_base* (an outer link anchors a nested chain), and *resolved* must
+    stay inside the deepest followed link's own target. A path that leaves the base
+    first (a package reference climbing into ``~/.claude``) is never admitted.
+    Consulted only after a containment check fails, so the common path pays
+    nothing.
     """
     if not _USER_LINK_ROOTS.get():
         return False
     current = Path(os.path.abspath(path))
+    base = _strip_extended_prefix(resolved_base)
+    target = None
     for candidate in (current, *current.parents):
-        if candidate.is_symlink() and followed_user_link(candidate):
-            parent = _strip_extended_prefix(resolve_path(candidate.parent))
-            if not is_within(parent, _strip_extended_prefix(resolved_base)):
-                return False
+        if not (candidate.is_symlink() and followed_user_link(candidate)):
+            continue
+        if target is None:
             target = _strip_extended_prefix(resolve_path(candidate))
+        # A nested dotfiles chain (~/.claude -> dotfiles, an inner link below it) is
+        # anchored at the deepest followed link whose directory sits inside the base;
+        # an inner link reached only through an outer one is checked at that outer one.
+        if is_within(_strip_extended_prefix(resolve_path(candidate.parent)), base):
             return is_within(_strip_extended_prefix(resolved), target)
     return False
 
 
-def symlinked_deploy_refusal(link: str) -> str:
+def refuse_unusable_link(root: Path, root_dir: str, target: str) -> None:
+    """Refuse a target root link that resolves to nothing, or a looping merged hook config.
+
+    Raises :class:`SymlinkedDeployError`, naming the link once with what is
+    wrong and the way out (#5648); a link that works is left to the link policy.
+    """
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+
+    config = _MERGE_HOOK_TARGETS.get(target)
+    candidates = [root_dir] + ([f"{root_dir}/{config.config_filename}"] if config else [])
+    for index, rel in enumerate(candidates):
+        path = Path(root) / rel
+        if os.path.islink(path) and (_loops(path) or (index == 0 and not path.exists())):
+            raise SymlinkedDeployError(rel, root)
+
+
+def _loops(path: Path) -> bool:
+    try:
+        os.stat(path)
+    except OSError as exc:
+        return exc.errno == errno.ELOOP
+    return False
+
+
+def symlinked_deploy_refusal(link: str, root: Path | None = None) -> str:
     """The one refusal for a deploy reached through a linked directory (#5174, #5287).
 
     *link* is repository- or user-controlled: it is shown as printable ASCII (#5215).
+    A ``-g`` link into an APM package (*link* below *root*) names the package's
+    ``apm.yml`` and the two ways out (#5648, R153).
     """
     from apm_cli.utils.diagnostics import printable_ascii_text
 
-    return (
-        f"Refusing deployment through a symlinked path component: {printable_ascii_text(link)}. "
-        "Replace the symlink with a regular directory or remove it, then retry."
+    shown = printable_ascii_text(link)
+    remedy = "Replace the symlink with a regular directory or remove it, then retry."
+    found = (
+        package_source_reached(os.path.join(root, link))
+        if root and _USER_LINK_ROOTS.get()
+        else None
     )
+    if root is not None and _loops(Path(root) / link):
+        remedy = (
+            "It is a symlink loop: point it at a real directory or file, or remove it, then retry."
+        )
+    elif found is not None and found.name != "apm_modules":  # R153: an apm.yml was found
+        remedy = (
+            f"It resolves into the APM package at {printable_ascii_text(str(found))}: point "
+            f"{shown} at a directory without an apm.yml, or install at project scope (without -g)."
+        )
+    return f"Refusing deployment through a symlinked path component: {shown}. {remedy}"
 
 
 class SymlinkedDeployError(PathTraversalError):
     """A deploy path crosses a symlinked directory; *link* is relative to its root."""
 
-    def __init__(self, link: str) -> None:
-        super().__init__(symlinked_deploy_refusal(link))
+    def __init__(self, link: str, root: Path | None = None) -> None:
+        super().__init__(symlinked_deploy_refusal(link, root))
         self.link = link
 
 

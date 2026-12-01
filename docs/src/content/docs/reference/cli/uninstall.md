@@ -19,6 +19,16 @@ apm uninstall [OPTIONS] PACKAGES...
 File cleanup uses the lockfile's `deployed_files` list, preserving hand-authored
 content. Global uninstalls also remove the Claude plugin declarations APM made.
 
+A removed package's own approval under `executables.allow` is removed with it,
+in the same `apm.yml` write, and named once (`Removed approval for <package>
+from executables.allow`). Reinstalling the package then needs `apm approve`
+again before its hooks or MCP executables run. Other approvals are untouched,
+including the key of a package that stays installed because another package
+still needs it. The `executables` block itself stays, even when its last
+approval goes, so the executables gate stays on. Personal `apm approve --user`
+grants in `$APM_HOME/config.json` are not changed. `--dry-run` names the
+approval it would remove and writes nothing.
+
 ## Arguments
 
 | Argument | Description |
@@ -200,7 +210,9 @@ them (for example a skill only it chose from a shared bundle). If a file it
 would delete was edited or has no evidence, uninstall exits 1 before changing
 anything: `apm.yml`,
 `apm.lock.yaml`, `apm_modules/` and every file stay as they were. It names each
-file and why, then offers two remedies:
+file and why, then offers two remedies. Housekeeping keeps never change the
+exit code: an item kept for another reason is named once in a `[!]` line with a
+next step.
 
 - Move aside any listed file that holds your edits, then run `apm install` to
   re-establish deployment evidence (once, with access to the package source),

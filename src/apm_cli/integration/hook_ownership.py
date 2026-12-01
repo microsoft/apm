@@ -418,16 +418,14 @@ def reinject_apm_source_from_sidecar(hooks: dict, sidecar_data: dict) -> None:
         if not isinstance(sidecar_entries, list) or not isinstance(hooks.get(event_name), list):
             # A missing or malformed event on disk holds no entry to mark (#5137).
             continue
-        pool: dict[str, deque[str]] = {}
+        pool: dict[str, deque[str]] = {}  # identical records prove ONE entry, any owner (R163)
         for sidecar_entry in sidecar_entries:
             if isinstance(sidecar_entry, dict) and "_apm_source" in sidecar_entry:
-                comparable = {
-                    key: value
-                    for key, value in sorted(sidecar_entry.items())
-                    if key != "_apm_source"
-                }
+                comparable = {k: v for k, v in sidecar_entry.items() if k != "_apm_source"}
                 content_key = json.dumps(comparable, sort_keys=True)
-                pool.setdefault(content_key, deque()).append(sidecar_entry["_apm_source"])
+                sources = pool.setdefault(content_key, deque())
+                if not sources:  # a second record, even another package's, proves nothing
+                    sources.append(sidecar_entry["_apm_source"])
 
         for disk_entry in hooks[event_name]:
             if not isinstance(disk_entry, dict) or "_apm_source" in disk_entry:
@@ -639,7 +637,9 @@ def canonicalize_hook_sidecar(sidecar_bytes: bytes) -> bytes:
     )
     if not isinstance(sidecar, dict):
         raise ValueError("ownership sidecar must be a JSON object")
-    sidecar = _without_local_bundle_entries(sidecar)
+    from apm_cli.integration.hook_merge_keeps import unique_records  # one proof (R163)
+
+    sidecar = {e: unique_records(v) for e, v in _without_local_bundle_entries(sidecar).items()}
     return json.dumps(sidecar, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
@@ -1388,6 +1388,8 @@ def clean_source_entries(
     entry *keep* accepts (the other scope's in a shared config, #5595) stays.
     """
     from apm_cli.integration import config_file_provenance as provenance
+    from apm_cli.integration.hook_merge_keeps import retained_records  # R179, R192
+    from apm_cli.integration.hook_merge_keeps import sidecar_with_retained as rebuilt
 
     def retired(entry: Any) -> bool:
         owned = isinstance(entry, dict) and entry.get("_apm_source") in source_markers
@@ -1428,7 +1430,7 @@ def clean_source_entries(
             for entry in entries
         )
         if isinstance(hooks, dict):
-            sidecar_out = extract_apm_source_sidecar(hooks)
+            sidecar_out = rebuilt(hooks, retained_records(hooks, sidecar_data, source_markers))
         else:
             sidecar_out = {
                 event_name: [entry for entry in entries if not retired(entry)]
@@ -1475,6 +1477,7 @@ def retire_unshipped_hooks(
     """
     from apm_cli.core.remediation import kept_note
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS, HookIntegrationResult
+    from apm_cli.integration.hook_merge_keeps import kept_script_claims, named_script_claims
 
     empty = HookIntegrationResult(
         files_integrated=0, files_updated=0, files_skipped=0, target_paths=[]
@@ -1504,13 +1507,12 @@ def retire_unshipped_hooks(
     markers = {name, integrator._get_hook_source_marker(package_info, project_root, name)}
     shown = f"{target.root_dir}/{config.config_filename}"
     if not sum(owners[marker] for marker in markers):
-        # No record of this package (missing, unreadable, or recreated by a
-        # sibling): the one S4 path names what still runs its scripts.
+        # No record of this package: name what still runs its scripts (S4, R133).
         if diagnostics is not None:
             paths = (json_path, root, config, target)
             for line in _unrecorded_lines(paths, sidecar, name, markers, managed_files, unreadable):
                 diagnostics.warn(line, package=name)
-        return empty
+        return named_script_claims(project_root, target, name, markers, managed_files, diagnostics)
     if project and json_path.is_symlink():
         # Merge refuses this link at project scope; cleanup fails the same way.
         raise linked_config_refusal(root, json_path)
@@ -1523,21 +1525,21 @@ def retire_unshipped_hooks(
     if not stats["failed_paths"]:
         restore_records(json_path.parent / "apm-hooks.json", retained)
     if diagnostics is None:
-        return empty
+        return kept_script_claims(project_root, target, name, markers, managed_files)
     if stats["failed_paths"]:
         diagnostics.warn(
             kept_note(
                 f"hook entries of {name} in {shown}",
-                "the file could not be rewritten safely",
-                "Replace a linked or special file with a regular one; "
-                "the next install retries the removal.",
+                "the file could not be read or rewritten safely, so its scripts stay too",
+                "Make it a readable, valid regular file (not a link or special file); "
+                "the next install retires the entries and their scripts.",
             ),
             package=name,
         )
     elif edited:
         for line in _edited_notice(edited, name, shown):
             diagnostics.warn(line, package=name)
-    return empty
+    return kept_script_claims(project_root, target, name, markers, managed_files)  # R94d
 
 
 def unproven_hook_files(project_root: Path, lockfile: Any, keys: Any, targets: Any, kept=()):
@@ -1646,9 +1648,8 @@ def _unrecorded_lines(
     kept = []
     if by_script:
         parent = hook_scripts_parent(config.target_key, target.root_dir)
-        kept = kept_unproven_entries(
-            view, {}, markers, _script_prefixes(config.target_key, parent, name)
-        )
+        prefixes = _script_prefixes(config.target_key, parent, name)
+        kept = kept_unproven_entries(view, {}, markers, prefixes)
     if not kept and (unreadable or (file_evidence and _apm_wrote_unrecorded(json_path))):
         kept = [  # R133 file-level evidence holds even when no entry runs the script
             (event, entry)
@@ -1663,12 +1664,13 @@ def _unrecorded_lines(
     from apm_cli.core.invocation_memo import invocation_memo
 
     named = invocation_memo("hook-unrecorded-files")
-    if named is not None:
-        if shown in named:
-            return []  # One file-level line per config per command (R133).
-        named[shown] = True
+    if named is not None and shown in named:
+        return []  # One file-level line per config per command (R133).
     state = _record_state(json_path, sidecar, unreadable)
-    return _unrecorded_notice(kept, shown, target.root_dir, state)
+    lines = _unrecorded_notice(kept, shown, target.root_dir, state)
+    if named is not None:
+        named[shown] = (lines, kept)  # a later merge restates it to the end state (R151)
+    return lines
 
 
 def edited_entries_left_by_removal(
@@ -1944,19 +1946,17 @@ def kept_unproven_entries(
     """Entries still on disk that may be owner *markers*' but are not proven (R94, R100).
 
     The one identity rule for hook retirement (install drop and uninstall).
-    PROVEN: the entry carries the owner's marker, inline or restored from
-    *sidecar* by :func:`reinject_apm_source_from_sidecar` before this call
-    (an exact event + matcher + command match); only proven entries are
-    ever removed (S1). CANDIDATE: an unmarked entry matching one of the
-    owner's records on event + matcher (a matcherless entry is keyed as
-    event + no matcher) or on event + a recorded command. A candidate is
-    kept and named (S2), so a user's byte-identical twin of a proven entry
-    survives and is named too. With no record of the owner at all (sidecar
-    missing, unreadable or rewritten without it), a candidate is an entry
-    still running one of its deployed *scripts* (S4). A record whose entry
-    the user deleted names nothing (S3); other entries are never returned
-    (S5). Each remaining candidate is returned once.
+    PROVEN: the entry carries the owner's marker, inline or restored by
+    :func:`reinject_apm_source_from_sidecar` (exact event + matcher +
+    command); only proven entries are removed (S1). CANDIDATE: an unmarked
+    entry matching an owner's record on event + matcher (none is a matcher)
+    or a recorded command, kept and named (S2), a user's twin too; never one
+    running a script only another owner's record runs (R179). With no record
+    of the owner, one running its deployed *scripts* (S4). A deleted entry's
+    record names nothing (S3); others never return (S5); each returns once.
     """
+    from apm_cli.integration.hook_candidate_scope import runs_another_owners_script
+
     records = [
         (event, record)
         for event, entries in sidecar.items()
@@ -1980,6 +1980,7 @@ def kept_unproven_entries(
                     for command in _entry_commands(event, entry)
                     for prefix in scripts
                 )
+            candidate = candidate and not runs_another_owners_script(event, entry, sidecar, markers)
             if candidate and (event, entry) not in kept:
                 kept.append((event, entry))
     return kept

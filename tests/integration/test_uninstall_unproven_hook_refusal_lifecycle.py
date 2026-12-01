@@ -133,13 +133,19 @@ def test_a_users_twin_survives_uninstall(tmp_path: Path, apm_binary_path: Path) 
     text = _text(result)
     assert result.returncode == 0, text
     assert "Cannot remove" not in text and "Uninstall stopped" not in text, text
-    assert text.count("p's former PreToolUse/Bash") == 1, text  # named once (rule F)
+    assert (
+        text.count(
+            f"PreToolUse/Bash hook entry in {cell.shown} that runs a script of the removed package"
+        )
+        == 1
+    ), text  # named once (rule F, R189c owner)
     remaining = json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
     assert remaining == [twin], text
     manifest = load_yaml(cell.world.project / "apm.yml")
     assert cell.spec not in ((manifest.get("dependencies") or {}).get("apm") or []), text
-    # Parity with v0.39.2 (7c7f7993): uninstall never edits executables.allow.
-    assert cell.spec in manifest["executables"]["allow"], manifest
+    # #5694 (R126, an intended change from v0.39.2): p's own approval goes with it.
+    assert cell.spec not in ((manifest.get("executables") or {}).get("allow") or {}), manifest
+    assert text.count(f"Removed approval for {cell.spec} from executables.allow") == 1, text
 
 
 @pytest.mark.parametrize("scope", ["project", "user"])
@@ -170,7 +176,12 @@ def test_a_users_twin_of_a_former_version_never_refuses_uninstall(
     text = _text(result)
     assert result.returncode == 0, text
     assert "Cannot remove" not in text and "Uninstall stopped" not in text, text
-    assert text.count("p's former PreToolUse/Bash") == 1, text  # named once (rule F)
+    assert (
+        text.count(
+            f"PreToolUse/Bash hook entry in {cell.shown} that runs a script of the removed package"
+        )
+        == 1
+    ), text  # named once (rule F, R189c owner)
     remaining = json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
     assert remaining == [twin], text
     config_root = cell.world.isolated.config_root if cell.user else cell.world.project

@@ -456,6 +456,9 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     from .phases.targets import reject_undeployable_manifest_targets
 
     reject_undeployable_manifest_targets(apm_package, logger)  # before any write
+    from apm_cli.integration.hook_shared_scope import refuse_install_on_unreadable_lockfile
+
+    refuse_install_on_unreadable_lockfile(scope, logger, dry_run=dry_run)  # before any write
 
     apm_deps = apm_package.get_apm_dependencies()
     dev_apm_deps = apm_package.get_dev_apm_dependencies()
@@ -468,9 +471,9 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     # Check whether the source root has local .apm/ primitives (#714).
     # Sources resolve from $PWD even when --root redirects writes, so the
     # check uses source_root rather than project_root.
-    from apm_cli.install.phases.local_content import _project_has_root_primitives
+    from apm_cli.install.phases.local_content import scope_root_has_primitives
 
-    _root_has_local_primitives = _project_has_root_primitives(source_root)
+    _root_has_local_primitives = scope_root_has_primitives(source_root, scope, logger)
 
     # Read old local deployed files from the existing lockfile so the
     # post-deps-local phase can run stale cleanup even when no current

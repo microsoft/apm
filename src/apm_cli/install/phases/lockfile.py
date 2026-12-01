@@ -316,16 +316,15 @@ class LockfileBuilder:
     def _attach_deployed_files(self, lockfile: LockFile) -> None:
         """Attach per-dependency deployed-file manifests, unioning targets.
 
-        Reconciliation is **target-scoped**, mirroring the symmetry that
-        on-disk stale cleanup already has (``phases/cleanup.py``). Entries a
-        prior install recorded for OTHER targets are preserved rather than
-        clobbered, so a multi-target deploy keeps every target's files in the
-        committed lockfile and they stay covered by the audit gates (issue
-        #1716). See :mod:`apm_cli.install.manifest_reconcile`.
+        Reconciliation is **target-scoped**, like on-disk stale cleanup: entries
+        recorded for OTHER targets are preserved, so a multi-target deploy keeps
+        every target's files in the committed lockfile, covered by the audit
+        gates (#1716). See :mod:`apm_cli.install.manifest_reconcile`.
         """
         from apm_cli.install.manifest_reconcile import reconcile_deployed_block
         from apm_cli.install.phases.cleanup import deployment_evidence, kept_prior_values
         from apm_cli.install.phases.targets import declared_target_profiles
+        from apm_cli.install.target_governance import hook_script_dir
 
         existing = self.ctx.existing_lockfile
         prior_ledger = None
@@ -430,6 +429,7 @@ class LockfileBuilder:
                 owner=dep_key,
                 include_ledger=True,
                 apply_disk_deletion=not lockfile_only,
+                script_dir=hook_script_dir(lockfile.dependencies[dep_key]),
                 user_scope=is_user_scope(getattr(self.ctx, "scope", None)),
                 completed_reintegration=completed,
                 retained_values=frozenset(kept_prior_values(self.ctx, prior_files)),

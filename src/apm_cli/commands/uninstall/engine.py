@@ -935,6 +935,39 @@ def select_installed_lock_key(
     return None
 
 
+def retire_dropped_approvals(data, dropped, removed, surviving, logger, lockfile=None) -> None:
+    """Remove each uninstalled package's own ``executables.allow`` keys, named once (#5694).
+
+    The caller writes *data* to apm.yml once, with the dependency removal; the
+    ``executables`` block itself stays, so the gate stays on.
+    """
+    from ...security.trust import retire_approvals, uninstall_approval_keys
+
+    lock_keys = _lock_keys(removed, lockfile)
+    keys = uninstall_approval_keys(data, dropped, removed, surviving, lockfile, lock_keys)
+    retire_approvals(data, keys)
+    for key in keys:
+        logger.progress(f"Removed approval for {key} from executables.allow")
+
+
+def _lock_keys(removed, lockfile) -> set:
+    return {_removed_lock_key(p, lockfile) for p in removed} if lockfile else set()
+
+
+def _preview_retired_approvals(apm_yml_path, packages_to_remove, logger, lockfile) -> None:
+    """Name each approval the real uninstall would remove (#5694); write nothing."""
+    from ...security.trust import planned_uninstall_approval_keys
+    from ...utils.yaml_io import load_yaml
+
+    try:
+        data = (load_yaml(apm_yml_path) if apm_yml_path else None) or {}
+    except Exception:
+        return
+    lock_keys = _lock_keys(packages_to_remove, lockfile)
+    for key in planned_uninstall_approval_keys(data, packages_to_remove, lockfile, lock_keys):
+        logger.progress(f"  - approval for {key} from executables.allow")
+
+
 def _dry_run_uninstall(
     packages_to_remove,
     apm_modules_dir,
@@ -1000,6 +1033,7 @@ def _dry_run_uninstall(
             for orphan_key in sorted(actual_orphans):
                 logger.progress(f"    - {orphan_key}")
 
+    _preview_retired_approvals(apm_yml_path, packages_to_remove, logger, lockfile)
     logger.success("Dry run complete - no changes made")
 
 
@@ -1619,6 +1653,12 @@ def _sync_integrations_after_uninstall(
     # Phase 2 rebuild loop below iterates -- so a harness dropped from
     # this project's `targets:` list is never wiped for packages that
     # remain declared and installed (#2250).
+    if _buckets and _buckets.get("hooks"):  # a user twin keeps its script (R189c)
+        from ...integration.hook_merge_keeps import name_former_twins
+
+        _buckets["hooks"] -= name_former_twins(
+            project_root, _resolved_targets, _buckets["hooks"], logger.warning
+        )
     result = _integrators["hooks"].sync_integration(
         apm_package,
         project_root,
