@@ -357,6 +357,11 @@ def _gitlab_download(anonymous_error: str, managed: bytes | str):
 
     resolver, manager = _resolver()
     _helper_only(manager)
+    # One credential-chain walk is one resolution: the mocked gh lookup is
+    # called for gitlab.com too, but the real one runs no process there.
+    chain = patch.object(
+        AuthResolver, "_resolve_token", autospec=True, side_effect=AuthResolver._resolve_token
+    )
     with (
         patch.dict(os.environ, {}, clear=True),
         patch(
@@ -366,6 +371,7 @@ def _gitlab_download(anonymous_error: str, managed: bytes | str):
         patch("requests.get", side_effect=rest),
         patch("requests.Session.get", side_effect=rest),
         patch("apm_cli.deps.download_strategies._backoff_sleep"),
+        chain as walks,
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
         try:
@@ -374,7 +380,8 @@ def _gitlab_download(anonymous_error: str, managed: bytes | str):
             )
         except RuntimeError as exc:
             outcome = exc
-    return outcome, modes, _resolutions(manager)
+    assert manager.resolve_credential_from_git.call_count == walks.call_count
+    return outcome, modes, walks.call_count
 
 
 @pytest.mark.parametrize("failure", _NOT_A_CHALLENGE, ids=list(_NOT_A_CHALLENGE))
@@ -602,6 +609,58 @@ def test_a_missing_github_package_with_a_credential_resolves_once_then_fails_not
     assert walks == 1
     # gh / git credential fill after a presented token's 404 is the #3185 secondary
     # walk (auth.py try_with_fallback owner); it is not pinned here.
+
+
+_ANON_NOT_FOUND = (
+    "remote: Repository not found.\n"
+    "fatal: repository 'https://github.com/acme/private.git/' not found"
+)
+
+
+@pytest.mark.parametrize(
+    ("anonymous_error", "remedy"),
+    [
+        (_ANON_CHALLENGE, "Set GITHUB_APM_PAT or GITHUB_TOKEN, or run 'gh auth login'."),
+        (_ANON_NOT_FOUND, "Check the name, and for a private repository"),
+    ],
+    ids=["could-not-read-username", "masked-404"],
+)
+def test_an_unanswered_github_clone_names_one_failure_after_one_resolution(
+    anonymous_error: str, remedy: str
+) -> None:
+    """AUTH 2(d) regression: with nothing presented, the anonymous leg classifies through
+    anonymous_leg (the retired kwarg raised TypeError), prints one [x] with the owner's
+    remedy, and the single resolution is the only gh/fill walk."""
+    import subprocess
+
+    presented: list[bool] = []
+
+    def clone(url: str, env: dict[str, str], _target: Path) -> None:
+        presented.append(any(str(v).startswith("Authorization: ") for v in env.values()))
+        raise subprocess.CalledProcessError(128, ["git", "clone"], stderr=anonymous_error)
+
+    resolver, manager = _resolver()
+    manager.get_token_for_purpose.return_value = None
+    chain = patch.object(
+        AuthResolver, "_resolve_token", autospec=True, side_effect=AuthResolver._resolve_token
+    )
+    with patch.dict(os.environ, {}, clear=True), chain as walks, invocation_scope():
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        with pytest.raises(RuntimeError) as failure:
+            downloader._execute_transport_plan(
+                "acme/private",
+                Path("unused-target"),
+                dep_ref=DependencyReference(repo_url="acme/private", reference="main"),
+                clone_action=clone,
+            )
+
+    message = str(failure.value)
+    assert "acme/private" in message and "github.com" in message
+    assert message.count(remedy) == 1
+    assert presented == [False]
+    assert walks.call_count == 1
+    assert manager.resolve_credential_from_gh_cli.call_count <= 1
+    assert manager.resolve_credential_from_git.call_count <= 1
 
 
 def test_a_github_package_with_no_credential_sends_none_and_says_not_accessible() -> None:

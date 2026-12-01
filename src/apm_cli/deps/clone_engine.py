@@ -105,6 +105,7 @@ def _unanswered_public_challenge(
     Anonymously a missing and a private repository look the same (git asks for a
     username, REST answers 404); the one resolution found nothing to send, so the
     failure is "not found, or not accessible without a credential" (AUTH D1 2(d)).
+    Message-only: it picks the wording after the chain ran and never escalates.
     """
     return error is not None and bool(presented) and not any(presented) and is_auth_failure(error)
 
