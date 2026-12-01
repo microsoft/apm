@@ -13,6 +13,7 @@ to re-render), so it is moved aside on every path, never kept active (R156).
 from __future__ import annotations
 
 import contextlib
+import os
 import time
 from collections.abc import Collection
 from pathlib import Path
@@ -176,6 +177,17 @@ def moved_aside_notice(
     )
 
 
+def config_key(project_root: Path, value: str) -> str:
+    """The canonical key of a recorded config, so each file is acted on once.
+
+    Resolved against the deploy root; ``./``, separators, (on Windows) case and a
+    linked parent directory (a user link such as ``~/.copilot``) are normalised. The
+    file name itself is not followed, so a linked config never merges with its target.
+    """
+    path = Path(value) if Path(value).is_absolute() else Path(project_root) / value
+    return os.path.normcase(os.path.join(os.path.realpath(path.parent), path.name))
+
+
 def _relative(value: str, project_root: Path) -> str:
     from apm_cli.install.local_bundle_hook_trust import _relative_value
 
@@ -208,7 +220,14 @@ def settle_edited_configs(
     )
     from apm_cli.utils.path_security import SymlinkedDeployError
 
-    configs = tuple(sorted(state.hook_files)) if state else ()
+    # One config can be recorded in several spellings (relative, absolute, through a
+    # user link): act once per file, keyed by its canonical path.
+    aliases: dict[str, set[str]] = {}
+    for value in sorted(state.hook_files) if state else ():
+        aliases.setdefault(config_key(project_root, value), set()).add(value)
+    configs = tuple(
+        min(forms, key=lambda form: (Path(form).is_absolute(), form)) for forms in aliases.values()
+    )
     prefixes = tuple(_hooks_dir_prefix(target.root_dir) for target in _per_file_targets(targets))
     retirable, edited, unproven = split_edited_configs(
         project_root,
@@ -225,8 +244,9 @@ def settle_edited_configs(
     notices: list[str] = []
     admitted = f"its hooks are no longer admitted ({reason or 'denied'})"
     for value in (*edited, *unproven):
+        forms = aliases[config_key(project_root, value)]
         if value in edited and not revoked:
-            retained.add(value)
+            retained.update(forms)
             notices.append(kept_config_notice(project_root, value, slug))
             continue
         why = admitted if revoked else "no recorded hash proves it unedited"
@@ -234,11 +254,11 @@ def settle_edited_configs(
         try:
             aside = move_aside(project_root, path, value, lock_dir=lock_dir, user_scope=user_scope)
         except SymlinkedDeployError as exc:
-            unmoved.add(value)
+            unmoved.update(forms)
             notices.append(f"Cannot move hook config {_relative(value, project_root)} aside: {exc}")
             continue
         except OSError:
-            unmoved.add(value)
+            unmoved.update(forms)
             continue
         notices.append(
             moved_aside_notice(

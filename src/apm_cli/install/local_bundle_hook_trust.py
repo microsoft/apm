@@ -24,7 +24,7 @@ from typing import Any
 
 from apm_cli.core.remediation import BUNDLE_HOOKS_RETIRED
 from apm_cli.install.hook_script_refs import hook_commands, runs_script, script_refs
-from apm_cli.install.local_bundle_hook_configs import settle_edited_configs
+from apm_cli.install.local_bundle_hook_configs import config_key, settle_edited_configs
 from apm_cli.install.local_bundle_hook_cwd import commands_without_cwd, runs_through_cwd
 from apm_cli.install.local_bundle_hook_states import (
     BundleHookStates,
@@ -74,18 +74,18 @@ def _collect_per_file(
             state.keys.add(key)
             state.hook_files.update(files)
             recorded.update(files)
-        # A bundle hook file the lock records without an approval record is
-        # unapproved (written before the record existed, or the record is gone).
+        # A lock-recorded bundle hook file with no approval record (none yet, or gone) is unapproved.
         hooks_dir = target_root / "hooks"
         if not hooks_dir.is_dir() or not any(hooks_dir.glob("*.json")):
             continue
         if callable(bundle_paths):
             bundle_paths = bundle_paths()
+        known = {config_key(project_root, value) for value in recorded}  # one key per file
         for value in bundle_paths:
             path = Path(value) if Path(value).is_absolute() else Path(project_root) / value
-            if path.suffix != ".json" or path.parent != hooks_dir or value in recorded:
+            if path.suffix != ".json" or path.parent != hooks_dir:
                 continue
-            if _record_value(path, Path(project_root)) in recorded:
+            if config_key(project_root, value) in known:
                 continue
             slug = path.stem.removesuffix("-hooks")
             state = found.setdefault(slug, _BundleHookState())
