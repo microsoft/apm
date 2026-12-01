@@ -713,6 +713,7 @@ class RefResolver:
             git_network_env,
             git_no_templates_args,
             git_subprocess_env,
+            offline_git_env,
         )
         from ..utils.path_security import safe_rmtree
 
@@ -761,7 +762,7 @@ class RefResolver:
                     sha + "^{commit}",
                 ],
                 capture_output=True,
-                env=git_subprocess_env(env),
+                env=offline_git_env(env),  # reads the probe bare only, never a lazy fetch
                 stdin=subprocess.DEVNULL,
                 timeout=timeout,
             )

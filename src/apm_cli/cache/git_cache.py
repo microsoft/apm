@@ -467,7 +467,8 @@ class GitCache:
             if inprocess_verified(checkout, sha, use="verify"):
                 # The fresh landing: every byte was hashed to its object id as written.
                 return checkout
-            verify_env = git_subprocess_env(env)
+            # A promisor checkout may fetch blobs on demand: no prompt is answered.
+            verify_env = cached_repo_env(git_subprocess_env(env), checkout)
             cone = bool(sparse_paths)
             if verify_checkout(checkout, sha, paths=sparse_paths, cone=cone, env=verify_env):
                 return checkout
@@ -1322,8 +1323,10 @@ class GitCache:
         if not self._bare_trusted(bare_dir, url=url, env=env):
             return False
         git_exe = get_git_executable()
+        # Offline: a partial bare would otherwise fetch a missing commit from its
+        # promisor origin outside the credential fence; the caller fetches it.
         subprocess_env = git_subprocess_env(env)
-        subprocess_env = cached_repo_env(subprocess_env)
+        subprocess_env = cached_repo_env(subprocess_env, offline=True)
         try:
             result = run_git_text(
                 [git_exe, *_safe_git_args(), "--git-dir", str(bare_dir), "cat-file", "-t", sha],
