@@ -311,32 +311,32 @@ def test_a_failed_target_does_not_drop_another_targets_claim(
 def test_an_edited_entry_stays_claimed_when_a_sibling_target_fails(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """R134 per target: Cursor's config cannot be rewritten, yet Claude's retirement ran,
+    """R134 per target: Codex's config cannot be rewritten, yet Claude's retirement ran,
     so the edited Claude entry keeps its ownership record for the next install."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     _script_hook_package(world.project / "vendor" / "h", "h")
-    _manifest(world, ["h"], targets=("claude", "cursor"))
+    _manifest(world, ["h"], targets=("claude", "codex"))
     world.apm("install")
     settings = world.project / ".claude" / "settings.json"
     data = json.loads(settings.read_text(encoding="utf-8"))
     handler = data["hooks"]["PreToolUse"][0]["hooks"][0]
     handler["command"] = handler["command"] + " --strict"
     settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    cursor = world.project / ".cursor" / "hooks.json"
-    cursor.write_text("{not json\n", encoding="utf-8")
+    codex = world.project / ".codex" / "hooks.json"
+    codex.write_text("{not json\n", encoding="utf-8")
 
-    _manifest(world, [], targets=("claude", "cursor"))
+    _manifest(world, [], targets=("claude", "codex"))
     result = world.apm("install", expect=None)
 
     output = result.stdout + result.stderr
     # Class 3 housekeeping (#5609): exit 0, the unwritable config named once with [!].
     assert result.returncode == 0, output
     text = " ".join(output.split())
-    assert text.count(".cursor/hooks.json") == 1, text
-    start = text.index(".cursor/hooks.json")
+    assert text.count(".codex/hooks.json") == 1, text
+    start = text.index(".codex/hooks.json")
     assert "[!]" in text[max(0, start - 80) : start], text
     assert "--strict" in settings.read_text(encoding="utf-8"), output
     sidecar = (world.project / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
     assert "h.sh" in sidecar, "the edited entry lost its claim"
-    assert cursor.read_text(encoding="utf-8") == "{not json\n"
+    assert codex.read_text(encoding="utf-8") == "{not json\n"
     assert "_local/h" in (world.project / "apm.lock.yaml").read_text(encoding="utf-8")
