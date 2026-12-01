@@ -344,6 +344,129 @@ def _walk_foreign_link(current: Path, roots: tuple[str, ...], home: str) -> Path
     return None
 
 
+_DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+# Posix only: Windows has no dir_fd, so its deletes keep the per-delete walk.
+PINNED_DELETES_SUPPORTED = (
+    hasattr(os, "O_NOFOLLOW")
+    and hasattr(os, "O_DIRECTORY")
+    and {os.open, os.stat, os.unlink, os.rmdir} <= os.supports_dir_fd
+)
+_PINNED_DIR_CAP = 32
+
+
+class PinnedDirs:
+    """Directory descriptors a ``-g`` delete batch holds, each reached by a no-follow descent (R-198u).
+
+    :func:`foreign_user_link` walks HOME-to-path on every delete. Here that walk
+    is done once per directory, by ``openat(O_NOFOLLOW)`` from the filesystem
+    root, giving each link on the way the walk's own verdict (followed or user
+    owned, else refused), and the descriptor is held: every delete in the batch
+    is made relative to the directory that was verified. The final component
+    gets the walk's verdict at delete time. Cost: one ``openat`` per new
+    directory and one ``lstat`` per delete, no per-component ``lstat``. Close
+    every descriptor with :meth:`close`.
+    """
+
+    def __init__(self) -> None:
+        self._fds: dict[str, int] = {}
+
+    def close(self) -> None:
+        fds, self._fds = self._fds, {}
+        for fd in fds.values():
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+    def parent_fd(self, path: Path) -> tuple[int, str] | None:
+        """(descriptor of *path*'s directory, final name), or ``None`` to use the path walk.
+
+        Raises :class:`PathTraversalError` for a foreign link on the way, the
+        refusal :func:`refuse_foreign_user_link` gives. ``None`` when a component
+        is missing or not a directory, or a descriptor cannot be opened: the
+        caller's path operation then fails or walks as before.
+        """
+        roots = _USER_LINK_ROOTS.get()
+        absolute = os.path.abspath(path)
+        directory, name = os.path.dirname(absolute), os.path.basename(absolute)
+        if not roots or not name:
+            return None
+        fd = self._descend(directory, roots)
+        if fd is None:
+            return None
+        if not self._final_present(fd, os.path.join(directory, name), name, roots):
+            return None
+        return fd, name
+
+    def _descend(self, directory: str, roots: tuple[str, ...]) -> int | None:
+        if len(self._fds) > _PINNED_DIR_CAP:
+            self._trim(directory)
+        chain: list[str] = []
+        current = directory
+        while current not in self._fds:
+            parent = os.path.dirname(current)
+            if parent == current:
+                try:
+                    self._fds[current] = os.open(current, _DIR_FLAGS)
+                except OSError:
+                    return None
+                break
+            chain.append(current)
+            current = parent
+        for candidate in reversed(chain):
+            fd = self._open_child(self._fds[os.path.dirname(candidate)], candidate, roots)
+            if fd is None:
+                return None
+            self._fds[candidate] = fd
+        return self._fds[directory]
+
+    def _open_child(self, parent: int, candidate: str, roots: tuple[str, ...]) -> int | None:
+        name = os.path.basename(candidate)
+        try:
+            return os.open(name, _DIR_FLAGS | os.O_NOFOLLOW, dir_fd=parent)
+        except OSError:
+            pass
+        try:
+            info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except OSError:
+            return None  # missing: the path operation reports it
+        if not S_ISLNK(info.st_mode):
+            return None  # not a directory: the path operation reports it
+        _refuse_unjudged_link(candidate, roots)
+        try:
+            return os.open(name, _DIR_FLAGS, dir_fd=parent)
+        except OSError:
+            return None
+
+    def _final_present(self, fd: int, text: str, name: str, roots: tuple[str, ...]) -> bool:
+        """Whether the final component is there, after the walk's verdict on a link."""
+        try:
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except OSError:
+            return False  # missing: the path operation reports it, as after the walk
+        if S_ISLNK(info.st_mode):
+            _refuse_unjudged_link(text, roots)
+        return True
+
+    def _trim(self, keep_below: str) -> None:
+        for key in [k for k in self._fds if not _is_ancestor_or_self(k, keep_below)]:
+            with contextlib.suppress(OSError):
+                os.close(self._fds.pop(key))
+
+
+def _is_ancestor_or_self(candidate: str, directory: str) -> bool:
+    return directory == candidate or directory.startswith(candidate.rstrip(os.sep) + os.sep)
+
+
+def _refuse_unjudged_link(text: str, roots: tuple[str, ...]) -> None:
+    """The walk's verdict on the link at *text*: raise unless followed or user owned."""
+    home = os.path.abspath(Path.home()).rstrip(os.sep) + os.sep
+    on_root_path = _on_root_path(text, roots)
+    if not on_root_path and not text.startswith(home):
+        return
+    link = Path(text)
+    if not (followed_user_link(link) if on_root_path else user_owned_link(link)):
+        raise PathTraversalError(_foreign_link_refusal(link))
+
+
 def refuse_foreign_user_link(path: Path) -> None:
     """Raise :class:`PathTraversalError` naming ``link -> target`` for :func:`foreign_user_link`."""
     link = foreign_user_link(path)

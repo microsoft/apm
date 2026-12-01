@@ -1319,6 +1319,7 @@ def _keep_without_evidence(
     diagnostics.warn(kept_file_line(stale_path, verdict), package=dep_key)
 
 
+@write_seam.pinning_deletes
 def remove_stale_deployed_files(
     stale_paths: Iterable[str],
     project_root: Path,
