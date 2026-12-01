@@ -204,3 +204,16 @@ def test_a_link_is_never_followed_when_the_apm_cache_cannot_be_located(
     monkeypatch.setattr("apm_cli.cache.paths.get_cache_root", unavailable)
     with following_user_links([home / ".claude"]):
         assert not followed_user_link(home / ".claude")
+
+
+def test_the_foreign_owner_seam_never_grants_ownership(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The test-only seam reports an impossible owner, so even a process running as
+    nobody (65534) never sees a seamed path as its own."""
+    from apm_cli.utils.path_security import user_owned_link
+
+    link = home / ".claude"
+    monkeypatch.setenv("APM_TEST_FOREIGN_OWNED", os.pathsep.join({str(link), str(link.resolve())}))
+    monkeypatch.setattr(os, "getuid", lambda: 65534)
+    assert not user_owned_link(link)
