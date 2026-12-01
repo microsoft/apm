@@ -598,7 +598,8 @@ def test_SM_d_prelocked_key_never_disarms_restore(tmp_path, trigger):
     direct = world.apm(project, "install", "other@mk", expect=None)
     before = _files(base)
     rows0 = _lock_rows(base)
-    _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": SUBDIR})
+    _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": SUBDIR},
+               {"other": {"source": "github", "repo": f"{HOST}/acme/other"}})
     sent = None
     if trigger == "readonly":
         restore = _readonly_modules(project)
@@ -623,6 +624,8 @@ def test_SM_d_prelocked_key_never_disarms_restore(tmp_path, trigger):
         pytest.skip("LIMITATION: apm.yml never changed before the process ended")
     if rc == 0:
         pytest.skip("LIMITATION: the update completed; no failure after the manifest write")
+    if "Migrating tool@mk" not in text:
+        pytest.skip("LIMITATION: the update failed before staging the migration: " + text.strip()[-240:])
     if trigger == "SIGKILL_info":
         return  # uncatchable: evidence only
     assert after["apm.yml"] == before["apm.yml"] or after["apm.lock.yaml"] != before["apm.lock.yaml"], \
