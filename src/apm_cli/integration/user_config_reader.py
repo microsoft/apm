@@ -54,8 +54,14 @@ class UserJsonDocument(dict):
     bom: str = ""
 
 
-def display_path(path: Path, root: Path | None = None) -> str:
-    """The path shown in a refusal: relative to *root* when below it."""
+def display_path(path: Path, root: Path | None = None, *, user_scope: bool = False) -> str:
+    """The path shown in a refusal: relative to *root* when below it; ``~/`` at user scope."""
+    if root is None and user_scope:
+        root, prefix = Path.home(), "~/"
+        try:
+            return prefix + Path(path).relative_to(root).as_posix()
+        except ValueError:
+            root = None
     if root is not None:
         from apm_cli.utils.paths import portable_relpath
 
@@ -97,15 +103,46 @@ def parse_user_json(
         document.bom = bom
         return document
     if require_object:
-        found = {list: "an array", str: "a string", bool: "a boolean", type(None): "null"}
         raise UnparseableUserConfigError(
-            shown or str(path),
-            "JSON",
-            "root",
-            f"found {found.get(type(data), 'a number')}",
-            expected="a JSON object",
+            shown or str(path), "JSON", "root", _found(data), expected="a JSON object"
         )
     return data
+
+
+def _found(value: Any) -> str:
+    kinds = {list: "an array", str: "a string", bool: "a boolean", type(None): "null"}
+    return f"found {kinds.get(type(value), 'a number')}"
+
+
+def require_object_member(data: dict[str, Any], key: str, shown: str) -> None:
+    """Refuse by name a hook config whose *key* container is not an object or holds a non-text
+    ``_apm_source`` (not APM's, so never removed); the one shape owner of cleanup."""
+    if key in data and not isinstance(data[key], dict):
+        raise UnparseableUserConfigError(
+            shown, "JSON", f"'{key}'", _found(data[key]), expected="a JSON object"
+        )
+    if (event := non_string_marker(data.get(key))) is not None:  # never APM's, so never retired
+        raise UnparseableUserConfigError(
+            shown,
+            "JSON",
+            f"'{event}'",
+            "found a non-text _apm_source",
+            expected="a valid hook config",
+        )
+
+
+def non_string_marker(*documents: Any) -> str | None:
+    """The first event whose entry carries a non-text ``_apm_source`` (never APM's)."""
+    for document in documents:
+        for event, entries in document.items() if isinstance(document, dict) else ():
+            if isinstance(entries, list) and any(
+                isinstance(entry, dict)
+                and "_apm_source" in entry
+                and not isinstance(entry["_apm_source"], str)
+                for entry in entries
+            ):
+                return str(event)
+    return None
 
 
 REFUSED = object()
@@ -161,7 +198,8 @@ def read_user_json_view(
 
     Callers only list or compare entries, so an unparseable file reads as
     holding none, but it is named once per run instead of silently (#5596).
-    *on_error* also sees every read or parse error (an adapter's own log).
+    *on_error* sees only read errors (an adapter's own log); a parse refusal is
+    named by this owner alone, so it is never warned twice (#5709 review).
     """
     try:
         return read_user_json(
@@ -169,12 +207,12 @@ def read_user_json_view(
         )
     except FileNotFoundError:
         return {}
-    except (OSError, UnparseableUserConfigError) as exc:
+    except UnparseableUserConfigError as exc:
+        next_step = "Until you fix the file, APM reads it as holding no MCP servers."
+        warn_unparseable_once(exc, path, next_step)
+    except OSError as exc:
         if on_error is not None:
             on_error(exc)
-        if isinstance(exc, UnparseableUserConfigError):
-            next_step = "Until you fix the file, APM reads it as holding no MCP servers."
-            warn_unparseable_once(exc, path, next_step)
     return {}
 
 

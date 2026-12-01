@@ -52,15 +52,20 @@ class TestGeminiClientAdapter(unittest.TestCase):
         config = self.adapter.get_current_config()
         self.assertEqual(config, {})
 
-    def test_unreadable_config_warns_once_per_path(self):
-        """Two reads of one unreadable config log one warning (#4332)."""
+    def test_unparseable_config_is_named_once_by_the_parse_owner(self):
+        """Two reads of one unparseable config give ONE [!] line, from the parse owner;
+        the adapter's own log stays silent (#4332; #5709 review, R126)."""
         self.settings_json.write_text("{\n  // comment\n}")
-        with self.assertLogs("apm_cli.adapters.client.gemini", level="DEBUG") as logs:
+        console = MagicMock()
+        with (
+            patch("apm_cli.core.command_logger.library_logger", return_value=console),
+            self.assertNoLogs("apm_cli.adapters.client.gemini", level="WARNING"),
+        ):
             self.adapter.get_current_config()
             self.adapter.get_current_config()
-        warnings = [r for r in logs.records if r.levelname == "WARNING"]
-        self.assertEqual(len(warnings), 1)
-        self.assertIn("Could not read", warnings[0].getMessage())
+        self.assertEqual(console.warning.call_count, 1)
+        self.assertIn("Refusing to change", console.warning.call_args.args[0])
+        self.assertIn("settings.json", console.warning.call_args.args[0])
 
     def test_get_current_config_returns_empty_dict_when_no_dir(self):
         """get_current_config returns {} when the .gemini directory does not exist."""
