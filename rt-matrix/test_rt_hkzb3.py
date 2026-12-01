@@ -190,6 +190,14 @@ def test_ZB3_malformed_hand_edit(tmp_path, shape, scope, op):
         assert scripts and all(held.values()), f"A11: hook scripts deleted/changed on a kept retire: {held}"
         assert all(in_lock.values()), f"A11: kept scripts dropped from apm.lock.yaml: {in_lock}"
         assert read_bytes(side) == sb, "A11: apm-hooks.json changed on a kept retire"
+    if op == "retire" and shape in ("event_str", "entry_str"):
+        removed = [os.path.relpath(k, w.base) for k in scripts if not Path(k).exists()]
+        lp = set(_lock_paths(w))
+        dangling = [x for x in removed if x in now_txt or x.split("/")[-1] in now_txt]
+        stale = [x for x in removed if x in lp]
+        evidence(f"zb3/i1/{shape}/{scope}", P, "gate", removed=removed, dangling=dangling, stale=stale)
+        assert not dangling, f"I1: an entry still references a retired script: {dangling}"
+        assert not stale, f"I1: the lock still claims a retired script: {stale}"
 
 
 @pytest.mark.parametrize("op", ["retire", "uninstall", "drop"])
