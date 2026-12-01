@@ -253,8 +253,9 @@ def _name_predicted_shared_keeps(logger, lockfile, plan, apm_dir, project_root) 
     user = project_root is None
     modules = get_lockfile_path(apm_dir).parent / "apm_modules"
     markers: set[str] = set()
+    intended = plan.intended_dependency_keys  # rebuilt on every access: read it once
     for key, locked in lockfile.dependencies.items():
-        if key not in plan.intended_dependency_keys and locked.local_path != ".":
+        if key not in intended and locked.local_path != ".":
             markers |= _dependency_markers(locked, modules)
     targets = [
         target

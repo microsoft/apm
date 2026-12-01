@@ -603,6 +603,7 @@ def test_user_lockfile_rows_record_user_scope(tmp_path: Path, location: str) -> 
     assert _declared(env.manifest_path) == []
 
 
+@pytest.mark.skipif(os.name == "nt", reason="-g follows no user link on Windows (#5578)")
 @pytest.mark.parametrize("owner", ["user", "foreign"])
 def test_install_g_writes_a_skill_through_a_skills_link_only_the_user_owns(
     tmp_path: Path, owner: str

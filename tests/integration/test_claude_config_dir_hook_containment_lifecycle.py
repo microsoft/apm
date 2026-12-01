@@ -12,6 +12,7 @@ CELL: OP=install SRC=root-local PRIM=hook(scripted) SCOPE=user TGT=claude
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -112,6 +113,7 @@ def _foreign(*paths: Path) -> str:
     return os.pathsep.join(dict.fromkeys(s for p in paths for s in (str(p), str(p.resolve()))))
 
 
+@pytest.mark.skipif(os.name == "nt", reason="-g follows no user link on Windows (#5578)")
 @pytest.mark.parametrize("owner", ["user", "foreign"])
 def test_a_symlinked_hooks_dir_under_the_claude_config_root_is_refused(
     scene: HarnessScene, owner: str
