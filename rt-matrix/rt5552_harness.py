@@ -591,7 +591,7 @@ def flush_evidence() -> list[str]:
 class _StatusServer:
     """Loopback HTTP server answering every request with the status in the first path segment."""
 
-    def __init__(self):
+    def __init__(self, tls=None):
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -721,6 +721,13 @@ class _StatusServer:
                 pass
 
         self._srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.scheme = "http"
+        if tls:
+            import ssl
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(tls[0], tls[1])
+            self._srv.socket = ctx.wrap_socket(self._srv.socket, server_side=True)
+            self.scheme = "https"
         self.port = self._srv.server_port
         self._t = threading.Thread(target=self._srv.serve_forever, daemon=True)
         self._t.start()
@@ -842,7 +849,7 @@ class Scenario:
             ssh_faults: dict | None = None, probe_redirect: dict | None = None,
             server_username: str = "x-access-token", hostile_git: str | None = None,
             insteadof_fault: tuple = (), py_code: str | None = None, before_spawn=None,
-            spy: bool = False) -> Result:
+            spy: bool = False, env_pats: bool = True) -> Result:
         mapped = {r.name: r for r in self.repos if r.mapped}
         private = tuple(self.objs[r.name] for r in self.repos if r.private)
         fac = LocalGitHttpServerFactory(self.iso.repository_root, real_git=Path(self.git), env=self.base_env)
@@ -850,7 +857,7 @@ class Scenario:
             self.http_log.unlink()
         shim_root = self.iso.root / f"shim{len(list(self.iso.root.glob('shim*')))}"
         status_hits = []
-        status_srv = (_StatusServer() if insteadof_fault or any(str(v)[:1].isdigit() or str(v).endswith(("same", "rename"))
+        status_srv = (_StatusServer(tls=tls if insteadof_fault else None) if insteadof_fault or any(str(v)[:1].isdigit() or str(v).endswith(("same", "rename"))
                                                                for v in (git_fault or {}).values())
                       else None)
         tls_kw = {"certfile": tls[0], "keyfile": tls[1]} if tls else {}
@@ -887,11 +894,17 @@ class Scenario:
                 self.gitconfig(f'[http "{server.proxy_url}/"]\n\tsslCAInfo = {tls[0]}\n')
             for prefix, repo_name, fault in insteadof_fault:
                 # The user's own rewrite maps the dependency onto ANOTHER host, which answers a fault (e.g. 3xx).
-                self.gitconfig(f'[url "http://127.0.0.1:{status_srv.port}/{fault}/{self.objs[repo_name].origin.name}"]\n'
+                base_url = f"{status_srv.scheme}://127.0.0.1:{status_srv.port}"
+                if tls:
+                    self.gitconfig(f'[http "{base_url}/"]\n\tsslCAInfo = {tls[0]}\n')
+                self.gitconfig(f'[url "{base_url}/{fault}/{self.objs[repo_name].origin.name}"]\n'
                                f'\tinsteadOf = {prefix}\n')
-            for prefix, repo_name in insteadof_to_server:
+            for prefix, repo_name, *opt in insteadof_to_server:
                 # Another origin (the loopback server) replaces the dependency's URL inside git itself.
-                self.gitconfig(f'[url "{server.remote_url(self.objs[repo_name])}"]\n\tinsteadOf = {prefix}\n')
+                target = server.remote_url(self.objs[repo_name])
+                if opt and opt[0]:  # userinfo in the rewrite target (e.g. "user@")
+                    target = target.replace("://", "://" + opt[0], 1)
+                self.gitconfig(f'[url "{target}"]\n\tinsteadOf = {prefix}\n')
             cfg = {
                 "bare": {n: str(o.origin) for n, o in self.objs.items()},
                 "modes": modes or {},
@@ -945,7 +958,7 @@ class Scenario:
                 env["GIT_ALLOW_PROTOCOL"] = "file:http:ssh"
             if tls:
                 env["GIT_ALLOW_PROTOCOL"] += ":https"  # real hosts still hit the dead proxy; loopback is NO_PROXY
-            if tokens:
+            if tokens and env_pats:
                 env["GITHUB_APM_PAT"] = ENV_TOKEN
             env.update(env_extra or {})
             if hostile_git:

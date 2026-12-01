@@ -34,10 +34,11 @@ def _dep(host_key, form):
     return {"git": url, "path": path}
 
 
-def _kw(host_key, mode, private):
+def _kw(host_key, mode, private, source="env"):
     key = "github" if host_key == "mirror" else host_key
     repo, _https, _ssh, api, env, alias = HOSTS[key]
-    kw = dict(tokens=True, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, env_extra={**env, **ALL_PATS},
+    kw = dict(tokens=True, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS,
+              env_extra={**env, **(ALL_PATS if source == "env" else {})}, env_pats=(source == "env"),
               server_password=ENV_TOKEN, remote_aliases={alias: repo} if alias else None, auth_ok=False,
               server_username="oauth2" if key == "gitlab" else "x-access-token")
     if api == "gitlab":
@@ -73,8 +74,8 @@ def _count(res, host):
     return resolves, sources, purposes, shim
 
 
-def _cell(tmp_path, host_key, mode, form, op="install", extra_env=None):
-    repo, kw, git_fault = _kw(host_key, mode, private=(mode == "challenge"))
+def _cell(tmp_path, host_key, mode, form, op="install", extra_env=None, source="env"):
+    repo, kw, git_fault = _kw(host_key, mode, private=(mode == "challenge"), source=source)
     s = Scenario(tmp_path, [Repo(repo, FILES, private=(mode == "challenge"))])
     s.manifest([_dep(host_key, form)])
     if extra_env:
@@ -103,7 +104,9 @@ def _cell(tmp_path, host_key, mode, form, op="install", extra_env=None):
             rest_auth_after.append((e["host"], e["path"][:40]))
     spy_failed = any(e["fn"] == "SPY_INSTALL_FAILED" for e in res.spy)
     print("EVIDENCE " + json.dumps({
-        "cell": f"LZ-{host_key}-{mode}-{form}-{op}", "exit": res.rc, "resolves": len(resolves),
+        "cell": f"LZ-{source}-{host_key}-{mode}-{form}-{op}", "exit": res.rc, "resolves": len(resolves),
+        "trail": [("A" if a else "a") + ("T" if p.strip("/").startswith(("403t", "429")) else "")
+                  for p, a in getattr(res, "git_auth_hits", [])][:12],
         "resolve_hosts": sorted({(e.get("host") or "") for e in res.spy if e["fn"] == "AuthResolver.resolve"}),
         "sources": [e["fn"].split(".")[-1] for e in sources], "purposes": len(purposes), "shim": shim,
         "challenged": challenged, "git_throttles": len(throttle_idx), "git_auth_after_throttle": sum(auth_after),
@@ -113,11 +116,13 @@ def _cell(tmp_path, host_key, mode, form, op="install", extra_env=None):
     return res, resolves, sources, shim, challenged, auth_after, rest_auth_after
 
 
+@pytest.mark.parametrize("source", ["env", "helper"])
 @pytest.mark.parametrize("form", FORMS)
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("host_key", HOST_KEYS)
-def test_LZ_install(tmp_path, host_key, mode, form):
-    res, resolves, sources, shim, challenged, auth_after, rest_after = _cell(tmp_path, host_key, mode, form)
+def test_LZ_install(tmp_path, host_key, mode, form, source):
+    res, resolves, sources, shim, challenged, auth_after, rest_after = _cell(tmp_path, host_key, mode, form,
+                                                                             source=source)
     if host_key == "mirror" and not res.server:
         pytest.skip("LIMITATION: the insteadOf mirror was not contacted: " + res.out.strip().splitlines()[-1][:160])
     if mode == "anon":
