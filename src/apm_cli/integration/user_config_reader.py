@@ -147,7 +147,9 @@ def read_user_json_view(
     *on_error* also sees every read or parse error (an adapter's own log).
     """
     try:
-        return read_user_json(path, shown=display_path(path, root), require_object=True)
+        return read_user_json(
+            path, shown=display_path(path, root), require_object=True, blank_as_empty=True
+        )
     except FileNotFoundError:
         return {}
     except (OSError, UnparseableUserConfigError) as exc:
@@ -169,14 +171,24 @@ def decode_user_config(raw: bytes, path: Path, *, kind: str, shown: str | None =
         ) from None
 
 
-def read_user_json(path: Path, *, shown: str | None = None, require_object: bool = False) -> Any:
+def read_user_json(
+    path: Path,
+    *,
+    shown: str | None = None,
+    require_object: bool = False,
+    blank_as_empty: bool = False,
+) -> Any:
     """Read and parse a user-owned JSON config that exists, or refuse it by name.
 
     ``FileNotFoundError`` and other ``OSError`` propagate unchanged: an
-    unreadable file is the caller's refusal, never an empty document.
+    unreadable file is the caller's refusal, never an empty document. With
+    *blank_as_empty* an empty, whitespace-only or BOM-only file reads as
+    ``{}``, the MCP merge parser's policy for the same file.
     """
     raw = Path(path).read_bytes()
     text = decode_user_config(raw, path, kind="JSON", shown=shown)
+    if blank_as_empty and not text.lstrip(UTF8_BOM).strip():
+        return {}
     return parse_user_json(text, path, shown=shown, require_object=require_object)
 
 

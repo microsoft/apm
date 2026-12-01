@@ -546,13 +546,11 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
     for claim in claims:
         if claim and not stats["failed_paths"]:
             restore_records(*claim)  # An edited entry stays claimed (R134).
-    refusals = stats.get("refusals", [])
-    for refusal in refusals:
+    for refusal in stats.get("refusals", []):
         # Housekeeping keeps an unparseable user config byte-for-byte: one named [!] (#5596).
         ctx.diagnostics.warn(refusal, package=key)
-    if refusals:
-        return False
-    failed = [*unsafe, *stats["failed_paths"]]
+    refused = set(stats.get("refused_paths") or ())
+    failed = [*unsafe, *(path for path in stats["failed_paths"] if path not in refused)]
     for path in failed:
         _warn_kept_hook(
             ctx,
@@ -563,7 +561,7 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
         )
     # An edited entry keeps its claim, and its lock row with it, so the next
     # install names it again until it is removed or restored (R134).
-    return not failed and not any(claims)
+    return not failed and not refused and not any(claims)
 
 
 def _remove_dropped_package_dirs(ctx: InstallContext, decision) -> None:
