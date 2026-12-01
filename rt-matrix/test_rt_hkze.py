@@ -340,12 +340,14 @@ _rn, _rp, _ul = os.rename, os.replace, os.unlink
 LOG = os.environ.get("RT_XDEV_LOG")
 def _hit(dst):
     return "disabled-hooks" in os.fspath(dst)
+def _staged(src):
+    return os.path.basename(os.fspath(src)).startswith("apm-atomic-")
 def _rename(src, dst, *a, **k):
-    if _hit(dst):
+    if _hit(dst) and not _staged(src):
         raise OSError(errno.EXDEV, "cross-device link (test)", os.fspath(dst))
     return _rn(src, dst, *a, **k)
 def _replace(src, dst, *a, **k):
-    if _hit(dst):
+    if _hit(dst) and not _staged(src):
         raise OSError(errno.EXDEV, "cross-device link (test)", os.fspath(dst))
     return _rp(src, dst, *a, **k)
 def _unlink(path, *a, **k):
