@@ -2347,3 +2347,20 @@ def test_bundle_reinstall_over_a_v0_39_2_lock_without_hash_keys(
     text = output(result)
     assert "canonical sha256" not in text and "local_deployed_file_hashes" not in text, text
     assert set(claims) <= set(world.lock(consumer)["local_deployed_files"])
+
+
+def test_apm_list_reads_a_malformed_bundle_hash_as_shipped(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R132r: plain readers keep their v0.39.2 exit; only bundle-acting paths refuse (R140)."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _producer, bundle, key = _packed_bundle(world, tmp_path)
+    consumer = _approved_consumer(world, "list-malformed-consumer", key)
+    world.apm(consumer, "install", str(bundle))
+    _set_bundle_hash(consumer, _SKILL, "sha256:not-a-digest")
+    before = tree_bytes(consumer)
+
+    result = world.apm(consumer, "list")
+
+    assert "local_deployed_file_hashes" not in output(result), output(result)
+    assert tree_bytes(consumer) == before
