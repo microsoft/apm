@@ -17,12 +17,10 @@ jobs:
         include:
           - side: v0.39.2
             sha: 7c7f799310c4333c4584c18a09e2c974c465d9a4
-          - side: main
-            sha: 76d066e9610dc2923cb2ebea63e7c530f4c7f0c4
-          - side: b2b3-union-fixes
-            sha: d3d94666686af3731885e85ca4ebd4c28bea36b8
-          - side: hook-owner-folds
-            sha: d2d2d5516781b82788f5ab2ab14ce18c535e9d9a
+          - side: pr5717-c292d03b
+            sha: c292d03bdbe74f14e344e32c3e943d5687b25c43
+          - side: main-2e6c52cc
+            sha: 2e6c52cc8d4479c95822ae2b2f65838d3ffe11f0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

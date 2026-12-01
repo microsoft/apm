@@ -184,7 +184,37 @@ def _run_skill_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
             deployed = len(list((cwd / ".claude" / "skills").glob("*/SKILL.md")))
             locked = (root / "apm.lock.yaml").is_file() and deployed == _SKILLS
             runs[journey] = (result, locked, flatten(counts, world.traffic().as_dict()))
+    runs["install-g-50-skills-linked"] = _run_linked_skill_journey(work, apm)
     return runs
+
+
+def _run_linked_skill_journey(work: Path, apm: list[str]) -> tuple:
+    """install -g with ~/.claude a link the user owns to ~/dotfiles/claude (#5598)."""
+    with serve_offline((), work / "world-linked") as world:
+        isolated = world.isolated
+        package = _skills_package(isolated.package_root / "skills50")
+        dotfiles = isolated.home / "dotfiles" / "claude"
+        dotfiles.mkdir(parents=True)
+        (isolated.home / ".claude").symlink_to(dotfiles, target_is_directory=True)
+        dump_yaml(
+            {
+                "name": "skills50-user",
+                "version": "1.0.0",
+                "targets": ["claude"],
+                "dependencies": {"apm": [str(package)]},
+            },
+            isolated.config_root / "apm.yml",
+        )
+        world.reset_traffic()
+        result, counts = run_counted(
+            [*apm, "install", "-g"],
+            cwd=isolated.home,
+            env={**world.env, "APM_GITHUB_AUTH_FIRST": "0"},
+            log=work / "install-g-50-skills-linked.jsonl",
+        )
+        deployed = len(list((dotfiles / "skills").glob("*/SKILL.md")))
+        locked = (isolated.config_root / "apm.lock.yaml").is_file() and deployed == _SKILLS
+        return (result, locked, flatten(counts, world.traffic().as_dict()))
 
 
 @pytest.mark.parametrize("journey", SKILL_JOURNEYS)
