@@ -981,7 +981,11 @@ def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: st
         pytest.param(
             "src/apm_cli/integration/write_seam.py",
             "    record_before_write(\n"
-            "        destination, follow=True, expected=_file_hash(source), size=_file_size(source)\n"
+            "        destination,\n"
+            "        follow=True,\n"
+            "        expected=_file_hash(source),\n"
+            "        size=_file_size(source),\n"
+            "        walked_at_publish=True,\n"
             "    )\n"
             "    copied = atomic_io.atomic_copy(source, destination, metadata=True)",
             "    copied = atomic_io.atomic_copy(source, destination, metadata=True)",
@@ -5451,15 +5455,8 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-deploy-write-seam",
         rule_id="install-deployment-deploy-write-seam",
         path="src/apm_cli/integration/write_seam.py",
-        old=(
-            '        raise PlannedWriteError(f"Install planned a write to {path} before its '
-            'preflight passed")\n'
-            "    _refuse_foreign_link(path)\n"
-        ),
-        new=(
-            '        raise PlannedWriteError(f"Install planned a write to {path} before its '
-            'preflight passed")\n'
-        ),
+        old=("    if not walked_at_publish:\n        _refuse_foreign_link(path)\n"),
+        new=("    if not walked_at_publish:\n        pass\n"),
         intent="A -g seam write stops refusing a link another user owns (#5578, R193).",
     ),
     MutationCase(
