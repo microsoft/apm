@@ -395,3 +395,41 @@ def test_other_scope_targeting_elsewhere_protects_nothing_here(
     assert result.returncode == 0, result.stdout + result.stderr
     assert shared.entries("pkga") == [] and shared.owned("pkga") == []
     assert shared.scope_state(user=True) == user_before
+
+
+def _unshared_hook_target() -> str:
+    """A target whose user root differs from its project root, from the owner table."""
+    return next(
+        name
+        for name, profile in sorted(KNOWN_TARGETS.items())
+        if name in _MERGE_HOOK_TARGETS
+        and (user := profile.for_scope(user_scope=True)) is not None
+        and not os.path.isabs(str(user.root_dir))
+        and user.root_dir != profile.root_dir
+    )
+
+
+def test_an_unreadable_user_lock_never_blocks_a_prune_of_unshared_targets(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5678 review (R184e): a HOME project whose targets share no merged hook config with
+    user scope prunes while the user lockfile is unreadable; the user scope's
+    ~/.claude/settings.json it never reconciles does not block it and stays byte-identical."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.apm("install", "-g")
+    target = _unshared_hook_target()
+    dump_yaml(
+        {"name": "home", "version": "1.0.0", "targets": [target], "dependencies": {"apm": []}},
+        shared.home / "apm.yml",
+    )
+    user_lock = shared.user_dir / "apm.lock.yaml"
+    user_lock.write_text("lockfile_version: [unterminated\n", encoding="utf-8")
+    watched = [shared.config, shared.sidecar, user_lock, shared.user_dir / "apm.yml"]
+    before = {path: path.read_bytes() for path in watched}
+
+    result = shared.world.apm("prune", cwd=shared.home, expect=None)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, output
+    assert "another scope shares" not in output, output
+    assert {path: path.read_bytes() for path in watched} == before
