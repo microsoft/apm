@@ -548,7 +548,9 @@ def canonicalize_hook_sidecar(sidecar_bytes: bytes) -> bytes:
     )
     if not isinstance(sidecar, dict):
         raise ValueError("ownership sidecar must be a JSON object")
-    sidecar = _without_local_bundle_entries(sidecar)
+    from apm_cli.integration.hook_merge_keeps import unique_records  # one proof (R163)
+
+    sidecar = {e: unique_records(v) for e, v in _without_local_bundle_entries(sidecar).items()}
     return json.dumps(sidecar, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 

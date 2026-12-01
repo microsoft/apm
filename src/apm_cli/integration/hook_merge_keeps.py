@@ -449,6 +449,17 @@ def _name_unrecorded_twins(hooks, marker, markers, json_path, target, config, di
         diagnostics.warn(line)
 
 
+def unique_records(records):
+    """*records* with each identical record once, first-seen order kept (R163, #5681).
+
+    A repeated identical ownership record proves one entry, so audit compares a
+    legacy sidecar that repeats one as the merge now writes it.
+    """
+    if not isinstance(records, list):
+        return records
+    return list({json.dumps(r, sort_keys=True): r for r in records}.values())
+
+
 def _recorded(json_path: Path, markers) -> bool:
     """Whether the config's readable apm-hooks.json holds a record of *markers* (R163)."""
     try:

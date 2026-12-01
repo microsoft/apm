@@ -1,7 +1,7 @@
 {
   "issue": 5681,
   "fixed_in": "Unreleased",
-  "summary": "A same-version reinstall after a user edited a merged hook entry wrote the entry's ownership record twice; the duplicate then proved a later byte-identical user-authored twin as APM's, so reinstall and uninstall removed it. One record now proves one entry and an identical record is never written twice.",
+  "summary": "A same-version reinstall after a user edited a merged hook entry wrote the entry's ownership record twice; the duplicate then proved a later byte-identical user-authored twin as APM's, so reinstall and uninstall removed it. One record now proves one entry and an identical record is never written twice; audit compares a legacy sidecar repeating a record as the merge now writes it.",
   "failure_modes": [
     "ownership"
   ],
