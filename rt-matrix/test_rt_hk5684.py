@@ -134,7 +134,7 @@ def test_HK84_duplicate_records_never_touch_user_twin(tmp_path, variant, op, tar
     evidence(f"5684/{variant}/{op}/{target}/{scope}", P, "gate" if variant != "single_control" else "info",
              rc=r.rc, hang=r.hang, rec_before=rec_before, rec_single=rec_single, in_cfg=in_cfg, in_side=in_side, warns=r.warns()[:3],
              audit_rc=au.rc if au else None, audit_x=[x.strip() for x in (au.text if au else "").splitlines() if "[x]" in x][:3],
-             named=named[:3])
+             named=named[:3], full=r.text[-3000:] if op == "seq" else None)
     assert not r.hang and "Traceback" not in r.text, r.tail()
     if variant == "single_control":
         return
