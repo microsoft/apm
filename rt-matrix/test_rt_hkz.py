@@ -59,6 +59,8 @@ def test_HKZ_z(tmp_path, sc, ed, op):
     w = World(tmp_path, sc)
     w.pkg(["python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pkga.py"])
     (w.pkgdir / "hooks/scripts/pkga.py").write_text("print('ZMARK')\n")
+    import shutil as _sh
+    _sh.copytree(w.pkgdir / "hooks", w.pkgdir / ".apm/hooks", dirs_exist_ok=True)
     bundle, steps = make_bundle(w)
     rec = {"op": op, "sc": sc, "ed": ed, "bundle": bool(bundle)}
     if not bundle:

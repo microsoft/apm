@@ -55,16 +55,23 @@ def _dup_sidecar(side, variant):
 
 
 def _twin(cfg):
+    """Append one byte-identical, unmarked copy of pkga's outermost entry to the same event list."""
     doc = json.loads(cfg.read_text())
+    done = [False]
 
     def walk(o):
+        if done[0]:
+            return
         if isinstance(o, list):
-            hits = [json.loads(json.dumps(x)) for x in o if isinstance(x, dict) and "pkga.py" in json.dumps(x)]
-            for x in o:
-                walk(x)
-            for h in hits[:1]:
+            hits = [x for x in o if isinstance(x, dict) and "pkga.py" in json.dumps(x)]
+            if hits:
+                h = json.loads(json.dumps(hits[0]))
                 h.pop("_apm_source", None)
                 o.append(h)
+                done[0] = True
+                return
+            for x in o:
+                walk(x)
         elif isinstance(o, dict):
             for v in o.values():
                 walk(v)

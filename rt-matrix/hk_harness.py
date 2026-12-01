@@ -31,7 +31,7 @@ CFG = {
     "antigravity": ".agents/hooks.json",
     "windsurf": ".windsurf/hooks.json",
 }
-ROOT = {t: c.split("/")[0] for t, c in CFG.items()} | {"copilot": ".github", "kiro": ".kiro"}
+ROOT = {t: c.split("/")[0] for t, c in CFG.items()} | {"copilot": ".github", "kiro": ".kiro", "opencode": ".opencode"}
 SCOPES = ("project", "user", "home_root")
 GUARD = "print('ok')\n"
 
