@@ -224,6 +224,55 @@ def merge_edited_notice(
     return list(dict.fromkeys(lines))
 
 
+def _config_readable(json_path: Path) -> bool:
+    """Whether the merged config is absent or parses; never blocks on a special file."""
+    try:
+        _ho.read_hook_object(json_path)
+    except (OSError, ValueError, TypeError):
+        return False
+    return True
+
+
+def named_script_claims(project_root: Path, target, name, markers, managed, diagnostics):
+    """:func:`kept_script_claims`, naming once the scripts an unreadable config keeps (I7)."""
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+
+    kept = kept_script_claims(project_root, target, name, markers, managed)
+    config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+    if diagnostics is not None and kept.target_paths and config is not None:
+        json_path = project_root / target.root_dir / config.config_filename
+        shown = f"{target.root_dir}/{config.config_filename}"
+        for line in _unreadable_config_keeps(json_path, shown):
+            diagnostics.warn(line, package=name)
+    return kept
+
+
+def _unreadable_config_keeps(json_path: Path, shown: str) -> list[str]:
+    """Name, once per config per command, the scripts an unreadable config keeps (I7).
+
+    With no readable record, APM cannot tell which of the config's entries still
+    run a package's scripts, so it keeps them all (R171b); never silently.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.core.remediation import kept_note
+
+    if _config_readable(json_path):
+        return []
+    named = invocation_memo("hook-unreadable-config-keeps")
+    if named is not None:
+        if shown in named:
+            return []
+        named[shown] = True
+    return [
+        kept_note(
+            f"hook scripts its entries may run in {shown}",
+            "the file could not be read, so APM cannot tell which entries still run them",
+            "Make it a readable, valid regular file (not a link or special file); "
+            "the next install retires the entries and their scripts.",
+        )
+    ]
+
+
 def kept_script_claims(project_root: Path, target, name, markers, managed, *, preview=False):
     """Keep claimed the deployed scripts of *name* an entry left in *target*'s config runs (R94d).
 
@@ -256,6 +305,17 @@ def kept_script_claims(project_root: Path, target, name, markers, managed, *, pr
     if prefix in _ho._hook_script_claims(managed):
         claimed = sorted({str(path) for path in managed if str(path).startswith(prefix)})
         json_path = project_root / target.root_dir / config.config_filename
+        if not _config_readable(json_path):
+            # An unreadable or malformed config may still run any of these scripts:
+            # keep them all with its entries until the next install can read it (R171b).
+            return HookIntegrationResult(
+                files_integrated=0,
+                files_updated=0,
+                files_skipped=0,
+                target_paths=[
+                    project_root / path for path in claimed if (project_root / path).is_file()
+                ],
+            )
         root = hook_cleanup_root(target, project_root)
         try:  # the record as the retirement left it; unreadable proves nothing
             sidecar = _sidecar_owners(json_path.parent / "apm-hooks.json")[0]
@@ -569,4 +629,62 @@ def _holds_unmarked(hooks: dict) -> bool:
         for entries in hooks.values()
         if isinstance(entries, list)
         for entry in entries
+    )
+
+
+def name_former_twins(project_root: Path, targets, removed_scripts: set, warn) -> set:
+    """Name each user twin of a removed package's entry once; return the scripts it holds (R189c).
+
+    Read before uninstall wipes the merged configs: an unmarked entry
+    byte-identical to an APM entry that runs a script being removed is the
+    user's (no live record claims it), so it stays. It is named once with
+    *warn*, and the removed scripts its commands run are returned so they
+    stay deployed and no entry runs a missing file.
+    """
+    held: set = set()
+    if not removed_scripts:
+        return held
+    for target in targets or ():
+        view = _ho._target_view(project_root, target)
+        if view is None:
+            continue
+        _sidecar_path, _sidecar, hooks, shown = view
+        for event, entries in hooks.items():
+            entries = (
+                [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
+            )
+            former = {
+                _ho._content_key(e)
+                for e in entries
+                if "_apm_source" in e and _runs_any(event, e, removed_scripts)
+            }
+            for twin in (e for e in entries if "_apm_source" not in e):
+                if _ho._content_key(twin) not in former:
+                    continue
+                held |= {s for s in removed_scripts if _runs_any(event, twin, {s})}
+                warn(_former_twin_notice(event, twin, shown))
+    return held
+
+
+def _runs_any(event: str, entry: dict, scripts) -> bool:
+    """Whether a command of *entry* names one of *scripts*, from its root or below it."""
+    commands = _ho._entry_commands(event, entry)
+    spellings = set()
+    for script in scripts:
+        path = str(script).replace("\\", "/")
+        spellings |= {path, path.split("/", 1)[-1]}  # cursor runs hooks/... from .cursor
+    return any(spelling in command for command in commands for spelling in spellings)
+
+
+def _former_twin_notice(event: str, entry: dict, shown: str) -> str:
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    matcher = entry.get("matcher") if isinstance(entry.get("matcher"), str) else "(no matcher)"
+    slot = printable_ascii_text(f"{event}/{matcher}")
+    return kept_note(
+        f"a hook entry in {shown} identical to the removed {slot} entry"
+        f"{_ho._commands_suffix([(event, entry)])}",
+        "no ownership record claims it, so APM left it and the script it runs in place",
+        "Remove them yourself if they are no longer wanted.",
     )

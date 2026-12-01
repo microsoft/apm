@@ -324,3 +324,34 @@ def test_a_package_declaring_identical_entries_stays_proven(
     assert removed.returncode == 0, _text(removed)
     assert "[x]" not in _text(removed), _text(removed)
     assert _entries(cell).count((event, entry)) == 1, _entries(cell)  # only the user's copy
+
+
+@pytest.mark.parametrize("target", ["claude", "cursor"])
+@pytest.mark.parametrize("shape", ["dup2", "other_pkg"])
+def test_uninstall_names_a_user_twin_of_the_removed_entry_once(
+    tmp_path: Path, apm_binary_path: Path, target: str, shape: str
+) -> None:
+    """R189c: a byte-identical unmarked entry no live record claims is the user's.
+    Uninstall keeps it, names it once, and keeps the script it runs (exit 0)."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, target, "project")
+    event, entry = _deployed(cell)
+    if shape == "dup2":
+        sidecar = json.loads(cell.sidecar.read_text(encoding="utf-8"))
+        cell.sidecar.write_text(
+            json.dumps({e: rs + rs for e, rs in sidecar.items()}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    else:
+        _foreign_copy(cell)
+    _add_twin(cell, event, entry)
+    (script,) = (cell.config.parent / "hooks").rglob("p.sh")
+    script_bytes = script.read_bytes()
+
+    removed = cell.apm("uninstall", cell.spec)
+
+    text = _text(removed)
+    assert removed.returncode == 0, text
+    assert [pair for pair in _entries(cell) if "p.sh" in pair[1]] == [(event, entry)]
+    assert text.count(f"Kept a hook entry in {cell.shown} identical to the removed ") == 1, text
+    assert "no ownership record claims it" in text, text
+    assert script.read_bytes() == script_bytes, "the script the twin runs was removed"

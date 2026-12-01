@@ -1478,7 +1478,7 @@ def retire_unshipped_hooks(
     """
     from apm_cli.core.remediation import kept_note
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS, HookIntegrationResult
-    from apm_cli.integration.hook_merge_keeps import kept_script_claims
+    from apm_cli.integration.hook_merge_keeps import kept_script_claims, named_script_claims
 
     empty = HookIntegrationResult(
         files_integrated=0, files_updated=0, files_skipped=0, target_paths=[]
@@ -1513,7 +1513,7 @@ def retire_unshipped_hooks(
             paths = (json_path, root, config, target)
             for line in _unrecorded_lines(paths, sidecar, name, markers, managed_files, unreadable):
                 diagnostics.warn(line, package=name)
-        return kept_script_claims(project_root, target, name, markers, managed_files)
+        return named_script_claims(project_root, target, name, markers, managed_files, diagnostics)
     if project and json_path.is_symlink():
         # Merge refuses this link at project scope; cleanup fails the same way.
         raise linked_config_refusal(root, json_path)
@@ -1531,9 +1531,9 @@ def retire_unshipped_hooks(
         diagnostics.warn(
             kept_note(
                 f"hook entries of {name} in {shown}",
-                "the file could not be rewritten safely",
-                "Replace a linked or special file with a regular one; "
-                "the next install retries the removal.",
+                "the file could not be read or rewritten safely, so its scripts stay too",
+                "Make it a readable, valid regular file (not a link or special file); "
+                "the next install retires the entries and their scripts.",
             ),
             package=name,
         )

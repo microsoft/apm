@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -1024,3 +1025,82 @@ def test_a_siblings_orphan_retirement_keeps_the_tagged_record(
     assert result.returncode == 1, text
     assert text.count("Cannot remove") == 1 and text.count("--strict") == 1, text
     assert cell.config.read_bytes() == before
+
+
+def _r171b_cells() -> list:
+    """Every merged hook target at project scope, and at -g where hooks deploy there."""
+    cells = []
+    for scope, targets in (("project", sorted(_MERGE_HOOK_TARGETS)), ("user", _USER_TARGETS)):
+        for target in targets:
+            cells.append(pytest.param(target, scope, "malformed", id=f"{scope}-{target}-malformed"))
+            cells.append(
+                pytest.param(
+                    target,
+                    scope,
+                    "eacces",
+                    id=f"{scope}-{target}-eacces",
+                    marks=pytest.mark.skipif(
+                        sys.platform == "win32", reason="POSIX permission bits"
+                    ),
+                )
+            )
+    return cells
+
+
+def _holds_only_apm_content(target: str, document: bytes) -> bool:
+    """Whether a config holds nothing but APM's hook container and its defaults."""
+    config = _MERGE_HOOK_TARGETS[target]
+    keys = set(json.loads(document)) - {config.event_container_key}
+    return keys <= set(config.top_level_defaults)
+
+
+@pytest.mark.parametrize(("target", "scope", "broken"), _r171b_cells())
+def test_drop_with_an_unreadable_config_keeps_entries_and_scripts(
+    tmp_path: Path, apm_binary_path: Path, target: str, scope: str, broken: str
+) -> None:
+    """R171b (#5663 class): p drops its hooks while the config cannot be read (EACCES or
+    malformed). The entries stay, so their scripts stay deployed and claimed, the config is
+    named once with a next step and the exit is 0; once repaired, both retire together."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
+    scripts = _claimed_scripts(cell)
+    original = cell.config.read_bytes()
+    if broken == "eacces":
+        cell.config.chmod(0)
+    else:
+        cell.config.write_text("{not json", encoding="utf-8")
+    broken_bytes = None if broken == "eacces" else cell.config.read_bytes()
+
+    _drop_hooks(cell.package)
+    try:
+        result = cell.apm("install")
+    finally:
+        cell.config.chmod(0o644)
+
+    assert result.returncode == 0, _text(result)
+    subject = f"Kept hook entries of p in {cell.shown}: the file could not be read or rewritten"
+    _assert_named_once(result, subject, "the next install retires the entries and their scripts.")
+    if broken_bytes is not None:
+        assert cell.config.read_bytes() == broken_bytes
+    assert _claimed_scripts(cell) == scripts
+    assert all((cell.base / path).is_file() for path in scripts), scripts
+
+    cell.config.write_bytes(original)  # the user repairs the config
+    repaired = cell.apm("install")
+
+    assert repaired.returncode == 0, _text(repaired)
+    if _holds_only_apm_content(target, original):
+        assert not cell.config.exists()  # APM's emptied config goes, as shipped
+    else:
+        assert "p.sh" not in cell.config.read_text(encoding="utf-8")
+    assert _claimed_scripts(cell) == []
+    assert not any((cell.base / path).exists() for path in scripts), scripts
+    # I2: a rerun after the repair changes no byte and names nothing.
+    settled = cell.config.read_bytes() if cell.config.exists() else None
+    lock = cell.base / "apm.lock.yaml" if not cell.user else None
+    lock_before = lock.read_bytes() if lock is not None and lock.exists() else None
+    again = cell.apm("install")
+    assert again.returncode == 0, _text(again)
+    assert (cell.config.read_bytes() if cell.config.exists() else None) == settled
+    if lock_before is not None:
+        assert lock.read_bytes() == lock_before
+    assert "Kept " not in _text(again), _text(again)
