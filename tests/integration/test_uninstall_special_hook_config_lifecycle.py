@@ -238,8 +238,10 @@ def test_an_unreadable_other_scope_lock_never_blocks_a_target_uninstall_does_not
     assert "another scope shares" not in output, output
     manifest = yaml.safe_load((home / "apm.yml").read_text(encoding="utf-8"))
     assert not (manifest.get("dependencies") or {}).get("apm"), manifest
-    after = yaml.safe_load((home / "apm.lock.yaml").read_text(encoding="utf-8")) or {}
-    assert not after.get("dependencies"), after
+    lock_path = home / "apm.lock.yaml"
+    # The last package gone: the lockfile is removed, or kept with no dependency rows.
+    after = yaml.safe_load(lock_path.read_text(encoding="utf-8")) if lock_path.exists() else {}
+    assert not (after or {}).get("dependencies"), after
     assert not any(os.path.lexists(path) for path in deployed), output
     assert shared.read_bytes() == shared_bytes
     assert other_lock.read_text(encoding="utf-8") == "version: [broken\n"
