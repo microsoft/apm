@@ -60,7 +60,12 @@ def stale_mcp_plan(
     if not managed:
         return None
     retirements = gate_retirements(
-        lockfile, modules_dir, apm_package, deploy_root, user_scope=user_scope
+        lockfile,
+        modules_dir,
+        apm_package,
+        deploy_root,
+        user_scope=user_scope,
+        migrate_user_legacy=not preview,  # a preview writes nothing (I5, #5699 review)
     )
     denied = retirements.denied_packages if retirements is not None else {}
     view = CurrentMcpConfigView.derive(
