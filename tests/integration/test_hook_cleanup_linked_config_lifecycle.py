@@ -487,6 +487,7 @@ def test_without_a_lock_a_manifest_missing_its_version_still_uninstalls(
 
     text = manifest.read_text(encoding="utf-8")
     assert result.returncode == 0, _describe(result)
+    assert "apm.yml is not valid" not in result.stdout + result.stderr, _describe(result)
     assert "acme/gone" not in text and "# kept comment" in text and "# project comment" in text
     assert not (manifest.parent / "apm.lock.yaml").exists()
 
