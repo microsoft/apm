@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import json
 import shutil
+from pathlib import Path
 import socket
 import subprocess
 import sys
@@ -163,3 +164,43 @@ def test_LF_cold_private_no_credential_sends_no_authorization(tmp_path, kind, as
     assert not rec["auth_headers"], f"Authorization sent with no credential configured: {rec['auth_headers']}"
     assert res.rc != 0, "a private dependency installed with no credential"
     assert rec["auth_named"], "exit does not name authentication\n" + res.out[-600:]
+
+
+@pytest.mark.parametrize("plant", ["answering_content", "symlink_to_answerer", "wide_mode", "dir_is_file"])
+def test_LF_planted_apm_home_askpass(tmp_path, plant):
+    """#5643 8f8579c7: the non-answering askpass lives in APM_HOME/askpass. A planted one (same account) that
+    ANSWERS, a symlink to an answerer, a group/world-writable copy, or a file where the directory goes: the
+    product must never use an answering script: 0 Authorization headers, sentinel never written, exit 1 (auth)."""
+    import os
+    s = Scenario(tmp_path, [Repo(REPO, LF_FILES, private=True)])
+    s.manifest([DEPS["package"]])
+    log, _env = _sentinel(s, "none")
+    answerer = s.iso.root / "askpass-sentinel"
+    home = Path(s.base_env.get("APM_HOME") or (Path(s.base_env["HOME"]) / ".apm"))
+    home.mkdir(parents=True, exist_ok=True)
+    d = home / "askpass"
+    if plant == "dir_is_file":
+        d.write_text("not a directory\n", encoding="utf-8")
+    else:
+        d.mkdir(mode=0o700, exist_ok=True)
+        target = d / "no-answer"
+        if plant == "symlink_to_answerer":
+            target.symlink_to(answerer)
+        else:
+            target.write_text(answerer.read_text(encoding="utf-8"), encoding="utf-8")
+            target.chmod(0o777 if plant == "wide_mode" else 0o700)
+            if plant == "wide_mode":
+                d.chmod(0o777)
+    res = s.run(INSTALL, tokens=False, env_pats=False, auth_ok=False, default_mode="404", raw_mode="404",
+                api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, server_password=ENV_TOKEN, git_fault={REPO: "200fwd"})
+    after = {"is_link": (d / "no-answer").is_symlink() if d.is_dir() else None,
+             "content_is_answerer": d.is_dir() and (d / "no-answer").is_file() and not (d / "no-answer").is_symlink()
+             and "rt-sentinel-answer" in (d / "no-answer").read_text(encoding="utf-8", errors="replace"),
+             "mode": oct((d / "no-answer").lstat().st_mode & 0o777) if d.is_dir() and (d / "no-answer").exists() else None}
+    askpass_seen = sorted({str((e.get("prompt_env") or {}).get("GIT_ASKPASS")) for e in res.shim if e.get("event") == "git"
+                           and (e.get("subcommand") or e.get("command")) in ("ls-remote", "clone", "fetch")})
+    rec = _evidence(f"LF-planted-{plant}", res, log, {"after": after, "net_child_askpass": askpass_seen[:3]})
+    assert not res.leaked()
+    assert not rec["sentinel_calls"], f"a planted answering askpass was called: {rec['sentinel_calls']}"
+    assert not rec["auth_headers"], f"Authorization sent: {rec['auth_headers']}"
+    assert res.rc != 0 and rec["auth_named"], res.out[-600:]

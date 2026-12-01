@@ -137,7 +137,9 @@ def test_IM_prompt_env_on_every_git_child(tmp_path, form):
     s.manifest([FORMS[form]])
     res = s.run(INSTALL, tokens=True, auth_ok=False, api_v3_hosts=API_V3, git_hosts=("github.com",),
                 server_password=ENV_TOKEN, default_mode="404", raw_mode="404")
-    gits = [e for e in res.shim if e["event"] == "git"]
+    # QL ruling (R160b): network-capable children only; local plumbing (version, var, config) is out of scope.
+    gits = [e for e in res.shim if e["event"] == "git"
+            and (e.get("subcommand") or e.get("command")) in ("ls-remote", "clone", "fetch", "pull", "push", "submodule")]
     bad = [(e.get("subcommand"), e.get("prompt_env")) for e in gits
            if (e.get("prompt_env") or {}).get("SSH_ASKPASS_REQUIRE") != "never"
            or not (e.get("prompt_env") or {}).get("GIT_ASKPASS")]
