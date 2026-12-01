@@ -1054,3 +1054,38 @@ def test_a_recreated_root_reverifies_another_profile_through_its_harness_adapter
     assert f"remove {path}, then run 'apm install' to write new receipts" in str(refused.value)
     assert path.read_bytes() == evidence
     assert other.read_bytes() == config
+
+
+@pytest.mark.parametrize("runtime", ["codex", "intellij"])
+def test_a_malformed_other_profile_never_logs_its_content(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+    runtime: str,
+) -> None:
+    """#5653: a parse failure logs the error type and position only, never config content."""
+    import logging
+
+    from apm_cli.core.receipt_root import profile_mcp_entries
+    from apm_cli.factory import ClientFactory
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(project.parent / "xdg"))
+    secret = "^SENTINEL-x\x01yz"  # unterminated, with a stray control character
+    text = {
+        "codex": f'[mcp_servers.demo]\ncommand = "demo"\ntoken = "{secret}\n',
+        "intellij": '// JetBrains Copilot\n{"servers": {"demo": {"token": "' + secret + "\n",
+    }[runtime]
+    config = project / "other-profile" / "mcp-config"
+    config.parent.mkdir()
+    config.write_text(text, encoding="utf-8")
+    client = ClientFactory.create_client(runtime, project_root=project, user_scope=False)
+    caplog.set_level(logging.DEBUG)
+
+    assert profile_mcp_entries(client, config) is None
+
+    captured = capsys.readouterr()
+    for stream in (caplog.text, captured.out, captured.err):
+        assert "SENTINEL" not in stream
+        assert secret[0] not in stream
+    assert config.read_text(encoding="utf-8") == text

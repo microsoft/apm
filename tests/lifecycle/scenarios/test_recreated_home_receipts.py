@@ -389,12 +389,9 @@ def test_recreated_home_with_an_edited_hermes_entry_is_not_rebound(lifecycle_wor
     again = _hermes(world)
 
     assert again.returncode == 0, _out(again)
-    notices = [
-        line
-        for line in _out(again).splitlines()
-        if line.lstrip().startswith("[!]") and "appears to have been recreated" in line
-    ]
+    notices = [line for line in _out(again).splitlines() if line.lstrip().startswith("[!]")]
     assert len(notices) == 1, _out(again)
+    assert "appears to have been recreated" in notices[0]
     assert str(evidence) in notices[0]
     assert "run 'apm install -g' to write new receipts for this root" in notices[0]
     assert evidence.read_bytes() == recorded

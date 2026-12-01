@@ -182,7 +182,11 @@ def profile_mcp_entries(client: Any, config: Path) -> dict[str, Any] | None:
             return None
         return dict(MCPConflictDetector(_ProfileConfig(data, key)).get_existing_server_configs())
     except Exception as exc:  # any adapter parse failure is an unproven profile (#5649)
-        logging.getLogger(__name__).debug("Unproven MCP profile %s: %r", config, exc)
+        # Type and position only: a config's content may hold a secret.
+        position = getattr(exc, "position", "")
+        logging.getLogger(__name__).debug(
+            "Unproven MCP profile %s: %s %s", config, type(exc).__name__, position
+        )
         return None
 
 
