@@ -436,6 +436,8 @@ def _markers(lockfile, lock_root: Path) -> SharedScopeOwner:
     user_skips = is_user_scope_root(lock_root) and home_project_owns_root_local(InstallScope.USER)
     markers: set[str] = set() if user_skips else _root_local_markers(lock_root)
     sources = [(marker, lock_root) for marker in markers]
+    # The synthesized root-local self-entry has no dependency marker; the
+    # root-local markers above cover it (#5595).
     dependencies = lockfile.get_package_dependencies()
     for locked in dependencies:
         install_path = locked.to_dependency_ref().get_install_path(apm_modules)
