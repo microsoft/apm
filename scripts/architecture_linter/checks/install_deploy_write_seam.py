@@ -127,6 +127,15 @@ _SEAMED_FUNCTIONS: dict[str, frozenset[str] | None] = {
     "src/apm_cli/install/local_bundle_canvas.py": None,
     "src/apm_cli/install/local_bundle_hook_trust.py": None,
     "src/apm_cli/install/local_bundle_pending.py": None,
+    # Target roots created at -g go through the seam's foreign-link refusal (#5578).
+    "src/apm_cli/install/phases/targets.py": frozenset(
+        {"_create_target_dirs", "run_targets_phase"}
+    ),
+}
+# Writers outside the journal that still refuse a -g foreign link before writing:
+# (path, function) -> the refusal they must call first (#5578, AUD G2).
+_FOREIGN_LINK_REFUSERS = {
+    ("src/apm_cli/compilation/output_writer.py", "write_many"): "refuse_foreign_user_link",
 }
 _BUNDLE_ENTRY = "src/apm_cli/commands/install.py"
 _BUNDLE_JOURNALED = (
@@ -417,6 +426,15 @@ def check_deploy_write_seam(provider: FactsProvider) -> tuple[Violation, ...]:
         if path != _SEAM:
             found += _bypass_violations(provider, path, rule_id)
     found += _seam_violations(provider, rule_id)
+    for (path, function), needed in _FOREIGN_LINK_REFUSERS.items():
+        facts, failures = _facts_for(provider, path, rule_id)
+        found += failures
+        if not failures and not any(
+            call.qualname.rsplit(".", 1)[-1] == needed
+            and (call.scope or "").rsplit(".", 1)[-1] == function
+            for call in facts.calls
+        ):
+            found.append(_summary(rule_id, path, f"{function} must call {needed} before it writes"))
     found += _mode_violations(provider, rule_id)
     found += _direct_recorder_violations(provider, rule_id)
     for path, scopes in _SEAMED_FUNCTIONS.items():

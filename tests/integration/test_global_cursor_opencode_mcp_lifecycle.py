@@ -511,3 +511,80 @@ def test_direct_retarget_cleanup_write_failure_can_be_repaired(
     assert scenario.run("install", "-g", "--target", other, "--no-policy").returncode == 0
     for runtime in _TARGETS:
         assert _servers(scenario, runtime) == {"foreign": foreign}
+
+
+def _foreign_config_link(scenario: _Scenario) -> tuple[Path, Path, dict[str, bytes]]:
+    """~/.config as a link to a directory another user owns (the test seam); return its state."""
+    config = scenario.isolated.home / ".config"
+    destination = scenario.isolated.work_root / "someone-elses-config"
+    if config.exists():
+        config.rename(destination)
+    else:
+        destination.mkdir()
+    (destination / "git").mkdir(exist_ok=True)
+    (destination / "git" / "config").write_text("[user]\n\tname = other\n", encoding="utf-8")
+    config.symlink_to(destination, target_is_directory=True)
+    scenario.env["APM_TEST_FOREIGN_OWNED"] = os.pathsep.join(
+        dict.fromkeys(str(p) for p in (config, destination, destination.resolve()))
+    )
+    return config, destination, _tree_state(destination)
+
+
+def _tree_state(root: Path) -> dict[str, bytes]:
+    """Every entry under *root*: files by bytes, directories as present."""
+    return {
+        path.relative_to(root).as_posix(): (path.read_bytes() if path.is_file() else b"<dir>")
+        for path in sorted(root.rglob("*"))
+    }
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_install_g_refuses_an_opencode_root_behind_a_foreign_config_link(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """AUD G1 (#5578): ~/.config is a link another user owns and ~/.config/opencode is
+    missing. install -g --target opencode fails before creating anything there: exit 1,
+    the link named once, the foreign directory byte- and entry-unchanged."""
+    scenario = _scenario(tmp_path, apm_binary_path)
+    _write_root(scenario, [_server("probe")])
+    link, destination, before = _foreign_config_link(scenario)
+
+    result = scenario.run("install", "-g", "--target", "opencode", "--no-policy")
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    assert output.count("Refusing to write through the link") == 1, output
+    assert link.is_symlink() and os.readlink(link) == str(destination)
+    assert _tree_state(destination) == before, output
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_compile_g_refuses_an_opencode_root_behind_a_foreign_config_link(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """AUD G2 (#5578): compile -g writes ~/.config/opencode/AGENTS.md. Once ~/.config is a
+    link another user owns, compile -g fails before creating the output directory or
+    file there: exit 1, the link named once, the foreign directory unchanged."""
+    from tests.utils.local_package import LocalPackageFactory
+
+    scenario = _scenario(tmp_path, apm_binary_path)
+    factory = LocalPackageFactory(scenario.isolated.package_root)
+    package = factory.create("oc-rules", targets=("opencode",))
+    factory.add_instruction(package, "style", "---\ndescription: Style\n---\n# Style\nOC-STYLE\n")
+    installed = scenario.run(
+        "install", "-g", str(package.root), "--target", "opencode", "--no-policy"
+    )
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    opencode = scenario.isolated.home / ".config" / "opencode"
+    if opencode.exists():
+        for path in sorted(opencode.rglob("AGENTS.md")):
+            path.unlink()
+    link, destination, before = _foreign_config_link(scenario)
+
+    result = scenario.run("compile", "-g")
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    assert output.count("Refusing to write through the link") == 1, output
+    assert link.is_symlink() and os.readlink(link) == str(destination)
+    assert _tree_state(destination) == before, output
