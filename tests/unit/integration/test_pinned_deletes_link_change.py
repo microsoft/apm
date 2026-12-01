@@ -7,7 +7,7 @@ it (one HOME walk per directory, not per file); a link put in after the
 batch opened, a replaced final component, a missing parent, an exception inside
 the batch and a platform without ``dir_fd`` must all behave as the per-delete
 walk does: refuse a foreign link by name, follow a user-owned one, change
-nothing outside HOME's verified tree, and leak no descriptor.
+nothing outside HOME's verified tree, and open no extra descriptor.
 """
 
 from __future__ import annotations
@@ -255,9 +255,9 @@ def test_a_project_directory_replaced_by_a_link_mid_batch_changes_only_the_root(
 ) -> None:
     """QL A2 (#5720): at project scope the batch pins below the deploy root, which the
     cleanup entry point passes as its project_root. A skills directory replaced by a link
-    after the first delete never redirects the next one: it lands in the directory that
-    was verified, and nothing outside the root changes (the path gates then refuse the
-    link by name, rc 1: RT ls01..ls30 project cells)."""
+    after the first delete: the next delete still lands in the directory that was
+    verified, and nothing outside the root changes (the path gates then refuse the
+    link by name, rc 1)."""
     project = tmp_path / "proj"
     skills = _skills(project)
     outside = _foreign_tree(tmp_path)
