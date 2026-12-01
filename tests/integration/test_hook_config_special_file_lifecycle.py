@@ -245,8 +245,15 @@ def test_user_scope_install_refuses_a_link_to_a_special_file(
     # policy (#5578) or, for Cursor, its preflight reader (#5561).
     text = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 1, text
-    assert "Refusing to merge hooks" in text and config.name in text, text
-    assert "not a regular file" in text, text
+    if special == "loop":  # R126: the one symlink refusal, worded as a loop (#5648)
+        refusal = (
+            f"Refusing deployment through a symlinked path component: {rel}. It is a "
+            "symlink loop: point it at a real directory or file, or remove it, then retry."
+        )
+        assert text.count(refusal) == 1, text
+    else:
+        assert "Refusing to merge hooks" in text and config.name in text, text
+        assert "not a regular file" in text, text
     assert _full_state(home) == before
     assert os.readlink(config) == str(pointer)
     assert special != "fifo" or stat.S_ISFIFO(pointer.lstat().st_mode)
