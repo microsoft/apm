@@ -1604,6 +1604,7 @@ def test_an_edited_entry_in_a_shared_config_names_an_entry_level_remedy(
             {"name": "home", "version": "1.0.0", "targets": ["codex"], "dependencies": {"apm": []}},
             home / "apm.yml",
         )
+        home_before = tree_digest(home)
         preview = world.apm("install", "--dry-run", cwd=home, expect=None)
         flat = " ".join((preview.stdout + preview.stderr).split())
         assert preview.returncode == 0, flat
@@ -1614,6 +1615,7 @@ def test_an_edited_entry_in_a_shared_config_names_an_entry_level_remedy(
         ]
         assert len(predicted) == 1, flat  # the dry-run form, once (R143a)
         assert config.read_bytes() == config_before, "a dry run changed the shared config"
+        assert tree_digest(home) == home_before, "a dry run wrote under the shared HOME"
         result = world.apm("install", cwd=home, expect=None)
 
     text = result.stdout + result.stderr
@@ -1628,3 +1630,10 @@ def test_an_edited_entry_in_a_shared_config_names_an_entry_level_remedy(
     head, tail = shared_entry_next_step("\0", ".codex/hooks.json").split("\0")
     assert head in named[0] and " ".join(tail.split()) in named[0], named[0]
     assert KEPT_FILE_NEXT_STEP not in named[0], named[0]
+    if op == "install-drop":
+        # One owner (shared_edited_entry_lines): the dry run's line is the real line, verb aside.
+        def body(segment: str, verb: str) -> str:
+            rest = segment.split(verb, 1)[1]
+            return rest[: rest.index(" ".join(tail.split())) + len(" ".join(tail.split()))]
+
+        assert body(predicted[0], "Would keep ") == body(named[0], "Kept "), (predicted, named)
