@@ -639,3 +639,54 @@ def test_user_scope_follows_a_nested_dotfiles_chain(
     assert (dotfiles / "skills" / "s-skill" / "SKILL.md").is_file(), text
     assert lock.is_file() and not lock.is_symlink()
     _assert_logical_lock_rows(world)
+
+
+def _tree_bytes(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+@pytest.mark.parametrize("destination", ["package-source", "apm-modules", "apm-cache"])
+@pytest.mark.parametrize("kind", ["hooks", "skills"])
+def test_user_scope_refuses_an_inner_link_into_a_package_or_apm_tree(
+    tmp_path: Path, apm_binary_path: Path, kind: str, destination: str
+) -> None:
+    """#5648 (RT-HK, v0.39.2 parity): a user-owned ~/.claude/<kind> link that resolves
+    into a package's source, an apm_modules tree or APM's cache is never written
+    through: exit 1, the link named once with the standard refusal, nothing written,
+    the link unchanged. A dotfiles link outside them stays written through (above)."""
+    world, package = _user_world(tmp_path, apm_binary_path, "claude")
+    write(
+        package / ".apm" / "skills" / "s" / "SKILL.md", "---\nname: s\ndescription: S\n---\n# S\n"
+    )
+    home = world.isolated.home
+    if destination == "package-source":
+        target = package / kind
+    elif destination == "apm-modules":
+        target = world.isolated.config_root / "apm_modules" / "copy" / kind
+    else:
+        world.env["APM_CACHE_DIR"] = str(tmp_path / "apm-cache")
+        target = tmp_path / "apm-cache" / "copy" / kind
+    target.mkdir(parents=True)
+    (home / ".claude").mkdir()
+    link = home / ".claude" / kind
+    os.symlink(target, link, target_is_directory=True)
+    pointer = os.readlink(link)
+    guarded = target.parent if destination != "package-source" else package
+    before, guarded_before = _home_state(home), _tree_bytes(guarded)
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert _home_state(home) == before, text  # nothing written, checked first
+    assert _tree_bytes(guarded) == guarded_before, "wrote into a package or APM tree"
+    assert link.is_symlink() and os.readlink(link) == pointer
+    refusal = (
+        f"Refusing deployment through a symlinked path component: .claude/{kind}. "
+        "Replace the symlink with a regular directory or remove it, then retry."
+    )
+    assert text.count(refusal) == 1, text

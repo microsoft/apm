@@ -9,7 +9,11 @@ from dataclasses import dataclass
 from pathlib import Path, PurePath
 
 from apm_cli.install.cache_pin import MARKER_FILENAME
-from apm_cli.install.deployed_paths import deployed_path_entry, user_link_relpath
+from apm_cli.install.deployed_paths import (
+    deployed_path_entry,
+    refuse_symlinked_deploy,
+    user_link_relpath,
+)
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator
 from apm_cli.integration.hook_native_formats import (
@@ -22,6 +26,7 @@ from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
     refuse_foreign_user_link,
+    user_link_policy_active,
 )
 from apm_cli.utils.paths import portable_relpath
 
@@ -354,6 +359,8 @@ def copy_deployed_hook_bundle(
                 continue
             source_rel = source_file.relative_to(source_root)
             target_file = target_root / source_rel
+            if user_link_policy_active():  # a link -g must not follow is named first (R81)
+                refuse_symlinked_deploy(target_file, project_root)
             ensure_path_within(target_file, containment)
             copy_plan[entry(target_file)] = (target_file, source_file)
             if source_file.suffix.lower() in _HOOK_SCRIPT_EXTENSIONS:
