@@ -23,6 +23,7 @@ import pytest
 
 from apm_cli.cache.git_cache import GitCache
 from apm_cli.cache.url_normalize import cache_shard_key
+from apm_cli.utils.console import EMITTED
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [
@@ -415,7 +416,7 @@ def test_an_untrusted_checkout_is_evicted_only_under_its_shard_lock(tmp_path: Pa
 
 
 def test_a_refused_config_never_prints_a_credential(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
     from apm_cli.cache.cached_repo import cached_repo_is_trusted
 
@@ -424,11 +425,13 @@ def test_a_refused_config_never_prints_a_credential(
     with (checkout / ".git" / "config").open("a", encoding="utf-8") as config:
         config.write('[http "https://user:s3cret-token@example.com/"]\n\tproxy = http://x\n')
 
-    with caplog.at_level("WARNING"):
-        assert not cached_repo_is_trusted(checkout, bare=False, origin_ok=lambda _url: True)
+    emitted_from = len(EMITTED)
+    assert not cached_repo_is_trusted(checkout, bare=False, origin_ok=lambda _url: True)
 
-    assert "s3cret-token" not in caplog.text
-    assert "Discarding cached git repository" in caplog.text
+    assert "s3cret-token" not in "\n".join(EMITTED[emitted_from:])
+    assert "Discarding cached git repository" in "\n".join(EMITTED[emitted_from:])
+    printed = capfd.readouterr()
+    assert "s3cret-token" not in "".join((printed.out + printed.err).split())
 
 
 def test_alternates_chained_through_another_cache_entry_are_refused(tmp_path: Path) -> None:

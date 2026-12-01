@@ -63,12 +63,19 @@ def _named_once(result, config: Path) -> bool:
     return text.count(_REFUSAL) == 1 and config.name in text
 
 
-def _cleans(result, target: str) -> bool:
-    """Whether this uninstall's cleanup selects *target*; the preflight checks only those.
+def _lock_cleans(root: Path, target: str) -> bool:
+    """Whether uninstall's cleanup selects *target*, read from the world before the command.
 
-    Cleanup skips a target the lockfile records no deployment for and says so.
+    Cleanup cleans a target the lockfile records a file deployment for; with no
+    file rows recorded it cleans every target. The preflight checks only those.
     """
-    return f"Not deployed to {target}:" not in " ".join((result.stdout + result.stderr).split())
+    data = yaml.safe_load((root / "apm.lock.yaml").read_text(encoding="utf-8")) or {}
+    rows = [
+        row
+        for row in data.get("deployments") or ()
+        if isinstance(row, dict) and row.get("runtime") is None
+    ]
+    return not rows or any(row.get("target") == target for row in rows)
 
 
 def _deploy_then_fifo(world, root: Path, target: str, *args: str) -> Path:
@@ -116,13 +123,14 @@ def test_project_uninstall_refuses_a_fifo_merged_hook_config_before_any_change(
     _hook_package(world.project / "vendor" / "p")
     _manifest(world.project / "apm.yml", "./vendor/p", target)
     config = _deploy_then_fifo(world, world.project, target)
+    cleans = _lock_cleans(world.project, target)
     before = _state(world)
 
     result = world.apm("uninstall", "./vendor/p", cwd=world.project, expect=None)
 
     output = result.stdout + result.stderr
     assert stat.S_ISFIFO(config.lstat().st_mode)
-    if not _cleans(result, target):
+    if not cleans:
         # Cleanup never reads this config, so nothing refuses (only cleaned targets).
         assert result.returncode == 0, output
         assert _REFUSAL not in output, output
@@ -142,13 +150,14 @@ def test_home_rooted_project_uninstall_refuses_a_fifo_merged_hook_config(
     _hook_package(home / "vendor" / "p")
     _manifest(home / "apm.yml", "./vendor/p", target)
     config = _deploy_then_fifo(world, home, target)
+    cleans = _lock_cleans(home, target)
     before = _state(world)
 
     result = world.apm("uninstall", "./vendor/p", cwd=home, expect=None)
 
     output = result.stdout + result.stderr
     assert stat.S_ISFIFO(config.lstat().st_mode)
-    if not _cleans(result, target):
+    if not cleans:
         # Cleanup never reads this config, so nothing refuses (only cleaned targets).
         assert result.returncode == 0, output
         assert _REFUSAL not in output, output
