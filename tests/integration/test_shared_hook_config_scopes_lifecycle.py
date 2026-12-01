@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -1058,8 +1059,18 @@ def _audit_state(shared: SharedWorld) -> tuple:
     )
 
 
+_REMEDY = re.compile(r"\bapm [a-z][a-z-]*(?: (?:-g|--global))?")
+
+
+def _remedies(result) -> set[str]:
+    """The ``apm <command>`` remediations a failed command names on its [i]/[x]/Tip lines."""
+    lines = (result.stdout + result.stderr).splitlines()
+    marked = [line for line in lines if "[i]" in line or "[x]" in line or "Tip:" in line]
+    return {match.group(0) for line in marked for match in _REMEDY.finditer(line)}
+
+
 def _assert_frozen_agrees(shared: SharedWorld, audits: dict) -> None:
-    """I3: per scope, install --frozen exits 0 iff audit --ci did on the same state.
+    """I3: per scope, install --frozen exits 0 iff audit --ci did, naming the same remediation.
 
     Run after the audits (frozen may write); the other scope first, so an edited
     scope's repair cannot change what the other scope's frozen install sees.
@@ -1072,6 +1083,14 @@ def _assert_frozen_agrees(shared: SharedWorld, audits: dict) -> None:
             + frozen.stdout
             + frozen.stderr
         )
+        if audits[user].returncode:
+            named = _remedies(audits[user])
+            assert named, audits[user].stdout + audits[user].stderr
+            assert _remedies(frozen) == named, (
+                f"remediation differs: frozen {_remedies(frozen)} vs audit {named}\n"
+                + frozen.stdout
+                + frozen.stderr
+            )
 
 
 def _edit_entries(shared: SharedWorld, needle: str) -> None:
