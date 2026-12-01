@@ -1059,7 +1059,6 @@ def edited_owned_entry_pointers(config_path: Path, event_container_key: str) -> 
     row ran (provenance). A row whose entry was deleted claims no other entry:
     a user's own entry that merely shares the event and matcher stays untracked.
     """
-    from apm_cli.install.hook_script_refs import executed_paths
     from apm_cli.integration.hook_ownership import apm_owned_hook_entry_pointers, read_hook_object
 
     marked = apm_owned_hook_entry_pointers(config_path, event_container_key)
@@ -1087,16 +1086,7 @@ def edited_owned_entry_pointers(config_path: Path, event_container_key: str) -> 
             item = native[i]
             if not unmatched or not isinstance(item, dict):
                 continue
-            ran = _executed_paths_of(event, item, executed_paths)
-            row = next(
-                (
-                    r
-                    for r in unclaimed
-                    if r.get("matcher") == item.get("matcher")
-                    and ran & _executed_paths_of(event, r, executed_paths)
-                ),
-                None,
-            )
+            row = next((r for r in unclaimed if edited_copy_of(event, item, r)), None)
             if row is not None:
                 edited.add(f"{at}{i}")
                 unclaimed.remove(row)
@@ -1104,9 +1094,36 @@ def edited_owned_entry_pointers(config_path: Path, event_container_key: str) -> 
     return frozenset(edited)
 
 
-def _executed_paths_of(event: str, entry: dict, executed_paths) -> frozenset[str]:
-    """Every path any command of a merged *entry* executes."""
+def edited_copy_of(event: str, entry: dict, record: dict) -> bool:
+    """Whether unmarked *entry* is an edited copy of the APM *record* in its slot (S13b, S27).
+
+    The one provenance rule, shared by audit's inventory and the uninstall refusal:
+    the same matcher AND the entry still runs a path the record ran (an inline
+    record: its whole command is a prefix of the entry's). An added argument keeps
+    the script; a user's own entry that merely shares the event and matcher is
+    never APM's.
+    """
+    if not isinstance(record, dict) or record.get("matcher") != entry.get("matcher"):
+        return False
+    theirs = _executed_paths_of(event, record)
+    if theirs:
+        return bool(_executed_paths_of(event, entry) & theirs)
+    # A record that runs no path (an inline command): an edit keeps its command and
+    # adds arguments, so the record's command is a whole-word prefix of the entry's.
     from apm_cli.install.hook_script_refs import hook_commands
+
+    recorded = hook_commands({"hooks": {event: [record]}})
+    return any(
+        command == base or command.startswith(f"{base} ")
+        for command in hook_commands({"hooks": {event: [entry]}})
+        for base in recorded
+        if base
+    )
+
+
+def _executed_paths_of(event: str, entry: dict) -> frozenset[str]:
+    """Every path any command of a merged *entry* executes."""
+    from apm_cli.install.hook_script_refs import executed_paths, hook_commands
 
     return frozenset(
         path

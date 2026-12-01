@@ -1151,3 +1151,42 @@ def test_a_former_version_twin_keeps_its_script_through_uninstall(
     assert (owner, rule_f) == (1, 0), text  # ONE owner names the twin: both texts total 1
     assert json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"] == [twin]
     assert script.read_bytes() == script_bytes, "the script the twin runs was removed"
+
+
+@pytest.mark.parametrize("variant", ["own", "edited-copy"])
+def test_a_users_own_entry_in_a_deleted_entrys_slot_never_blocks_uninstall(
+    tmp_path: Path, apm_binary_path: Path, variant: str
+) -> None:
+    """S27 (QL, one provenance owner for audit and uninstall): the user deletes p's entry
+    and adds their own in the same event and matcher. It runs none of p's paths, so audit
+    never calls it APM's and uninstall keeps it, named once, exit 0. An entry that still
+    runs p's script is an edited copy: audit owns it and uninstall refuses, as before."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    rows = doc["hooks"]["PreToolUse"]
+    deployed = next(h["command"] for r in rows for h in r["hooks"] if "p.sh" in h["command"])
+    command = "echo mine" if variant == "own" else f"{deployed} --mine"
+    mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+    doc["hooks"]["PreToolUse"] = [r for r in rows if "p.sh" not in json.dumps(r)] + [mine]
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+    audit = cell.world.apm("audit", "--no-policy", expect=None)
+    inventory = audit.stdout + audit.stderr
+    owned = "Discovered/apm-owned-entry: .claude/settings.json at /hooks/PreToolUse/0/hooks/0"
+    untracked = "Discovered/untracked: .claude/settings.json at /hooks/PreToolUse/0/hooks/0"
+    assert (owned if variant == "edited-copy" else untracked) in inventory, inventory
+    assert (untracked if variant == "edited-copy" else owned) not in inventory, inventory
+
+    result = cell.world.apm("uninstall", cell.spec, expect=None)
+
+    text = _text(result)
+    after = json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+    assert after == [mine], text  # the user's entry is never rewritten or removed
+    if variant == "own":
+        assert result.returncode == 0, text
+        assert text.count("in _local/p's former PreToolUse/Bash slot") == 1, text
+        assert not (cell.base / ".claude" / "hooks" / "p" / "scripts" / "p.sh").exists()
+    else:
+        assert result.returncode == 1, text
+        assert text.count("APM cannot prove it wrote it") == 1, text
+        assert (cell.base / ".claude" / "hooks" / "p" / "scripts" / "p.sh").is_file()

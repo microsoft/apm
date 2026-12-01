@@ -250,7 +250,8 @@ def refuse_refused_hook_cleanup(
     removed_files |= _claimed_hook_configs(lockfile, removed_keys, targets, scope)
     left = (deploy_root, targets, _SurvivingRows(lockfile, removed_keys), removed_files)
     owners = lock_hook_markers(lockfile, removed_keys)
-    unproven = edited_entries_left_by_removal(*left, refusing=True, owners=owners)
+    users: list[str] = []
+    unproven = edited_entries_left_by_removal(*left, refusing=True, owners=owners, users=users)
     unproven += unproven_hook_files(deploy_root, lockfile, removed_keys, targets, kept=kept)
     if unproven:
         stop_refused_uninstall(logger, unproven, remedy(UNINSTALL_HOOK_ENTRY_UNPROVEN))
@@ -259,6 +260,14 @@ def refuse_refused_hook_cleanup(
     from apm_cli.integration.hook_merge_keeps import name_former_twins
 
     name_former_twins(deploy_root, targets, removed_files, logger.warning)
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    named = invocation_memo("uninstall-user-hook-entries")
+    for line in users:  # a user's own entry in a removed slot: kept, named once (S27)
+        if named is None or line not in named:
+            logger.warning(line)
+            if named is not None:
+                named[line] = True
     if not user_scope and (
         linked := refused_uninstall_mcp_configs(deploy_root, lockfile, removed_keys, manifest_path)
     ):
