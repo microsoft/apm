@@ -214,7 +214,7 @@ def followed_user_link(link: Path) -> bool:
     key = _link_identity(text)
 
     def verdict() -> bool:
-        return _user_owned_link(Path(text)) and not _apm_or_package_source(text)
+        return user_owned_link(Path(text)) and not _reaches_apm_or_package_source(text)
 
     if key is None:
         return verdict()
