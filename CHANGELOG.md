@@ -12,14 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Highlights
 
 - `apm install` fails by name on a dependency commit it cannot resolve instead of locking the dependency without one, on every host. (#5566, #5591)
-- Hook configs shared by a home-rooted project and `-g` keep each scope's entries, and `-g` writes through dotfiles links you own. (#5598, #5645, #5648)
+- Hook configs shared by a home-rooted project and `-g` keep each scope's entries, and `-g` writes through dotfiles links you own and removes only what it wrote there. (#5598, #5645, #5648)
 - Install, uninstall and prune keep the hook entries and configs you wrote or edited, and a failed install restores what it deployed. (#5602, #5677, #5684)
 - Git credentials stay on the host they were configured for, and a GitHub rate limit never sends one. (#5631, #5643)
 - Many hook and lockfile safety refusals now exit 1 with a named fix; read Breaking before upgrading.
 
 ### Breaking changes and upgrade notes
 
-- **BREAKING:** Use `-g` for dotfiles-managed hook configs: a home-rooted project refuses a linked one at install, uninstall and prune (exit 1), and `-g` refuses links another user owns. (#5598)
+- **BREAKING:** Use `-g` for dotfiles-managed hook configs: a home-rooted project refuses a linked one at install, uninstall and prune (exit 1); `-g` writes through links you own, removes only what it wrote there, and refuses links another user owns. (#5598)
 - **BREAKING:** Restore or replace an edited, unrecorded or linked hook config, then rerun: `apm uninstall` exits 1 without changing anything. A failed install restores its files. (#5569, #5602)
 - **BREAKING:** Rewrite hook commands that escape the package or use shell expansion (`$(...)`, backticks, `eval`, here-docs, subshells): such entries are not deployed. (#5600)
 - **BREAKING:** In a home-rooted project, run `apm install` in `~` to restore `~/.apm/` hooks that `-g` removes; `apm audit --ci` checks only project entries, and `--frozen` over an edited managed hook exits 1. (#5648, closes #5658, #5688, #5662)
