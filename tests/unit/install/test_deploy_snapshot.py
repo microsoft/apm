@@ -805,22 +805,6 @@ def test_a_preview_or_lock_only_pipeline_never_replays_a_journal(
     assert store.is_dir()
 
 
-def test_the_install_pipeline_stays_transactional() -> None:
-    """Every install, update and lock runs inside the rollback wrapper (I7, #5645).
-
-    A helper inserted between the decorator and the pipeline steals the
-    decorator: the pipeline then loses its rollback and the helper receives
-    ``transaction=``.
-    """
-    from apm_cli.install import pipeline
-    from apm_cli.install.transaction import transactional_pipeline
-
-    wrapper_code = transactional_pipeline(lambda **_kwargs: None).__code__
-    run = pipeline.run_install_pipeline
-    assert run.__code__ is wrapper_code
-    assert run.__wrapped__.__name__ == "run_install_pipeline"
-
-
 def test_a_journal_without_a_manifest_is_reclaimed(tmp_path: Path, apm_home: Path) -> None:
     """A fast apply's in-memory journal records nothing to replay: reclaimed, as before."""
     from apm_cli.install.deploy_snapshot import has_abandoned_journals

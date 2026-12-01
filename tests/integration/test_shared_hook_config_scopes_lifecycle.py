@@ -787,8 +787,9 @@ def test_an_inline_copy_is_retired_only_when_no_scope_ships_it(
     changer_before = shared.scope_state(user=changer_is_user)
 
     # The other scope retires: X (only it still ships X) goes, Y (the changer's) stays.
-    shared.apm(*(("uninstall",) if changer_is_user else ("uninstall", "-g")), str(pkgc))
+    result = shared.apm(*(("uninstall",) if changer_is_user else ("uninstall", "-g")), str(pkgc))
 
+    assert result.returncode == 0, result.stdout + result.stderr
     assert commands() == ["echo pkgc-y"], "X outlived every scope that ships it, or Y was lost"
     assert owned() == ["echo pkgc-y"]
     assert shared.scope_state(user=changer_is_user) == changer_before
@@ -871,8 +872,9 @@ def test_an_inline_copy_the_other_scope_no_longer_ships_any_hook_for_is_removed(
     shared.apm(*(("install",) if retiring_user else ("install", "-g")))
     assert shared.entries_matching("pkgc-x"), "X must survive while the retiring scope ships it"
 
-    shared.apm(*(("uninstall", "-g") if retiring_user else ("uninstall",)), str(pkgc))
+    result = shared.apm(*(("uninstall", "-g") if retiring_user else ("uninstall",)), str(pkgc))
 
+    assert result.returncode == 0, result.stdout + result.stderr
     assert shared.entries_matching("pkgc-x") == [], "X outlived every scope that ships it"
 
 
@@ -1010,8 +1012,9 @@ def test_an_inline_bash_key_copy_the_other_scope_ships_is_kept(
     retiring_user = retiring == "user"
     other_before = shared.scope_state(user=not retiring_user)
 
-    shared.apm(*(("uninstall", "-g") if retiring_user else ("uninstall",)), str(pkgd))
+    result = shared.apm(*(("uninstall", "-g") if retiring_user else ("uninstall",)), str(pkgd))
 
+    assert result.returncode == 0, result.stdout + result.stderr
     assert shared.entries_matching("pkgd-b") == entries, "the other scope's entry was removed"
     assert shared.scope_state(user=not retiring_user) == other_before
 
