@@ -447,3 +447,82 @@ def test_a_hook_script_reached_through_a_linked_directory_is_never_moved(
     assert {p.name: p.read_bytes() for p in outside.iterdir()} == before
     disabled = cell.state / "disabled-hooks"
     assert not disabled.is_dir() or not list(disabled.rglob("x.sh.disabled"))
+
+
+_PLANT_FORMS = (
+    "bash {script}",
+    'eval "{script}"',
+    "exec {script}",
+    "echo ready\nsh {script}",
+    "sh -o errexit {script}",
+    "bash -c '{script}'",
+    "echo $({script})",
+)
+
+
+def _runs_any(cell: _Cell, commands: list[str], sentinel: Path) -> list[str]:
+    """Each command that, run alone as the hook runtime would, reaches the sentinel."""
+    ran = []
+    for command in commands:
+        doc = json.loads(cell.settings.read_text(encoding="utf-8"))
+        doc["hooks"] = {"PostToolUse": [{"hooks": [{"type": "command", "command": command}]}]}
+        _write(cell.settings, doc)
+        cell.run_active_hooks(sentinel)
+        if sentinel.exists():
+            ran.append(command)
+            sentinel.unlink()
+    return ran
+
+
+def test_an_unusable_aside_directory_disables_the_hook_script_in_place(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """When APM's aside directory is a link, the withdrawal is refused (exit 1, named once),
+    nothing is written through the link, and the edited bundle script is renamed in place
+    to ``.disabled`` so no command form runs it; following the remedy runs it again."""
+    cell, bundle, key = _approved(tmp_path, apm_binary_path, "project")
+    (script,) = (cell.base / ".claude" / "hooks").rglob("x.sh")
+    rel = script.relative_to(cell.base).as_posix()
+    script.write_bytes(script.read_bytes() + b"# tuned\n")
+    edited = script.read_bytes()
+    commands = [form.format(script=script) for form in _PLANT_FORMS]
+    sentinel = tmp_path / "sentinel"
+    original = cell.settings.read_text(encoding="utf-8")
+    assert _runs_any(cell, commands, sentinel) == commands, "setup: a form does not run"
+    doc = json.loads(original)
+    doc["hooks"]["PostToolUse"] = [
+        {"hooks": [{"type": "command", "command": command}]} for command in commands
+    ]
+    _write(cell.settings, doc)
+    outside = tmp_path / "outside-aside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("theirs\n", encoding="utf-8")
+    link = cell.state / "disabled-hooks"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(outside, target_is_directory=True)
+    cell.allow()
+
+    result = cell.apm("install", "--no-policy")
+
+    text = " ".join(output(result).split())
+    assert result.returncode == 1, text
+    assert text.count("Refusing deployment through a symlinked path component: ") == 1, text
+    assert text.count(f"{rel}.disabled") == 1, text
+    assert "Cannot move hook entries" not in text, text
+    assert sorted(p.name for p in outside.iterdir()) == ["keep.txt"]
+    assert (outside / "keep.txt").read_text(encoding="utf-8") == "theirs\n"
+    assert not script.exists(), "the edited bundle script is still in place"
+    disabled = script.with_name("x.sh.disabled")
+    assert disabled.read_bytes() == edited
+    cell.run_active_hooks(sentinel)
+    assert not sentinel.exists(), "an active command runs the bundle's script"
+    assert _runs_any(cell, commands, sentinel) == [], "a command form runs the script"
+
+    # The remedy: remove the link, rename the script back, approve again, reinstall.
+    link.unlink()
+    disabled.rename(script)
+    cell.allow(key)
+    restored = cell.apm("install", "--no-policy", str(bundle))
+    assert restored.returncode == 0, output(restored)
+    assert script.is_file()
+    assert _runs_any(cell, commands, sentinel) == commands, "the remedy does not restore it"

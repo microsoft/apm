@@ -352,6 +352,13 @@ def set_aside_running_entries(
         if not moved:
             continue
         shown = f"{target.root_dir}/{config.config_filename}"
+        refuse_unsafe_aside(
+            project_root,
+            scripts,
+            targets,
+            lock_dir,
+            (slug, reason, diagnostics, logger, user_scope),
+        )
         try:
             aside = _write_entries_aside(
                 project_root, shown, moved, lock_dir=lock_dir, user_scope=user_scope
@@ -468,6 +475,7 @@ def set_aside_edited_scripts(
         try:
             if digest is None or digest == compute_file_hash(found[0]):
                 continue
+            refuse_unsafe_aside(project_root, scripts, targets, lock_dir, report)
             aside = move_aside(
                 project_root, found[0], value, lock_dir=lock_dir, user_scope=user_scope
             )
@@ -492,3 +500,43 @@ def set_aside_edited_scripts(
             f"Delete {shown} once you have reviewed it.",
         )
     return failed
+
+
+def refuse_unsafe_aside(project_root: Path, scripts, targets, lock_dir, report) -> None:
+    """Before any move aside: when APM's aside root is refused (a link), neutralise and raise.
+
+    Each of the withdrawn bundle's hook scripts is renamed in place to
+    ``<script>.disabled`` (same directory, bytes kept, never through a link),
+    so no hook entry runs it in any form; one refusal names the link and how
+    to restore. Nothing is written outside the project.
+    """
+    from apm_cli.install.deployed_paths import refuse_symlinked_deploy
+    from apm_cli.install.local_bundle_hook_trust import _script_path
+    from apm_cli.integration import write_seam
+    from apm_cli.utils.path_security import SymlinkedDeployError
+
+    slug, _reason, _diagnostics, _logger, user_scope = report
+    user = _user_scope(project_root, lock_dir) if user_scope is None else user_scope
+    root = disabled_hooks_root(project_root, lock_dir, user)
+    base = Path(lock_dir) if user and lock_dir is not None else Path(project_root)
+    try:
+        refuse_symlinked_deploy(root, base)
+    except SymlinkedDeployError as exc:
+        renamed = []
+        for value in sorted(scripts):
+            found = _script_path(project_root, value, targets)
+            if found is None or os.path.islink(found[0]) or not found[0].is_file():
+                continue  # a linked script is the byte check's to name; nothing follows it
+            suffix = next(
+                f"{DISABLED_SUFFIX}{n or ''}"
+                for n in range(10_000)
+                if not os.path.lexists(f"{found[0]}{DISABLED_SUFFIX}{n or ''}")
+            )  # never replace a file the user already has there
+            write_seam.rename(found[0], found[0].with_name(found[0].name + suffix))
+            renamed.append(f"{_relative(value, project_root)}{suffix}")
+        exc.args = (
+            f"{exc} The hook scripts of local bundle '{slug}' were renamed in place so they "
+            f"do not run: {', '.join(renamed) or 'none'}. To restore them, rename each back, "
+            "approve the bundle again and reinstall.",
+        )
+        raise
