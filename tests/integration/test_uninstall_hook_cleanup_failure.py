@@ -262,3 +262,30 @@ def test_cleanup_snapshot_prefers_canonical_ledger_hash() -> None:
 
     assert snapshot.paths == frozenset({hook_path})
     assert snapshot.hashes == {hook_path: "sha256:canonical"}
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="a read-only directory does not stop root or a Windows unlink",
+)
+def test_uninstall_reports_a_hook_its_directory_will_not_let_it_remove(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A real unlink failure (the hook's directory is read-only) fails the uninstall."""
+    package, hook_file = _prepare_hook_install(tmp_path, monkeypatch)
+
+    def lock_hook_directory_after_preflight(*_args, **_kwargs) -> int:
+        hook_file.parent.mkdir(parents=True, exist_ok=True)
+        hook_file.write_text('{"version": 1}\n', encoding="ascii")
+        hook_file.parent.chmod(0o555)
+        return 0
+
+    _inject_after_target_preflight(monkeypatch, lock_hook_directory_after_preflight)
+    monkeypatch.chdir(tmp_path)
+    try:
+        result = CliRunner().invoke(uninstall, [package])
+    finally:
+        hook_file.parent.chmod(0o755)
+
+    _assert_incomplete_cleanup(result, hook_file)
