@@ -421,7 +421,7 @@ def test_HKZF_copy_fallback_mode_before_unlink(tmp_path, sc, tgt):
     assert moved == 1 and not rec["ran"], f"moved {moved}, ran {rec['ran']}"
 
 
-@pytest.mark.parametrize("mode", ["noop2", "bundle_intact", "recheck"])
+@pytest.mark.parametrize("mode", ["noop2", "bundle_intact", "recheck", "f2_dryrun"])
 def test_HKZP_prune_linked_config(tmp_path, mode):
     """Project prune with a linked .claude/settings.json: a no-op prune is not refused; a local-bundle re-check prune
     (approval withdrawn) refuses before any change and the snapshot (project tree + link target) is unchanged."""
@@ -456,7 +456,7 @@ def test_HKZP_prune_linked_config(tmp_path, mode):
     shutil.copy2(cfg, real)
     cfg.unlink()
     cfg.symlink_to(real)
-    if mode == "recheck":
+    if mode in ("recheck", "f2_dryrun"):
         _manifest(w, {})
     return _zp_finish(w, cfg, real, rec, mode, r1)
 
@@ -505,7 +505,7 @@ def _zp_finish(w, cfg, real, rec, mode, r1, rel=None):
         return out
 
     before = snap()
-    r = w.apm("prune")
+    r = w.apm("prune", "--dry-run") if mode == "f2_dryrun" else w.apm("prune")
     after = snap()
     changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
     import hashlib
@@ -527,5 +527,5 @@ def _zp_finish(w, cfg, real, rec, mode, r1, rel=None):
     else:
         assert r.rc == 1, f"a re-check prune with a linked config must refuse (rc {r.rc})\n" + r.tail()
         assert not changed, f"the refusal changed state: {changed}\n" + r.tail()
-        if mode.startswith("t"):
+        if mode.startswith("t") or mode == "f2_dryrun":
             assert len(named) == 1, f"the linked config {rel} must be named once: {named}\n" + r.tail()
