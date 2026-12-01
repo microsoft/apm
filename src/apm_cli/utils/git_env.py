@@ -481,17 +481,35 @@ def get_gh_executable() -> str:
     return _gh_executable
 
 
-def non_answering_askpass() -> str:
-    """An askpass that answers no prompt: git, run with the prompt as an unknown command.
+_NO_ANSWER_ASKPASS: str | None = None
+_NO_ANSWER_LOCK = threading.Lock()
 
-    It prints nothing and exits non-zero, so a 401 is never answered with
-    prompt text as Basic credentials (R177). Never empty: Windows drops an
-    empty variable and git would fall back to ``core.askPass``.
+
+def non_answering_askpass() -> str:
+    """Path of an askpass program that prints nothing and exits 1 (R177c).
+
+    A 401 is then never answered with prompt text as credentials, and git
+    fails with "could not read Username". Never empty: Windows drops an
+    empty variable and git would fall back to ``core.askPass``. The script
+    lives in a private (0700) per-process directory, so no other account can
+    replace it; no process is started to find it.
     """
-    try:
-        return get_git_executable()
-    except OSError:
-        return sys.executable
+    global _NO_ANSWER_ASKPASS
+    with _NO_ANSWER_LOCK:
+        if _NO_ANSWER_ASKPASS is None or not os.path.isfile(_NO_ANSWER_ASKPASS):
+            import atexit
+            import tempfile
+
+            directory = tempfile.mkdtemp(prefix="apm-askpass-")
+            windows = sys.platform == "win32"
+            path = os.path.join(directory, "no-answer.cmd" if windows else "no-answer")
+            content = "@exit /b 1\r\n" if windows else "#!/bin/sh\nexit 1\n"
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700)
+            with os.fdopen(fd, "w", encoding="ascii", newline="") as script:
+                script.write(content)
+            atexit.register(shutil.rmtree, directory, True)
+            _NO_ANSWER_ASKPASS = path
+        return _NO_ANSWER_ASKPASS
 
 
 def set_non_answering_prompts(env: dict[str, str]) -> None:
@@ -499,6 +517,16 @@ def set_non_answering_prompts(env: dict[str, str]) -> None:
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_ASKPASS"] = env["SSH_ASKPASS"] = non_answering_askpass()
     env["SSH_ASKPASS_REQUIRE"] = "never"
+
+
+def offline_git_env(overrides: dict[str, object] | None = None) -> dict[str, str]:
+    """A local git child that may only read what is on disk: no transport, no lazy
+    fetch from a promisor remote, and no prompt answered (#5643 R185f)."""
+    env = git_subprocess_env(overrides)
+    set_non_answering_prompts(env)
+    env["GIT_ALLOW_PROTOCOL"] = "none"
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    return env
 
 
 def git_subprocess_env(overrides: dict[str, object] | None = None) -> dict[str, str]:
@@ -524,6 +552,9 @@ def git_subprocess_env(overrides: dict[str, object] | None = None) -> dict[str, 
         if key not in _STRIP_GIT_VARS
     }
     env["GIT_TRACE_REDACT"] = "1"
+    if "GIT_ASKPASS" in env or "SSH_ASKPASS" in env:
+        # Never an answering askpass ("echo", or one inherited): R177c.
+        env["GIT_ASKPASS"] = env["SSH_ASKPASS"] = non_answering_askpass()
     return env
 
 
@@ -1138,8 +1169,8 @@ def validate_resolved_git_url_rewrite(
     if source_host and target_is_network and source_host != target_host:
         raise GitUrlRewriteError(
             "cross-host",
-            f"{_rewrite_source_label(remote_url, source_host)}: a url.insteadOf rule rewrites "
-            f"it to another network host ({target_host}); APM does not follow it",
+            f"{_rewrite_source_label(remote_url, source_host)}: Git remote must not rewrite to "
+            f"a different network host ({target_host})",
         )
 
 

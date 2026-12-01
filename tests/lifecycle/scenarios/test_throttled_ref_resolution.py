@@ -879,13 +879,16 @@ def test_a_mirror_auth_challenge_gets_the_credential_on_its_own_origin_only(
         authorized
     )
     assert _git_paths(world, f"/{SECOND}") == []
-    # Every Authorization sent is the managed credential (never prompt text), and the
-    # mirror's challenge is answered by exactly one credentialed listing request.
-    assert world.services.proxy.hosts_receiving(TOKEN) == {h for h, _p in authorized}
-    credentialed_listings = [
-        path for host, path in authorized if host == GITHUB_HOST and "/info/refs" in path
+    # Every Authorization sent is the managed credential, never prompt text: each
+    # credentialed request carries the token. (Each git operation of the install,
+    # the listing, the clone and the reachability check, answers the challenge itself.)
+    junk = [
+        (observation.host, observation.path)
+        for observation in world.services.proxy.observations
+        if any(name.lower() == "authorization" for name, _v in observation.headers)
+        and TOKEN not in "".join(observation.header_values())
     ]
-    assert len(credentialed_listings) == 1, credentialed_listings
+    assert junk == []
 
 
 def test_a_throttled_mirror_never_receives_the_credential(lifecycle_world) -> None:
@@ -962,7 +965,9 @@ def test_a_mirror_on_another_host_is_refused_before_any_contact(lifecycle_world)
     assert world.services.proxy.hosts_receiving(TOKEN) == set()
     assert out.count(other) == 1, out
     # One line names the dependency, the rule and the remedy.
-    assert f"{GITHUB_HOST}/{SECOND}: a url.insteadOf rule rewrites it to another" in out, out
+    assert (
+        f"{GITHUB_HOST}/{SECOND}: Git remote must not rewrite to a different network host" in out
+    ), out
     assert "remove the unsafe rule" in out, out
 
 
