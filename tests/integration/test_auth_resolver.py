@@ -227,7 +227,8 @@ class TestTryWithFallbackUnauthFirst:
             def op(token, git_env):
                 calls.append(token)
                 if token is None:
-                    raise RuntimeError("rate-limited")
+                    # D1/#5672: only a classified challenge escalates, never a throttle.
+                    raise RuntimeError("Unauthorized")
                 return "ok"
 
             result = resolver.try_with_fallback(
@@ -236,6 +237,25 @@ class TestTryWithFallbackUnauthFirst:
 
             assert result == "ok"
             assert calls == [None, "ghp_fallback"]
+
+    def test_unauth_first_throttle_never_resolves_a_credential(self):
+        """D1 (a): a throttled anonymous leg re-raises; no credential is resolved."""
+        env = {"GITHUB_APM_PAT": "ghp_fallback"}
+        with patch.dict(os.environ, env, clear=True), _NO_GIT_CRED:
+            resolver = AuthResolver()
+            calls: list = []
+
+            def op(token, git_env):
+                calls.append(token)
+                raise RuntimeError("rate-limited")
+
+            with pytest.raises(RuntimeError, match="rate-limited"):
+                resolver.try_with_fallback("github.com", op, org="microsoft", unauth_first=True)
+
+            assert calls == [None]
+            assert resolver.describe_credential_tried("github.com", org="microsoft") == (
+                "no credential sent"
+            )
 
     def test_ghe_cloud_never_tries_unauth(self):
         """GHE Cloud hosts skip the unauth attempt entirely."""
