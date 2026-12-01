@@ -682,7 +682,10 @@ def _source_subdirectory(source: dict, source_type: str, plugin_name: str | None
         if any(ord(char) < 0x20 or ord(char) == 0x7F for char in raw):
             raise ValueError(f"{owner} {source_type} source path {raw!r}: control character")
         path = "/".join(part for part in raw.replace("\\", "/").strip().split("/") if part)
-        if path in ("", "."):
+        if not path or (path == "." and source_type == "url"):
+            # Only separators is the root. A url source's "." stays the root as in
+            # v0.39.2 (which ignored url paths); the legacy routes refused "." then
+            # and the validator still does (#5676 review).
             return ""
         try:
             validate_path_segments(path, context=f"{source_type} source path", reject_empty=True)
@@ -710,10 +713,18 @@ def _warn_blank_source_fields(plugin: MarketplacePlugin, emit: Callable[[str], N
     if source_type not in {"github", "git-subdir", "gitlab", "url"} or not blank:
         return
     fields = " and ".join(f"'{key}'" for key in blank)
+    try:
+        selected = _source_subdirectory(source, source_type, plugin.name)
+    except ValueError:
+        return  # the refusal names the plugin instead
+    destination = (
+        f"subdirectory '{selected}' is installed"
+        if selected
+        else "the repository root is installed"
+    )
     emit(
         f"Plugin '{plugin.name}' has a blank {source_type} source {fields}; it is "
-        "ignored and the repository root is installed. Remove it, or set the "
-        "plugin's subdirectory."
+        f"ignored and {destination}. Remove it, or set the plugin's subdirectory."
     )
 
 

@@ -15,7 +15,13 @@ from apm_cli.cache.commit_reachability import open_verdict_stage
 from apm_cli.core.scope import manifest_file
 from apm_cli.install.locking import acquire_lifecycle_lock
 from apm_cli.install.manifest_journal import (
+    register_manifest_owner,
+)
+from apm_cli.install.manifest_journal import (  # noqa: F401 -- historical import path
     restore_manifest_from_snapshot as _restore_manifest_from_snapshot,
+)
+from apm_cli.install.manifest_journal import (
+    rollback_manifest as _maybe_rollback_manifest,
 )
 from apm_cli.install.resolution_staging import ResolutionStagingSession
 from apm_cli.marketplace.version_pins import open_ref_pin_stage
@@ -143,44 +149,6 @@ def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
         before_lockfile_commit(mark)
         unless_lockfile_commits(journal.discard)
         after_lockfile_commit(settle, first=True)
-
-
-def _maybe_rollback_manifest(
-    manifest_path: Path,
-    snapshot: bytes | None,
-    logger: InstallLogger,
-    manifest_existed: bool | None = None,
-) -> None:
-    """Best-effort restore or removal of the attempt's manifest."""
-    if manifest_existed is None:
-        manifest_existed = snapshot is not None or manifest_path.exists()
-    if not manifest_existed:
-        if not manifest_path.exists():
-            return
-        try:
-            manifest_path.unlink()
-            if logger is not None:
-                logger.progress("Removed apm.yml created by the failed install.")
-        except Exception as exc:
-            if logger is not None:
-                logger.warning(
-                    f"Failed to remove {manifest_path} created by this install: {exc}. "
-                    "Inspect and remove that new manifest before retrying."
-                )
-        return
-    try:
-        if snapshot is None:
-            return
-        if manifest_path.exists() and manifest_path.read_bytes() == snapshot:
-            return
-        _restore_manifest_from_snapshot(manifest_path, snapshot)
-        if logger is not None:
-            logger.progress("apm.yml restored to its previous state.")
-    except Exception as exc:
-        if logger is not None:
-            logger.warning(
-                f"Failed to restore apm.yml: {exc}. Inspect the recovery data before retrying."
-            )
 
 
 def _deploy_root_of(apm_modules_dir: Path) -> Path:
@@ -396,6 +364,7 @@ class InstallTransaction:
             else None
         )
         self._manifest_journal: ManifestJournal | None = None
+        self._rolled_back = False
         try:
             if self._workspace_lock is not None and recover_deploys:
                 # Under the lifecycle lock, before this attempt reads or changes anything.
@@ -421,15 +390,21 @@ class InstallTransaction:
         self._materialization_moves: tuple[tuple[Path, Path, tuple[Path, ...]], ...] = ()
         self.committed = False
         self._completed = False
-        self._rolled_back = False
         self._deploy_evidence: StagedEvidence = ([], [])
+        if self._workspace_lock is not None:
+            register_manifest_owner(self)  # held weakly: abandonment still releases the lock
 
     @property
     def resolution(self) -> ResolutionStagingSession:
         """Return the single resolution journal owned by this attempt."""
         return self._resolution
 
-    def _journal_manifest(self, packages: list[str], options: tuple[list[str], list[str]]) -> None:
+    def _journal_manifest(
+        self,
+        packages: list[str],
+        options: tuple[list[str], list[str]],
+        command: str = "install",
+    ) -> None:
         """Keep the pre-install apm.yml on disk until the lockfile commits (#5454).
 
         A process killed before then leaves it for the next install entry,
@@ -443,8 +418,31 @@ class InstallTransaction:
             return
         workspace = Path(os.path.abspath(self.apm_modules_dir)).parent
         self._manifest_journal = ManifestJournal(
-            self.manifest_path, workspace, self._manifest_snapshot, packages, options
+            self.manifest_path, workspace, self._manifest_snapshot, packages, options, command
         )
+
+    def journal_manifest_write(self, text: str) -> bool:
+        """Publish *text* as apm.yml under this attempt's crash journal (#5454, #5676).
+
+        A command that rewrites apm.yml after consent (``apm update`` migrating
+        a marketplace root) keeps the pre-attempt bytes on disk until the lock
+        commits, and rollback restores them. Returns ``False`` without the
+        lifecycle lock, where nothing can be journaled.
+        """
+        if self._manifest_journal is None and not self._rolled_back:
+            # Only `apm update` rewrites apm.yml after consent; its replay advice
+            # repeats that exact update (scope, packages), never a blank install (#5676).
+            from apm_cli.install.manifest_journal import journaled_command_args
+
+            command, packages, options = journaled_command_args()
+            self._journal_manifest(packages, (options, []), command=command)
+        if self._manifest_journal is None:
+            return False
+        self._manifest_journal.publish(text, exact=True)
+        self._manifest_journal.seal()
+        if self.committed:
+            self._settle_manifest_journal()
+        return True
 
     def publish_manifest(self, text: str) -> None:
         """Publish a bootstrapped apm.yml: journaled and atomic under an add (#5454)."""
@@ -466,6 +464,7 @@ class InstallTransaction:
             after_lockfile_commit,
             before_lockfile_commit,
             staged_lockfile_text,
+            unless_lockfile_commits,
         )
         from apm_cli.install.deploy_snapshot import lockfile_identity
 
@@ -478,7 +477,13 @@ class InstallTransaction:
             if text is not None:
                 journal.mark_commit(lockfile_identity(text))
 
+        def abandoned() -> None:  # the lock this attempt staged never reached disk (#5676)
+            self._restore_manifest()
+            if self._manifest_restored():
+                journal.discard()
+
         before_lockfile_commit(mark)
+        unless_lockfile_commits(abandoned)
         after_lockfile_commit(journal.discard, first=True)
 
     def _manifest_restored(self) -> bool:
@@ -917,6 +922,7 @@ class InstallTransaction:
 
     def _release_workspace_lock(self) -> None:
         """Release this transaction's nested lifecycle acquisition once."""
+        register_manifest_owner(self, live=False)
         if self._workspace_lock_finalizer is not None:
             self._workspace_lock_finalizer()
 

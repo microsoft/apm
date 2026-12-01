@@ -495,6 +495,7 @@ def _check_no_orphans(
     decision = decide_orphan_removal(
         operation=OrphanOperation.AUDIT,
         roots=(),
+        retired_roots=(),
         candidate_universe=lock,
         installed_paths=None,
         resolved_keys=None,

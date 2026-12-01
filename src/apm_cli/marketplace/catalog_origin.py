@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from ..core.remediation import (
     MARKETPLACE_DUPLICATE_ALIAS,
+    MARKETPLACE_INVALID_SUBDIR,
     MARKETPLACE_ORIGIN_READD,
     MARKETPLACE_ORIGIN_REINSTALL,
     either_sentence,
@@ -220,6 +221,16 @@ def _legacy_lock(lockfile: LockFile) -> bool:
     return True
 
 
+def _invalid_catalog_entry(
+    subject: str, plugin: str, alias: str, exc: ValueError
+) -> MarketplaceProvenanceError:
+    """One ``[x]`` naming the entry, the refused value and the remedy (R173 F4)."""
+    remedy = MARKETPLACE_INVALID_SUBDIR.bind(plugin=f"{plugin}@{alias}").sentence()
+    return MarketplaceProvenanceError(
+        f"Cannot re-verify the marketplace provenance of {subject}: {exc}. {remedy}"
+    )
+
+
 def _declared_row_keeps_provenance(lockfile: LockFile, declared: Iterable[object]) -> list[str]:
     """Restore or refuse a marketplace declaration whose locked row lost its provenance.
 
@@ -251,6 +262,8 @@ def _declared_row_keeps_provenance(lockfile: LockFile, declared: Iterable[object
             raise MarketplaceProvenanceError(
                 f"Cannot re-verify the marketplace provenance of {plugin}@{alias}: {exc}"
             ) from exc
+        except ValueError as exc:  # the catalog entry itself is invalid (#5635)
+            raise _invalid_catalog_entry(f"{plugin}@{alias}", plugin, alias, exc) from exc
         resolved = resolution.dependency_reference or DependencyReference.parse(
             resolution.canonical
         )
@@ -357,6 +370,8 @@ def reverify_locked_provenance(
             raise MarketplaceProvenanceError(
                 f"Cannot re-verify the marketplace provenance of {key} ({plugin}@{alias}): {exc}"
             ) from exc
+        except ValueError as exc:  # the catalog entry itself is invalid (#5635)
+            raise _invalid_catalog_entry(f"{key} ({plugin}@{alias})", plugin, alias, exc) from exc
         current = resolution.provenance(alias, plugin)
         changed = False
         for field in _CATALOG_FIELDS:
