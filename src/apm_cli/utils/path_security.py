@@ -156,10 +156,30 @@ def _link_identity(text: str) -> tuple | None:
         info = os.lstat(text)
         pointed = os.readlink(text) if S_ISLNK(info.st_mode) else None
         final = os.stat(text)
+        hops = _hop_identities(text, pointed)
     except OSError:
         return None
     identity = (info.st_dev, info.st_ino, info.st_mode, info.st_ctime_ns, pointed)
-    return (text, identity, (final.st_dev, final.st_ino, final.st_mode))
+    return (text, identity, (final.st_dev, final.st_ino, final.st_mode), hops)
+
+
+def _hop_identities(text: str, pointed: str | None) -> tuple:
+    """Each further link of *text*'s chain, as (dev, ino, ctime_ns, readlink) (R-198u).
+
+    A verdict keyed on these is about this exact chain: an intermediate hop
+    swapped and restored while it is judged no longer matches. One ``lstat``
+    per hop after the first; a one-hop link (the usual dotfiles case) costs one.
+    """
+    hops: list[tuple] = []
+    current = text
+    while pointed is not None and len(hops) < 40:
+        current = os.path.join(os.path.dirname(current), pointed)
+        info = os.lstat(current)
+        if not S_ISLNK(info.st_mode):
+            break
+        pointed = os.readlink(current)
+        hops.append((info.st_dev, info.st_ino, info.st_ctime_ns, pointed))
+    return tuple(hops)
 
 
 def _user_owned_link(link: Path) -> bool:

@@ -598,3 +598,42 @@ def test_a_g_batch_opens_a_root_link_only_as_the_identity_its_verdict_judged(
             write_seam.unlink(claude / "skills" / "s1" / "SKILL.md")
     assert state["judged"]
     assert (_tree(other), _tree(dotfiles)) == before
+
+
+def test_a_g_link_verdict_is_about_the_exact_chain_it_judged(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R-198u: ~/.claude reaches the dotfiles through a second link; that hop is
+    replaced (same target, new link) while the chain is judged, so the verdict is
+    not about the chain now there: the delete is refused by name and not memoized."""
+    from apm_cli.core.invocation_memo import invocation_memo, invocation_scope
+    from apm_cli.integration import write_seam
+
+    monkeypatch.setenv("HOME", str(home))
+    claude = home / ".claude"
+    dotfiles = tmp_path / "dotfiles" / "claude"
+    _skills(dotfiles, "s1")
+    hop = tmp_path / "hop"
+    hop.symlink_to(dotfiles, target_is_directory=True)
+    claude.unlink()
+    claude.symlink_to(hop, target_is_directory=True)
+    before = _tree(dotfiles)
+    real_readlink = os.readlink
+    replaced = []
+
+    def readlink(path, *args, **kwargs):
+        result = real_readlink(path, *args, **kwargs)
+        if not replaced and os.fspath(path) == str(hop):
+            replaced.append(True)
+            hop.unlink()
+            hop.symlink_to(dotfiles, target_is_directory=True)
+        return result
+
+    monkeypatch.setattr(os, "readlink", readlink)
+    with invocation_scope(), following_user_links([claude]):
+        with write_seam.pinned_deletes(), pytest.raises(PathTraversalError, match="claude"):
+            write_seam.unlink(claude / "skills" / "s1" / "SKILL.md")
+        memo = invocation_memo("path-security-followed-user-link") or {}
+        assert not [key for key in memo if key[0] == str(claude)]
+    assert replaced
+    assert _tree(dotfiles) == before
