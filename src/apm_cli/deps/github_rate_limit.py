@@ -143,8 +143,11 @@ def probe_listing_url(repo_url: str) -> ListingProbe:
     """:func:`probe_listing` for the repository URL git contacts (after ``insteadOf``).
 
     Anything but a plain ``https`` URL (ssh, file, userinfo, query) is
-    ``UNKNOWN`` with no request: it never unlocks a credential. THROTTLED is
-    memoised per origin, OPEN per repository URL.
+    ``UNKNOWN`` with no request: it never unlocks a credential. Every answer is
+    this URL's own: a throttle is memoised for the whole origin only on an
+    origin-wide signal (429, ``X-RateLimit-Remaining: 0``, ``Retry-After``); a
+    body-only throttle, like OPEN, is memoised for this repository URL only, so
+    another repository's auth challenge on the origin is never masked.
     """
     import urllib.parse
 
@@ -171,15 +174,19 @@ def probe_listing_url(repo_url: str) -> ListingProbe:
     memo = invocation_memo(_PROBE_MEMO)
     if memo is not None and (authority in memo or key in memo):
         return memo.get(authority) or memo[key]
-    probe = _probe(f"https://{authority}{path}/info/refs?service=git-upload-pack")
-    if memo is not None and probe is ListingProbe.THROTTLED:
-        memo[authority] = probe  # a rate limit covers the whole origin
-    elif memo is not None and probe is ListingProbe.OPEN:
+    probe, signal = _probe(f"https://{authority}{path}/info/refs?service=git-upload-pack")
+    if memo is not None and probe is ListingProbe.THROTTLED and signal in _ORIGIN_WIDE:
+        memo[authority] = probe  # an origin-wide rate limit covers every repository
+    elif memo is not None and probe in (ListingProbe.THROTTLED, ListingProbe.OPEN):
         memo[key] = probe
     return probe
 
 
-def _probe(url: str) -> ListingProbe:
+_ORIGIN_WIDE = frozenset({"http-429", "remaining-zero", "retry-after"})
+
+
+def _probe(url: str) -> tuple[ListingProbe, str | None]:
+    """``(answer, throttle signal)`` of one anonymous request to *url*."""
     from apm_cli.utils.http_credentials import CredentialScopedSession, origin_bounded_request
 
     try:
@@ -196,16 +203,17 @@ def _probe(url: str) -> ListingProbe:
                 stream=True,
             ) as response,
         ):
-            if github_throttle_error(response, "", read_body=True) is not None:
-                return ListingProbe.THROTTLED
             status = response.status_code
-            if 200 <= status < 300:
-                return ListingProbe.OPEN
             if status == 401 or response.headers.get("WWW-Authenticate") is not None:
-                return ListingProbe.CHALLENGE
-            return ListingProbe.UNKNOWN
+                return ListingProbe.CHALLENGE, None  # this URL's own challenge
+            throttle = github_throttle_error(response, "", read_body=True)
+            if throttle is not None:
+                return ListingProbe.THROTTLED, throttle.throttle.signal
+            if 200 <= status < 300:
+                return ListingProbe.OPEN, None
+            return ListingProbe.UNKNOWN, None
     except Exception:  # a probe failure is never evidence for a credential
-        return ListingProbe.UNKNOWN
+        return ListingProbe.UNKNOWN, None
 
 
 def listing_throttle_error(probe: ListingProbe, host: str) -> GitHubThrottleError:

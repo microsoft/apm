@@ -848,13 +848,18 @@ def _mirror_project(world) -> None:
     _mirror(world)
 
 
+@pytest.mark.parametrize("rest", ["ok", "throttled"])
 def test_a_mirror_auth_challenge_gets_the_credential_on_its_own_origin_only(
-    lifecycle_world,
+    lifecycle_world, rest
 ) -> None:
     """The mirror asks for credentials (401 to anonymous requests): the credential goes
-    to the mirror's repository, on its own origin; nothing is asked of the rewritten URL."""
+    to the mirror's repository, on its own origin; nothing is asked of the rewritten URL.
+    With the commits API throttled first, the listing that replaces it still answers the
+    mirror's own challenge (#3185); the throttle never masks it."""
     world = lifecycle_world
     _mirror_project(world)
+    if rest == "throttled":
+        world.services.script(API_HOST, "/repos/", 403, {"X-RateLimit-Remaining": "0"})
     world.services.script(
         GITHUB_HOST,
         f"/{MIRROR}",

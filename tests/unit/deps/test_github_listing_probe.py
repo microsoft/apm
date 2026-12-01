@@ -42,6 +42,12 @@ def _answer(status: int, headers: dict[str, str] | None = None, body: bytes = b"
     return response
 
 
+@pytest.fixture(autouse=True)
+def _no_url_rewrite(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Git applies no url.insteadOf rewrite unless a test says so."""
+    monkeypatch.setattr("apm_cli.utils.git_env.effective_git_url", lambda url, _env: url)
+
+
 @pytest.fixture
 def wire(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """Every request the probe sends (``wire.sent``); the answer is set per test."""
@@ -178,10 +184,10 @@ def test_a_connectivity_failure_keeps_the_network_advice() -> None:
 def test_a_throttled_origin_withholds_every_later_repository_without_a_new_probe(
     wire: SimpleNamespace,
 ) -> None:
-    """QL third leg: one THROTTLED verdict covers the origin for the whole command."""
+    """QL third leg: an origin-wide rate limit covers the origin for the whole command."""
     from apm_cli.core.invocation_memo import invocation_scope
 
-    wire.answer = _answer(403, body=b"You have exceeded a secondary rate limit")
+    wire.answer = _answer(403, {"X-RateLimit-Remaining": "0"})
     with invocation_scope():
         first = probe_listing("github.com", None, "o/r")
         later = probe_listing("GITHUB.COM.", None, "other/repo")
@@ -237,3 +243,64 @@ def test_a_throttle_git_printed_on_the_reachability_listing_needs_no_probe(
     assert message.startswith("GitHub rate-limited the anonymous request to github.com")
     assert f"commit {sha} of {url}" in message
     assert message.count("APM_GITHUB_AUTH_FIRST") == 1
+
+
+def test_a_body_only_throttle_never_masks_another_repositorys_challenge(
+    wire: SimpleNamespace,
+) -> None:
+    """R160 M2: repository A's body-only throttle is A's alone; repository B on the same
+    origin is probed and its own 401 is a challenge (one credential, same origin)."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    answers = iter(
+        [
+            _answer(403, body=b"You have exceeded a secondary rate limit"),
+            _answer(401, {"WWW-Authenticate": 'Basic realm="GitHub"'}),
+        ]
+    )
+    with invocation_scope():
+        wire.answer = next(answers)
+        first = probe_listing("github.com", None, "o/a")
+        wire.answer = next(answers)
+        later = probe_listing("github.com", None, "o/b")
+        again = probe_listing("github.com", None, "o/a")
+
+    assert (first, later, again) == (
+        ListingProbe.THROTTLED,
+        ListingProbe.CHALLENGE,
+        ListingProbe.THROTTLED,
+    )
+    assert [urllib.parse.urlsplit(r.url).path for r in wire.sent] == [
+        "/o/a.git/info/refs",
+        "/o/b.git/info/refs",
+    ]
+
+
+def test_an_auth_challenge_is_typed_before_any_throttle_header(wire: SimpleNamespace) -> None:
+    """R160 M1: a URL's own 401 is a challenge even when it carries rate-limit headers."""
+    wire.answer = _answer(
+        401, {"WWW-Authenticate": 'Basic realm="GitHub"', "X-RateLimit-Remaining": "0"}
+    )
+
+    assert probe_listing("github.com", None, "o/r") is ListingProbe.CHALLENGE
+
+
+def test_the_reachability_probe_asks_the_url_git_contacts(
+    wire: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R160 M4: a url.insteadOf rewrite moves the reachability probe to the mirror."""
+    from apm_cli.cache.commit_reachability import _throttled_listing
+
+    monkeypatch.setattr(
+        "apm_cli.utils.git_env.effective_git_url",
+        lambda url, _env: url.replace("github.com/o/", "github.com/mirror/", 1),
+    )
+    wire.answer = _answer(403, {"X-RateLimit-Remaining": "0"})
+    url, sha = "https://github.com/o/r.git", "c" * 40
+
+    message = _throttled_listing(sha, url, url, _git_error(_GIT_403))
+
+    (request,) = wire.sent
+    assert urllib.parse.urlsplit(request.url).path == "/mirror/r.git/info/refs"
+    assert "Authorization" not in request.headers
+    assert message is not None and message.count("APM_GITHUB_AUTH_FIRST") == 1
