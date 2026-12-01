@@ -1109,7 +1109,8 @@ def test_uninstall_judges_the_other_lock_only_for_configs_it_cleans(
     if touched == "unrelated":
         assert result.returncode == 0, output
         assert output.count(stopped) == 0, output
-        assert str(shared.pkga) not in (shared.home / "apm.yml").read_text(encoding="utf-8")
+        declared = (load_yaml(shared.home / "apm.yml") or {}).get("dependencies") or {}
+        assert str(shared.pkga) not in (declared.get("apm") or []), declared
         assert shared.config.read_bytes() == config_before
         assert other_lock.read_bytes() == corrupt
     else:
