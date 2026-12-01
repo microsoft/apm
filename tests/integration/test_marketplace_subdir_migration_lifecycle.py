@@ -20,6 +20,7 @@ root, other repository, hooked subdir}. Source: #5669 record v2
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -68,6 +69,14 @@ _SWITCH = (
     "Run 'apm uninstall tool@mk', then run 'apm install --refresh tool@mk' to switch to the "
     "source the catalog now names."
 )
+_RESTORED_REMEDY = "Run 'apm uninstall tool@mk' to drop it until its catalog entry is fixed."
+
+
+def _one_line(text: str, needle: str) -> str:
+    """The single output line carrying *needle* (I9: named exactly once)."""
+    lines = [line for line in text.splitlines() if needle in line]
+    assert len(lines) == 1, text
+    return lines[0]
 
 
 def _state(project: Path) -> tuple:
@@ -193,11 +202,13 @@ def test_frozen_install_on_a_stale_root_never_migrates(
     result = world.apm(project, "install", "--frozen", expect=None)
 
     assert result.returncode == 0, output(result)
-    assert _STALE not in output(result) and "Migrating" not in output(result), output(result)
+    assert output(result).count(_STALE) == 0, output(result)
+    assert output(result).count("Migrating") == 0, output(result)
     assert _state(project) == before
     audit = world.apm(project, "audit", "--ci", expect=None)  # G5: audit never migrates
     assert audit.returncode == 0, output(audit)
-    assert "Migrating" not in output(audit), output(audit)
+    assert output(audit).count("Migrating") == 0, output(audit)
+    assert output(audit).count(_STALE) == 0, output(audit)
     assert _state(project) == before
 
 
@@ -268,8 +279,9 @@ def test_a_catalog_ref_other_than_the_declared_ref_keeps_the_root_once(
 
     text = output(result)
     assert result.returncode == 0, text
-    assert text.count(kept) == 1, text
-    assert "at no-such-ref" in text and _SWITCH in text, text
+    line = _one_line(text, kept)
+    assert line.lstrip().startswith("[!]"), text
+    assert "at no-such-ref" in line and _SWITCH in line, text
     assert "Migrating" not in text, text
     assert (project / "apm.yml").read_bytes() == manifest_bytes
     assert lock_dep(world.lock(project), _IN_MARKET).get("virtual_path") is None
@@ -324,7 +336,7 @@ def test_migrated_subdir_needs_a_fresh_executable_approval(
     assert result.returncode == 0, text
     _assert_migrated(world, project)
     assert _deployed(project, "tool-hook") == [], text  # withheld: no approval carried over
-    assert f"apm approve {_ROOT_KEY}/{_SUBDIR}" in text, text
+    assert text.count(f"apm approve {_ROOT_KEY}/{_SUBDIR}") == 1, text
     assert load_yaml(project / "apm.yml")["executables"] == {"allow": {_ROOT_KEY: {"hooks": True}}}
 
 
@@ -398,7 +410,99 @@ def test_a_failed_migrating_update_restores_apm_yml_and_the_lock(
 
     result = world.apm(project, "update", "--yes", expect=None)
 
-    assert result.returncode != 0, output(result)
+    text = output(result)
+    assert result.returncode == 1, text
+    restored = _one_line(text, f"{_ROOT_KEY} was not migrated to {_ROOT_KEY}/packages/missing")
+    assert restored.lstrip().startswith("[x]") and _RESTORED_REMEDY in restored, text
     after = (project / "apm.yml").read_bytes(), (project / "apm.lock.yaml").read_bytes()
-    assert after == before, output(result)
+    assert after == before, text
     assert any(rel.endswith("/root-skill/SKILL.md") for rel in _skills(project))
+
+
+@pytest.mark.parametrize(
+    "subdir",
+    [
+        pytest.param("packages/tool #x", id="hash"),
+        pytest.param(
+            "packages/a: b",
+            id="colon",
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="no colon in Windows paths"),
+        ),
+    ],
+)
+def test_a_yaml_hostile_subdir_migrates_to_exactly_that_subdir(
+    tmp_path: Path, apm_binary_path: Path, subdir: str
+) -> None:
+    """RT F1 (R3): YAML-significant characters stay data; apm.yml re-parses to exactly
+    the catalog's subdirectory, never a truncated or different package."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    project, repository = _stale_root(world, "hostile")
+    hostile = repository.worktree / subdir
+    write(hostile / "apm.yml", "name: tool\nversion: 1.0.0\ndescription: tool\n")
+    write(hostile / ".apm" / "skills" / "tool-skill" / "SKILL.md", skill_md("tool-skill"))
+    _to_subdir(world, repository, subdir=subdir)
+
+    result = world.apm(project, "update", "--yes", expect=None)
+
+    text = output(result)
+    assert result.returncode == 0, text
+    _one_line(text, "Migrating tool@mk")
+    entries = load_yaml(project / "apm.yml")["dependencies"]["apm"]
+    assert entries == [{"git": f"https://{_PACKED_REPO}", "path": subdir}], entries
+    rows = [row for row in world.lock(project)["dependencies"] if row["repo_url"] == _IN_MARKET]
+    assert [row.get("virtual_path") for row in rows] == [subdir], rows
+
+
+def test_a_url_source_naming_another_repository_keeps_the_root_with_one_remedy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """RT F3: a catalog that moves the plugin to another repository's url source is not
+    a migration; the root is kept, named once with the switch, apm.yml unchanged."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    project, repository = _stale_root(world, "url-moved")
+    other = world.isolated.package_root / "other"
+    write(other / "apm.yml", "name: other\nversion: 1.0.0\ndescription: other root\n")
+    world.publish("other", other)
+    _sealed(world)
+    entry = {"source": "url", "url": remote_url("other")}
+    write(repository.worktree / _CATALOG, _catalog(entry, {}) + "\n")
+    world.repos.commit(repository, message="the catalog names another repository")
+    manifest_bytes = (project / "apm.yml").read_bytes()
+
+    result = world.apm(project, "update", "--yes", expect=None)
+
+    text = output(result)
+    assert result.returncode == 0, text
+    line = _one_line(text, f"{_ROOT_KEY} stays the locked root of tool@mk")
+    assert line.lstrip().startswith("[!]") and _SWITCH in line, text
+    assert text.count("Migrating") == 0, text
+    assert (project / "apm.yml").read_bytes() == manifest_bytes
+    assert lock_dep(world.lock(project), _IN_MARKET).get("virtual_path") is None
+
+
+@pytest.mark.parametrize(
+    "subdir",
+    ["../escape", "%2e%2e/x", "./packages/tool", "packages/tool\x07", "packages/tool\nx: y"],
+    ids=["traversal", "pct-traversal", "dot-segment", "bel", "newline"],
+)
+def test_a_refused_catalog_subdir_is_one_x_line_and_writes_nothing(
+    tmp_path: Path, apm_binary_path: Path, subdir: str
+) -> None:
+    """RT F4: a subdirectory the catalog validator refuses fails the update with ONE
+    ``[x]`` line naming the entry, the refused value and the remedy; no bare
+    ``Error:``; apm.yml and the lock are byte-identical."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    project, repository = _stale_root(world, "refused")
+    _to_subdir(world, repository, subdir=subdir)
+    before = (project / "apm.yml").read_bytes(), (project / "apm.lock.yaml").read_bytes()
+
+    result = world.apm(project, "update", "--yes", expect=None)
+
+    text = output(result)
+    assert result.returncode == 1, text
+    line = _one_line(text, f"{_ROOT_KEY} (tool@mk)")
+    assert line.lstrip().startswith("[x]") and _RESTORED_REMEDY in line, text
+    assert repr(subdir) in line, text  # the refused value, as the validator quotes it
+    assert not any(row.startswith("Error:") for row in text.splitlines()), text
+    after = (project / "apm.yml").read_bytes(), (project / "apm.lock.yaml").read_bytes()
+    assert after == before, text

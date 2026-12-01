@@ -1015,7 +1015,10 @@ def _stage_subdir_migrations(
             catalog_cache_writes_on_success(commit=False),
         ):
             planned = subdir_migration.plan_subdir_migrations(
-                existing_lock, declared, warn=logger.warning
+                existing_lock,
+                declared,
+                warn=logger.warning,
+                selected=lambda key: not only_packages or key in only_packages,
             )
     except subdir_migration.SubdirMigrationError as exc:  # refused before any write
         _rich_error(str(exc), symbol="error")
@@ -1047,9 +1050,9 @@ def _announce_subdir_migrations(logger, migrations: list) -> None:
 def _write_subdir_migrations(migrations: list, backup: list) -> None:
     """Persist staged migrations in apm.yml once, after consent; exit before any lock write.
 
-    The original bytes go to *backup*, so a later failure restores them
-    (:func:`_manifest_restored_on_failure`) and apm.yml never names the
-    subdirectory over a root lock row (G6).
+    *backup* receives the original text, then each migrated key, so a later
+    failure restores apm.yml unless the lock already committed a migrated key
+    (:func:`_manifest_restored_on_failure`, G6 and C1).
     """
     if not migrations:
         return
@@ -1073,6 +1076,7 @@ def _write_subdir_migrations(migrations: list, backup: list) -> None:
             symbol="error",
         )
         sys.exit(1)
+    backup.extend(migrations)
     from apm_cli.models.apm_package import clear_apm_yml_cache
 
     clear_apm_yml_cache()
@@ -1081,17 +1085,29 @@ def _write_subdir_migrations(migrations: list, backup: list) -> None:
 
 @contextlib.contextmanager
 def _manifest_restored_on_failure(backup: list):
-    """Put apm.yml back when the update fails after a migration wrote it (#5669 G6)."""
+    """Put apm.yml back when the update fails after a migration wrote it (#5669 G6).
+
+    Disarmed once the lock holds a migrated key: past the lock commit (MCP/LSP
+    reconcile, cleanup, scripts) apm.yml keeps the new key the lock names (C1).
+    """
     try:
         yield
     except BaseException:
         if backup:
+            from apm_cli.deps.lockfile import get_lockfile_path
+            from apm_cli.marketplace.subdir_migration import restore_manifest
             from apm_cli.models.apm_package import clear_apm_yml_cache
-            from apm_cli.utils.yaml_io import write_yaml_text_atomic
 
-            write_yaml_text_atomic(
-                manifest_file(Path(".")), backup[0], tmp_suffix=".apm-subdir-migration.tmp"
-            )
+            path = manifest_file(Path("."))
+            migrations = backup[1:]
+            if restore_manifest(
+                path,
+                backup[0],
+                lock_path=get_lockfile_path(path.parent),
+                new_keys=[migration.new_key for migration in migrations],
+            ):
+                for migration in migrations:
+                    _rich_error(migration.restored_line(), symbol="error")
             clear_apm_yml_cache()
         raise
 
@@ -1342,6 +1358,8 @@ def _run_dep_update_locked(
             provenance=_restored_provenance,
         )
     )
+    # A named update retires the migrated root in the same lock write (R173 F5).
+    _retired_roots = frozenset(migration.old_key for migration in subdir_migrations)
     _cache_rehydration_required = _module_cache_needs_rehydration(
         _existing_lock,
         _modules_dir,
@@ -1372,6 +1390,7 @@ def _run_dep_update_locked(
                 logger=logger,
                 plan_callback=_plan_callback,
                 marketplace_provenance=_restored_provenance or None,
+                retired_dep_keys=_retired_roots,
                 target=target,
                 legacy_skill_paths=legacy_skill_paths,
                 lsp_preflight=LspPreflight(),

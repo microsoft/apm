@@ -114,18 +114,18 @@ def _same_repo_subdir_resolution(**fields) -> SimpleNamespace:
     )
 
 
-def _plan_through_the_catalog(row, *, origin_rows: tuple = ()) -> tuple[tuple, list[str]]:
+def _plan_through_the_catalog(row, *, origin_rows: tuple = (), selected=None):
     """Plan with the real catalog read (origin check, resolve, admission)."""
     warnings: list[str] = []
     lock = SimpleNamespace(
         dependencies={"row": row}, marketplace_rows=lambda mk, plugin: list(origin_rows)
     )
     declared = [DependencyReference.parse(f"https://{_KEY}")]
-    return plan_subdir_migrations(lock, declared, warn=warnings.append), warnings
+    planned = plan_subdir_migrations(lock, declared, warn=warnings.append, selected=selected)
+    return planned, warnings
 
 
-def test_a_catalog_entry_refused_by_the_admission_gate_never_migrates(monkeypatch):
-    """#1326: an unadmitted catalog answer never drives a manifest rewrite."""
+def _unadmitted(monkeypatch) -> None:
     from apm_cli.marketplace import resolver
 
     risk = SimpleNamespace(
@@ -140,11 +140,28 @@ def test_a_catalog_entry_refused_by_the_admission_gate_never_migrates(monkeypatc
         lambda *a, **k: _same_repo_subdir_resolution(cross_repo_misconfig_risk=risk),
     )
 
-    planned, warnings = _plan_through_the_catalog(_row())
+
+def test_a_catalog_entry_refused_by_the_admission_gate_never_migrates(monkeypatch):
+    """#1326: an unadmitted catalog answer never drives a manifest rewrite; on a row
+    this command does not update it is kept and named once (C2)."""
+    _unadmitted(monkeypatch)
+
+    planned, warnings = _plan_through_the_catalog(_row(), selected=lambda key: False)
 
     assert planned == ()
     assert len(warnings) == 1, warnings
     assert "dependency-confusion" in warnings[0] and _KEY in warnings[0]
+
+
+def test_an_unadmitted_catalog_entry_on_an_updated_row_refuses_the_update(monkeypatch):
+    """C2: on a row this command updates, a refused catalog answer is an [x], exit 1."""
+    _unadmitted(monkeypatch)
+
+    with pytest.raises(SubdirMigrationError, match="dependency-confusion") as refused:
+        _plan_through_the_catalog(_row())
+    assert "Run 'apm uninstall tool@mk' to drop it until its catalog entry is fixed." in str(
+        refused.value
+    )
 
 
 def test_a_catalog_whose_origin_moved_is_never_read_for_a_migration(monkeypatch):
@@ -172,8 +189,7 @@ def test_a_catalog_whose_origin_moved_is_never_read_for_a_migration(monkeypatch)
     assert len(warnings) == 1 and "another catalog" in warnings[0], warnings
 
 
-def test_an_invalid_catalog_subdir_is_refused_before_any_write():
-    """RT F4: a catalog subdir the dependency grammar refuses is an [x] with a remedy."""
+def _plan_invalid_subdir(selected):
     current = SimpleNamespace(
         repo_url="acme/market",
         host="git.example.invalid",
@@ -181,19 +197,91 @@ def test_an_invalid_catalog_subdir_is_refused_before_any_write():
         reference=None,
         get_unique_key=lambda: f"{_KEY}/../escape",
     )
-    lock = SimpleNamespace(dependencies={"row": _row()})
-    with pytest.raises(SubdirMigrationError) as refused:
-        plan_subdir_migrations(
-            lock,
-            [DependencyReference.parse(f"https://{_KEY}")],
-            catalog_reference=lambda plugin, mk, lock: current,
-        )
-    message = str(refused.value)
-    assert '"../escape"' in message and _KEY in message and "nothing was migrated" in message
-    assert message.endswith(
-        "Run 'apm uninstall tool@mk' to drop the entry until its catalog "
-        "names a valid subdirectory."
+    warnings: list[str] = []
+    planned = plan_subdir_migrations(
+        SimpleNamespace(dependencies={"row": _row()}),
+        [DependencyReference.parse(f"https://{_KEY}")],
+        warn=warnings.append,
+        catalog_reference=lambda plugin, mk, lock: current,
+        selected=selected,
     )
+    return planned, warnings
+
+
+_REFUSED_REMEDY = "Run 'apm uninstall tool@mk' to drop it until its catalog entry is fixed."
+
+
+def test_an_invalid_catalog_subdir_is_refused_before_any_write():
+    """RT F4: a catalog subdir the dependency grammar refuses, on a row this command
+    updates, is an [x] naming the entry with a remedy (update exits 1, writes nothing)."""
+    with pytest.raises(SubdirMigrationError) as refused:
+        _plan_invalid_subdir(selected=None)
+    message = str(refused.value)
+    assert '"../escape"' in message and _KEY in message and "was not migrated" in message
+    assert message.endswith(_REFUSED_REMEDY)
+
+
+def test_an_invalid_catalog_subdir_on_another_row_keeps_its_root_with_one_line():
+    """C2: `apm update other` never fails on tool's bad catalog entry; tool is named once."""
+    planned, warnings = _plan_invalid_subdir(selected=lambda key: False)
+    assert planned == ()
+    assert len(warnings) == 1 and warnings[0].endswith(_REFUSED_REMEDY), warnings
+
+
+_ROOT_MANIFEST = (
+    "name: p\ndependencies:\n  apm:\n    - git: https://git.example.invalid/acme/market\n"
+)
+
+
+def test_a_failure_after_the_lock_commit_keeps_the_migrated_manifest(tmp_path, monkeypatch):
+    """C1: once the lock holds the migrated key, a later failure (MCP/LSP reconcile,
+    cleanup, scripts) must not put apm.yml back to the root over it (I1)."""
+    from apm_cli.commands.update import _manifest_restored_on_failure, _write_subdir_migrations
+    from apm_cli.deps import lockfile
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "apm.yml").write_text(_ROOT_MANIFEST, encoding="utf-8")
+    committed: dict = {}
+    monkeypatch.setattr(
+        lockfile.LockFile,
+        "read",
+        classmethod(lambda cls, path: SimpleNamespace(dependencies=committed)),
+    )
+    backup: list = []
+    with pytest.raises(SystemExit), _manifest_restored_on_failure(backup):
+        _write_subdir_migrations([_MIGRATION], backup)
+        migrated = (tmp_path / "apm.yml").read_text(encoding="utf-8")
+        committed[_MIGRATION.new_key] = object()  # the lockfile phase wrote the new key
+        raise SystemExit(1)  # a post-lock step fails
+    assert (tmp_path / "apm.yml").read_text(encoding="utf-8") == migrated
+    assert "packages/tool" in migrated
+
+
+def test_a_linked_manifest_stays_a_link_through_the_migration_and_its_restore(
+    tmp_path, monkeypatch
+):
+    """C3: apm.yml is user-authored; a link stays a link and its target gets the bytes
+    (#5602, R105 as amended), on the migration write and on the G6 restore."""
+    from apm_cli.commands.update import _manifest_restored_on_failure, _write_subdir_migrations
+
+    real = tmp_path / "shared" / "apm.yml"
+    real.parent.mkdir()
+    real.write_text(_ROOT_MANIFEST, encoding="utf-8")
+    project = tmp_path / "project"
+    project.mkdir()
+    try:
+        (project / "apm.yml").symlink_to(real)
+    except OSError:
+        pytest.skip("symlinks unavailable on this host")
+    monkeypatch.chdir(project)
+    backup: list = []
+    with pytest.raises(SystemExit), _manifest_restored_on_failure(backup):
+        _write_subdir_migrations([_MIGRATION], backup)
+        assert (project / "apm.yml").is_symlink()
+        assert 'path: "packages/tool"' in real.read_text(encoding="utf-8")
+        raise SystemExit(1)  # the install pass fails before the lock write
+    assert (project / "apm.yml").is_symlink()
+    assert real.read_text(encoding="utf-8") == _ROOT_MANIFEST
 
 
 def test_stage_retargets_only_the_migrated_declaration():

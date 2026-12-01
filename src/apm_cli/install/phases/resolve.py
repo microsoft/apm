@@ -953,7 +953,7 @@ def _record_partial_subtree_reconciliation(ctx: InstallContext) -> None:
         ctx.existing_lockfile,
         None if ctx.callback_failures else ctx.update_plan_complete_dep_keys,
     )
-    ctx.partial_dropped_dep_keys = dropped
+    ctx.partial_dropped_dep_keys = dropped | ctx.retired_dep_keys
     ctx.partial_rescued_dep_keys = rescued
 
 
@@ -972,7 +972,7 @@ def run(ctx: InstallContext) -> None:
     _load_lockfile(ctx)
     from apm_cli.install.service import InstallService
 
-    note_stale_roots(ctx, frozen=InstallService.frozen_disposition(ctx).replay)  # #5669
+    note_stale_roots(ctx, frozen_disposition=InstallService.frozen_disposition(ctx))  # #5669
     if ctx.only_packages and ctx.existing_lockfile is not None:
         from apm_cli.install.plan import lockfile_satisfies_replacements
 

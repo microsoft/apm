@@ -28,6 +28,7 @@ once, so the lock is never re-keyed without the manifest.
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
@@ -73,6 +74,17 @@ class SubdirMigration:
             f"the catalog now names {self.new_key}. {MARKETPLACE_STALE_ROOT.sentence()}"
         )
 
+    def restored_line(self) -> str:
+        """The one ``[x]`` line when the update fails after apm.yml named the subdirectory."""
+        from ..core.remediation import MARKETPLACE_INVALID_SUBDIR
+
+        named = f"{self.plugin}@{self.marketplace}"
+        remedy = MARKETPLACE_INVALID_SUBDIR.bind(plugin=named).sentence()
+        return (
+            f"{self.old_key} was not migrated to {self.new_key} for {named}: the update "
+            f"failed, so apm.yml was restored. {remedy}"
+        )
+
 
 def _host(value: str | None) -> str:
     return (value or default_host()).lower()
@@ -96,20 +108,88 @@ def _catalog_reference(plugin: str, marketplace: str, lockfile: Any) -> Dependen
     return DependencyReference.parse(resolution.canonical)
 
 
-def _require_valid_subdir(row: Any, subdir: str, plugin: str) -> None:
-    """Refuse a catalog subdirectory the dependency grammar would not accept."""
+def _refused(exc: Exception) -> bool:
+    """A catalog answer refused on its merits, not a read that failed (I7)."""
+    from .errors import MarketplaceOriginConflictError
+
+    return isinstance(exc, (ValueError, MarketplaceOriginConflictError))
+
+
+def _refusal(plugin: str, key: str, detail: str) -> str:
+    from ..core.remediation import MARKETPLACE_INVALID_SUBDIR
+
+    remedy = MARKETPLACE_INVALID_SUBDIR.bind(plugin=plugin).sentence()
+    return (
+        f"The catalog entry for {plugin} was refused ({detail}); {key} was not migrated. {remedy}"
+    )
+
+
+def _invalid_subdir(row: Any, subdir: str) -> str | None:
+    """Why the dependency grammar refuses *subdir* under the row's repository, if it does."""
     try:
         DependencyReference.parse_from_dict(
             {"git": f"https://{_host(row.host)}/{row.repo_url}", "path": subdir}
         )
     except (TypeError, ValueError) as exc:
-        from ..core.remediation import MARKETPLACE_INVALID_SUBDIR
+        return f"{json.dumps(subdir)} is not a valid subdirectory: {exc}"
+    return None
 
-        remedy = MARKETPLACE_INVALID_SUBDIR.bind(plugin=plugin).sentence()
-        raise SubdirMigrationError(
-            f"The catalog names {plugin} at {json.dumps(subdir)}, not a valid subdirectory of "
-            f"{row.get_unique_key()} ({exc}); nothing was migrated. {remedy}"
-        ) from exc
+
+def _kept_line(key: str, plugin: str, current: DependencyReference) -> str:
+    """Another repository, or the same one at another ref (G2): kept, with the switch."""
+    from ..core.remediation import MARKETPLACE_ROOT_SWITCH
+
+    switch = MARKETPLACE_ROOT_SWITCH.bind(plugin=plugin)
+    named = current.get_unique_key()
+    if current.reference:
+        named = f"{named} at {current.reference}"
+    return f"{key} stays the locked root of {plugin}: the catalog now names {named}. " + (
+        switch.sentence()
+    )
+
+
+def _judge(
+    row: Any,
+    declared: DependencyReference,
+    lockfile: Any,
+    catalog_reference: Callable[[str, str, Any], DependencyReference | None],
+    chosen: bool,
+) -> SubdirMigration | str | None:
+    """One locked root: its migration, the one line naming why it is kept, or None.
+
+    A refused catalog answer (admission, origin, an invalid subdirectory) on a
+    row this command updates raises :class:`SubdirMigrationError`; on any
+    other row it is named and kept (C2).
+    """
+    plugin, marketplace = row.marketplace_plugin_name, row.discovered_via
+    named, key = f"{plugin}@{marketplace}", row.get_unique_key()
+    try:
+        current = catalog_reference(plugin, marketplace, lockfile)
+    except Exception as exc:  # I7: never silent; the root is kept as locked
+        if _refused(exc):
+            if chosen:
+                raise SubdirMigrationError(_refusal(named, key, str(exc))) from exc
+            return _refusal(named, key, str(exc))
+        return f"Could not read the catalog entry for {named} ({exc}); {key} is kept as locked."
+    if current is None:
+        return None
+    same_repo = current.repo_url == row.repo_url and _host(current.host) == _host(row.host)
+    if same_repo and not current.virtual_path:
+        return None  # the catalog still names the root
+    if not same_repo or (current.reference and current.reference != declared.reference):
+        return _kept_line(key, named, current)
+    problem = _invalid_subdir(row, current.virtual_path)
+    if problem is not None:
+        if chosen:
+            raise SubdirMigrationError(_refusal(named, key, problem))
+        return _refusal(named, key, problem)
+    return SubdirMigration(
+        old_key=key,
+        subdir=current.virtual_path,
+        plugin=plugin,
+        marketplace=marketplace,
+        locked_commit=row.resolved_commit,
+    )
 
 
 def plan_subdir_migrations(
@@ -118,12 +198,15 @@ def plan_subdir_migrations(
     *,
     warn: Callable[[str], None] | None = None,
     catalog_reference: Callable[[str, str, Any], DependencyReference | None] = _catalog_reference,
+    selected: Callable[[str], bool] | None = None,
 ) -> tuple[SubdirMigration, ...]:
     """Return the migrations the catalog calls for, warning once per kept root.
 
     *declared* are the root project's direct declarations (the staged package's
     own objects, so :func:`stage` can retarget them). *catalog_reference*
     resolves ``(plugin, marketplace)`` to the catalog's current reference.
+    *selected* says which root keys this command updates (``None``: all); a
+    refused catalog answer only fails the command for a selected row.
     """
     if lockfile is None:
         return ()
@@ -134,51 +217,17 @@ def plan_subdir_migrations(
     }
     planned: list[SubdirMigration] = []
     for row in lockfile.dependencies.values():
-        plugin, marketplace = row.marketplace_plugin_name, row.discovered_via
-        if not (plugin and marketplace) or row.virtual_path or row.is_local_source:
+        if not (row.marketplace_plugin_name and row.discovered_via):
             continue
         key = row.get_unique_key()
-        if key not in roots:
+        if row.virtual_path or row.is_local_source or key not in roots:
             continue
-        try:
-            current = catalog_reference(plugin, marketplace, lockfile)
-        except Exception as exc:  # I7: never silent; the root is kept as locked
-            if warn is not None:
-                warn(
-                    f"Could not read the catalog entry for {plugin}@{marketplace} ({exc}); "
-                    f"{key} is kept as locked."
-                )
-            continue
-        if current is None:
-            continue
-        same_repo = current.repo_url == row.repo_url and _host(current.host) == _host(row.host)
-        if same_repo and not current.virtual_path:
-            continue  # the catalog still names the root
-        same_ref = not current.reference or current.reference == roots[key].reference
-        if same_repo and same_ref:
-            _require_valid_subdir(row, current.virtual_path, f"{plugin}@{marketplace}")
-            planned.append(
-                SubdirMigration(
-                    old_key=key,
-                    subdir=current.virtual_path,
-                    plugin=plugin,
-                    marketplace=marketplace,
-                    locked_commit=row.resolved_commit,
-                )
-            )
-        elif warn is not None:
-            # Another repository, or the same one at another ref (G2): kept,
-            # named once, with the explicit switch.
-            from ..core.remediation import MARKETPLACE_ROOT_SWITCH
-
-            switch = MARKETPLACE_ROOT_SWITCH.bind(plugin=f"{plugin}@{marketplace}")
-            named = current.get_unique_key()
-            if current.reference:
-                named = f"{named} at {current.reference}"
-            warn(
-                f"{key} stays the locked root of {plugin}@{marketplace}: the catalog now "
-                f"names {named}. {switch.sentence()}"
-            )
+        chosen = selected is None or selected(key)
+        verdict = _judge(row, roots[key], lockfile, catalog_reference, chosen)
+        if isinstance(verdict, SubdirMigration):
+            planned.append(verdict)
+        elif verdict is not None and warn is not None:
+            warn(verdict)
     return tuple(planned)
 
 
@@ -382,30 +431,63 @@ def rewrite_manifest_text(text: str, migrations: Iterable[SubdirMigration]) -> s
     return updated
 
 
+def _written_path(manifest_path: Path) -> Path:
+    """apm.yml is user-authored: a link stays a link and its target gets the bytes.
+
+    The same rule as ``install.manifest_journal`` (#5602, R105 as amended).
+    """
+    path = Path(manifest_path)
+    return Path(os.path.realpath(path)) if path.is_symlink() else path
+
+
+def _write(manifest_path: Path, text: str) -> None:
+    from ..utils.yaml_io import write_yaml_text_atomic
+
+    write_yaml_text_atomic(
+        _written_path(manifest_path), text, tmp_suffix=".apm-subdir-migration.tmp"
+    )
+
+
 def rewrite_manifest(manifest_path: Path, migrations: Sequence[SubdirMigration]) -> None:
     """Persist the migrations in ``apm.yml`` atomically; raise before any write."""
     if not migrations:
         return
-    path = Path(manifest_path)
-    original = path.read_text(encoding="utf-8")
+    original = Path(manifest_path).read_text(encoding="utf-8")
     updated = rewrite_manifest_text(original, migrations)
-    if updated == original:
-        return
-    from ..utils.yaml_io import write_yaml_text_atomic
-
-    write_yaml_text_atomic(path, updated, tmp_suffix=".apm-subdir-migration.tmp")
+    if updated != original:
+        _write(manifest_path, updated)
 
 
-def note_stale_roots(ctx: Any, *, frozen: bool) -> None:
+def restore_manifest(manifest_path: Path, original: str, *, lock_path: Path, new_keys) -> bool:
+    """Put back the pre-migration ``apm.yml`` unless the lock already holds a new key.
+
+    Once the lockfile phase committed a migrated key, apm.yml must keep naming
+    it, or the two would disagree (C1). Returns whether apm.yml was restored.
+    """
+    from ..deps.lockfile import LockFile
+
+    try:
+        lock = LockFile.read(lock_path)
+    except Exception:
+        lock = None
+    if lock is not None and any(key in lock.dependencies for key in new_keys):
+        return False
+    _write(manifest_path, original)
+    return True
+
+
+def note_stale_roots(ctx: Any, *, frozen_disposition: Any) -> None:
     """Name each locked marketplace root the catalog now places in a subdirectory.
 
     Only ``apm update`` migrates the identity (regent R150b); a plain install
     keeps the lock and prints one ``[!]`` line per stale root, exit unchanged.
-    *frozen* (the caller reads it through ``InstallService.frozen_disposition``):
+    *frozen_disposition* is ``InstallService.frozen_disposition(ctx)``:
     a frozen replay never consults a catalog, so it never notes one.
     """
     lockfile = ctx.existing_lockfile
-    if ctx.update_refs or frozen or ctx.diagnostics is None or lockfile is None:
+    if ctx.update_refs or frozen_disposition.replay:
+        return
+    if ctx.diagnostics is None or lockfile is None:
         return
     if not any(
         row.marketplace_plugin_name and row.discovered_via and not row.virtual_path
@@ -414,12 +496,11 @@ def note_stale_roots(ctx: Any, *, frozen: bool) -> None:
         return  # no locked marketplace root: no catalog read
     from ..models.dependency.replacement import project_manifest_dependencies
 
-    try:
-        planned = plan_subdir_migrations(
-            lockfile, project_manifest_dependencies(ctx.apm_package), warn=ctx.diagnostics.warn
-        )
-    except SubdirMigrationError as exc:  # install keeps the root; only update refuses
-        ctx.diagnostics.warn(str(exc))
-        return
-    for migration in planned:
+    # A plain install keeps every root; a refusal is named, never fatal (C2).
+    for migration in plan_subdir_migrations(
+        lockfile,
+        project_manifest_dependencies(ctx.apm_package),
+        warn=ctx.diagnostics.warn,
+        selected=lambda _key: False,
+    ):
         ctx.diagnostics.warn(migration.notice())
