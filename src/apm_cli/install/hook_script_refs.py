@@ -211,6 +211,20 @@ def _executed_words(words: list[str]) -> Iterator[str]:
             yield word
 
 
+def executed_paths(command: str) -> frozenset[str]:
+    """The paths *command* executes (a command word or script operand with a ``/``).
+
+    Provenance for an edited entry (R151): an added argument keeps the script it
+    runs, while a bare command word (``echo``, ``bash``) is anyone's.
+    """
+    words = _words(command) or ()
+    return frozenset(
+        _normalized(word.replace("\\", "/"))
+        for word in _executed_words(list(words))
+        if "/" in word.replace("\\", "/")
+    )
+
+
 def _identity(path: Path) -> tuple[int, int] | None:
     """The file *path* names, links followed, as (device, inode); ``None`` when absent."""
     import os
