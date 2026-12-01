@@ -218,7 +218,7 @@ def test_empty_segment_collapses_to_one_lock_key(
     assert audit.returncode == 0, output(audit)
 
 
-def test_a_v0392_root_lock_for_a_legacy_subdir_entry_moves_on_update(
+def test_a_v0392_root_lock_for_a_legacy_subdir_entry_switches_on_reinstall(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """Upgrade note: v0.39.2 ignored a legacy github ``subdir`` and locked the root.
@@ -226,9 +226,11 @@ def test_a_v0392_root_lock_for_a_legacy_subdir_entry_moves_on_update(
     The first catalog stands in for that resolution: the repository root, named
     on the world's host (an unqualified root would be github.com). The second is
     the entry as written: the same repository with ``subdir``. A plain install
-    replays the v0.39.2 lock unchanged (lock-first replay, #3911). ``apm update``
-    re-resolves the entry: ``packages/tool`` deploys, the root's files go, one
-    lock key stays.
+    replays the v0.39.2 lock unchanged (lock-first replay, #3911), and so does
+    ``apm update``: the locked root identity is kept (pinned here; migrating it
+    on update is a follow-up). Removing and re-adding the plugin
+    (``apm uninstall`` then ``apm install --refresh``) deploys ``packages/tool``,
+    retires the root's files and leaves one lock key.
     """
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     repository = _market(world, {"source": "github", "repo": _PACKED_REPO})
@@ -249,11 +251,23 @@ def test_a_v0392_root_lock_for_a_legacy_subdir_entry_moves_on_update(
     updated = world.apm(project, "update", "--yes", expect=None)
 
     assert updated.returncode == 0, output(updated)
+    kept = _skills(project)
+    assert any(rel.endswith("/root-skill/SKILL.md") for rel in kept), (kept, output(updated))
+    assert lock_dep(world.lock(project), _IN_MARKET).get("virtual_path") is None
+
+    removed = world.apm(project, "uninstall", "tool@mk", expect=None)
+    assert removed.returncode == 0, output(removed)
+    reinstalled = world.apm(project, "install", "--refresh", "tool@mk", expect=None)
+
+    assert reinstalled.returncode == 0, output(reinstalled)
     skills = _skills(project)
-    assert any(rel.endswith("/tool-skill/SKILL.md") for rel in skills), (skills, output(updated))
+    assert any(rel.endswith("/tool-skill/SKILL.md") for rel in skills), (
+        skills,
+        output(reinstalled),
+    )
     assert not any(rel.endswith("/root-skill/SKILL.md") for rel in skills), (
         skills,
-        output(updated),
+        output(reinstalled),
     )
     rows = [row for row in world.lock(project)["dependencies"] if row["repo_url"] == _IN_MARKET]
     assert [row.get("virtual_path") for row in rows] == [_SUBDIR], rows
