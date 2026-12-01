@@ -98,35 +98,76 @@ def _named_once(r, needle: str) -> list[str]:
     return [ln for ln in r.text.splitlines() if ("[!]" in ln or "[x]" in ln) and needle in ln]
 
 
-@pytest.mark.parametrize("action", ["install_drop", "uninstall"])
+def _scope_files(s: Shared, scope: str) -> dict:
+    root = _root(s, scope)
+    return {n: read_bytes(root / n) for n in ("apm.yml", "apm.lock.yaml")}
+
+
+@pytest.mark.parametrize("action", ["install", "install_drop", "update", "uninstall"])
 @pytest.mark.parametrize("kind", ["corrupt", "perm0000", "fifo", "dangling", "directory"])
 @pytest.mark.parametrize("retiring", ["project", "user"])
 def test_HK45H_L_other_scope_lock_hostile(tmp_path, retiring, kind, action):
+    """T1 (R139): refuse before any write: exit 1, the other-scope lock named once, nothing written, no hang."""
     if kind == "perm0000" and os.geteuid() == 0:
         pytest.skip("N/A: root")
     tok = _tok(f"L-{retiring}-{kind}-{action}")
     s = _both(tmp_path, tok, {"type": "command", "command": f"echo hk-{tok}"})
     other = "user" if retiring == "project" else "project"
     lock = _root(s, other) / "apm.lock.yaml"
-    cfg_before = read_bytes(_cfg(s, "claude"))
+    if action == "install":
+        _pkg(s.w.pkgdir, {"type": "command", "command": f"echo hk2-{tok}"})
+    elif action == "install_drop":
+        s.manifest(retiring, [])
+    side = s.w.home / ".claude/apm-hooks.json"
+    before = {"cfg": read_bytes(_cfg(s, "claude")), "side": read_bytes(side), **_scope_files(s, retiring)}
     _hostile(lock, kind, s.w.dot)
     try:
         if action == "uninstall":
             r = s.uninstall(retiring)
+        elif action == "update":
+            r = s.run(retiring, "update")
         else:
-            s.manifest(retiring, [])
             r = s.install(retiring)
     finally:
         _restore(lock)
+    after = {"cfg": read_bytes(_cfg(s, "claude")), "side": read_bytes(side), **_scope_files(s, retiring)}
+    written = sorted(k for k in before if before[k] != after[k])
     named = _named_once(r, "apm.lock.yaml")
     still = _count(s, "claude", f"hk-{tok}")
     evidence(f"5645h/L/{retiring}/{kind}/{action}", PROMISE, "gate", rc=r.rc, hang=r.hang, still=still,
-             cfg_same=read_bytes(_cfg(s, "claude")) == cfg_before, named=named[:3], warns=r.warns()[:3])
+             written=written, named=named[:3], warns=r.warns()[:3])
     assert not r.hang, "hang on a hostile other-scope lock\n" + r.tail()
     assert "Traceback" not in r.text, r.tail()
     assert still >= 1, "the other scope's entry was deleted\n" + r.tail()
+    assert not written, f"T1: wrote despite the refusal: {written}\n" + r.tail()
     assert r.rc == 1, f"expected exit 1, got {r.rc}\n" + r.tail()
     assert len(named) == 1, f"the other-scope lock must be named exactly once, got {len(named)}: {named}\n" + r.tail()
+    assert "aside" in named[0].lower() or "move" in named[0].lower(), f"no 'move it aside' remedy: {named[0]}"
+
+
+@pytest.mark.parametrize("acting", ["project", "user"])
+def test_HK45H_R139_control_no_shared_config(tmp_path, acting):
+    """R139 scope control: the other scope's lock is corrupt but no shared hook config exists: exit 0, normal
+    deploy (skill-only package), the corrupt lock byte-identical."""
+    s = Shared(tmp_path, "inline", _tok(f"ctl-{acting}"))
+    s.w.pkg(None)
+    other = "user" if acting == "project" else "project"
+    lock = _root(s, other) / "apm.lock.yaml"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("dependencies: [ {\n")
+    before = lock.read_bytes()
+    for c in (s.w.home / ".claude/settings.json", s.w.home / ".claude/apm-hooks.json"):
+        if c.exists():
+            c.unlink()
+    s.manifest(acting, [str(s.w.pkgdir)])
+    r = s.install(acting)
+    skill = (s.w.home / ".claude/skills/s/SKILL.md").is_file()
+    evidence(f"5645h/R139/{acting}", PROMISE, "gate", rc=r.rc, hang=r.hang, skill=skill,
+             lock_same=read_bytes(lock) == before, warns=r.warns()[:3])
+    assert not r.hang, r.tail()
+    assert r.rc == 0, f"R139: a corrupt other-scope lock with no shared config refused (shipped-exit regression)\n" + r.tail()
+    assert skill, "the skill was not deployed\n" + r.tail()
+    assert read_bytes(lock) == before, "the other scope's corrupt lock was rewritten\n" + r.tail()
 
 
 KEYS = {
