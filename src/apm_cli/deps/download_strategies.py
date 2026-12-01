@@ -931,6 +931,7 @@ class DownloadDelegate:
 
         rest_eligible = False
         rest_token: str | None = None
+        rest_remote: str | None = None
         escalated = env_token_first
         failures: list[str] = []
         last_error: GitFileTransportError | None = None
@@ -991,6 +992,8 @@ class DownloadDelegate:
                 rest_eligible = rest_eligible or self._gitlab_rest_eligible(
                     effective_url, host_info.api_base
                 )
+                if rest_eligible and rest_remote is None:
+                    rest_remote = effective_url
                 if not escalated and not attempt.use_token:
                     escalated, rest_token = self._gitlab_escalate(
                         dep_ref, plan, attempt, exc, effective_url, candidate_url, host_info
@@ -1004,7 +1007,14 @@ class DownloadDelegate:
 
         if rest_eligible:
             return self._download_gitlab_file_via_rest(
-                dep_ref, file_path, ref, verbose_callback, token=rest_token
+                dep_ref,
+                file_path,
+                ref,
+                verbose_callback,
+                token=rest_token,
+                escalate=None
+                if escalated
+                else partial(self._gitlab_rest_credential, dep_ref, rest_remote),
             )
         failure_detail = "; ".join(failures)
         raise RuntimeError(
@@ -1072,6 +1082,31 @@ class DownloadDelegate:
         )
         return True, ctx.token
 
+    def _gitlab_rest_credential(self, dep_ref: DependencyReference, remote_url: str) -> str | None:
+        """Resolve the challenged REST origin's credential once, through the same
+        repository handle the Git plan would use (#5672, AUTH #5679 (2))."""
+        ctx = self._host.auth_resolver.resolve_for_remote(
+            dep_ref.host or default_host(),
+            remote_url,
+            dependency_repository_owner(dep_ref),
+            port=dep_ref.port,
+            host_type=dep_ref.host_type,
+        )
+        return ctx.token
+
+    @staticmethod
+    def _gitlab_rest_challenged(response, host_info) -> bool:
+        """An anonymous REST answer is a challenge: 401, or a 404 that may hide a
+        private project. A rate limit, 5xx or other answer never is."""
+        from ..core.auth_outcome import classify_auth_outcome
+
+        return classify_auth_outcome(
+            host_info=host_info,
+            response=response,
+            credential_presented=False,
+            anonymous_leg=True,  # masked-404 rule, read from the host provider
+        ).is_auth_failure
+
     def _download_gitlab_file_via_rest(
         self,
         dep_ref: DependencyReference,
@@ -1080,12 +1115,14 @@ class DownloadDelegate:
         verbose_callback=None,
         *,
         token: str | None = None,
+        escalate=None,
     ) -> bytes:
         """Read the existing GitLab REST endpoint after transport authorization.
 
         *token* is the credential the executed Git plan resolved after a
-        same-origin challenge, or ``None`` (anonymous), so the REST read
-        resolves nothing of its own (#5672).
+        same-origin challenge, or ``None`` (anonymous). An anonymous read that
+        is challenged calls *escalate* once for the credential and retries the
+        same URL with it; the REST read resolves nothing of its own (#5672).
         """
         host = dep_ref.host or default_host()
         host_info = self._host.auth_resolver.classify_host(
@@ -1113,6 +1150,16 @@ class DownloadDelegate:
 
         try:
             response = gitlab_get(api_url, headers=headers, timeout=30)
+            if (
+                token is None
+                and escalate is not None
+                and self._gitlab_rest_challenged(response, host_info)
+            ):
+                token = escalate()
+                if token:
+                    headers = AuthResolver.gitlab_rest_headers(token)
+                    gitlab_get = partial(self._host._resilient_get, allow_netrc=False)
+                    response = gitlab_get(api_url, headers=headers, timeout=30)
             response.raise_for_status()
             if verbose_callback:
                 verbose_callback(f"Downloaded file: {host}/{dep_ref.repo_url}/{file_path}")

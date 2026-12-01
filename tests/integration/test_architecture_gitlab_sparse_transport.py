@@ -144,6 +144,16 @@ def test_gitlab_sparse_plan_is_registered_and_compliant() -> None:
             "REST attempt credential",
         ),
         (
+            "and self._gitlab_rest_challenged(response, host_info)",
+            "and response.status_code != 200",
+            "REST attempt credential",
+        ),
+        (
+            "else partial(self._gitlab_rest_credential, dep_ref, rest_remote),",
+            "else partial(self._gitlab_rest_credential, dep_ref, candidate_url),",
+            "REST attempt credential",
+        ),
+        (
             "env_token_first = resolver.has_env_credential(",
             "env_token_first = not not resolver.resolve(",
             "selector plan execution",
@@ -177,6 +187,8 @@ def test_gitlab_sparse_plan_is_registered_and_compliant() -> None:
         "detached-token-plan",
         "rest-drops-credential",
         "rest-drops-attempt-credential",
+        "rest-escalates-without-challenge",
+        "rest-escalates-another-origin",
         "eager-env-probe",
         "rest-resolves",
     ],

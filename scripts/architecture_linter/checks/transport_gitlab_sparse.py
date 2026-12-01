@@ -215,10 +215,39 @@ def _rest_credential(index: TreeIndex, method: ast.FunctionDef, loop: ast.For) -
         and [_expr(item) for item in node.body] == ["rest_token = attempt_ctx.token"]
         and not node.orelse
     ]
+    owner = index.function("DownloadDelegate._gitlab_rest_credential")
+    challenged = index.function("DownloadDelegate._gitlab_rest_challenged")
+    gates = (
+        [
+            node
+            for node in index.own_scope(rest)
+            if isinstance(node, ast.If)
+            and _expr(node.test)
+            == "token is None and escalate is not None "
+            "and self._gitlab_rest_challenged(response, host_info)"
+        ]
+        if isinstance(rest, ast.FunctionDef)
+        else []
+    )
+    classify = (
+        _calls(index, challenged, "classify_auth_outcome")
+        if isinstance(challenged, ast.FunctionDef)
+        else ()
+    )
+    owner_resolves = _resolutions(index, owner) if isinstance(owner, ast.FunctionDef) else []
     return (
         isinstance(rest, ast.FunctionDef)
         and len(handoffs) == 1
         and len(calls) == 1
+        and _keywords(calls[0]).get("escalate")
+        == "None if escalated else partial(self._gitlab_rest_credential, dep_ref, rest_remote)"
+        and len(gates) == 1
+        and len(classify) == 1
+        and _keywords(classify[0]).get("anonymous_leg") == "True"
+        and _keywords(classify[0]).get("credential_presented") == "False"
+        and len(owner_resolves) == 1
+        and _expr(owner_resolves[0].func) == "self._host.auth_resolver.resolve_for_remote"
+        and _expr(owner_resolves[0].args[1]) == "remote_url"
         and _keywords(calls[0]).get("token") == "rest_token"
         and not _resolutions(index, rest)
     )

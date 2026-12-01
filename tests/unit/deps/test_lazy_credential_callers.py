@@ -338,7 +338,13 @@ _MASKED_404 = (
 )
 
 
-def _gitlab_download(anonymous_error: str, managed: bytes | str):
+def _gitlab_download(
+    anonymous_error: str,
+    managed: bytes | str,
+    rest_anonymous: int = 404,
+    rest_requests: list[dict[str, str]] | None = None,
+    rest_with_token: int = 200,
+):
     """Run download_gitlab_file; the anonymous attempt fails with *anonymous_error*.
 
     *managed* is the token attempt's answer: bytes, or an error message.
@@ -357,8 +363,13 @@ def _gitlab_download(anonymous_error: str, managed: bytes | str):
         raise GitFileTransportError(managed)
 
     def rest(url, **kwargs):
-        response = MagicMock(status_code=404, headers={}, content=b"")
-        response.raise_for_status.side_effect = requests.exceptions.HTTPError(response=response)
+        headers = dict(kwargs.get("headers") or {})
+        if rest_requests is not None:
+            rest_requests.append(headers)
+        status = rest_with_token if "PRIVATE-TOKEN" in headers else rest_anonymous
+        response = MagicMock(status_code=status, headers={}, content=b"# rest\n")
+        if status != 200:
+            response.raise_for_status.side_effect = requests.exceptions.HTTPError(response=response)
         return response
 
     resolver, manager = _resolver()
@@ -390,7 +401,9 @@ def _gitlab_download(anonymous_error: str, managed: bytes | str):
 @pytest.mark.parametrize("failure", _NOT_A_CHALLENGE, ids=list(_NOT_A_CHALLENGE))
 def test_a_gitlab_failure_that_is_not_a_challenge_resolves_nothing(failure: str) -> None:
     """Challenge-only: DNS, TLS, timeout, 5xx and 429 never resolve or send a credential."""
-    outcome, modes, resolutions = _gitlab_download(_NOT_A_CHALLENGE[failure], b"unused")
+    outcome, modes, resolutions = _gitlab_download(
+        _NOT_A_CHALLENGE[failure], b"unused", rest_anonymous=500
+    )
 
     assert isinstance(outcome, RuntimeError)
     assert "managed" not in modes
@@ -460,9 +473,44 @@ def test_v9_an_env_pat_makes_gitlab_token_first_with_one_shared_context() -> Non
     assert manager.resolve_credential_from_git.call_count == 0
 
 
+_UNAVAILABLE = f"fatal: unable to access '{_URL}': The requested URL returned error: 500"
+
+
+@pytest.mark.parametrize("status", [401, 404], ids=["rest-401", "rest-masked-404"])
+def test_a_challenged_anonymous_gitlab_rest_read_resolves_once_then_retries(
+    status: int,
+) -> None:
+    """AUTH #5679 (2): helper-only private project, sparse git fails without a
+    challenge; the anonymous REST read is challenged, so 1 resolution, then one
+    retry with PRIVATE-TOKEN (v0.39.2 parity)."""
+    sent: list[dict[str, str]] = []
+    outcome, modes, resolutions = _gitlab_download(
+        _UNAVAILABLE, b"unused", rest_anonymous=status, rest_requests=sent
+    )
+
+    assert outcome == b"# rest\n"
+    assert modes == ["native"]
+    assert resolutions == 1
+    assert ["PRIVATE-TOKEN" in headers for headers in sent] == [False, True]
+    assert sent[1]["PRIVATE-TOKEN"] == _TOKEN
+
+
+@pytest.mark.parametrize("status", [429, 500, 502], ids=["rest-429", "rest-500", "rest-502"])
+def test_an_unchallenged_anonymous_gitlab_rest_failure_resolves_nothing(status: int) -> None:
+    """A rate limit or server error on the anonymous REST read never resolves."""
+    sent: list[dict[str, str]] = []
+    outcome, _modes, resolutions = _gitlab_download(
+        _UNAVAILABLE, b"unused", rest_anonymous=status, rest_requests=sent
+    )
+
+    assert isinstance(outcome, RuntimeError)
+    assert resolutions == 0
+    assert sent and not any("PRIVATE-TOKEN" in headers for headers in sent)
+
+
 def test_a_truly_missing_gitlab_project_resolves_once_then_fails_by_name() -> None:
     """QL R185: still 404 with the credential: exactly 1 resolution, a named failure."""
-    outcome, modes, resolutions = _gitlab_download(_MASKED_404, _MASKED_404)
+    outcome, modes, resolutions = _gitlab_download(_MASKED_404, _MASKED_404, rest_with_token=404)
 
     assert isinstance(outcome, RuntimeError)
     assert "prompts/p.prompt.md" in str(outcome)

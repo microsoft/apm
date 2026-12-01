@@ -40,10 +40,12 @@ _LEG = re.compile(r"\banonymous_leg=")
 # legs keep their v0.39.2 behaviour; try_with_fallback covers every host.
 # clone_engine's _unanswered_public_challenge is message-only and declares no
 # leg: it reuses the injected public-github classifier for the D1 2(d) wording.
+# download_strategies declares two: the Git escalation (_gitlab_escalate) and
+# the anonymous REST challenge (_gitlab_rest_challenged, AUTH #5679 (2)).
 _LEG_SITES = {
     _AUTH: 2,
     "src/apm_cli/deps/clone_engine.py": 1,
-    "src/apm_cli/deps/download_strategies.py": 1,
+    "src/apm_cli/deps/download_strategies.py": 2,
     "src/apm_cli/deps/git_reference_resolver.py": 1,
 }
 
