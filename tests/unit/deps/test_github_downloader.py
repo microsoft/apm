@@ -4,6 +4,7 @@ import contextlib
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -282,11 +283,30 @@ class TestGitHubPackageDownloader:
             ref_name="main",
         )
 
-        with patch.object(self.downloader, "resolve_git_reference", return_value=mock_resolved_ref):
-            # AUTH D1 2(d): an unanswered public clone names the repository as not
-            # found (or not accessible) on its host, not a transport failure.
-            with pytest.raises(RuntimeError, match=r"user/repo.* not found on github\.com"):
-                self.downloader.download_package("user/repo#main", target_path)
+        # Hermetic: no ambient token (CI exports GITHUB_APM_PAT), no credential
+        # helper, and no network; the by-commit fetch is answered like an
+        # anonymous github.com challenge.
+        def _git(cmd, *args, **kwargs):
+            if "fetch" in cmd:
+                raise subprocess.CalledProcessError(
+                    128,
+                    cmd,
+                    stderr=b"fatal: could not read Username for 'https://github.com': "
+                    b"terminal prompts disabled",
+                )
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            _CRED_FILL_PATCH,
+            patch("apm_cli.deps.bare_cache.subprocess.run", side_effect=_git),
+        ):
+            downloader = GitHubPackageDownloader()
+            with patch.object(downloader, "resolve_git_reference", return_value=mock_resolved_ref):
+                # AUTH D1 2(d): an unanswered public clone names the repository as not
+                # found (or not accessible) on its host, not a transport failure.
+                with pytest.raises(RuntimeError, match=r"user/repo.* not found on github\.com"):
+                    downloader.download_package("user/repo#main", target_path)
 
     def test_download_package_invalid_repo_ref(self):
         """Test package download with invalid repository reference."""
