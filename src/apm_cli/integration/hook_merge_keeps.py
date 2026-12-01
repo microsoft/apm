@@ -145,9 +145,13 @@ def kept_script_claims(project_root: Path, target, name, markers, managed):
         target_user_scope,
     )
 
-    config = _MERGE_HOOK_TARGETS[target.name]
-    prefix = f"{hook_scripts_parent(config.target_key, target.root_dir)}{name}/"
     paths: list[Path] = []
+    config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+    if config is None:  # a per-file hook target merges nothing to keep
+        return HookIntegrationResult(
+            files_integrated=0, files_updated=0, files_skipped=0, target_paths=paths
+        )
+    prefix = f"{hook_scripts_parent(config.target_key, target.root_dir)}{name}/"
     # The memoized prefix index answers "no scripts here" without a scan (perf).
     if prefix in _ho._hook_script_claims(managed):
         claimed = sorted({str(path) for path in managed if str(path).startswith(prefix)})
