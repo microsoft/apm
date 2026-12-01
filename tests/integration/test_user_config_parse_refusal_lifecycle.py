@@ -670,10 +670,16 @@ def test_intellij_bom_config_merges_and_keeps_bom_and_user_server(
         install, scenario_id="intellij-bom-malformed", cwd=project, env=environment
     )
 
-    text = _text(refused)
+    text, compact = _text(refused), _compact(refused)
     assert refused.returncode == 1, text
-    # Named exactly once, on a [x] or [!] line.
-    assert len(re.findall(r"\[[x!]\] [^\[]*?is malformed JSON", text)) == 1, text
+    # The shipped JetBrains refusal (wording unchanged since v0.39.2), named exactly
+    # once on its runtime line, then the [x] install failure for that runtime.
     assert text.count("is malformed JSON") == 1, text
+    refusal = (
+        "Error installing package managed-server for intellij: JetBrains Copilot MCP "
+        f"config at '{canonical}' is malformed JSON ("
+    )
+    assert "".join(refusal.split()) in compact, text
+    assert "[x]Failedtoinstallmanaged-serverforJetBrainsCopilot" in compact, text
     # Full state: config bytes, manifest and lockfile unchanged on the refusal.
     assert {path: path.read_bytes() for path in state} == before
