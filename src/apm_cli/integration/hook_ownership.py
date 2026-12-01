@@ -226,12 +226,13 @@ def sidecar_records_nothing(sidecar_path: Path) -> bool:
 
 
 def refused_uninstall_hook_configs(
-    project_root: Path, targets: Any, markers: set[str], unparseable: list[str] | None = None
+    project_root: Path, targets: Any, unparseable: list[str] | None = None
 ) -> list[str]:
-    """Merged hook configs whose cleanup of *markers*' entries would be refused (#5593).
+    """Merged hook configs uninstall's hook sync would refuse to read (#5593, #5602 review).
 
-    Only a config whose sidecar records one of *markers* (a package being removed)
-    or cannot be read is judged; read-only, so a dry run refuses the same way.
+    The sync reads every config whose sidecar records an owner (a survivor's too)
+    or cannot be read; one recording nothing it skips. Read-only, so a dry run
+    refuses the same way.
     Each refusal is named lexically: ``~/`` only below HOME at user scope,
     an external root's absolute path otherwise. A config that is not valid JSON
     adds the parse owner's message to *unparseable* instead (#5609), and one that
@@ -248,7 +249,7 @@ def refused_uninstall_hook_configs(
             owners = set(_sidecar_owners(sidecar)[1])
         except (OSError, ValueError):
             owners = None
-        if owners is not None and not owners & markers:
+        if owners is not None and not owners:
             continue
         try:
             read_cleanup_hook_configs(json_path, sidecar, root, user_scope=user_scope)

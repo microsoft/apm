@@ -159,7 +159,11 @@ def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger, deci
     refuse would leave a partial prune; the refusal comes first instead. A
     prune that rewrites no hook config never refuses (*decision*, R132r).
     """
-    from ..integration.hook_ownership import refused_hook_config_links
+    from ..integration.hook_ownership import (
+        _merged_hook_configs,
+        refused_hook_config_links,
+        sidecar_records_nothing,
+    )
     from ..integration.hook_shared_scope import refuse_unreadable_shared_lockfile
     from ..integration.targets import resolve_targets
     from ..utils.path_security import PathTraversalError
@@ -180,6 +184,13 @@ def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger, deci
         return True
     except Exception:
         return False  # the reconciliation below reports an unresolvable target
+    # Only configs the hook cleanup would change: one whose apm-hooks.json records
+    # nothing it never reads, so a link the user made there is no reason to stop.
+    targets = [
+        target
+        for target, _config, sidecar, _root in _merged_hook_configs(project_root, targets)
+        if not sidecar_records_nothing(sidecar)
+    ]
     refused = refused_hook_config_links(project_root, targets)
     for shown in refused:
         logger.warning(f"Refusing to rewrite a linked hook config: {shown}")
