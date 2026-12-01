@@ -43,7 +43,6 @@ from apm_cli.integration.hook_bundle import (
     hook_cleanup_root,
     iter_deployable_hook_bundle_files,
 )
-from apm_cli.integration.hook_candidate_scope import rebuilt_sidecar
 from apm_cli.integration.hook_command_paths import (
     SCRIPTS_SUBDIR_HOOK_TARGETS,
     hook_scripts_parent,
@@ -58,6 +57,7 @@ from apm_cli.integration.hook_command_paths import (
 from apm_cli.integration.hook_command_warnings import warn_unresolved_plugin_root
 from apm_cli.integration.hook_cursor_preflight import preflight_cursor_hooks
 from apm_cli.integration.hook_file_routing import hook_package_label
+from apm_cli.integration.hook_merge_keeps import merge_edited_keeps, name_merge_kept_entries
 from apm_cli.integration.hook_native_formats import (
     _legacy_hook_entries,
     _to_antigravity_hook_entries,
@@ -89,6 +89,9 @@ from apm_cli.integration.hook_ownership import (
     sidecar_records_nothing,
     target_user_scope,
     write_hook_sidecar,
+)
+from apm_cli.integration.hook_ownership import (
+    extract_apm_source_sidecar as _extract_apm_source_sidecar,
 )
 from apm_cli.integration.hook_ownership import (
     reinject_apm_source_from_sidecar as _reinject_apm_source_from_sidecar,
@@ -319,7 +322,7 @@ def _emit_hook_event_diagnostics(
             f"Target expects {expected_casing} (e.g. {example}). "
             f"Rename events to match the {expected_casing} convention, then reinstall."
         )
-        _log.warning(
+        _log.debug(  # named above by _rich_warning (#5642)
             "target %s: hook event casing mismatch (no mapping): %s",
             target_key,
             ", ".join(safe_mismatched),
@@ -1303,6 +1306,7 @@ class HookIntegrator(BaseIntegrator):
 
         # Safe legacy leaf aliases retire with the canonical marker (#3665).
         owned_markers = frozenset({source_marker, *legacy_source_markers})
+        edits = merge_edited_keeps(json_config[container], sidecar_data, owned_markers)
         if config.target_key == "cursor":
             drop_source_entries(json_config[container], owned_markers, keep=keeps)
 
@@ -1486,7 +1490,7 @@ class HookIntegrator(BaseIntegrator):
                     f"Hook file {rel_hook} contributed no entries to "
                     f"{config.target_key} settings; skipped."
                 )
-                _log.warning(
+                _log.debug(  # named above by _rich_warning (#5642)
                     "Hook file %s contributed no entries to %s settings "
                     "(all events empty or non-list); skipping.",
                     hook_file,
@@ -1512,20 +1516,17 @@ class HookIntegrator(BaseIntegrator):
             scripts_adopted += copy_result.files_adopted
 
         drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)
+        name_merge_kept_entries(  # adopt an exact twin, name the rest once (#5642)
+            json_config[container], source_marker, owned_markers, package_name, config,
+            target, project_root, managed_files, target_paths, user_scope, diagnostics,
+        )  # fmt: skip
         canonical_hook_order(json_config[container])
         # Shared configs are cleaned by ownership, never file-level deletion.
         write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)
 
-        if config.schema_strict:
-            # Other owners' retained records survive the rebuild (R179).
-            sidecar_out = rebuilt_sidecar(json_config[container], sidecar_data, owned_markers)
-
-            # Write sidecar
-            sidecar_path = target_dir / _APM_HOOKS_SIDECAR
-            if sidecar_out:
-                write_hook_sidecar(sidecar_path, sidecar_out, project_root, user_scope)
-            elif sidecar_path.exists():
-                remove_hook_sidecar(sidecar_path)
+        if config.schema_strict:  # An edited entry keeps its claim (R134).
+            edits.write_sidecar(json_config[container], sidecar_path, project_root, user_scope)
+        edits.warn(diagnostics, self, package_info, project_root, target, json_path)
 
         # Display only finalized, schema-clean native entries.
         for _label, _path, _hook_file, _file_event_entries in pending_display:
@@ -2030,7 +2031,7 @@ class HookIntegrator(BaseIntegrator):
             # Local-bundle hooks are not dependency-owned; keep them (#3700).
             # Another scope's entries in a shared config stay, with the file (#5595).
             modified = drop_dependency_owned_entries(data[container], shared.keeps)
-            kept = rebuilt_sidecar(data[container], {}, ()) if had_sidecar else {}
+            kept = _extract_apm_source_sidecar(data[container]) if had_sidecar else {}
             if not data[container]:
                 del data[container]
 

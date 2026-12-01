@@ -200,7 +200,9 @@ them (for example a skill only it chose from a shared bundle). If a file it
 would delete was edited or has no evidence, uninstall exits 1 before changing
 anything: `apm.yml`,
 `apm.lock.yaml`, `apm_modules/` and every file stay as they were. It names each
-file and why, then offers two remedies:
+file and why, then offers two remedies. Housekeeping keeps never change the
+exit code: an item kept for another reason is named once in a `[!]` line with a
+next step.
 
 - Move aside any listed file that holds your edits, then run `apm install` to
   re-establish deployment evidence (once, with access to the package source),

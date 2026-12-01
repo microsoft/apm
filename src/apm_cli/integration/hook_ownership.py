@@ -419,16 +419,14 @@ def reinject_apm_source_from_sidecar(hooks: dict, sidecar_data: dict) -> None:
         if not isinstance(sidecar_entries, list) or not isinstance(hooks.get(event_name), list):
             # A missing or malformed event on disk holds no entry to mark (#5137).
             continue
-        pool: dict[str, deque[str]] = {}
+        pool: dict[str, deque[str]] = {}  # identical records prove ONE entry, any owner (R163)
         for sidecar_entry in sidecar_entries:
             if isinstance(sidecar_entry, dict) and "_apm_source" in sidecar_entry:
-                comparable = {
-                    key: value
-                    for key, value in sorted(sidecar_entry.items())
-                    if key != "_apm_source"
-                }
+                comparable = {k: v for k, v in sidecar_entry.items() if k != "_apm_source"}
                 content_key = json.dumps(comparable, sort_keys=True)
-                pool.setdefault(content_key, deque()).append(sidecar_entry["_apm_source"])
+                sources = pool.setdefault(content_key, deque())
+                if not sources:  # a second record, even another package's, proves nothing
+                    sources.append(sidecar_entry["_apm_source"])
 
         for disk_entry in hooks[event_name]:
             if not isinstance(disk_entry, dict) or "_apm_source" in disk_entry:
@@ -491,10 +489,10 @@ def read_merge_sidecar(path: Path) -> dict:
         with open_regular_file(path, follow_links=True) as handle:
             data = json.loads(handle.read().decode("utf-8"))
     except (ValueError, OSError) as exc:
-        _log.warning("Failed to read sidecar %s: %s; treating as empty.", path, exc)
+        _log.debug("Failed to read sidecar %s: %s; treating as empty.", path, exc)
         return {}
     if not isinstance(data, dict):
-        _log.warning("Sidecar file %s contains non-dict JSON; treating as empty.", path)
+        _log.debug("Sidecar file %s contains non-dict JSON; treating as empty.", path)
         return {}
     return data
 
@@ -640,7 +638,9 @@ def canonicalize_hook_sidecar(sidecar_bytes: bytes) -> bytes:
     )
     if not isinstance(sidecar, dict):
         raise ValueError("ownership sidecar must be a JSON object")
-    sidecar = _without_local_bundle_entries(sidecar)
+    from apm_cli.integration.hook_merge_keeps import unique_records  # one proof (R163)
+
+    sidecar = {e: unique_records(v) for e, v in _without_local_bundle_entries(sidecar).items()}
     return json.dumps(sidecar, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
@@ -1477,6 +1477,7 @@ def retire_unshipped_hooks(
     """
     from apm_cli.core.remediation import kept_note
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS, HookIntegrationResult
+    from apm_cli.integration.hook_merge_keeps import kept_script_claims
 
     empty = HookIntegrationResult(
         files_integrated=0, files_updated=0, files_skipped=0, target_paths=[]
@@ -1506,13 +1507,12 @@ def retire_unshipped_hooks(
     markers = {name, integrator._get_hook_source_marker(package_info, project_root, name)}
     shown = f"{target.root_dir}/{config.config_filename}"
     if not sum(owners[marker] for marker in markers):
-        # No record of this package (missing, unreadable, or recreated by a
-        # sibling): the one S4 path names what still runs its scripts.
+        # No record of this package: name what still runs its scripts (S4, R133).
         if diagnostics is not None:
             paths = (json_path, root, config, target)
             for line in _unrecorded_lines(paths, sidecar, name, markers, managed_files, unreadable):
                 diagnostics.warn(line, package=name)
-        return empty
+        return kept_script_claims(project_root, target, name, markers, managed_files)
     if project and json_path.is_symlink():
         # Merge refuses this link at project scope; cleanup fails the same way.
         raise linked_config_refusal(root, json_path)
@@ -1525,7 +1525,7 @@ def retire_unshipped_hooks(
     if not stats["failed_paths"]:
         restore_records(json_path.parent / "apm-hooks.json", retained)
     if diagnostics is None:
-        return empty
+        return kept_script_claims(project_root, target, name, markers, managed_files)
     if stats["failed_paths"]:
         diagnostics.warn(
             kept_note(
@@ -1539,7 +1539,7 @@ def retire_unshipped_hooks(
     elif edited:
         for line in _edited_notice(edited, name, shown):
             diagnostics.warn(line, package=name)
-    return empty
+    return kept_script_claims(project_root, target, name, markers, managed_files)  # R94d
 
 
 def unproven_hook_files(project_root: Path, lockfile: Any, keys: Any, targets: Any, kept=()):
@@ -1645,13 +1645,13 @@ def _unrecorded_lines(
         return []
     user_scope = target_user_scope(target)
     view = _owned_view(json_path, root, config, sidecar, user_scope)
+    kept = []
     if by_script:
         parent = hook_scripts_parent(config.target_key, target.root_dir)
-        kept = kept_unproven_entries(
-            view, {}, markers, _script_prefixes(config.target_key, parent, name)
-        )
-    else:
-        kept = [
+        prefixes = _script_prefixes(config.target_key, parent, name)
+        kept = kept_unproven_entries(view, {}, markers, prefixes)
+    if not kept and (unreadable or (file_evidence and _apm_wrote_unrecorded(json_path))):
+        kept = [  # R133 file-level evidence holds even when no entry runs the script
             (event, entry)
             for event, entries in view.items()
             if isinstance(entries, list)
@@ -1664,12 +1664,13 @@ def _unrecorded_lines(
     from apm_cli.core.invocation_memo import invocation_memo
 
     named = invocation_memo("hook-unrecorded-files")
-    if named is not None:
-        if shown in named:
-            return []  # One file-level line per config per command (R133).
-        named[shown] = True
+    if named is not None and shown in named:
+        return []  # One file-level line per config per command (R133).
     state = _record_state(json_path, sidecar, unreadable)
-    return _unrecorded_notice(kept, shown, target.root_dir, state)
+    lines = _unrecorded_notice(kept, shown, target.root_dir, state)
+    if named is not None:
+        named[shown] = (lines, kept)  # a later merge restates it to the end state (R151)
+    return lines
 
 
 def edited_entries_left_by_removal(
