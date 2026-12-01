@@ -45,7 +45,7 @@ jobs:
           python3 .github/ql/caller_counter.py
           mkdir -p /tmp/qlcallers
           uv run --frozen --no-sync --extra dev python -m pytest -p no:cacheprovider -q -n 0 \
-            tests/integration/test_perf_count_budgets.py -k "within_its_count_budget" > pytest.log 2>&1
+            tests/integration/test_perf_count_budgets.py -k "install-g-50-skills and not linked" > pytest.log 2>&1
           cp .github/ql/test_ql_uninstall_probe.py tests/integration/
           uv run --frozen --no-sync --extra dev python -m pytest -p no:cacheprovider -q -n 0 \
             tests/integration/test_ql_uninstall_probe.py >> pytest.log 2>&1

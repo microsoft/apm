@@ -17,6 +17,14 @@ new = """            def wrapper(*a, **k):
                     f = f.f_back
                     depth += 1
                 _bump(_callers, key + " " + where)
+                if where.startswith("utils/path_security.py:_walk_foreign_link") or where.startswith("core/scope.py:is_user_scope_root") or where.startswith("integration/cleanup.py:_stale_content_outcome"):
+                    chain = []
+                    g = sys._getframe(1)
+                    while g is not None and len(chain) < 9:
+                        if "apm_cli" in g.f_code.co_filename:
+                            chain.append(g.f_code.co_filename.split("apm_cli/", 1)[-1] + ":" + g.f_code.co_name + ":" + str(g.f_lineno))
+                        g = g.f_back
+                    _bump(_callers, "CHAIN " + key + " " + " < ".join(chain))
                 return real(*a, **k)"""
 assert old in s, "counter wrapper shape changed"
 s = s.replace(old, new)
