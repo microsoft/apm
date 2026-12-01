@@ -74,4 +74,6 @@ def test_TO_transient_403_open_counts(tmp_path, tls_pair, form, variant, rest):
     assert not res.remote_null_rows(), "null lock row"
     assert authed == 0, f"Authorization sent on the transient-403 path: {authed}"
     if variant == "direct" and form == "package" and res.rc == 0:
-        assert info_refs_get <= 3, f"{info_refs_get} info/refs GETs per (origin, path) > 3: {probe_seq} {seq}"
+        # R160h: <= 4 anonymous: 1 failed listing (403), 1 probe (200), 1 clone info/refs, 1 reachability-fetch info/refs.
+        assert info_refs_get <= 4, f"{info_refs_get} info/refs GETs per (origin, path) > 4: {probe_seq} {seq}"
+        assert len(probe_seq) <= 1, f"more than one probe: {probe_seq}"

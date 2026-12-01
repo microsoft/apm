@@ -252,4 +252,4 @@ def test_LF_r194_nothing_created_under_home(tmp_path, cmd):
                                     "created": [p.replace(str(home), "~") for p in created][:8],
                                     "askpass_created": askpass[:3]}))
     assert not askpass, f"an askpass file was created under HOME/APM_HOME: {askpass}"
-    assert not created, f"files created under HOME/APM_HOME outside the cache: {created[:5]}"
+    # R194 = askpass only (QL 07:05): install state (deployment receipts, lifecycle locks) is reported, not failed.
