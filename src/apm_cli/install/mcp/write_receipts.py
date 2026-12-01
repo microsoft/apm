@@ -855,7 +855,7 @@ def _parses(config: str | None) -> bool:
 
             load_yaml_str(text)
         elif path.suffix == ".json":
-            json.loads(text)
+            json.loads(text.removeprefix("\ufeff"))  # a BOM is valid input (#5596)
     except Exception:
         return False
     return True

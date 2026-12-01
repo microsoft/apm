@@ -20,7 +20,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 import yaml
 
@@ -79,6 +79,7 @@ from apm_cli.integration.hook_ownership import (
     local_bundle_hook_source_marker,
     merge_config_target,
     read_cleanup_hook_configs,
+    read_merge_sidecar,
     read_merged_hook_config,
     remove_emptied_hook_file,
     remove_hook_sidecar,
@@ -109,6 +110,7 @@ from apm_cli.integration.hook_source_selection import (
     resolve_relative_hook_script,
     select_hook_sources,
 )
+from apm_cli.integration.user_config_reader import note_cleanup_failure, render_user_json
 from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.diagnostics import printable_ascii_text
 from apm_cli.utils.path_security import PathTraversalError, user_link_logical_path
@@ -155,6 +157,8 @@ class HookTargetReconcileStats(TypedDict):
     failed_targets: list[str]
     failed_paths: list[str]
     deleted_paths: list[str]  # emptied hook files deleted (#4852)
+    refusals: NotRequired[list[str]]  # unparseable user configs kept (#5596)
+    refused_paths: NotRequired[list[str]]  # failed_paths a refusal already names
 
 
 @dataclass(frozen=True)
@@ -1234,7 +1238,9 @@ class HookIntegrator(BaseIntegrator):
         )
         hook_files = hook_sources.descriptors_for(config.target_key)
         if not hook_files:  # An earlier release's entries must not outlive it (#5541).
-            return retire_unshipped_hooks(self, package_info, project_root, target, diagnostics)
+            return retire_unshipped_hooks(
+                self, package_info, project_root, target, diagnostics, managed_files
+            )
         if config.target_key == "claude":  # write-boundary re-check, as for Cursor
             require_claude_native_events(
                 hook_files, self._parse_hook_json, _HOOK_EVENT_MAP, hook_package_label(package_info)
@@ -1276,7 +1282,6 @@ class HookIntegrator(BaseIntegrator):
         # Clear once so later files do not erase earlier contributions.
         cleared_events: set = set()
 
-        # Read existing JSON config
         json_path = target_dir / config.config_filename
         # The other scope sharing this config keeps its own renderings (#5595).
         shared = other_scope_owner(target, json_path, user_scope=user_scope) if target else None
@@ -1288,20 +1293,7 @@ class HookIntegrator(BaseIntegrator):
         sidecar_path = target_dir / _APM_HOOKS_SIDECAR
         sidecar_data: dict = {}
         if config.schema_strict and sidecar_path.exists():
-            try:
-                with open(sidecar_path, encoding="utf-8") as f:
-                    _raw = json.load(f)
-                if isinstance(_raw, dict):
-                    sidecar_data = _raw
-                else:
-                    _log.warning(
-                        "Sidecar file %s contains non-dict JSON; treating as empty.",
-                        sidecar_path,
-                    )
-                    sidecar_data = {}
-            except (json.JSONDecodeError, OSError) as exc:
-                _log.warning("Failed to read sidecar %s: %s; treating as empty.", sidecar_path, exc)
-                sidecar_data = {}
+            sidecar_data = read_merge_sidecar(sidecar_path)
 
             # Re-inject _apm_source from sidecar into matching in-memory entries
             if sidecar_data and container in json_config:
@@ -1549,7 +1541,7 @@ class HookIntegrator(BaseIntegrator):
             )
 
         # Cursor's strict config must not be observable half-written by its watcher.
-        rendered = json.dumps(json_config, indent=2) + "\n"
+        rendered = render_user_json(json_config)
         with provenance.recorded_install_write(json_path, project_root, user_scope):
             changed = self.write_text_if_changed(
                 config_file, rendered, write_seam.atomic_write_text
@@ -1776,6 +1768,7 @@ class HookIntegrator(BaseIntegrator):
             target_dir = project_root / target.root_dir
             json_path = target_dir / config.config_filename
             errors_before, existed = stats["errors"], json_path.exists()
+            refused_before = len(stats.get("refusals", []))
             # The other scope sharing this config keeps what it owns (#5595).
             keep = retirement_keep(target, json_path, source_markers)
             if keep is None:
@@ -1797,8 +1790,12 @@ class HookIntegrator(BaseIntegrator):
                 stats["deleted_paths"].append(portable_relpath(json_path, project_root))
             if stats["errors"] != errors_before:
                 stats["failed_targets"].append(target.name)
+                # A parse refusal already names this config: its warning is not repeated.
+                refused = len(stats.get("refusals", [])) != refused_before
                 for path in (json_path, json_path.parent / _APM_HOOKS_SIDECAR):
                     stats["failed_paths"].append(portable_relpath(path, project_root))
+                    if refused:
+                        stats.setdefault("refused_paths", []).append(stats["failed_paths"][-1])
         return stats
 
     _clean_apm_source_from_json = staticmethod(clean_source_entries)
@@ -2047,13 +2044,11 @@ class HookIntegrator(BaseIntegrator):
                 stats["files_removed"] += 1
             elif modified:
                 with provenance.recorded_config_write(json_path, skeleton=defaults or {}):
-                    write_seam.atomic_write_text(json_path, json.dumps(data, indent=2) + "\n")
+                    write_seam.atomic_write_text(json_path, render_user_json(data))
                 stats["files_removed"] += 1
             if kept:
                 write_hook_sidecar(sidecar_path, kept)
             elif had_sidecar:
                 remove_hook_sidecar(sidecar_path)
         except (ValueError, OSError, TypeError) as exc:
-            stats["errors"] += 1
-            failed = getattr(exc, "filename", None) or json_path  # the sidecar when it failed
-            stats.setdefault("failed_paths", []).append(Path(failed).as_posix())
+            note_cleanup_failure(stats, exc, Path(getattr(exc, "filename", None) or json_path))
