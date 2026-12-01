@@ -117,7 +117,8 @@ class DeployJournal:
         self, store_parent: Path, *, root: Path | None = None, workspace: Path | None = None
     ) -> None:
         self.store_parent = Path(os.path.abspath(store_parent))
-        # With a deploy root each unit also goes to the store's manifest (kill replay).
+        # With a deploy root every unit is also written to the store's
+        # manifest, so the next install can replay a journal a kill abandoned.
         self.root = Path(os.path.abspath(root)) if root is not None else None
         self.contain = self.root  # rollback-only containment; a fast apply sets its project
         # The metadata workspace (lockfile directory) whose ledger vouches for it.
@@ -125,8 +126,7 @@ class DeployJournal:
         self.store: Path | None = None
         # Names this journal in the config file records' first-touch digests (#5051).
         self.token = secrets.token_hex(16)
-        self._units: list[_Unit] = []
-        self._links: list[_Unit] = []  # the symlink units, kept as recorded (O(1) per path)
+        self._units, self._links = [], []  # every unit; the symlink ones (O(1) link lookup)
         self._recorded: dict[Path, int] = {}
         self._lock = threading.Lock()
 
@@ -241,7 +241,7 @@ class DeployJournal:
             self._persist(unit, expected, size)
             self._recorded[path] = len(self._units)
             self._units.append(_links.resolved_unit(unit, self.root))
-            self._links += [self._units[-1]] if unit.kind == "symlink" else []
+            self._links += self._units[-1:] if unit.kind == "symlink" else []
 
     def _unit_of(self, path: Path) -> tuple[int, str] | None:
         """``(unit index, path below the unit)`` of the unit that journals *path*."""
