@@ -614,8 +614,9 @@ def retire_user_scope_root_local(project_root: Path, targets, dependency_claimed
 def _kept_by(owned, retire):
     """An entry stays when the other scope owns it or *retire* declines it."""
 
-    def kept(entry: object) -> bool:
-        return owned(entry) or (retire is not None and not retire(entry))
+    def kept(entry: object, event: str | None = None) -> bool:
+        # *owned* matches the full binding, so it takes the config event (#5659).
+        return owned(entry, event) or (retire is not None and not retire(entry))
 
     return kept
 
