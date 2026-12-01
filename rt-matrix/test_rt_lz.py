@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from rt5552_harness import ENV_TOKEN, Repo, Scenario
+from rt5552_harness import ENV_TOKEN, FILL_TOKEN, Repo, Scenario
 from test_rt_ga import API_V3, FILES, GIT_HOSTS, HOSTS, INSTALL
 
 HOST_KEYS = ["github", "ghe", "ghes", "gitlab", "ado", "generic"]
@@ -213,7 +213,8 @@ def _r185(tmp_path, host_key, form, *, private, rest_mode, auth_ok, git_fault_mo
                else {**dep, "git": dep["git"].replace("/rules", "/missing")})
     s.manifest([dep])
     kw = dict(tokens=True, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, env_extra={**env, **ALL_PATS},
-              server_password=ENV_TOKEN, auth_ok=auth_ok, remote_aliases={alias: repo} if alias else None,
+              server_password=FILL_TOKEN if key == "generic" else ENV_TOKEN, auth_ok=auth_ok,
+              remote_aliases={alias: repo} if alias else None,
               server_username="oauth2" if key == "gitlab" else "x-access-token")
     if api == "gitlab":
         kw.update(gitlab_hosts=("gitlab.com",), gitlab_mode=rest_mode)
@@ -248,8 +249,15 @@ def test_LZ_r185_truly_missing_404(tmp_path, host_key):
     print("EVIDENCE " + json.dumps({"cell": f"R185-missing404-{host_key}", "exit": res.rc, "resolves": len(resolves),
                                     "named": [n.strip()[:200] for n in named][:3]}))
     assert res.rc != 0, "a missing repository installed"
-    assert len(resolves) == 1, f"expected exactly 1 credential before naming a missing repository, got {len(resolves)}"
     assert any("missing" in n for n in named), "no [x] line naming the missing dependency"
+    if host_key == "github":  # R185f(b): 0 resolutions accepted; the wording must name not-found/no-access + a remedy
+        assert len(resolves) <= 1, f"over-send on a missing github.com repository: {len(resolves)}"
+        text = " ".join(named).lower()
+        assert ("not found" in text or "no access" in text or "does not exist" in text) and \
+            any(r in text for r in ("check", "verify", "token", "grant", "apm_github")), \
+            f"R185f(b): the [x] must say not found / no access, with a remedy: {named[:2]}"
+    else:
+        assert len(resolves) == 1, f"expected exactly 1 credential before naming a missing repository, got {len(resolves)}"
 
 
 CHALLENGE_ONLY = {  # name: (rest mode, git fault, expected resolutions)
@@ -352,9 +360,12 @@ def test_LZ_r185d_hostless_ghes_validation(tmp_path, mode):
                                     "callers": sorted({e.get("callers", "") for e in resolves})[:4],
                                     "rest": [(e["host"], e["status"], bool(e["auth"])) for e in res.http][:6]}))
     assert not res.leaked()
-    pinned, scoped, _ = scope_verdict("ghes", "anon", resolves, False)
-    in_scope = len(scoped)
-    assert in_scope == expected, f"R185d {mode}: expected {expected} in-scope resolutions, got {in_scope}: " \
-        f"{sorted({e.get('callers', '') for e in scoped})[:3]}"
+    # R185e: GHES shorthand parses with host=default_host() and validates auth-first (_validate_ado_git_package):
+    # exactly 1 resolution per (host, org), up front, in every mode.
+    per_org = {}
+    for e in resolves:
+        per_org[(e.get("host"), e.get("org"))] = per_org.get((e.get("host"), e.get("org")), 0) + 1
+    assert len(resolves) == 1 and all(n == 1 for n in per_org.values()), \
+        f"R185e {mode}: expected exactly 1 up-front resolution, got {len(resolves)}: {per_org}"
     if mode in ("ok200", "challenge401", "masked404"):
         assert res.rc == 0, "under-send: the host-less GHES package failed to install\n" + res.out[-600:]
