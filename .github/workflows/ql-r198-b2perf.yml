@@ -19,6 +19,8 @@ jobs:
             sha: 7c7f799310c4
           - side: b2-5600
             sha: 34227132400a
+          - side: fix-5705
+            sha: a50ef396dd6c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
