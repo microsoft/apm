@@ -1,0 +1,143 @@
+"""ALIAS-WIDENING audit (regent, QL 10:1x): one dependency, two marker forms (canonical + legacy leaf) for identical
+content, plus a user's byte-identical twin. Install / drop-hooks / uninstall / prune must keep the twin byte-identical,
+retire exactly one entry, rc 0. Hermetic: local git origins (org/pkg) or a local-path package."""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+REPO = Path(os.environ["RT_REPO"]).resolve()
+sys.path.insert(0, str(REPO))
+from tests.integration._marketplace_pack_kit import MarketplacePackWorld, remote_url, write  # noqa: E402
+
+APM = REPO / ".venv" / "bin" / "apm"
+GUARD = "#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n"
+HOOKS = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+    {"type": "command", "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/guard.py"}]}]}}
+
+
+def _pkg(tree: Path, version: str, hooks: bool):
+    if tree.exists():
+        for child in tree.iterdir():
+            if child.name != ".git":
+                shutil.rmtree(child) if child.is_dir() else child.unlink()
+    write(tree / "apm.yml", f"name: pkg\nversion: {version}\ndescription: d\n")
+    write(tree / ".apm" / "skills" / "s1" / "SKILL.md", "---\nname: s1\ndescription: s\n---\nbody\n")
+    if hooks:
+        write(tree / "hooks" / "hooks-claude.json", json.dumps(HOOKS, indent=2))
+        write(tree / "hooks" / "scripts" / "guard.py", GUARD)
+
+
+def _guard_entries(settings: Path):
+    doc = json.loads(settings.read_text(encoding="utf-8"))
+    return [e for e in doc.get("hooks", {}).get("PreToolUse", []) if "guard.py" in json.dumps(e)]
+
+
+def _setup(tmp_path, kind):
+    world = MarketplacePackWorld.create(tmp_path, APM)
+    for ci in ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILDKITE", "GITLAB_CI"):
+        world.env.pop(ci, None)
+    tree = world.isolated.package_root / "pkg"
+    _pkg(tree, "1.0.0", hooks=True)
+    project = world.consumer("p", targets=("claude",))
+    if kind == "remote":
+        repository, _ = world.publish("pkg", tree)
+        dep = {"git": remote_url("pkg").removesuffix(".git")}
+    else:
+        repository = None
+        dep = os.path.relpath(tree, project)
+    doc = yaml.safe_load((project / "apm.yml").read_text())
+    doc["dependencies"] = {"apm": [dep]}
+    (project / "apm.yml").write_text(yaml.safe_dump(doc, sort_keys=False))
+    first = world.apm(project, "install", "--no-policy", expect=None)
+    return world, tree, repository, project, dep, first
+
+
+def _forge(project: Path, form: str):
+    """Sidecar: add the alias record(s); settings: append the user's byte-identical twin."""
+    sidecar_p = project / ".claude" / "apm-hooks.json"
+    settings = project / ".claude" / "settings.json"
+    sidecar = json.loads(sidecar_p.read_text())
+    recs = sidecar["PreToolUse"]
+    canon = recs[0]["_apm_source"]
+    leaf = canon.rstrip("/").rsplit("/", 1)[-1]
+    if form in ("canon_plus_leaf", "leaf_plus_canon"):
+        alias = copy.deepcopy(recs[0])
+        alias["_apm_source"] = leaf
+        recs[:] = [recs[0], alias] if form == "canon_plus_leaf" else [alias, recs[0]]
+    elif form == "leaf_only":
+        recs[0]["_apm_source"] = leaf
+    sidecar_p.write_text(json.dumps(sidecar, indent=2))
+    doc = json.loads(settings.read_text())
+    twin = copy.deepcopy(_guard_entries(settings)[0])
+    doc["hooks"]["PreToolUse"].append(twin)
+    settings.write_text(json.dumps(doc, indent=2))
+    return canon, leaf, json.dumps(twin, sort_keys=True), sidecar
+
+
+@pytest.mark.parametrize("op", ["reinstall", "drop_hooks", "uninstall", "prune", "drop_then_install", "drop_then_uninstall", "drop_then_prune"])
+@pytest.mark.parametrize("form", ["canon_plus_leaf", "leaf_plus_canon", "leaf_only", "canon_only_control"])
+@pytest.mark.parametrize("kind", ["remote", "local"])
+def test_AL_alias_markers_never_adopt_user_twin(tmp_path, kind, form, op):
+    world, tree, repository, project, dep, first = _setup(tmp_path, kind)
+    assert first.returncode == 0, first.stdout + first.stderr
+    settings = project / ".claude" / "settings.json"
+    canon, leaf, twin_key, sidecar0 = _forge(project, form)
+    before = _guard_entries(settings)
+    if op == "reinstall":
+        res = world.apm(project, "install", "--no-policy", expect=None)
+        expected = 2
+    elif op.startswith("drop"):
+        if kind == "remote":
+            _pkg(repository.worktree, "1.1.0", hooks=False)
+            world.repos.commit(repository, message="drop hooks")
+            res = world.apm(project, "update", "--yes", expect=None)
+        else:
+            _pkg(tree, "1.1.0", hooks=False)
+            res = world.apm(project, "install", "--no-policy", expect=None)
+        expected = 1
+        if op != "drop_hooks":
+            assert res.returncode == 0, res.stdout + res.stderr
+            if op == "drop_then_install":
+                res = world.apm(project, "install", "--no-policy", expect=None)
+            elif op == "drop_then_uninstall":
+                res = world.apm(project, "uninstall", dep["git"] if isinstance(dep, dict) else dep, expect=None)
+            else:
+                doc = yaml.safe_load((project / "apm.yml").read_text())
+                doc["dependencies"] = {"apm": []}
+                (project / "apm.yml").write_text(yaml.safe_dump(doc, sort_keys=False))
+                res = world.apm(project, "prune", expect=None)
+    elif op == "uninstall":
+        spec = dep["git"] if isinstance(dep, dict) else dep
+        res = world.apm(project, "uninstall", spec, expect=None)
+        expected = 1
+    else:
+        doc = yaml.safe_load((project / "apm.yml").read_text())
+        doc["dependencies"] = {"apm": []}
+        (project / "apm.yml").write_text(yaml.safe_dump(doc, sort_keys=False))
+        res = world.apm(project, "prune", expect=None)
+        expected = 1
+    after = _guard_entries(settings) if settings.exists() else []
+    twin_alive = sum(1 for e in after if json.dumps(e, sort_keys=True) == twin_key)
+    sidecar_p = project / ".claude" / "apm-hooks.json"
+    side_after = json.loads(sidecar_p.read_text()).get("PreToolUse", []) if sidecar_p.exists() else []
+    text = res.stdout + res.stderr
+    print("EVIDENCE " + json.dumps({
+        "cell": f"AL-{kind}-{form}-{op}", "exit": res.returncode, "canon": canon, "leaf": leaf,
+        "entries_before": len(before), "entries_after": len(after), "expected_after": expected,
+        "twin_alive": twin_alive, "sidecar_markers_after": [r.get("_apm_source") for r in side_after],
+        "lines": [ln.strip()[:200] for ln in text.splitlines() if ln.lstrip().startswith(("[x]", "[!]"))][:3]}))
+    assert "Traceback" not in text, text[-800:]
+    assert res.returncode == 0, text[-800:]
+    assert twin_alive >= 1, f"USER TWIN DELETED ({kind}/{form}/{op}): entries {len(before)} -> {len(after)}"
+    assert len(after) == expected, f"expected {expected} guard entries after {op}, got {len(after)}"
+    if op.startswith("drop") or op in ("uninstall", "prune"):
+        assert not side_after, f"stale ownership record(s) left after the hooks were retired: {[r.get('_apm_source') for r in side_after]}"
