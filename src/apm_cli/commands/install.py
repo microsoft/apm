@@ -1292,6 +1292,12 @@ def install(  # noqa: PLR0913
                         )
                     ),
                 )
+                from ..install.local_bundle_hooks import recheck_scope_bundle_hooks
+
+                # An explicit bundle install skips the pipeline's trust re-check (#5667).
+                recheck_scope_bundle_hooks(
+                    user_scope=global_, no_policy=no_policy, logger=logger, dry_run=dry_run
+                )
                 lockfile_writer(LockfileWriter.INSTALL_BUNDLE)(journaled_local_bundle(_install_lb))(
                     bundle_info=_bundle_info,
                     bundle_arg=packages[0],

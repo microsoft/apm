@@ -459,6 +459,31 @@ def _retire_bundle_hooks(
     return False
 
 
+def recheck_scope_bundle_hooks(*, user_scope: bool, no_policy: bool, logger: Any, dry_run: bool):
+    """Re-check the scope's deployed bundle hooks before an explicit bundle install (#5667).
+
+    An explicit ``apm install <bundle>`` skips the install pipeline that runs
+    this re-check, so an edited hook config whose approval was withdrawn would
+    otherwise stay active through a hookless reinstall. The one re-check owner
+    retires (or moves aside) whatever current trust no longer admits.
+    """
+    from ..core.scope import InstallScope, get_deploy_root, scope_manifest_path
+    from ..models.apm_package import APMPackage
+    from .local_bundle_hook_trust import reconcile_scope_bundle_hooks
+
+    scope = InstallScope.USER if user_scope else InstallScope.PROJECT
+    manifest = scope_manifest_path(get_deploy_root(scope), user_scope=user_scope)
+    if not manifest.is_file():
+        return  # no scope manifest: nothing was installed at this scope yet
+    reconcile_scope_bundle_hooks(
+        scope,
+        APMPackage.from_apm_yml(manifest),
+        no_policy=no_policy,
+        logger=logger,
+        dry_run=dry_run,
+    )
+
+
 def _prior_bundle_claims(project_root: Path, *, user_scope: bool = False) -> set[str]:
     """Return unedited bundle claims, project-relative, that a reinstall may overwrite.
 

@@ -305,3 +305,47 @@ def test_move_aside_refuses_a_linked_apm_directory(tmp_path: Path, apm_binary_pa
     assert config.read_bytes() == shipped, "the config moved or changed"
     assert list(outside.iterdir()) == [], "a file was written through the link"
     assert rel in _claims(world, consumer), "the unmoved config lost its claim"
+
+
+def test_hookless_reinstall_after_withdrawn_approval_moves_an_edited_config_aside(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Gate monotonicity (#5667, R168): withdrawing the approval and then explicitly
+    installing a hookless version leaves nothing of the bundle's hooks active; an
+    edited config is moved aside, never kept running."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    consumer, producer, _bundle, _key = _installed(world, tmp_path, "withdrawn")
+    config = _config(consumer)
+    rel = _rel(consumer, config)
+    assert _scripts(consumer), "the bundle's script did not deploy"
+    config.write_bytes(config.read_bytes() + _EDIT.encode())
+    edited = config.read_bytes()
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["executables"] = {}  # withdraw the approval, no command in between
+    dump_yaml(manifest, consumer / "apm.yml")
+
+    shutil.rmtree(producer / ".apm" / "hooks")
+    hookless, _ = _pack(world, producer, tmp_path, "1.0.1")
+    result = world.apm(consumer, "install", str(hookless))
+
+    text = _squeezed(result)
+    assert result.returncode == 0, text
+    # Nothing of the withdrawn bundle can run: no active config, no script.
+    hooks_dir = consumer / ".github" / "hooks"
+    active = sorted(hooks_dir.glob("*.json")) if hooks_dir.is_dir() else []
+    assert active == [], f"a hook config of a withdrawn approval stayed active: {active}"
+    assert _scripts(consumer) == [], "the withdrawn bundle's script stayed"
+    (aside,) = _asides(consumer)
+    assert aside.read_bytes() == edited, "the moved-aside bytes differ"
+    if sys.platform != "win32":
+        assert aside.stat().st_mode & 0o111 == 0, "the moved-aside copy is executable"
+    assert _named(text, f"Moved hook config {rel} ") == 1, text
+    assert f"Delete {_rel(consumer, aside)} once you have reviewed it" in text, text
+    assert "Kept hook config" not in text, text
+    assert rel not in _claims(world, consumer)
+    # I2: a rerun moves nothing more and names nothing.
+    before = tree_bytes(consumer)
+    again = world.apm(consumer, "install", str(hookless))
+    assert again.returncode == 0, output(again)
+    assert tree_bytes(consumer) == before
+    assert "Moved hook config" not in _squeezed(again)
