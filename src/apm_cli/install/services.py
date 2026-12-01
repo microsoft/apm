@@ -1120,10 +1120,9 @@ def integrate_local_bundle(
                     skipped += 1
                     if _staged:  # an edited, unrestaged file stays drift (#3718)
                         staged_fallback_hashes[record] = f"sha256:{desired_hash}"
-                    msg = (
-                        f"Skipped {record}: file exists with different "
-                        "content. Re-run with --force to overwrite."
-                    )
+                    from .local_bundle_paths import skipped_bundle_file_message
+
+                    msg = skipped_bundle_file_message(record, project_root, scope)
                     if diagnostics is not None:
                         diagnostics.warn(msg)
                     elif logger is not None:

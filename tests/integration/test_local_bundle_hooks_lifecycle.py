@@ -2280,8 +2280,9 @@ def test_bundle_reinstall_keeps_an_edited_file_whose_hash_is_absent(
 ) -> None:
     """R140 (i) data safety: an absent hash never licenses overwriting the user's edit.
 
-    The claim is unprovable, so the edited bytes are kept, the install exits 0
-    and the claim stays recorded. (#5604 pins the single Kept line.)
+    The claim is unprovable, so the edited bytes are kept, the install exits 0,
+    ONE Kept line names it with a non-destructive remedy first, and the claim
+    stays recorded; a rerun keeps and names it again.
     """
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     _producer, bundle, key = _packed_bundle(world, tmp_path)
@@ -2292,12 +2293,18 @@ def test_bundle_reinstall_keeps_an_edited_file_whose_hash_is_absent(
     skill.write_bytes(edited)
     _set_bundle_hash(consumer, _SKILL, None)
 
-    result = world.apm(consumer, "install", str(bundle))
+    for _run in range(2):  # the I2 rerun names the kept file again (R134)
+        result = world.apm(consumer, "install", str(bundle))
 
-    text = output(result)
-    assert "canonical sha256" not in text, text
-    assert skill.read_bytes() == edited, "the user's edit was overwritten"
-    assert _SKILL in world.lock(consumer)["local_deployed_files"]
+        text = output(result)
+        assert result.returncode == 0, text
+        assert "canonical sha256" not in text, text
+        kept = [line for line in text.splitlines() if f"[!] Kept {_SKILL}" in line]
+        assert len(kept) == 1, text
+        assert "Move it aside and reinstall the bundle" in kept[0], kept
+        assert "or rerun with --force" in kept[0], kept
+        assert skill.read_bytes() == edited, "the user's edit was overwritten"
+        assert _SKILL in world.lock(consumer)["local_deployed_files"]
 
 
 def test_bundle_uninstall_names_a_malformed_bundle_hash_once(
@@ -2349,18 +2356,44 @@ def test_bundle_reinstall_over_a_v0_39_2_lock_without_hash_keys(
     assert set(claims) <= set(world.lock(consumer)["local_deployed_files"])
 
 
-def test_apm_list_reads_a_malformed_bundle_hash_as_shipped(
-    tmp_path: Path, apm_binary_path: Path
+@pytest.mark.parametrize(
+    "command", [("deps", "list"), ("outdated",)], ids=["deps-list", "outdated"]
+)
+def test_plain_readers_read_a_malformed_bundle_hash_as_shipped(
+    tmp_path: Path, apm_binary_path: Path, command: tuple[str, ...]
 ) -> None:
-    """R132r: plain readers keep their v0.39.2 exit; only bundle-acting paths refuse (R140)."""
+    """R132r port trap: plain readers keep their v0.39.2 exit 0 and output (R140 is bundle-only)."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     _producer, bundle, key = _packed_bundle(world, tmp_path)
-    consumer = _approved_consumer(world, "list-malformed-consumer", key)
+    consumer = _approved_consumer(world, "plain-reader-consumer", key)
+    world.apm(consumer, "install", str(bundle))
+    shipped = world.apm(consumer, *command)
+    _set_bundle_hash(consumer, _SKILL, "sha256:not-a-digest")
+    before = tree_bytes(consumer)
+
+    result = world.apm(consumer, *command)
+
+    assert result.stdout == shipped.stdout, output(result)
+    assert "local_deployed_file_hashes" not in output(result), output(result)
+    assert tree_bytes(consumer) == before
+
+
+def test_audit_ci_reports_a_malformed_bundle_hash_as_a_failed_check(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R140 (ii): `apm audit --ci` fails as at v0.39.2, now with the named line in its report."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _producer, bundle, key = _packed_bundle(world, tmp_path)
+    consumer = _approved_consumer(world, "audit-ci-malformed-consumer", key)
     world.apm(consumer, "install", str(bundle))
     _set_bundle_hash(consumer, _SKILL, "sha256:not-a-digest")
     before = tree_bytes(consumer)
 
-    result = world.apm(consumer, "list")
+    result = world.apm(consumer, "audit", "--ci", "--no-policy", expect=1)
 
-    assert "local_deployed_file_hashes" not in output(result), output(result)
+    text = output(result)
+    named = [line for line in text.splitlines() if f"local_deployed_file_hashes[{_SKILL}]" in line]
+    assert len(named) == 1, text
+    assert "Move apm.lock.yaml aside" in named[0], named
+    assert "Traceback" not in text and not text.lstrip().startswith("Error:"), text
     assert tree_bytes(consumer) == before
