@@ -303,6 +303,7 @@ class LockfileBuilder:
             intended=self.ctx.intended_dep_keys or set(),
             materialized=None,
             reachability=None,
+            retired_roots=(),
             deployment_claims=DeploymentClaims(
                 live_files=frozenset(),
                 retained=getattr(self.ctx, "orphan_cleanup_retained", {}),

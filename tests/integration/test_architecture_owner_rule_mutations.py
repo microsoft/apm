@@ -5899,8 +5899,8 @@ _ORPHAN_RULE = "install-deployment-orphan-selection"
         ),
         pytest.param(
             "src/apm_cli/install/orphans.py",
-            "    deployment_claims: DeploymentClaims | None,\n) -> OrphanRemovalDecision:",
-            "    deployment_claims: DeploymentClaims | None = None,\n) -> OrphanRemovalDecision:",
+            "    retired_roots: Collection[str],\n) -> OrphanRemovalDecision:",
+            "    retired_roots: Collection[str] = (),\n) -> OrphanRemovalDecision:",
             "must take keyword-only inputs with no defaults",
             id="defaulted-owner-input",
         ),

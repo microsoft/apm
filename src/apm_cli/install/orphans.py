@@ -196,7 +196,7 @@ def decide_orphan_removal(
     materialized: Sequence[DependencyReference] | None,
     reachability: ReachabilityProbe | None,
     deployment_claims: DeploymentClaims | None,
-    retired_roots: Collection[str] = (),
+    retired_roots: Collection[str],
 ) -> OrphanRemovalDecision:
     """Return *operation*'s removal decision from explicit evidence.
 

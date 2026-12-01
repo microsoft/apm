@@ -439,6 +439,7 @@ def _orphan_decision(
         intended=desired_owners,
         materialized=materialized,
         reachability=None,
+        retired_roots=(),
         deployment_claims=DeploymentClaims(live_files=surviving_files, retained=retained),
     )
 

@@ -185,6 +185,7 @@ def _preview_orphan_files(lockfile: LockFile, plan: ProspectiveInstallPlan, logg
         intended=plan.intended_dependency_keys,
         materialized=None,
         reachability=None,
+        retired_roots=(),
         deployment_claims=DeploymentClaims(live_files=None, retained={}),
     )
     for path in sorted({path for files in decision.claimed_files.values() for path in files}):

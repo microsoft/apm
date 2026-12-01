@@ -472,6 +472,7 @@ def _uninstall_orphan_decision(
             direct_refs=tuple(direct_refs),
             dev_refs=tuple(dev_refs),
         ),
+        retired_roots=(),
         deployment_claims=None,
     )
     if not decision.reachability_complete and warn_on_incomplete:

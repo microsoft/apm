@@ -343,6 +343,7 @@ def _uninstall_clears(
             intended=None,
             materialized=None,
             reachability=probe,
+            retired_roots=(),
             deployment_claims=None,
         )
         direct = decide_orphan_removal(
@@ -361,6 +362,7 @@ def _uninstall_clears(
                 direct_refs=survivors,
                 dev_refs=(),
             ),
+            retired_roots=(),
             deployment_claims=None,
         )
     except (OSError, ValueError):
