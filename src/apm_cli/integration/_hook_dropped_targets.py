@@ -125,7 +125,8 @@ def _reconcile_sidecar_only_orphan(sidecar_path: Path, stats: dict[str, int]) ->
             f"Hook ownership sidecar {sidecar_path} is unreadable or "
             f"malformed; left in place. {HOOK_SIDECAR_UNREADABLE.sentence()}"
         )
-        _hi._log.warning(
+        # Diagnostics only: the warning above is the one line the user sees (I9).
+        _hi._log.debug(
             "Orphaned hook ownership sidecar %s is unreadable/malformed (%s); "
             "leaving it in place for manual review.",
             sidecar_path,
