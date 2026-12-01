@@ -160,17 +160,15 @@ def refuse_refused_hook_cleanup(
         for path in row.deployed_files
         if path not in kept
     }
-    unproven = edited_entries_left_by_removal(
-        deploy_root,
-        targets,
-        _SurvivingRows(lockfile, removed_keys),
-        removed_files,
-        refusing=True,
-        owners=lock_hook_markers(lockfile, removed_keys),
-    )
+    left = (deploy_root, targets, _SurvivingRows(lockfile, removed_keys), removed_files)
+    owners = lock_hook_markers(lockfile, removed_keys)
+    unproven = edited_entries_left_by_removal(*left, refusing=True, owners=owners)
     unproven += unproven_hook_files(deploy_root, lockfile, removed_keys, targets, kept=kept)
     if unproven:
         stop_refused_uninstall(logger, unproven, remedy(UNINSTALL_HOOK_ENTRY_UNPROVEN))
+    # Nothing refused: what cleanup still keeps is a user's exact twin, named once (R189, rule F).
+    for line in edited_entries_left_by_removal(*left, owners=owners):
+        logger.warning(line)
     if not user_scope and (
         linked := refused_uninstall_mcp_configs(deploy_root, lockfile, removed_keys, manifest_path)
     ):

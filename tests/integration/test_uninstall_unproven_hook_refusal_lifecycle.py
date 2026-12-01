@@ -119,7 +119,7 @@ def test_a_users_twin_survives_uninstall(tmp_path: Path, apm_binary_path: Path) 
     """R189 (v0.39.2 contract): the user's unmarked byte-identical twin is no refusal.
 
     Uninstall completes (exit 0): only APM's proven copy goes, the twin stays
-    (R135, named at most once by rule F), and apm.yml and the lock lose p.
+    (R135, named once by rule F), and apm.yml and the lock lose p.
     """
     cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
     twin = _add_twin(cell)
@@ -129,11 +129,13 @@ def test_a_users_twin_survives_uninstall(tmp_path: Path, apm_binary_path: Path) 
     text = _text(result)
     assert result.returncode == 0, text
     assert "Cannot remove" not in text and "Uninstall stopped" not in text, text
-    assert text.count("p's former PreToolUse/Bash") <= 1, text
+    assert text.count("p's former PreToolUse/Bash") == 1, text  # named once (rule F)
     remaining = json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
     assert remaining == [twin], text
     manifest = load_yaml(cell.world.project / "apm.yml")
     assert cell.spec not in ((manifest.get("dependencies") or {}).get("apm") or []), text
+    # Parity with v0.39.2 (7c7f7993): uninstall never edits executables.allow.
+    assert cell.spec in manifest["executables"]["allow"], manifest
 
 
 def _legacy_leaf_markers(cell: _Scoped) -> None:
