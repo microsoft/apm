@@ -34,6 +34,12 @@ class MergeKeeps:
 
     kept: list = field(default_factory=list)
     retained: dict = field(default_factory=dict)
+    # The live merged hooks and the merging package's markers: the notice states
+    # what the merge left (R151), not what it might have written.
+    hooks: dict = field(default_factory=dict)
+    markers: frozenset = frozenset()
+    # Taken before write_sidecar strips the inline markers the decision reads.
+    beside: dict = field(default_factory=dict)
 
     def write_sidecar(self, hooks: dict, sidecar_path: Path, project_root: Path, user_scope):
         """Write the merged sidecar, then put the kept entries' records back (R134).
@@ -51,6 +57,7 @@ class MergeKeeps:
             write_hook_sidecar,
         )
 
+        self.beside.update({id(entry): self._written(event, entry) for event, entry in self.kept})
         data = extract_apm_source_sidecar(hooks)
         for event, records in self.retained.items():
             entries = data.setdefault(event, [])
@@ -65,13 +72,31 @@ class MergeKeeps:
         elif sidecar_path.exists():
             remove_hook_sidecar(sidecar_path)
 
+    def _written(self, event: str, entry: dict) -> bool:
+        """Whether this merge left a deployed entry of its own in *entry*'s slot."""
+        from apm_cli.integration.hook_ownership import _same_slot
+
+        entries = self.hooks.get(event) if isinstance(self.hooks, dict) else None
+        if not isinstance(entries, list):
+            return False
+        return any(
+            isinstance(e, dict)
+            and e.get("_apm_source") in self.markers
+            and _same_slot(e, entry, event)
+            for e in entries
+        )
+
     def warn(self, diagnostics, integrator, package_info, project_root: Path, target, json_path):
         """Name each kept edited entry once on the merge path (R137); exit stays 0."""
         if not self.kept or diagnostics is None:
             return
         owner = integrator._get_package_name(package_info, project_root)
         shown = f"{getattr(target, 'root_dir', json_path.parent.name)}/{json_path.name}"
-        for line in merge_edited_notice(self.kept, owner, shown):
+
+        def written(event: str, entry: dict) -> bool:
+            return self.beside.get(id(entry), self._written(event, entry))
+
+        for line in merge_edited_notice(self.kept, owner, shown, written):
             diagnostics.warn(line, package=owner)
 
 
@@ -119,11 +144,18 @@ def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:
             for record in retained.get(event, ())
         )
     ]
-    return MergeKeeps(kept, retained)
+    return MergeKeeps(kept, retained, hooks, frozenset(markers))
 
 
-def merge_edited_notice(kept: list, owner: str, shown: str) -> list[str]:
-    """One [!] line per kept edited entry of *owner*, with the merge-path next step."""
+def merge_edited_notice(
+    kept: list, owner: str, shown: str, written=lambda _e, _x: True
+) -> list[str]:
+    """One [!] line per kept edited entry of *owner*, true about the end state (R151).
+
+    *written* says whether the merge left its deployed entry in that slot: then
+    the edit sits beside it; otherwise nothing replaced it and the next step
+    is the retire path's.
+    """
     from apm_cli.core.remediation import kept_note
     from apm_cli.integration.hook_ownership import _commands_suffix
     from apm_cli.utils.diagnostics import printable_ascii_text
@@ -134,13 +166,19 @@ def merge_edited_notice(kept: list, owner: str, shown: str) -> list[str]:
         slot = printable_ascii_text(
             f"{owner}'s {event}/{matcher if isinstance(matcher, str) else '(no matcher)'}"
         )
+        beside = written(event, entry)
         lines.append(
             kept_note(
                 f"an edited hook entry in {shown} that matches {slot} entry"
                 f"{_commands_suffix([(event, entry)])}",
                 "it differs from what APM deployed, so APM left it and wrote the deployed "
-                "entry beside it",
-                "Remove the edited entry yourself if it is no longer wanted.",
+                "entry beside it"
+                if beside
+                else "it differs from what APM deployed, so APM did not remove it",
+                "Remove the edited entry yourself if it is no longer wanted."
+                if beside
+                else "Remove it yourself if it is no longer wanted, or restore the deployed "
+                "entry so the next install retires it.",
             )
         )
     return list(dict.fromkeys(lines))
