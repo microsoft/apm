@@ -138,7 +138,8 @@ def resolves_to_script(command: str, scripts: Collection[Path], bases: Collectio
     """Whether *command* certainly executes one of *scripts*, links followed (#5667).
 
     The positive counterpart of :func:`runs_script`. The rule: an entry runs a
-    script when a word the shell executes (a command word, or the script operand
+    script when a word the shell executes (a command word, also after ``exec``,
+    ``command``, ``nohup`` or ``time``, or inside ``eval``; or the script operand
     of a shell, an interpreter or ``source``), or any word inside a command
     substitution, is the same file as a bundle script. A data argument
     (``echo <path>``) does not count. Words are plain paths after the
@@ -192,16 +193,30 @@ _INTERPRETERS = frozenset(
 )
 
 
+# Prefixes after which the next word is still the command word (``exec x.sh``).
+_TRANSPARENT = frozenset({"exec", "command", "builtin", "nohup", "time", "env", "nice"})
+
+
 def _executed_words(words: list[str]) -> Iterator[str]:
-    """The words a shell executes: each command word and an interpreter's script operand."""
+    """The words a shell executes: each command word and an interpreter's script operand.
+
+    A transparent prefix (``exec``, ``command``, ``nohup`` ...) passes the command
+    word on; ``eval``'s arguments are shell code, read as words again.
+    """
     start = True
     interpreter = False
-    for word in words:
+    for index, word in enumerate(words):
         if word in _SEPARATORS:
             start, interpreter = True, False
             continue
         if start and "=" in word and not word.startswith(("/", ".", "~")):
             continue  # an assignment before the command word
+        if start and word == "eval":
+            yield from _executed_words(_words(" ".join(_operands(words, index))) or [])
+            start = False
+            continue
+        if start and (word in _TRANSPARENT or word.startswith("-")):
+            continue  # the next word is still the command word
         if start:
             start = False
             interpreter = posixpath.basename(word) in _INTERPRETERS
@@ -209,6 +224,16 @@ def _executed_words(words: list[str]) -> Iterator[str]:
         elif interpreter and not word.startswith(("-", "+")):
             interpreter = False
             yield word
+
+
+def _operands(words: list[str], index: int) -> list[str]:
+    """The words after *index* up to the next command separator."""
+    rest = []
+    for word in words[index + 1 :]:
+        if word in _SEPARATORS:
+            break
+        rest.append(word)
+    return rest
 
 
 def _identity(path: Path) -> tuple[int, int] | None:

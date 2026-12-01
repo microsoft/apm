@@ -680,6 +680,11 @@ def test_resolves_to_script_follows_links_and_ignores_lookalikes(tmp_path: Path)
     hard = tmp_path / "hard.sh"
     hard.hardlink_to(script)
     assert resolves(f"bash {hard}")  # the same file
+    for prefix in ("exec", "command", "nohup", "time", "builtin"):
+        assert resolves(f"{prefix} {script}"), prefix
+    assert resolves(f'eval "{script}"')
+    assert resolves(f"eval bash {script} --flag")
+    assert not resolves(f"eval echo {script}")
     copy = tmp_path / "copy.sh"
     copy.write_bytes(script.read_bytes())
     assert not resolves(f"bash {copy}")  # identical bytes, another file: the user's
