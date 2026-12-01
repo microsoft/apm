@@ -260,10 +260,13 @@ def test_trust_lockfile_deletes_nothing_when_receipt_state_is_unreadable(
     assert "Deleted " not in text, text
 
 
-def test_trust_lockfile_keeps_an_edited_hook_without_failing_the_uninstall(
+@pytest.mark.lifecycle_smoke  # the R189 refusal rebind runs in PR CI (LC2)
+def test_trust_lockfile_refuses_an_edited_hook_before_any_change(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """A hook consent keeps for its edit is named, not counted as a cleanup failure."""
+    """R189 (rebinds the v0.39.2 keep-and-exit-0 cell, R126): an EDITED APM-recorded hook
+    file is a class-1 refusal (#5593 R94b): exit 1, named once with the remedy, nothing
+    changed. Following the remedy (delete the edited file) lets the same uninstall finish."""
     world = SkillSelectionWorld.create(tmp_path / "w", (str(apm_binary_path),))
     hook = {
         "hooks": {
@@ -281,8 +284,11 @@ def test_trust_lockfile_keeps_an_edited_hook_without_failing_the_uninstall(
     edited = scope.apm_root / hooks[0]
     edited.write_text(edited.read_text(encoding="utf-8") + "\n", encoding="utf-8")
     _strand(world, scope.apm_root / "apm_modules")
+    before = _tree(
+        scope.apm_root / "apm.yml", scope.apm_root / "apm.lock.yaml", edited, scope.skills
+    )
 
-    trusted = world.run(
+    refused = world.run(
         ("uninstall", slug, "--trust-lockfile"),
         cwd=scope.cwd,
         env=env,
@@ -290,8 +296,24 @@ def test_trust_lockfile_keeps_an_edited_hook_without_failing_the_uninstall(
         scenario_id="4295-h-trust",
     )
 
-    text = _text(trusted)
-    assert trusted.returncode == 0, text
-    assert edited.is_file() and edited.read_text(encoding="utf-8").endswith("\n\n"), text
-    assert not (scope.skills / "beta").exists(), text
+    text = " ".join(_text(refused).split())
+    assert refused.returncode == 1, text
+    assert text.count(f"Cannot remove hook file {hooks[0]}: it changed since APM deployed it") == 1
+    assert f"then run 'apm uninstall {slug}'" in text, text
+    after = _tree(
+        scope.apm_root / "apm.yml", scope.apm_root / "apm.lock.yaml", edited, scope.skills
+    )
+    assert after == before, text
+
+    edited.unlink()  # the printed remedy: restore or delete the named file
+    retried = world.run(
+        ("uninstall", slug, "--trust-lockfile"),
+        cwd=scope.cwd,
+        env=env,
+        expect=None,
+        scenario_id="4295-h-trust-retry",
+    )
+
+    assert retried.returncode == 0, _text(retried)
+    assert not (scope.skills / "beta").exists(), _text(retried)
     assert slug not in json.dumps(load_yaml(scope.apm_root / "apm.yml"))

@@ -373,7 +373,7 @@ _BUNDLE_HOOK_TRUST_REQUIRED: dict[str, tuple[str, ...]] = {
         "parse_local_bundle_hook_source(",
         "package_type_approved(allow_map, (key,), EXEC_TYPE_HOOKS)",
         "if None in keys:",
-        "HookIntegrator().retire_local_bundle_hooks(slug, project_root, hook_targets)",
+        "HookIntegrator().retire_local_bundle_hooks(slug, project_root, hook_targets, current)",
         "hook_scripts_parent(target.name, target.root_dir)",
         "kept, unwritten = _retire_per_file(project_root, targets, item)",
         "_drop_lock_rows(lock_dir, rows)",

@@ -1483,31 +1483,15 @@ def uninstall_evidence_remedies(
 def _keep_without_evidence(
     result: CleanupResult, diagnostics, stale_path: str, verdict: str, dep_key: str
 ) -> None:
-    """Keep a file whose deployment evidence does not authorize deletion."""
+    """Keep a file whose deployment evidence does not authorize deletion, named once."""
+    from apm_cli.integration.cleanup_verdict import kept_file_line
+
     if verdict == UNPROVEN:
         result.skipped_unmanaged.append(stale_path)
         result.unproven.append(stale_path)
-        from apm_cli.core.remediation import (
-            KEPT_DELETE_MANUALLY,
-            KEPT_UNPROVEN_REASON,
-            kept_note,
-        )
-
-        message = kept_note(stale_path, KEPT_UNPROVEN_REASON, KEPT_DELETE_MANUALLY)
-    elif verdict == UNREADABLE:
-        result.skipped_user_edit.append(stale_path)
-        message = (
-            f"Skipped removing {stale_path}: could not verify file content. "
-            "Inspect the file and delete it manually if no longer needed."
-        )
     else:
         result.skipped_user_edit.append(stale_path)
-        message = (
-            f"Skipped removing {stale_path}: file has been edited since APM "
-            "deployed it. Delete it manually if you no longer need it, or "
-            "ignore this warning to keep your changes."
-        )
-    diagnostics.warn(message, package=dep_key)
+    diagnostics.warn(kept_file_line(stale_path, verdict), package=dep_key)
 
 
 def remove_stale_deployed_files(
@@ -1571,10 +1555,8 @@ def remove_stale_deployed_files(
         responsible for any post-deletion bookkeeping (extending the
         new ``deployed_files`` list with ``failed`` so they are retried,
         invoking :meth:`BaseIntegrator.cleanup_empty_parents` on
-        ``deleted_targets``, calling
-        :meth:`InstallLogger.cleanup_skipped_user_edit` for each entry
-        in ``skipped_user_edit`` so the inline yellow warning renders,
-        and naming ``announced_paths`` to the user via
+        ``deleted_targets`` (each kept file is already named once,
+        R143), and naming ``announced_paths`` to the user via
         :meth:`CommandLogger.stale_cleanup` /
         :meth:`InstallLogger.orphan_cleanup`).
     """
@@ -1585,10 +1567,10 @@ def remove_stale_deployed_files(
         for path, content_hash in (recorded_hashes or {}).items()
     }
 
-    # Materialise stale_paths so we can iterate twice: once for the main
-    # file-deletion loop and once as a lookup set for the deferred
-    # directory pass.
-    _stale_list = sorted(stale_paths)
+    # Materialise stale_paths, minus what the scope sharing HOME records (#5595).
+    from apm_cli.integration.hook_shared_scope import drop_other_scope_files
+
+    _stale_list = sorted(drop_other_scope_files(stale_paths, project_root, user_scope=user_scope))
     _stale_set: set[str] = set(_stale_list)
 
     # Skill directory entries are deferred to a second pass so individual

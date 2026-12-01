@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from apm_cli.core import _deployment_queries
+from apm_cli.core import _deployment_legacy, _deployment_queries
 from apm_cli.core.deployment_state import (
     DeploymentIntent,
     DeploymentLedger,
@@ -57,11 +57,29 @@ _LEGACY_TARGET_PREFIXES = {
     ".gemini/": "gemini",
     ".codex/": "codex",
     ".opencode/": "opencode",
+    # Antigravity's hook scripts; the rest of .agents/ is shared by several targets.
+    ".agents/hooks/": "antigravity",
 }
 _LEGACY_USER_TARGET_PREFIXES = {
     ".copilot/": "copilot",
 }
 _LOCAL_BUNDLE_OWNER = "local-bundle"
+
+
+def _unrecorded_local(lockfile: Any, path: str) -> bool:
+    """A flat local claim whose hash the lock never recorded (R140: older locks).
+
+    A hash key that is present but not one digest (null, another type, bad hex)
+    is a corrupt lock: :class:`MalformedBundleHashError`, never "unrecorded".
+    """
+    from apm_cli.core.deployment_state import MalformedBundleHashError
+
+    hashes = lockfile.local_deployed_file_hashes or {}
+    if path in hashes and not is_canonical_bundle_hash(hashes[path]):
+        raise MalformedBundleHashError(path)
+    return path in (lockfile.local_deployed_files or ()) and path not in hashes
+
+
 UNATTRIBUTED_TARGET = "legacy"
 _SHA256_PREFIX = "sha256:"
 DEPLOYMENT_OWNER_REMEDIATION = DEPLOYMENT_OWNERS_INVALID.sentence()
@@ -590,7 +608,7 @@ class DeploymentMaterializationSession:
         prepared: list[tuple[DeploymentRecord, str, str]] = []
         roots = _deployment_queries.CallRoots()  # this call only: each root resolved once
         for path, content_hash in written.items():
-            candidate = resolve_for_containment(path)
+            candidate = _deployment_queries.locator_path(path)
             locator = self._write_locator(path, targets, roots, candidate)
             if locator is None or path.is_symlink() or not is_canonical_bundle_hash(content_hash):
                 raise ValueError(f"Cannot record unverified materialization: {path}")
@@ -1391,7 +1409,8 @@ class DeploymentLedgerCodec(RowProjection):
         for record in ledger.records.values():
             if record.active_owner == _LOCAL_BUNDLE_OWNER:
                 path = DeploymentLedgerCodec.legacy_value(record.locator)
-                require_local_bundle_hash(path, record.content_hash)
+                unrecorded = _unrecorded_local(lockfile, path)
+                require_local_bundle_hash(path, record.content_hash, unrecorded_ok=unrecorded)
                 paths.add(path)
         return frozenset(paths)
 
@@ -1596,84 +1615,14 @@ class DeploymentLedgerCodec(RowProjection):
         preferred_locators: dict[str, DeploymentLocator] | None = None,
         bundle_scopes: Mapping[str, str] | None = None,
     ) -> None:
-        """Rebuild compatibility rows and restore surviving bundle provenance.
-
-        A surviving bundle row keeps the scope its unambiguous prior claim
-        recorded (*bundle_scopes*, default: from *prior_ledger*); the path
-        prefix alone cannot tell a user-scope ``.claude/`` path from a project
-        one (#3995).
-        """
-        if bundle_scopes is None and prior_ledger is not None:
-            bundle_scopes = DeploymentLedgerCodec._bundle_scopes((prior_ledger,))
-        lockfile.deployment_ledger = DeploymentLedger(records={})
-        lockfile._deployments_present = False
-        lockfile.deployment_ledger = DeploymentLedgerCodec.from_lockfile(lockfile)
-        lockfile._deployments_present = True
-        if prior_ledger is not None:
-            previous_by_locator = {
-                (
-                    record.locator.kind,
-                    (record.locator.target if record.locator.kind == LocatorKind.URI else None),
-                    record.locator.value,
-                    record.locator.runtime,
-                    record.locator.scope,
-                ): record
-                for record in prior_ledger.records.values()
-            }
-            records: dict[str, DeploymentRecord] = {}
-            for record in lockfile.deployment_ledger.records.values():
-                locator = record.locator
-                previous = previous_by_locator.get(
-                    (
-                        locator.kind,
-                        locator.target if locator.kind == LocatorKind.URI else None,
-                        locator.value,
-                        locator.runtime,
-                        locator.scope,
-                    )
-                )
-                preferred = (
-                    (preferred_locators or {}).get(locator.value)
-                    if locator.kind == LocatorKind.PROJECT_RELATIVE
-                    else None
-                )
-                if previous is None and preferred is None:
-                    records[locator.key] = record
-                    continue
-                active_owner = (
-                    previous.active_owner
-                    if previous is not None and previous.active_owner in record.owners
-                    else record.active_owner
-                )
-                # URI locators (MCP/LSP servers) are re-synthesized with
-                # content_hash=None by from_lockfile().  Carry forward the
-                # prior hash so a rebuild cycle does not silently drop a
-                # baseline recorded by a successful native write.
-                content_hash = record.content_hash
-                if (
-                    content_hash is None
-                    and previous is not None
-                    and previous.content_hash is not None
-                    and locator.kind is LocatorKind.URI
-                ):
-                    content_hash = previous.content_hash
-                preserved = DeploymentRecord(
-                    locator=preferred or previous.locator,
-                    owners=record.owners,
-                    active_owner=active_owner,
-                    content_hash=content_hash,
-                )
-                records[preserved.locator.key] = preserved
-            lockfile.deployment_ledger = DeploymentLedger(records=records)
-        surviving_paths = prior_bundle_paths.intersection(lockfile.local_deployed_files)
-        DeploymentLedgerCodec._mark_local_bundle_paths(
+        """Rebuild compatibility rows; see :func:`_deployment_legacy.rebuild_from_legacy`."""
+        _deployment_legacy.rebuild_from_legacy(
+            DeploymentLedgerCodec,
             lockfile,
-            surviving_paths,
-            scopes={
-                path: scope
-                for path, scope in (bundle_scopes or {}).items()
-                if path in surviving_paths
-            },
+            prior_bundle_paths,
+            prior_ledger=prior_ledger,
+            preferred_locators=preferred_locators,
+            bundle_scopes=bundle_scopes,
         )
 
     @staticmethod
@@ -1715,7 +1664,8 @@ class DeploymentLedgerCodec(RowProjection):
             path = DeploymentLedgerCodec.legacy_value(record.locator)
             if path not in bundle_paths:
                 continue
-            require_local_bundle_hash(path, record.content_hash)
+            unrecorded = _unrecorded_local(lockfile, path)
+            require_local_bundle_hash(path, record.content_hash, unrecorded_ok=unrecorded)
             owners = tuple(owner for owner in record.owners if owner != _LOCAL_BUNDLE_OWNER)
             scope = (scopes or {}).get(path, record.locator.scope)
             target = (targets or {}).get(path, record.locator.target)
@@ -1761,7 +1711,7 @@ class DeploymentLedgerCodec(RowProjection):
             )
 
         root = resolve_for_containment(project_root) if resolved_root is None else resolved_root
-        candidate = Path(path) if candidate_resolved else resolve_for_containment(Path(path))
+        candidate = Path(path) if candidate_resolved else _deployment_queries.locator_path(path)
         relative = resolved_relative_within(candidate, root)
         if relative is not None:
             return DeploymentLocator(

@@ -51,17 +51,26 @@ def _nested_entries() -> list[dict[str, Any]]:
 
 
 @pytest.mark.parametrize(
-    ("render", "timeout"),
-    list(zip(_NESTED_RENDERERS, [5, 5, 5000, 5], strict=True)),
+    ("render", "timeout", "matcher"),
+    list(
+        zip(
+            _NESTED_RENDERERS,
+            [5, 5, 5000, 5],
+            # Antigravity names the Bash tool run_command (#5551).
+            ["Bash", "Bash", "Bash", "run_command"],
+            strict=True,
+        )
+    ),
     ids=["claude", "codex", "gemini", "antigravity-nested"],
 )
 def test_nested_targets_preserve_binding_metadata_and_provenance(
-    render: Callable[[list], list], timeout: int
+    render: Callable[[list], list], timeout: int, matcher: str
 ) -> None:
     """Nested native groups keep metadata and existing binding provenance."""
     entries = _nested_entries()
     expected = copy.deepcopy(entries)
     expected[0]["hooks"][0]["timeout"] = timeout
+    expected[0]["matcher"] = matcher
 
     assert json.loads(json.dumps(render(entries))) == expected
 

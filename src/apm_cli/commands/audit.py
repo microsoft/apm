@@ -982,7 +982,11 @@ def _audit_ci_gate(
                 lockfile = LockFile.read(lockfile_path)
             except UnsupportedLockfileVersionError:
                 lockfile = None  # the lockfile-exists check already failed with both remedies
-            if lockfile is not None:
+            # A lockfile the gate already failed (R140) is not read for drift.
+            lock_failed = any(
+                c.name == "lockfile-exists" and not c.passed for c in ci_result.checks
+            )
+            if lockfile is not None and not lock_failed:
                 if prepared_replay_error is not None:
                     drift_check = replay_failure_check(
                         "drift", prepared_replay_error, label="drift replay failed"

@@ -103,3 +103,41 @@ def test_an_unreadable_record_stops_the_update(tmp_path: Path, update: str) -> N
             drop_bundle_exec_type(tmp_path, "pkg", "hooks")
 
     assert record.read_text(encoding="utf-8") == "{not json\n"
+
+
+def test_skipped_bundle_file_lines_read_the_lock_once_per_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5602 review: naming N differing files reads apm.lock.yaml once per command."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.deps import lockfile as lockfile_module
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.install import local_bundle_paths
+
+    monkeypatch.chdir(tmp_path)
+    lock = LockFile()
+    lock.local_deployed_files = [f".claude/skills/s{index}/SKILL.md" for index in range(5)]
+    lock.local_deployed_file_hashes = {".claude/skills/s0/SKILL.md": "sha256:" + "a" * 64}
+    lock.write(tmp_path / "apm.lock.yaml")
+    lock_bytes = (tmp_path / "apm.lock.yaml").read_bytes()
+    reads = []
+    real_read = LockFile.read.__func__
+    monkeypatch.setattr(
+        lockfile_module.LockFile,
+        "read",
+        classmethod(lambda cls, path: reads.append(path) or real_read(cls, path)),
+    )
+    with invocation_scope():
+        lines = [
+            local_bundle_paths.skipped_bundle_file_message(path, tmp_path, None)
+            for path in lock.local_deployed_files
+        ]
+
+    assert len(reads) == 1, reads
+    assert (tmp_path / "apm.lock.yaml").read_bytes() == lock_bytes  # naming never writes
+    # The memo is per command: a later command reads the lock again.
+    with invocation_scope():
+        local_bundle_paths.skipped_bundle_file_message(lock.local_deployed_files[1], tmp_path, None)
+    assert len(reads) == 2, reads
+    assert lines[0].startswith("Skipped "), lines
+    assert all("APM has no record of the bytes" in line for line in lines[1:]), lines

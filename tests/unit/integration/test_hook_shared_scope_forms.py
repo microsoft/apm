@@ -1,0 +1,177 @@
+"""Which install scope a merged hook entry belongs to (#5595, #5637).
+
+PROMISE: P-LAW-ownership.preserve_unowned -- in a config a HOME-rooted project
+and user scope share, retiring one scope removes only its own rendering of a
+package's hook and keeps the other scope's, whatever path separator the
+rendering uses; an inline copy both scopes render alike stays only while the
+other scope still ships it (owner: integration/hook_shared_scope.py).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+
+import pytest
+
+from apm_cli.hook_contract import HOOK_COMMAND_KEYS
+from apm_cli.integration.hook_shared_scope import SharedScopeOwner, entry_scope_form
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-ownership.preserve_unowned")]
+
+
+def _entry(command: str, marker: str = "pkga") -> dict:
+    return {
+        "matcher": "Bash",
+        "hooks": [{"type": "command", "command": command}],
+        "_apm_source": marker,
+    }
+
+
+PROJECT = {
+    "posix": 'python3 "${CLAUDE_PROJECT_DIR}/.claude/hooks/pkga/scripts/a.py"',
+    "windows": "pwsh $env:CLAUDE_PROJECT_DIR\\.claude\\hooks\\pkga\\scripts\\a.ps1",
+}
+USER = {
+    "posix": "python3 $HOME/.claude/hooks/pkga/scripts/a.py",
+    "windows": "python3 C:\\Users\\me\\.claude\\hooks\\pkga\\scripts\\a.py",
+    "windows-home": "python3 %USERPROFILE%\\.claude\\hooks\\pkga\\scripts\\a.py",
+}
+
+
+@pytest.mark.parametrize("form", sorted(PROJECT))
+def test_a_project_rendering_is_project_scoped(form: str) -> None:
+    assert entry_scope_form(_entry(PROJECT[form]), ".claude") == "project"
+
+
+@pytest.mark.parametrize("form", sorted(USER))
+def test_a_user_rendering_is_user_scoped(form: str) -> None:
+    assert entry_scope_form(_entry(USER[form]), ".claude") == "user"
+
+
+def test_an_inline_command_is_scope_neutral() -> None:
+    assert entry_scope_form(_entry("echo hi"), ".claude") is None
+
+
+@pytest.mark.parametrize("form", ["posix", "windows"])
+@pytest.mark.parametrize("retiring_user", [False, True], ids=["project-retires", "user-retires"])
+def test_each_scope_retires_only_its_own_rendering(form: str, retiring_user: bool) -> None:
+    """The other scope's rendering of a shared package stays; the retiring one's goes."""
+    owner = SharedScopeOwner(
+        markers=frozenset({"pkga"}), retiring_user_scope=retiring_user, root_dir=".claude"
+    )
+    user = USER[form]
+    project = PROJECT[form]
+    own, other = (user, project) if retiring_user else (project, user)
+    assert owner.keeps(_entry(other)) is True
+    assert owner.keeps(_entry(own)) is False
+    # A package the other scope does not record is never kept.
+    assert owner.keeps(_entry(other, marker="pkgz")) is False
+    # An inline entry both scopes render alike stays while the other scope owns it.
+    assert owner.keeps(_entry("echo hi")) is True
+
+
+def _source(root, command: str) -> None:
+    hooks = {
+        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}]
+    }
+    (root / ".apm" / "hooks").mkdir(parents=True)
+    (root / ".apm" / "hooks" / "p.json").write_text(json.dumps({"hooks": hooks}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("retiring_user", [False, True], ids=["project-retires", "user-retires"])
+def test_an_inline_copy_stays_only_while_the_other_scope_still_ships_it(
+    tmp_path, retiring_user: bool
+) -> None:
+    """#5641: X is the other scope's while its installed package ships X; Y is not."""
+    other = tmp_path / "other" / "pkga"
+    _source(other, 'echo "x"')
+    owner = SharedScopeOwner(
+        markers=frozenset({"pkga"}),
+        retiring_user_scope=retiring_user,
+        root_dir=".claude",
+        sources=(("pkga", other),),
+    )
+    assert owner.keeps(_entry('echo "x"')) is True
+    assert owner.keeps(_entry('echo "y"')) is False
+
+
+def test_an_inline_entry_with_no_readable_source_is_kept(tmp_path) -> None:
+    """Fail closed: without the other scope's source, its marker's inline entry stays."""
+    owner = SharedScopeOwner(
+        markers=frozenset({"pkga"}), root_dir=".claude", sources=(("pkga", tmp_path / "gone"),)
+    )
+    assert owner.keeps(_entry("echo y")) is True
+
+
+@pytest.mark.parametrize(
+    "command", ["echo caf\u00e9-x", "bash -c 'cat a/b.txt'"], ids=["non-ascii", "slash"]
+)
+@pytest.mark.parametrize("ensure_ascii", [True, False], ids=["escaped", "raw"])
+def test_a_shipped_command_matches_whatever_its_json_escaping(
+    tmp_path, command: str, ensure_ascii: bool
+) -> None:
+    """AUD R2: commands compare parsed, so \\u or \\/ escaping never retires the other's copy."""
+    other = tmp_path / "other" / "pkga"
+    hooks = {
+        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}]
+    }
+    text = json.dumps({"hooks": hooks}, ensure_ascii=ensure_ascii).replace("/", "\\/")
+    (other / ".apm" / "hooks").mkdir(parents=True)
+    (other / ".apm" / "hooks" / "p.json").write_text(text, encoding="utf-8")
+    owner = SharedScopeOwner(
+        markers=frozenset({"pkga"}), root_dir=".claude", sources=(("pkga", other),)
+    )
+    assert owner.keeps(_entry(command)) is True
+    assert owner.unverified(_entry(command)) is False
+
+
+@pytest.mark.parametrize("key", HOOK_COMMAND_KEYS)
+def test_every_canonical_command_key_counts_as_shipped(tmp_path, key: str) -> None:
+    """T2: a source declaring its command under any canonical key ships that command."""
+    other = tmp_path / "other" / "pkga"
+    hooks = {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", key: "echo k"}]}]}
+    (other / ".apm" / "hooks").mkdir(parents=True)
+    (other / ".apm" / "hooks" / "p.json").write_text(json.dumps({"hooks": hooks}), encoding="utf-8")
+    owner = SharedScopeOwner(
+        markers=frozenset({"pkga"}), root_dir=".claude", sources=(("pkga", other),)
+    )
+    assert owner.keeps(_entry("echo k")) is True
+    assert owner.keeps(_entry("echo other")) is False
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+def test_a_fifo_hook_file_is_unknown_without_blocking(tmp_path) -> None:
+    """T3: a FIFO named like a hook file is never opened: the source is unknown (kept)."""
+    other = tmp_path / "other" / "pkga"
+    (other / ".apm" / "hooks").mkdir(parents=True)
+    os.mkfifo(other / ".apm" / "hooks" / "p.json")
+    owner = SharedScopeOwner(
+        markers=frozenset({"pkga"}), root_dir=".claude", sources=(("pkga", other),)
+    )
+    previous = signal.signal(signal.SIGALRM, lambda *_: pytest.fail("blocked on a FIFO"))
+    signal.alarm(10)
+    try:
+        assert owner.keeps(_entry("echo k")) is True
+        assert owner.unverified(_entry("echo k")) is True
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+def test_a_fifo_other_scope_lockfile_is_unreadable_without_blocking(tmp_path) -> None:
+    """R130: a FIFO at the other scope's apm.lock.yaml is never opened; the config is refused."""
+    from apm_cli.integration.hook_shared_scope import _lockfile_owner
+
+    os.mkfifo(tmp_path / "apm.lock.yaml")
+    previous = signal.signal(signal.SIGALRM, lambda *_: pytest.fail("blocked on a FIFO"))
+    signal.alarm(10)
+    try:
+        owner = _lockfile_owner(tmp_path)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+    assert owner.unreadable == tmp_path / "apm.lock.yaml"
+    assert owner.claims_file is True
