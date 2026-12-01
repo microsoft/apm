@@ -29,8 +29,8 @@ def keep_rejected_path(
     shown = f"~/{stale_path}" if user_scope else stale_path
     diagnostics.warn(
         kept_note(
-            f"{printable_ascii_text(shown)} (a link to {printable_ascii_text(str(target))})",
-            "APM did not create this link, so APM did not remove it",
+            printable_ascii_text(shown),
+            f"it is a link to {printable_ascii_text(str(target))} that APM did not create",
             "Remove the link yourself if it is no longer needed.",
         ),
         package=dep_key,

@@ -1272,5 +1272,7 @@ def test_a_hook_script_the_user_linked_out_is_kept_and_named_once(
     assert rel in result.retained  # the claim stays (R134)
     named = [d.message for d in diagnostics.by_category().get("warning", []) if rel in d.message]
     assert len(named) == 1, named
-    assert f"Kept {rel} (a link to {outside})" in named[0], named
-    assert "Remove the link yourself if it is no longer needed." in named[0], named
+    assert named[0] == (  # R143 shape: Kept <path>: <reason>. <next step>
+        f"Kept {rel}: it is a link to {outside} that APM did not create. "
+        "Remove the link yourself if it is no longer needed."
+    ), named

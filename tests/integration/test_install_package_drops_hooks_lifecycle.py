@@ -518,10 +518,11 @@ def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
         # R132r class 3 (QL gate): one [!] names the link and its target, with a
         # remedy; exit 0 (expect=0 above) and the claim is retained (R134).
         text = " ".join((result.stdout + result.stderr).split())
-        assert text.count(f"Kept {rel} (a link to ") == 1, text
-        linked = r"\[!\] (?:\[[^\]]+\] )?Kept " + re.escape(rel) + r" \(a link to "
-        assert len(re.findall(linked, text)) == 1, text  # the [!] prefix, past a package tag
-        assert "Remove the link yourself if it is no longer needed." in text, text
+        # R143 shape "Kept <path>: <reason>. <next step>", past the logger's package tag.
+        linked = r"\[!\] (?:\[[^\]]+\] )?Kept " + re.escape(rel) + r": it is a link to "
+        assert len(re.findall(linked, text)) == 1 and text.count(f"Kept {rel}:") == 1, text
+        remedy = "that APM did not create. Remove the link yourself if it is no longer needed."
+        assert text.count(remedy) == 1, text
         assert _lock_paths(world).get(rel) == "antigravity"
     else:
         assert script.read_text(encoding="utf-8") == "#!/bin/sh\necho edited by me\n"
