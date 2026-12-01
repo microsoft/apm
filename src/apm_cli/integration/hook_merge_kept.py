@@ -43,8 +43,9 @@ def name_merge_kept_entries(
     if target is None or not isinstance(hooks, dict):
         return
     scripts = f"{hook_scripts_parent(config.target_key, target.root_dir)}{name}/"
-    # Exact script files this package claims: its lock rows, or this run's deployments.
-    claimed = {
+    # Exact script files this package claims (lock rows, or this run's deployments);
+    # scanned only when a twin exists, so a healthy merge never walks managed_files.
+    claimed = _has_twin(hooks, marker) and {
         path
         for path in (*map(str, managed_files or ()), *portable_relpaths(deployed, project_root))
         if path.startswith(scripts)
@@ -80,10 +81,23 @@ def _claimed_script_pattern(claimed: set[str], root: Path) -> re.Pattern[str]:
     return re.compile(rf"(?:^|(?<=[\s\"'=])){rooted}(?:{paths})(?![\w./-])")
 
 
-def _adopt_identical_twins(hooks: dict, marker: str, claimed: set[str], root: Path) -> int:
-    def body(entry: dict) -> str:
-        return json.dumps({k: v for k, v in entry.items() if k != "_apm_source"})
+def _body(entry: dict) -> str:
+    return json.dumps({k: v for k, v in entry.items() if k != "_apm_source"})
 
+
+def _has_twin(hooks: dict, marker: str) -> bool:
+    """Whether an unmarked entry is byte-identical to one this merge renders (O(entries))."""
+    for entries in hooks.values():
+        if not isinstance(entries, list):
+            continue
+        dicts = [e for e in entries if isinstance(e, dict)]
+        fresh = {_body(e) for e in dicts if e.get("_apm_source") == marker}
+        if fresh and any("_apm_source" not in e and _body(e) in fresh for e in dicts):
+            return True
+    return False
+
+
+def _adopt_identical_twins(hooks: dict, marker: str, claimed: set[str], root: Path) -> int:
     pattern = _claimed_script_pattern(claimed, root)
 
     def runs_claimed(event: str, entry: dict) -> bool:
@@ -100,7 +114,7 @@ def _adopt_identical_twins(hooks: dict, marker: str, claimed: set[str], root: Pa
                     for e in entries
                     if isinstance(e, dict)
                     and "_apm_source" not in e
-                    and body(e) == body(fresh)
+                    and _body(e) == _body(fresh)
                     and runs_claimed(event, e)
                 ),
                 None,
