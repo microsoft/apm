@@ -1,0 +1,66 @@
+"""A lockfile is read and replaced only as a regular file (#5619).
+
+A FIFO at ``apm.lock.yaml`` would block every reader until some writer
+appeared; a socket or device is never a lockfile. Every disk read of a
+lockfile goes through :func:`read_lockfile_text`, which never blocks, and
+the writer refuses through :func:`refuse_non_regular`.
+"""
+
+from __future__ import annotations
+
+import errno
+import io
+import os
+import stat
+from pathlib import Path
+
+from ..utils.path_security import NotRegularFileError, open_regular_file
+from .lockfile import LockfileRefusal
+
+
+class LockfileNotRegularError(OSError, LockfileRefusal):
+    """Raised instead of reading or replacing a lockfile that is not a regular file."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        super().__init__(
+            errno.EINVAL,
+            f"{path} is not a regular file (a FIFO, socket or device). APM does not "
+            "read or replace such a lockfile, so it was left unchanged.\n"
+            "Remove it or replace it with a regular lockfile, then retry your "
+            "original command.",
+        )
+
+    def __str__(self) -> str:
+        return self.strerror
+
+
+def _not_regular(path: Path) -> bool:
+    """Whether *path* exists (following a link) and is not a regular file."""
+    try:
+        return not stat.S_ISREG(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
+def refuse_non_regular(path: Path) -> None:
+    """Raise :class:`LockfileNotRegularError` when *path* exists but is not a regular file."""
+    if _not_regular(path):
+        raise LockfileNotRegularError(path)
+
+
+def read_lockfile_text(path: Path) -> str:
+    """Return the lockfile's text without ever blocking on it.
+
+    A link is followed (lockfile link policy belongs to the writer,
+    ``ensure_lockfile_writable``); a FIFO, socket or device raises
+    :class:`LockfileNotRegularError`. A missing file raises
+    ``FileNotFoundError``.
+    """
+    try:
+        handle = open_regular_file(path, follow_links=True)
+    except NotRegularFileError as exc:
+        raise LockfileNotRegularError(path) from exc
+    # Universal newlines, like Path.read_text: a CRLF lockfile reads as LF.
+    with io.TextIOWrapper(handle, encoding="utf-8") as text:
+        return text.read()

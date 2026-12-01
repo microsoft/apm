@@ -236,3 +236,25 @@ def refused_uninstall_mcp_configs(
         if has_symlink_component(deploy_root, path):
             named.append(named_link(path, path.relative_to(deploy_root).as_posix()))
     return list(dict.fromkeys(named))
+
+
+def cleanup_target_names(
+    deploy_root: Any, manifest_path: Any, lockfile: Any, *, user_scope: bool
+) -> set[str] | None:
+    """Names of the targets this uninstall's merged-hook cleanup touches, or ``None``.
+
+    The same selection the engine cleans (``_resolved_targets``): the manifest's
+    targets, kept to the ones the lockfile records. ``None`` when it cannot be
+    decided, so a preflight then checks every target (fail closed).
+    """
+    from apm_cli.integration.skill_layout import resolve_reintegration_targets
+    from apm_cli.models.apm_package import APMPackage
+
+    try:
+        explicit = list(APMPackage.from_apm_yml(manifest_path).canonical_targets) or None
+        targets = resolve_reintegration_targets(
+            deploy_root, user_scope=user_scope, explicit_target=explicit, create_config=False
+        )
+    except Exception:
+        return None
+    return {target.name for target in lock_recorded_targets(targets, lockfile)[0]}

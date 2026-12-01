@@ -623,6 +623,7 @@ contracts-tooling-lock-commit-backstop
 contracts-tooling-lockfile-generator-gate
 contracts-tooling-lockfile-generator-stamp
 contracts-tooling-lockfile-read
+contracts-tooling-lockfile-regular-read
 contracts-tooling-lockfile-symlink-write-guard
 contracts-tooling-lockfile-timestamp
 contracts-tooling-lockfile-timestamp-constructor
@@ -705,6 +706,7 @@ install-deployment-lifecycle-serialization
 install-deployment-lifecycle-serialization-closed-world
 install-deployment-mcp-admission
 install-deployment-mcp-native-comparison
+install-deployment-user-config-parse-routing
 install-deployment-mcp-ownership-migration
 install-deployment-mcp-registry-resolution
 install-deployment-orphan-selection
@@ -722,6 +724,7 @@ install-deployment-primitive-classification
 install-deployment-prospective-dry-run-plan
 install-deployment-install-entry-routing
 install-deployment-install-commit-order
+install-deployment-install-transactional-pipeline
 install-deployment-deploy-write-seam
 install-deployment-provenance-state
 install-deployment-ref-recheck-ownership
@@ -863,6 +866,7 @@ transport-platform-egress-route-policy
 transport-platform-external-executable-owner
 transport-platform-git-cache-identity
 transport-platform-git-child-environment
+transport-platform-git-credential-origin
 transport-platform-git-semver-preflight
 transport-platform-github-api-base-owner
 transport-platform-github-credential-class

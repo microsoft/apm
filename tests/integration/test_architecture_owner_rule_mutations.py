@@ -371,6 +371,25 @@ def test_dependency_unique_key_cannot_drop_the_port(
     assert any(item.rule_id == rule for item in report.violations)
 
 
+def test_lock_commit_backstop_catches_a_lockfile_build_without_the_backstop() -> None:
+    """R63: the deletion mutant the single MutationCase no longer targets stays caught."""
+    path = "src/apm_cli/install/phases/lockfile.py"
+    original = "            refuse_throttle_unresolved_rows(self.ctx)\n"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "contracts-tooling-lock-commit-backstop"
+    clean = run_selected_rules(ROOT, (rule,))
+    assert not [item for item in clean.violations if item.rule_id == rule]
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, "")}
+    )
+    assert report.failures == ()
+    assert any(
+        item.rule_id == rule and "build_and_save must call the backstop" in item.message
+        for item in report.violations
+    )
+
+
 @pytest.mark.parametrize(
     ("original", "replacement"),
     [
@@ -948,9 +967,9 @@ def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: st
         pytest.param(
             "src/apm_cli/integration/hook_integrator.py",
             "                with provenance.recorded_config_write(json_path, skeleton=defaults or {}):\n"
-            '                    write_seam.atomic_write_text(json_path, json.dumps(data, indent=2) + "\\n")\n',
+            "                    write_seam.atomic_write_text(json_path, user_config.render_user_json(data))\n",
             "                with provenance.recorded_config_write(json_path, skeleton=defaults or {}):\n"
-            '                    json_path.write_text(json.dumps(data, indent=2) + "\\n")\n',
+            "                    json_path.write_text(user_config.render_user_json(data))\n",
             id="raw-write-text",
         ),
         pytest.param(
@@ -2273,6 +2292,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Advisory evidence starts claiming implementation authority.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-hook-target-regular-read",
+        rule_id="contracts-tooling-lockfile-regular-read",
+        path="src/apm_cli/integration/kiro_hook_integrator.py",
+        old="existing = read_per_file_hook(target_path, project_root, user_scope=user_scope)",
+        new="existing = target_path.read_bytes() if target_path.exists() else None",
+        intent="A per-file hook target is read with a blocking open again (#5626).",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-lifecycle-policy-errors",
         rule_id="contracts-tooling-lifecycle-policy-errors",
         path="src/apm_cli/core/lifecycle_scripts.py",
@@ -2329,10 +2356,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="contracts-tooling-lock-commit-backstop",
         rule_id="contracts-tooling-lock-commit-backstop",
-        path="src/apm_cli/install/phases/lockfile.py",
-        old="            commit_guard.refuse_throttle_unresolved_rows(self.ctx)\n",
-        new="",
-        intent="The lockfile is built without refusing a row a throttle left without its commit.",
+        path="src/apm_cli/deps/git_reference_resolver.py",
+        old="        backend = backend_for(dep_ref, host.auth_resolver, fallback_host=target_host)\n",
+        new=(
+            "        backend = backend_for(dep_ref, host.auth_resolver, fallback_host=target_host)\n"
+            "        if not backend.is_github_family:\n"
+            "            return None\n"
+        ),
+        intent="A non-GitHub host's indeterminate commit is again locked without a commit (R63).",
     ),
     MutationCase(
         guard_id="contracts-tooling-lockfile-generator-gate",
@@ -2357,6 +2388,30 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="    if read_only:\n",
         new="    if False and read_only:\n",
         intent="Read-only lockfile resolution stops guarding the mutating migration path.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-regular-read",
+        rule_id="contracts-tooling-lockfile-regular-read",
+        path="src/apm_cli/deps/lockfile_regular.py",
+        old="open_regular_file(path, follow_links=True)",
+        new="open_regular_file(path, follow_links=False)",
+        intent="The lockfile reader starts refusing links, changing lockfile link policy.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-regular-routes",
+        rule_id="contracts-tooling-lockfile-regular-read",
+        path="src/apm_cli/deps/lockfile_generator.py",
+        old="        return read_lockfile_text(path)\n",
+        new='        return path.read_text(encoding="utf-8")\n',
+        intent="The entry gate reads the lockfile with a blocking open again (#5619).",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-regular-write",
+        rule_id="contracts-tooling-lockfile-regular-read",
+        path="src/apm_cli/deps/lockfile.py",
+        old="    refuse_non_regular(path)\n",
+        new="    pass\n",
+        intent="The writer replaces a FIFO at apm.lock.yaml with a regular file.",
     ),
     MutationCase(
         guard_id="contracts-tooling-lockfile-symlink-write-guard",
@@ -2463,6 +2518,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old='        "unrecorded": RESYNC_UNRECORDED,\n',
         new="",
         intent="An emitted drift kind loses its remediation row.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-root-context-regular-read",
+        rule_id="contracts-tooling-lockfile-regular-read",
+        path="src/apm_cli/compilation/user_root_context.py",
+        old="existing = read_compiled_root(output_path)",
+        new='existing = output_path.read_text(encoding="utf-8")',
+        intent="Compile reads a user-root context file with a blocking open again (#5627).",
     ),
     MutationCase(
         guard_id="contracts-tooling-root-context-write-eligibility",
@@ -2935,6 +2998,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="user_scope=is_user_scope(scope)",
         new="user_scope=False",
         intent="Direct MCP target resolution stops consuming the command's scope decision.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-install-transactional-pipeline",
+        rule_id="install-deployment-install-transactional-pipeline",
+        path="src/apm_cli/install/pipeline.py",
+        old="@transactional_pipeline\ndef run_install_pipeline(",
+        new="def run_install_pipeline(",
+        intent="The install pipeline loses its rollback wrapper (#5645).",
     ),
     MutationCase(
         guard_id="install-deployment-lifecycle-serialization",
@@ -3571,6 +3642,44 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="                    package_info = download_registry_package(\n",
         new="                    package_info = _registry_resolver.download_package(\n",
         intent="A registry update download skips the locked-hash check for an unchanged version.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-user-config-parse-aliases",
+        rule_id="install-deployment-user-config-parse-routing",
+        path="src/apm_cli/adapters/client/kiro.py",
+        old="        from ...integration.user_config_reader import read_user_json_view\n",
+        new=(
+            "        from json import loads as _peek\n\n"
+            "        return _peek(config_path.read_text()) if config_path.exists() else {}\n"
+        ),
+        intent="An aliased json.loads in a new MCP reader bypasses the refusal owner.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-user-config-parse-audit",
+        rule_id="install-deployment-user-config-parse-routing",
+        path="src/apm_cli/security/file_scanner.py",
+        old=(
+            "        document = parse_strict_json(raw, path, "
+            "object_pairs_hook=_reject_duplicate_keys)\n"
+        ),
+        new="        document = json.loads(text, object_pairs_hook=_reject_duplicate_keys)\n",
+        intent="The audit reads a BOM-prefixed user hook config with json.loads and cannot "
+        "interpret it.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-user-config-parse-routing",
+        rule_id="install-deployment-user-config-parse-routing",
+        path="src/apm_cli/adapters/client/intellij.py",
+        old=(
+            "            config = parse_user_json("
+            "_strip_jsonc_trailing_commas(_strip_jsonc_comments(raw)), path)\n"
+        ),
+        new=(
+            "            config = json.loads("
+            "_strip_jsonc_trailing_commas(_strip_jsonc_comments(raw)))\n"
+        ),
+        intent="An MCP adapter parses a user config with json.loads, bypassing the BOM-aware "
+        "refusal owner (#5664).",
     ),
     MutationCase(
         guard_id="marketplace-catalog-origin-fetch-pin",
@@ -4273,6 +4382,26 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old='    return ("--template=",)',
         new='    return ("--template=.git-templates",)',
         intent="Dependency clones load repository template configuration.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-git-credential-origin",
+        rule_id="transport-platform-git-credential-origin",
+        path="src/apm_cli/utils/git_env.py",
+        old="            retained.extend(((header_key, auth_fence.managed_header), _NO_REDIRECTS, scoped))",
+        new="            retained.append((header_key, auth_fence.managed_header))",
+        intent="A git env with an APM-managed credential follows redirects to other hosts again.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-git-credential-origin-routing",
+        rule_id="transport-platform-git-credential-origin",
+        path="src/apm_cli/marketplace/ref_resolver.py",
+        old=(
+            "            fetch = run_moved_once(\n"
+            "                _fetch, url, lambda moved: git_network_env(moved, env, git_dir=bare)\n"
+            "            )"
+        ),
+        new="            fetch = _fetch(url)",
+        intent="The marketplace commit probe runs git fetch directly, bypassing the owner.",
     ),
     MutationCase(
         guard_id="transport-platform-git-diagnostic-redaction",

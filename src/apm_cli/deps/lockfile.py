@@ -301,6 +301,9 @@ def ensure_lockfile_writable(path: Path) -> None:
     """
     if path.is_symlink():
         raise LockfileSymlinkError(path)
+    from .lockfile_regular import refuse_non_regular
+
+    refuse_non_regular(path)
     from .lockfile_generator import assert_writable
 
     assert_writable(path, action="rewrite", before_mutation=False)
@@ -1819,7 +1822,9 @@ class LockFile:
         if not path.exists() and not path.is_symlink():
             return None
         try:
-            text = path.read_text(encoding="utf-8")
+            from .lockfile_regular import read_lockfile_text
+
+            text = read_lockfile_text(path)
             if has_conflict_markers(text):
                 raise LockfileConflictError(path)
             lock = cls.from_yaml(text)

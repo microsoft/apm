@@ -37,6 +37,9 @@ from scripts.architecture_linter.checks.transport_egress_route import (
 from scripts.architecture_linter.checks.transport_external_executables import (
     RULES as _EXTERNAL_EXECUTABLE_RULES,
 )
+from scripts.architecture_linter.checks.transport_git_credential_origin import (
+    RULES as _GIT_CREDENTIAL_ORIGIN_RULES,
+)
 from scripts.architecture_linter.checks.transport_github_api_base import (
     RULES as _GITHUB_API_BASE_RULES,
 )
@@ -104,6 +107,7 @@ RULES = (
     + _LS_REMOTE_TAG_RULES
     + _NETWORK_RULES
     + _REDIRECT_RULES
+    + _GIT_CREDENTIAL_ORIGIN_RULES
     + _CREDENTIAL_RENDERING_RULES
     + _ARCHIVE_LIMIT_RULES
     + _GITHUB_API_BASE_RULES

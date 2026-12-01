@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -31,44 +30,55 @@ if TYPE_CHECKING:
     from apm_cli.models.apm_package import PackageInfo
 
 
+class HookConfigRefusal(HookContractError):
+    """The user's merged hook config itself cannot be used; its message is the whole remedy."""
+
+
 def _read_config(path: Path, root: Path, user_scope: bool = False) -> dict[str, Any]:
     """Read existing config without replacing malformed content or blocking (#5561).
 
     Project scope refuses any link on the path. At user scope a user-owned
     link is followed and its resolved target must be a regular file, as the
     -g write-through owner requires (#5578); a FIFO, device, socket,
-    directory, dangling target or loop is refused by name.
+    directory, dangling target or loop is refused by name. A config that is
+    not valid JSON is refused by name with the parse position (#5596).
     """
+    from apm_cli.integration.user_config_reader import (
+        UnparseableUserConfigError,
+        decode_user_config,
+        display_path,
+        parse_user_json,
+    )
+
     # At -g the user's own link may point outside HOME; its location is what
     # must be contained, and the resolved target is judged below (#5578).
     ensure_path_within(path.parent if user_scope else path, root)
     if not user_scope and has_symlink_component(root, path):
-        raise HookContractError("hook configuration must not be a symlink")
+        raise HookConfigRefusal(special_hook_config_refusal(path, root, "is a link").rstrip("."))
     try:
         with open_regular_file(path, follow_links=user_scope) as handle:
-            data = json.loads(handle.read().decode("utf-8"))
+            raw = handle.read()
     except FileNotFoundError:
         if user_scope and path.is_symlink():
-            raise HookContractError(
-                special_hook_config_refusal(
-                    path, root, "is a link to a missing file", user_scope=True
-                )
-            ) from None
+            refusal = special_hook_config_refusal(
+                path, root, "is a link to a missing file", user_scope=True
+            )
+            raise HookConfigRefusal(refusal.rstrip(".")) from None
         return {}
     except NotRegularFileError:
-        raise HookContractError(
-            special_hook_config_refusal(path, root, user_scope=user_scope)
-        ) from None
+        refusal = special_hook_config_refusal(path, root, user_scope=user_scope)
+        raise HookConfigRefusal(refusal.rstrip(".")) from None
     except OSError as exc:
-        raise HookContractError(
-            special_hook_config_refusal(
-                path, root, f"could not be read ({exc.strerror or exc})", user_scope=user_scope
-            )
-        ) from exc
-    except ValueError as exc:
-        raise HookContractError(
-            f"cannot read hook configuration {printable_ascii_text(path.name)}"
-        ) from exc
+        reason = f"could not be read ({exc.strerror or exc})"
+        refusal = special_hook_config_refusal(path, root, reason, user_scope=user_scope)
+        raise HookConfigRefusal(refusal.rstrip(".")) from exc
+    shown = display_path(path, None if user_scope else root)
+    try:
+        text = decode_user_config(raw, path, kind="JSON", shown=shown)
+        data = parse_user_json(text, path, shown=shown, require_object=True)
+    except UnparseableUserConfigError as exc:
+        # Named with the parse position; the file keeps its bytes (#5596).
+        raise HookConfigRefusal(str(exc).rstrip(".")) from None
     if not isinstance(data, dict):
         raise HookContractError("hook configuration must be a JSON object")
     return data
@@ -278,6 +288,11 @@ def preflight_cursor_hooks(
                 "Select one hook target per dependency; existing Claude hooks can use "
                 "Cursor's third-party import instead. No import setting was changed"
             )
+    except HookConfigRefusal as exc:
+        # The refusal already names the file and its remedy.
+        raise HookContractError(
+            f"Cannot install hooks for {printable_ascii_text(package_name)}: {exc}."
+        ) from exc
     except HookContractError as exc:
         raise HookContractError(
             f"Cannot install hooks for {printable_ascii_text(package_name)}: "
