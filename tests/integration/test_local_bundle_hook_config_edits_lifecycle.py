@@ -42,6 +42,7 @@ pytestmark = [
         "P-OWN-local-bundle-hook-trust",
         "P-LAW-ownership.preserve_unowned",
         "P-INV-I1",
+        "P-INV-I4",
         "P-INV-I7",
     ),
 ]
@@ -310,9 +311,10 @@ def test_move_aside_refuses_a_linked_apm_directory(tmp_path: Path, apm_binary_pa
 def test_hookless_reinstall_after_withdrawn_approval_moves_an_edited_config_aside(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Gate monotonicity (#5667, R168): withdrawing the approval and then explicitly
+    """Gate monotonicity (#5667, R168, I4): withdrawing the approval and then explicitly
     installing a hookless version leaves nothing of the bundle's hooks active; an
-    edited config is moved aside, never kept running."""
+    edited config is moved aside, never kept running. The explicit install runs the
+    scope-wide re-check, so it retires every local bundle trust no longer admits."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     consumer, producer, _bundle, _key = _installed(world, tmp_path, "withdrawn")
     config = _config(consumer)
@@ -335,11 +337,15 @@ def test_hookless_reinstall_after_withdrawn_approval_moves_an_edited_config_asid
     active = sorted(hooks_dir.glob("*.json")) if hooks_dir.is_dir() else []
     assert active == [], f"a hook config of a withdrawn approval stayed active: {active}"
     assert _scripts(consumer) == [], "the withdrawn bundle's script stayed"
+    # Nothing left anywhere under the hooks root runs the bundle's script.
+    leftover = [p for p in hooks_dir.rglob("*") if p.is_file()] if hooks_dir.is_dir() else []
+    assert not any("x.sh" in p.read_text(encoding="utf-8", errors="ignore") for p in leftover)
     (aside,) = _asides(consumer)
     assert aside.read_bytes() == edited, "the moved-aside bytes differ"
     if sys.platform != "win32":
         assert aside.stat().st_mode & 0o111 == 0, "the moved-aside copy is executable"
     assert _named(text, f"Moved hook config {rel} ") == 1, text
+    assert text.count(f"Moved hook config {rel} ") == 1, text
     assert f"Delete {_rel(consumer, aside)} once you have reviewed it" in text, text
     assert "Kept hook config" not in text, text
     assert rel not in _claims(world, consumer)
@@ -349,3 +355,23 @@ def test_hookless_reinstall_after_withdrawn_approval_moves_an_edited_config_asid
     assert again.returncode == 0, output(again)
     assert tree_bytes(consumer) == before
     assert "Moved hook config" not in _squeezed(again)
+
+
+def test_explicit_bundle_install_refuses_an_unparsable_scope_manifest(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The explicit-bundle re-check reads the scope manifest: an unparsable one is a
+    named refusal before any write, never a traceback."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    consumer, _producer, bundle, _key = _installed(world, tmp_path, "bad-manifest")
+    (consumer / "apm.yml").write_text("name: [unclosed\n", encoding="utf-8")
+    before = tree_bytes(consumer)
+
+    result = world.apm(consumer, "install", str(bundle), expect=None)
+
+    text = _squeezed(result)
+    assert result.returncode == 1, text
+    assert text.count("Failed to parse") == 1, text
+    assert "apm.yml" in text, text
+    assert "Traceback" not in text, text
+    assert tree_bytes(consumer) == before, "the refused install changed files"
