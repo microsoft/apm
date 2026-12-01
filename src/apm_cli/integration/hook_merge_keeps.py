@@ -173,7 +173,7 @@ def _config_readable(json_path: Path) -> bool:
     return True
 
 
-def kept_script_claims(project_root: Path, target, name, markers, managed):
+def kept_script_claims(project_root: Path, target, name, markers, managed, *, preview=False):
     """Keep claimed the deployed scripts of *name* an entry left in *target*'s config runs (R94d).
 
     Called after a retirement decided what stays: an edited entry, a user's
@@ -181,6 +181,8 @@ def kept_script_claims(project_root: Path, target, name, markers, managed):
     None is proven APM's, but each still runs the package's script, so the
     script it runs stays deployed and claimed (R134); no entry ever runs a
     missing file. A script only retired entries ran is not claimed, so it goes.
+    *preview* (``--dry-run``) reads the config before the retirement: the
+    entries proven *markers*' are the ones it would remove, so they keep nothing.
     """
     from apm_cli.integration.hook_bundle import hook_cleanup_root
     from apm_cli.integration.hook_command_paths import hook_scripts_parent
@@ -229,6 +231,7 @@ def kept_script_claims(project_root: Path, target, name, markers, managed):
                 if isinstance(e, dict) and e.get("_apm_source") in markers
                 else e
                 for e in entries
+                if not (preview and isinstance(e, dict) and e.get("_apm_source") in markers)
             ]
             for event, entries in view.items()
             if isinstance(entries, list)

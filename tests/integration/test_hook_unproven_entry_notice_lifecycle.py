@@ -674,6 +674,25 @@ def test_orphan_keeps_exactly_the_scripts_a_kept_entry_runs(
     _assert_no_dangling_script(cell, claimed["a.sh"])
 
 
+def test_orphan_dry_run_previews_the_scripts_the_real_run_keeps(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R94d preview parity (#5660 review): --dry-run never lists a.sh, which the user's
+    edited entry still runs and the real run keeps; it lists b.sh, which the real run removes."""
+    cell, claimed = _two_script_cell(tmp_path, apm_binary_path, "claude")
+    _edit_command(cell, lambda command: command + " --user-flag")
+    cell.manifest([])
+
+    preview = _text(cell.apm("install", "--dry-run"))
+    result = cell.apm("install")
+
+    assert f"- {claimed['a.sh']}" not in preview, preview
+    assert f"- {claimed['b.sh']}" in preview, preview
+    assert result.returncode == 0, _text(result)
+    assert (cell.base / claimed["a.sh"]).is_file() and "a.sh" in _claims(cell)
+    assert not (cell.base / claimed["b.sh"]).exists()
+
+
 @pytest.mark.parametrize(
     "lookalike",
     [
