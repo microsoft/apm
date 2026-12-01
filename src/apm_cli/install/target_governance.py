@@ -48,11 +48,16 @@ def install_governance(
             file_prefixes.add(root + "/")
         primitives = getattr(target, "primitives", None)
         if isinstance(primitives, dict):
-            for mapping in primitives.values():
+            for primitive, mapping in primitives.items():
                 deploy_root = getattr(mapping, "deploy_root", None)
                 base = str(deploy_root or root or "").rstrip("/")
                 if not base or (base != ".agents" and not bounded):
                     continue
+                if primitive == "hooks" and base == ".agents":
+                    # The hook config's copied scripts (antigravity: .agents/hooks/<pkg>/).
+                    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+
+                    file_prefixes.add(hook_scripts_parent(target.name, base))
                 subdir = getattr(mapping, "subdir", None)
                 if subdir:
                     file_prefixes.add(f"{base}/{str(subdir).strip('/')}/")
@@ -67,6 +72,32 @@ def install_governance(
             for generated in getattr(target, "generated_files", ()) or ():
                 file_prefixes.add(f"{root}/{str(generated).lstrip('/')}")
     return file_prefixes, uri_schemes
+
+
+def own_hook_script_rows(records: dict, owner: str, targets: Iterable[Any]) -> dict:
+    """*records* with *owner*'s own v0.39.2 ``legacy`` hook-script rows re-attributed (R187).
+
+    v0.39.2 recorded antigravity's copied hook scripts under the unattributed
+    ``legacy`` target, so stale cleanup never retired them (#5570). A row is
+    re-attributed only under *owner*'s own script directory below a target's
+    shared ``.agents`` hook-scripts parent; the reconciler owns the re-keying.
+    """
+    from apm_cli.core.deployment_state import DeploymentReconciler
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+
+    leaf = owner.rstrip("/").rsplit("/", 1)[-1]
+    parents = {}
+    for target in targets:
+        primitives = getattr(target, "primitives", None)
+        hooks = primitives.get("hooks") if isinstance(primitives, dict) else None
+        root = str(getattr(hooks, "deploy_root", None) or getattr(target, "root_dir", "") or "")
+        if hooks is not None and leaf and root.rstrip("/") == ".agents":
+            parents[f"{hook_scripts_parent(target.name, '.agents')}{leaf}/"] = target.name
+
+    def target_for(value: str) -> str | None:
+        return next((name for prefix, name in parents.items() if value.startswith(prefix)), None)
+
+    return DeploymentReconciler.reattribute_own_rows(records, owner, target_for)
 
 
 def is_governed_by_install(path: str, file_prefixes: set[str], uri_schemes: set[str]) -> bool:

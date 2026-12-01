@@ -44,7 +44,7 @@ from .helpers.reconciliation_scope import (
 )
 from .presentation import surface_target_cleanup
 from .selected_cleanup import SelectedCleanupOutcome
-from .target_governance import install_governance, is_governed_by_install
+from .target_governance import install_governance, is_governed_by_install, own_hook_script_rows
 
 if TYPE_CHECKING:
     from apm_cli.core.command_logger import InstallLogger
@@ -224,6 +224,7 @@ def union_preserving(
         if record.locator.value not in prior_values:
             continue
         prior_records[key] = record
+    prior_records = own_hook_script_rows(prior_records, owner, attribution_profiles.values())
     prior_record_values = {record.locator.value for record in prior_records.values()}
     for path in prior_files or ():
         if path in prior_record_values:
