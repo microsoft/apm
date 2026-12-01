@@ -1131,6 +1131,10 @@ def test_a_former_version_twin_keeps_its_script_through_uninstall(
     text = _text(result)
     assert result.returncode == 0, text
     assert "Cannot remove" not in text, text
-    assert text.count("that runs a script of the removed package") == 1, text  # one owner
+    owner, rule_f = (
+        text.count("that runs a script of the removed package"),
+        text.count("p's former"),
+    )
+    assert (owner, rule_f) == (1, 0), text  # ONE owner names the twin: both texts total 1
     assert json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"] == [twin]
     assert script.read_bytes() == script_bytes, "the script the twin runs was removed"
