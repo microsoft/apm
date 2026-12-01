@@ -13,6 +13,14 @@ seeded ``tree-10`` fixture behind the offline mirror (rtt 0):
 - install-cold-auth / install-warm-auth: cold and warm again for an authenticated
   user (a token, auth tried first: the token-first git path private hosts take).
 
+A second world, one local package of 50 skills, budgets the per-skill path cost:
+
+- install-50-skills: ``install`` into a project that targets Claude;
+- install-g-50-skills: ``install -g`` into the user scope (``~/.claude``).
+
+Their ``fs.stat_calls`` and ``fs.lstat_calls`` rows hold v0.39.2's count, so a
+release may not spend more than 5% over it (QL R198).
+
 Each journey's counters must stay within ``tests/perf/count_budgets.json``.
 Over budget, or a counter with no row, fails with the diff; a counter well under
 its budget prints a "tighten" note. Set ``APM_PERF_COUNT_BUDGETS_MEASURE=1`` to
@@ -35,8 +43,15 @@ from pathlib import Path
 
 import pytest
 
-from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
-from tests.fixtures.perf.count_budgets import JOURNEYS, compare, flatten, load_budgets
+from apm_cli.utils.yaml_io import dump_yaml
+from tests.fixtures.perf import TREE_RECIPES, build_tree, isolated_environment, serve_offline
+from tests.fixtures.perf.count_budgets import (
+    SKILL_JOURNEYS,
+    TREE_JOURNEYS,
+    compare,
+    flatten,
+    load_budgets,
+)
 from tests.fixtures.perf.counters import run_counted
 
 pytestmark = [
@@ -112,12 +127,73 @@ def _run_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
     return runs
 
 
-@pytest.mark.parametrize("journey", JOURNEYS)
+_SKILLS = 50
+
+
+@pytest.fixture(scope="module")
+def skill_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
+    """Install one local package of 50 skills at project scope, then at user scope."""
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        yield _run_skill_journeys(work, list(apm_engine_command))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _skills_package(root: Path) -> Path:
+    (root / "apm.yml").parent.mkdir(parents=True)
+    (root / "apm.yml").write_text("name: skills50\nversion: 1.0.0\n", encoding="utf-8")
+    for i in range(_SKILLS):
+        skill = root / ".apm" / "skills" / f"s{i:02d}"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            f"---\nname: s{i:02d}\ndescription: skill {i}\n---\nBody {i}.\n", encoding="utf-8"
+        )
+    return root
+
+
+def _run_skill_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
+    isolated, env = isolated_environment(work / "world")
+    env["APM_GITHUB_AUTH_FIRST"] = "0"
+    package = _skills_package(isolated.package_root / "skills50")
+    manifest = {
+        "name": "skills50-user",
+        "version": "1.0.0",
+        "targets": ["claude"],
+        "dependencies": {"apm": [str(package)]},
+    }
+    project = isolated.work_root / "project"
+    (project / ".claude").mkdir(parents=True)
+    dump_yaml(manifest, project / "apm.yml")
+    (isolated.home / ".claude").mkdir(parents=True, exist_ok=True)
+    dump_yaml(manifest, isolated.config_root / "apm.yml")
+    runs: dict[str, tuple] = {}
+    for journey, args, cwd, root in (
+        ("install-50-skills", ("install",), project, project),
+        ("install-g-50-skills", ("install", "-g"), isolated.home, isolated.config_root),
+    ):
+        result, counts = run_counted([*apm, *args], cwd=cwd, env=env, log=work / f"{journey}.jsonl")
+        deployed = len(list((cwd / ".claude" / "skills").glob("*/SKILL.md")))
+        locked = (root / "apm.lock.yaml").is_file() and deployed == _SKILLS
+        runs[journey] = (result, locked, flatten(counts, {}))
+    return runs
+
+
+@pytest.mark.parametrize("journey", SKILL_JOURNEYS)
+def test_skill_journey_stays_within_its_count_budget(journey: str, skill_runs) -> None:
+    """QL R198: 50 skills cost no more stat/lstat than v0.39.2 plus 5%, both scopes."""
+    _assert_within_budget(journey, *skill_runs[journey])
+
+
+@pytest.mark.parametrize("journey", TREE_JOURNEYS)
 def test_journey_stays_within_its_count_budget(journey: str, journey_runs) -> None:
-    result, locked, observed = journey_runs[journey]
+    _assert_within_budget(journey, *journey_runs[journey])
+
+
+def _assert_within_budget(journey: str, result, locked: bool, observed: dict[str, int]) -> None:
     output = f"{result.stdout[-3000:]}\n{result.stderr[-3000:]}"
     assert result.returncode == 0, f"{journey} exited {result.returncode}:\n{output}"
-    assert locked, f"{journey} left no apm.lock.yaml:\n{output}"
+    assert locked, f"{journey} left no apm.lock.yaml (or deployed too few skills):\n{output}"
     # Every journey talks to git and deploys from the lockfile it wrote.
     assert observed.get("fs.lockfile_reads", 0) > 0, observed
     if _MEASURE:
