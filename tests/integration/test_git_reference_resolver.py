@@ -282,6 +282,7 @@ class TestResolveCommitShaForRef:
                 return_value=types.SimpleNamespace(
                     build_commits_api_url=lambda dep_ref, ref: api_url,
                     is_github_family=True,
+                    kind="github",
                 ),
             ),
             patch.object(

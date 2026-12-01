@@ -111,6 +111,8 @@ class _DownloaderContext(Protocol):
         headers: dict[str, str],
         timeout: int = ...,
         max_retries: int = ...,
+        *,
+        allow_netrc: bool = ...,
     ) -> requests.Response: ...
     def _parse_ls_remote_output(self, output: str) -> list[RemoteRef]: ...
     def _sort_remote_refs(self, refs: list[RemoteRef]) -> list[RemoteRef]: ...
@@ -128,7 +130,13 @@ def throttle_repository_key(dep_ref: DependencyReference) -> tuple[str, str]:
     host = (dep_ref.host or default_host() or "").lower()
     if dep_ref.port:
         host = f"{host}:{dep_ref.port}"
-    return host, str(dep_ref.repo_url or "").lower().removesuffix(".git")
+    try:
+        # Host-specific normalization: case-distinct repositories on a
+        # case-sensitive host keep distinct keys.
+        repo = dep_ref.canonical_repo_url or ""
+    except Exception:
+        repo = str(dep_ref.repo_url or "")
+    return host, str(repo).removesuffix(".git")
 
 
 def _throttle_fallback_names(ref: str, *, declared: bool) -> tuple[str, ...]:
@@ -145,57 +153,49 @@ def _throttle_fallback_names(ref: str, *, declared: bool) -> tuple[str, ...]:
     return (ref,)
 
 
-# Enterprise host kinds whose throttled commits API recovers through
-# ``git ls-remote`` on the dependency's own git host (#5567).
-_ENTERPRISE_THROTTLE_RECOVERY_KINDS = frozenset({"ghe_cloud", "ghes"})
-
-
 def _throttle_recovery_host(dep_ref: DependencyReference, throttle: GitHubThrottleError) -> bool:
     """Whether a throttled commits API on this host recovers through ``git ls-remote``.
 
-    Exact public github.com without a port (#5552), and GHE Cloud or GHES when
-    the throttle came from the dependency's own git host (#5567). APM calls
-    the commits API at ``https://api.<host>`` for GHE Cloud and
-    ``https://<host>/api/v3`` for GHES (``core/host_providers.github_api_base``)
-    and records the throttle under the git host, which the listing contacts.
-    Other hosts fail closed.
+    Public github.com without a port (#5552), or any host whose throttle came
+    from the dependency's own git host (GHE Cloud and GHES, #5567; GitLab,
+    #5552). APM records a throttle under the git host the listing contacts
+    (``core/host_providers.github_api_base`` maps GHE API hosts back). A
+    throttle on another host fails closed.
     """
     throttled = (throttle.host or "").lower()
     if throttled == "github.com":
         return not dep_ref.port
     dep_host = (dep_ref.host or default_host() or "").lower()
-    if not throttled or throttled != dep_host:
-        return False
-    from ..core.auth import AuthResolver
-
-    kind = AuthResolver.classify_host(dep_host, port=dep_ref.port, host_type=dep_ref.host_type).kind
-    return kind in _ENTERPRISE_THROTTLE_RECOVERY_KINDS
+    return bool(throttled) and throttled == dep_host
 
 
-def _indeterminate_cause(exc: BaseException, host: str, *, github_family: bool) -> str | None:
+class _UnreadableCommitsAnswer(RuntimeError):
+    """A 200 commits-API answer that names no commit (#5552)."""
+
+
+def _indeterminate_cause(exc: BaseException, host: str) -> str | None:
     """Why a commits-API failure says nothing about the ref, or ``None`` when it does.
 
-    Only on a GitHub-class host, whose commits API APM relies on: a server
-    error or no answer at all (connection reset, unreachable, timeout). Other
-    hosts keep today's unpinned row and its cache-pin warning (the #5525
-    negative control). A 404 is an answer; a body cut short or undecodable
-    (``ChunkedEncodingError``, ``ContentDecodingError``) is not.
+    A server error, no answer at all (connection reset, unreachable, timeout)
+    or a body cut short, undecodable or naming no commit. A 404 (and any other
+    4xx) is an answer.
     """
     import requests
 
-    if not github_family:
-        return None
     status = getattr(exc, "status_code", None)
     if isinstance(status, int):
-        return f"GitHub returned HTTP {status}; retry later" if status >= 500 else None
+        return f"{host} returned HTTP {status}; retry later" if status >= 500 else None
     chain = (exc, exc.__cause__, exc.__context__)
+    unreadable = f"{host} returned an unreadable answer; retry later"
+    if any(isinstance(current, _UnreadableCommitsAnswer) for current in chain):
+        return unreadable
     if any(
         isinstance(current, (requests.exceptions.ConnectionError, requests.exceptions.Timeout))
         for current in chain
     ):
         return f"could not reach the {host} API; check proxy access to {host}"
     if any(isinstance(current, requests.exceptions.RequestException) for current in chain):
-        return "GitHub returned an unreadable answer; retry later"
+        return unreadable
     return None
 
 
@@ -203,14 +203,92 @@ _THROTTLE_REMEDY = (
     "the GitHub API rate limit is exhausted; set APM_GITHUB_AUTH_FIRST=1 to "
     "authenticate GitHub API calls up front, or retry after the rate limit resets"
 )
-_RETRY = "the GitHub API rate limit is exhausted; retry after the rate limit resets"
+_RETRY = "the API rate limit is exhausted; retry after the rate limit resets"
+
+
+_LISTING_MEMO = "commit-resolution-listings"
+
+
+def _listing_origin(dep_ref: DependencyReference, protocol_pref) -> tuple:
+    """``(repository key, effective origin)`` a listing answers for.
+
+    The same repository over another transport, SSH user or provider is
+    another endpoint, with its own listing.
+    """
+    origin = (
+        initial_transport_scheme(dep_ref, protocol_pref),
+        getattr(dep_ref, "ssh_user", None) or "",
+        bool(getattr(dep_ref, "is_insecure", False)),
+        str(getattr(dep_ref, "host_type", None) or ""),
+    )
+    return throttle_repository_key(dep_ref), origin
+
+
+def listed_origin_commits(dep_ref: DependencyReference, protocol_pref) -> frozenset[str]:
+    """Commits this run's commit-resolution listings saw at *dep_ref*'s origin.
+
+    Branch and tag tips of successful listings of the same repository and
+    effective origin (any credential state), from the command's invocation
+    memo; empty outside a command or before any listing. Commit admission
+    reads it so one run lists one origin once (#5552).
+    """
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_LISTING_MEMO)
+    if not memo:
+        return frozenset()
+    prefix = _listing_origin(dep_ref, protocol_pref)
+    commits: set[str] = set()
+    for key, listed in list(memo.items()):
+        if key[0] == "lock" or tuple(key[:2]) != prefix or not isinstance(listed, list):
+            continue
+        commits.update(ref.commit_sha.lower() for ref in listed if ref.commit_sha)
+    return frozenset(commits)
+
+
+def _reuse_state(attempt: tuple[str | None, object]) -> str:
+    """Memo credential state of a reused attempt: anonymous, or its token's source."""
+    token, ctx = attempt
+    if token is None:
+        return "reuse:anonymous"
+    return f"reuse:{getattr(ctx, 'source', None) or 'token'}"
+
+
+def _listed_commit(dep_ref: DependencyReference, ref: str, listed: list[RemoteRef]) -> str:
+    """The commit a listing names for *ref* (``heads/x``, ``tags/x``, or a name).
+
+    Raises:
+        RuntimeError: The listing names no branch or tag for *ref*, or it is
+            ambiguous.
+    """
+    records = [
+        (
+            remote.commit_sha,
+            f"refs/{'heads' if remote.ref_type == GitReferenceType.BRANCH else 'tags'}/"
+            f"{remote.name}",
+        )
+        for remote in listed
+    ]
+    known = {name for _sha, name in records}
+    names = _throttle_fallback_names(ref, declared=bool(dep_ref.reference))
+    for name in names:
+        wanted = {name} if name.startswith("refs/") else {f"refs/heads/{name}", f"refs/tags/{name}"}
+        if not wanted & known:
+            continue
+        sha = exact_branch_or_tag_sha(records, name, str(dep_ref.repo_url))
+        if re.match(r"^(?:[a-f0-9]{40}|[a-f0-9]{64})$", (sha or "").lower()):
+            return sha.lower()
+    raise RuntimeError(f"it lists no branch or tag named {' or '.join(names)}")
 
 
 def _diagnostic_reason(exc: BaseException) -> str:
     """One sanitized line for an error message: no token, no URL userinfo."""
+    from ..utils.git_credential_origin import GitCredentialOriginError
     from ..utils.git_env import redact_git_diagnostic
 
     text = " ".join(redact_git_diagnostic(str(exc) or type(exc).__name__).split())
+    if isinstance(exc, GitCredentialOriginError):
+        return text  # both hosts and the remedy, never cut
     return text if len(text) <= 300 else f"{text[:297]}..."
 
 
@@ -225,6 +303,10 @@ class GitReferenceResolver:
         # owner refuses rows for them that lack ``resolved_commit`` (#5552).
         self._unresolved: dict[tuple[str, str], str] = {}
         self._unresolved_lock = threading.Lock()
+        # Successful commit-resolution listings, keyed by (repository,
+        # credential state): one ls-remote per repository per run (#5552).
+        self._listings: dict[object, object] = {}
+        self._listing_lock = threading.Lock()
 
     def unresolved_commit_repositories(self) -> Mapping[tuple[str, str], str]:
         """Repository key (see :func:`throttle_repository_key`) -> remedy, left without a commit."""
@@ -518,6 +600,12 @@ class GitReferenceResolver:
                 validate_ls_remote_tag_output(outcome[1])
             refs = host._parse_ls_remote_output(outcome[1])
             return host._sort_remote_refs(refs)
+        from ..utils.git_credential_origin import GitCredentialOriginError, refusal_in
+
+        refusal = refusal_in(" ".join(str(outcome[1]).split()))
+        if refusal:
+            # A move to another host: the typed refusal leads, named in full.
+            raise GitCredentialOriginError(refusal) from outcome[1]
         if reuse_attempt is not None:
             # No auth diagnostics: building them may resolve a credential.
             raise RuntimeError(host._sanitize_git_error(str(outcome[1])))
@@ -620,7 +708,12 @@ class GitReferenceResolver:
         host = self._host
 
         try:
-            if dep_ref.is_artifactory() or dep_ref.is_azure_devops():
+            # Named exclusion: an Artifactory route, explicit or transparent
+            # (the configured proxy serves the dependency), has no Git origin
+            # to list (#5552); it keeps the warn-and-lock row.
+            if dep_ref.is_artifactory() or (
+                host._parse_artifactory_base_url() and host._should_use_artifactory_proxy(dep_ref)
+            ):
                 return None
         except Exception:
             return None
@@ -638,21 +731,27 @@ class GitReferenceResolver:
             # as "keep the ref name" and fall through to proxy resolution.
             return None
 
-        if initial_transport_scheme(dep_ref, host._protocol_pref) == "ssh":
-            return None
-
         try:
             if len(repository_path_segments(dep_ref.repo_url)) < 2:
                 return None
         except AttributeError:
             return None
 
-        from .host_backends import backend_for
+        from .host_backends import backend_for, commits_api_sha
 
         backend = backend_for(dep_ref, host.auth_resolver, fallback_host=target_host)
-        api_url = backend.build_commits_api_url(dep_ref, ref)
+        if initial_transport_scheme(dep_ref, host._protocol_pref) == "ssh":
+            api_url = None
+        else:
+            api_url = backend.build_commits_api_url(dep_ref, ref)
         if api_url is None:
-            return None
+            # No commits API (generic Git, Azure DevOps) or an SSH remote:
+            # the origin's own ref listing names the commit (#5552).
+            return self._resolve_by_listing(
+                dep_ref,
+                ref,
+                f"git ls-remote on {target_host} failed; check access to {target_host}",
+            )
 
         org = dependency_repository_owner(dep_ref)
 
@@ -662,32 +761,34 @@ class GitReferenceResolver:
 
         def _request(token: str | None, _git_env: dict[str, str]) -> str | None:
             attempts.append((token, auth_first_ctx[0] if auth_first_ctx else None))
-            headers: dict[str, str] = {"Accept": "application/vnd.github.sha"}
             from ..core.auth import AuthResolver
 
-            headers.update(AuthResolver.github_rest_headers(token))
+            if backend.kind == "gitlab":
+                headers: dict[str, str] = {"Accept": "application/json"}
+                headers.update(AuthResolver.gitlab_rest_headers(token))
+            else:
+                headers = {"Accept": "application/vnd.github.sha"}
+                headers.update(AuthResolver.github_rest_headers(token))
+            # A token-bearing request uses the credential-scoped session, so
+            # the credential never follows a redirect to another origin.
             response = host._resilient_get(
                 api_url,
                 headers=headers,
                 timeout=10,
                 max_retries=1,
+                allow_netrc=not token,
             )
             if response.status_code != 200:
                 # A body-only secondary limit is a throttle too: it must not
                 # read as an auth challenge that unlocks a credential (#5552).
-                raise_for_github_throttle(response, target_host, read_body=True)
-                error = RuntimeError(f"GitHub commits API returned HTTP {response.status_code}")
+                raise_for_github_throttle(response, target_host, read_body=backend.is_github_family)
+                error = RuntimeError(f"Commits API returned HTTP {response.status_code}")
                 error.status_code = response.status_code
                 raise error
-            body = (response.text or "").strip()
-            if not re.match(r"^[a-f0-9]{40}$", body.lower()):
-                # GitHub answers a bare SHA; other hosts (GitLab JSON) keep None.
-                if backend.is_github_family:
-                    self._record_unresolved(
-                        dep_ref, "GitHub returned an unreadable answer; retry later"
-                    )
-                return None
-            return body.lower()
+            sha = commits_api_sha(backend, response.text)
+            if sha is None:
+                raise _UnreadableCommitsAnswer("the commits API answer names no commit")
+            return sha
 
         try:
             if (
@@ -720,17 +821,26 @@ class GitReferenceResolver:
             # "no commit": resolve through the ref listing (not the REST quota)
             # or fail closed. Other backends keep today's warn-and-lock.
             return self._resolve_after_throttle(
-                dep_ref,
-                ref,
-                throttle,
-                attempt=attempts[-1] if attempts else (None, None),
-                github_family=backend.is_github_family,
+                dep_ref, ref, throttle, attempt=attempts[-1] if attempts else (None, None)
             )
         except Exception as exc:
-            cause = _indeterminate_cause(exc, target_host, github_family=backend.is_github_family)
-            if cause:
-                self._record_unresolved(dep_ref, cause)
-            return None
+            cause = _indeterminate_cause(exc, target_host)
+            status = getattr(exc, "status_code", None)
+            if cause is None and not dep_ref.reference and status == 404:
+                # The default branch is not ``main`` (for example ``master``):
+                # the listing names the branch the file download falls back to.
+                cause = f"{target_host} has no commit for the default branch; check the repository"
+            if cause is None and isinstance(status, int) and 400 <= status < 500 and status != 404:
+                # A refusal (401, 403, 410, 422, ...) names no commit, yet Git
+                # may still fetch the file with its own credentials: the
+                # listing names the commit or the repository is recorded, so
+                # no row locks without it (#5552 every host).
+                cause = f"{target_host} refused the commits API (HTTP {status}); check access"
+            if cause is None:
+                return None
+            # No usable API answer: the host's own listing, with the
+            # credential an install without the API would use.
+            return self._resolve_by_listing(dep_ref, ref, cause)
 
     def _record_unresolved(self, dep_ref: DependencyReference, remedy: str) -> None:
         with self._unresolved_lock:
@@ -743,19 +853,15 @@ class GitReferenceResolver:
         throttle: GitHubThrottleError,
         *,
         attempt: tuple[str | None, object],
-        github_family: bool = True,
-    ) -> str | None:
+    ) -> str:
         """The commit *ref* names, from ``git ls-remote`` after a commits-API throttle.
 
         The listing goes through :meth:`list_remote_refs`, the owner of its
         auth: anonymous first on public github.com, a credential only after a
         classified Git auth challenge (#3185). A throttle alone never resolves
-        one. On a GitHub-class host never returns ``None``: an unresolved ref
-        raises :class:`CommitResolutionThrottledError`. Another backend's 429
-        keeps ``None`` (today's warn-and-lock).
+        one. Never returns ``None``: an unresolved ref raises
+        :class:`CommitResolutionThrottledError`.
         """
-        if not github_family:
-            return None
 
         def unresolved(reason: str) -> CommitResolutionThrottledError:
             # APM_GITHUB_AUTH_FIRST only changes public github.com; GHE Cloud
@@ -775,32 +881,69 @@ class GitReferenceResolver:
         if not _throttle_recovery_host(dep_ref, throttle):
             raise unresolved("no git ls-remote fallback is attempted for this host")
         try:
-            listed = self.list_remote_refs_reusing(dep_ref, attempt)
+            listed = self._memoized_listing(dep_ref, _reuse_state(attempt), attempt)
+            return _listed_commit(dep_ref, ref, listed)
         except Exception as exc:
             raise unresolved(_diagnostic_reason(exc)) from exc
-        records = [
-            (
-                remote.commit_sha,
-                f"refs/{'heads' if remote.ref_type == GitReferenceType.BRANCH else 'tags'}/"
-                f"{remote.name}",
+
+    def _resolve_by_listing(
+        self, dep_ref: DependencyReference, ref: str, remedy: str
+    ) -> str | None:
+        """The commit *ref* names, from the origin's ref listing (no usable commits API).
+
+        The listing uses the dependency's normal, no-fault credential resolution
+        through :meth:`list_remote_refs` (Azure DevOps keeps its chain; SSH its
+        own keys). On failure the repository is recorded, so the lock-write
+        backstop refuses a row without its commit, and ``None`` is returned.
+        """
+        try:
+            listed = self._memoized_listing(dep_ref, "baseline", None)
+            return _listed_commit(dep_ref, ref, listed)
+        except Exception as exc:
+            from ..utils.git_credential_origin import GitCredentialOriginError
+
+            reason = _diagnostic_reason(exc)
+            # A cross-host refusal leads: both hosts and the remedy, as is.
+            if isinstance(exc, GitCredentialOriginError):
+                self._record_unresolved(dep_ref, reason)
+            else:
+                self._record_unresolved(dep_ref, f"{remedy} (git ls-remote: {reason})")
+            return None
+
+    def _memoized_listing(
+        self,
+        dep_ref: DependencyReference,
+        state: str,
+        attempt: tuple[str | None, object] | None,
+    ) -> list[RemoteRef]:
+        """One listing per (repository, credential state) per run; successes only.
+
+        The memo is the command's invocation memo, shared by every downloader of
+        the run (resolve, validation, install), or this resolver's own outside a
+        command. A credential-free listing never answers an authenticated
+        request, and a failure is not kept, so a later genuine auth challenge
+        can still escalate.
+        """
+        from ..core.invocation_memo import invocation_memo
+
+        key = (*_listing_origin(dep_ref, self._host._protocol_pref), state)
+        memo = invocation_memo(_LISTING_MEMO)
+        listings = self._listings if memo is None else memo
+        with self._listing_lock:
+            # dict.setdefault is atomic, so resolvers sharing the run's memo
+            # agree on one lock per key.
+            key_lock = listings.setdefault(("lock", key), threading.Lock())
+        with key_lock:
+            cached = listings.get(key)
+            if cached is not None:
+                return cached
+            listed = (
+                self.list_remote_refs(dep_ref)
+                if attempt is None
+                else self.list_remote_refs_reusing(dep_ref, attempt)
             )
-            for remote in listed
-        ]
-        known = {name for _sha, name in records}
-        names = _throttle_fallback_names(ref, declared=bool(dep_ref.reference))
-        for name in names:
-            wanted = (
-                {name} if name.startswith("refs/") else {f"refs/heads/{name}", f"refs/tags/{name}"}
-            )
-            if not wanted & known:
-                continue
-            try:
-                sha = exact_branch_or_tag_sha(records, name, str(dep_ref.repo_url))
-            except RuntimeError as exc:
-                raise unresolved(_diagnostic_reason(exc)) from exc
-            if re.match(r"^[a-f0-9]{40}$", (sha or "").lower()):
-                return sha.lower()
-        raise unresolved(f"it lists no branch or tag named {' or '.join(names)}")
+            listings[key] = listed
+            return listed
 
     # -- resolve (clone-and-introspect) --------------------------------
 
