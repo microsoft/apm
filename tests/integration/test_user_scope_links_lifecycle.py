@@ -209,6 +209,36 @@ def test_user_scope_never_replaces_an_unusable_config_link(
     assert "Point the link at a regular file or remove it, then retry." in text, text
 
 
+def test_user_scope_refusal_creates_no_other_target_root(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5654 review: explicit -g targets [claude, cursor] with ~/.claude missing and a
+    dangling ~/.cursor link: the refusal of the link comes before any root is created,
+    so ~/.claude is not left behind and HOME is unchanged."""
+    world, _ = _user_world(tmp_path, apm_binary_path, "claude")
+    manifest = world.isolated.config_root / "apm.yml"
+    data = load_yaml(manifest)
+    data["targets"] = ["claude", "cursor"]
+    dump_yaml(data, manifest)
+    home = world.isolated.home
+    claude, cursor = home / _root("claude"), home / _root("cursor")
+    assert not os.path.lexists(claude)
+    os.symlink(home / "missing-cursor", cursor, target_is_directory=True)
+    pointer, before = os.readlink(cursor), _home_state(home)
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert not os.path.lexists(claude), "a target root was created before the refusal"
+    assert cursor.is_symlink() and os.readlink(cursor) == pointer
+    assert (
+        text.count(f"Refusing deployment through a symlinked path component: {_root('cursor')}")
+        == 1
+    ), text
+    assert _home_state(home) == before, text
+
+
 _DECLARATION_DROPPED = KnownFailure(
     "#5593",
     "a refused uninstall still drops the package's declaration and lock row",
