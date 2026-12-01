@@ -30,7 +30,7 @@ def warn_empty_hook_source(hook_file, target_key: str, log) -> None:
     _rich_warning(
         f"Hook file {hook_file.name} contributed no entries to {target_key} settings; skipped."
     )
-    log.warning(
+    log.debug(  # named above by _rich_warning (#5642)
         "Hook file %s contributed no entries to %s settings (all events empty or non-list); skipping.",
         hook_file,
         target_key,

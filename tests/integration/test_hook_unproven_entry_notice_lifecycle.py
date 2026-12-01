@@ -206,6 +206,20 @@ def _assert_scripts_kept(cell: _Scoped, scripts: list[str]) -> None:
     assert scripts, "p's script was never claimed"
     assert _claimed_scripts(cell) == scripts
     assert all((cell.base / path).is_file() for path in scripts), scripts
+    _assert_no_dangling(cell)
+
+
+def _assert_no_dangling(cell: _Scoped) -> None:
+    """RT-HK: while the config still runs p's script, the deployed script is on disk."""
+    if "p.sh" not in cell.config.read_text(encoding="utf-8"):
+        return
+    skip = {".apm", "apm_modules", "vendor"}
+    deployed = [
+        path
+        for path in cell.base.rglob("p.sh")
+        if "scripts" in path.parts and not skip.intersection(path.parts)
+    ]
+    assert deployed, "a kept hook entry runs p's script, which is gone"
 
 
 def _sidecar_text(cell: _Scoped) -> str:
@@ -233,6 +247,7 @@ def test_install_names_an_edited_entry_it_keeps(
 
     assert cell.config.read_bytes() == before
     tail = _assert_named_once(result, f"Kept a hook entry in {cell.shown} that matches p's former ")
+    _assert_no_dangling(cell)  # R94d: the edited entry still runs p's script
     assert "--strict)" in tail.split(":", 1)[0] + tail, _text(result)
     # R134: the claim stays, so the next install names it again until resolved.
     assert "p.sh" in cell.sidecar.read_text(encoding="utf-8")
@@ -322,6 +337,7 @@ def test_a_users_twin_of_a_retired_entry_survives_and_is_named(
     assert json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"] == [twin]
     subject = "Kept a hook entry in .claude/settings.json that matches p's former PreToolUse/Bash"
     _assert_named_once(result, subject)
+    _assert_no_dangling(cell)  # the twin still runs p's script
     # The twin was never APM's: claiming it would make it a later deletion target.
     assert "p.sh" not in _sidecar_text(cell)
     _assert_rerun_settled(cell, cell.config.read_bytes(), subject, named=0)
@@ -389,6 +405,7 @@ def test_a_sidecar_recreated_by_a_sibling_still_names_the_entry(
     assert "k.sh" in cell.sidecar.read_text(encoding="utf-8")
     assert "p.sh" in cell.config.read_text(encoding="utf-8")
     _assert_named_once(result, _file_line(cell, "has no record of it"), _FILE_REMEDY)
+    _assert_no_dangling(cell)
     _assert_rerun_settled(
         cell, cell.config.read_bytes(), _file_line(cell, "has no record of it"), named=1
     )
@@ -444,6 +461,7 @@ def _assert_merge_keep(cell: _Scoped, result, edited: str, fresh: str = "") -> N
     # R134: the edited entry's record stays beside the fresh entry's.
     record = cell.sidecar.read_text(encoding="utf-8")
     assert record.count("p.sh") == 2 and "--strict" not in record, record
+    _assert_no_dangling(cell)
 
 
 _MERGE_CELLS = [
@@ -506,8 +524,10 @@ def test_update_keeps_an_edited_entry_and_writes_the_new_one(
     _assert_merge_keep(cell, result, edited, "--v2")
     assert "--v2" in cell.sidecar.read_text(encoding="utf-8")
     settled = cell.config.read_bytes()
-    again = cell.apm("install")  # I2: install always re-merges; still claimed, named again
-    _assert_named_once(
-        again, f"Kept an edited hook entry in {cell.shown} that matches p's ", _MERGE_REMEDY
-    )
+    # I2: a rerun is a fixed point: no third entry, no byte changes. An up-to-date
+    # cached install may skip the merge, so the naming-again half of R134 is
+    # pinned by the reinstall cell above, which always re-merges.
+    again = cell.apm("install")
+    assert again.returncode == 0, _text(again)
     assert cell.config.read_bytes() == settled
+    assert _edited_entry(cell) == edited

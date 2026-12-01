@@ -225,6 +225,7 @@ def _run_cleanup(
                     path: _orphan_dep.deployed_file_hashes.get(path)
                     for path in _orphan_result.retained
                 }
+            # The cleanup owner already named each kept file once (R143).
         if _orphan_deleted_targets:
             BaseIntegrator.cleanup_empty_parents(_orphan_deleted_targets, project_root)
         if logger:

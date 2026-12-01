@@ -1,8 +1,8 @@
 """Every "Kept ..." notice renders through core/remediation.kept_note (R132c).
 
 ``contracts-tooling-kept-note-owner``: a string literal under ``src/apm_cli``
-whose text starts with ``Kept `` or ``Would keep `` (optionally after a ``[!]``
-symbol) spells a kept-item notice by hand. Such a line must come from
+whose text starts with ``Kept `` or ``Would keep `` (after optional indentation
+and an optional ``[!]`` symbol) spells a kept-item notice by hand. Such a line must come from
 :func:`apm_cli.core.remediation.kept_note` or ``would_keep_note`` (or a wrapper
 that returns one), the renderers of the ``Kept <subject>: <reason>. <next step>``
 shape and its dry-run prediction, so no kept
@@ -27,13 +27,14 @@ from scripts.architecture_linter.models import Rule, Violation
 RULE_ID = "contracts-tooling-kept-note-owner"
 _SRC = "src/apm_cli/"
 _OWNER = "src/apm_cli/core/remediation.py"
-_RAW_KEPT = re.compile(r"^(?:\[!\]\s*)?(?:Kept|Would keep)\s")
+_RAW_KEPT = re.compile(r"^\s*(?:\[!\]\s*)?(?:Kept|Would keep)\s")
 
 # Raw kept lines that predate the rule, per file. Shrink-only: migrate a site
 # to kept_note() and lower its count in the same change.
 _GRANDFATHERED: dict[str, int] = {
     "src/apm_cli/adapters/client/opencode.py": 1,
-    "src/apm_cli/core/command_logger.py": 1,
+    "src/apm_cli/commands/uninstall/engine.py": 1,
+    "src/apm_cli/core/command_logger.py": 2,
     "src/apm_cli/install/mcp/retired_destinations.py": 1,
     "src/apm_cli/install/mcp/write_receipts.py": 4,
     "src/apm_cli/marketplace/reconcile.py": 2,
