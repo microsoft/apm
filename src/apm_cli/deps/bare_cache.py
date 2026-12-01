@@ -1015,6 +1015,16 @@ def build_clone_failure_message(
     canonical not-found message alone: protocol fallback and network advice
     cannot help a missing repository.
     """
+    from ..utils.git_env import git_subprocess_error_text
+    from .git_remote_ops import is_not_git_endpoint_error, not_git_endpoint_message
+
+    if last_error is not None and is_not_git_endpoint_error(git_subprocess_error_text(last_error)):
+        # A page that is not a ref listing: no protocol or credential advice
+        # helps, and git's message names a scratch clone path (#5620).
+        where = dep_host or default_host_fn()
+        if dep_ref is not None and dep_ref.port:
+            where = f"{where}:{dep_ref.port}"
+        return not_git_endpoint_message(str(dep_ref or repo_url_base), where, repo_url_base)
     if repository_not_found:
         return auth_resolver.build_not_found_message(
             dep_host or default_host_fn(),
@@ -1117,8 +1127,6 @@ def build_clone_failure_message(
     error_msg += _ssh_key_auth_diagnostic(last_error, last_attempt_scheme)
 
     if last_error:
-        from ..utils.git_env import git_subprocess_error_text
-
         error_msg += f" Last error: {git_subprocess_error_text(last_error)}"
 
     return error_msg
