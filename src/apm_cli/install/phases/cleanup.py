@@ -491,6 +491,19 @@ def _warn_kept_hook(ctx: InstallContext, dependency, subject: str, reason: str, 
     ctx.diagnostics.warn(kept_note(f"{subject} of {key}", reason, step), package=key)
 
 
+def _declared_hook_markers(ctx: InstallContext) -> frozenset[str]:
+    """The hook source markers of every dependency this install still deploys."""
+    from apm_cli.integration.hook_ownership import dependency_hook_source_marker
+
+    markers = set()
+    for dep in ctx.deps_to_install or ():
+        try:
+            markers.add(dependency_hook_source_marker(dep))
+        except (AttributeError, TypeError, ValueError):
+            continue
+    return frozenset(markers)
+
+
 def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
     """Retire the merged hook entries APM recorded for an undeclared dependency (#5057).
 
@@ -521,6 +534,14 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
             install_path=ref.get_install_path(apm_modules_dir), dependency_ref=ref
         )
         marker = dependency_hook_source_marker(ref)
+        # A still-declared dependency that renders the same marker (the same
+        # local package name moved to a new path) just wrote these entries in the
+        # targets this run deployed; retire the old ones elsewhere (#5641, R158).
+        if marker in _declared_hook_markers(ctx):
+            written = {target.name for target in ctx.targets or ()}
+            targets = [target for target in targets if target.name not in written]
+            if not targets:
+                return True
     except (ValueError, TypeError) as exc:
         _warn_kept_hook(
             ctx,
@@ -541,11 +562,13 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
     for target in safe:
         for notice in edited_entry_notice(project_root, target, {marker}, key):
             ctx.diagnostics.warn(notice, package=key)
-        claims.append(kept_entry_claims(project_root, target, {marker}))
+        claims.append((target.name, kept_entry_claims(project_root, target, {marker})))
     stats = HookIntegrator().reconcile_package_target_restriction(package, project_root, safe)
-    for claim in claims:
-        if claim and not stats["failed_paths"]:
-            restore_records(*claim)  # An edited entry stays claimed (R134).
+    failed_targets = set(stats.get("failed_targets", ()))
+    for name, claim in claims:
+        # An edited entry stays claimed (R134) in every target whose own retirement ran.
+        if claim and name not in failed_targets:
+            restore_records(*claim)
     failed = [*unsafe, *stats["failed_paths"]]
     for path in failed:
         _warn_kept_hook(
@@ -557,7 +580,7 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
         )
     # An edited entry keeps its claim, and its lock row with it, so the next
     # install names it again until it is removed or restored (R134).
-    return not failed and not any(claims)
+    return not failed and not any(claim for _name, claim in claims)
 
 
 def _remove_dropped_package_dirs(ctx: InstallContext, decision) -> None:

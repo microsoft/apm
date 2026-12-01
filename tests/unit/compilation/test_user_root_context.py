@@ -782,13 +782,16 @@ class TestErrorOnRead:
         primitives = MagicMock()
         primitives.instructions = [instr]
 
-        # Patch read_text to raise OSError
+        # The root reader's non-blocking open fails (#5627: no read_text).
         with (
             patch(
                 "apm_cli.primitives.discovery.discover_primitives",
                 return_value=primitives,
             ),
-            patch.object(Path, "read_text", side_effect=OSError("permission denied")),
+            patch(
+                "apm_cli.compilation.root_context_protection.open_regular_file",
+                side_effect=OSError("permission denied"),
+            ),
         ):
             result = compile_user_root_contexts([target], source_root)
 

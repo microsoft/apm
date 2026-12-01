@@ -1,0 +1,26 @@
+{
+  "issue": 5659,
+  "fixed_in": "Unreleased",
+  "summary": "In a config a HOME-rooted project and user scope share, an inline hook entry was kept while the other scope still shipped its command, so moving that command to another matcher or event left the obsolete binding behind; author text naming CLAUDE_PROJECT_DIR or the target root made a -g-only entry look project-owned; and a targets: edit without reinstall dropped the other scope's protection. Bindings now compare by event, matcher and command, scope comes only from rewritten script references, protection follows the other scope's recorded deployments, and install refuses an unreadable other lockfile only when the run would write the shared config.",
+  "failure_modes": [
+    "cleanup",
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_a_home_install_dropping_a_recorded_target_refuses_on_the_other_lock",
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_a_home_install_that_writes_no_shared_config_ignores_the_other_lock",
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_a_moved_binding_leaves_no_obsolete_entry",
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_a_project_away_from_home_ignores_a_corrupt_user_lock",
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_a_replacement_installed_for_one_target_retires_the_old_entries_elsewhere",
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_a_user_only_hook_naming_the_project_survives_a_project_uninstall",
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_apm_lock_never_refuses_on_the_other_scopes_lock",
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_s115_recorded_targets_keep_the_other_scopes_entries_after_a_targets_edit",
+    "tests/unit/integration/test_hook_shared_scope_forms.py::test_a_programmatic_install_without_a_logger_still_refuses",
+    "tests/unit/integration/test_hook_shared_scope_forms.py::test_an_inline_copy_stays_only_for_the_exact_binding_the_other_scope_ships",
+    "tests/unit/integration/test_hook_shared_scope_forms.py::test_author_text_naming_the_project_or_root_is_scope_neutral",
+    "tests/unit/integration/test_hook_shared_scope_forms.py::test_other_scope_claims_cover_exact_paths_and_claimed_directories"
+  ]
+}

@@ -73,8 +73,10 @@ from scripts.architecture_linter.checks.install_effective_selection import (
 from scripts.architecture_linter.checks.install_entry_and_commit import (
     GUARD_COMMIT_ORDER,
     GUARD_ENTRY_ROUTING,
+    GUARD_TRANSACTIONAL_PIPELINE,
     check_install_commit_order,
     check_install_entry_routing,
+    check_install_transactional_pipeline,
 )
 from scripts.architecture_linter.checks.install_frozen_and_audit import (
     _GUARD_AUDIT_REPLAY,
@@ -514,6 +516,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_COMMIT_ORDER,
         "Every install check completes before the lockfile and deployed files commit.",
         check_install_commit_order,
+    ),
+    _rule(
+        GUARD_TRANSACTIONAL_PIPELINE,
+        "Every install, update and lock runs inside the transaction's rollback wrapper.",
+        check_install_transactional_pipeline,
     ),
     _rule(
         GUARD_DEPLOY_WRITE_SEAM,
