@@ -130,6 +130,8 @@ def test_CP1_retired_root_replacement_bound_descendant(tmp_path, named):
     if seed.returncode != 0 or not has_repl:
         pytest.skip("LIMITATION: could not seed a replacement-bound descendant: " + _text(seed)[-300:])
     assert not dangling, f"REAL: child row(s) left pointing at a removed parent: {dangling}"
+    assert "absent from the lockfile" not in _text(res), "REAL: the retired root was dropped under a replacement-bound child (lock generation refused)"
+    assert res.returncode == 0, "update failed: " + _text(res)[-500:]
 
 
 # ---------------------------------------------------------------- 2. scalar ssh entry migrated to https
@@ -220,6 +222,18 @@ def test_CP4_crash_after_consent_before_lock(tmp_path, mode):
     if not sent:
         pytest.skip("LIMITATION: apm.yml never changed")
     assert rc != 0
+    if mode == "sigkill":
+        nxt = world.apm(project, "install", expect=None)
+        y2 = SUBDIR.encode() in (base / "apm.yml").read_bytes()
+        rows2 = _lock_rows(base) or []
+        sub2 = any(r[1] == SUBDIR for r in rows2)
+        root2 = any(tuple(r) == ("acme/market", None) for r in rows2)
+        _ev(f"CP4-{mode}-recovery", exit=nxt.returncode, apm_yml_migrated=y2, lock_rows=rows2,
+            tail=_text(nxt).strip().splitlines()[-2:])
+        assert nxt.returncode == 0, "next command did not recover: " + _text(nxt)[-400:]
+        assert (y2 and sub2 and not root2) or (not y2 and root2 and not sub2), \
+            f"REAL: inconsistent after the next command: apm.yml migrated={y2}, lock={rows2}"
+        return
     assert not (yml_migrated and lock_root), "REAL: apm.yml names the subdirectory while the lock names the root"
 
 
@@ -277,6 +291,9 @@ def test_CP6_scalar_with_port(tmp_path, decl):
     if seed.returncode != 0:
         pytest.skip("LIMITATION: could not seed a ported root: " + _text(seed)[-300:])
     assert "found 0" not in out, "REAL: the ported scalar root aborted the update with 0 matching entries"
+    named = [ln for ln in out.splitlines() if "tool@mk" in ln and "Restored marketplace provenance" not in ln
+             and ln.lstrip().startswith(("[i]", "[!]", "[x]"))]
+    assert "Migrating tool@mk" in out or named, "the ported root was neither migrated nor named"
 
 
 @pytest.mark.parametrize("value", ["ssh://alice@git.example.invalid/acme/market#main",
