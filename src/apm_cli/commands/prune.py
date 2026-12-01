@@ -447,6 +447,9 @@ def prune(ctx, dry_run):
             reconcile_scope_bundle_hooks(
                 InstallScope.PROJECT, apm_package, logger=logger, dry_run=dry_run
             )
+            # Lockfile writes are staged: commit the re-check's rows now, or the main
+            # pass compares stale disk bytes and writes the retired rows back (IT1).
+            flush_lockfile_writes()
         except BundleHookTargetsUnresolved as e:
             logger.warning(
                 f"Local bundle hooks were NOT re-checked: target resolution failed ({e}). "
