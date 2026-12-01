@@ -466,3 +466,53 @@ def test_a_retried_update_recovers_the_killed_migration_before_reading_apm_yml(
 
     assert seen == [_ROOT_MANIFEST]
     assert not killed.path.exists()
+
+
+def test_a_pin_written_after_the_migration_is_journaled_too(workspace: Path) -> None:
+    """#5676 review (update.py:1245, red at 5702aef4: the pin writer's bytes were not in
+    the record, so replay kept the migrated manifest as a user edit): one update that
+    migrates A and moves B's SHA pin is undone whole after a kill."""
+    from apm_cli.deps.revision_pins import RevisionPinUpdate, apply_revision_pin_updates
+    from apm_cli.marketplace.subdir_migration import rewrite_manifest
+
+    old, new = "a" * 40, "b" * 40
+    manifest = workspace / "apm.yml"
+    before = _ROOT_MANIFEST + f"    - org/pkg#{old}\n".encode()
+    manifest.write_bytes(before)
+    transaction = _live_update(workspace)
+    try:
+        rewrite_manifest(manifest, [_subdir_migration()])
+        apply_revision_pin_updates(
+            manifest, [RevisionPinUpdate("org/pkg", old, new, "v2.0.0", "org/pkg")]
+        )
+        assert new.encode() in manifest.read_bytes()
+        # killed here: the lock never committed; the next entry replays the record
+        logger = MagicMock()
+        replay_abandoned_manifest(workspace, logger, manifest)
+        assert manifest.read_bytes() == before
+        assert "was restored to its state before that update" in logger.warning.call_args.args[0]
+    finally:
+        transaction.rollback()
+
+
+def test_a_killed_update_s_advice_repeats_its_scope_and_packages(workspace: Path) -> None:
+    """#5676 review (transaction.py:435, red at 5702aef4: the advice was a bare
+    `apm update`): the record names the update's scope options and packages."""
+    from apm_cli.install.manifest_journal import journaled_command
+    from apm_cli.marketplace.subdir_migration import rewrite_manifest
+
+    manifest = workspace / "apm.yml"
+    manifest.write_bytes(_ROOT_MANIFEST)
+    with journaled_command("update", ["tool@mk"], ["--global"]):
+        transaction = _live_update(workspace)
+        try:
+            rewrite_manifest(manifest, [_subdir_migration()])
+            logger = MagicMock()
+            replay_abandoned_manifest(workspace, logger, manifest)
+        finally:
+            transaction.rollback()
+
+    assert manifest.read_bytes() == _ROOT_MANIFEST
+    message = logger.warning.call_args.args[0]
+    assert message.startswith("An interrupted 'apm update --global tool@mk' never locked")
+    assert message.endswith("Run 'apm update --global tool@mk' to apply it again.")

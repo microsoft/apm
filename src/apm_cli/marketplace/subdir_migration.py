@@ -149,6 +149,17 @@ def _kept_line(key: str, plugin: str, current: DependencyReference) -> str:
     )
 
 
+def _replaced_line(key: str, plugin: str) -> str:
+    """A root a ``replace:`` rule redirects: its entry is not its own, so it is kept (#5676)."""
+    from ..core.remediation import MARKETPLACE_ROOT_SWITCH
+
+    switch = MARKETPLACE_ROOT_SWITCH.bind(plugin=plugin)
+    return (
+        f"{key} stays the locked root of {plugin}: a replace: rule redirects it, so "
+        f"apm update does not move it to the catalog's subdirectory. {switch.sentence()}"
+    )
+
+
 def _identity(dependency: Any) -> str:
     """The canonical repository identity, or ``repo_url`` for a plain record."""
     return getattr(dependency, "canonical_repo_url", None) or dependency.repo_url
@@ -236,6 +247,8 @@ def plan_subdir_migrations(
             continue
         chosen = selected is None or selected(key)
         verdict = _judge(row, roots[key], lockfile, catalog_reference, chosen)
+        if isinstance(verdict, SubdirMigration) and getattr(roots[key], "replacement", None):
+            verdict = _replaced_line(key, f"{verdict.plugin}@{verdict.marketplace}")
         if isinstance(verdict, SubdirMigration):
             planned.append(verdict)
         elif verdict is not None and warn is not None:

@@ -946,11 +946,17 @@ def _run_dep_update(
     """Serialize update with every other mutation of the same workspace."""
     from apm_cli.core.scope import InstallScope
     from apm_cli.deps.lockfile_generator import require_current_cli
+    from apm_cli.install.manifest_journal import journaled_command
     from apm_cli.install.service import InstallService
 
     effective_scope = scope or InstallScope.PROJECT
     require_current_cli(project_root or Path.cwd(), command="apm update")
-    with InstallService.catalog_freshness(update_refs=True, refresh=False):
+    # A killed migrating update's replay advice repeats this exact command (#5676).
+    scope_options = ["--global"] if effective_scope is InstallScope.USER else []
+    with (
+        InstallService.catalog_freshness(update_refs=True, refresh=False),
+        journaled_command("update", packages, scope_options),
+    ):
         _run_dep_update_locked(
             assume_yes=assume_yes,
             dry_run=dry_run,

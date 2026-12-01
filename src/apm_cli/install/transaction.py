@@ -431,8 +431,11 @@ class InstallTransaction:
         """
         if self._manifest_journal is None and not self._rolled_back:
             # Only `apm update` rewrites apm.yml after consent; its replay advice
-            # repeats `apm update`, never a blank `apm install` (#5676).
-            self._journal_manifest([], ([], []), command="update")
+            # repeats that exact update (scope, packages), never a blank install (#5676).
+            from apm_cli.install.manifest_journal import journaled_command_args
+
+            command, packages, options = journaled_command_args()
+            self._journal_manifest(packages, (options, []), command=command)
         if self._manifest_journal is None:
             return False
         self._manifest_journal.publish(text, exact=True)

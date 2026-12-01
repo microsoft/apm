@@ -31,6 +31,8 @@ import os
 import shlex
 import tempfile
 import weakref
+from collections.abc import Iterator
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -137,6 +139,25 @@ def _scope_prefix(options: list[str]) -> list[str]:
 
 
 _ACTIVE: ManifestJournal | None = None
+# The command a later write-through journal repeats in its replay advice (#5676).
+_COMMAND: ContextVar[tuple[str, tuple[str, ...], tuple[str, ...]]] = ContextVar(
+    "apm_manifest_journal_command", default=("update", (), ())
+)
+
+
+@contextlib.contextmanager
+def journaled_command(command: str, packages: Any, options: Any) -> Iterator[None]:
+    """Name the command, packages and scope options a write-through journal records."""
+    token = _COMMAND.set((command, tuple(packages), tuple(options)))
+    try:
+        yield
+    finally:
+        _COMMAND.reset(token)
+
+
+def journaled_command_args() -> tuple[str, list[str], list[str]]:
+    command, packages, options = _COMMAND.get()
+    return command, list(packages), list(options)
 
 
 def publish_journaled_manifest(path: Path, data: Any) -> bool:

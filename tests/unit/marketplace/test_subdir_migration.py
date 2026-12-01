@@ -537,6 +537,32 @@ def test_a_scalar_alias_survives_the_migration(scalar, git):
     assert DependencyReference.parse_from_dict(entry).alias == "my-tool"
 
 
+def test_a_root_a_replace_rule_redirects_is_kept_and_named_once():
+    """#5676 review (red at 5702aef4: the migration was planned, but the staged
+    declaration's key delegates to the replace rule's original): a replaced root is
+    never migrated; it is named once with the switch."""
+    from apm_cli.models.dependency.replacement import ReplacementBinding, parse_replace_block
+
+    block = [{"for": {"git": f"https://{_KEY}"}, "with": {"path": "../market"}}]
+    declared = DependencyReference.parse(f"https://{_KEY}")
+    declared.replacement = ReplacementBinding(
+        DependencyReference.parse(f"https://{_KEY}"), parse_replace_block(block)[0]
+    )
+    lock = SimpleNamespace(dependencies={"row": _row()})
+    warnings: list[str] = []
+
+    planned = plan_subdir_migrations(
+        lock,
+        [declared],
+        warn=warnings.append,
+        catalog_reference=lambda *_: _ref("acme/market:packages/tool"),
+    )
+
+    assert planned == ()
+    assert len(warnings) == 1, warnings
+    assert warnings[0].startswith(f"{_KEY} stays the locked root of tool@mk: a replace: rule")
+
+
 def test_a_same_port_scalar_root_migrates():
     """#5676 review: a scalar URL with an explicit port is a scalar, not a YAML mapping,
     so the writer finds it once (red at 9e507644: zero matches, update aborted)."""
