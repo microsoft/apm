@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from apm_cli.core.auth import AuthResolver
 from apm_cli.core.invocation_memo import invocation_scope
@@ -119,39 +120,117 @@ def test_an_anonymous_first_success_resolves_no_credential(form: str) -> None:
     assert _resolutions(manager) == 0
 
 
-_AUTH_FIRST = {
-    "ghes": (
-        DependencyReference(
-            repo_url="acme/widgets",
-            host=_GHES,
-            virtual_path="prompts/p.prompt.md",
-            is_virtual=True,
-        ),
-        {"GITHUB_HOST": _GHES},
-        _SHA.encode(),
+def _ghes_file() -> DependencyReference:
+    return DependencyReference(
+        repo_url="acme/widgets", host=_GHES, virtual_path="prompts/p.prompt.md", is_virtual=True
+    )
+
+
+def _no_bearer() -> MagicMock:
+    provider = MagicMock()
+    provider.is_available.return_value = False
+    return provider
+
+
+# QL (R166 matrix): GHES is auth-first ONLY for these four callers; each resolves the
+# dependency's credential exactly once, before its first request.
+def _ghes_commits(downloader: GitHubPackageDownloader) -> None:
+    assert downloader._resolve_commit_sha_for_ref(_ghes_file(), "main") == _SHA
+
+
+def _ghes_file_download(downloader: GitHubPackageDownloader) -> None:
+    assert downloader._strategies.download_github_file(_ghes_file(), "prompts/p.prompt.md", "main")
+
+
+def _ghes_cache_env(downloader: GitHubPackageDownloader) -> None:
+    assert isinstance(downloader._cache_git_env(_ghes_file()), dict)
+
+
+_GHES_AUTH_FIRST = {
+    "resolve_commit_sha_for_ref": _ghes_commits,
+    "download_github_file": _ghes_file_download,
+    "cache_git_env": _ghes_cache_env,
+}
+
+
+@pytest.mark.parametrize("caller", _GHES_AUTH_FIRST, ids=list(_GHES_AUTH_FIRST))
+def test_a_ghes_auth_first_caller_resolves_once_up_front(caller: str) -> None:
+    """GHES (#5573): this caller resolves exactly once, and its first request carries it."""
+    resolver, manager = _resolver()
+    with (
+        patch.dict(os.environ, {"GITHUB_HOST": _GHES}, clear=True),
+        _http(_SHA.encode()) as get,
+        invocation_scope(),
+    ):
+        for _ in range(2):
+            _GHES_AUTH_FIRST[caller](GitHubPackageDownloader(auth_resolver=resolver))
+
+    assert _resolutions(manager) == 1
+    if get.call_args_list:
+        first = get.call_args_list[0].kwargs.get("headers") or {}
+        assert "Authorization" in first, "an auth-first caller never sends anonymously first"
+
+
+def test_a_ghes_listing_that_succeeds_anonymously_resolves_nothing() -> None:
+    """GHES listing is anonymous-first (unauth_first): an anonymous success reads nothing."""
+    resolver, manager = _resolver()
+    with (
+        patch.dict(os.environ, {"GITHUB_HOST": _GHES}, clear=True),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=_ls_remote),
+        invocation_scope(),
+    ):
+        for _ in range(2):
+            refs = GitHubPackageDownloader(auth_resolver=resolver)._refs
+            assert refs.memoized_remote_refs(_ghes_file())
+
+    assert _resolutions(manager) == 0
+
+
+def test_github_auth_first_opt_in_resolves_once_up_front() -> None:
+    """APM_GITHUB_AUTH_FIRST=1 on github.com: the commits API resolves once, before sending."""
+    dep = DependencyReference(
+        repo_url="acme/widgets", virtual_path="prompts/p.prompt.md", is_virtual=True
+    )
+    resolver, manager = _resolver()
+    with (
+        patch.dict(os.environ, {"APM_GITHUB_AUTH_FIRST": "1"}, clear=True),
+        _http(_SHA.encode()) as get,
+        invocation_scope(),
+    ):
+        for _ in range(2):
+            downloader = GitHubPackageDownloader(auth_resolver=resolver)
+            assert downloader._resolve_commit_sha_for_ref(dep, "main") == _SHA
+
+    assert _resolutions(manager) == 1
+    first = get.call_args_list[0].kwargs.get("headers") or {}
+    assert "Authorization" in first
+
+
+# Excluded rows (AUTH binding scope): auth-first by code on every caller.
+_AUTH_ONLY = {
+    "ghe-cloud": DependencyReference(
+        repo_url="acme/widgets",
+        host="acme.ghe.com",
+        virtual_path="prompts/p.prompt.md",
+        is_virtual=True,
     ),
-    "gitlab": (
-        DependencyReference(
-            repo_url="acme/widgets",
-            host="gitlab.com",
-            virtual_path="prompts/p.prompt.md",
-            is_virtual=True,
-        ),
-        {},
-        b'{"id": "' + _SHA.encode() + b'"}',
+    "ado": DependencyReference.parse(
+        "dev.azure.com/org/project/_git/rules/rules/a.instructions.md"
     ),
 }
 
 
-@pytest.mark.parametrize("host", _AUTH_FIRST, ids=list(_AUTH_FIRST))
-def test_an_auth_first_origin_resolves_its_credential_once(host: str) -> None:
-    """GHES / GitLab: the commits API, the listing and the memo key share ONE resolution."""
-    dep, env, body = _AUTH_FIRST[host]
+@pytest.mark.parametrize("host", _AUTH_ONLY, ids=list(_AUTH_ONLY))
+def test_an_auth_only_origin_resolves_its_credential_once(host: str) -> None:
+    """*.ghe.com / Azure DevOps: commits API (where there is one), listing and memo key
+    share ONE resolution, made before the first request."""
+    dep = _AUTH_ONLY[host]
     resolver, manager = _resolver()
     with (
-        patch.dict(os.environ, env, clear=True),
-        _http(body),
+        patch.dict(os.environ, {}, clear=True),
+        _http(_SHA.encode()) as get,
         patch("apm_cli.utils.git_env.git_remote_refs", side_effect=_ls_remote),
+        patch("apm_cli.core.azure_cli.get_bearer_provider", return_value=_no_bearer()),
         invocation_scope(),
     ):
         for _ in range(2):
@@ -160,3 +239,172 @@ def test_an_auth_first_origin_resolves_its_credential_once(host: str) -> None:
             assert downloader._refs.memoized_remote_refs(dep)
 
     assert _resolutions(manager) == 1
+    if get.call_args_list:  # Azure DevOps has no commits API: the listing answers
+        first = get.call_args_list[0].kwargs.get("headers") or {}
+        assert "Authorization" in first, "an auth-only host never sends anonymously first"
+
+
+def test_an_anonymous_gitlab_file_download_resolves_no_credential() -> None:
+    """GitLab is anonymous-first: a public file fetched anonymously resolves nothing."""
+    dep = DependencyReference(
+        repo_url="acme/widgets",
+        host="gitlab.com",
+        virtual_path="prompts/p.prompt.md",
+        is_virtual=True,
+    )
+    resolver, manager = _resolver()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch(
+            "apm_cli.deps.download_strategies.DownloadDelegate._download_gitlab_file_via_git",
+            return_value=b"# prompt\n",
+        ),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        content = downloader._strategies.download_gitlab_file(dep, "prompts/p.prompt.md", "main")
+
+    assert content == b"# prompt\n"
+    assert _resolutions(manager) == 0
+
+
+def _gitlab_private_file() -> DependencyReference:
+    return DependencyReference(
+        repo_url="acme/private",
+        host="gitlab.com",
+        virtual_path="prompts/p.prompt.md",
+        is_virtual=True,
+    )
+
+
+_URL = "https://gitlab.com/acme/private.git/"
+# An anonymous HTTPS git attempt that fails without an authentication challenge.
+_NOT_A_CHALLENGE = {
+    "dns": f"fatal: unable to access '{_URL}': Could not resolve host: gitlab.com",
+    "tls": f"fatal: unable to access '{_URL}': SSL certificate problem: self-signed certificate",
+    "timeout": f"fatal: unable to access '{_URL}': Failed to connect to gitlab.com port 443: "
+    "Connection timed out",
+    "http-500": f"fatal: unable to access '{_URL}': The requested URL returned error: 500",
+    "http-429": f"fatal: unable to access '{_URL}': The requested URL returned error: 429",
+}
+# The same origin challenged the anonymous attempt (AUTH challenge-only ruling).
+_CHALLENGE = {
+    "http-401": f"fatal: unable to access '{_URL}': The requested URL returned error: 401",
+    "could-not-read-username": "fatal: could not read Username for 'https://gitlab.com': "
+    "terminal prompts disabled",
+}
+# QL R185: GitLab answers an anonymous request for a private project with a 404.
+_MASKED_404 = (
+    "remote: The project you were looking for could not be found or you don't have "
+    f"permission to view it.\nfatal: repository '{_URL}' not found"
+)
+
+
+def _gitlab_download(anonymous_error: str, managed: bytes | str):
+    """Run download_gitlab_file; the anonymous attempt fails with *anonymous_error*.
+
+    *managed* is the token attempt's answer: bytes, or an error message.
+    Returns ``(outcome, attempt modes, resolutions)``.
+    """
+    from apm_cli.deps.git_file_transport import GitFileTransportError
+
+    modes: list[str] = []
+
+    def fetch(_self, _dep, _path, _ref, *, auth_mode: str, **_kwargs) -> bytes:
+        modes.append(auth_mode)
+        if auth_mode == "native":
+            raise GitFileTransportError(anonymous_error)
+        if isinstance(managed, bytes):
+            return managed
+        raise GitFileTransportError(managed)
+
+    def rest(url, **kwargs):
+        response = MagicMock(status_code=404, headers={}, content=b"")
+        response.raise_for_status.side_effect = requests.exceptions.HTTPError(response=response)
+        return response
+
+    resolver, manager = _resolver()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch(
+            "apm_cli.deps.download_strategies.DownloadDelegate._download_gitlab_file_via_git",
+            fetch,
+        ),
+        patch("requests.get", side_effect=rest),
+        patch("requests.Session.get", side_effect=rest),
+        patch("apm_cli.deps.download_strategies._backoff_sleep"),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        try:
+            outcome: bytes | Exception = downloader._strategies.download_gitlab_file(
+                _gitlab_private_file(), "prompts/p.prompt.md", "main"
+            )
+        except RuntimeError as exc:
+            outcome = exc
+    return outcome, modes, _resolutions(manager)
+
+
+@pytest.mark.parametrize("failure", _NOT_A_CHALLENGE, ids=list(_NOT_A_CHALLENGE))
+def test_a_gitlab_failure_that_is_not_a_challenge_resolves_nothing(failure: str) -> None:
+    """Challenge-only: DNS, TLS, timeout, 5xx and 429 never resolve or send a credential."""
+    outcome, modes, resolutions = _gitlab_download(_NOT_A_CHALLENGE[failure], b"unused")
+
+    assert isinstance(outcome, RuntimeError)
+    assert "managed" not in modes
+    assert resolutions == 0
+
+
+@pytest.mark.parametrize("challenge", _CHALLENGE, ids=list(_CHALLENGE))
+def test_a_gitlab_challenge_resolves_once_then_retries_with_the_token(challenge: str) -> None:
+    outcome, modes, resolutions = _gitlab_download(_CHALLENGE[challenge], b"# private\n")
+
+    assert outcome == b"# private\n"
+    assert modes[0] == "native" and modes[-1] == "managed"
+    assert resolutions == 1
+
+
+def test_a_masked_404_on_a_private_gitlab_project_resolves_once_then_succeeds() -> None:
+    """QL R185: a 404 that may hide a private project is a challenge on GitLab."""
+    outcome, modes, resolutions = _gitlab_download(_MASKED_404, b"# private\n")
+
+    assert outcome == b"# private\n"
+    assert modes == ["native", "managed"]
+    assert resolutions == 1
+
+
+def test_a_truly_missing_gitlab_project_resolves_once_then_fails_by_name() -> None:
+    """QL R185: still 404 with the credential: exactly 1 resolution, a named failure."""
+    outcome, modes, resolutions = _gitlab_download(_MASKED_404, _MASKED_404)
+
+    assert isinstance(outcome, RuntimeError)
+    assert "prompts/p.prompt.md" in str(outcome)
+    assert modes == ["native", "managed"]
+    assert resolutions == 1
+
+
+def test_an_azure_devops_not_found_unlocks_no_credential_fill() -> None:
+    """AUTH (R185): Azure DevOps is excluded; a not-found never reaches git credential fill."""
+    dep = DependencyReference.parse("dev.azure.com/org/project/_git/rules/rules/a.instructions.md")
+
+    def not_found(url: str, *_patterns: str, env: dict[str, str], options: tuple[str, ...]):
+        return MagicMock(
+            returncode=128,
+            stdout="",
+            stderr="remote: TF401019: The Git repository with name or identifier rules "
+            "does not exist or you do not have permissions for the operation you are "
+            "attempting.\nfatal: repository 'https://dev.azure.com/org/project/_git/rules/' "
+            "not found",
+        )
+
+    resolver, manager = _resolver()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=not_found),
+        patch("apm_cli.core.azure_cli.get_bearer_provider", return_value=_no_bearer()),
+        invocation_scope(),
+    ):
+        refs = GitHubPackageDownloader(auth_resolver=resolver)._refs
+        with pytest.raises(Exception):  # noqa: B017 - only the fills matter here
+            refs.memoized_remote_refs(dep)
+
+    assert manager.resolve_credential_from_git.call_count == 0
+    assert manager.resolve_git_helper_credential.call_count == 0
