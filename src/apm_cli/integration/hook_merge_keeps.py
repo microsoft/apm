@@ -287,11 +287,8 @@ def name_merge_kept_entries(
         for path in (*map(str, managed_files or ()), *portable_relpaths(deployed, project_root))
         if path.startswith(scripts)
     }
-    if claimed and config.target_key == "antigravity":
-        # Antigravity runs a hook from the hooks.json folder: ./hooks/<pkg>/... (#5551).
-        rooted = f"{target.root_dir}/"
-        claimed |= {path[len(rooted) :] for path in claimed if path.startswith(rooted)}
     if claimed:
+        claimed |= _rendered_claims(claimed, target, user_scope)
         pattern = _claimed_script_pattern(
             claimed, _root_forms(target, project_root, user_scope), bare=not user_scope
         )
@@ -337,6 +334,16 @@ def _restate_end_state(diagnostics, shown: str, target) -> None:
     for old, new in zip(lines, end, strict=False):
         diagnostics.restate(old, new)
     named[shown] = (end, kept)
+
+
+def _rendered_claims(claimed: set[str], target, user_scope: bool) -> set[str]:
+    """Project-scope claims as this target renders them (Antigravity runs from .agents, #5551)."""
+    from apm_cli.integration.hook_integrator import HookIntegrator
+
+    if user_scope or target.name == "claude":
+        return set()
+    render = HookIntegrator._project_scoped_command_path
+    return {render("", target.name, path, None).removeprefix("./") for path in claimed}
 
 
 def _root_forms(target, root: Path, user_scope: bool) -> list[str]:
