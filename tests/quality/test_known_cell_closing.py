@@ -292,3 +292,25 @@ def test_a_criss_cross_history_reads_only_the_prs_own_commits(pr_repo, report) -
 
     assert [m.splitlines()[0] for m in messages] == ["feat: p2", "Merge m1 into pr"]
     assert report(messages) == 0
+
+
+def test_a_base_that_advanced_past_pr_commits_names_the_rerun_remedy(pr_repo) -> None:
+    """Main merged one of the PR's commits after the event was sent: git counts fewer
+    commits than the event reports. H4 fails closed and says this is a count mismatch to
+    rerun after a base sync, never a known-cell finding (#5683 AUD)."""
+    from tests.quality.known_cell_closing import git_commit_messages
+
+    repo, _base = pr_repo
+    first = _commits(repo, ["feat: p1"])
+    head = _commits(repo, ["feat: p2"])
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "merge", "-q", "--ff-only", first)
+    tip = _git(repo, "rev-parse", "HEAD")
+
+    with pytest.raises(SystemExit) as stopped:
+        git_commit_messages(head, tip, reported=2, cwd=repo)
+
+    message = str(stopped.value)
+    assert "git counts 1 commits in this PR but the pull request reports 2" in message
+    assert "not a known-cell finding" in message
+    assert "rerun the job after syncing the PR with its base" in message

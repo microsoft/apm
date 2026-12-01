@@ -99,6 +99,14 @@ def commit_messages(jsonl: str, expected: int) -> list[str]:
     return messages
 
 
+# A count problem is not an H4 finding: the base may have advanced past PR commits.
+_RERUN_AFTER_BASE_SYNC = (
+    "this is a commit-count mismatch, not a known-cell finding: rerun the job after "
+    "syncing the PR with its base (a base that now reaches PR commits changes the "
+    "count). Failing closed"
+)
+
+
 def _git(*args: str, cwd: Path | None = None) -> str:
     """``git <args>``'s stdout; a failure fails H4 closed, naming the command."""
     try:
@@ -152,12 +160,12 @@ def git_commit_messages(
     if count < 1 or len(messages) != count:
         raise SystemExit(
             f"[x] H4: read {len(messages)} commit messages but git counts {count} commits in "
-            "this PR; failing closed"
+            f"this PR; {_RERUN_AFTER_BASE_SYNC}"
         )
     if reported is not None and reported != count:
         raise SystemExit(
             f"[x] H4: git counts {count} commits in this PR but the pull request reports "
-            f"{reported}; rerun the job after syncing the PR with its base. Failing closed"
+            f"{reported}; {_RERUN_AFTER_BASE_SYNC}"
         )
     return messages
 
