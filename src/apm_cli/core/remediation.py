@@ -1020,13 +1020,13 @@ UNINSTALL_HOOK_CONFIG_REFUSED = _entry(
     "uninstall-hook-config-refused",
     "apm uninstall {packages}",
     "remove the packages and their hook entries",
-    before="repair the hook config, or replace a linked one with a regular file",
+    before="repair each hook config named above (replace a linked one with a regular file)",
 )
 PRUNE_HOOK_CONFIG_REFUSED = _entry(
     "prune-hook-config-refused",
     "apm prune",
     "remove the orphaned packages and their hook entries",
-    before="repair the hook config, or replace a linked one with a regular file",
+    before="repair each hook config named above (replace a linked one with a regular file)",
 )
 UNINSTALL_MANIFEST_INVALID = _entry(
     "uninstall-manifest-invalid",

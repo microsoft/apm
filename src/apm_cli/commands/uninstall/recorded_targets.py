@@ -225,12 +225,11 @@ def refuse_refused_hook_cleanup(
         return
     unparseable: list[str] = []
     refused = refused_uninstall_hook_configs(deploy_root, targets, unparseable)
-    if unparseable or refused:  # each config named once (#5609); its remedy on its line (R171c)
-        step = remedy(UNINSTALL_HOOK_CONFIG_REFUSED)
+    if unparseable or refused:  # one block: each config named once, one remedy (#5609)
         stop_refused_uninstall(
             logger,
-            [*unparseable, *(f"Preserved managed hook path: {shown}. {step}" for shown in refused)],
-            None if refused else step,
+            [*unparseable, *(f"Preserved managed hook path: {shown}" for shown in refused)],
+            remedy(UNINSTALL_HOOK_CONFIG_REFUSED),
         )
     # Files a selected-profile uninstall keeps are never a reason to refuse (#5602 review).
     removed_files = {

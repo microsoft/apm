@@ -318,6 +318,8 @@ def note_cleanup_failure(stats: dict, exc: Exception, json_path: Path | None = N
     housekeeping never changes the command's exit code.
     """
     stats["errors"] += 1
+    if getattr(exc, "sidecar", None) is not None:  # APM's own record, kept and named (R-kept)
+        stats["kept_records"] = stats.get("kept_records", 0) + 1
     if json_path is not None:
         stats.setdefault("failed_paths", []).append(json_path.as_posix())
     if isinstance(exc, UnparseableUserConfigError):

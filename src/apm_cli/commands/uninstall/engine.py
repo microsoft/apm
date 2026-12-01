@@ -1647,7 +1647,8 @@ def _sync_integrations_after_uninstall(
         counts=counts,
         deployed_files=package_deployed_files,
         failed_paths=failed_hook_paths,
-        error_count=result.get("errors", 0),
+        # A corrupt APM sidecar kept and named once is housekeeping, as prune treats it (R-kept).
+        error_count=result.get("errors", 0) - result.get("kept_records", 0),
         materialization_session=materialization_session,
         package_failures=reintegration_diagnostics.failed_package_count,
     )
