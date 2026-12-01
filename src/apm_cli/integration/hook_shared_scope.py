@@ -107,7 +107,9 @@ def entry_scope_form(entry: dict, root_dir: str) -> str | None:
     # Windows renders backslashes (JSON-escaped as two); classify one separator (#5637).
     text = text.replace("\\\\", "/")
     script = root_dir.strip("/") + "/hooks/"
-    if not root_dir or script not in text:
+    # Only a reference to a script APM deployed under the shared root counts.
+    named = re.findall(re.escape(script) + r"([^\s\"'\\$`;|&<>()]+)", text) if root_dir else []
+    if not any((Path.home() / script / name).is_file() for name in named):
         return None
     if re.search(re.escape(CLAUDE_PROJECT_DIR) + r'\}?(?:\\")?/' + re.escape(script), text):
         return "project"
