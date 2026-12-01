@@ -30,6 +30,7 @@ Design constraints (see ``WIP/drift/06-final-plan.md``):
 from __future__ import annotations
 
 import atexit
+import json
 import tempfile
 import tracemalloc
 from dataclasses import dataclass, replace
@@ -825,25 +826,41 @@ def _collect_hashed_files(lockfile: LockFile) -> set[str]:
     return set(DeploymentLedgerCodec.legacy_deployed_file_hash_paths(lockfile))
 
 
+def _owned_hook_projections(scratch, project, event_container_key: str, targets, rel, config):
+    """The APM-owned slices of a merged hook config, replay and live, this scope's only.
+
+    *scratch* and *project* are ``(config bytes, sidecar bytes)``. Entries the
+    other scope sharing the config owns are not this scope's (#5658).
+    """
+    from apm_cli.integration.hook_ownership import project_apm_owned_hook_entries
+    from apm_cli.integration.hook_shared_scope import own_scope_hook_projection
+
+    s_bytes = project_apm_owned_hook_entries(*scratch, event_container_key)
+    p_bytes = project_apm_owned_hook_entries(*project, event_container_key)
+    return tuple(
+        own_scope_hook_projection(side, targets, rel, config) for side in (s_bytes, p_bytes)
+    )
+
+
 def _own_hook_entries_remain(project_root: Path, rel: str, spec, targets) -> bool:
     """Whether this scope still owns entries in a merged hook config replay leaves empty.
 
     Unreadable or non-hook JSON is user-owned (#3924); entries the other scope
     sharing the config owns are not this scope's (#5658).
     """
-    from apm_cli.integration.hook_ownership import project_apm_owned_hook_entries
-    from apm_cli.integration.hook_shared_scope import own_scope_hook_projection
-
     sidecar = project_root / spec[0]
+    empty = (json.dumps({spec[1]: {}}).encode("utf-8"), b"{}")
     try:
-        owned = project_apm_owned_hook_entries(
+        project = (
             _normalize((project_root / rel).read_bytes()),
             _normalize(sidecar.read_bytes()) if sidecar.is_file() else b"{}",
-            spec[1],
+        )
+        _replayed, owned = _owned_hook_projections(
+            empty, project, spec[1], targets, rel, project_root / rel
         )
     except (OSError, ValueError):
         return False
-    return own_scope_hook_projection(owned, targets, rel, project_root / rel) != b"{}"
+    return owned != b"{}"
 
 
 def diff_scratch_against_project(
@@ -990,25 +1007,14 @@ def diff_scratch_against_project(
             s_bytes = _normalize(scratch_path.read_bytes())
             p_bytes = _normalize(project_path.read_bytes())
             if projection_spec := merge_config_specs.get(rel):
-                from apm_cli.integration.hook_ownership import project_apm_owned_hook_entries
-
-                sidecar_rel, event_container_key = projection_spec
-                s_bytes = project_apm_owned_hook_entries(
-                    s_bytes,
-                    _normalize((scratch_root / sidecar_rel).read_bytes()),
-                    event_container_key,
-                )
-                p_bytes = project_apm_owned_hook_entries(
-                    p_bytes,
-                    _normalize((project_root / sidecar_rel).read_bytes()),
-                    event_container_key,
-                )
-                # A config two scopes share: judge only this scope's entries (#5658).
-                from apm_cli.integration.hook_shared_scope import own_scope_hook_projection
-
-                s_bytes, p_bytes = (
-                    own_scope_hook_projection(side, targets, rel, project_path)
-                    for side in (s_bytes, p_bytes)
+                sidecar_rel = projection_spec[0]
+                s_bytes, p_bytes = _owned_hook_projections(
+                    (s_bytes, _normalize((scratch_root / sidecar_rel).read_bytes())),
+                    (p_bytes, _normalize((project_root / sidecar_rel).read_bytes())),
+                    projection_spec[1],
+                    targets,
+                    rel,
+                    project_path,
                 )
             elif rel in merge_sidecar_paths:
                 from apm_cli.integration.hook_ownership import canonicalize_hook_sidecar

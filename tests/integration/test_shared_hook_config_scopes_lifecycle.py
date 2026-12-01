@@ -627,6 +627,16 @@ def test_prune_of_an_orphan_with_a_corrupt_sidecar_keeps_it_and_names_it_once(
 _AUDITS = {False: ("audit", "--ci", "--no-policy"), True: ("audit", "--ci", "--no-policy", "-g")}
 
 
+def _audit_state(shared: SharedWorld) -> tuple:
+    """The bytes audit must never write: the shared config, its sidecar, both scopes' files."""
+    return (
+        shared.config.read_bytes(),
+        shared.sidecar.read_bytes(),
+        shared.scope_state(user=False),
+        shared.scope_state(user=True),
+    )
+
+
 def _edit_entries(shared: SharedWorld, needle: str) -> None:
     """Hand-edit the shared config's entries that mention *needle*, as a user would."""
     config = json.loads(shared.config.read_text(encoding="utf-8"))
@@ -645,13 +655,17 @@ def test_each_scopes_audit_passes_beside_the_other_scopes_entries(
     shared = SharedWorld(tmp_path, apm_binary_path)
     shared.install(order)
     assert shared.entries("pkga") and shared.entries("pkgb")
-    before = shared.config.read_bytes(), shared.sidecar.read_bytes()
+    before = _audit_state(shared)
 
     for user in (False, True):
         result = shared.apm(*_AUDITS[user], expect=None)
         assert result.returncode == 0, result.stdout + result.stderr
 
-    assert (shared.config.read_bytes(), shared.sidecar.read_bytes()) == before
+    assert _audit_state(shared) == before
+    # I3: install --frozen agrees with audit --ci in each scope.
+    for user in (False, True):
+        frozen = shared.apm(*(("install", "--frozen", "-g") if user else ("install", "--frozen")))
+        assert frozen.returncode == 0, frozen.stdout + frozen.stderr
 
 
 @pytest.mark.parametrize("edited", ["project", "user"])
@@ -664,9 +678,12 @@ def test_an_edit_to_one_scopes_entry_fails_only_that_scopes_audit(
     shared.install(order)
     user = edited == "user"
     _edit_entries(shared, "pkgb.sh" if user else "pkga.sh")
+    before = _audit_state(shared)
 
     own = shared.apm(*_AUDITS[user], expect=None)
     other = shared.apm(*_AUDITS[not user], expect=None)
+
+    assert _audit_state(shared) == before, "audit wrote to the shared config or a scope's files"
 
     assert own.returncode == 1, own.stdout + own.stderr
     assert "settings.json" in own.stdout + own.stderr
@@ -708,8 +725,10 @@ def test_an_edit_to_an_entry_both_scopes_claim_fails_both_audits(
         assert clean.returncode == 0, clean.stdout + clean.stderr
 
     _edit_entries(shared, "pkgc-inline")
+    before = _audit_state(shared)
 
     for user in (False, True):
         result = shared.apm(*_AUDITS[user], expect=None)
         assert result.returncode == 1, result.stdout + result.stderr
         assert "settings.json" in result.stdout + result.stderr
+    assert _audit_state(shared) == before, "audit wrote to the shared config or a scope's files"
