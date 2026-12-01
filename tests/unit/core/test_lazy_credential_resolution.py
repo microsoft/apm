@@ -306,8 +306,9 @@ def test_an_unseen_repository_is_named_not_found_or_not_accessible(
 
     if inaccessible:
         assert reason.startswith(
-            "acme/private was not found on github.com, or it is not accessible"
+            "Repository acme/private was not found on github.com, or it is not accessible"
         )
+        assert reason.count("a git credential helper") == 1
         assert "GITHUB_APM_PAT" in reason and "gh auth login" in reason
         assert "git credential helper" in reason and "default branch" not in reason
     else:

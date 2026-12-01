@@ -376,12 +376,10 @@ def _git_answer_is_challenge(exc: BaseException, host_kind: str) -> bool:
 
 
 def _inaccessible_remedy(dep_ref: DependencyReference, exc: BaseException) -> str | None:
-    """One "not found or not accessible" reason when the listing could not see the
-    repository (AUTH D1 2(d)): anonymously a missing and a private repository look
-    the same, and a credential's 404 does not tell them apart either. The token
-    names come from the precedence owner; nothing is read or resolved."""
+    """The one "not found or not accessible" reason when the listing could not see
+    the repository (AUTH D1 2(d)); wording from the shared remedy owner."""
     from ..core.host_providers import classify_host_provider
-    from ..core.token_manager import GitHubTokenManager
+    from ..core.token_manager import inaccessible_repository_message
 
     host = dep_ref.host or default_host()
     provider = classify_host_provider(host, host_type=dep_ref.host_type)
@@ -389,16 +387,7 @@ def _inaccessible_remedy(dep_ref: DependencyReference, exc: BaseException) -> st
         exc, provider.kind
     ):
         return None
-    names = [*GitHubTokenManager.TOKEN_PRECEDENCE.get(provider.credential_purpose, ())]
-    if provider.kind in ("github", "ghe_cloud", "ghes"):
-        names.append(f"'gh auth login --hostname {bare_host(host)}'")
-    names.append("a git credential helper")
-    sources = names[0] if len(names) == 1 else f"{', '.join(names[:-1])}, or {names[-1]}"
-    return (
-        f"{dep_ref.repo_url} was not found on {bare_host(host)}, or it is not accessible "
-        f"with the credentials tried. Check the name; for a private repository, provide "
-        f"a credential for {bare_host(host)} ({sources})."
-    )
+    return inaccessible_repository_message(dep_ref.repo_url, host, dep_ref.host_type)
 
 
 class GitReferenceResolver:

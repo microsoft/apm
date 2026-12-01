@@ -20,7 +20,7 @@ import requests
 
 from apm_cli.core.auth import AuthResolver
 from apm_cli.core.invocation_memo import invocation_scope
-from apm_cli.core.token_manager import GitHubTokenManager
+from apm_cli.core.token_manager import GitHubTokenManager, inaccessible_repository_message
 from apm_cli.deps.github_downloader import GitHubPackageDownloader
 from apm_cli.models.apm_package import DependencyReference
 
@@ -656,8 +656,8 @@ _ANON_NOT_FOUND = (
 @pytest.mark.parametrize(
     ("anonymous_error", "remedy"),
     [
-        (_ANON_CHALLENGE, "Set GITHUB_APM_PAT or GITHUB_TOKEN, or run 'gh auth login'."),
-        (_ANON_NOT_FOUND, "Check the name, and for a private repository"),
+        (_ANON_CHALLENGE, "or a git credential helper)."),
+        (_ANON_NOT_FOUND, "or a git credential helper)."),
     ],
     ids=["could-not-read-username", "masked-404"],
 )
@@ -702,11 +702,10 @@ def test_a_github_package_with_no_credential_sends_none_and_says_not_accessible(
 
     assert isinstance(outcome, RuntimeError)
     message = str(outcome)
-    assert message.startswith(
-        "Repository acme/private was not found on github.com, or it is not accessible "
-        "without a credential. Authentication failed for clone on github.com."
-    )
-    assert "No token available." in message
+    # One remedy owner for the clone and the listing (QL R132r / R185h).
+    assert message == inaccessible_repository_message("acme/private", "github.com")
+    assert message.count("a git credential helper") == 1
+    assert message.count("gh auth login") == 1
     assert "via plain HTTPS" not in message
     assert not any(presented)
     assert walks == 1
