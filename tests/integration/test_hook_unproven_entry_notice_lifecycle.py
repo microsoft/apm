@@ -173,6 +173,18 @@ def _assert_named_once(result, subject: str, remedy: str = _REMEDY) -> str:
     return tail
 
 
+def _assert_rerun_settled(cell: _Scoped, before: bytes, subject: str) -> None:
+    """I2: a rerun exits 0, changes no config byte and names *subject* at most once."""
+    again = cell.apm("install")
+    assert again.returncode == 0, _text(again)
+    assert cell.config.read_bytes() == before
+    assert _text(again).count(subject) <= 1, _text(again)
+
+
+def _sidecar_text(cell: _Scoped) -> str:
+    return cell.sidecar.read_text(encoding="utf-8") if cell.sidecar.exists() else ""
+
+
 def _file_line(cell: _Scoped, state: str) -> str:
     return (
         f"Kept the hook entries in {cell.shown}: {cell.root_dir}/apm-hooks.json {state}, so APM "
@@ -216,6 +228,9 @@ def test_install_names_an_entry_whose_ownership_record_is_deleted(
 
     assert cell.config.read_bytes() == before
     _assert_named_once(result, _file_line(cell, "is missing"), _FILE_REMEDY)
+    # Nothing is fabricated: no record of p appears where none was readable.
+    assert "p.sh" not in _sidecar_text(cell)
+    _assert_rerun_settled(cell, before, _file_line(cell, "is missing"))
 
 
 def test_unedited_entry_is_retired_without_a_notice(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -255,9 +270,12 @@ def test_a_users_twin_of_a_retired_entry_survives_and_is_named(
     result = cell.apm("install")
 
     assert json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"] == [twin]
-    _assert_named_once(
-        result, "Kept a hook entry in .claude/settings.json that matches p's former PreToolUse/Bash"
-    )
+    subject = "Kept a hook entry in .claude/settings.json that matches p's former PreToolUse/Bash"
+    _assert_named_once(result, subject)
+    # The twin was never APM's: claiming it would make it a later deletion target.
+    assert "p.sh" not in _sidecar_text(cell)
+    _assert_rerun_settled(cell, cell.config.read_bytes(), subject)
+    assert json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"] == [twin]
 
 
 @pytest.mark.parametrize("op", ["install", "uninstall"])
@@ -321,6 +339,8 @@ def test_a_sidecar_recreated_by_a_sibling_still_names_the_entry(
     assert "k.sh" in cell.sidecar.read_text(encoding="utf-8")
     assert "p.sh" in cell.config.read_text(encoding="utf-8")
     _assert_named_once(result, _file_line(cell, "has no record of it"), _FILE_REMEDY)
+    _assert_rerun_settled(cell, cell.config.read_bytes(), _file_line(cell, "has no record of it"))
+    assert "k.sh" in cell.sidecar.read_text(encoding="utf-8")
 
 
 def test_a_corrupt_sidecar_names_the_entry(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -334,3 +354,6 @@ def test_a_corrupt_sidecar_names_the_entry(tmp_path: Path, apm_binary_path: Path
 
     assert cell.config.read_bytes() == before
     _assert_named_once(result, _file_line(cell, "is unreadable"), _FILE_REMEDY)
+    # The unreadable record is evidence, not garbage: APM leaves its bytes alone.
+    assert cell.sidecar.read_text(encoding="utf-8") == "{not json"
+    _assert_rerun_settled(cell, before, _file_line(cell, "is unreadable"))

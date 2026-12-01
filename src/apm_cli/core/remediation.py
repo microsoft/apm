@@ -118,6 +118,11 @@ def kept_note(subject: str, reason: str, next_step: str | None = None) -> str:
     return f"{text} {next_step}" if next_step else text
 
 
+def would_keep_note(subject: str, reason: str, next_step: str) -> str:
+    """Render a dry run's predicted keep: ``Would keep <subject>: <reason>. <next step>``."""
+    return f"Would keep {subject}: {reason}. {next_step}"
+
+
 def kept_file_message(
     path: str, reason: str, remedy: Remediation, *alternatives: Remediation
 ) -> str:

@@ -146,6 +146,8 @@ def test_install_names_a_command_edited_entry_of_an_undeclared_dependency(
     _assert_kept_once(text, "echo h --strict")
     # R134: the edited entry stays claimed, so the next install names it again.
     assert "echo h" in (world.project / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
+    # ... and the orphan keeps its lock row while the claim stands.
+    assert "_local/h" in (world.project / "apm.lock.yaml").read_text(encoding="utf-8")
 
 
 def test_install_keeps_an_edited_entry_of_an_undeclared_dependency(
@@ -172,6 +174,8 @@ def test_install_keeps_an_edited_entry_of_an_undeclared_dependency(
     _assert_kept_once(text, "echo h")
     # R134: the edited entry stays claimed, so the next install names it again.
     assert "echo h" in (world.project / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
+    # ... and the orphan keeps its lock row while the claim stands.
+    assert "_local/h" in (world.project / "apm.lock.yaml").read_text(encoding="utf-8")
 
 
 def test_install_retires_the_hooks_in_a_declared_target_it_skips(

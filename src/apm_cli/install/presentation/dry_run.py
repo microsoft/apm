@@ -8,7 +8,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from apm_cli.core.remediation import DRY_RUN_INCOMPLETE, kept_note
+from apm_cli.core.remediation import (
+    DRY_RUN_INCOMPLETE,
+    KEPT_DELETE_MANUALLY,
+    kept_note,
+    would_keep_note,
+)
 from apm_cli.install.dry_run_plan import ProspectiveInstallPlan
 
 if TYPE_CHECKING:
@@ -104,6 +109,8 @@ def render_and_exit(
         _dryrun_lock = None
     if _dryrun_lock and plan.should_install_apm and not plan.dependency_preview_errors:
         _orphan_preview = _preview_orphan_files(_dryrun_lock, plan, logger)
+        _predicted_keeps = _edited_orphans(_dryrun_lock, _orphan_preview, project_root)
+        _orphan_preview -= _predicted_keeps
         if _orphan_preview:
             logger.progress(
                 f"Files that would be removed (packages no longer in apm.yml): "
@@ -113,6 +120,7 @@ def render_and_exit(
                 logger.progress(f"  - {_orphan}")
             if len(_orphan_preview) > 10:
                 logger.progress(f"  ... and {len(_orphan_preview) - 10} more")
+        _name_predicted_keeps(logger, _predicted_keeps)
 
     if _dryrun_lock and plan.should_install_apm:
         from apm_cli.install.frozen_retirement import preview_executable_retirements
@@ -190,3 +198,44 @@ def _preview_orphan_files(lockfile: LockFile, plan: ProspectiveInstallPlan, logg
     for path in sorted({path for files in decision.claimed_files.values() for path in files}):
         logger.verbose_detail(kept_note(path, "still deployed by a remaining package"))
     return {path for files in decision.removed_files.values() for path in files}
+
+
+def _edited_orphans(lockfile: LockFile, orphans: set[str], project_root: Path | None) -> set[str]:
+    """Return the *orphans* the real install would keep as edited (R132c).
+
+    A file whose bytes match none of the hashes apm.lock.yaml records for it
+    differs from what APM deployed, so cleanup keeps it. Read-only and
+    conservative: a file the lock records no hash for, or that is missing or
+    not a regular file, is left to the removal list.
+    """
+    from pathlib import Path
+
+    from apm_cli.integration.cleanup import _claim_key, _hash_envelope, _recorded_owner_hashes
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    root = project_root if project_root is not None else Path.home()
+    present = [
+        orphan
+        for orphan in orphans
+        if "://" not in orphan and not (root / orphan).is_symlink() and (root / orphan).is_file()
+    ]
+    if not present:
+        return set()
+    recorded = _recorded_owner_hashes(lockfile)
+    kept: set[str] = set()
+    for orphan in present:
+        hashes = {_hash_envelope(value) for value in recorded.get(_claim_key(orphan), ())}
+        try:
+            if hashes and compute_file_hash(root / orphan) not in hashes:
+                kept.add(orphan)
+        except OSError:
+            continue
+    return kept
+
+
+def _name_predicted_keeps(logger, kept: set[str]) -> None:
+    """Name each predicted keep once, in a [!] line with its next step; exit stays 0."""
+    for path in sorted(kept):
+        logger.warning(
+            would_keep_note(path, "it differs from what APM deployed", KEPT_DELETE_MANUALLY)
+        )
