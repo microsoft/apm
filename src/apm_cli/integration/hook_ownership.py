@@ -1724,9 +1724,9 @@ def edited_entries_left_by_removal(
         reported: list = []
         for owner in sorted(removed):
             kept = kept_unproven_entries(hooks, sidecar, {owner})
+            reported += kept  # a twin too, so the script leg never re-names it
             if refusing:  # a byte-identical twin is kept by cleanup, never refused (R189)
                 kept = [pair for pair in kept if not exact_record_twin(*pair, sidecar, owner)]
-            reported += kept
             if kept:
                 notices += _edited_notice(kept, owner, shown, refusing=refusing)
         parent = hook_scripts_parent(config.target_key, target.root_dir)
