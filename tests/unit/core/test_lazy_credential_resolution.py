@@ -312,3 +312,40 @@ def test_an_unseen_repository_is_named_not_found_or_not_accessible(
         assert "git credential helper" in reason and "default branch" not in reason
     else:
         assert reason.startswith(stale) and "network error" in reason
+
+
+@pytest.mark.parametrize("first", ["dependency", "remote", "fallback"])
+def test_a_path_sensitive_helper_answers_one_account_in_any_call_order(first: str) -> None:
+    """AUTH #5679 (1): the commits API (dependency scope), the GitLab escalation
+    (remote URL) and try_with_fallback share one handle; whichever comes first,
+    the helper is asked once, path-scoped to owner/repo, and every caller gets
+    the same token (#2545 useHttpPath / GCM multi-account)."""
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    resolver, manager = _resolver()
+    manager.get_token_for_purpose.return_value = None
+    manager.resolve_credential_from_git.side_effect = lambda host, **kw: (
+        "repo-account" if kw.get("path") == "grp/rules" else "host-default-account"
+    )
+    dep = DependencyReference.parse("gitlab.com/grp/rules/instructions/x.instructions.md")
+    callers = {
+        "dependency": lambda: resolver.resolve_for_dep(dep).token,
+        "remote": lambda: (
+            resolver.resolve_for_remote(
+                "gitlab.com", "https://gitlab.com/grp/rules.git", "grp"
+            ).token
+        ),
+        "fallback": lambda: resolver.try_with_fallback(
+            "gitlab.com",
+            lambda token, _env: token,
+            org="grp",
+            path="grp/rules",
+        ),
+    }
+    order = [first, *(name for name in callers if name != first)]
+    with patch.dict(os.environ, {}, clear=True):
+        tokens = [callers[name]() for name in order]
+
+    assert tokens == ["repo-account"] * 3
+    assert manager.resolve_credential_from_git.call_count == 1
+    assert manager.resolve_credential_from_git.call_args.kwargs["path"] == "grp/rules"

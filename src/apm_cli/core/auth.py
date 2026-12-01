@@ -60,6 +60,7 @@ from apm_cli.core.credential_handle import (
     CredentialHandle,
     detect_token_type,
     origin_key,
+    repository_path,
     shared_handle,
 )
 from apm_cli.core.host_providers import (
@@ -390,19 +391,32 @@ class AuthResolver:
     def _handle(
         self, host: str, org: str | None, repo_path: str | None = None, **scope
     ) -> CredentialHandle:
-        """The command's one handle per effective (origin, path); the first caller's
-        ``resolve`` scope answers every later caller (#5672, AUTH D1 2(c))."""
+        """One handle per effective (origin, path, helper policy); every caller resolves the
+        same repository-scoped scope, so call order never picks the account (#2545, #5672)."""
+        remote_url, host_type, port = (scope.get(k) for k in ("remote_url", "host_type", "port"))
+        kind = self.classify_host(host, port=port, host_type=host_type).kind
+        native = (
+            remote_url is None
+            or git_transport_policy(kind, remote_url).allow_native_credential_lookup
+        )
+        path = repository_path(repo_path or scope.get("path"), remote_url) or None
         key = origin_key(
             host,
-            scope.get("port"),
-            self._cache_host_type(host, scope.get("host_type")),
+            port,
+            self._cache_host_type(host, host_type),
             org,
-            repo_path=repo_path or scope.get("path"),
-            remote_url=scope.get("remote_url"),
+            repo_path=path,
+            remote_url=remote_url,
+            native_lookup=native,
         )
+        canonical = {**scope, "path": path, "remote_url": None if native else remote_url}
         return shared_handle(
-            self._handles, self._lock, key, lambda: self.resolve(host, org, **scope)
+            self._handles, self._lock, key, lambda: self.resolve(host, org, **canonical)
         )
+
+    def cached_context(self, host: str, org: str | None, **scope) -> AuthContext | None:
+        """The shared handle's resolved context for this scope, or ``None``; never resolves."""
+        return self._handle(host, org, **scope).peek()
 
     def has_cached_resolution(
         self,
@@ -414,10 +428,12 @@ class AuthResolver:
         path: str | None = None,
         remote_url: str | None = None,
     ) -> bool:
-        """Return whether credential resolution already ran for this scope."""
+        """Return whether credential resolution already ran for this scope (or its handle)."""
+        scope = {"port": port, "host_type": host_type, "path": path, "remote_url": remote_url}
         key = self._cache_key(host, org, port, host_type, path, remote_url)
         with self._lock:
-            return key in self._cache
+            hit = key in self._cache
+        return hit or self.cached_context(host, org, **scope) is not None
 
     # -- host classification ------------------------------------------------
 
@@ -623,21 +639,13 @@ class AuthResolver:
         port: int | None = None,
         host_type: str | None = None,
     ) -> bool:
-        """Return whether HTTPS repository access must start anonymously.
+        """Return whether HTTPS repository access must start anonymously (exact host).
 
-        This exact-host decision is owned here so validation, ref resolution,
-        cache fetches, and clone execution cannot drift into separate host
-        checks. GitHub Enterprise, ADO, GitLab, and generic hosts retain their
-        existing authentication order.
-
-        Issue #2545: exact-host github.com normally answers ``True``, but the
-        ``--auth-first`` CLI flag / ``APM_GITHUB_AUTH_FIRST`` env var /
-        ``github_auth_first`` config (``get_apm_github_auth_first()``, in
-        that resolution order) opt out to ``False`` for users behind a
-        TLS-inspecting proxy whose intercepting CA chain has no revocation
-        info, where the isolated anonymous attempt cannot complete a TLS
-        handshake even though a plain ``git clone`` (which inherits the real
-        git/TLS config) succeeds.
+        Owned here so validation, ref resolution, cache fetches and clones never
+        drift; non-github.com hosts keep their order. #2545: ``--auth-first`` /
+        ``APM_GITHUB_AUTH_FIRST`` / ``github_auth_first`` config (that order) opt
+        github.com out, e.g. behind a TLS-inspecting proxy the isolated anonymous
+        attempt cannot handshake through.
         """
         if (
             self.classify_host(
@@ -778,7 +786,7 @@ class AuthResolver:
             host_type=host_type,
         )
         if host_info.kind == "ado":
-            ado_ctx = self._handle(host, org, port=port, host_type=host_type).context()
+            ado_ctx = self._handle(host, org, path, port=port, host_type=host_type).context()
 
             def _ado_env(attempt_ctx: AuthContext) -> dict[str, str]:
                 if remote_url is not None:
@@ -1057,10 +1065,8 @@ class AuthResolver:
         context. Callers MUST only set this when the bearer attempt
         actually ran (see :class:`BearerFallbackOutcome.bearer_attempted`).
         """
-        # Exact github.com resolves path-scoped credentials whether or not the
-        # auth-first opt-out (issue #2545) skipped the anonymous probe.
-        path = dep_url if self.classify_host(host, port=port).kind == "github" else None
-        auth_ctx = self.resolve(host, org, port=port, path=path)
+        # The diagnostic reads the dependency's shared handle (#2545, #5672).
+        auth_ctx = self._handle(host, org, dep_url, port=port).context()
         host_info = auth_ctx.host_info
         display = host_info.display_name
 

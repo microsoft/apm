@@ -1120,25 +1120,16 @@ class GitReferenceResolver:
     def _dep_token_identity_if_cached(self, dep_ref: DependencyReference) -> str | None:
         """Identity of the credential ``resolve_for_dep`` would return, only if already cached.
 
-        Mirrors ``AuthResolver.resolve_for_dep``'s scope (the path only for an
-        auth-first github.com dependency) and reads it through
-        ``has_cached_resolution``, so it never resolves anything new.
+        Peeks the dependency's shared credential handle, so it never resolves
+        anything new.
         """
-        auth = self._host.auth_resolver
-        host = dep_ref.host or default_host()
         try:
-            kind = auth.classify_host(host, port=dep_ref.port, host_type=dep_ref.host_type).kind
-            path = (
-                dep_ref.repo_url if kind == "github" and auth._github_auth_first_enabled() else None
-            )
-            scope = {"port": dep_ref.port, "host_type": dep_ref.host_type, "path": path}
-            org = dependency_repository_owner(dep_ref)
-            if auth.has_cached_resolution(host, org, **scope) is not True:
-                return None
-            token = getattr(auth.resolve(host, org, **scope), "token", None)
+            ctx = self._host.auth_resolver.credential_for_dep(dep_ref).peek()
         except Exception:
             return None
-        return _token_identity(token) if token else _NO_CREDENTIAL
+        if ctx is None:
+            return None
+        return _token_identity(ctx.token) if ctx.token else _NO_CREDENTIAL
 
     def _chain_token_identity(self, dep_ref: DependencyReference) -> str | None:
         """Identity of the token the public anonymous-first chain escalates to, if already known.
@@ -1156,9 +1147,7 @@ class GitReferenceResolver:
         host = dep_ref.host or default_host()
         org = repository_owner(dep_ref.repo_url)
         try:
-            if auth.has_cached_resolution(host, org, **scope) is not True:
-                return None
-            token = getattr(auth.resolve(host, org, **scope), "token", None)
+            token = getattr(auth.cached_context(host, org, **scope), "token", None)
         except Exception:
             return None
         return _token_identity(token) if token else None

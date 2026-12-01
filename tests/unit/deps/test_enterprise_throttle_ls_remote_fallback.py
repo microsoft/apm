@@ -164,7 +164,8 @@ def _run(name: str, throttle, ls_remote, *, token: str | None = _SECRET, extra_e
         patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
-        ctx = resolver.resolve(host, "acme")
+        # The dependency's repository-scoped resolution (#5672): the REST call reuses it.
+        ctx = resolver.resolve(host, "acme", path="acme/widgets")
         expected_env = (
             resolver.git_env_for_context(ctx, base_env=downloader.git_env) if token else None
         )

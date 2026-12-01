@@ -46,6 +46,15 @@ class CredentialHandle:
             return self._ctx
 
 
+def repository_path(repo_path: str | None, remote_url: str | None = None) -> str:
+    """The repository path a scope names (the effective URL's when given), as written."""
+    path = repo_path or ""
+    if remote_url:
+        parts = urlsplit(remote_url)
+        path = parts.path if parts.scheme else remote_url.partition(":")[2]
+    return path.strip("/").removesuffix(".git")
+
+
 def origin_key(
     host: str | None,
     port: int | None,
@@ -54,24 +63,22 @@ def origin_key(
     *,
     repo_path: str | None = None,
     remote_url: str | None = None,
-) -> tuple[str, str, int | None, str, str]:
-    """``(scheme, host, port, host_type, path)`` of the effective origin a credential serves.
+    native_lookup: bool = True,
+) -> tuple[str, str, int | None, str, str, bool]:
+    """``(scheme, host, port, host_type, path, native_lookup)`` a credential serves.
 
     One command resolves at most once per key (AUTH D1 design 2(c)). The path
     is the repository path of *remote_url* (the effective URL) when given, else
     *repo_path*; a host-level request keys by its organisation instead, so a
     per-organisation token is never shared with another organisation.
+    *native_lookup* is the transport policy's credential-helper verdict, so a
+    scope that may not consult helpers never shares a handle with one that may.
     """
     scheme = "https"
-    path = repo_path or ""
     if remote_url:
-        parts = urlsplit(remote_url)
-        scheme = (parts.scheme or "ssh").lower()
-        path = parts.path if parts.scheme else remote_url.partition(":")[2]
-    path = path.strip("/").removesuffix(".git").lower()
-    if not path:
-        path = "org:" + (org or "").lower()
-    return scheme, bare_host(host or "").lower(), port, host_type, path
+        scheme = (urlsplit(remote_url).scheme or "ssh").lower()
+    path = repository_path(repo_path, remote_url).lower() or "org:" + (org or "").lower()
+    return scheme, bare_host(host or "").lower(), port, host_type, path, native_lookup
 
 
 def shared_handle(
