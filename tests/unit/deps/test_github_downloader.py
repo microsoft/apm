@@ -2,6 +2,7 @@
 
 import contextlib
 import os
+import re
 import shutil
 import stat
 import sys
@@ -263,18 +264,60 @@ class TestGitHubPackageDownloader:
             with pytest.raises(RuntimeError, match="Invalid APM package"):
                 self.downloader.download_package("user/repo", target_path)
 
-    @patch("apm_cli.deps.github_downloader.Repo")
-    def test_download_package_git_failure(self, mock_repo_class):
-        """Test package download with Git clone failure."""
-        # Setup target directory
+    @staticmethod
+    def _challenged_git(token: str | None):
+        """A hermetic env (no ambient token, gh config or helper) and a ``subprocess.run``
+        double that answers every network git child (clone, fetch, ls-remote) like
+        github.com: anonymous gets a challenge, a credential gets "not found"."""
+        import subprocess
+
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": tempfile.mkdtemp(),
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GH_CONFIG_DIR": tempfile.mkdtemp(),
+        }
+        if token is not None:
+            env["GITHUB_APM_PAT"] = token
+        presented: list[bool] = []
+        real_run = subprocess.run
+
+        def run(command, *args, **kwargs):
+            argv = [str(part) for part in command] if isinstance(command, list | tuple) else []
+            if not {"clone", "fetch", "ls-remote"} & set(argv):
+                return real_run(command, *args, **kwargs)
+            child = kwargs.get("env") or {}
+            values = [str(v) for k, v in child.items() if k.startswith("GIT_CONFIG_VALUE")]
+            presented.append(any("Authorization" in value for value in values))
+            stderr = (
+                "remote: Repository not found.\n"
+                "fatal: repository 'https://github.com/user/repo.git/' not found\n"
+                if presented[-1]
+                else "fatal: could not read Username for 'https://github.com': "
+                "terminal prompts disabled\n"
+            )
+            if kwargs.get("check"):
+                raise subprocess.CalledProcessError(128, argv, "", stderr)
+            return subprocess.CompletedProcess(argv, 128, "", stderr)
+
+        return env, run, presented
+
+    @pytest.mark.parametrize(
+        "token", [None, "github_pat_" + "HermeticCloneSentinel".ljust(32, "0")], ids=["none", "pat"]
+    )
+    def test_download_package_git_failure(self, token):
+        """A repository github.com refuses, in a hermetic env (#5643 AUTH D1 2(d)).
+
+        No ambient credential: the unanswered anonymous clone names the repository as
+        not found or not accessible on its host, and no credential is sent. With a
+        token configured: it is presented once, and the not-found answer it got is
+        the one not-found [x], never an auth or transport failure.
+        """
+        import subprocess
+
         target_path = self.temp_dir / "test_package"
-
-        # Setup mocks
-        from git.exc import GitCommandError
-
-        mock_repo_class.clone_from.side_effect = GitCommandError("Clone failed")
-
-        # Mock resolve_git_reference
+        env, run, presented = self._challenged_git(token)
         mock_resolved_ref = ResolvedReference(
             original_ref="user/repo#main",
             ref_type=GitReferenceType.BRANCH,
@@ -282,11 +325,25 @@ class TestGitHubPackageDownloader:
             ref_name="main",
         )
 
-        with patch.object(self.downloader, "resolve_git_reference", return_value=mock_resolved_ref):
-            # AUTH D1 2(d): an unanswered public clone names the repository as not
-            # found (or not accessible) on its host, not a transport failure.
-            with pytest.raises(RuntimeError, match=r"user/repo.* not found on github\.com"):
-                self.downloader.download_package("user/repo#main", target_path)
+        with patch.dict(os.environ, env, clear=True), patch.object(subprocess, "run", run):
+            downloader = GitHubPackageDownloader()
+            with (
+                patch.object(downloader, "resolve_git_reference", return_value=mock_resolved_ref),
+                pytest.raises(RuntimeError) as failure,
+            ):
+                downloader.download_package("user/repo#main", target_path)
+
+        message = " ".join(str(failure.value).split())
+        for leak in ("--allow-protocol-fallback", "askpass", "Token was provided"):
+            assert leak not in message, message
+        if token is None:
+            assert presented and not any(presented), presented
+            assert re.search(r"user/repo.* not found on github\.com", message), message
+            assert "without a credential" in message
+        else:
+            assert presented == [False, True], presented
+            assert "user/repo" in message and "not found" in message, message
+            assert "github.com" in message and token not in message
 
     def test_download_package_invalid_repo_ref(self):
         """Test package download with invalid repository reference."""
