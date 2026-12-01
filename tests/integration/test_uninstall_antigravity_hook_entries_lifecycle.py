@@ -34,7 +34,8 @@ pytestmark = [
 ]
 
 _CONFIG = ".agents/hooks.json"
-_SCRIPT_REF = re.compile(r"\.agents/hooks/[\w.-]+/scripts/[\w.-]+\.sh")
+# Antigravity may render a script project-relative or relative to .agents/ (#5563).
+_SCRIPT_REF = re.compile(r"(?:\.agents/|\./)(hooks/[\w.-]+/scripts/[\w.-]+\.sh)")
 _NOT_DEPLOYED = "Not deployed to antigravity"
 _MATCHERS = {"p": "Bash", "k": "Read"}
 
@@ -92,7 +93,10 @@ def _entries(world: ReplayWorld, name: str) -> list:
 
 def _referenced_scripts(world: ReplayWorld) -> set[str]:
     path = world.project / _CONFIG
-    return set(_SCRIPT_REF.findall(path.read_text(encoding="utf-8"))) if path.exists() else set()
+    if not path.exists():
+        return set()
+    # Normalized to the deployed path under .agents/, whichever form the config uses.
+    return {f".agents/{rel}" for rel in _SCRIPT_REF.findall(path.read_text(encoding="utf-8"))}
 
 
 def _assert_no_dangling(world: ReplayWorld, removed: set[str]) -> None:
