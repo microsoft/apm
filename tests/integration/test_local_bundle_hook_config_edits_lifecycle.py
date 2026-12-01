@@ -386,8 +386,11 @@ def test_a_retired_config_settles_every_lock_spelling_of_it(
     assert "incomplete" not in text, text
     assert _named(text, f"Moved hook config {rel} ") == 1, text
     assert len(_asides(consumer)) == 1
-    claims = load_yaml(lock_path).get("local_deployed_files") or []
+    after = load_yaml(lock_path)
+    claims = after.get("local_deployed_files") or []
     assert rel not in claims and spelled not in claims, claims
+    rows = [row.get("value") for row in after.get("deployments") or []]
+    assert rel not in rows and spelled not in rows, rows
 
 
 def test_user_scope_revocation_with_apm_home_at_home(tmp_path: Path, apm_binary_path: Path) -> None:
