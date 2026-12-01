@@ -165,7 +165,7 @@ def test_HK45H_R139_control_no_shared_config(tmp_path, acting):
     evidence(f"5645h/R139/{acting}", PROMISE, "gate", rc=r.rc, hang=r.hang, skill=skill,
              lock_same=read_bytes(lock) == before, warns=r.warns()[:3])
     assert not r.hang, r.tail()
-    assert r.rc == 0, f"R139: a corrupt other-scope lock with no shared config refused (shipped-exit regression)\n" + r.tail()
+    assert r.rc == 0, "R139: a corrupt other-scope lock with no shared config refused (shipped-exit regression)\n" + r.tail()
     assert skill, "the skill was not deployed\n" + r.tail()
     assert read_bytes(lock) == before, "the other scope's corrupt lock was rewritten\n" + r.tail()
 
