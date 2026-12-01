@@ -1,7 +1,7 @@
 {
   "issue": 5667,
   "fixed_in": "Unreleased",
-  "summary": "Retiring a local bundle's hooks deleted every per-file hook config with no content check, losing the user's edits on reinstall without hooks, uninstall and trust revocation. A config is now removed only while its bytes match its recorded hash: a reinstall keeps an edited one with its claim and names it, uninstall refuses in preflight, and a revocation moves it aside to .apm/disabled-hooks/ so it never runs and is never deleted.",
+  "summary": "Retiring a local bundle's hooks deleted every per-file hook config with no content check, losing the user's edits on reinstall without hooks, uninstall and trust revocation. A config is now removed only while its bytes match its recorded hash: a reinstall keeps an edited one with its claim and names it, uninstall refuses in preflight, and a revocation moves it aside to .apm/disabled-hooks/ so it never runs and is never deleted. A merged hook config that is not a JSON object is refused at uninstall by its parse owner, named once, before any change (R126).",
   "failure_modes": [
     "cleanup",
     "ownership"
@@ -23,6 +23,7 @@
     "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_a_rejected_bundle_invocation_changes_nothing",
     "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_a_scope_without_a_manifest_is_rechecked",
     "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_an_install_into_another_root_rechecks_the_source_grants",
-    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_a_refused_archive_install_leaves_no_extraction"
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_a_refused_archive_install_leaves_no_extraction",
+    "tests/integration/test_hook_cleanup_linked_config_lifecycle.py::test_a_non_object_hook_file_is_refused_by_name"
   ]
 }
