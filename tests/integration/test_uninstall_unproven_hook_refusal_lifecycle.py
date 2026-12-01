@@ -79,6 +79,9 @@ def _assert_uninstall_refused(cell: _Scoped, notice: str) -> None:
     assert text.count(notice) == 1 and "(command: " in text, text
     assert "APM no longer manages it" not in text, text
     assert "managed hook cleanup is incomplete" in text, text
+    # #5602 review: the printed retry keeps the cell's scope, so following it works.
+    retry = f"apm uninstall -g {cell.spec}" if cell.user else f"apm uninstall {cell.spec}"
+    assert f"then run '{retry}'" in text, text
     assert _uninstall_state(cell) == before
     doc = json.loads(cell.config.read_text(encoding="utf-8"))
     doc[_MERGE_HOOK_TARGETS[cell.target].event_container_key] = {}

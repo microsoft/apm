@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from typing import Any
 
@@ -104,6 +105,14 @@ def stop_refused_uninstall(
     sys.exit(1)
 
 
+def scoped_uninstall_remedy(entry: Any, packages: str, *, user_scope: bool) -> str:
+    """*entry*'s sentence for retrying this uninstall in its own scope (``-g`` kept)."""
+    bound = entry.bind(packages=packages)
+    if user_scope:
+        bound = bound.with_command(f"apm uninstall -g {packages}")
+    return bound.sentence()
+
+
 def refuse_refused_hook_cleanup(
     deploy_root: Path, manifest_path: Path, lockfile: Any, removed_keys: Any, logger: Any, **scope
 ) -> None:
@@ -129,6 +138,11 @@ def refuse_refused_hook_cleanup(
 
     user_scope = scope["user_scope"]
     packages = " ".join(scope["packages"]) or "<package>"
+    kept = frozenset(scope.get("kept_paths") or ())
+
+    def remedy(entry: Any) -> str:
+        return scoped_uninstall_remedy(entry, packages, user_scope=user_scope)
+
     targets = uninstall_hook_targets(deploy_root, manifest_path, lockfile, user_scope=user_scope)
     refused = refused_uninstall_hook_configs(
         deploy_root, targets, lock_hook_markers(lockfile, removed_keys)
@@ -137,24 +151,29 @@ def refuse_refused_hook_cleanup(
         stop_refused_uninstall(
             logger,
             [f"Preserved managed hook path: {shown}" for shown in refused],
-            UNINSTALL_HOOK_CONFIG_REFUSED.bind(packages=packages).sentence(),
+            remedy(UNINSTALL_HOOK_CONFIG_REFUSED),
         )
+    # Files a selected-profile uninstall keeps are never a reason to refuse (#5602 review).
     removed_files = {
         path
         for key in removed_keys
         if lockfile is not None and (row := lockfile.get_dependency(key)) is not None
         for path in row.deployed_files
+        if path not in kept
     }
     unproven = edited_entries_left_by_removal(
-        deploy_root, targets, _SurvivingRows(lockfile, removed_keys), removed_files, refusing=True
+        deploy_root,
+        targets,
+        _SurvivingRows(lockfile, removed_keys),
+        removed_files,
+        refusing=True,
+        owners=lock_hook_markers(lockfile, removed_keys),
     )
-    unproven += unproven_hook_files(deploy_root, lockfile, removed_keys, targets)
+    unproven += unproven_hook_files(deploy_root, lockfile, removed_keys, targets, kept=kept)
     if unproven:
-        stop_refused_uninstall(
-            logger, unproven, UNINSTALL_HOOK_ENTRY_UNPROVEN.bind(packages=packages).sentence()
-        )
+        stop_refused_uninstall(logger, unproven, remedy(UNINSTALL_HOOK_ENTRY_UNPROVEN))
     if not user_scope and (
-        linked := refused_uninstall_mcp_configs(deploy_root, lockfile, removed_keys)
+        linked := refused_uninstall_mcp_configs(deploy_root, lockfile, removed_keys, manifest_path)
     ):
         from apm_cli.core.remediation import UNINSTALL_MCP_CONFIG_REFUSED
 
@@ -164,32 +183,60 @@ def refuse_refused_hook_cleanup(
                 f"Preserved MCP config {shown}: APM does not write MCP config through symlinks"
                 for shown in linked
             ],
-            UNINSTALL_MCP_CONFIG_REFUSED.bind(packages=packages).sentence(),
+            remedy(UNINSTALL_MCP_CONFIG_REFUSED),
             cleanup="MCP config",
         )
 
 
-def _removed_mcp_servers(deploy_root: Path, lockfile: Any, removed_keys: Any) -> set[str] | None:
-    """MCP server names the removed packages declare; ``None`` when one cannot be read."""
+def _declared_mcp_servers(deploy_root: Path, rows: Any) -> set[str] | None:
+    """MCP server names the packages of lock *rows* declare; ``None`` if one is unknown.
+
+    A package whose installed apm.yml is missing or unreadable is unknown, so a
+    caller can fail closed rather than miss its servers (#5625).
+    """
     from apm_cli.constants import APM_MODULES_DIR
     from apm_cli.core.scope import manifest_file
     from apm_cli.integration.mcp_integrator import MCPIntegrator
     from apm_cli.models.apm_package import APMPackage
 
     names: set[str] = set()
-    for key in removed_keys:
-        row = lockfile.get_dependency(key)
-        if row is None:
-            continue
+    for row in rows:
         try:
             root = row.to_dependency_ref().get_install_path(deploy_root / APM_MODULES_DIR)
             manifest = manifest_file(root)
-            if manifest.is_file():
-                package = APMPackage.from_apm_yml(manifest)
-                names |= MCPIntegrator.get_server_names(package.get_mcp_dependencies())
+            if not manifest.is_file():
+                return None
+            package = APMPackage.from_apm_yml(manifest)
+            names |= MCPIntegrator.get_server_names(package.get_mcp_dependencies())
         except (OSError, ValueError):
             return None
     return names
+
+
+def _stale_mcp_servers(
+    deploy_root: Path, manifest_path: Path, lockfile: Any, removed_keys: Any
+) -> set[str] | None:
+    """Servers this uninstall leaves undeclared, as stale cleanup computes them.
+
+    A server the project manifest or a surviving package still declares stays
+    (#5625 review), and a survivor whose manifest cannot be read keeps nothing,
+    as in cleanup. ``None`` when a removed package's servers cannot be known.
+    """
+    from apm_cli.integration.mcp_integrator import MCPIntegrator
+    from apm_cli.models.apm_package import APMPackage
+
+    removed_rows = [lockfile.get_dependency(key) for key in removed_keys]
+    removed = _declared_mcp_servers(deploy_root, [row for row in removed_rows if row])
+    if removed is None:
+        return None
+    kept: set[str] = set()
+    with contextlib.suppress(OSError, ValueError):
+        kept |= MCPIntegrator.get_server_names(
+            APMPackage.from_apm_yml(manifest_path).get_mcp_dependencies()
+        )
+    for row in _SurvivingRows(lockfile, removed_keys).get_all_dependencies():
+        kept |= _declared_mcp_servers(deploy_root, [row]) or set()
+    return removed - kept
 
 
 def _project_mcp_config(deploy_root: Path, runtime: str) -> Path | None:
@@ -205,7 +252,9 @@ def _project_mcp_config(deploy_root: Path, runtime: str) -> Path | None:
         return None
 
 
-def refused_uninstall_mcp_configs(deploy_root: Path, lockfile: Any, removed_keys: Any) -> list[str]:
+def refused_uninstall_mcp_configs(
+    deploy_root: Path, lockfile: Any, removed_keys: Any, manifest_path: Path
+) -> list[str]:
     """Linked project MCP configs uninstall would clean a removed package's servers from (#5625).
 
     Only runtimes whose recorded servers include one a removed package
@@ -221,7 +270,7 @@ def refused_uninstall_mcp_configs(deploy_root: Path, lockfile: Any, removed_keys
     recorded = getattr(lockfile, "mcp_target_servers", None) or {}
     if not isinstance(recorded, dict) or not recorded:
         return []
-    declared = _removed_mcp_servers(deploy_root, lockfile, removed_keys)
+    declared = _stale_mcp_servers(deploy_root, manifest_path, lockfile, removed_keys)
     named: list[str] = []
     for runtime, servers in sorted(recorded.items()):
         if declared is not None and not declared & set(servers or ()):
