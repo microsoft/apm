@@ -39,6 +39,7 @@ class UnparseableUserConfigError(ValueError):
 
         self.shown = printable_ascii_text(shown)
         self.position = position
+        self.decode_error: Exception | None = None
         super().__init__(
             f"Refusing to change {self.shown}: it is not {expected or 'valid ' + kind} ({position}: "
             f"{printable_ascii_text(detail)}). APM left the file unchanged. "
@@ -85,12 +86,11 @@ def parse_user_json(
     try:
         data = json.loads(text[len(bom) :], **json_options)
     except json.JSONDecodeError as exc:
-        raise UnparseableUserConfigError(
-            shown or str(path),
-            "JSON",
-            f"line {exc.lineno} column {exc.colno}",
-            exc.msg,
-        ) from None
+        error = UnparseableUserConfigError(
+            shown or str(path), "JSON", f"line {exc.lineno} column {exc.colno}", exc.msg
+        )
+        error.decode_error = exc  # a caller with its own wording can quote the parser
+        raise error from None
     if isinstance(data, dict):
         document = UserJsonDocument(data)
         document.bom = bom
@@ -223,3 +223,45 @@ def parse_user_toml(
                 expected="a usable config",
             )
     return document
+
+
+def parse_hook_document(raw: bytes, path: Path, shown: str | None = None) -> dict[str, Any]:
+    """Decode and parse a user-owned merged hook config that must be a JSON object."""
+    text = decode_user_config(raw, path, kind="JSON", shown=shown)
+    return parse_user_json(text, path, shown=shown, require_object=True)
+
+
+def parse_strict_json(raw: bytes, path: Path = Path("<config>"), **json_options: Any) -> Any:
+    """Decode and parse a user-owned config for a strict reader (BOM accepted)."""
+    text = decode_user_config(raw, path, kind="JSON")
+    return parse_user_json(text, path, **json_options)
+
+
+def apm_record(read: Callable[..., Any], path: Path) -> Any:
+    """Read APM's own record with *read*: a corrupt one is a kept file, not a user refusal."""
+    try:
+        return read(path, regular_only=True)
+    except UnparseableUserConfigError as exc:
+        raise ValueError(str(exc)) from None
+
+
+def note_cleanup_failure(stats: dict, exc: Exception, json_path: Path | None = None) -> None:
+    """Count a hook config cleanup kept unchanged; keep a parse refusal's message (#5596).
+
+    Cleanup never rewrites a config it cannot parse. The refusal names the
+    file and the parse position; callers print it once as a warning, since
+    housekeeping never changes the command's exit code.
+    """
+    stats["errors"] += 1
+    if json_path is not None:
+        stats.setdefault("failed_paths", []).append(json_path.as_posix())
+    if isinstance(exc, UnparseableUserConfigError):
+        stats.setdefault("refusals", []).append(str(exc))
+
+
+def warn_refusals(stats: dict, diagnostics: Any, package: str) -> bool:
+    """Print each cleanup parse refusal once as a named [!]; return whether any (#5596)."""
+    refusals = stats.get("refusals", [])
+    for refusal in refusals:
+        diagnostics.warn(refusal, package=package)
+    return bool(refusals)

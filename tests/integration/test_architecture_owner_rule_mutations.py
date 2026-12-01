@@ -3574,19 +3574,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="install-deployment-user-config-parse-routing",
         rule_id="install-deployment-user-config-parse-routing",
-        path="src/apm_cli/adapters/client/cursor.py",
+        path="src/apm_cli/adapters/client/intellij.py",
         old=(
-            "        return read_user_json_view(\n"
-            "            Path(config_path), None if self.user_scope else self.project_root\n"
-            "        )\n"
+            "            config = parse_user_json("
+            "_strip_jsonc_trailing_commas(_strip_jsonc_comments(raw)), path)\n"
         ),
         new=(
-            "        try:\n"
-            "            return json.loads(Path(config_path).read_text())\n"
-            "        except ValueError:\n"
-            "            return {}\n"
+            "            config = json.loads("
+            "_strip_jsonc_trailing_commas(_strip_jsonc_comments(raw)))\n"
         ),
-        intent="A new MCP reader parses a user config itself and reads a broken one as empty.",
+        intent="An MCP adapter parses a user config with json.loads, bypassing the BOM-aware "
+        "refusal owner (#5664).",
     ),
     MutationCase(
         guard_id="marketplace-catalog-origin-fetch-pin",

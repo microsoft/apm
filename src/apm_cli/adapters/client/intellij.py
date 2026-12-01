@@ -18,7 +18,6 @@ mcp-server/src/com/intellij/mcpserver/clients/impl/GitHubCopilotIdePluginClient.
 
 from __future__ import annotations
 
-import json
 import ntpath
 import os
 import posixpath
@@ -230,12 +229,15 @@ class IntelliJClientAdapter(CopilotClientAdapter):
                 f"Cannot read JetBrains Copilot MCP config at '{path}'. "
                 + _rerun_after("check its permissions and UTF-8 encoding")
             ) from exc
+        from ...integration.user_config_reader import UnparseableUserConfigError, parse_user_json
+
         try:
-            config = json.loads(_strip_jsonc_trailing_commas(_strip_jsonc_comments(raw)))
-        except json.JSONDecodeError as exc:
+            # JSONC on top of the one BOM-aware owner parser (#5664).
+            config = parse_user_json(_strip_jsonc_trailing_commas(_strip_jsonc_comments(raw)), path)
+        except UnparseableUserConfigError as exc:
             raise IntelliJConfigError(
-                f"JetBrains Copilot MCP config at '{path}' is malformed JSON ({exc}). "
-                + _rerun_after("fix the file")
+                f"JetBrains Copilot MCP config at '{path}' is malformed JSON "
+                f"({exc.decode_error or exc}). " + _rerun_after("fix the file")
             ) from exc
         if not isinstance(config, dict):
             raise IntelliJConfigError(

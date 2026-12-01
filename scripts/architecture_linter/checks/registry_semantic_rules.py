@@ -258,12 +258,12 @@ _USER_CONFIG_PARSE_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "src/apm_cli/integration/hook_ownership.py",
         "read_merged_hook_config",
-        ("return parse_user_json(text, json_path, shown=shown, require_object=True)",),
+        ("return user_config.parse_hook_document(raw, json_path, shown)",),
     ),
     (
         "src/apm_cli/integration/hook_ownership.py",
         "read_hook_object",
-        ("return parse_user_json(text, path, shown=shown, require_object=True)",),
+        ("return user_config.parse_hook_document(raw, path, shown)",),
     ),
     (
         "src/apm_cli/integration/hook_cursor_preflight.py",
@@ -309,8 +309,6 @@ _USER_CONFIG_RAW_PARSE_ALLOWED = frozenset(
     {
         # Re-parses APM's own serialized output before writing it.
         ("src/apm_cli/adapters/client/codex.py", "CodexClientAdapter._write_config"),
-        # JSONC by design; refuses a malformed file with its position.
-        ("src/apm_cli/adapters/client/intellij.py", "IntelliJClientAdapter._read_config"),
         # APM's own ownership sidecar and read-only audit projections.
         ("src/apm_cli/integration/hook_ownership.py", "read_merge_sidecar"),
         ("src/apm_cli/integration/hook_ownership.py", "canonicalize_hook_sidecar"),

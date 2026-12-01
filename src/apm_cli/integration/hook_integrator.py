@@ -78,7 +78,6 @@ from apm_cli.integration.hook_ownership import (
     legacy_source_marker_is_unambiguous,
     local_bundle_hook_source_marker,
     merge_config_target,
-    note_cleanup_failure,
     read_cleanup_hook_configs,
     read_merge_sidecar,
     read_merged_hook_config,
@@ -110,7 +109,7 @@ from apm_cli.integration.hook_source_selection import (
     resolve_relative_hook_script,
     select_hook_sources,
 )
-from apm_cli.integration.user_config_reader import render_user_json
+from apm_cli.integration.user_config_reader import note_cleanup_failure, render_user_json
 from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.diagnostics import printable_ascii_text
 from apm_cli.utils.path_security import PathTraversalError, user_link_logical_path
