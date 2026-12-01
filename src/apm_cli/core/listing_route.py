@@ -110,7 +110,16 @@ def route_hidden_forbidden(
         try:
             return retry()
         except Exception as retry_exc:
-            if not hides_forbidden_body(retry_exc):
+            if not _retry_hides_forbidden_body(retry_exc):
                 raise  # e.g. a missing ref: reported as is, never as a rate limit
             raise ListingThrottledError(probe, host_info.host, path) from retry_exc
     raise ListingThrottledError(probe, host_info.host, path) from exc
+
+
+def _retry_hides_forbidden_body(retry_exc: BaseException) -> bool:
+    """Whether the retry itself (not the 403 it was raised while handling) hid a 403 body."""
+    context, retry_exc.__context__ = retry_exc.__context__, None
+    try:
+        return hides_forbidden_body(retry_exc)
+    finally:
+        retry_exc.__context__ = context

@@ -566,7 +566,9 @@ _HIDDEN_FORBIDDEN_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "src/apm_cli/core/auth.py",
         "AuthResolver.try_with_fallback",
-        ("host_info, path, exc, lambda: operation(None, unauth_env), unauth_env",),
+        (
+            "routed = route_hidden_forbidden(host_info, path, exc, lambda: operation(None, unauth_env), unauth_env)",
+        ),
     ),
     (
         "src/apm_cli/core/listing_route.py",
