@@ -420,3 +420,41 @@ def test_SM_control_clean_cache_no_raw_warning(tmp_path):
     _evidence("SM-clean-cache", res, before, after, base, extra={"cache": cache, "raw_warning_lines": raw[:3]})
     _assert_migrated(res, before, base, SUBDIR)
     assert not raw, f"raw logger line on the console with a clean cache: {raw[:2]}"
+
+
+# --------------------------------------------------------------------------- QL 05:1x R173d: absolute subdir forms
+
+ABSOLUTE = {"posix_root": "/etc", "backslash_root": "\\etc", "unc_backslash": "\\\\server\\share",
+            "drive_backslash": "C:\\x", "drive_slash": "c:/x", "unc_slash": "//server/share"}
+
+
+@pytest.mark.parametrize("key", list(ABSOLUTE))
+def test_SM_r173d_absolute_subdir_refused(tmp_path, key):
+    """The repo HAS real etc/, x/ and server/share/ packages, so a normalised (root-stripped) value would resolve.
+    Each absolute form: exactly one [x] naming tool@mk, the value as written and a remedy; exit 1; state
+    byte-identical (apm.yml, lock and every project file)."""
+    value = ABSOLUTE[key]
+    world, repository = _world(tmp_path, extra_dirs=("etc", "x", "server/share"))
+    project, base = _seed(world)
+    before, tree0 = _files(base), tree_bytes(base)
+    _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": value})
+    res = world.apm(project, "update", "--yes", expect=None)
+    after, tree1 = _files(base), tree_bytes(base)
+    text = _text(res)
+    lines = _entry_lines(text)
+    changed = sorted(k for k in set(tree0) | set(tree1) if tree0.get(k) != tree1.get(k))
+    forms = {value, value.replace("\\", "\\\\"), json.dumps(value)[1:-1], repr(value)[1:-1]}
+    named_value = bool(lines) and any(f in lines[0] for f in forms)
+    remedy = bool(lines) and ("Run '" in lines[0] or "apm uninstall" in lines[0] or "fix" in lines[0].lower())
+    _evidence(f"SM-r173d-{key}", res, before, after, base,
+              extra={"value": value, "named_value": named_value, "names_entry": bool(lines) and "tool@mk" in lines[0],
+                     "remedy": remedy, "changed_files": changed[:6], "x_lines": sum(1 for ln in text.splitlines()
+                                                                                    if ln.lstrip().startswith("[x]"))})
+    assert "Traceback" not in text, text[-800:]
+    assert res.returncode == 1, f"exit {res.returncode}, expected 1\n{text[-600:]}"
+    assert not changed, f"state changed on a refusal: {changed[:6]}"
+    assert len(lines) == 1, f"expected exactly one line naming the entry: {lines}"
+    assert lines[0].lstrip().startswith("[x]"), lines[0]
+    assert "tool@mk" in lines[0], f"the [x] does not name tool@mk: {lines[0]}"
+    assert named_value, f"the [x] does not name the value as written ({value!r}): {lines[0]}"
+    assert remedy, f"the [x] has no remedy: {lines[0]}"
