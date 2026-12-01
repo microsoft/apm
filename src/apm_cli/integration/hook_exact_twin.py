@@ -78,3 +78,17 @@ def never_refused(event: str, entry: dict, hooks: dict, sidecar: dict, owner: st
     return exact_record_twin(event, entry, sidecar, owner) or unclaimed_twin(
         event, entry, hooks, sidecar, owner
     )
+
+
+def named_twin(shown: str, event: str, entry: dict) -> bool:
+    """Whether the one R189c twin owner already named *entry* in *shown* this command.
+
+    The owner (hook_merge_keeps.name_former_twins, where present) names a
+    user's twin once and holds its script; rule F then names nothing more.
+    It records ``(shown, event, content key)`` in ``hook-former-twins``.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.integration.hook_ownership import _content_key
+
+    named = invocation_memo("hook-former-twins")
+    return bool(named) and (shown, event, _content_key(entry)) in named
