@@ -212,12 +212,13 @@ def _cleaned_mcp_runtimes(
 ) -> list[str]:
     """Runtimes whose MCP config this uninstall's stale cleanup rewrites.
 
-    Those whose recorded servers include one of the single plan's stale
-    servers (``uninstall_mcp_plan``, the derivation cleanup itself uses); every
-    recorded runtime when the plan cannot be derived (fail closed).
+    Those whose ownership (``_cleanup_mcp_ownership``: recorded, or a legacy
+    lock's adopted baseline) includes one of the single plan's stale servers
+    (``uninstall_mcp_plan``, the derivation cleanup itself uses); every owning
+    runtime when the plan cannot be derived (fail closed).
     """
-    recorded = getattr(lockfile, "mcp_target_servers", None) or {}
-    if not isinstance(recorded, dict) or not recorded:
+    ownership = _cleanup_mcp_ownership(deploy_root, lockfile, user_scope=user_scope)
+    if not ownership:
         return []
     from .mcp_plan import uninstall_mcp_plan
 
@@ -230,7 +231,7 @@ def _cleaned_mcp_runtimes(
         stale = None
     return [
         runtime
-        for runtime, servers in sorted(recorded.items())
+        for runtime, servers in sorted(ownership.items())
         if stale is None or stale & set(servers or ())
     ]
 
@@ -279,18 +280,43 @@ def refused_uninstall_mcp_configs(
     user scope are out of scope.
     Read-only: uninstall and its dry run refuse before any change.
     """
-    import os
-
     from apm_cli.integration.hook_ownership import named_link
-    from apm_cli.utils.path_security import has_symlink_component
+    from apm_cli.utils.path_security import first_symlink_component
 
     named: list[str] = []
     for runtime in _cleaned_mcp_runtimes(
         deploy_root, lockfile, removed_keys, manifest_path, user_scope=False
     ):
         path = _project_mcp_config(deploy_root, runtime)
-        if path is None or not os.path.lexists(path) or not path.is_relative_to(deploy_root):
+        if path is None or not path.is_relative_to(deploy_root):
             continue
-        if has_symlink_component(deploy_root, path):
-            named.append(named_link(path, path.relative_to(deploy_root).as_posix()))
+        try:  # a linked parent refuses as cleanup does, even with no config file in it
+            link = first_symlink_component(deploy_root, path)
+        except (OSError, ValueError):
+            link = path
+        if link is not None:
+            named.append(named_link(link, link.relative_to(deploy_root).as_posix()))
     return list(dict.fromkeys(named))
+
+
+def _cleanup_mcp_ownership(
+    deploy_root: Path, lockfile: Any, *, user_scope: bool = False
+) -> dict[str, set[str]]:
+    """Per-runtime MCP ownership exactly as uninstall cleanup resolves it.
+
+    A lock without ``mcp_target_servers`` adopts its exact legacy baseline
+    through ``resolve_mcp_target_servers`` (cleanup's owner), so a legacy lock
+    is judged too (#5625 review).
+    """
+    from apm_cli.install.mcp.ownership import resolve_mcp_target_servers
+
+    recorded = getattr(lockfile, "mcp_target_servers", None) or {}
+    recorded = recorded if isinstance(recorded, dict) else {}
+    return resolve_mcp_target_servers(
+        recorded_target_servers={runtime: set(names or ()) for runtime, names in recorded.items()},
+        ownership_present=bool(getattr(lockfile, "_mcp_target_servers_present", False)),
+        server_names=set(getattr(lockfile, "mcp_servers", None) or ()),
+        stored_configs=getattr(lockfile, "mcp_configs", None) or {},
+        project_root=deploy_root,
+        user_scope=user_scope,
+    )

@@ -780,3 +780,41 @@ def test_uninstalling_a_sibling_keeps_a_survivors_pinned_hooks(
     text = settings.read_text(encoding="utf-8")
     assert "lint.sh" in text and "echo o" not in text
     assert _deployed_script(chain).read_text(encoding="utf-8") == "echo lint\n"
+
+
+def _durable(chain: Chain) -> dict[str, bytes]:
+    """Every file under the project and APM_HOME (the legacy approvals store included)."""
+    return {
+        f"{label}:{path.relative_to(root).as_posix()}": path.read_bytes()
+        for label, root in (("project", chain.project), ("apm_home", chain.isolated.config_root))
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
+
+
+def test_uninstall_dry_run_never_migrates_a_legacy_approvals_store(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I5 (#5699 review of #5602): a surviving approved stdio server makes the uninstall
+    preflight read the MCP gates; a --dry-run must read a legacy ``approvals.yml``
+    without migrating it, so the config, the lock and APM_HOME stay byte-identical."""
+    chain = _transitive(tmp_path, apm_binary_path)
+    _write(
+        chain.project / "pkgs" / "other" / "apm.yml",
+        {"name": "other", "version": "1.0.0"},
+    )
+    chain.write_manifest([], apm=["./pkgs/parent", "./pkgs/other"], targets=["claude"])
+    chain.ok("install")
+    _approve(chain)
+    chain.ok("install")
+    assert SERVER in chain.servers("claude")
+    legacy = chain.isolated.config_root / "approvals.yml"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text("acme/unrelated:\n  hooks: true\n", encoding="ascii")
+    before = _durable(chain)
+
+    preview = chain.run("uninstall", "--dry-run", "./pkgs/other")
+
+    assert preview.returncode == 0, _text(preview)
+    assert _durable(chain) == before, f"a dry run changed bytes: {_text(preview)}"
+    assert legacy.read_text(encoding="ascii") == "acme/unrelated:\n  hooks: true\n"
