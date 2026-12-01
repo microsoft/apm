@@ -36,13 +36,23 @@ pytestmark = [
 _CONFIG = ".agents/hooks.json"
 _SCRIPT_REF = re.compile(r"\.agents/hooks/[\w.-]+/scripts/[\w.-]+\.sh")
 _NOT_DEPLOYED = "Not deployed to antigravity"
+_MATCHERS = {"p": "Bash", "k": "Read"}
+
+
+def _needle(name: str) -> tuple[str, str]:
+    """The command text only package *name*'s entry runs (script or inline)."""
+    return f"scripts/{name}.sh", f"inline-{name}"
 
 
 def _package(root: Path, name: str, shape: str) -> None:
     """A hook package: its hook runs a packaged script, or is inline."""
     write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\n")
-    command = "echo inline" if shape == "inline" else f"bash ./scripts/{name}.sh"
-    hooks = {"PreToolUse": [{"matcher": name, "hooks": [{"type": "command", "command": command}]}]}
+    command = f"echo inline-{name}" if shape == "inline" else f"bash ./scripts/{name}.sh"
+    # Antigravity accepts only documented tool matchers (#5563); distinct per package.
+    matcher = _MATCHERS[name]
+    hooks = {
+        "PreToolUse": [{"matcher": matcher, "hooks": [{"type": "command", "command": command}]}]
+    }
     write(root / ".apm" / "hooks" / f"{name}.json", json.dumps({"hooks": hooks}))
     if shape != "inline":
         write(root / ".apm" / "hooks" / "scripts" / f"{name}.sh", "#!/bin/bash\nexit 0\n")
@@ -54,13 +64,20 @@ def _package(root: Path, name: str, shape: str) -> None:
 
 
 def _entries(world: ReplayWorld, name: str) -> list:
-    """Package *name*'s entries anywhere in Antigravity's container layout."""
+    """Package *name*'s entries anywhere in Antigravity's container layout.
+
+    Keyed on the ownership marker or the command only *name* runs, never the
+    matcher (two packages may share one, and #5563 allows only tool names).
+    """
     path = world.project / _CONFIG
     found: list = []
 
     def walk(node: object) -> None:
         if isinstance(node, dict):
-            if node.get("matcher") == name or node.get("_apm_source") == f"_local/{name}":
+            body = json.dumps(node)
+            if node.get("_apm_source") == f"_local/{name}" or (
+                "matcher" in node and any(needle in body for needle in _needle(name))
+            ):
                 found.append(node)
                 return
             for value in node.values():
