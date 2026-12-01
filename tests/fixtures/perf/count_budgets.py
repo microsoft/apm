@@ -38,6 +38,10 @@ SKILL_JOURNEYS = (
     "install-g-50-skills",
     # ~/.claude a link the user owns (dotfiles): -g writes through it (#5598, R-REG-203).
     "install-g-50-skills-linked",
+    # The same 50 skills uninstalled at each scope: the per-delete walk cost (R-198u).
+    "uninstall-50-skills",
+    "uninstall-g-50-skills",
+    "uninstall-g-50-skills-linked",
 )
 JOURNEYS = TREE_JOURNEYS + SKILL_JOURNEYS
 _FS_COUNTERS = (
