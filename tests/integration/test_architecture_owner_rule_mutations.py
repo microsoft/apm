@@ -2688,6 +2688,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="An adapter reads raw stdio directly, writing ${CLAUDE_PLUGIN_ROOT} unrendered.",
     ),
     MutationCase(
+        guard_id="hooks-integrations-sidecar-rebuild-owner",
+        rule_id="mutation_writes.sidecar_rebuild_owner",
+        path="src/apm_cli/integration/hook_ownership.py",
+        old="sidecar_out = rebuilt(hooks, retained_records(hooks, sidecar_data, source_markers))",
+        new="sidecar_out = extract_apm_source_sidecar(hooks)",
+        intent="Cleanup rebuilds the sidecar itself and drops another owner's kept record (R179).",
+    ),
+    MutationCase(
         guard_id="hooks-integrations-user-hook-home-reference",
         rule_id="mutation_writes.user_hook_home_reference",
         path="src/apm_cli/integration/hook_integrator.py",
@@ -2910,8 +2918,12 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="install-deployment-gate-retirement",
         rule_id="install-deployment-gate-retirement",
-        path="src/apm_cli/commands/uninstall/engine.py",
-        old="        admission=McpAdmission.for_project(deploy_root, user_scope=user_scope),\n",
+        path="src/apm_cli/commands/uninstall/mcp_plan.py",
+        old=(
+            "        admission=McpAdmission.for_project(\n"
+            "            deploy_root, user_scope=user_scope, migrate_user_legacy=not preview\n"
+            "        ),\n"
+        ),
         new="        admission=McpAdmission.admit_all(),\n",
         intent="Uninstall keeps servers the gates no longer allow by admitting every recorded one.",
     ),
@@ -2991,8 +3003,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-local-bundle-hook-retirement",
         rule_id="install-deployment-local-bundle-hook-retirement",
         path="src/apm_cli/install/local_bundle_hooks.py",
-        old="        retire_merged_bundle_entries(project_root, targets, slug)\n",
-        new="        HookIntegrator().retire_local_bundle_hooks(slug, project_root, targets)\n",
+        old="        retire_merged_bundle_entries(project_root, targets, slug, current)\n",
+        new="        HookIntegrator().retire_local_bundle_hooks(slug, project_root, targets, current)\n",
         intent="A bundle reinstall retires merged hook entries outside the hook trust owner.",
     ),
     MutationCase(
@@ -5505,6 +5517,24 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         old="    return rebuild_retired_kinds(deployed, retired, dep.deployed_files)\n",
         new="    return tuple(sorted(retired))\n",
         intent="Retired kinds skip the deployment-evidence filter and name undeployed canvas.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-gate-retirement",
+        rule_id="install-deployment-gate-retirement",
+        path="src/apm_cli/commands/uninstall/recorded_targets.py",
+        old=(
+            "        plan = uninstall_mcp_plan(\n"
+            "            deploy_root, manifest_path, lockfile, removed_keys, user_scope=False\n"
+            "        )\n"
+            "        stale = plan.stale if plan is not None else frozenset()\n"
+        ),
+        new=(
+            "        from apm_cli.models.apm_package import APMPackage\n\n"
+            "        stale = MCPIntegrator.get_server_names(\n"
+            "            APMPackage.from_apm_yml(manifest_path).get_mcp_dependencies()\n"
+            "        )\n"
+        ),
+        intent="The uninstall preflight derives its own MCP set beside cleanup's plan (#5602).",
     ),
     MutationCase(
         guard_id="install-deployment-deploy-write-seam",

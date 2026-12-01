@@ -801,6 +801,232 @@ def test_an_emptied_hook_file_keeps_the_edited_entrys_record(
     assert "p.sh" not in _sidecar_text(cell)
 
 
+def _commands(config: Path) -> list[str]:
+    """Every hook command string in *config*, parsed (JSON text escapes the quotes)."""
+
+    def walk(node) -> list[str]:
+        if isinstance(node, dict):
+            own = [node["command"]] if isinstance(node.get("command"), str) else []
+            return own + [found for value in node.values() for found in walk(value)]
+        return [found for value in node for found in walk(value)] if isinstance(node, list) else []
+
+    return walk(json.loads(config.read_text(encoding="utf-8")))
+
+
+def _edited_p(config: Path) -> list[str]:
+    return [command for command in _commands(config) if command.endswith('p.sh" --strict')]
+
+
+def _forget_package(project: Path, key: str) -> None:
+    """Drop *key*'s lock row and ledger ownership, leaving its hook entries as they are.
+
+    The state an older APM left after removing a package whose edited hook entry it kept.
+    """
+    path = project / "apm.lock.yaml"
+    lock = load_yaml(path)
+    before = len(lock["dependencies"])
+    lock["dependencies"] = [row for row in lock["dependencies"] if row.get("local_path") != key]
+    assert len(lock["dependencies"]) == before - 1, lock["dependencies"]
+    rows = []
+    for row in lock.get("deployments") or []:
+        owners = [owner for owner in row.get("owners") or [] if owner != key]
+        if owners:
+            row["owners"] = owners
+            if row.get("active_owner") == key:
+                row["active_owner"] = owners[-1]
+            rows.append(row)
+    lock["deployments"] = rows
+    dump_yaml(lock, path)
+
+
+def _retained_world(tmp_path: Path, apm_binary_path: Path, slot: str = "own") -> _Scoped:
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    cell = _Scoped(world, "claude", False, world.project / "vendor" / "p", "./vendor/p")
+    _hook_package(cell.package)
+    k = world.project / "vendor" / "k"
+    _hook_package(k, "k")
+    if slot == "own":  # k on Write; "same" leaves k on p's Bash slot (R179)
+        hook = k / ".apm" / "hooks" / "k.json"
+        hook.write_text(hook.read_text(encoding="utf-8").replace('"Bash"', '"Write"'), "utf-8")
+    cell.config.parent.mkdir(parents=True, exist_ok=True)
+    cell.manifest(["./vendor/p", "./vendor/k"])
+    cell.apm("install")
+    cell.edit_entry()
+    cell.manifest(["./vendor/k"])
+    return cell
+
+
+@pytest.mark.parametrize("slot", ["own", "same"])
+@pytest.mark.parametrize("retained_by", ["orphan-install", "older-apm"])
+def test_a_retained_edited_entry_never_blocks_an_unrelated_uninstall(
+    tmp_path: Path, apm_binary_path: Path, retained_by: str, slot: str
+) -> None:
+    """#5602 review: the uninstall preflight judges only this run's removals.
+
+    p's edited entry outlived p's removal: kept by the orphan install (#5559 /
+    #5660), or left by an older APM that dropped p's lock row. Uninstalling k
+    later removes k, keeps p's entry byte-identical, and never refuses over it,
+    even when k shares p's event + matcher slot: p's record runs the entry's
+    script, so it is never k's candidate (R179, red at e3d8b51a).
+    """
+    cell = _retained_world(tmp_path, apm_binary_path, slot)
+    if retained_by == "orphan-install":
+        cell.apm("install")
+    else:
+        _forget_package(cell.world.project, "./vendor/p")
+    retained = _edited_p(cell.config)
+    assert len(retained) == 1, _commands(cell.config)
+
+    result = cell.apm("uninstall", "./vendor/k")
+
+    assert result.returncode == 0, _text(result)
+    assert not [command for command in _commands(cell.config) if "k.sh" in command]
+    assert _edited_p(cell.config) == retained, _commands(cell.config)
+    assert "Cannot remove" not in _text(result), _text(result)
+
+
+def test_a_drop_never_names_another_owners_edited_entry_in_its_slot(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R179 install-drop parity (red at e3d8b51a): k drops its hook from p's Bash slot.
+
+    p's edited entry runs p's recorded script, so it is neither removed nor named
+    as k's; k's proven entry goes.
+    """
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    cell = _Scoped(world, "claude", False, world.project / "vendor" / "p", "./vendor/p")
+    _hook_package(cell.package)
+    k = world.project / "vendor" / "k"
+    _hook_package(k, "k")
+    cell.config.parent.mkdir(parents=True, exist_ok=True)
+    cell.manifest(["./vendor/p", "./vendor/k"])
+    cell.apm("install")
+    cell.edit_entry()
+    edited = _edited_p(cell.config)
+    assert len(edited) == 1, _commands(cell.config)
+
+    _drop_hooks(k)
+    result = cell.apm("install")
+
+    assert result.returncode == 0, _text(result)
+    assert _edited_p(cell.config) == edited, _commands(cell.config)
+    assert not [command for command in _commands(cell.config) if "k.sh" in command]
+    assert "k's former" not in _text(result), _text(result)
+
+
+def test_an_unrecorded_entry_in_the_removed_owners_slot_still_refuses(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R179 keeps S2: an unmarked entry no record claims, in k's slot, is k's candidate.
+
+    Beside p's retained edited entry (never k's), uninstalling k refuses over the
+    user's own Bash entry only, names it once, and changes nothing.
+    """
+    cell = _retained_world(tmp_path, apm_binary_path, "same")
+    cell.apm("install")
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash ./tools/mine.sh"}]}
+    doc["hooks"]["PreToolUse"].append(mine)
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    before = cell.config.read_bytes()
+
+    result = cell.world.apm("uninstall", "./vendor/k", expect=None)
+
+    text = _text(result)
+    assert result.returncode == 1, text
+    assert text.count("Cannot remove") == 1, text
+    assert "k's former PreToolUse/Bash" in text and "mine.sh" in text, text
+    assert "p.sh" not in text, text
+    assert cell.config.read_bytes() == before
+
+
+def _env_hook_package(root: Path, name: str) -> None:
+    """A hook run through a shared interpreter word (/usr/bin/env), as p and k both do."""
+    _hook_package(root, name)
+    hook = root / ".apm" / "hooks" / f"{name}.json"
+    text = hook.read_text(encoding="utf-8").replace('"bash ./', '"/usr/bin/env bash ./')
+    hook.write_text(text, encoding="utf-8")
+
+
+def _drop_records(sidecar: Path, needle: str) -> None:
+    doc = json.loads(sidecar.read_text(encoding="utf-8"))
+    for event, rows in doc.items():
+        if isinstance(rows, list):
+            doc[event] = [row for row in rows if needle not in json.dumps(row)]
+    sidecar.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+
+def test_a_shared_interpreter_word_never_narrows_an_unrecorded_owner(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R179 (AUD): no record of k is left (S4), k's edited entry still runs k.sh, and p's
+    record in the same slot shares only /usr/bin/env with it. A shared interpreter is not
+    another owner's script: uninstalling k refuses (exit 1), names the entry once, and
+    leaves the config and k.sh in place, never a hook running a deleted script."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    cell = _Scoped(world, "claude", False, world.project / "vendor" / "p", "./vendor/p")
+    _env_hook_package(cell.package, "p")
+    _env_hook_package(world.project / "vendor" / "k", "k")
+    cell.config.parent.mkdir(parents=True, exist_ok=True)
+    cell.manifest(["./vendor/p", "./vendor/k"])
+    cell.apm("install")
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    for row in doc["hooks"]["PreToolUse"]:
+        for handler in row["hooks"]:
+            if "k.sh" in handler["command"]:
+                handler["command"] += " --strict"
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    _drop_records(cell.config.parent / "apm-hooks.json", "k.sh")
+    scripts = sorted(cell.config.parent.rglob("k.sh"))
+    assert scripts, "k's script was not deployed"
+    before = cell.config.read_bytes()
+
+    result = cell.world.apm("uninstall", "./vendor/k", expect=None)
+
+    text = _text(result)
+    assert result.returncode == 1, text
+    assert text.count("Cannot remove") == 1, text
+    assert "k.sh" in text and "p.sh" not in text, text
+    assert cell.config.read_bytes() == before
+    assert all(path.is_file() for path in scripts), "a script a kept entry runs was deleted"
+
+
+def test_a_siblings_orphan_retirement_keeps_the_tagged_record(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R192 (red at 100f5003): p holds its fresh entry and an edited one whose record equals
+    the fresh record (tagged _apm_kept). Another owner o's orphan retirement rebuilds
+    apm-hooks.json; both p records survive, one tagged. p's uninstall then names the edited
+    entry once and changes nothing (R163: the tagged record never proves the edit)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    cell = _Scoped(world, "claude", False, world.project / "vendor" / "p", "./vendor/p")
+    _hook_package(cell.package)
+    _hook_package(world.project / "vendor" / "o", "o")
+    cell.config.parent.mkdir(parents=True, exist_ok=True)
+    cell.manifest(["./vendor/p", "./vendor/o"])
+    cell.apm("install")
+    cell.edit_entry()
+    cell.apm("install")  # same version: the fresh entry beside the edit, its record tagged
+    record = cell.sidecar.read_text(encoding="utf-8")
+    assert record.count("p.sh") == 2 and record.count('"_apm_kept": true') == 1, record
+
+    cell.manifest(["./vendor/p"])
+    orphaned = cell.apm("install")
+
+    assert orphaned.returncode == 0, _text(orphaned)
+    record = cell.sidecar.read_text(encoding="utf-8")
+    assert "o.sh" not in record, record
+    assert record.count("p.sh") == 2 and record.count('"_apm_kept": true') == 1, record
+    before = cell.config.read_bytes()
+
+    result = cell.world.apm("uninstall", "./vendor/p", expect=None)
+
+    text = _text(result)
+    assert result.returncode == 1, text
+    assert text.count("Cannot remove") == 1 and text.count("--strict") == 1, text
+    assert cell.config.read_bytes() == before
+
+
 def _r171b_cells() -> list:
     """Every merged hook target at project scope, and at -g where hooks deploy there."""
     cells = []
@@ -878,3 +1104,37 @@ def test_drop_with_an_unreadable_config_keeps_entries_and_scripts(
     if lock_before is not None:
         assert lock.read_bytes() == lock_before
     assert "Kept " not in _text(again), _text(again)
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_a_former_version_twin_keeps_its_script_through_uninstall(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """R189c union (#5602 x #5684): the user's copy of p's v1 entry, after p v1.1 is
+    reinstalled, never refuses uninstall; one owner names it once and holds its script."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", scope)
+    twin = _add_twin(cell)
+    hook_file = cell.package / ".apm" / "hooks" / "p.json"
+    hook_file.write_text(
+        hook_file.read_text(encoding="utf-8").replace("p.sh", "p.sh v1.1"), encoding="utf-8"
+    )
+    cell.apm("install")
+    (script,) = (cell.config.parent / "hooks").rglob("p.sh")
+    script_bytes = script.read_bytes()
+
+    result = cell.world.apm(
+        *(("uninstall", "-g", cell.spec) if cell.user else ("uninstall", cell.spec)),
+        cwd=cell.world.isolated.home if cell.user else None,
+        expect=None,
+    )
+
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert "Cannot remove" not in text, text
+    owner, rule_f = (
+        text.count("that runs a script of the removed package"),
+        text.count("p's former"),
+    )
+    assert (owner, rule_f) == (1, 0), text  # ONE owner names the twin: both texts total 1
+    assert json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"] == [twin]
+    assert script.read_bytes() == script_bytes, "the script the twin runs was removed"

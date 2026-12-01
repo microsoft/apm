@@ -69,6 +69,23 @@ def _add_twin(cell: _Scoped, event: str, entry: str) -> None:
     cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
 
 
+def _uninstall(cell: _Scoped):
+    """``apm uninstall p`` in the cell's scope, whatever its exit code."""
+    if cell.user:
+        args = ("uninstall", "-g", cell.spec)
+        return cell.world.apm(*args, cwd=cell.world.isolated.home, expect=None)
+    return cell.world.apm("uninstall", cell.spec, expect=None)
+
+
+def _remove_entries(cell: _Scoped, needle: str) -> None:
+    """The user removes every merged entry whose JSON contains *needle*."""
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    container = _MERGE_HOOK_TARGETS[cell.target].event_container_key
+    for event, entries in doc[container].items():
+        doc[container][event] = [e for e in entries if needle not in json.dumps(e)]
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+
 def _records(cell: _Scoped, *, kept: bool = False) -> int:
     """p.sh records that prove an entry, or (*kept*) the tagged ones that only name it."""
     sidecar = json.loads(cell.sidecar.read_text(encoding="utf-8"))
@@ -108,14 +125,28 @@ def test_a_user_twin_survives_reinstall_and_uninstall(
     assert _text(again).count("Kept ") == 1, _text(again)
     assert _text(again).count("Kept an edited hook entry") == 1, _text(again)
 
-    removed = cell.apm("uninstall", cell.spec)
+    # #5602's R94b preflight owns what an uninstall leaves (R126): p's own edited
+    # entry is p's candidate, so the uninstall refuses before any change.
+    before = cell.config.read_bytes()
+    refused = _uninstall(cell)
 
-    assert removed.returncode == 0, _text(removed)
-    # The edit and the twin are left, byte-identical; only APM's proven copy goes.
-    # Naming (or refusing) what an uninstall leaves is #5602's R94b preflight owner.
+    text = _text(refused)
+    assert refused.returncode == 1, text
+    assert text.count("Cannot remove") == 1 and text.count("--strict") == 1, text
+    assert cell.config.read_bytes() == before
+
+    # The refusal's remedy: remove the edited entry, then rerun. Only APM's proven copy
+    # goes; the user's twin stays byte-identical and is named once (rule F).
+    _remove_entries(cell, "--strict")
+    removed = _uninstall(cell)
+
+    text = _text(removed)
+    assert removed.returncode == 0, text
+    assert "Cannot remove" not in text, text
+    assert text.count("that runs a script of the removed package") == 1, text  # rule F
     left = _entries(cell)
-    assert left.count((event, entry)) == 1, left  # only APM's entry is retired
-    assert [j for _, j in left if "--strict" in j] == edited, left
+    assert [pair for pair in left if "p.sh" in pair[1]] == [(event, entry)], left  # the twin
+    assert not cell.sidecar.exists() or _records(cell) + _records(cell, kept=True) == 0
 
 
 @pytest.mark.parametrize("copies", [2, 3])

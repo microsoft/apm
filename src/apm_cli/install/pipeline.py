@@ -480,6 +480,10 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     # local content exists (e.g. .apm/ was deleted but old files remain).
     _old_local_deployed: builtins.list = []
     _early_lockfile = LockFile.read(get_lockfile_path(apm_dir)) if apm_dir else None
+    if _early_lockfile is not None:  # a corrupt bundle hash refuses first (R140)
+        from ..core.deployment_ledger import DeploymentLedgerCodec as _Ledger
+
+        _Ledger.local_bundle_paths(_early_lockfile)
     _receipts = None
     if _early_lockfile and not frozen and not dry_run:
         from ..core.scope import get_modules_dir

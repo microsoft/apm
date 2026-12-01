@@ -25,7 +25,6 @@ from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, write
-from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -201,13 +200,6 @@ def test_user_scope_never_replaces_an_unusable_config_link(
     assert "Point the link at a regular file or remove it, then retry." in text, text
 
 
-_DECLARATION_DROPPED = KnownFailure(
-    "#5593",
-    "a refused uninstall still drops the package's declaration and lock row",
-    r"state changed after a refused uninstall",
-)
-
-
 def _home_project(tmp_path: Path, apm_binary_path: Path) -> tuple[ReplayWorld, Path, Path, Path]:
     """A project rooted at HOME (no -g) whose installed settings.json is then linked."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
@@ -238,7 +230,7 @@ def _home_project(tmp_path: Path, apm_binary_path: Path) -> tuple[ReplayWorld, P
     ("op", "code"),
     [
         ("install", 1),
-        pytest.param("uninstall", 1, marks=_DECLARATION_DROPPED.mark()),
+        ("uninstall", 1),
         ("prune", 1),
         ("update", 0),
     ],
@@ -274,9 +266,7 @@ def test_home_rooted_project_refuses_a_linked_config(
     assert _home_state(home) == before, f"state changed after a refused {op}: {text}"
 
 
-@pytest.mark.parametrize(
-    "op", ["install-drop", pytest.param("uninstall", marks=_DECLARATION_DROPPED.mark())]
-)
+@pytest.mark.parametrize("op", ["install-drop", "uninstall"])
 @pytest.mark.parametrize("kind", ["regular", "dangling", "directory", "fifo", "loop"])
 def test_home_rooted_project_cleanup_refuses_every_link_kind(
     tmp_path: Path, apm_binary_path: Path, op: str, kind: str
@@ -398,9 +388,7 @@ def test_user_scope_refuses_a_linked_user_lockfile(tmp_path: Path, apm_binary_pa
     assert _home_state(home) == before, f"state changed after a refused install: {text}"
 
 
-@pytest.mark.parametrize(
-    "op", ["install-drop", pytest.param("uninstall", marks=_DECLARATION_DROPPED.mark())]
-)
+@pytest.mark.parametrize("op", ["install-drop", "uninstall"])
 def test_home_rooted_project_refuses_a_directory_settings_json(
     tmp_path: Path, apm_binary_path: Path, op: str
 ) -> None:
@@ -576,3 +564,23 @@ def test_user_scope_install_refuses_a_target_chowned_to_nobody(
     assert link.is_symlink() and os.readlink(link) == pointer
     assert foreign.read_text(encoding="utf-8") == "{}\n" and foreign.stat().st_uid == owner, text
     assert f".claude/settings.json -> {pointer}" in text, text
+
+
+def test_home_rooted_project_noop_prune_ignores_an_unrelated_linked_config(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5602 review (R132r): a prune that removes nothing rewrites no hook config,
+    so a linked one is no reason to stop: exit 0, the link, its target and the
+    durable state unchanged."""
+    world, _package, link, real = _home_project(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    pointer, kept, before = os.readlink(link), real.read_bytes(), _home_state(home)
+
+    result = world.apm("prune", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert real.read_bytes() == kept
+    assert "Refusing to rewrite a linked hook config" not in text, text
+    assert _home_state(home) == before, f"state changed after a no-op prune: {text}"

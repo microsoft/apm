@@ -377,6 +377,8 @@ apm install myenterprise.ghe.com/platform/standards
 ```
 
 No public repos exist on `*.ghe.com` -- auth is always required.
+APM calls the REST API at `https://api.<subdomain>.ghe.com` and Git at
+`<subdomain>.ghe.com`; allow both through your proxy or firewall.
 
 `GITHUB_APM_PAT` (and `GITHUB_TOKEN`, `GH_TOKEN`) is sent to `github.com`
 and to any `*.ghe.com` host a dependency names. There is no per-host token;

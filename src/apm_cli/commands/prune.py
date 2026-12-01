@@ -83,17 +83,40 @@ def _orphan_decision(
     )
 
 
-def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger) -> bool:
+def _rewrites_no_hook_config(project_root: Path, decision) -> bool:
+    """Whether this prune leaves every merged hook config alone (#5602 review).
+
+    Hook reconciliation runs only for pruned packages, and the bundle-hook
+    re-check only for recorded local bundle paths; with neither, a linked
+    config is no reason to stop.
+    """
+    if decision is None or decision.removed_keys or decision.stale_keys:
+        return False
+    from ..deps.file_provenance import LOCAL_BUNDLE_OWNER
+
+    try:
+        lockfile = LockFile.read(get_lockfile_path(project_root))
+        records = lockfile.deployment_ledger.records.values() if lockfile is not None else ()
+        # The read lock's own rows; never a second ledger derivation (prune reads it once).
+        return not any(record.active_owner == LOCAL_BUNDLE_OWNER for record in records)
+    except Exception:
+        return False
+
+
+def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger, decision=None) -> bool:
     """Refuse before any change when a merged hook config prune would rewrite is linked (#5587).
 
     Prune's hook reconciliation runs after the lock commit, so a link it must
-    refuse would leave a partial prune; the refusal comes first instead.
+    refuse would leave a partial prune; the refusal comes first instead. A
+    prune that rewrites no hook config never refuses (*decision*, R132r).
     """
     from ..integration.hook_ownership import refused_hook_config_links
     from ..integration.hook_shared_scope import refuse_unreadable_shared_lockfile
     from ..integration.targets import resolve_targets
     from ..utils.path_security import PathTraversalError
 
+    if _rewrites_no_hook_config(project_root, decision):
+        return False
     if refuse_unreadable_shared_lockfile(project_root, logger, user_scope=False):
         return True  # another scope's entries cannot be told apart (#5595)
     try:
@@ -247,7 +270,9 @@ def prune(ctx, dry_run):
 
         early = _decide_before_any_change(apm_package, apm_modules_dir, logger)
         # Before the first change, including the bundle-hook re-check below (#5587).
-        if not dry_run and pruned_hooks_preflight_refused(apm_package, Path.cwd(), logger):
+        if not dry_run and pruned_hooks_preflight_refused(
+            apm_package, Path.cwd(), logger, early[1]
+        ):
             sys.exit(1)
 
         # Runs before the lockfile is read: retiring a revoked bundle's hooks

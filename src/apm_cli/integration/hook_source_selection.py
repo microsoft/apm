@@ -5,6 +5,7 @@ import logging
 import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,10 @@ from apm_cli.integration.hook_file_routing import (
     legacy_routing_widening,
     raise_for_legacy_routing,
 )
-from apm_cli.integration.hook_native_formats import require_claude_native_events
+from apm_cli.integration.hook_native_formats import (
+    require_antigravity_matchers,
+    require_claude_native_events,
+)
 from apm_cli.utils.path_security import PathTraversalError, ensure_path_within
 from apm_cli.utils.paths import portable_relpath
 
@@ -47,13 +51,17 @@ class HookSourceSelection:
         package_info: Any,
         event_maps: dict[str, dict[str, str]],
     ) -> None:
-        """Refuse retired-routing widening and Claude events without a native pair."""
+        """Refuse retired-routing widening and hooks with no faithful native rendering."""
         package_label = hook_package_label(package_info)
         self.require_configured_routing(package_label)
+        parse = partial(_parse_hook_json, logger=_LOG)
         require_claude_native_events(
-            self.descriptors_for("claude"),
-            lambda path: _parse_hook_json(path, logger=_LOG),
-            event_maps,
+            self.descriptors_for("claude"), parse, event_maps, package_label
+        )
+        require_antigravity_matchers(
+            self.descriptors_for("antigravity"),
+            parse,
+            event_maps.get("antigravity", {}),
             package_label,
         )
 

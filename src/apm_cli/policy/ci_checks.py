@@ -46,10 +46,17 @@ _logger = logging.getLogger(__name__)
 
 def _read_audited_lock(lockfile_path: Path) -> tuple[Any, CheckResult | None]:
     """Read the audited lockfile; a version this APM cannot read is a failed check."""
+    from ..core.deployment_ledger import DeploymentLedgerCodec
+    from ..core.deployment_state import MalformedBundleHashError
     from ..deps.lockfile import LockFile, UnsupportedLockfileVersionError
 
     try:
-        return LockFile.read(lockfile_path), None
+        lock = LockFile.read(lockfile_path)
+        if lock is not None:
+            DeploymentLedgerCodec.local_bundle_paths(lock)  # R140: corrupt bundle hash
+        return lock, None
+    except MalformedBundleHashError as exc:
+        return None, CheckResult(name="lockfile-exists", passed=False, message=str(exc))
     except UnsupportedLockfileVersionError as exc:
         # A lockfile from a newer APM fails the gate and names both remedies (#4233).
         return None, CheckResult(

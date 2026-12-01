@@ -64,8 +64,9 @@ _MCP_SCOPE_OWNER = "src/apm_cli/integration/mcp_config_view.py"
 # LSP owns its own ``bundle:`` provenance namespace.
 _LSP_BUNDLE_OWNER = "src/apm_cli/install/lsp/integration.py"
 _EXECUTABLES_OWNER = "src/apm_cli/security/executables.py"
-# Uninstall only intersects with managed servers and never admits one.
-_MCP_RAW_VIEW_CONSUMER = "src/apm_cli/commands/uninstall/engine.py"
+# Uninstall only intersects with managed servers and never admits one; its one
+# post-removal plan (cleanup and the preflight both read it) derives the view.
+_MCP_RAW_VIEW_CONSUMER = "src/apm_cli/commands/uninstall/mcp_plan.py"
 _MCP_AUDIT_CONSUMER = "src/apm_cli/policy/ci_checks.py"
 # Audit's org-policy wrapper judges the MCP servers the audit view keeps.
 _MCP_POLICY_AUDIT = "src/apm_cli/policy/policy_checks.py"

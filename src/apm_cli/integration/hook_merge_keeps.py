@@ -51,22 +51,10 @@ class MergeKeeps:
         byte-identical twin too. A lone record stays untagged, so a restored
         deployed entry is still proven and retires (I1). No record repeats.
         """
-        from apm_cli.integration.hook_ownership import (
-            extract_apm_source_sidecar,
-            remove_hook_sidecar,
-            write_hook_sidecar,
-        )
+        from apm_cli.integration.hook_ownership import remove_hook_sidecar, write_hook_sidecar
 
         self.beside.update({id(entry): self._written(event, entry) for event, entry in self.kept})
-        data = extract_apm_source_sidecar(hooks)
-        for event, records in self.retained.items():
-            entries = data.setdefault(event, [])
-            if isinstance(entries, list):
-                for record in records:
-                    if record in entries:  # it equals a fresh record: name, never prove
-                        record = {**record, _KEPT: True}
-                    if record not in entries:
-                        entries.append(record)
+        data = sidecar_with_retained(hooks, self.retained)
         if data:  # kept records alone still keep the file (an emptied descriptor)
             write_hook_sidecar(sidecar_path, data, project_root, user_scope)
         elif sidecar_path.exists():
@@ -100,33 +88,30 @@ class MergeKeeps:
             diagnostics.warn(line, package=owner)
 
 
-def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:
-    """The edited entries of *markers* the merge keeps and the records that stay.
+def retained_records(hooks: dict, sidecar: dict, exclude=frozenset()) -> dict:
+    """The records of edited entries that survive a rebuild of *hooks*' sidecar (R134, R179).
 
-    *hooks* must hold the markers :func:`reinject_apm_source_from_sidecar`
-    restored from *sidecar*; call before the merge rewrites any event.
+    Every owner's (a sibling's too), except *exclude*: a retirement restores its
+    own owner's claims itself. *hooks* must hold the markers
+    :func:`reinject_apm_source_from_sidecar` restored from *sidecar*. A twin
+    byte-identical to a proving record is a user's copy, not an edit (R163): it
+    keeps no record, so a repeated record collapses instead of being retained.
     """
     from apm_cli.integration.hook_ownership import (
         _content_key,
-        _same_slot,
         edited_records,
         kept_unproven_entries,
     )
 
     if not sidecar or not isinstance(hooks, dict):
-        return MergeKeeps()
-    markers = set(markers)
-    # Every owner's edited-entry records survive this rebuild (a sibling's included);
-    # only this package's kept entries are named by this merge.
+        return {}
     owners = {
         record["_apm_source"]
         for records in sidecar.values()
         if isinstance(records, list)
         for record in records
         if isinstance(record, dict) and isinstance(record.get("_apm_source"), str)
-    }
-    # A twin byte-identical to a proving record is a user's copy, not an edit (R163): it
-    # keeps no record, so a repeated record collapses instead of being retained.
+    } - set(exclude)
     proving_any = {
         _content_key(r)
         for rs in sidecar.values()
@@ -139,7 +124,48 @@ def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:
         for event, entry in kept_unproven_entries(hooks, sidecar, owners)
         if _content_key(entry) not in proving_any
     ]
-    retained = edited_records(hooks, sidecar, owners, edits)
+    return edited_records(hooks, sidecar, owners, edits) if owners else {}
+
+
+def sidecar_with_retained(hooks: dict, retained: dict) -> dict:
+    """The sidecar of *hooks*' marked entries, plus *retained* records (the one rebuild, R192).
+
+    A retained record equal to a fresh one is tagged ``_apm_kept``: it names the
+    edited entry but never proves one (R163). A lone record stays untagged, so
+    a restored deployed entry is still proven and retires (I1). No record repeats.
+    """
+    from apm_cli.integration.hook_ownership import extract_apm_source_sidecar
+
+    data = extract_apm_source_sidecar(hooks)
+    for event, records in retained.items():
+        entries = data.setdefault(event, [])
+        if isinstance(entries, list):
+            for record in records:
+                if record in entries:  # it equals a fresh record: name, never prove
+                    record = {**record, _KEPT: True}
+                if record not in entries:
+                    entries.append(record)
+    return data
+
+
+def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:
+    """The edited entries of *markers* the merge keeps and the records that stay.
+
+    *hooks* must hold the markers :func:`reinject_apm_source_from_sidecar`
+    restored from *sidecar*; call before the merge rewrites any event.
+    """
+    from apm_cli.integration.hook_ownership import (
+        _content_key,
+        _same_slot,
+        kept_unproven_entries,
+    )
+
+    if not sidecar or not isinstance(hooks, dict):
+        return MergeKeeps()
+    markers = set(markers)
+    # Every owner's edited-entry records survive this rebuild (a sibling's included);
+    # only this package's kept entries are named by this merge.
+    retained = retained_records(hooks, sidecar)
     candidates = kept_unproven_entries(hooks, sidecar, markers)
     # A candidate byte-identical to a proving record is a user's twin, not an edit (R163).
     proving = {
@@ -205,6 +231,46 @@ def _config_readable(json_path: Path) -> bool:
     except (OSError, ValueError, TypeError):
         return False
     return True
+
+
+def named_script_claims(project_root: Path, target, name, markers, managed, diagnostics):
+    """:func:`kept_script_claims`, naming once the scripts an unreadable config keeps (I7)."""
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+
+    kept = kept_script_claims(project_root, target, name, markers, managed)
+    config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+    if diagnostics is not None and kept.target_paths and config is not None:
+        json_path = project_root / target.root_dir / config.config_filename
+        shown = f"{target.root_dir}/{config.config_filename}"
+        for line in _unreadable_config_keeps(json_path, shown):
+            diagnostics.warn(line, package=name)
+    return kept
+
+
+def _unreadable_config_keeps(json_path: Path, shown: str) -> list[str]:
+    """Name, once per config per command, the scripts an unreadable config keeps (I7).
+
+    With no readable record, APM cannot tell which of the config's entries still
+    run a package's scripts, so it keeps them all (R171b); never silently.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.core.remediation import kept_note
+
+    if _config_readable(json_path):
+        return []
+    named = invocation_memo("hook-unreadable-config-keeps")
+    if named is not None:
+        if shown in named:
+            return []
+        named[shown] = True
+    return [
+        kept_note(
+            f"hook scripts its entries may run in {shown}",
+            "the file could not be read, so APM cannot tell which entries still run them",
+            "Make it a readable, valid regular file (not a link or special file); "
+            "the next install retires the entries and their scripts.",
+        )
+    ]
 
 
 def kept_script_claims(project_root: Path, target, name, markers, managed, *, preview=False):
@@ -349,6 +415,7 @@ def name_merge_kept_entries(
         }
     )
     if claimed:
+        claimed |= _rendered_claims(claimed, target, user_scope)
         pattern = _claimed_script_pattern(
             claimed, _root_forms(target, project_root, user_scope), bare=not user_scope
         )
@@ -394,6 +461,16 @@ def _restate_end_state(diagnostics, shown: str, target) -> None:
     for old, new in zip(lines, end, strict=False):
         diagnostics.restate(old, new)
     named[shown] = (end, kept)
+
+
+def _rendered_claims(claimed: set[str], target, user_scope: bool) -> set[str]:
+    """Project-scope claims as this target renders them (Antigravity runs from .agents, #5551)."""
+    from apm_cli.integration.hook_integrator import HookIntegrator
+
+    if user_scope or target.name == "claude":
+        return set()
+    render = HookIntegrator._project_scoped_command_path
+    return {render("", target.name, path, None).removeprefix("./") for path in claimed}
 
 
 def _root_forms(target, root: Path, user_scope: bool) -> list[str]:

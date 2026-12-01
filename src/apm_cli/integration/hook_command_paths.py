@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 
 PLUGIN_ROOT_NAMES = (
     "CLAUDE_PLUGIN_ROOT",
@@ -84,9 +84,25 @@ def residual_plugin_root_has_path(command: str, reference: str) -> bool:
     return re.search(suffix, command) is not None
 
 
-def iter_relative_script_paths(command: str) -> Iterator[re.Match[str]]:
-    """Yield relative script references without re-matching plugin-root paths."""
-    return iter(_RELATIVE_SCRIPT_PATH.finditer(command))
+def iter_relative_script_paths(
+    command: str, rewritten: Iterable[tuple[int, int, str]] = ()
+) -> Iterator[re.Match[str]]:
+    """Yield relative script references without re-matching plugin-root paths.
+
+    *rewritten* holds the edits that produced *command* (``splice_references``
+    input). Text those edits inserted is APM output, such as Antigravity's
+    ``./hooks/<pkg>/...``, never an authored reference, so it is skipped.
+    """
+    spans: list[tuple[int, int]] = []
+    offset = 0
+    for start, end, replacement in sorted(rewritten):
+        spans.append((start + offset, start + offset + len(replacement)))
+        offset += len(replacement) - (end - start)
+    return (
+        match
+        for match in _RELATIVE_SCRIPT_PATH.finditer(command)
+        if not any(low < match.end(1) and match.start(1) < high for low, high in spans)
+    )
 
 
 def plugin_root_script_reference(relative_path: str, quote: str) -> str:

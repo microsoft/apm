@@ -1938,49 +1938,22 @@ def _cleanup_stale_mcp(
     logger=None,
 ):
     """Remove MCP servers that are no longer needed after uninstall."""
-    managed_servers = set(old_mcp_servers or ())
-    target_ownership = {}
-    if lockfile is not None:
-        managed_servers.update(getattr(lockfile, "mcp_servers", ()) or ())
-        target_ownership = getattr(lockfile, "mcp_target_servers", {}) or {}
-        if isinstance(target_ownership, dict):
-            for servers in target_ownership.values():
-                managed_servers.update(servers or ())
-        else:
-            target_ownership = {}
-    if not managed_servers:
-        return
-    from apm_cli.install.exec_gate import gate_retirements
-    from apm_cli.integration.mcp_config_view import CurrentMcpConfigView
-    from apm_cli.security.trust import McpAdmission
-
-    from .mcp_survivors import surviving_package_keys
+    from .mcp_plan import stale_mcp_plan
 
     apm_modules_path = modules_dir if modules_dir is not None else Path.cwd() / APM_MODULES_DIR
-    deploy_root = Path(project_root) if project_root is not None else Path.cwd()
-    # A survivor the current gates no longer allow loses its servers, as on
-    # install (#4446): install's own MCP admission parks a denied, revoked or
-    # changed server, and a dependency the org policy denies keeps none.
-    retirements = gate_retirements(
-        lockfile, apm_modules_path, apm_package, deploy_root, user_scope=user_scope
-    )
-    denied = retirements.denied_packages if retirements is not None else {}
-    view = CurrentMcpConfigView.derive(
+    plan = stale_mcp_plan(
         apm_package,
         lockfile,
-        apm_modules_path,
-        admission=McpAdmission.for_project(deploy_root, user_scope=user_scope),
+        old_mcp_servers,
+        modules_dir=apm_modules_path,
+        deploy_root=Path(project_root) if project_root is not None else Path.cwd(),
+        user_scope=user_scope,
         logger=logger,
-        active_package_keys=surviving_package_keys(
-            lockfile, apm_package, apm_modules_path, denied, logger
-        ),
     )
-    # Uninstall never admits a server: only previously managed servers survive.
-    # Local-bundle servers stay with their bundle, not the uninstalled package.
-    new_mcp_servers = (
-        MCPIntegrator.get_server_names(view.dependencies) | view.bundle_owned
-    ) & managed_servers
-    stale_servers = managed_servers - new_mcp_servers
+    if plan is None:
+        return
+    managed_servers, view = set(plan.managed), plan.view
+    new_mcp_servers, stale_servers = set(plan.kept), set(plan.stale)
     from ...install.mcp.ownership import resolve_mcp_target_servers
 
     target_servers = resolve_mcp_target_servers(
