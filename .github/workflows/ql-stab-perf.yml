@@ -36,30 +36,7 @@ jobs:
       - run: uv sync --frozen --extra dev
       - name: Caller-keyed counter (probe only)
         run: |
-          python3 - <<'PY'
-          p = "tests/benchmarks/spawn_counter/sitecustomize.py"
-          s = open(p).read()
-          old = """            def wrapper(*a, **k):
-                _bump(_fs, key)
-                return real(*a, **k)"""
-          new = """            def wrapper(*a, **k):
-                _bump(_fs, key)
-                import traceback as _tb
-                where = "<non-apm>"
-                for fr in reversed(_tb.extract_stack(limit=14)[:-1]):
-                    if "apm_cli" in fr.filename:
-                        where = fr.filename.split("apm_cli/", 1)[-1] + ":" + fr.name + ":" + str(fr.lineno)
-                        break
-                _bump(_callers, key + " " + where)
-                return real(*a, **k)"""
-          assert old in s
-          s = s.replace(old, new)
-          s = s.replace("    _fs = {}\n", "    _fs = {}\n    _callers = {}\n", 1)
-          s = s.replace('        if _fs:\n            record["fs"] = _fs\n',
-                        '        if _fs:\n            record["fs"] = _fs\n        if _callers:\n            with open("/tmp/qlcallers/" + os.path.basename(_LOG), "a") as cf:\n                cf.write(json.dumps(_callers) + "\\n")\n', 1)
-          open(p, "w").write(s)
-          PY
-          grep -n "_callers" tests/benchmarks/spawn_counter/sitecustomize.py | head
+          python3 .github/ql/caller_counter.py
           mkdir -p /tmp/qlcallers
       - name: Measure
         env:
