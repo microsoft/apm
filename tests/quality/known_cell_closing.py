@@ -5,8 +5,10 @@ the next snapshot refresh records the issue as closed and every later PR goes
 red on ``test_known_cells_cite_open_issues.py``. This gate fails the closing PR
 itself instead. CI passes the PR body and the PR's commit messages (a merge
 commit lands them on main, where their closing keywords close issues too),
-read from git over the PR's own commits, merge-base(base tip)..head (#5682;
-the pull request commits API lists at most 250):
+read from git over the PR's own commits, base tip..head: every commit the
+head reaches and the fresh base tip does not (#5682; the pull request commits
+API lists at most 250). The event's commit count is not capped, so git's count
+must always equal it:
 
     python -m tests.quality.known_cell_closing BODY_FILE --head-sha SHA --base-tip REF \
         --commit-count N
@@ -97,10 +99,6 @@ def commit_messages(jsonl: str, expected: int) -> list[str]:
     return messages
 
 
-# Above this the pull request commits API (and the event's count) can be capped.
-_API_COMMIT_CAP = 250
-
-
 def _git(*args: str, cwd: Path | None = None) -> str:
     """``git <args>``'s stdout; a failure fails H4 closed, naming the command."""
     try:
@@ -127,13 +125,15 @@ def _git(*args: str, cwd: Path | None = None) -> str:
 def git_commit_messages(
     head_sha: str, base_tip: str, reported: int | None = None, cwd: Path | None = None
 ) -> list[str]:
-    """The full message of every commit in merge-base(*base_tip*, *head_sha*)..*head_sha*.
+    """The full message of every commit in *base_tip*..*head_sha*.
 
-    Merge commits included (they land on main too). Git is the authority on
-    the count: ``rev-list --count`` must equal the parsed messages and be at
-    least 1. *reported* (the event's commit count) is cross-checked only when
-    it is at most 250, where it cannot be capped. Fails closed on a shallow
-    clone, an unresolvable head or base, or a range without a merge-base.
+    That is every commit the head reaches and the base tip does not, so a
+    criss-cross history with several merge-bases never counts the base's own
+    commits. Merge commits included (they land on main too). ``rev-list
+    --count`` must equal the parsed messages and be at least 1, and always
+    equal *reported* (the event's commit count, which is never capped; only
+    the commits API LIST is). Fails closed on a shallow clone, an
+    unresolvable head or base, or a range without a merge-base.
     """
     if _git("rev-parse", "--is-shallow-repository", cwd=cwd).strip() != "false":
         raise SystemExit(
@@ -144,8 +144,8 @@ def git_commit_messages(
         if not rev:
             raise SystemExit(f"[x] H4: no {name} commit was given; failing closed")
         _git("cat-file", "-e", f"{rev}^{{commit}}", cwd=cwd)
-    base = _git("merge-base", base_tip, head_sha, cwd=cwd).strip()
-    span = f"{base}..{head_sha}"
+    _git("merge-base", base_tip, head_sha, cwd=cwd)  # unrelated histories fail closed
+    span = f"{base_tip}..{head_sha}"
     count = int(_git("rev-list", "--count", span, cwd=cwd).strip() or "0")
     # -z terminates each message with NUL; %B is the raw message, trailers included.
     messages = _git("log", "-z", "--format=%B", span, cwd=cwd).split("\0")[:-1]
@@ -154,7 +154,7 @@ def git_commit_messages(
             f"[x] H4: read {len(messages)} commit messages but git counts {count} commits in "
             "this PR; failing closed"
         )
-    if reported is not None and reported <= _API_COMMIT_CAP and reported != count:
+    if reported is not None and reported != count:
         raise SystemExit(
             f"[x] H4: git counts {count} commits in this PR but the pull request reports "
             f"{reported}; rerun the job after syncing the PR with its base. Failing closed"

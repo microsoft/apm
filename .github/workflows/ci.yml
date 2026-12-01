@@ -61,9 +61,10 @@ jobs:
     # must flip that cell in the same PR. It reads the PR body and the PR's
     # own commit messages (merge commits land them on main, where their
     # closing keywords close issues), the latter from git (#5682): every
-    # commit in merge-base(fresh base tip)..PR head, which the pull request
-    # commits API would cap at 250. Shallow history, an unresolvable range
-    # or a count mismatch fails closed. The body and the refs only reach the
+    # commit in fresh base tip..PR head (reachable from the head, not the
+    # base), which the pull request commits API would cap at 250. Shallow
+    # history, an unresolvable range or any mismatch with the event's
+    # (uncapped) commit count fails closed. The body and the refs only reach the
     # step through env, never inlined in the script. H4 runs before the lint
     # chain, whose --depth=1 base fetch marks the clone shallow.
     - name: Known cells cite no issue this PR closes

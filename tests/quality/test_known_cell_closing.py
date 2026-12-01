@@ -93,7 +93,7 @@ def test_truncated_commit_list_fails_closed() -> None:
     assert commit_messages(jsonl, 2) == ["chore: one", "fix: two\n\nFixes #1"]
 
 
-# -- #5682: the PR's commits come from git, merge-base(base tip)..head, never capped --
+# -- #5682: the PR's commits come from git, base tip..head, never capped --
 
 
 _GIT_ENV = {
@@ -189,7 +189,7 @@ def test_a_range_without_the_citation_passes_as_today(pr_repo, report, capsys) -
 
 
 def test_a_pr_that_merged_main_reads_only_its_own_commits(pr_repo, report) -> None:
-    """merge-base with the fresh base tip: main's own commits are not the PR's."""
+    """base tip..head with the fresh base tip: main's own commits are not the PR's."""
     from tests.quality.known_cell_closing import git_commit_messages
 
     repo, _base = pr_repo
@@ -258,12 +258,37 @@ def test_a_count_the_messages_disagree_with_fails_closed(pr_repo, monkeypatch) -
         h4.git_commit_messages(head, base, cwd=repo)
 
 
-def test_a_reported_count_up_to_250_that_disagrees_fails_closed(pr_repo) -> None:
+@pytest.mark.parametrize("reported", [4, 271])
+def test_a_reported_count_that_disagrees_fails_closed(pr_repo, reported: int) -> None:
+    """The event's count is never capped (only the API list is), so any mismatch fails
+    closed with the rerun-after-base-sync remedy, above 250 too (#5683 review)."""
     from tests.quality.known_cell_closing import git_commit_messages
 
     repo, base = pr_repo
     head = _commits(repo, _many(3))
     with pytest.raises(SystemExit, match="after syncing the PR with its base"):
-        git_commit_messages(head, base, reported=4, cwd=repo)
-    # Above the API cap the reported count is not trusted; git is the authority.
-    assert len(git_commit_messages(head, base, reported=271, cwd=repo)) == 3
+        git_commit_messages(head, base, reported=reported, cwd=repo)
+
+
+def test_a_criss_cross_history_reads_only_the_prs_own_commits(pr_repo, report) -> None:
+    """Two merge-bases (main and the PR merged each other): base tip..head never counts
+    main's commits, whichever merge-base git would pick (#5683 review)."""
+    from tests.quality.known_cell_closing import git_commit_messages
+
+    repo, _base = pr_repo
+    p1 = _commits(repo, ["feat: p1"])
+    _git(repo, "checkout", "-q", "main")
+    m1 = _commits(repo, ["fix: m1 on main\n\nFixes #4703\n"])
+    _git(repo, "merge", "-q", "--no-ff", "-m", "Merge p1 into main", p1)
+    _git(repo, "checkout", "-q", "pr")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "Merge m1 into pr", m1)
+    _git(repo, "checkout", "-q", "main")
+    tip = _commits(repo, ["chore: m2"])
+    _git(repo, "checkout", "-q", "pr")
+    head = _commits(repo, ["feat: p2"])
+    assert sorted(_git(repo, "merge-base", "--all", tip, head).split()) == sorted([p1, m1])
+
+    messages = git_commit_messages(head, tip, reported=2, cwd=repo)
+
+    assert [m.splitlines()[0] for m in messages] == ["feat: p2", "Merge m1 into pr"]
+    assert report(messages) == 0

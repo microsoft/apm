@@ -3651,7 +3651,7 @@ def _run_train_gate(step: WorkflowNode, tmp_path: Path, env: dict[str, str]) -> 
 
 def _assert_h4_step(step: WorkflowNode) -> None:
     """Rule H4 runs on every pull request over the body (env only) and the PR's commits,
-    read from git over merge-base(fresh base tip)..head (#5682), never the capped API."""
+    read from git over fresh base tip..head (#5682), never the capped API."""
     assert step["name"] == "Known cells cite no issue this PR closes"
     assert step["if"] == "github.event_name == 'pull_request'"
     assert "continue-on-error" not in step
