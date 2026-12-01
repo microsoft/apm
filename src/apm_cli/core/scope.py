@@ -193,12 +193,16 @@ def get_deploy_root(scope: InstallScope) -> Path:
     return Path.cwd()
 
 
+def is_user_workspace(workspace_root: Path) -> bool:
+    """Whether *workspace_root* is the user metadata workspace (``$APM_HOME``), even at HOME."""
+    return workspace_root.resolve() == get_apm_dir(InstallScope.USER).resolve()
+
+
 def get_workspace_deploy_root(workspace_root: Path) -> Path:
     """Return the live deployment root for an APM metadata workspace."""
-    workspace_root = workspace_root.resolve()
-    if workspace_root == get_apm_dir(InstallScope.USER).resolve():
+    if is_user_workspace(workspace_root):
         return get_deploy_root(InstallScope.USER).resolve()
-    return workspace_root
+    return workspace_root.resolve()
 
 
 def get_apm_dir(scope: InstallScope) -> Path:
