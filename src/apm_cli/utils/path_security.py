@@ -77,7 +77,7 @@ def _owner_uid(path: str, *, follow: bool) -> int:
         for root in faked.split(os.pathsep)
         if root
     ):
-        return 65534
+        return -1  # no process runs as uid -1, so the seam can only deny
     return (os.stat(path) if follow else os.lstat(path)).st_uid
 
 
