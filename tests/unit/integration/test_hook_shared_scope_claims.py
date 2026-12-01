@@ -270,6 +270,25 @@ def test_a_moved_user_root_still_keeps_files_below_its_default(
     assert left == set()
 
 
+def test_every_packages_kept_files_are_named_once_with_one_repair_step(
+    shared_home: Path,
+) -> None:
+    """#5622 review (I7/I9): packages are cleaned one by one; a second package's kept
+    files are named too (no silent keep), every file exactly once, the repair step once."""
+    _broken_other_lock(shared_home, user_scope=False)
+    first = ".claude/hooks/a/scripts/run.sh"
+    second = ".claude/hooks/b/scripts/run.sh"
+
+    emitted_from = len(EMITTED)
+    with invocation_scope():
+        for package_files in ({first}, {first, second}, {second}):
+            hook_shared_scope.drop_other_scope_files(package_files, shared_home, user_scope=False)
+
+    lines = [" ".join(line.split()) for line in EMITTED[emitted_from:]]
+    assert [sum(path in line for line in lines) for path in (first, second)] == [1, 1], lines
+    assert sum("apm install -g" in line for line in lines) == 1, lines
+
+
 def test_an_unreadable_other_lock_names_its_kept_files_once(shared_home: Path) -> None:
     """Fail closed only where the other scope deploys (I7): a project-only root is cleaned,
     a shared root is kept and named in ONE kept line per command, with the repair step."""
