@@ -184,9 +184,13 @@ def write_text_lf(path: Path, data: str) -> None:
 def atomic_write_text(path: Path, data: str, **kwargs: Any) -> None:
     """:func:`apm_cli.utils.atomic_io.atomic_write_text` through the seam."""
     lf = kwargs.get("normalize_line_endings", True)
-    record_before_write(path, expected=_text_hash(data, lf=lf), size=_text_size(data, lf=lf))
+    # A -g write through a user's link changes the target's bytes: journal them too.
+    follow = atomic_io.publish_target(Path(path)) != Path(path)
+    record_before_write(
+        path, follow=follow, expected=_text_hash(data, lf=lf), size=_text_size(data, lf=lf)
+    )
     atomic_io.atomic_write_text(path, data, **kwargs)
-    record_after_write(path)
+    record_after_write(path, follow=follow)
 
 
 def write_text(
@@ -207,9 +211,12 @@ def write_json_config(path: Path, data: Any, **kwargs: Any) -> bool:
     text = json_config_text(
         path, data, default_trailing_newline=kwargs.get("default_trailing_newline", True)
     )
-    record_before_write(path, expected=_text_hash(text), size=_text_size(text, lf=False))
+    follow = atomic_io.publish_target(Path(path)) != Path(path)
+    record_before_write(
+        path, follow=follow, expected=_text_hash(text), size=_text_size(text, lf=False)
+    )
     written = _write(path, data, **kwargs)
-    record_after_write(path)
+    record_after_write(path, follow=follow)
     return written
 
 
