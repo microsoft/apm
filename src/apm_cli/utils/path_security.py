@@ -190,6 +190,25 @@ def foreign_user_link(path: Path) -> Path | None:
     return None
 
 
+def foreign_link_under_home(path: Path) -> Path | None:
+    """The first link between HOME and *path* that the user does not own, or ``None``.
+
+    A user-scope write resolves its harness root below links such as
+    ``~/.config``; one another user owns is never written through (#5578),
+    whether or not it sits under a link-policy root.
+    """
+    home = Path(os.path.abspath(Path.home()))
+    current = Path(os.path.abspath(path))
+    if not current.is_relative_to(home):
+        return None
+    for candidate in reversed((current, *current.parents)):
+        if candidate == home or not candidate.is_relative_to(home):
+            continue
+        if candidate.is_symlink() and not user_owned_link(candidate):
+            return candidate
+    return None
+
+
 def refuse_foreign_user_link(path: Path) -> None:
     """Raise :class:`PathTraversalError` naming ``link -> target`` for :func:`foreign_user_link`."""
     link = foreign_user_link(path)

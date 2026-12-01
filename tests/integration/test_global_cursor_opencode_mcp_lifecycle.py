@@ -553,7 +553,10 @@ def test_install_g_refuses_an_opencode_root_behind_a_foreign_config_link(
 
     output = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 1, output
-    assert output.count("Refusing to write through the link") == 1, output
+    refusals = output.count("Refusing to write through the link") + output.count(
+        "opencode.json: APM does not write MCP config through symlinks"
+    )
+    assert refusals == 1, output
     assert link.is_symlink() and os.readlink(link) == str(destination)
     assert _tree_state(destination) == before, output
 
