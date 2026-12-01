@@ -93,11 +93,33 @@ def _shown(text: str) -> str:
     return text.encode("ascii", "backslashreplace").decode("ascii")
 
 
+def _shell_word(path: str) -> str:
+    """*path* as one POSIX shell word naming exactly its bytes, in printable ASCII.
+
+    A printable-ASCII name is quoted as is. Any other name (non-ASCII, control
+    characters) is written in ANSI-C quoting (``$'...'``) with each such byte
+    as ``\\xHH``, so the command still names the very file git listed; the
+    display escape in :func:`_shown` would name a different one.
+    """
+    raw = path.encode("utf-8", "surrogateescape")
+    if all(0x20 <= byte <= 0x7E for byte in raw):
+        return shlex.quote(path)
+    escaped = []
+    for byte in raw:
+        char = chr(byte)
+        if char in "\\'":
+            escaped.append("\\" + char)
+        elif 0x20 <= byte <= 0x7E:
+            escaped.append(char)
+        else:
+            escaped.append(f"\\x{byte:02x}")
+    return "$'" + "".join(escaped) + "'"
+
+
 def removal_command(path: str) -> str:
     """A ``git rm`` that removes exactly *path*: shell-quoted, never a pathspec glob."""
-    shown = _shown(path)
-    literal = " --literal-pathspecs" if _PATHSPEC_MAGIC.search(shown) else ""
-    return f"git{literal} rm -- {shlex.quote(shown)}"
+    literal = " --literal-pathspecs" if _PATHSPEC_MAGIC.search(path) else ""
+    return f"git{literal} rm -- {_shell_word(path)}"
 
 
 def check(root: Path) -> list[str]:

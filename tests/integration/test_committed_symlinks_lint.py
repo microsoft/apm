@@ -139,3 +139,29 @@ def test_the_removal_command_names_only_the_offending_link(tmp_path: Path) -> No
 
     assert result.returncode == 1
     assert "Remove it with: git --literal-pathspecs rm -- 'docs/*'" in result.stdout
+
+
+def test_the_removal_command_for_a_non_ascii_link_removes_exactly_that_link(
+    tmp_path: Path,
+) -> None:
+    name = "caf\u00e9-link"
+    # The display escape of the name is a different, valid file name: the
+    # remedy must never reach it.
+    decoy = "caf\\xe9-link"
+    repo = _repo(tmp_path, {name: "/home/dev/.venv"})
+    (repo / decoy).write_text("decoy\n", encoding="ascii")
+    _git(repo, "add", "--", decoy)
+
+    result = _run(repo)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stdout.isascii()
+    [remedy] = [
+        line.partition("Remove it with: ")[2]
+        for line in result.stdout.splitlines()
+        if "Remove it with: " in line
+    ]
+    subprocess.run(["bash", "-c", remedy], cwd=repo, capture_output=True, check=True)
+    tracked = _git(repo, "-c", "core.quotepath=false", "ls-files").splitlines()
+    assert name not in tracked
+    assert decoy in tracked

@@ -58,6 +58,8 @@ def test_absolute_and_escaping_targets_are_refused(
         ("docs/*", "git --literal-pathspecs rm -- 'docs/*'"),
         ("x[1]", "git --literal-pathspecs rm -- 'x[1]'"),
         (":(glob)z", "git --literal-pathspecs rm -- ':(glob)z'"),
+        ("caf\u00e9-link", "git rm -- $'caf\\xc3\\xa9-link'"),
+        ("it's\u00e9", "git rm -- $'it\\'s\\xc3\\xa9'"),
     ],
 )
 def test_the_removal_command_is_quoted_and_never_a_glob(path: str, command: str) -> None:
