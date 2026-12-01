@@ -971,10 +971,11 @@ def delete_emptied_config(
     path = Path(path)
     if not empty or root is None or not _regular(path):
         return False
-    # A followed -g user link is retained and written through, never unlinked
-    # through: the emptied file inside the user's linked directory stays (R158).
-    if has_symlink_component(Path(root), path) or user_link_logical_path(path) is not None:
+    if has_symlink_component(Path(root), path):
         return False
+    # Behind a followed -g user link (a dotfiles ~/.cursor) only a file APM's own
+    # record shows it created is removed, as without the link; the link stays (R158).
+    through_user_link = user_link_logical_path(path) is not None
     try:
         store = _Store.load()
         key, row = store.lookup(path)
@@ -986,7 +987,9 @@ def delete_emptied_config(
         # A record APM cannot read proves nothing either way; one under another path
         # (a second mount) means the unrecorded fallback never applies (#5189).
         return False
-    if origin is Origin.PREEXISTING or (require_created and origin is not Origin.CREATED):
+    if origin is Origin.PREEXISTING or (
+        (require_created or through_user_link) and origin is not Origin.CREATED
+    ):
         return False
     if origin is Origin.CREATED:
         try:

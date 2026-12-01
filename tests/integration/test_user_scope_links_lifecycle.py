@@ -132,11 +132,14 @@ def test_user_scope_writes_through_a_linked_harness_root(
     assert link.is_symlink() and os.readlink(link) == pointer
     assert (real / _config(target)).read_bytes() == before
 
-    world.apm("uninstall", "-g", str(package), cwd=home)
+    removed = world.apm("uninstall", "-g", str(package), cwd=home)
 
     assert link.is_symlink() and os.readlink(link) == pointer and real.is_dir()
     config = real / _config(target)
-    assert "p.sh" not in (config.read_text(encoding="utf-8") if config.exists() else "")
+    # APM created the config through the user's link: emptied, it goes, unnamed (R158).
+    text = " ".join((removed.stdout + removed.stderr).split())
+    assert not config.exists(), text
+    assert "Kept " not in text, text
 
 
 @pytest.mark.parametrize("target", _LINKED_TARGETS)
@@ -829,9 +832,10 @@ def test_user_scope_refuses_a_dotfiles_link_into_a_directory_holding_apm_yml(
 def test_user_scope_keeps_the_config_inside_a_linked_root_when_its_last_hook_goes(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
-    """R158(c): with ~/.claude -> dotfiles/claude, uninstalling the last hook package
-    rewrites the APM-created config in place and never unlinks it through the user's
-    link (retain + rewrite); the link and the user's own dotfiles bytes are intact."""
+    """R158(c) as amended by QL (RT-HK s5598g): with ~/.claude -> dotfiles/claude,
+    uninstalling the last hook package removes the emptied config APM's own record
+    shows it created, as without the link, and names nothing; the link and the user's
+    own dotfiles bytes are intact."""
     world, package = _user_world(tmp_path, apm_binary_path, target)
     home = world.isolated.home
     dotfiles = home / "dotfiles" / target
@@ -849,8 +853,8 @@ def test_user_scope_keeps_the_config_inside_a_linked_root_when_its_last_hook_goe
     text = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 0, text
     assert link.is_symlink() and os.readlink(link) == pointer
-    assert config.is_file() and not config.is_symlink(), "unlinked through the user's link"
-    assert "p.sh" not in config.read_text(encoding="utf-8"), "the hook entry stayed"
+    assert not config.exists(), text
+    assert "Kept " not in text, text
     assert (dotfiles / "mine.md").read_text(encoding="utf-8") == "the user's own file\n"
     assert not list(dotfiles.rglob("p.sh")), "the hook script stayed"
 
