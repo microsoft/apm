@@ -415,20 +415,22 @@ def _shown_path(path: Path, project_root: Path) -> str:
 
 def reinject_apm_source_from_sidecar(hooks: dict, sidecar_data: dict) -> None:
     """Restore sidecar ownership markers onto matching in-memory entries."""
+    from apm_cli.integration.hook_live_owners import live_hook_owners, proving_owners
+
+    live = live_hook_owners()
     for event_name, sidecar_entries in sidecar_data.items():
         if not isinstance(sidecar_entries, list) or not isinstance(hooks.get(event_name), list):
             # A missing or malformed event on disk holds no entry to mark (#5137).
             continue
-        # One slot per (content, owner), in sidecar order: a package's repeated record
-        # proves ONE entry (R163); another package's identical record proves its own.
-        pool: dict[str, deque[str]] = {}
+        # One slot per (content, live owner), in sidecar order (R163, R163b).
+        owners: dict[str, list[str]] = {}
         for sidecar_entry in sidecar_entries:
             if isinstance(sidecar_entry, dict) and "_apm_source" in sidecar_entry:
                 comparable = {k: v for k, v in sidecar_entry.items() if k != "_apm_source"}
-                content_key = json.dumps(comparable, sort_keys=True)
-                sources = pool.setdefault(content_key, deque())
-                if sidecar_entry["_apm_source"] not in sources:
-                    sources.append(sidecar_entry["_apm_source"])
+                found = owners.setdefault(json.dumps(comparable, sort_keys=True), [])
+                if sidecar_entry["_apm_source"] not in found:
+                    found.append(sidecar_entry["_apm_source"])
+        pool = {key: deque(proving_owners(found, live)) for key, found in owners.items()}
 
         for disk_entry in hooks[event_name]:
             if not isinstance(disk_entry, dict) or "_apm_source" in disk_entry:
