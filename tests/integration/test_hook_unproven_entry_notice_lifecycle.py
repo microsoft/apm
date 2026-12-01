@@ -374,16 +374,15 @@ def _forget_package(project: Path, key: str) -> None:
     dump_yaml(lock, path)
 
 
-def _retained_world(tmp_path: Path, apm_binary_path: Path) -> _Scoped:
+def _retained_world(tmp_path: Path, apm_binary_path: Path, slot: str = "own") -> _Scoped:
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     cell = _Scoped(world, "claude", False, world.project / "vendor" / "p", "./vendor/p")
     _hook_package(cell.package)
     k = world.project / "vendor" / "k"
     _hook_package(k, "k")
-    # k's own slot: an unmarked entry in a removed owner's event + matcher slot is
-    # that owner's candidate by design (S2), so an unrelated entry sits elsewhere.
-    hook = k / ".apm" / "hooks" / "k.json"
-    hook.write_text(hook.read_text(encoding="utf-8").replace('"Bash"', '"Write"'), "utf-8")
+    if slot == "own":  # k on Write; "same" leaves k on p's Bash slot (R179)
+        hook = k / ".apm" / "hooks" / "k.json"
+        hook.write_text(hook.read_text(encoding="utf-8").replace('"Bash"', '"Write"'), "utf-8")
     cell.config.parent.mkdir(parents=True, exist_ok=True)
     cell.manifest(["./vendor/p", "./vendor/k"])
     cell.apm("install")
@@ -392,17 +391,20 @@ def _retained_world(tmp_path: Path, apm_binary_path: Path) -> _Scoped:
     return cell
 
 
+@pytest.mark.parametrize("slot", ["own", "same"])
 @pytest.mark.parametrize("retained_by", ["orphan-install", "older-apm"])
 def test_a_retained_edited_entry_never_blocks_an_unrelated_uninstall(
-    tmp_path: Path, apm_binary_path: Path, retained_by: str
+    tmp_path: Path, apm_binary_path: Path, retained_by: str, slot: str
 ) -> None:
     """#5602 review: the uninstall preflight judges only this run's removals.
 
     p's edited entry outlived p's removal: kept by the orphan install (#5559 /
     #5660), or left by an older APM that dropped p's lock row. Uninstalling k
-    later removes k, keeps p's entry byte-identical, and never refuses over it.
+    later removes k, keeps p's entry byte-identical, and never refuses over it,
+    even when k shares p's event + matcher slot: p's record runs the entry's
+    script, so it is never k's candidate (R179, red at e3d8b51a).
     """
-    cell = _retained_world(tmp_path, apm_binary_path)
+    cell = _retained_world(tmp_path, apm_binary_path, slot)
     if retained_by == "orphan-install":
         cell.apm("install")
     else:
@@ -416,3 +418,58 @@ def test_a_retained_edited_entry_never_blocks_an_unrelated_uninstall(
     assert not [command for command in _commands(cell.config) if "k.sh" in command]
     assert _edited_p(cell.config) == retained, _commands(cell.config)
     assert "Cannot remove" not in _text(result), _text(result)
+
+
+def test_a_drop_never_names_another_owners_edited_entry_in_its_slot(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R179 install-drop parity (red at e3d8b51a): k drops its hook from p's Bash slot.
+
+    p's edited entry runs p's recorded script, so it is neither removed nor named
+    as k's; k's proven entry goes.
+    """
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    cell = _Scoped(world, "claude", False, world.project / "vendor" / "p", "./vendor/p")
+    _hook_package(cell.package)
+    k = world.project / "vendor" / "k"
+    _hook_package(k, "k")
+    cell.config.parent.mkdir(parents=True, exist_ok=True)
+    cell.manifest(["./vendor/p", "./vendor/k"])
+    cell.apm("install")
+    cell.edit_entry()
+    edited = _edited_p(cell.config)
+    assert len(edited) == 1, _commands(cell.config)
+
+    _drop_hooks(k)
+    result = cell.apm("install")
+
+    assert result.returncode == 0, _text(result)
+    assert _edited_p(cell.config) == edited, _commands(cell.config)
+    assert not [command for command in _commands(cell.config) if "k.sh" in command]
+    assert "k's former" not in _text(result), _text(result)
+
+
+def test_an_unrecorded_entry_in_the_removed_owners_slot_still_refuses(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R179 keeps S2: an unmarked entry no record claims, in k's slot, is k's candidate.
+
+    Beside p's retained edited entry (never k's), uninstalling k refuses over the
+    user's own Bash entry only, names it once, and changes nothing.
+    """
+    cell = _retained_world(tmp_path, apm_binary_path, "same")
+    cell.apm("install")
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash ./tools/mine.sh"}]}
+    doc["hooks"]["PreToolUse"].append(mine)
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    before = cell.config.read_bytes()
+
+    result = cell.world.apm("uninstall", "./vendor/k", expect=None)
+
+    text = _text(result)
+    assert result.returncode == 1, text
+    assert text.count("Cannot remove") == 1, text
+    assert "k's former PreToolUse/Bash" in text and "mine.sh" in text, text
+    assert "p.sh" not in text, text
+    assert cell.config.read_bytes() == before

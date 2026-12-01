@@ -1945,19 +1945,17 @@ def kept_unproven_entries(
     """Entries still on disk that may be owner *markers*' but are not proven (R94, R100).
 
     The one identity rule for hook retirement (install drop and uninstall).
-    PROVEN: the entry carries the owner's marker, inline or restored from
-    *sidecar* by :func:`reinject_apm_source_from_sidecar` before this call
-    (an exact event + matcher + command match); only proven entries are
-    ever removed (S1). CANDIDATE: an unmarked entry matching one of the
-    owner's records on event + matcher (a matcherless entry is keyed as
-    event + no matcher) or on event + a recorded command. A candidate is
-    kept and named (S2), so a user's byte-identical twin of a proven entry
-    survives and is named too. With no record of the owner at all (sidecar
-    missing, unreadable or rewritten without it), a candidate is an entry
-    still running one of its deployed *scripts* (S4). A record whose entry
-    the user deleted names nothing (S3); other entries are never returned
-    (S5). Each remaining candidate is returned once.
+    PROVEN: the entry carries the owner's marker, inline or restored by
+    :func:`reinject_apm_source_from_sidecar` (exact event + matcher +
+    command); only proven entries are removed (S1). CANDIDATE: an unmarked
+    entry matching an owner's record on event + matcher (none is a matcher)
+    or a recorded command, kept and named (S2), a user's twin too; never one
+    running a script only another owner's record runs (R179). With no record
+    of the owner, one running its deployed *scripts* (S4). A deleted entry's
+    record names nothing (S3); others never return (S5); each returns once.
     """
+    from apm_cli.integration.hook_candidate_scope import runs_another_owners_script
+
     records = [
         (event, record)
         for event, entries in sidecar.items()
@@ -1981,6 +1979,7 @@ def kept_unproven_entries(
                     for command in _entry_commands(event, entry)
                     for prefix in scripts
                 )
+            candidate = candidate and not runs_another_owners_script(event, entry, sidecar, markers)
             if candidate and (event, entry) not in kept:
                 kept.append((event, entry))
     return kept
