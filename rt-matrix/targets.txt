@@ -1,2 +1,2 @@
 # label  commit-sha  suites
-st-0488 0488dccdafe32950b9fbe9d534e8de2093611728 al,ih
+st-0488z 0488dccdafe32950b9fbe9d534e8de2093611728 zp
