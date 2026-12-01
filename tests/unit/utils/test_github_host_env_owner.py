@@ -600,3 +600,38 @@ def test_a_migrated_owner_key_matches_the_loaded_dependency_key(lock_row: dict) 
     loaded = LockedDependency.from_dict(dict(lock_row)).get_unique_key()
 
     assert canonical_dependency_key(written) == loaded
+
+
+_DISTINCT_ROWS = [
+    {"repo_url": "Acme/Repo", "host": "github.com"},
+    {"repo_url": "Acme/Repo", "host": "github.com", "port": 8443},
+    {"repo_url": "Acme/Repo", "host": "github.com", "port": 443},
+    {"repo_url": "Acme/Repo", "host": "acme.ghe.com"},
+    {"repo_url": "Acme/Repo", "host": "acme.ghe.com", "port": 8443},
+    {"repo_url": "Acme/Repo", "host": "ghes.example.com", "port": 8443},
+    {"repo_url": "Acme/Repo", "host": "gitlab.com", "port": 8443},
+    {"repo_url": "Acme/Repo", "host": "git.example.com", "port": 8443},
+]
+
+
+@pytest.mark.parametrize("spelling", ["as-written", "upper-host-trailing-dot"])
+def test_host_casing_never_merges_two_hosts_lock_rows(spelling: str) -> None:
+    """S22 (AUD): the any-port GitHub casing rule in canonical_dependency_key folds
+    only the owner/repository case of ONE host and port; two hosts, or one host on
+    two ports, never share a key, so their lock rows and owners never merge. Same
+    repository, any host spelling: the key its lock row loads as."""
+    from apm_cli.deps.lockfile import LockedDependency
+    from apm_cli.models.dependency.identity import canonical_dependency_key
+
+    def written(row: dict) -> str:
+        host = row["host"].upper() + "." if spelling != "as-written" else row["host"]
+        port = f":{row['port']}" if row.get("port") else ""
+        return f"{host}{port}/{row['repo_url']}"
+
+    with patch.dict(os.environ, {"GITHUB_HOST": "ghes.example.com"}):
+        loaded = [LockedDependency.from_dict(dict(row)).get_unique_key() for row in _DISTINCT_ROWS]
+        migrated = [canonical_dependency_key(written(row)) for row in _DISTINCT_ROWS]
+
+    assert len(set(loaded)) == len(_DISTINCT_ROWS), loaded
+    assert len(set(migrated)) == len(_DISTINCT_ROWS), migrated
+    assert migrated == loaded
