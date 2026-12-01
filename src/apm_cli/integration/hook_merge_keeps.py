@@ -700,7 +700,8 @@ def name_former_twins(project_root: Path, targets, removed_scripts, warn) -> set
 
 def _runs_any(event: str, entry: dict, scripts) -> bool:
     """Whether a command of *entry* names one of *scripts*, from its root or below it."""
-    commands = _ho._entry_commands(event, entry)
+    # A Windows command spells the script with backslashes (#5708 review).
+    commands = [command.replace("\\", "/") for command in _ho._entry_commands(event, entry)]
     spellings = set()
     for script in scripts:
         path = str(script).replace("\\", "/")
