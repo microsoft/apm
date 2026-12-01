@@ -113,6 +113,20 @@ def _lock_rows(base: Path):
     return [(d.get("repo_url"), d.get("virtual_path")) for d in doc.get("dependencies", []) if "market" in str(d.get("repo_url"))]
 
 
+def _lock_field_diff(before: bytes | None, after: bytes | None):
+    """Which top-level/row fields of the market row changed (F2 class-3 ruling: provenance fields only)."""
+    if before is None or after is None:
+        return None
+    b, a = yaml.safe_load(before) or {}, yaml.safe_load(after) or {}
+    out = sorted(k for k in set(b) | set(a) if k != "dependencies" and b.get(k) != a.get(k))
+    rb = {(d.get("repo_url"), d.get("virtual_path")): d for d in b.get("dependencies", [])}
+    ra = {(d.get("repo_url"), d.get("virtual_path")): d for d in a.get("dependencies", [])}
+    for key in set(rb) | set(ra):
+        x, y = rb.get(key, {}), ra.get(key, {})
+        out += [f"{key[0]}:{f}" for f in sorted(set(x) | set(y)) if x.get(f) != y.get(f)]
+    return out
+
+
 def _deps(base: Path):
     doc = yaml.safe_load((base / "apm.yml").read_text(encoding="utf-8")) or {}
     return (doc.get("dependencies") or {}).get("apm") or []
@@ -141,6 +155,7 @@ def _evidence(cell, res, before, after, base, sentinel=None, extra=None):
         "provenance_lines": sum(1 for ln in text.splitlines() if "Restored marketplace provenance" in ln),
         "unprefixed_error_lines": _unprefixed_errors(text)[:2],
         "lock_tool_rows": _lock_rows(base),
+        "lock_field_diff": _lock_field_diff(before.get("apm.lock.yaml"), after.get("apm.lock.yaml")),
         "tail": text.strip().splitlines()[-1][:180] if text.strip() else "", **(extra or {})}))
 
 
@@ -163,6 +178,8 @@ def _assert_migrated(res, before, base, subdir):
     o, n = changed[0]
     assert isinstance(n, dict) and n.get("path") == subdir, f"new entry does not carry path={subdir!r}: {n}"
     assert {k: v for k, v in n.items() if k != "path"} == o, f"entry changed beyond the path: {o} -> {n}"
+    rows = _lock_rows(base)
+    assert rows == [["acme/market", subdir]] or rows == [("acme/market", subdir)], f"F5: lock keys after migration: {rows}"
 
 
 # --------------------------------------------------------------------------- control + hostile subdirs
