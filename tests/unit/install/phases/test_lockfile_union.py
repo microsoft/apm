@@ -284,6 +284,51 @@ class TestCurrentInstallGovernance:
 
         assert file_prefixes == {".stub/skills/", ".stub/index.json"}
 
+    def test_shared_root_governs_antigravity_hook_scripts(self):
+        """Antigravity's copied hook scripts are its rows, so a hook drop retires them."""
+        from apm_cli.install.manifest_reconcile import install_governance
+
+        file_prefixes, _ = install_governance([_known("antigravity")])
+
+        assert ".agents/hooks/" in file_prefixes
+        assert ".agents/" not in file_prefixes
+        assert ".agents/hooks/" not in install_governance([_known("copilot")])[0]
+
+    @pytest.mark.parametrize(
+        ("path", "co_owned", "kept"),
+        [
+            pytest.param(".agents/hooks/p/scripts/b.sh", False, False, id="own-row-retires"),
+            pytest.param(".agents/hooks/p/scripts/b.sh", True, True, id="co-owned-stays"),
+            pytest.param(".agents/hooks/q/scripts/b.sh", False, True, id="other-dir-stays"),
+        ],
+    )
+    def test_v0392_legacy_hook_script_rows_are_reattributed(self, tmp_path, path, co_owned, kept):
+        """R187: p's own "legacy" row under .agents/hooks/p/ retires; any other stays legacy."""
+        from apm_cli.core.deployment_state import (
+            DeploymentLedger,
+            DeploymentLocator,
+            DeploymentRecord,
+            LocatorKind,
+        )
+        from apm_cli.install.manifest_reconcile import union_preserving
+
+        owners = ("./vendor/p", "./vendor/q") if co_owned else ("./vendor/p",)
+        locator = DeploymentLocator(LocatorKind.PROJECT_RELATIVE, "legacy", path, None, "project")
+        record = DeploymentRecord(locator, owners, owners[-1], "sha256:" + "0" * 64)
+        files, _ = union_preserving(
+            current_files=[],
+            current_hashes={},
+            prior_files=[path],
+            prior_hashes={path: record.content_hash},
+            targets=[_known("antigravity")],
+            declared_targets=[_known("antigravity")],
+            prior_ledger=DeploymentLedger(records={locator.key: record}),
+            owner="./vendor/p",
+            project_root=tmp_path,
+        )
+
+        assert (path in files) is kept
+
     def test_shared_root_filename_governance_requires_exact_match(self):
         from apm_cli.install.manifest_reconcile import union_preserving
 
