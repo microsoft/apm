@@ -934,13 +934,17 @@ def test_an_entry_git_removes_while_it_is_listed_is_skipped(
     assert not lock.exists()
 
 
-def _warm_partial_bare(tmp_path: Path) -> tuple[GitCache, Path, str, str, str]:
-    """A partial cache bare warmed by a filtered fetch by URL, as APM fetches (#5687).
+def _warm_partial_bare(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[GitCache, Path, str, str, str]:
+    """A partial cache bare APM cloned, then warmed by its own filtered fetch by URL (#5687).
 
-    Return the cache, the bare, its URL, its shard and the fetched commit. Git
-    itself records the fetched URL as a promisor remote in the bare's config.
-    The fetch runs here with ``GitCache._fetch_sha_into``'s argv: through APM
-    the local origin would serve the commit by lazy fetch first.
+    Return the cache, the bare, its URL, its shard and the fetched commit. In
+    the field the ``cat-file`` probe of ``GitCache._bare_has_sha`` runs without
+    the remote's credentials, so its lazy fetch from the origin promisor fails
+    and ``_fetch_sha_into`` fetches the commit by URL; Git then records that URL
+    as a promisor remote. A local origin would serve the lazy fetch, so it is
+    refused here as it is in the field.
     """
     from apm_cli.cache.git_cache import _PARTIAL_BARE_SUFFIX
 
@@ -960,12 +964,15 @@ def _warm_partial_bare(tmp_path: Path) -> tuple[GitCache, Path, str, str, str]:
     cache = GitCache(tmp_path / "cache")
     shard = cache_shard_key(url)
     bare = cache._db_root / (shard + _PARTIAL_BARE_SUFFIX)
-    _git("clone", "-q", "--bare", "--no-tags", "--filter=blob:none", "--template=", url, str(bare))
+    first = _git("-C", str(origin), "rev-parse", "HEAD")
+    assert cache._ensure_bare_repo(url, shard, first, partial=True) == bare
     (origin / "AGENTS.md").write_text("two\n", encoding="ascii")
     _git("-C", str(origin), "commit", "-q", "-am", "two")
     second = _git("-C", str(origin), "rev-parse", "HEAD")
 
-    _git("--git-dir", str(bare), "fetch", "-q", "--filter=blob:none", url, second)
+    monkeypatch.setenv("GIT_NO_LAZY_FETCH", "1")
+
+    assert cache._ensure_bare_repo(url, shard, second, partial=True) == bare
     assert f'[remote "{url}"]' in (bare / "config").read_text(encoding="utf-8"), (
         "git no longer records the fetched URL as a promisor remote"
     )
@@ -981,9 +988,9 @@ def _raw_cache_log_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 
 def test_a_warm_partial_bare_keeps_the_promisor_git_records_for_its_own_url(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cache, bare, url, shard, second = _warm_partial_bare(tmp_path)
+    cache, bare, url, shard, second = _warm_partial_bare(tmp_path, monkeypatch)
     sentinel = bare / "apm-control"
     sentinel.write_text("kept\n", encoding="ascii")
     emitted_from = len(EMITTED)
@@ -1002,9 +1009,9 @@ def test_a_warm_partial_bare_keeps_the_promisor_git_records_for_its_own_url(
 
 @pytest.mark.parametrize("foreign", ["another-repository", "own-url-spelled-differently"])
 def test_a_promisor_for_a_foreign_url_still_discards_the_bare_with_one_console_line(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, foreign: str
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, foreign: str
 ) -> None:
-    cache, bare, url, shard, second = _warm_partial_bare(tmp_path)
+    cache, bare, url, shard, second = _warm_partial_bare(tmp_path, monkeypatch)
     other = {
         "another-repository": (tmp_path / "elsewhere.git").as_uri(),
         "own-url-spelled-differently": url + "/",
