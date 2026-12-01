@@ -618,18 +618,18 @@ def test_a_g_link_verdict_is_about_the_exact_chain_it_judged(
     claude.unlink()
     claude.symlink_to(hop, target_is_directory=True)
     before = _tree(dotfiles)
-    real_readlink = os.readlink
+    real_lstat = os.lstat
     replaced = []
 
-    def readlink(path, *args, **kwargs):
-        result = real_readlink(path, *args, **kwargs)
+    def lstat(path, *args, **kwargs):
+        result = real_lstat(path, *args, **kwargs)
         if not replaced and os.fspath(path) == str(hop):
             replaced.append(True)
             hop.unlink()
             hop.symlink_to(dotfiles, target_is_directory=True)
         return result
 
-    monkeypatch.setattr(os, "readlink", readlink)
+    monkeypatch.setattr(os, "lstat", lstat)
     with invocation_scope(), following_user_links([claude]):
         with write_seam.pinned_deletes(), pytest.raises(PathTraversalError, match="claude"):
             write_seam.unlink(claude / "skills" / "s1" / "SKILL.md")
