@@ -9,6 +9,7 @@ Probes x scope {project, user (-g, $APM_HOME/apm.yml)}:
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 import yaml
@@ -102,3 +103,139 @@ def test_HK99_uninstall_retires_own_allow_key(tmp_path, scope, probe):
         assert rec["rc2"] == 0, "reinstall failed"
         assert not rec["p_deployed"] and not rec["ran_p"], "p's hook runs on a retired approval"
         assert rec["ran_q"], "q's still-approved hook no longer runs"
+
+
+CRASH_SITE = r'''
+import builtins, os, sys
+_real_open, _real_replace, _real_rename = builtins.open, os.replace, os.rename
+def _hit(p):
+    try:
+        return os.fspath(p).endswith("apm.yml")
+    except TypeError:
+        return False
+class _Half:
+    def __init__(self, f): self._f = f
+    def write(self, s):
+        self._f.write(s[: max(1, len(s) // 2)]); self._f.flush(); os._exit(137)
+    def __getattr__(self, k): return getattr(self._f, k)
+    def __enter__(self): return self
+    def __exit__(self, *a): return self._f.__exit__(*a)
+def _open(file, mode="r", *a, **k):
+    f = _real_open(file, mode, *a, **k)
+    return _Half(f) if _hit(file) and any(c in mode for c in "wa") else f
+def _replace(src, dst, *a, **k):
+    if _hit(dst):
+        os._exit(137)
+    return _real_replace(src, dst, *a, **k)
+builtins.open = _open
+os.replace = _replace
+os.rename = lambda s, d, *a, **k: _replace(s, d)
+'''
+
+
+def _man(w, deps, allow):
+    w.mroot.mkdir(parents=True, exist_ok=True)
+    (w.mroot / "apm.yml").write_text(yaml.safe_dump({"name": "c", "version": "1.0.0", "targets": ["claude"],
+                                                     "dependencies": {"apm": deps},
+                                                     "executables": {"allow": allow}}, sort_keys=False))
+
+
+def _exe(w):
+    return (yaml.safe_load((w.mroot / "apm.yml").read_text()) or {}).get("executables", "<absent>")
+
+
+@pytest.mark.parametrize("row", ["i_revoke_then_other", "ii_only_approval", "iii_seeded_empty", "iv_crash",
+                                 "iv_readonly", "v_lock_identity"])
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_HK99B_empty_allow_kept(tmp_path, scope, row):
+    w = World(tmp_path, scope, targets=("claude",))
+    for n in ("p", "q"):
+        _pkg(w.mroot / "vendor" / n, n)
+    kp, kq, _ = _keys(w)
+    rec = {}
+    if row == "iii_seeded_empty":
+        _man(w, [kp], {})
+        r = _apm(w, "install", "--no-policy")
+        ran = _run_all(w)
+        rec.update(rc=r.rc, deployed="p.sh" in (read_bytes(w.cfg()) or b"").decode(), ran="RUN_P" in ran, exe=_exe(w),
+                   warns=r.warns()[:3])
+        evidence(f"5699b/{scope}/{row}", P, "gate", **rec)
+        assert not r.hang and "Traceback" not in r.text, r.tail()
+        assert not rec["deployed"] and not rec["ran"], "a hook was registered with an empty allow block\n" + r.tail()
+        assert rec["exe"] == {"allow": {}}, f"executables changed: {rec['exe']}"
+        return
+    if row == "ii_only_approval":
+        _man(w, [kp], {kp: {"hooks": True}})
+    elif row == "v_lock_identity":
+        _man(w, [kp, kq], {"_local/p": {"hooks": True}, "_local/q": {"hooks": True}, kq: {"hooks": True}})
+    else:
+        _man(w, [kp, kq], {kp: {"hooks": True}, kq: {"hooks": True}})
+    r0 = _apm(w, "install", "--no-policy")
+    rec["setup_p"] = "p.sh" in (read_bytes(w.cfg()) or b"").decode()
+    if r0.rc != 0:
+        evidence(f"5699b/{scope}/{row}", P, "gate", setup_rc=r0.rc, tail=r0.text[-300:])
+        pytest.skip(f"N/A: setup rc {r0.rc}")
+    man = w.mroot / "apm.yml"
+    if row == "i_revoke_then_other":
+        doc = yaml.safe_load(man.read_text())
+        doc["executables"]["allow"].pop(kp)
+        man.write_text(yaml.safe_dump(doc, sort_keys=False))
+        r = _apm(w, "uninstall", kq)
+        rec.update(rc_un=r.rc, exe_after_un=_exe(w))
+        r2 = _apm(w, "install", "--no-policy")
+        ran = _run_all(w)
+        rec.update(rc=r2.rc, deployed="p.sh" in (read_bytes(w.cfg()) or b"").decode(), ran="RUN_P" in ran,
+                   warns=r2.warns()[:3])
+        evidence(f"5699b/{scope}/{row}", P, "gate", **rec)
+        assert r.rc == 0 and rec["exe_after_un"] == {"allow": {}}, f"emptied allow not kept: {rec['exe_after_un']}"
+        assert not rec["deployed"] and not rec["ran"], "the revoked package's hook runs after the allow emptied\n" + r2.tail()
+        return
+    if row == "ii_only_approval":
+        r = _apm(w, "uninstall", kp)
+        rec.update(rc_un=r.rc, exe_after_un=_exe(w))
+        r2 = _apm(w, "install", "--no-policy", kp)
+        ran = _run_all(w)
+        rec.update(rc=r2.rc, deployed="p.sh" in (read_bytes(w.cfg()) or b"").decode(), ran="RUN_P" in ran,
+                   exe=_exe(w), warns=r2.warns()[:3])
+        evidence(f"5699b/{scope}/{row}", P, "gate", **rec)
+        assert rec["exe_after_un"] == {"allow": {}}, f"after uninstall executables == {rec['exe_after_un']}"
+        assert rec["exe"] == {"allow": {}}, f"after reinstall executables == {rec['exe']}"
+        assert not rec["deployed"] and not rec["ran"], "the reinstalled package's hook runs without approval\n" + r2.tail()
+        return
+    before = man.read_bytes()
+    if row == "v_lock_identity":
+        allow0 = _allow(w)
+        r = _apm(w, "uninstall", kp)
+        after = _allow(w)
+        rec.update(rc=r.rc, gone=sorted(set(allow0) - set(after)), warns=r.warns()[:3])
+        evidence(f"5699b/{scope}/{row}", P, "gate", **rec)
+        assert r.rc == 0, r.tail()
+        assert set(rec["gone"]) <= {kp, "_local/p"}, f"a non-p key was retired: {rec['gone']}"
+        assert after.get("_local/q") == allow0["_local/q"] and after.get(kq) == allow0[kq], "q's keys changed"
+        return
+    if row == "iv_crash":
+        site = tmp_path / "crashsite"
+        site.mkdir()
+        (site / "sitecustomize.py").write_text(CRASH_SITE)
+        env = dict(w.env, PYTHONPATH=os.pathsep.join(x for x in (str(site), w.env.get("PYTHONPATH", "")) if x))
+        r = w.apm("uninstall", kp, *w.flag, env=env)
+    else:
+        man.chmod(0o444)
+        r = _apm(w, "uninstall", kp)
+        man.chmod(0o644)
+    now = man.read_bytes()
+    try:
+        parsed = yaml.safe_load(now)
+        valid = isinstance(parsed, dict)
+    except yaml.YAMLError:
+        parsed, valid = None, False
+    same = now == before
+    complete = valid and kp not in ((parsed.get("executables") or {}).get("allow") or {}) and \
+        kp not in ((parsed.get("dependencies") or {}).get("apm") or [])
+    rec.update(rc=r.rc, same=same, valid=valid, complete=complete, warns=r.warns()[:3], tail=r.text[-300:])
+    evidence(f"5699b/{scope}/{row}", P, "gate", **rec)
+    assert valid, "apm.yml is no longer valid YAML (torn write)"
+    if row == "iv_crash":
+        assert same, "a crash mid-write changed apm.yml"
+    else:
+        assert same or complete, "read-only apm.yml left half-applied"
