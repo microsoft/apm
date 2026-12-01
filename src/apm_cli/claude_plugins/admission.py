@@ -28,7 +28,7 @@ from apm_cli.models.dependency.subsets import has_skill_selection
 from apm_cli.native_plugins.record import is_safe_plugin_name
 from apm_cli.native_plugins.scopes import CLAUDE, COPILOT, plugin_harnesses, record_harnesses
 from apm_cli.security.trust_fingerprint import native_plugin_fingerprint
-from apm_cli.utils.content_hash import compute_native_plugin_hash
+from apm_cli.utils.content_hash import compute_native_plugin_hash, in_native_plugin_files
 from apm_cli.utils.path_security import PathTraversalError, has_symlink_component
 
 
@@ -238,15 +238,18 @@ def _icon_refusal(root: Path, manifest: dict[str, Any]) -> str | None:
     if not isinstance(icon, str) or not icon or _rooted(icon):
         return f"{field} must be a relative path to a file in the plugin"
     path = root / icon
-    try:  # ValueError: an embedded NUL names no file
-        if not path.resolve().is_relative_to(root.resolve()):
+    # ValueError: an embedded NUL; RuntimeError: a symlink loop (Python < 3.13).
+    try:
+        resolved = path.resolve()
+        if not resolved.is_relative_to(root.resolve()):
             return f"{field} points outside the plugin"
         mode = path.lstat().st_mode
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
         return f"{field} does not name a regular file in the plugin"
     if stat.S_ISLNK(mode) or has_symlink_component(root, path):
         return f"{field} is a symlink"
-    if not stat.S_ISREG(mode):
+    # The deployed copy carries only the native payload (no APM .apm/ or apm.yml).
+    if not stat.S_ISREG(mode) or not in_native_plugin_files(resolved.relative_to(root.resolve())):
         return f"{field} does not name a regular file in the plugin"
     return None
 
