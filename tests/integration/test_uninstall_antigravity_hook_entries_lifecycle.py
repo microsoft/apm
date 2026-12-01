@@ -87,14 +87,16 @@ def _assert_no_dangling(world: ReplayWorld, removed: set[str]) -> None:
 
 
 def _record_scripts_as_legacy(world: ReplayWorld) -> None:
-    """The lock v0.39.2 wrote: copied hook scripts recorded as unattributed."""
+    """The lock v0.39.2 wrote: copied hook scripts recorded as unattributed.
+
+    An APM that still records them as ``legacy`` leaves nothing to rewrite.
+    """
     lock_path = world.project / "apm.lock.yaml"
-    text, count = re.subn(
+    text = re.sub(
         r"target: antigravity\n(\s+)value: (\.agents/hooks/)",
         r"target: legacy\n\1value: \2",
         lock_path.read_text(encoding="utf-8"),
     )
-    assert count, "no antigravity hook-script row to rewrite"
     lock_path.write_text(text, encoding="utf-8")
 
 
