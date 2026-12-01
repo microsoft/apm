@@ -92,7 +92,7 @@ def _scope_files(w):
     return out
 
 
-def _bundle(w, hooks=True, version="1.0.0"):
+def _bundle(w, hooks=True, version="1.0.0", inline=False):
     prod = w.iso.work_root / f"zprod-{version}"
     (prod / ".apm/skills/zs").mkdir(parents=True)
     (prod / ".apm/hooks/scripts").mkdir(parents=True)
@@ -102,6 +102,10 @@ def _bundle(w, hooks=True, version="1.0.0"):
     if not hooks:
         import shutil as _sh
         _sh.rmtree(prod / ".apm/hooks")
+    elif inline:
+        (prod / ".apm/hooks/scripts").rmdir()
+        (prod / ".apm/hooks/hooks.json").write_text(json.dumps({"hooks": {"PreToolUse": [
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo ZMARK-INLINE"}]}]}}))
     else:
         (prod / ".apm/hooks/hooks.json").write_text(json.dumps({"hooks": {"PreToolUse": [
             {"matcher": "Bash", "hooks": [{"type": "command", "command": "./scripts/x.sh"}]}]}}))

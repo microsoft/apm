@@ -461,7 +461,36 @@ def test_HKZP_prune_linked_config(tmp_path, mode):
     return _zp_finish(w, cfg, real, rec, mode, r1)
 
 
-def _zp_finish(w, cfg, real, rec, mode, r1):
+@pytest.mark.parametrize("case", ["t1_codex", "t2_inline"])
+def test_HKZP_t12_prune_linked_config(tmp_path, case):
+    """T1: a bundle packed with targets [claude] installed for codex, linked .codex/hooks.json; T2: an inline-only
+    bundle (no script files), linked .claude/settings.json. Approval withdrawn -> prune refuses (rc 1), names the
+    linked config once, and the project tree + link target digests are unchanged."""
+    import shutil
+    tgt = "codex" if case == "t1_codex" else "claude"
+    rec = {"zp": case}
+    w = World(tmp_path, "project", targets=(tgt,))
+    b, key = _bundle(w, inline=case == "t2_inline")
+    if not b:
+        _z(rec)
+        pytest.fail("setup: no bundle")
+    _manifest(w, {key: {"hooks": True}}, tgt)
+    r1 = w.install(str(b))
+    cfg = w.cfg(tgt)
+    mark = "ZMARK-INLINE" if case == "t2_inline" else "x.sh"
+    deployed = cfg.is_file() and mark in cfg.read_text()
+    if r1.rc or not deployed:
+        _z(dict(rec, rc1=r1.rc, cfg=str(cfg), exists=cfg.exists(), o=r1.text[-1500:]))
+        pytest.fail(f"setup: bundle hooks not deployed to {cfg.name} (rc {r1.rc})\n" + r1.tail())
+    real = w.dot / f"{tgt}-{cfg.name}"
+    shutil.copy2(cfg, real)
+    cfg.unlink()
+    cfg.symlink_to(real)
+    _manifest(w, {}, tgt)
+    return _zp_finish(w, cfg, real, rec, case, r1, rel=str(cfg.relative_to(w.base)))
+
+
+def _zp_finish(w, cfg, real, rec, mode, r1, rel=None):
     def snap():
         out = {}
         for p in sorted(w.base.rglob("*")):
@@ -481,7 +510,10 @@ def _zp_finish(w, cfg, real, rec, mode, r1):
     def dig(d, only_real):
         items = sorted((k, v) for k, v in d.items() if (k == "<real>") == only_real)
         return hashlib.sha256(repr(items).encode()).hexdigest()[:16]
-    rec.update(rc=r.rc, changed=changed[:6], warns=r.warns()[:4], o=r.text[-1500:],
+    rel = rel or ".claude/settings.json"
+    named = [ln.strip()[:240] for ln in r.text.splitlines()
+             if ("[!]" in ln or "[x]" in ln) and (rel in ln or real.name in ln)]
+    rec.update(rc=r.rc, changed=changed[:6], warns=r.warns()[:4], o=r.text[-1500:], named=named[:4],
                tree_before=dig(before, False), tree_after=dig(after, False),
                real_before=dig(before, True), real_after=dig(after, True))
     _z(rec)
@@ -492,3 +524,5 @@ def _zp_finish(w, cfg, real, rec, mode, r1):
     else:
         assert r.rc == 1, f"a re-check prune with a linked config must refuse (rc {r.rc})\n" + r.tail()
         assert not changed, f"the refusal changed state: {changed}\n" + r.tail()
+        if mode.startswith("t"):
+            assert len(named) == 1, f"the linked config {rel} must be named once: {named}\n" + r.tail()
