@@ -1546,12 +1546,10 @@ class HookIntegrator(BaseIntegrator):
                 )
             )
 
-        # Cursor's strict config must not be observable half-written by its watcher.
-        rendered = user_config.render_user_json(json_config)
+        # Atomic: Cursor's watcher never sees it half-written. A -g link is written through
+        rendered = user_config.render_user_json(json_config)  # its path: the journal keys both
         with provenance.recorded_install_write(json_path, project_root, user_scope):
-            changed = self.write_text_if_changed(
-                config_file, rendered, write_seam.atomic_write_text
-            )
+            changed = self.write_text_if_changed(json_path, rendered, write_seam.atomic_write_text)
 
         return HookIntegrationResult(
             files_integrated=hooks_integrated if changed else 0,
