@@ -149,11 +149,14 @@ def _root_local_markers(manifest_root: Path) -> set[str]:
 
 
 def _markers(lockfile, lock_root: Path) -> SharedScopeOwner:
+    from apm_cli.core.scope import InstallScope, home_project_owns_root_local, is_user_scope_root
     from apm_cli.integration.hook_ownership import dependency_hook_source_marker
 
     apm_modules = lock_root / "apm_modules"
-    # The scope's own root-local hooks are its entries too (#5595).
-    markers: set[str] = _root_local_markers(lock_root)
+    # The scope's own root-local hooks are its entries too (#5595), except at
+    # user scope when ~/.apm/ is a HOME project's: -g owns none of it (#5646).
+    user_skips = is_user_scope_root(lock_root) and home_project_owns_root_local(InstallScope.USER)
+    markers: set[str] = set() if user_skips else _root_local_markers(lock_root)
     # The synthesized root-local self-entry has no dependency marker; the
     # root-local markers above cover it (#5595).
     dependencies = lockfile.get_package_dependencies()

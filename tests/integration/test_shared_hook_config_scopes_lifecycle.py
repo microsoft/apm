@@ -524,3 +524,36 @@ def test_home_project_audit_replays_its_hooks_only_root(
     audit = shared.world.apm("audit", "--ci", cwd=shared.home, expect=None)
 
     assert audit.returncode == 0, audit.stdout + audit.stderr
+
+
+@pytest.mark.parametrize("change", ["changed", "removed"])
+def test_same_named_manifests_never_pin_the_projects_stale_root_local_hook(
+    tmp_path: Path, apm_binary_path: Path, change: str
+) -> None:
+    """#5646: with the HOME project and user manifests both named "home", user scope
+    claims none of ~/.apm/ (install -g skips it), so a root-local inline hook the
+    project changes or removes is retired, never kept as -g's."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared._manifest(shared.user_dir, "home", shared.pkgb)
+    hooks_dir = shared.home / ".apm" / "hooks"
+
+    def root_hook(command: str) -> None:
+        entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+        write(hooks_dir / "home.json", json.dumps({"hooks": {"PreToolUse": [entry]}}))
+
+    def commands() -> str:
+        return shared.config.read_text(encoding="utf-8") if shared.config.exists() else ""
+
+    root_hook("echo home-v1")
+    shared.install("project-first")
+    assert commands().count("echo home-v1") == 1, commands()
+
+    if change == "changed":
+        root_hook("echo home-v2")
+    else:
+        (hooks_dir / "home.json").unlink()
+    result = shared.apm("install")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "echo home-v1" not in commands(), "the project's stale root-local hook was kept"
+    assert commands().count("echo home-v2") == (1 if change == "changed" else 0), commands()
