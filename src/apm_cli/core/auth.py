@@ -880,14 +880,15 @@ class AuthResolver:
                 verbose_callback(msg)
 
         def _escalates(exc: BaseException, token: str | None) -> bool:
-            """Escalate a classified auth failure, or other errors unless throttled (#3185)."""
+            """Escalate a classified auth failure; a presented credential's other
+            failures too unless throttled (#3185). Anonymous: a challenge only (#5672)."""
             outcome = classify_auth_outcome(
                 host_info=host_info,
                 error=exc,
                 credential_presented=bool(token),
                 public_github_anonymous=lazy_public_github and not token,
             )
-            if not isinstance(exc, AuthAttemptFailed):
+            if token and not isinstance(exc, AuthAttemptFailed):
                 return outcome.kind is not AuthOutcomeKind.THROTTLED
             return outcome.is_auth_failure
 

@@ -82,13 +82,12 @@ export GITHUB_APM_PAT_CONTOSO_LABS=github_pat_...
 ```
 
 Where APM tries a request anonymously first, it looks up no token, `gh`
-account or credential helper until that same host denies the anonymous
-request. For REST API calls that is an auth challenge (401, or a 403 that is
-not a rate limit) or, on `github.com`, a 404 that may hide a private
-repository. For git operations it is any failure except a rate limit, and on
-`github.com` only an auth-shaped failure. A rate limit (a 403
-throttle or 429) never looks up or sends a credential, and an anonymous
-success reads none.
+account or credential helper until that same host challenges the anonymous
+request: an HTTP 401, a 403 that is not a rate limit, git's "Authentication
+failed" or "could not read Username", or a 404 that may hide a private
+repository (not on Azure DevOps). Network, TLS, timeout, proxy and server
+errors never look up a credential, a rate limit (a 403 throttle or 429) never
+looks up or sends one, and an anonymous success reads none.
 
 **GitHub Enterprise Cloud with data residency** (`*.ghe.com`) has no public
 repositories, so APM goes straight to credentials. Write the host in the

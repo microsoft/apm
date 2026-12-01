@@ -124,11 +124,11 @@ bearer, then path-scoped `git credential fill`. Azure DevOps Server uses
 
 Wherever a request is tried anonymously first (`github.com`, and GHES or GitLab
 operations that start anonymously), no credential source above is consulted
-until that same host denies it. REST API calls: an auth challenge (401, or a
-403 that is not a rate limit) or, on `github.com`, a 404 that may hide a private
-repository. Git operations: any failure except a rate limit (on `github.com`,
-auth-shaped failures only). A rate limit (403 throttle or 429) never resolves or
-sends a credential; an anonymous success resolves nothing.
+until that same host challenges it: HTTP 401, a 403 that is not a rate limit,
+git's "Authentication failed" / "could not read Username", or a 404 that may
+hide a private repository (never on Azure DevOps). Network, TLS, timeout, proxy
+and 5xx errors resolve nothing; a rate limit (403 throttle or 429) never
+resolves or sends a credential; an anonymous success resolves nothing.
 
 For multi-account Git Credential Manager setups, see the [Multi-account Git Credential Manager](https://microsoft.github.io/apm/getting-started/authentication/#multi-account-git-credential-manager) section in the main authentication guide.
 
