@@ -594,14 +594,15 @@ def test_a_missing_github_package_with_a_credential_resolves_once_then_fails_not
     """A 404 with the credential is the not-found [x], with no second resolve."""
     from apm_cli.core.auth_outcome import RepositoryNotFoundError
 
-    outcome, presented, walks, _manager = _github_clone(_NOT_FOUND, _TOKEN)
+    outcome, presented, walks, manager = _github_clone(_NOT_FOUND, _TOKEN)
 
     assert isinstance(outcome, RepositoryNotFoundError)
     assert "acme/private not found" in str(outcome)
     assert presented == [False, True]
     assert walks == 1
-    # gh / git credential fill after a presented token's 404 is the #3185 secondary
-    # walk (auth.py try_with_fallback owner); it is not pinned here.
+    # #3185 wins (AUTH v1.4 2(d)): one gh, then at most one fill, then one [x].
+    assert manager.resolve_credential_from_gh_cli.call_count == 1
+    assert manager.resolve_credential_from_git.call_count <= 1
 
 
 def test_a_github_package_with_no_credential_sends_none_and_says_not_accessible() -> None:
@@ -618,3 +619,88 @@ def test_a_github_package_with_no_credential_sends_none_and_says_not_accessible(
     assert "via plain HTTPS" not in message
     assert not any(presented)
     assert walks == 1
+
+
+# AUTH D1 v1.4 2(d), #3185: after a PRESENTED token's failure, ONE gh attempt then ONE
+# git credential fill, same origin, capped per (origin, path); never after a throttle.
+_GH_TOKEN = "gho_" + "LazyCallerGhSentinel".ljust(20, "0")
+_THROTTLED = (
+    "remote: API rate limit exceeded for user ID 1.\n"
+    "fatal: unable to access 'https://github.com/acme/private.git/': "
+    "The requested URL returned error: 403"
+)
+
+
+def _presented_token(env: dict[str, str]) -> str | None:
+    import base64
+
+    for value in env.values():
+        if str(value).startswith("Authorization: Basic "):
+            decoded = base64.b64decode(str(value).split(" ", 2)[2]).decode()
+            return decoded.split(":", 1)[1]
+    return None
+
+
+def _secondary_walk(answers: dict[str, str | None], *, gh: str | None, deps: int = 1):
+    """Clone github.com ``acme/private`` *deps* times in one command.
+
+    The anonymous attempt is challenged; *answers* maps each token to the stderr
+    its clone fails with (None: success). Returns ``(outcomes, manager)``.
+    """
+    import subprocess
+
+    def clone(url: str, env: dict[str, str], _target: Path) -> None:
+        token = _presented_token(env)
+        answer = _ANON_CHALLENGE if token is None else answers.get(token)
+        if answer is not None:
+            raise subprocess.CalledProcessError(128, ["git", "clone"], stderr=answer)
+
+    resolver, manager = _resolver()
+    manager.resolve_credential_from_gh_cli.return_value = gh
+    outcomes: list[Exception | None] = []
+    with patch.dict(os.environ, {}, clear=True), invocation_scope():
+        for _ in range(deps):
+            downloader = GitHubPackageDownloader(auth_resolver=resolver)
+            try:
+                downloader._execute_transport_plan(
+                    "acme/private",
+                    Path("unused-target"),
+                    dep_ref=DependencyReference(repo_url="acme/private", reference="main"),
+                    clone_action=clone,
+                )
+                outcomes.append(None)
+            except RuntimeError as exc:
+                outcomes.append(exc)
+    return outcomes, manager
+
+
+def test_b1_an_env_token_404_recovers_through_gh_without_a_fill() -> None:
+    outcomes, manager = _secondary_walk({_TOKEN: _NOT_FOUND, _GH_TOKEN: None}, gh=_GH_TOKEN)
+
+    assert outcomes == [None]
+    assert manager.resolve_credential_from_gh_cli.call_count == 1
+    assert manager.resolve_credential_from_git.call_count == 0
+
+
+def test_b2_an_env_token_404_walks_one_gh_and_at_most_one_fill_then_one_error() -> None:
+    outcomes, manager = _secondary_walk({_TOKEN: _NOT_FOUND}, gh=None)
+
+    assert len(outcomes) == 1 and isinstance(outcomes[0], RuntimeError)
+    assert manager.resolve_credential_from_gh_cli.call_count == 1
+    assert manager.resolve_credential_from_git.call_count <= 1
+
+
+def test_b3_a_second_dependency_on_the_same_origin_and_path_walks_nothing_more() -> None:
+    outcomes, manager = _secondary_walk({_TOKEN: _NOT_FOUND}, gh=None, deps=2)
+
+    assert len(outcomes) == 2 and all(isinstance(o, RuntimeError) for o in outcomes)
+    assert manager.resolve_credential_from_gh_cli.call_count == 1
+    assert manager.resolve_credential_from_git.call_count <= 1
+
+
+def test_b4_a_throttled_presented_token_walks_no_gh_and_no_fill() -> None:
+    outcomes, manager = _secondary_walk({_TOKEN: _THROTTLED}, gh=_GH_TOKEN)
+
+    assert len(outcomes) == 1 and isinstance(outcomes[0], RuntimeError)
+    assert manager.resolve_credential_from_gh_cli.call_count == 0
+    assert manager.resolve_credential_from_git.call_count == 0
