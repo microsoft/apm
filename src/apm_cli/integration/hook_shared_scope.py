@@ -540,11 +540,12 @@ def _user_root_local_claims(project_root: Path) -> frozenset[str]:
 
 
 _SCRIPT_PATH = re.compile(
-    r"(?:\$\{?[A-Za-z_]\w*\}?|~)?[^\s\"'`]*\.(?:sh|bash|js|mjs|cjs|ts|py|ps1|cmd|bat)"
+    r"(?:\$\{?(?:env:)?[A-Za-z_]\w*\}?|~)?[^\s\"'`]*"
+    r"\.(?:sh|bash|zsh|js|mjs|cjs|ts|py|rb|pl|php|lua|ps1|psm1|cmd|bat|exe)"
 )
 _INTERPRETERS = frozenset(
     {"bash", "sh", "zsh", "dash", "node", "deno", "bun", "python", "python3", "py", "ruby",
-     "perl", "pwsh", "powershell", "cmd"}
+     "perl", "php", "lua", "pwsh", "powershell", "cmd"}
 )  # fmt: skip
 _SHELL_OPERATORS = ("&&", "||", ";", "|", "`", "$(", "<", ">", "\n")
 _COMMAND_KEYS = frozenset({"command", "bash", "powershell"})
@@ -601,7 +602,10 @@ def _script_paths(command: str, project_root: Path) -> list[str] | None:
     if not _SCRIPT_PATH.fullmatch(executed):
         return []
     home = str(Path.home())
-    for variable in ("${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR"):
+    for variable in (
+        "${env:CLAUDE_PROJECT_DIR}", "$env:CLAUDE_PROJECT_DIR", "${CLAUDE_PROJECT_DIR}",
+        "$CLAUDE_PROJECT_DIR",
+    ):  # fmt: skip
         executed = executed.replace(variable, str(project_root))
     for variable in ("${HOME}", "$HOME"):
         executed = executed.replace(variable, home)
@@ -825,8 +829,8 @@ def root_local_keep(project_root: Path, *, user_scope: bool = False):
         if not isinstance(marker, str) or not (marker == "_local" or marker.startswith("_local/")):
             return False
         commands = list(_entry_commands(entry))
-        if not commands:
-            return False
+        if not commands:  # prompt or agent handlers: each one the root ships, verbatim
+            return marker in markers and _ships_handlers(entry, Path(project_root))
         # A root renamed since install wrote another _local/<name>: only scripts its
         # own lock rows claim prove the entry is still the root's (#5654 thread).
         scripts_only = marker not in markers
@@ -914,3 +918,24 @@ def _colliding_dependency_keep(project_root: Path, source_root: Path, marker, na
         return bool(commands) and all(map(dependency_command, commands))
 
     return keep
+
+
+def _ships_handlers(entry: dict, root: Path) -> bool:
+    """Whether every handler of a command-less *entry* is one the root's hook files ship."""
+    from apm_cli.integration.hook_integrator import HookIntegrator
+
+    handlers = entry.get("hooks")
+    if not isinstance(handlers, list) or not handlers:
+        return False
+    shipped: set[str] = set()
+    try:
+        for path in HookIntegrator().find_hook_files(root):
+            document = _read_hook_source(path)
+            events = document.get("hooks", {}) if isinstance(document, dict) else {}
+            for groups in events.values() if isinstance(events, dict) else ():
+                for group in groups if isinstance(groups, list) else ():
+                    for handler in group.get("hooks", []) if isinstance(group, dict) else ():
+                        shipped.add(json.dumps(handler, sort_keys=True))
+    except (OSError, UnicodeError, ValueError, AttributeError):
+        return False
+    return all(json.dumps(handler, sort_keys=True) in shipped for handler in handlers)
