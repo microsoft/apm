@@ -713,7 +713,8 @@ def _unit_paths(
     elif line.get("base") == "link":
         return _links.link_unit_target(line, bases.root, _inside), ()
     else:
-        paths = [_inside(rel, bases.root) for rel in rels]
+        inside = _links.link_inside(_inside) if line.get("kind") == "symlink" else _inside
+        paths = [inside(rel, bases.root) for rel in rels]
         # A link inside the root is another spelling of a path the ledger keys.
         last = paths[0].parent if line.get("kind") == "symlink" else paths[0]
         if any(has_symlink_component(bases.root, path) for path in (last, *paths[1:])):
