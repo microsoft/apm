@@ -289,6 +289,7 @@ def test_HK84_N2_empty_home_lock_edited_uninstall(tmp_path, target, lock):
              lock_rows_before=rows_before[:3], lock_rows_after=rows_after[:3],
              home_lock=(read_bytes(home_lock) or b"").decode()[:300], warns=r.warns()[:4])
     assert not r.hang and "Traceback" not in r.text, r.tail()
+    assert "no ownership record claims it" not in r.text and "runs nothing" not in r.text, "N2: S27/runs-nothing line\n" + r.tail()
     assert script_same, f"N2/I1: p's script was deleted or changed while its edited entry stays\n" + r.tail()
     assert rows_after, f"N2/A11: the -g lock no longer lists p's script row\n" + r.tail()
     assert r.rc == 1 and "refused before any change" in r.text, f"N2: uninstall -g over an edited entry must refuse (rc {r.rc})\n" + r.tail()
@@ -336,9 +337,11 @@ def test_HK84_N2real_flow_lock(tmp_path, target, scope, other):
     cfg, side = w.cfg(target), w.sidecar(target)
     setup = dict(rq=rq.rc, rqu=rqu.rc if rqu else None, r0=r0.rc, o_lock_exists=o_lock.is_file(), o_lock=o_text[:900],
                  q_in_cfg=_count(cfg, "pkgq.py"))
-    if rq.rc or (rqu and rqu.rc) or r0.rc or _count(cfg, "pkga.py") != 1 or not o_lock.is_file():
+    if rq.rc or (rqu and rqu.rc) or r0.rc or _count(cfg, "pkga.py") != 1 or (other == "deploys" and not o_lock.is_file()):
         evidence(f"5684/N2real/{target}/{scope}/{other}", P, "gate", **setup, tail=(rq.text + (rqu.text if rqu else "") + r0.text)[-1500:])
         pytest.fail(f"setup: {setup}")
+    if other == "empty":  # #5719 finding: uninstalling the last dep deletes the lock -> the `none` control
+        assert not o_lock.exists(), f"flow: the other scope's lock survived its last uninstall: {o_text[:400]}"
     if other == "deploys" and not setup["q_in_cfg"]:
         evidence(f"5684/N2real/{target}/{scope}/{other}", P, "gate", **setup)
         pytest.fail(f"setup: q deployed nothing into {cfg.name}")
@@ -367,6 +370,7 @@ def test_HK84_N2real_flow_lock(tmp_path, target, scope, other):
              warns=r.warns()[:4])
     assert not r.hang and "Traceback" not in r.text, r.tail()
     assert not s27, f"S27 'no ownership record' line fired: {s27}\n" + r.tail()
+    assert "runs nothing" not in r.text, "a 'runs nothing' line fired\n" + r.tail()
     assert script_same, "p's script was deleted or changed while its edited entry stays\n" + r.tail()
     if other == "empty":
         assert r.rc == 1 and "refused before any change" in r.text, f"empty other-scope lock: must refuse (rc {r.rc})\n" + r.tail()

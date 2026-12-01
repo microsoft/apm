@@ -1,2 +1,3 @@
 # label  commit-sha  suites
-d1t 3236049daad0380a0a840247918a8e6e71811a92 hk84n2
+d3 e7baa85f345478ad8ecde4e1bf8a20944875c81c hk84n2
+d4 e7baa85f345478ad8ecde4e1bf8a20944875c81c hkzp
