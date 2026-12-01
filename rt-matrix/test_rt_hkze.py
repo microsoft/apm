@@ -454,7 +454,14 @@ def test_HKZP_prune_linked_config(tmp_path, mode):
     r = w.apm("prune")
     after = snap()
     changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
-    rec.update(rc=r.rc, changed=changed[:6], warns=r.warns()[:4], o=r.text[-1500:])
+    import hashlib
+
+    def dig(d, only_real):
+        items = sorted((k, v) for k, v in d.items() if (k == "<real>") == only_real)
+        return hashlib.sha256(repr(items).encode()).hexdigest()[:16]
+    rec.update(rc=r.rc, changed=changed[:6], warns=r.warns()[:4], o=r.text[-1500:],
+               tree_before=dig(before, False), tree_after=dig(after, False),
+               real_before=dig(before, True), real_after=dig(after, True))
     _z(rec)
     assert not r.hang and "Traceback" not in r.text, r.tail()
     if mode == "noop":
