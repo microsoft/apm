@@ -449,8 +449,9 @@ def test_an_edited_root_file_is_kept_when_the_update_migrates(
     assert (project / edited).read_text(encoding="utf-8") == "my own notes\n", text
     # The remediation owner names the kept file once, with its remedy. The cleanup
     # owner's two "Skipped removing" detail lines are pre-existing (any orphan cleanup).
-    kept = _one_line(text, f"Kept user-edited file {edited}")
-    assert "delete manually if no longer needed" in kept, text
+    # Owner wording since main e1740e9d (cleanup.py EDITED reason, kept_note).
+    kept = _one_line(text, f"Kept {edited}: edited since APM deployed it.")
+    assert "delete it if you no longer need it" in kept, text
 
 
 def test_a_failed_migrating_update_restores_apm_yml_and_the_lock(

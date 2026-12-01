@@ -149,6 +149,11 @@ def _kept_line(key: str, plugin: str, current: DependencyReference) -> str:
     )
 
 
+def _identity(dependency: Any) -> str:
+    """The canonical repository identity, or ``repo_url`` for a plain record."""
+    return getattr(dependency, "canonical_repo_url", None) or dependency.repo_url
+
+
 def _judge(
     row: Any,
     declared: DependencyReference,
@@ -177,7 +182,7 @@ def _judge(
     same_repo = (
         # The canonical identity: GitHub's casing is presentation-only, and the
         # lock row is already canonical (#5676 review); host and port stay exact.
-        current.canonical_repo_url == getattr(row, "canonical_repo_url", row.repo_url)
+        _identity(current) == _identity(row)
         and _host(current.host) == _host(row.host)
         and getattr(current, "port", None) == getattr(row, "port", None)  # another server
     )
