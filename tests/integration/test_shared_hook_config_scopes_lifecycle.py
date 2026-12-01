@@ -1594,12 +1594,13 @@ def test_an_edited_entry_in_a_shared_config_names_an_entry_level_remedy(
         config.read_text(encoding="utf-8").replace("echo pkga-marker", "echo pkga-marker --mine"),
         encoding="utf-8",
     )
+    config_before = config.read_bytes()
 
     result = world.apm("uninstall", str(packages["pkga"]), cwd=home, expect=None)
 
     text = result.stdout + result.stderr
     assert result.returncode == 0, text
-    assert _runs(config, "pkga-marker --mine"), "the edited entry was removed"
+    assert config.read_bytes() == config_before, "the shared config's bytes changed"
     assert _runs(config, "pkgb-marker"), "the other scope's entry was removed"
     flat = " ".join(text.split())  # a long line may wrap
     segments = re.split(r"(?=\[[!ix+*>]\])", flat)
