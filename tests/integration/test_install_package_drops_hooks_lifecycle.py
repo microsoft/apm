@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -505,7 +506,8 @@ def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
         assert _lock_paths(world).get(rel) == "legacy"
 
     _drop_hooks(world.project / "vendor" / "p")
-    # Stale cleanup keeps what it cannot prove APM's and the install succeeds.
+    # R132r: retiring a script the package no longer ships is housekeeping: a kept
+    # one is named once with a remedy and the install exits 0.
     result = world.apm("install")
 
     lines = [line.strip() for line in (result.stdout + result.stderr).splitlines() if line.strip()]
@@ -526,12 +528,15 @@ def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
         text = " ".join((result.stdout + result.stderr).split())
         assert rel in text, text
         # R94b: the stale-cleanup owner names it exactly once (I9). #5604 folds the
-        # logger's second line into this one: the path itself is printed once.
-        assert text.count(rel) == 1, text
-        assert f"Kept user-edited file {rel} of " in text or f"Kept {rel}: " in text, text
-        assert "Skipped removing" not in text, text
-        # R132r class 3: exactly one [!] line names it, with a remedy.
-        assert "[!]" in text[: text.index(rel)][-40:], text
-        assert "Delete or restore it, then rerun install" in text or "Delete it manually" in text
-        # R94b (as amended): the claim is retained for retry or review (I1).
-        assert _lock_paths(world).get(rel) == "antigravity"
+        # logger's second line into this one: one owner wording, the path printed once.
+        owner_line = (
+            r"\[!\] (?:\[[^\]]+\] )?Kept (?:user-edited file )?"
+            + re.escape(rel)
+            + r"(?: of [^:]+)?:"
+        )
+        assert len(re.findall(owner_line, text)) == 1, text  # R132r: one [!] line
+        assert text.count(rel) == 1 and "Skipped removing" not in text, text
+        remedy = "Delete it manually" if state == "edited-legacy" else "Delete or restore it"
+        assert remedy in text, text  # the line carries a remedy
+    # The kept script's claim is unchanged, for retry or review (I1).
+    assert _lock_paths(world).get(rel) == "antigravity"
