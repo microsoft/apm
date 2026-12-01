@@ -227,3 +227,52 @@ def test_HK84_twin_owned_by_declared_other(tmp_path, target, scope, order):
     assert kbytes and all(k_ok.values()), f"the remaining owner's script changed: {k_ok}"
     assert not kept1 and not kept2, f"false kept/refusal line: {kept1 + kept2}"
     assert n2 == 0, f"{n2} entries orphaned after the last live owner left\n" + r2.tail()
+
+
+@pytest.mark.parametrize("lock", ["none", "minimal", "header"])
+@pytest.mark.parametrize("target", ["claude", "cursor"])
+def test_HK84_N2_empty_home_lock_edited_uninstall(tmp_path, target, lock):
+    """S2/N2 (ed4b2caa): a HOME project lock that exists but records nothing deploys nothing into the shared config,
+    so `uninstall -g p` run from HOME over p's EDITED entry still refuses: rc 1, named once, bytes identical."""
+    import yaml
+
+    w = World(tmp_path, "user", targets=(target,))
+    w.hooked()
+    w.manifest()
+    r0 = w.install()
+    cfg, side = w.cfg(target), w.sidecar(target)
+    if r0.rc != 0 or _count(cfg, "pkga.py") != 1:
+        pytest.skip(f"N/A: setup for {target} (rc {r0.rc})")
+    doc = json.loads(cfg.read_text())
+
+    def walk(node):
+        if isinstance(node, dict):
+            if isinstance(node.get("command"), str) and "pkga.py" in node["command"]:
+                node["command"] += " --strict"
+                return True
+            return any(walk(v) for v in node.values())
+        return isinstance(node, list) and any(walk(v) for v in node)
+
+    assert walk(doc), "setup: no APM entry to edit"
+    cfg.write_text(json.dumps(doc, indent=2) + "\n")
+    home_lock = w.home / "apm.lock.yaml"
+    assert home_lock != w.mroot / "apm.lock.yaml", "setup: the HOME project lock is the -g lock"
+    if lock == "minimal":
+        home_lock.write_text('lockfile_version: "1"\ndependencies: []\n')
+    elif lock == "header":
+        src = yaml.safe_load((w.mroot / "apm.lock.yaml").read_text()) or {}
+        hdr = {k: v for k, v in src.items() if not isinstance(v, (list, dict))}
+        hdr["dependencies"] = []
+        home_lock.write_text(yaml.safe_dump(hdr, sort_keys=False))
+    files = [cfg, side, w.mroot / "apm.yml", w.mroot / "apm.lock.yaml", home_lock]
+    before = {str(p): read_bytes(p) for p in files}
+    r = w.uninstall()
+    after = {str(p): read_bytes(p) for p in files}
+    changed = [Path(k).name for k in before if before[k] != after[k]]
+    named = [ln.strip()[:240] for ln in r.text.splitlines() if "[!]" in ln and "Cannot remove a hook entry" in ln]
+    evidence(f"5684/N2/{target}/{lock}", P, "gate", rc=r.rc, named=named[:3], changed=changed,
+             home_lock=(read_bytes(home_lock) or b"").decode()[:300], warns=r.warns()[:4])
+    assert not r.hang and "Traceback" not in r.text, r.tail()
+    assert r.rc == 1 and "refused before any change" in r.text, f"N2: uninstall -g over an edited entry must refuse (rc {r.rc})\n" + r.tail()
+    assert len(named) == 1, f"N2: the edited entry must be named once: {named}\n" + r.tail()
+    assert not changed, f"N2: the refusal changed {changed}\n" + r.tail()
