@@ -34,6 +34,8 @@ class SharedScopeOwner:
     root_dir: str = ""
     # Marker -> the other scope's installed sources of that marker (#5641).
     sources: tuple[tuple[str, Path], ...] = ()
+    # A dependency wipe's own root-local keep (#5655); None outside a wipe.
+    root_keep: object = None
 
     def keeps(self, entry: object) -> bool:
         """Whether *entry* is the other scope's and stays when this scope retires (#5595).
@@ -44,6 +46,8 @@ class SharedScopeOwner:
         or home-anchored path). The retiring scope removes its own form; an
         inline entry both scopes render alike stays while the other owns it.
         """
+        if self.root_keep is not None and self.root_keep(entry):
+            return True
         marker = entry.get("_apm_source") if isinstance(entry, dict) else None
         if marker not in self.markers:
             return False
@@ -614,6 +618,7 @@ def _root_deployed_scripts(project_root: Path, *, user_scope: bool) -> frozenset
 
 def _warn_unreadable_root(project_root: Path) -> None:
     """Name the root hook file a dependency wipe could not read, once (R138, class 3)."""
+    from apm_cli.core.remediation import PROJECT_HOOK_FILE_UNREADABLE
     from apm_cli.integration.hook_integrator import HookIntegrator
     from apm_cli.utils.console import _rich_warning
     from apm_cli.utils.diagnostics import printable_ascii_text
@@ -634,7 +639,7 @@ def _warn_unreadable_root(project_root: Path) -> None:
         _rich_warning(
             printable_ascii_text(
                 f"Could not read the project hook file {path}, so its merged entries were "
-                "removed with the dependency's. Fix it, then run `apm install`."
+                f"removed with the dependency's. {PROJECT_HOOK_FILE_UNREADABLE.sentence()}"
             ),
             symbol="warning",
         )
@@ -690,3 +695,16 @@ def root_local_keep(project_root: Path, *, user_scope: bool = False):
         return all(ships(command, scripts_only=scripts_only) for command in commands)
 
     return keep
+
+
+def wipe_owner(target, json_path: Path, project_root: Path, targets) -> SharedScopeOwner:
+    """The owner a dependency wipe of *json_path* keeps entries by (#5595, #5655).
+
+    The other scope's entries (:func:`other_scope_owner`) and the project's own
+    root-local entries (:func:`root_local_keep`) both stay.
+    """
+    from apm_cli.integration.hook_ownership import target_user_scope
+
+    owner = other_scope_owner(target, json_path, user_scope=target_user_scope(target))
+    keep = root_local_keep(project_root, user_scope=any(map(target_user_scope, targets)))
+    return replace(owner, root_keep=keep)

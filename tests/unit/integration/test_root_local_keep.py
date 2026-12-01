@@ -87,4 +87,4 @@ def test_an_unreadable_root_wipes_and_is_named_once(
     captured = capsys.readouterr()
     output = " ".join((captured.out + captured.err).split())
     assert output.count("Could not read the project hook file") == 1, output
-    assert "own.json" in output and "then run `apm install`" in output, output
+    assert "own.json" in output and "then run 'apm install'" in output, output
