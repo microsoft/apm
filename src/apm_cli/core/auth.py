@@ -741,7 +741,6 @@ class AuthResolver:
         base_env: dict[str, str] | None = None,
         remote_url: str | None = None,
         attempts: AuthAttemptLog | None = None,
-        credential: CredentialHandle | None = None,
     ) -> T:
         """Execute *operation* with automatic auth/unauth fallback.
 
@@ -786,9 +785,6 @@ class AuthResolver:
         attempts:
             Optional :class:`AuthAttemptLog` the Azure DevOps chain records
             into, so callers can render what was tried.
-        credential:
-            Optional caller-shared :class:`CredentialHandle`; otherwise the
-            scope's shared handle. Resolved at most once, only when needed.
 
         Azure DevOps walks ``ADO_APM_PAT -> az bearer -> path-scoped git
         credential fill`` (Server skips az); each step runs only after the
@@ -846,9 +842,8 @@ class AuthResolver:
             if lazy_public_github or github_auth_first_opted_out or host_info.kind == "gitlab"
             else None
         )
-        handle = credential or self._handle(
-            host, org, port=port, host_type=host_type, path=resolve_path
-        )
+        # The scope's shared handle: resolved at most once, only when needed (#5672).
+        handle = self._handle(host, org, port=port, host_type=host_type, path=resolve_path)
         if not lazy_public_github and not attempt_unauthenticated:
             # Only an attempt that carries a credential first resolves one up
             # front; an anonymous-first attempt resolves nothing until the same
