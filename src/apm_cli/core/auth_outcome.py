@@ -411,6 +411,19 @@ def _signin_page_outcome(
     return None
 
 
+_GITHUB_THROTTLE_KINDS = frozenset({"github", "ghe_cloud", "ghes"})
+
+
+def _github_throttle(response: Any) -> bool:
+    """Whether a GitHub 403 *response* is a rate limit, per the throttle owner."""
+    from apm_cli.deps.github_rate_limit import github_throttle_error
+
+    try:
+        return github_throttle_error(response, "", read_body=True) is not None
+    except Exception:
+        return False
+
+
 def _classify_response(
     response: Any,
     *,
@@ -442,6 +455,10 @@ def _classify_response(
             response, status, host_kind=host_kind, credential_presented=credential_presented
         )
         return page or AuthOutcome(AuthOutcomeKind.OK, "", status)
+    if status == 403 and host_kind in _GITHUB_THROTTLE_KINDS and _github_throttle(response):
+        # A GitHub limit (header or documented body signal) is never an auth
+        # challenge: it must not unlock a credential (#5552, #3185).
+        return AuthOutcome(AuthOutcomeKind.THROTTLED, "HTTP 403 rate limit", status)
     if status in (401, 403):
         return AuthOutcome(
             _failure(credential_presented),
