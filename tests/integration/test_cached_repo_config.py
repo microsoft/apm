@@ -1024,3 +1024,54 @@ def test_a_promisor_for_a_foreign_url_still_discards_the_bare_with_one_console_l
     assert emitted[0].startswith("Discarding cached git repository ")
     assert "fetching it again" in emitted[0]
     assert _raw_cache_log_lines(caplog) == []
+
+
+_OWN_URL = "https://github.com/o/r"
+
+
+def _bare_with_promisor(tmp_path: Path, promisor_url: str) -> Path:
+    """A cache bare for ``_OWN_URL`` whose config names *promisor_url* a promisor remote."""
+    bare = tmp_path / "bare"
+    _git("init", "-q", "--bare", "--template=", str(bare))
+    _git("--git-dir", str(bare), "config", "remote.origin.url", _OWN_URL)
+    with (bare / "config").open("a", encoding="utf-8") as config:
+        config.write(
+            f'[remote "{promisor_url}"]\n\tpromisor = true\n\tpartialclonefilter = blob:none\n'
+        )
+    return bare
+
+
+def test_a_promisor_url_byte_exact_to_the_origin_url_is_kept(tmp_path: Path) -> None:
+    from apm_cli.cache.cached_repo import cached_repo_is_trusted
+
+    bare = _bare_with_promisor(tmp_path, _OWN_URL)
+    emitted_from = len(EMITTED)
+
+    assert cached_repo_is_trusted(bare, bare=True, origin_ok=lambda url: url == _OWN_URL)
+    assert EMITTED[emitted_from:] == []
+
+
+@pytest.mark.parametrize(
+    "promisor_url",
+    [
+        pytest.param("https://GitHub.com/o/r", id="different-case"),
+        pytest.param(_OWN_URL + ".git", id="trailing-dot-git"),
+        pytest.param("https://x-access-token:s3cret-token@github.com/o/r", id="credential-bearing"),
+    ],
+)
+def test_a_promisor_url_only_resembling_the_origin_url_is_refused_with_one_console_line(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], promisor_url: str
+) -> None:
+    """The own-URL match is byte-exact: no case folding, no .git or credential stripping."""
+    from apm_cli.cache.cached_repo import cached_repo_is_trusted
+
+    bare = _bare_with_promisor(tmp_path, promisor_url)
+    emitted_from = len(EMITTED)
+
+    assert not cached_repo_is_trusted(bare, bare=True, origin_ok=lambda url: url == _OWN_URL)
+
+    emitted = EMITTED[emitted_from:]
+    assert len(emitted) == 1, emitted
+    assert emitted[0].startswith("Discarding cached git repository ")
+    printed = capfd.readouterr()
+    assert "s3cret-token" not in "".join(emitted) + printed.out + printed.err
