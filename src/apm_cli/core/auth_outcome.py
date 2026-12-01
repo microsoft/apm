@@ -594,6 +594,26 @@ def classify_auth_outcome(
     )
 
 
+def hides_forbidden_body(error: object) -> bool:
+    """Whether *error* is a git failure reporting HTTP 403 whose body git never showed.
+
+    Git prints only "returned error: 403", so a body-only GitHub throttle is
+    indistinguishable from a challenge here (#5643): the caller must type it
+    with :func:`apm_cli.deps.github_rate_limit.probe_listing` before any
+    credential. An HTTP response's body was already read by
+    :func:`classify_auth_outcome`, so it never needs the probe.
+    """
+    error = _normalize_error(error)
+    if error is None or _is_throttle_error(error) or _transport_kind(error) is not None:
+        return False
+    text, statuses, responses = _flatten_error(error)
+    if responses:
+        return False
+    if any(phrase in text.lower() for phrase in _THROTTLE_PHRASES):
+        return False
+    return 403 in statuses or _FORBIDDEN_STATUS_RE.search(_URL_RE.sub(" ", text)) is not None
+
+
 def is_repository_not_found(error: object) -> bool:
     """Return whether *error* reports a missing (or invisible) repository.
 

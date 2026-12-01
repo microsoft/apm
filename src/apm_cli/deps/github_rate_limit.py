@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 
 
 @dataclass(frozen=True)
@@ -100,6 +101,82 @@ def github_throttle_error(
         message=body if isinstance(body, str) else None,
     )
     return GitHubThrottleError(throttle, host) if throttle is not None else None
+
+
+class ListingProbe(StrEnum):
+    """What one anonymous ``info/refs`` request says about a git-hidden 403 (#5643)."""
+
+    THROTTLED = "throttled"  # a header or documented body throttle signal
+    OPEN = "open"  # anonymous access works now: the 403 was transient
+    CHALLENGE = "challenge"  # 401 or WWW-Authenticate: the repository needs auth
+    UNKNOWN = "unknown"  # anything else, including a network error or timeout
+
+
+_PROBE_MEMO = "github-listing-probes"
+_PROBE_TIMEOUT = (5, 10)
+
+
+def probe_listing(host: str, port: int | None, repo_path: str) -> ListingProbe:
+    """Type an anonymous git 403 whose body git never shows (#5643, D1).
+
+    Git reports only "returned error: 403", so a body-only GitHub throttle
+    would read as an auth challenge and unlock a credential. One anonymous
+    ``info/refs`` GET for the dependency's logical origin reads the answer
+    instead: no credential header, no ``.netrc``, no redirect hop. Proxy and CA
+    come from the standard environment; an ``insteadOf`` rewrite to a mirror
+    means the canonical host is asked, which can only withhold a credential.
+    Only CHALLENGE may unlock one. THROTTLED and OPEN are memoised per command.
+    """
+    from apm_cli.core.host_providers import bare_host
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    parts = [part for part in repo_path.strip("/").split("/") if part]
+    if len(parts) < 2:
+        return ListingProbe.UNKNOWN
+    owner, repo = parts[0], parts[1].removesuffix(".git")
+    authority = bare_host(host) + (f":{port}" if port else "")
+    key = (authority, owner.lower(), repo.lower())
+    memo = invocation_memo(_PROBE_MEMO)
+    if memo is not None and key in memo:
+        return memo[key]
+    probe = _probe(f"https://{authority}/{owner}/{repo}.git/info/refs?service=git-upload-pack")
+    if memo is not None and probe in (ListingProbe.THROTTLED, ListingProbe.OPEN):
+        memo[key] = probe
+    return probe
+
+
+def _probe(url: str) -> ListingProbe:
+    from apm_cli.utils.http_credentials import CredentialScopedSession, origin_bounded_request
+
+    try:
+        with (
+            CredentialScopedSession(ambient_credentials=False) as session,
+            origin_bounded_request(
+                session,
+                "GET",
+                url,
+                base_url=url,
+                max_hops=0,
+                ambient_credentials=False,
+                timeout=_PROBE_TIMEOUT,
+                stream=True,
+            ) as response,
+        ):
+            if github_throttle_error(response, "", read_body=True) is not None:
+                return ListingProbe.THROTTLED
+            status = response.status_code
+            if 200 <= status < 300:
+                return ListingProbe.OPEN
+            if status == 401 or response.headers.get("WWW-Authenticate") is not None:
+                return ListingProbe.CHALLENGE
+            return ListingProbe.UNKNOWN
+    except Exception:  # a probe failure is never evidence for a credential
+        return ListingProbe.UNKNOWN
+
+
+def listing_throttle_error(probe: ListingProbe, host: str) -> GitHubThrottleError:
+    """The typed throttle a non-CHALLENGE listing probe stands for (no credential)."""
+    return GitHubThrottleError(GitHubThrottle(403, f"listing-probe-{probe.value}"), host)
 
 
 class CommitResolutionThrottledError(RuntimeError):
