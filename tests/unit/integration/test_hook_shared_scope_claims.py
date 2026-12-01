@@ -14,7 +14,6 @@ from pathlib import Path
 import pytest
 
 from apm_cli.core.invocation_memo import invocation_scope
-from apm_cli.deps.lockfile import LockFile
 from apm_cli.integration import hook_shared_scope
 from apm_cli.utils.console import EMITTED
 
@@ -74,14 +73,16 @@ def test_many_packages_read_the_other_lock_once(
 
 
 def _counting_reads(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Count lockfile opens at the reader's I/O boundary (the non-blocking opener)."""
+    from apm_cli.utils.path_security import open_regular_file
+
     reads: list[Path] = []
-    real_read = LockFile.read.__func__
 
-    def counting(cls, path, *args, **kwargs):
+    def spy(path, *args, **kwargs):
         reads.append(Path(path))
-        return real_read(cls, path, *args, **kwargs)
+        return open_regular_file(path, *args, **kwargs)
 
-    monkeypatch.setattr(LockFile, "read", classmethod(counting))
+    monkeypatch.setattr("apm_cli.deps.lockfile_regular.open_regular_file", spy)
     return reads
 
 
