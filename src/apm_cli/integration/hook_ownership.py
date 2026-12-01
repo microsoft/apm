@@ -492,10 +492,10 @@ def read_merge_sidecar(path: Path) -> dict:
         with open_regular_file(path, follow_links=True) as handle:
             data = json.loads(handle.read().decode("utf-8"))
     except (ValueError, OSError) as exc:
-        _log.warning("Failed to read sidecar %s: %s; treating as empty.", path, exc)
+        _log.debug("Failed to read sidecar %s: %s; treating as empty.", path, exc)
         return {}
     if not isinstance(data, dict):
-        _log.warning("Sidecar file %s contains non-dict JSON; treating as empty.", path)
+        _log.debug("Sidecar file %s contains non-dict JSON; treating as empty.", path)
         return {}
     return data
 
@@ -1646,13 +1646,14 @@ def _unrecorded_lines(
         return []
     user_scope = target_user_scope(target)
     view = _owned_view(json_path, root, config, sidecar, user_scope)
+    kept = []
     if by_script:
         parent = hook_scripts_parent(config.target_key, target.root_dir)
         kept = kept_unproven_entries(
             view, {}, markers, _script_prefixes(config.target_key, parent, name)
         )
-    else:
-        kept = [
+    if not kept and (unreadable or (file_evidence and _apm_wrote_unrecorded(json_path))):
+        kept = [  # R133 file-level evidence holds even when no entry runs the script
             (event, entry)
             for event, entries in view.items()
             if isinstance(entries, list)
