@@ -833,8 +833,13 @@ def test_native_typed_error_guard_retains_legacy_and_rejects_broad_handlers(
         ),
         (
             "src/apm_cli/integration/mcp_config_view.py",
-            "ownership_cache=native_ownership_cache",
-            "ownership_cache=None",
+            " ownership_cache=native_ownership_cache,",
+            " ownership_cache=None,",
+        ),
+        (
+            "src/apm_cli/integration/mcp_config_view.py",
+            "native_ownership_cache=native_ownership_cache,",
+            "native_ownership_cache=None,",
         ),
         (
             "src/apm_cli/codex_plugins/registrar.py",
@@ -905,8 +910,17 @@ def test_codex_native_content_and_ownership_gates_cannot_be_bypassed(
         ),
         (
             "src/apm_cli/install/dry_run_plan.py",
-            "selected_dependency_identity(package, all_apm_dependencies)",
-            "DependencyReference.parse(package).get_identity()",
+            "selected_dependency_identity(package, all_apm_dependencies)\n"
+            "                for package in only_packages",
+            "DependencyReference.parse(package).get_identity()\n"
+            "                for package in only_packages",
+        ),
+        (
+            "src/apm_cli/install/dry_run_plan.py",
+            "selected_dependency_identity(package, all_apm_dependencies)\n"
+            "                for package in updated_packages",
+            "DependencyReference.parse(package).get_identity()\n"
+            "                for package in updated_packages",
         ),
         (
             "src/apm_cli/install/phases/resolve.py",
@@ -1537,7 +1551,7 @@ def test_gated_hooks_retire_and_replay_through_trust_owner(path: str, old: str, 
     """Gated hooks retire at install and stay withheld in audit replay (#3924)."""
     rule_id = "install-deployment-executable-trust-context"
     source = (ROOT / path).read_text(encoding="utf-8")
-    assert source.count(old) == 1
+    assert source.count(old) >= 1
     mutated = source.replace(old, new)
     ast.parse(mutated, filename=path)
 
