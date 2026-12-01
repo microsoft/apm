@@ -1,0 +1,49 @@
+name: QL R198 B3
+# Probe only (never merged): #5704's budget cells at its head, with src/ from each side.
+on:
+  push:
+    branches: ['ql-fb/r198-b3']
+permissions:
+  contents: read
+jobs:
+  cells:
+    name: R198 cells ${{ matrix.side }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: pr5705-a50ef396
+            sha: a50ef396dd6c777b09266629993592237260888a
+          - side: v0.39.2
+            sha: 7c7f799310c4333c4584c18a09e2c974c465d9a4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Overlay src
+        run: |
+          git log -1 --format='HARNESS %H'
+          git fetch --no-tags origin "${{ matrix.sha }}"
+          git checkout "${{ matrix.sha }}" -- src
+          echo "SRC-FROM ${{ matrix.sha }}"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - run: uv sync --frozen --extra dev
+      - name: Budget cells
+        env:
+          APM_E2E_TESTS: "1"
+        run: |
+          set +e
+          uv run --frozen --no-sync --extra dev python -m pytest -p no:cacheprovider -q -rfE -n 0 \
+            tests/integration/test_perf_count_budgets.py -k skill_journey 2>&1 | tail -40
+          echo "RESULT side=${{ matrix.side }} rc=${PIPESTATUS[0]}"
+          APM_PERF_COUNT_BUDGETS_MEASURE=1 uv run --frozen --no-sync --extra dev python -m pytest -p no:cacheprovider -q -n 0 \
+            tests/integration/test_perf_count_budgets.py -k skill_journey 2>&1 | grep -o 'MEASURED {.*}' | sed "s/^/side=${{ matrix.side }} /"
+          uv run --frozen --no-sync --extra dev python .github/ql/linked_g50.py 2>&1 | sed "s/^/side=${{ matrix.side }} /" | grep -E "VARIANT|STDERR|Error"
