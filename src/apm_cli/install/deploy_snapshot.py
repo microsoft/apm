@@ -127,6 +127,7 @@ class DeployJournal:
         # Names this journal in the config file records' first-touch digests (#5051).
         self.token = secrets.token_hex(16)
         self._units: list[_Unit] = []
+        self._links: list[_Unit] = []  # the symlink units, kept as recorded (O(1) per path)
         self._recorded: dict[Path, int] = {}
         self._lock = threading.Lock()
 
@@ -161,7 +162,7 @@ class DeployJournal:
 
     def _relative(self, path: Path) -> tuple[str, str]:
         """``(base, path)``: under APM home or the deploy root, else via a journaled link (#5578)."""
-        return _links.journal_relative(path, *self._bases(), self._units)
+        return _links.journal_relative(path, *self._bases(), self._links)
 
     def _bases(self) -> tuple[Path, Path]:
         return (
@@ -180,7 +181,7 @@ class DeployJournal:
             "path": rel,
             "kind": unit.kind,
             "copy": unit.copy.name if unit.copy is not None else None,
-            **_links.link_fields(self._units, unit, base, *self._bases()),
+            **_links.link_fields(self._links, unit, base, *self._bases()),
             # Only directories strictly inside the base; never the base itself.
             "ancestors": [
                 a for b, a in map(self._relative, unit.absent_ancestors) if b == base and a != "."
@@ -241,6 +242,8 @@ class DeployJournal:
             self._persist(unit, expected, size)
             self._recorded[path] = len(self._units)
             self._units.append(_links.resolved_unit(unit, self.root))
+            if unit.kind == "symlink":
+                self._links.append(self._units[-1])
 
     def _unit_of(self, path: Path) -> tuple[int, str] | None:
         """``(unit index, path below the unit)`` of the unit that journals *path*."""
