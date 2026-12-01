@@ -1248,7 +1248,7 @@ def _entry_commands(value: object):
             yield from _entry_commands(item)
 
 
-def _script_paths(command: str, project_root: Path) -> list[str] | None:
+def _script_paths(command: str, project_root: Path, base: Path | None = None) -> list[str] | None:
     """The resolved path of the script *command* executes; ``None`` when undecidable.
 
     Only the executed position counts (R135 anchoring): the command itself, or
@@ -1296,7 +1296,8 @@ def _script_paths(command: str, project_root: Path) -> list[str] | None:
         executed = home + executed[1:]
     if "$" in executed:
         return None  # a variable this owner cannot resolve: never decide by guess
-    path = Path(executed) if os.path.isabs(executed) else Path(project_root) / executed
+    # A relative script runs from *base*: Antigravity's hooks.json folder (#5551).
+    path = Path(executed) if os.path.isabs(executed) else Path(base or project_root) / executed
     return [os.path.realpath(path)]
 
 
@@ -1422,7 +1423,7 @@ def unreadable_root(integrator, package_info, project_root: Path) -> bool:
     return warn_unreadable_root_hooks(Path(package_info.install_path))
 
 
-def root_local_keep(project_root: Path, *, user_scope: bool = False):
+def root_local_keep(project_root: Path, *, user_scope: bool = False, base: Path | None = None):
     """The predicate a dependency wipe keeps the project's own root-local entries by (#5655).
 
     A marker alone never keeps an entry: a local-path dependency's
@@ -1430,6 +1431,7 @@ def root_local_keep(project_root: Path, *, user_scope: bool = False):
     when EVERY command it runs is the root's own (R138): an inline command the
     root's hook files ship verbatim, or a script whose resolved path is a file
     the root's lock rows (``local_deployed_files``) claim, never a file name.
+    A relative script resolves from *base* (the config's folder for Antigravity).
     An unreadable root falls back to the wipe and is named once; the next
     install restores its entries (no entry outlives a deleted script). A
     root-local entry under a marker the root no longer spells (its manifest
@@ -1452,7 +1454,7 @@ def root_local_keep(project_root: Path, *, user_scope: bool = False):
     deployed = _root_deployed_scripts(project_root, user_scope=evidence_user)
 
     def ships(command: str, *, scripts_only: bool = False) -> bool:
-        paths = _script_paths(command, Path(project_root))
+        paths = _script_paths(command, Path(project_root), base)
         if paths is None:
             return False
         if not paths:
@@ -1483,8 +1485,17 @@ def wipe_owner(target, json_path: Path, project_root: Path, targets) -> SharedSc
     from apm_cli.integration.hook_ownership import target_user_scope
 
     owner = other_scope_owner(target, json_path, user_scope=target_user_scope(target))
-    keep = root_local_keep(project_root, user_scope=any(map(target_user_scope, targets)))
+    keep = root_local_keep(
+        project_root,
+        user_scope=any(map(target_user_scope, targets)),
+        base=_command_base(target, json_path),
+    )
     return replace(owner, root_keep=keep)
+
+
+def _command_base(target, json_path: Path) -> Path | None:
+    """Where *target* resolves a relative hook script: Antigravity's config folder (#5551)."""
+    return json_path.parent if getattr(target, "name", "") == "antigravity" else None
 
 
 def merge_owner(integrator, package_info, target, json_path: Path, project_root: Path, user_scope):
@@ -1503,7 +1514,10 @@ def merge_owner(integrator, package_info, target, json_path: Path, project_root:
     if target is None or marker not in root_local_markers(Path(project_root)):
         return owner
     if not integrator._is_root_local_package(package_info, project_root):
-        return replace(owner, root_keep=root_local_keep(project_root, user_scope=user_scope))
+        base = _command_base(target, json_path)
+        return replace(
+            owner, root_keep=root_local_keep(project_root, user_scope=user_scope, base=base)
+        )
     keep = _colliding_dependency_keep(
         Path(project_root), Path(package_info.install_path), marker, name, target, user_scope
     )
