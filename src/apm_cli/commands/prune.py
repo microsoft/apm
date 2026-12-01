@@ -92,9 +92,13 @@ def _rewrites_no_hook_config(project_root: Path, decision) -> bool:
     """
     if decision is None or decision.removed_keys or decision.stale_keys:
         return False
+    from ..deps.file_provenance import LOCAL_BUNDLE_OWNER
+
     try:
         lockfile = LockFile.read(get_lockfile_path(project_root))
-        return lockfile is None or not DeploymentLedgerCodec.local_bundle_paths(lockfile)
+        records = lockfile.deployment_ledger.records.values() if lockfile is not None else ()
+        # The read lock's own rows; never a second ledger derivation (prune reads it once).
+        return not any(record.active_owner == LOCAL_BUNDLE_OWNER for record in records)
     except Exception:
         return False
 

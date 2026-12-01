@@ -258,8 +258,10 @@ refused the same way when it is a link.
 Uninstall also refuses, the same way and before any change, when a hook entry or
 hook script of the package it removes is one APM cannot prove it wrote: you
 edited it, or its `apm-hooks.json` record is missing. It names each one; restore
-or delete it, then run `apm uninstall <package>` again. A hook entry or script
-you already deleted is no reason to stop. At user
+or delete it, then run `apm uninstall <package>` again. Earlier releases removed
+the package and left such an edited hook file behind. A hook entry or script
+you already deleted is no reason to stop, and neither is your own exact copy of
+the package's hook entry: uninstall removes APM's copy and keeps yours. At user
 scope (`-g`), a linked configuration is updated in place and the link is kept.
 
 If safe LSP cleanup fails after package removal, uninstall exits nonzero,
