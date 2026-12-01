@@ -230,14 +230,19 @@ def _note_stale_marketplace_roots(ctx: InstallContext) -> None:
     keeps the lock and prints one ``[!]`` line per stale root, exit unchanged.
     ``--frozen`` replay never consults a catalog, so it never notes one.
     """
+    from apm_cli.install.service import InstallService
+
     lockfile = ctx.existing_lockfile
-    if ctx.update_refs or ctx.frozen or ctx.diagnostics is None or lockfile is None:
+    if ctx.update_refs or ctx.diagnostics is None or lockfile is None:
+        return
+    if InstallService.frozen_disposition(ctx).replay:
         return
     if not any(
         row.marketplace_plugin_name and row.discovered_via and not row.virtual_path
         for row in lockfile.dependencies.values()
     ):
         return  # no locked marketplace root: no catalog read
+    from apm_cli.core.remediation import MARKETPLACE_SUBDIR_MIGRATION
     from apm_cli.marketplace.subdir_migration import plan_subdir_migrations
 
     for migration in plan_subdir_migrations(
@@ -246,7 +251,7 @@ def _note_stale_marketplace_roots(ctx: InstallContext) -> None:
         ctx.diagnostics.warn(
             f"{migration.old_key} is a stale repository root for "
             f"{migration.plugin}@{migration.marketplace}: the catalog now names "
-            f"{migration.new_key}; run apm update to migrate"
+            f"{migration.new_key}; {MARKETPLACE_SUBDIR_MIGRATION.clause()}"
         )
 
 

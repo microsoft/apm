@@ -1754,6 +1754,11 @@ LOCAL_BUNDLE_UNINSTALL_BY_NAME = _entry(
 NATIVE_PLUGIN_UPDATE_HELD = _entry(
     "native-plugin-update-held", "apm install", "update it", before="drop --target"
 )
+MARKETPLACE_SUBDIR_MIGRATION = _entry(
+    "marketplace-subdir-migration",
+    "apm update",
+    "migrate it to the catalog's subdirectory",
+)
 # -- end W4 phases-targets --
 # -- end install/policy (W4) ---------------------------------------------------
 

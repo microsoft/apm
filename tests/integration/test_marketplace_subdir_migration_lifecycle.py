@@ -61,7 +61,7 @@ pytestmark = [
 
 _ROOT_KEY = f"{HOST}/{_IN_MARKET}"
 _STALE = f"{_ROOT_KEY} is a stale repository root for tool@mk"
-_REMEDY = "run apm update to migrate"
+_REMEDY = "run 'apm update' to migrate it to the catalog's subdirectory"
 
 
 def _state(project: Path) -> tuple:

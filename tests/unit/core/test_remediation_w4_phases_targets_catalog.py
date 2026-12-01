@@ -78,6 +78,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "materialized-manifest-invalid": "needs an acquired package whose apm.yml turns invalid "
     "after resolution",
     "hook-reconcile-incomplete": _FAULT,
+    "marketplace-subdir-migration": "executed end to end by "
+    "tests/integration/test_marketplace_subdir_migration_lifecycle.py (#5669)",
     "hooks-skipped-unapproved": "install reports skipped hooks through exec_gate.log_hooks_skip; "
     "target_warnings.log_hooks_skip has no install caller",
     "local-bundle-update": "full sentence, both scopes, asserted by test_remediation_gate9_call_sites (#4318)",
