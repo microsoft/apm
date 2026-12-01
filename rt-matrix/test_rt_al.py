@@ -232,3 +232,10 @@ def test_AL_E4_shared_leaf_uninstall_both(tmp_path, same_content):
     assert not dangling or len(named) == len(after), f"entries running a deleted script: {dangling}; named: {named}"
     assert not kept_unnamed or named, f"unnamed dangling entries: {kept_unnamed}"
     assert len(named) <= max(1, len(after)), f"named more than once: {named}"
+    if after:
+        assert any(w in " ".join(named) for w in ("Remove", "Run ", "delete", "remove")), f"leftover named without a remedy: {named}"
+    lock_p = project / "apm.lock.yaml"
+    rows = (yaml.safe_load(lock_p.read_text()) or {}).get("dependencies", []) if lock_p.exists() else []
+    on_disk = sorted(str(p.relative_to(project)) for p in (project / "apm_modules").rglob("apm.yml")) if (project / "apm_modules").exists() else []
+    print("EVIDENCE " + json.dumps({"cell": "AL-E4-lock", "lock_rows": [r.get("repo_url") for r in rows], "modules": on_disk}))
+    assert not rows and not on_disk, f"lock/disk mismatch after uninstall-both: rows={[r.get('repo_url') for r in rows]} modules={on_disk}"
