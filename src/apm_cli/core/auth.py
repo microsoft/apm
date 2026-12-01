@@ -56,7 +56,12 @@ from apm_cli.core.auth_outcome import (  # noqa: F401 -- SecretRedactionFilter r
     sanitize_diagnostic_detail,
 )
 from apm_cli.core.catalog_credentials import CatalogCredential, resolve_catalog_credential
-from apm_cli.core.credential_handle import CredentialHandle, origin_key, shared_handle
+from apm_cli.core.credential_handle import (
+    CredentialHandle,
+    detect_token_type,
+    origin_key,
+    shared_handle,
+)
 from apm_cli.core.host_providers import (
     HOST_PROVIDERS,
     bare_host,
@@ -442,38 +447,7 @@ class AuthResolver:
             credential_purpose=provider.credential_purpose,
         )
 
-    # -- token type detection -----------------------------------------------
-
-    @staticmethod
-    def detect_token_type(token: str) -> str:
-        """Classify a token string by its prefix.
-
-        Note: EMU (Enterprise Managed Users) tokens use standard PAT
-        prefixes (``ghp_`` or ``github_pat_``).  There is no prefix that
-        identifies a token as EMU-scoped -- that's a property of the
-        account, not the token format.
-
-        Prefix reference (docs.github.com):
-        - ``github_pat_`` -> fine-grained PAT
-        - ``ghp_``        -> classic PAT
-        - ``ghu_``        -> OAuth user-to-server (e.g. ``gh auth login``)
-        - ``gho_``        -> OAuth app token
-        - ``ghs_``        -> GitHub App installation (server-to-server)
-        - ``ghr_``        -> GitHub App refresh token
-        """
-        if token.startswith("github_pat_"):
-            return "fine-grained"
-        if token.startswith("ghp_"):
-            return "classic"
-        if token.startswith("ghu_"):
-            return "oauth"
-        if token.startswith("gho_"):
-            return "oauth"
-        if token.startswith("ghs_"):
-            return "github-app"
-        if token.startswith("ghr_"):
-            return "github-app"
-        return "unknown"
+    detect_token_type = staticmethod(detect_token_type)
 
     @staticmethod
     def gitlab_rest_headers(
@@ -628,23 +602,16 @@ class AuthResolver:
         return self.credential_for_dep(dep_ref).context()
 
     def credential_for_dep(self, dep_ref: DependencyReference) -> CredentialHandle:
-        """The dependency's shared credential handle; nothing resolves until ``context()``.
+        """The dependency's shared handle (port-aware); nothing resolves until ``context()``.
 
-        Threads ``dep_ref.port`` through so the resolver (and any downstream
-        git credential helper) can discriminate same-host multi-port setups.
+        #2545: an opted-out github.com dependency keeps the path-scoped lookup
+        the anonymous-first retry uses.
         """
         host = dep_ref.host or default_host()
         org = dependency_repository_owner(dep_ref)
-        # Issue #2545: an opted-out github.com dependency resolves credentials
-        # directly instead of after an anonymous probe; keep the same
-        # path-scoped lookup the anonymous-first retry uses.
-        path = (
-            dep_ref.repo_url
-            if self.classify_host(host, port=dep_ref.port, host_type=dep_ref.host_type).kind
-            == "github"
-            and self._github_auth_first_enabled()
-            else None
-        )
+        kind = self.classify_host(host, port=dep_ref.port, host_type=dep_ref.host_type).kind
+        auth_first = kind == "github" and self._github_auth_first_enabled()
+        path = dep_ref.repo_url if auth_first else None
         return self._handle(
             host, org, dep_ref.repo_url, port=dep_ref.port, host_type=dep_ref.host_type, path=path
         )
