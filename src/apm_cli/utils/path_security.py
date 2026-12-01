@@ -167,17 +167,20 @@ def _hop_identities(text: str, pointed: str | None) -> tuple:
     """Each further link of *text*'s chain, as (dev, ino, ctime_ns, readlink) (R-198u).
 
     A verdict keyed on these is about this exact chain: an intermediate hop
-    swapped and restored while it is judged no longer matches. One ``lstat``
-    per hop after the first; a one-hop link (the usual dotfiles case) costs one.
+    swapped and restored while it is judged no longer matches. One ``readlink``
+    ends the chain (no stat); one ``lstat`` per further hop.
     """
     hops: list[tuple] = []
     current = text
     while pointed is not None and len(hops) < 40:
         current = os.path.join(os.path.dirname(current), pointed)
+        try:
+            pointed = os.readlink(current)
+        except OSError as exc:
+            if exc.errno == errno.EINVAL:
+                break  # not a link: the chain ends here, no stat spent
+            raise
         info = os.lstat(current)
-        if not S_ISLNK(info.st_mode):
-            break
-        pointed = os.readlink(current)
         hops.append((info.st_dev, info.st_ino, info.st_ctime_ns, pointed))
     return tuple(hops)
 
