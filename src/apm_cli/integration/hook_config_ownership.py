@@ -69,5 +69,5 @@ def read_hook_sidecar(sidecar_path: Path) -> dict[str, Any]:
 
     try:
         return apm_record(read_hook_object, sidecar_path)  # a corrupt record is kept (#5596)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, TypeError) as exc:
         raise OSError(errno.EINVAL, f"unreadable hook sidecar: {exc}", str(sidecar_path)) from exc

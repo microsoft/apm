@@ -94,7 +94,7 @@ def _kept_hook_files(hook_stats: dict, project_root: Path, hook_errors: int) -> 
         try:
             if sidecar.exists():
                 read_hook_sidecar(sidecar)
-        except (OSError, ValueError):
+        except (OSError, ValueError, TypeError):
             return sidecar.resolve().as_posix()
         return config.resolve().as_posix()
 

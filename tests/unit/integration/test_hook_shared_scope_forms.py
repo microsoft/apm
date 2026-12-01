@@ -25,6 +25,18 @@ from apm_cli.integration.hook_shared_scope import (
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-ownership.preserve_unowned")]
 
 
+@pytest.fixture(autouse=True)
+def _deployed_scripts(tmp_path_factory, monkeypatch):
+    """A HOME whose shared .claude/hooks/ holds the scripts APM deployed for pkga."""
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    scripts = home / ".claude" / "hooks" / "pkga" / "scripts"
+    scripts.mkdir(parents=True)
+    for name in ("a.py", "a.ps1"):
+        (scripts / name).write_text("", encoding="utf-8")
+
+
 def _entry(command: str, marker: str = "pkga") -> dict:
     return {
         "matcher": "Bash",
@@ -60,7 +72,13 @@ def test_an_inline_command_is_scope_neutral() -> None:
 
 @pytest.mark.parametrize(
     "command",
-    ['echo "$CLAUDE_PROJECT_DIR"', "echo ${CLAUDE_PROJECT_DIR}", "cat .claude/settings.json"],
+    [
+        'echo "$CLAUDE_PROJECT_DIR"',
+        "echo ${CLAUDE_PROJECT_DIR}",
+        "cat .claude/settings.json",
+        "echo .claude/hooks/cache",
+        'ls "$CLAUDE_PROJECT_DIR/.claude/hooks/pkga/scripts"',
+    ],
 )
 def test_command_text_without_a_script_reference_never_decides_a_scope(command: str) -> None:
     """#5650: only APM's rewritten <root>/hooks/ reference tells two renderings apart."""
