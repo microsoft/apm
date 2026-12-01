@@ -97,7 +97,9 @@ def reconcile_dropped_targets(
                     f"Hook config {json_path} is unreadable or malformed; left "
                     f"unmodified. {HOOK_CONFIG_UNREADABLE.sentence()}"
                 )
-            _hi._log.warning(
+            # Diagnostics only: the line above (or the install error) is the one the
+            # user sees; a WARNING could reach stderr again via logging's lastResort (I9).
+            _hi._log.debug(
                 "Dropped-target hook config %s is unreadable/malformed; "
                 "left unmodified for manual review.",
                 json_path,
