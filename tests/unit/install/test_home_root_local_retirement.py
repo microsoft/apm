@@ -187,3 +187,32 @@ def test_a_failed_retirement_keeps_its_rows_and_the_rerun_retires(home: Path) ->
 
     assert logger.warnings == [] and _remaining(home) == []
     assert rerun.local_deployed_files == []
+
+
+def test_only_a_proven_retirement_judges_the_other_scopes_record_by_its_form(
+    home: Path,
+) -> None:
+    """R188 negative: an exact-recorded entry whose marker only the HOME project's lock
+    records stays in a retirement without proof, even in -g's own form running a
+    deployed script; only a proven retirement (the upgrade predicate) retires it."""
+    from apm_cli.integration.hook_shared_scope import retire_marker_entries
+
+    project = LockFile(lockfile_version="1", generated_at="2026-01-01T00:00:00+00:00")
+    project.local_deployed_files = [_EARLIER]  # the HOME project records _local/home
+    (home / "apm.lock.yaml").write_text(project.to_yaml(), encoding="utf-8")
+    (home / _EARLIER).parent.mkdir(parents=True)
+    (home / _EARLIER).write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+    entries = _write_entries(home, f"bash $HOME/{_EARLIER}")
+    targets = [KNOWN_TARGETS["claude"].for_scope(user_scope=True)]
+    markers = frozenset({"_local/home"})
+
+    unproven = retire_marker_entries(home, targets, markers)
+
+    assert unproven["errors"] == 0, unproven
+    assert _remaining(home) == entries  # the marker is only the other scope's record
+
+    proven = retire_marker_entries(home, targets, markers, retire=lambda entry: True)
+
+    assert proven["errors"] == 0, proven
+    config = home / ".claude" / "settings.json"
+    assert not config.exists() or _remaining(home) == []
