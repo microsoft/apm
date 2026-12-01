@@ -32,6 +32,8 @@ class SharedScopeOwner:
     # renderings of one package apart.
     retiring_user_scope: bool = False
     root_dir: str = ""
+    # Marker -> the other scope's installed sources of that marker (#5641).
+    sources: tuple[tuple[str, Path], ...] = ()
 
     def keeps(self, entry: object) -> bool:
         """Whether *entry* is the other scope's and stays when this scope retires (#5595).
@@ -46,7 +48,39 @@ class SharedScopeOwner:
         if marker not in self.markers:
             return False
         form = entry_scope_form(entry, self.root_dir)
-        return form is None or form != ("user" if self.retiring_user_scope else "project")
+        if form is None:
+            # Both scopes render an inline entry alike: it stays only while the other
+            # scope's installed package still ships it (#5641).
+            return self.claims_inline(entry, marker)
+        return form != ("user" if self.retiring_user_scope else "project")
+
+    def _shipped(self, marker: str) -> frozenset[str] | None:
+        """Every command the other scope's readable sources of *marker* ship, or ``None``."""
+        found = [
+            commands
+            for owner, root in self.sources
+            if owner == marker and (commands := _shipped_commands(root)) is not None
+        ]
+        return frozenset().union(*found) if found else None
+
+    def claims_inline(self, entry: dict, marker: str) -> bool:
+        """Whether the other scope's installed sources of *marker* still ship *entry*.
+
+        Every command of the entry must equal (parsed, not by text) a command
+        in a hook file of those sources. A marker with no readable source keeps
+        the entry (fail closed: one the other scope may still own is never removed).
+        """
+        shipped = self._shipped(marker)
+        return shipped is None or all(command in shipped for command in _commands(entry))
+
+    def unverified(self, entry: object) -> bool:
+        """Whether *entry* is kept only because the other scope's source is unreadable (#5641)."""
+        marker = entry.get("_apm_source") if isinstance(entry, dict) else None
+        return (
+            marker in self.markers
+            and entry_scope_form(entry, self.root_dir) is None
+            and self._shipped(marker) is None
+        )
 
 
 NO_SHARED_OWNER = SharedScopeOwner()
@@ -67,6 +101,53 @@ def entry_scope_form(entry: dict, root_dir: str) -> str | None:
     # A project rendering references the target root relatively; a user one under a path.
     relative = re.search(r"(?<![\w/.~$}-])" + re.escape(root), text)
     return "project" if relative else "user"
+
+
+def _commands(value: object):
+    """Every hook ``command`` string inside a merged entry."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "command" and isinstance(item, str):
+                yield item
+            else:
+                yield from _commands(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _commands(item)
+
+
+_SHIPPED_MEMO = "hook-shared-scope-shipped-commands"
+
+
+def _shipped_commands(root: Path) -> frozenset[str] | None:
+    """Every hook command an installed package (or ``.apm`` root) ships.
+
+    ``None`` (unknown, so callers fail closed) when the root is missing or any
+    of its hook files cannot be read or parsed; an empty set for a readable
+    root that ships no hooks. Files are found by the hook owner
+    (``HookIntegrator.find_hook_files``) and parsed, so a command compares by
+    value whatever its JSON escaping. Computed once per command invocation.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.integration.hook_integrator import HookIntegrator
+
+    memo = invocation_memo(_SHIPPED_MEMO)
+    key = str(root)
+    if memo is not None and key in memo:
+        return memo[key]
+    result: frozenset[str] | None
+    try:
+        if not root.is_dir():
+            raise OSError(f"{root} is missing")
+        commands: set[str] = set()
+        for path in HookIntegrator().find_hook_files(root):
+            commands.update(_commands(json.loads(path.read_text(encoding="utf-8"))))
+        result = frozenset(commands)
+    except (OSError, UnicodeError, ValueError):
+        result = None
+    if memo is not None:
+        memo[key] = result
+    return result
 
 
 def _same_file(left: Path, right: Path) -> bool:
@@ -157,16 +238,19 @@ def _markers(lockfile, lock_root: Path) -> SharedScopeOwner:
     # user scope when ~/.apm/ is a HOME project's: -g owns none of it (#5646).
     user_skips = is_user_scope_root(lock_root) and home_project_owns_root_local(InstallScope.USER)
     markers: set[str] = set() if user_skips else _root_local_markers(lock_root)
+    sources = [(marker, lock_root) for marker in markers]
     # The synthesized root-local self-entry has no dependency marker; the
     # root-local markers above cover it (#5595).
     dependencies = lockfile.get_package_dependencies()
     for locked in dependencies:
         dependency = locked.to_dependency_ref()
-        markers.add(dependency_hook_source_marker(dependency))
+        install_path = dependency.get_install_path(apm_modules)
         # Entries written before collision-resistant markers carry the leaf name.
-        markers.add(dependency.get_install_path(apm_modules).name)
+        for marker in (dependency_hook_source_marker(dependency), install_path.name):
+            markers.add(marker)
+            sources.append((marker, install_path))
     claims = bool(dependencies) or bool(lockfile.local_deployed_files)
-    return SharedScopeOwner(frozenset(markers), claims)
+    return SharedScopeOwner(frozenset(markers), claims, sources=tuple(sources))
 
 
 def _covered(path: str, claims: frozenset[str]) -> bool:
@@ -314,7 +398,7 @@ def retire_user_scope_root_local(project_root: Path, targets):
 
     # The bare "_local" also names a nameless manifest's root content; the keep
     # rule still spares the project's form and anything the project ships.
-    markers = frozenset(_root_local_markers(Path.home()))
+    markers = root_local_markers(Path.home())
     recorded = [target for target in targets if _sidecar_names_local(project_root, target)]
     return HookIntegrator()._retire_source_markers(project_root, recorded, markers)
 
@@ -335,3 +419,84 @@ def _sidecar_names_local(project_root: Path, target) -> bool:
         return not sidecar.is_file() or '"_local' in sidecar.read_text(encoding="utf-8")
     except (OSError, UnicodeError):
         return True  # unreadable: let the owner refuse and name it
+
+
+def report_unverified_entries(hooks: dict, shared: SharedScopeOwner, config: Path, stats) -> None:
+    """Name each entry a cleanup kept only because the other scope's source is unreadable.
+
+    The entry may still be the other scope's, so it stays (fail closed). It is
+    named once (kept_note) and counted in ``stats["kept_unverified"]``, apart
+    from errors, so no caller reports it as an unreadable config (#5641).
+    """
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.utils.console import _rich_warning
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    for entries in hooks.values():
+        for entry in entries if isinstance(entries, list) else ():
+            if not shared.unverified(entry):
+                continue
+            commands = ", ".join(sorted(set(_commands(entry)))) or "an inline hook"
+            subject = printable_ascii_text(
+                f"hook entry '{commands}' of {entry['_apm_source']} in {config}"
+            )
+            _rich_warning(
+                kept_note(
+                    subject,
+                    "the other install scope's copy of that package cannot be read, so APM "
+                    "cannot tell whether that scope still ships it",
+                    "Reinstall the package in the other scope (or remove it there), then retry.",
+                ),
+                symbol="warning",
+            )
+            stats["kept_unverified"] = stats.get("kept_unverified", 0) + 1
+
+
+_SCRIPT_TOKEN = re.compile(r"[\w.-]+\.(?:sh|bash|js|mjs|cjs|ts|py|ps1|cmd|bat)\b")
+
+
+def root_local_markers(project_root: Path) -> frozenset[str]:
+    """The markers merge writes for *project_root*'s own ``.apm/hooks`` entries (#5655).
+
+    The name merge uses (the root's ``apm.yml`` name, or the synthetic
+    package's fallback when there is none), plus the legacy spellings.
+    """
+    from types import SimpleNamespace
+
+    from apm_cli.integration.hook_integrator import HookIntegrator
+
+    info = SimpleNamespace(package=SimpleNamespace(name="_local"), install_path=project_root)
+    name = HookIntegrator._get_root_local_package_name(info, Path(project_root))
+    marker = "_local" if name == "_local" else f"_local/{name}"
+    return frozenset({marker, *_root_local_markers(Path(project_root))})
+
+
+def root_local_keep(project_root: Path):
+    """The predicate a dependency wipe keeps the project's own root-local entries by (#5655).
+
+    A marker alone never keeps an entry: a local-path dependency's
+    ``_local/<slug>`` can spell the project's own marker. An entry stays only
+    when every command it runs is one the project's own hook files ship (an
+    inline command verbatim, a script by its file name). An unreadable root,
+    or a command the root does not ship, falls back to the wipe, which the
+    next install repairs (fail safe: no entry outlives a deleted script).
+    """
+    markers = root_local_markers(project_root)
+    shipped = _shipped_commands(Path(project_root))
+    if not shipped:
+        return lambda _entry: False
+    scripts = {token for command in shipped for token in _SCRIPT_TOKEN.findall(command)}
+
+    def ships(command: str) -> bool:
+        if command in shipped:
+            return True
+        named = _SCRIPT_TOKEN.findall(command)
+        return bool(named) and all(token in scripts for token in named)
+
+    def keep(entry: object) -> bool:
+        if not isinstance(entry, dict) or entry.get("_apm_source") not in markers:
+            return False
+        commands = list(_commands(entry))
+        return bool(commands) and all(ships(command) for command in commands)
+
+    return keep

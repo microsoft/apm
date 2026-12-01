@@ -17,7 +17,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
@@ -96,10 +96,11 @@ from apm_cli.integration.hook_ownership import require_hook_event_lists as _hook
 from apm_cli.integration.hook_shared_scope import (
     NO_SHARED_OWNER,
     SharedScopeOwner,
-    _root_local_markers,
     drop_other_scope_files,
     other_scope_owner,
+    report_unverified_entries,
     retirement_keep,
+    root_local_keep,
 )
 from apm_cli.integration.hook_source_selection import (
     HookSourceSelection,
@@ -1869,7 +1870,7 @@ class HookIntegrator(BaseIntegrator):
         # `targets` when supplied -- matches the rebuild phase (#2250).
         merge_source = targets if targets is not None else list(KNOWN_TARGETS.values())
         # The project's own .apm/hooks entries are no dependency's: uninstall keeps them (#5655).
-        root_markers = frozenset(_root_local_markers(project_root))
+        root_keep = root_local_keep(project_root)
         for t in merge_source:
             config = _MERGE_HOOK_TARGETS.get(t.name)
             if config is not None:
@@ -1883,9 +1884,10 @@ class HookIntegrator(BaseIntegrator):
                     root=hook_cleanup_root(t, project_root),
                     user_scope=target_user_scope(t),
                     shared=other_scope_owner(t, json_path, user_scope=target_user_scope(t)),
-                    root_local=root_markers,
+                    root_local=root_keep,
                 )
-
+        # A kept entry whose owner is unknown leaves uninstall incomplete (R130, #5641).
+        stats["errors"] += stats.get("kept_unverified", 0)
         return stats
 
     def reconcile_after_removal(
@@ -2004,7 +2006,7 @@ class HookIntegrator(BaseIntegrator):
         root: Path | None = None,
         user_scope: bool = False,
         shared: SharedScopeOwner = NO_SHARED_OWNER,
-        root_local: frozenset[str] = frozenset(),
+        root_local: Callable[[Any], bool] = lambda _entry: False,
     ) -> None:
         """Remove externally-owned entries from a native hooks JSON file.
 
@@ -2040,8 +2042,9 @@ class HookIntegrator(BaseIntegrator):
             # Another scope's entries in a shared config stay, with the file (#5595).
             modified = drop_dependency_owned_entries(
                 data[container],
-                lambda e: shared.keeps(e) or e.get("_apm_source") in root_local,
+                lambda e: shared.keeps(e) or root_local(e),
             )
+            report_unverified_entries(data[container], shared, json_path, stats)
             kept = _extract_apm_source_sidecar(data[container]) if had_sidecar else {}
             if not data[container]:
                 del data[container]

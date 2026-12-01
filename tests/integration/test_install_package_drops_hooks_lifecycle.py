@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -468,13 +469,33 @@ def _entries(node: object, needle: str) -> list:
     return found
 
 
+def _tree(root: Path) -> dict[str, bytes]:
+    """Every durable file under *root* (fetched packages excluded)."""
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+        and "apm_modules" not in path.relative_to(root).parts
+        and path.name != ".apm-lifecycle.lock"
+    }
+
+
+def _dangling_scripts(root: Path, config: Path) -> list[str]:
+    """Script names the merged config runs that no longer exist under *root*."""
+    text = config.read_text(encoding="utf-8") if config.exists() else ""
+    names = set(re.findall(r"[\w.-]+\.sh\b", text))
+    present = {path.name for path in root.rglob("*.sh")}
+    return sorted(names - present)
+
+
 @pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))
 def test_uninstall_keeps_the_projects_root_local_hooks(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
     """#5655: uninstalling a dependency retires only its entries; the project's own
-    .apm/hooks entry and ownership row stay byte-identical, and the next install
-    changes nothing."""
+    .apm/hooks entry and ownership row stay byte-identical, every other file is
+    untouched but the manifest, the lock and the dependency's own output, and the
+    next install changes nothing."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     root = world.project / KNOWN_TARGETS[target].root_dir
     root.mkdir(parents=True, exist_ok=True)
@@ -493,15 +514,126 @@ def test_uninstall_keeps_the_projects_root_local_hooks(
     own_before = state()
     assert own_before[0] and own_before[1], "the project's own hook did not deploy"
     assert "p.sh" in config.read_text(encoding="utf-8")
+    tree_before = _tree(world.project)
 
     result = world.apm("uninstall", "./vendor/p", expect=None)
 
-    assert result.returncode == 0, result.stdout + result.stderr
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, output
+    assert "Kept hook entry" not in output, output  # never counted as unverified (#5641)
     assert "p.sh" not in config.read_text(encoding="utf-8"), "the dependency's entry stayed"
+    assert _entries(json.loads(sidecar.read_text(encoding="utf-8")), '_local/p"') == []
     assert state() == own_before, "the project's own hook entry or row changed"
+    assert _dangling_scripts(world.project, config) == []
+    tree_after = _tree(world.project)
+    expected = {
+        "apm.yml",
+        "apm.lock.yaml",
+        config.relative_to(world.project).as_posix(),
+        sidecar.relative_to(world.project).as_posix(),
+    }
+    changed = {
+        path
+        for path in tree_before.keys() | tree_after.keys()
+        if tree_before.get(path) != tree_after.get(path)
+    }
+    assert {
+        path for path in changed - expected if "p.sh" not in path and "/p/" not in path
+    } == set()
+    assert "own.sh" in tree_after.get("apm.lock.yaml", b"").decode(), "the root's lock row went"
     before = (config.read_bytes(), sidecar.read_bytes())
 
     again = world.apm("install", expect=None)
 
     assert again.returncode == 0, again.stdout + again.stderr
     assert (config.read_bytes(), sidecar.read_bytes()) == before, "the next install changed it"
+
+
+def test_uninstall_retires_a_dependency_whose_marker_spells_the_projects(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5655: a local dependency at ./vendor/p in a project named "p" shares the marker
+    _local/p. Uninstalling it retires its entry (no command runs its deleted script);
+    the project's own entry, under the same marker, stays byte-identical."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    root = world.project / ".claude"
+    root.mkdir()
+    p = world.project / "vendor" / "p"
+    _hook_package(p, "p", matcher="Bash")
+    _hook_package(world.project, "own", matcher="Own")
+    dump_yaml(
+        {
+            "name": "p",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": ["./vendor/p"]},
+            "executables": {"allow": {"./vendor/p": {"hooks": True}}},
+        },
+        world.project / "apm.yml",
+    )
+    world.apm("install")
+    config, sidecar = root / "settings.json", root / "apm-hooks.json"
+    own_before = _entries(json.loads(config.read_text(encoding="utf-8")), "own.sh")
+    assert own_before and "p.sh" in config.read_text(encoding="utf-8")
+
+    result = world.apm("uninstall", "./vendor/p", expect=None)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "p.sh" not in config.read_text(encoding="utf-8"), "the dependency's entry stayed"
+    assert "p.sh" not in sidecar.read_text(encoding="utf-8")
+    assert _dangling_scripts(world.project, config) == []
+    assert _entries(json.loads(config.read_text(encoding="utf-8")), "own.sh") == own_before
+
+
+def test_uninstall_g_keeps_the_user_scopes_root_local_hooks(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5655 at -g: with no project at HOME, ~/.apm/hooks is user scope's own root
+    content; `uninstall -g` of a dependency keeps its entry byte-identical."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home, user_dir = world.isolated.home, world.isolated.config_root
+    q = world.isolated.package_root / "q"
+    _hook_package(q, "q", matcher="Bash")
+    _hook_package(home, "mine", matcher="Mine")  # ~/.apm/hooks: user scope's root content
+    (home / "apm.yml").unlink()  # no project at HOME
+    dump_yaml(
+        {
+            "name": "user",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [str(q)]},
+            "executables": {"allow": {str(q): {"hooks": True}}},
+        },
+        user_dir / "apm.yml",
+    )
+    world.apm("install", "-g", cwd=home)
+    config = home / ".claude" / "settings.json"
+    own_before = _entries(json.loads(config.read_text(encoding="utf-8")), "mine.sh")
+    assert own_before and "q.sh" in config.read_text(encoding="utf-8")
+
+    result = world.apm("uninstall", "-g", str(q), cwd=home, expect=None)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "q.sh" not in config.read_text(encoding="utf-8")
+    assert _entries(json.loads(config.read_text(encoding="utf-8")), "mine.sh") == own_before
+
+
+def test_prune_keeps_the_projects_root_local_hooks(tmp_path: Path, apm_binary_path: Path) -> None:
+    """#5655: prune's wipe-and-rebuild of an orphaned dependency keeps the project's
+    own root-local entry byte-identical."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    (world.project / ".claude").mkdir()
+    p = world.project / "vendor" / "p"
+    _hook_package(p, "p", matcher="Bash")
+    _hook_package(world.project, "own", matcher="Own")
+    _manifest(world, ["./vendor/p"], ["./vendor/p"])
+    world.apm("install")
+    config = world.project / ".claude" / "settings.json"
+    own_before = _entries(json.loads(config.read_text(encoding="utf-8")), "own.sh")
+    assert own_before
+    _manifest(world, [], [])
+
+    result = world.apm("prune", expect=None)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _entries(json.loads(config.read_text(encoding="utf-8")), "own.sh") == own_before
