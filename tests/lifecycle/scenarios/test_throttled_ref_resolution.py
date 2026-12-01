@@ -1125,3 +1125,86 @@ def test_a_denial_resolves_exactly_one_credential_for_the_origin(lifecycle_world
     assert len(helper.gets()) == 1, helper.events()
     assert world.services.proxy.hosts_receiving(_HELPER_PASSWORD) <= {API_HOST, GITHUB_HOST}
     assert API_HOST in world.services.proxy.hosts_receiving(_HELPER_PASSWORD)
+
+
+# -- #5672 / R166 (C): on GHES no credential is read before the anonymous request --
+_GHES = HOST_ALIASES["ghes"][0]
+_MARKER = "/__credential_helper_marker"
+_MARKER_HELPER = """\
+import json, ssl, sys, urllib.request
+
+action = sys.argv[1] if len(sys.argv) > 1 else ""
+fields = dict(
+    line.split("=", 1) for line in sys.stdin.read().splitlines() if "=" in line
+)
+with open(LOG, "a", encoding="utf-8") as handle:
+    handle.write(json.dumps({"action": action, "host": fields.get("host", "")}) + "\\n")
+if action == "get":
+    # One marker through the world proxy: its ordered log sequences this call.
+    try:
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({"https": PROXY}),
+            urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=CA)),
+        )
+        opener.open("https://" + MARK_HOST + MARKER, timeout=10).close()
+    except Exception:
+        pass
+    if fields.get("host", "").lower() == MARK_HOST:
+        print("username=x-access-token")
+        print("password=" + PASSWORD)
+"""
+
+
+def _marker_helper(world) -> None:
+    """A credential helper that sends one marker request through the world proxy."""
+    import stat
+    import sys
+    from pathlib import Path
+
+    root = world.root / "marker-helper"
+    root.mkdir()
+    script = root / "helper.py"
+    script.write_text(
+        f"LOG = {str(root / 'helper.jsonl')!r}\n"
+        f"PROXY = {world.services.proxy_url!r}\n"
+        f"CA = {world.env['REQUESTS_CA_BUNDLE']!r}\n"
+        f"MARK_HOST = {_GHES!r}\nMARKER = {_MARKER!r}\n"
+        f"PASSWORD = {_HELPER_PASSWORD!r}\n" + _MARKER_HELPER,
+        encoding="ascii",
+    )
+    launcher = root / "helper"
+    launcher.write_text(f'#!/bin/sh\nexec {sys.executable} {script} "$@"\n', encoding="ascii")
+    launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR)
+    with Path(world.env["GIT_CONFIG_GLOBAL"]).open("a", encoding="utf-8") as config:
+        config.write(f"[credential]\n\thelper = {launcher}\n")
+
+
+def test_ghes_reads_no_credential_before_its_anonymous_request(lifecycle_world) -> None:
+    """R166 (C): GHES install validation is anonymous-first; the credential helper (which
+    leaves a marker in the proxy's ordered log) is never asked before that request."""
+    world = lifecycle_world
+    _second_package(world)
+    for name in ("GITHUB_APM_PAT", "GITHUB_TOKEN", "GH_TOKEN", "APM_GITHUB_AUTH_FIRST"):
+        world.env.pop(name, None)
+    world.env["GITHUB_HOST"] = _GHES
+    shims = world.root / "marker-bin"
+    shims.mkdir()
+    (shims / "gh").write_text("#!/bin/sh\nexit 1\n", encoding="ascii")
+    (shims / "gh").chmod(0o755)
+    world.env["PATH"] = f"{shims}:{world.env['PATH']}"
+    _marker_helper(world)
+    manifest = {"name": "ghes-consumer", "version": "1.0.0", "dependencies": {"apm": [SECOND]}}
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    requests = [
+        r for r in world.services.proxy.observations if r.host == _GHES and r.method != "CONNECT"
+    ]
+    first = next(i for i, r in enumerate(requests) if not r.path.startswith(_MARKER))
+    markers = [i for i, r in enumerate(requests) if r.path.startswith(_MARKER)]
+    assert _HELPER_PASSWORD not in "".join(requests[first].header_values())
+    assert all(index > first for index in markers), [
+        (r.method, r.path) for r in requests[: first + 1]
+    ]
