@@ -89,6 +89,32 @@ def test_a_retiring_directory_holding_a_claimed_file_is_kept(shared_home: Path) 
     assert left == {".claude/hooks/mine/"}
 
 
+@pytest.mark.parametrize(
+    ("claimed", "retiring"),
+    [
+        (".claude/skills/shared/SKILL.md", ".claude/skills/shared"),
+        (".claude/skills/shared", ".claude/skills/shared/SKILL.md"),
+    ],
+    ids=["slashless-retiring-dir", "slashless-claimed-dir"],
+)
+def test_a_slashless_directory_spelling_still_meets_the_other_scopes_claim(
+    shared_home: Path, claimed: str, retiring: str
+) -> None:
+    """#5622 review: a skill directory recorded without its trailing slash, on either
+    side, still meets the other scope's claim, so the deferred directory pass never
+    removes the claimed member with it; an unrelated sibling is still cleaned."""
+    lock = shared_home / ".apm" / "apm.lock.yaml"
+    lock.write_text(_LOCK.replace("      - .claude/skills/shared/\n", f"      - {claimed}\n"))
+    sibling = ".claude/skills/mine"
+
+    with invocation_scope():
+        left = hook_shared_scope.drop_other_scope_files(
+            {retiring, sibling}, shared_home, user_scope=False
+        )
+
+    assert left == {sibling}
+
+
 def _counting_reads(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     """Count lockfile opens at the reader's I/O boundary (the non-blocking opener)."""
     from apm_cli.utils.path_security import open_regular_file

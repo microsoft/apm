@@ -283,7 +283,8 @@ def _covered(path: str, claims: tuple[frozenset[str], ...]) -> bool:
     the claimed file with it (#5678 review).
     """
     files, dirs, holders = claims
-    if path in files or path in holders:
+    path = path.rstrip("/")  # a directory claim may be spelled with or without "/"
+    if path in files or path + "/" in holders:
         return True
     parts = path.split("/")
     return any("/".join(parts[:depth]) + "/" in dirs for depth in range(1, len(parts)))
@@ -327,13 +328,14 @@ def _other_scope_claims(lock_root: Path):
             paths = {
                 path for locked in lockfile.get_all_dependencies() for path in locked.deployed_files
             } | set(lockfile.local_deployed_files)
-            dirs = frozenset(path for path in paths if path.endswith("/"))
+            # Any claim may be a directory, slash or not; a file has no descendants anyway.
+            dirs = frozenset(path.rstrip("/") + "/" for path in paths)
             holders = frozenset(
                 "/".join(parts[:depth]) + "/"
                 for parts in (path.rstrip("/").split("/") for path in paths)
                 for depth in range(1, len(parts))
             )
-            index = (frozenset(paths) - dirs, dirs, holders)
+            index = (frozenset(path.rstrip("/") for path in paths), dirs, holders)
     if memo is not None:
         memo[key] = (signature, index)
     return index
