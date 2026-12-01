@@ -564,3 +564,23 @@ def test_user_scope_install_refuses_a_target_chowned_to_nobody(
     assert link.is_symlink() and os.readlink(link) == pointer
     assert foreign.read_text(encoding="utf-8") == "{}\n" and foreign.stat().st_uid == owner, text
     assert f".claude/settings.json -> {pointer}" in text, text
+
+
+def test_home_rooted_project_noop_prune_ignores_an_unrelated_linked_config(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5602 review (R132r): a prune that removes nothing rewrites no hook config,
+    so a linked one is no reason to stop: exit 0, the link, its target and the
+    durable state unchanged."""
+    world, _package, link, real = _home_project(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    pointer, kept, before = os.readlink(link), real.read_bytes(), _home_state(home)
+
+    result = world.apm("prune", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert real.read_bytes() == kept
+    assert "Refusing to rewrite a linked hook config" not in text, text
+    assert _home_state(home) == before, f"state changed after a no-op prune: {text}"

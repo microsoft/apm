@@ -22,7 +22,7 @@ import pytest
 
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
-from apm_cli.utils.yaml_io import dump_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, write
 
 pytestmark = [
@@ -656,31 +656,86 @@ def test_drop_keeps_only_the_script_a_kept_entry_runs(
         assert not (cell.base / claimed["b.sh"]).exists()
 
 
-def test_a_retained_edited_entry_never_blocks_an_unrelated_uninstall(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """#5602 review: the uninstall preflight judges only this run's removals.
+def _commands(config: Path) -> list[str]:
+    """Every hook command string in *config*, parsed (JSON text escapes the quotes)."""
 
-    p's edited entry outlived p's removal (kept and named, R134); uninstalling k
-    later removes k and keeps p's entry as it is, with no refusal.
+    def walk(node) -> list[str]:
+        if isinstance(node, dict):
+            own = [node["command"]] if isinstance(node.get("command"), str) else []
+            return own + [found for value in node.values() for found in walk(value)]
+        return [found for value in node for found in walk(value)] if isinstance(node, list) else []
+
+    return walk(json.loads(config.read_text(encoding="utf-8")))
+
+
+def _edited_p(config: Path) -> list[str]:
+    return [command for command in _commands(config) if command.endswith('p.sh" --strict')]
+
+
+def _forget_package(project: Path, key: str) -> None:
+    """Drop *key*'s lock row and ledger ownership, leaving its hook entries as they are.
+
+    The state an older APM left after removing a package whose edited hook entry it kept.
     """
+    path = project / "apm.lock.yaml"
+    lock = load_yaml(path)
+    before = len(lock["dependencies"])
+    lock["dependencies"] = [row for row in lock["dependencies"] if row.get("local_path") != key]
+    assert len(lock["dependencies"]) == before - 1, lock["dependencies"]
+    rows = []
+    for row in lock.get("deployments") or []:
+        owners = [owner for owner in row.get("owners") or [] if owner != key]
+        if owners:
+            row["owners"] = owners
+            if row.get("active_owner") == key:
+                row["active_owner"] = owners[-1]
+            rows.append(row)
+    lock["deployments"] = rows
+    dump_yaml(lock, path)
+
+
+def _retained_world(tmp_path: Path, apm_binary_path: Path) -> _Scoped:
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     cell = _Scoped(world, "claude", False, world.project / "vendor" / "p", "./vendor/p")
     _hook_package(cell.package)
-    _hook_package(world.project / "vendor" / "k", "k")
+    k = world.project / "vendor" / "k"
+    _hook_package(k, "k")
+    # k's own slot: an unmarked entry in a removed owner's event + matcher slot is
+    # that owner's candidate by design (S2), so an unrelated entry sits elsewhere.
+    hook = k / ".apm" / "hooks" / "k.json"
+    hook.write_text(hook.read_text(encoding="utf-8").replace('"Bash"', '"Write"'), "utf-8")
     cell.config.parent.mkdir(parents=True, exist_ok=True)
     cell.manifest(["./vendor/p", "./vendor/k"])
     cell.apm("install")
     cell.edit_entry()
     cell.manifest(["./vendor/k"])
-    cell.apm("install")
-    assert "p.sh --strict" in cell.config.read_text(encoding="utf-8")
+    return cell
+
+
+@pytest.mark.parametrize("retained_by", ["orphan-install", "older-apm"])
+def test_a_retained_edited_entry_never_blocks_an_unrelated_uninstall(
+    tmp_path: Path, apm_binary_path: Path, retained_by: str
+) -> None:
+    """#5602 review: the uninstall preflight judges only this run's removals.
+
+    p's edited entry outlived p's removal: kept by the orphan install (#5559 /
+    #5660), or left by an older APM that dropped p's lock row. Uninstalling k
+    later removes k, keeps p's entry byte-identical, and never refuses over it.
+    """
+    cell = _retained_world(tmp_path, apm_binary_path)
+    if retained_by == "orphan-install":
+        cell.apm("install")
+    else:
+        _forget_package(cell.world.project, "./vendor/p")
+    retained = _edited_p(cell.config)
+    assert len(retained) == 1, _commands(cell.config)
 
     result = cell.apm("uninstall", "./vendor/k")
 
     assert result.returncode == 0, _text(result)
-    config = cell.config.read_text(encoding="utf-8")
-    assert "k.sh" not in config and "p.sh --strict" in config, config
+    assert not [command for command in _commands(cell.config) if "k.sh" in command]
+    assert _edited_p(cell.config) == retained, _commands(cell.config)
+    assert "Cannot remove" not in _text(result), _text(result)
 
 
 def test_orphan_keeps_exactly_the_scripts_a_kept_entry_runs(

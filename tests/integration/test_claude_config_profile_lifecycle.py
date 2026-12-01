@@ -611,24 +611,26 @@ def test_profile_uninstall_never_refuses_over_a_preserved_profiles_edited_script
     The R94b preflight judges only files this uninstall removes; the default
     profile's edited script stays as the user left it.
     """
-    from pathlib import PurePosixPath
-
     env = _ProfileSkills(tmp_path, "home")
     package = env.factory.create("profile-hooks", targets=("claude",))
-    env.factory.add_hook(
-        package,
-        "gate",
-        {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "./scripts/x.sh"}]}]}},
+    hooks = package.root / ".apm" / "hooks"
+    (hooks / "scripts").mkdir(parents=True)
+    command = {"type": "command", "command": "bash ./scripts/x.sh"}
+    (hooks / "gate.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [command]}]}}),
+        encoding="utf-8",
     )
-    env.factory.add_hook_asset(
-        package, "gate", PurePosixPath("scripts/x.sh"), "#!/bin/sh\necho hi\n", executable=True
-    )
+    (hooks / "scripts" / "x.sh").write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
     manifest = load_yaml(env.manifest_path)
     manifest["executables"] = {"allow": {str(package.root): {"hooks": True}}}
     dump_yaml(manifest, env.manifest_path)
     env.run("install", env.default, package.root)
     env.run("install", env.profile_b, package.root)
-    (kept,) = sorted(env.default.rglob("x.sh"))
+    deployed = sorted(env.default.rglob("x.sh"))
+    assert len(deployed) == 1, sorted(
+        p.relative_to(env.default).as_posix() for p in env.default.rglob("*")
+    )
+    (kept,) = deployed
     edited = kept.read_bytes() + b"echo mine\n"
     kept.write_bytes(edited)
 
