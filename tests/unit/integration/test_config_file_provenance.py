@@ -1436,3 +1436,44 @@ def _shard_of(config: Path) -> str:
     from apm_cli.integration.config_file_provenance import _shard_id
 
     return _shard_id(config_file_key(config))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_a_user_link_flipped_to_a_foreign_target_before_the_unlink_deletes_nothing(
+    tmp_path: Path, apm_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """QL cell bar (f) for #5598: an emptied config APM created behind a user-owned
+    ~/.cursor link is deleted only through the seam's write-time walk. A link swapped to
+    a foreign target between the provenance checks and the unlink is refused by name and
+    the foreign tree stays byte-identical."""
+    from apm_cli.integration import config_file_provenance as provenance
+    from apm_cli.utils.path_security import PathTraversalError, following_user_links
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    dotfiles = tmp_path / "dotfiles" / "cursor"
+    dotfiles.mkdir(parents=True)
+    link = home / ".cursor"
+    link.symlink_to(dotfiles, target_is_directory=True)
+    config = link / "hooks.json"
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    with following_user_links([link]):
+        _apm_writes(config, _WITH_ENTRY)
+        (foreign / "hooks.json").write_bytes(config.read_bytes())
+        monkeypatch.setenv(
+            "APM_TEST_FOREIGN_OWNED",
+            os.pathsep.join(dict.fromkeys(str(p) for p in (foreign, foreign.resolve()))),
+        )
+        real_local = provenance._Store.local
+
+        def flip_then_check(store) -> bool:  # the race: after every check, before unlink
+            link.unlink()
+            link.symlink_to(foreign, target_is_directory=True)
+            return real_local(store)
+
+        monkeypatch.setattr(provenance._Store, "local", flip_then_check)
+        with pytest.raises(PathTraversalError, match=r"\.cursor"):
+            delete_emptied_config(config, root=home, empty=True, require_created=True)
+    assert (foreign / "hooks.json").read_text(encoding="utf-8") == _WITH_ENTRY
+    assert sorted(p.name for p in foreign.iterdir()) == ["hooks.json"]

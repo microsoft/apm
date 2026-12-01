@@ -1061,3 +1061,61 @@ def test_orphan_retirement_never_writes_through_a_config_link_into_a_package_or_
     assert target.read_bytes() == kept, text
     assert settings.is_symlink() and os.readlink(settings) == str(target)
     assert text.count("Kept hook entries in .claude/settings.json of ") == 1, text
+
+
+def _linked_cursor(world: ReplayWorld) -> tuple[Path, Path, str]:
+    """~/.cursor as a link the user owns to ~/dotfiles/cursor; return (link, target, pointer)."""
+    home = world.isolated.home
+    dotfiles = home / "dotfiles" / "cursor"
+    dotfiles.mkdir(parents=True)
+    link = home / ".cursor"
+    os.symlink(dotfiles, link, target_is_directory=True)
+    return link, dotfiles, os.readlink(link)
+
+
+@pytest.mark.parametrize("case", ["user-edited", "pre-existing", "repointed", "foreign"])
+def test_uninstall_g_never_deletes_a_config_behind_a_user_link_apm_cannot_claim(
+    tmp_path: Path, apm_binary_path: Path, case: str
+) -> None:
+    """R158(c) as amended (QL cell bar b-e): behind a user-owned ~/.cursor link, uninstall
+    -g deletes an emptied hooks.json only when APM's record shows it created it and
+    holds its bytes. A file the user edited after, one the user had before, one now
+    behind a re-pointed link, or one behind a link another user owns, stays; the link
+    is never touched and nothing outside it changes."""
+    world, package = _user_world(tmp_path, apm_binary_path, "cursor")
+    link, dotfiles, pointer = _linked_cursor(world)
+    config = dotfiles / _config("cursor")
+    if case == "pre-existing":
+        config.write_text("{}\n", encoding="utf-8")
+    world.apm("install", "-g", cwd=world.isolated.home)
+    assert "p.sh" in config.read_text(encoding="utf-8"), "the hook did not deploy"
+    elsewhere = world.isolated.home / "elsewhere-cursor"
+    if case == "user-edited":
+        data = json.loads(config.read_text(encoding="utf-8"))
+        data["mine"] = True
+        config.write_text(json.dumps(data) + "\n", encoding="utf-8")
+    elif case == "repointed":
+        shutil.copytree(dotfiles, elsewhere)
+        link.unlink()
+        os.symlink(elsewhere, link, target_is_directory=True)
+        pointer = os.readlink(link)
+        config = elsewhere / _config("cursor")
+    elif case == "foreign":
+        world.env["APM_TEST_FOREIGN_OWNED"] = os.pathsep.join(
+            dict.fromkeys(str(p) for p in (link, dotfiles, dotfiles.resolve()))
+        )
+    files = [f for root in (dotfiles, elsewhere) for f in root.rglob("*") if f.is_file()]
+    before = {f: f.read_bytes() for f in files}
+
+    result = world.apm("uninstall", "-g", str(package), cwd=world.isolated.home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert link.is_symlink() and os.readlink(link) == pointer, text
+    assert config.is_file(), text  # never deleted
+    if case == "foreign":
+        assert result.returncode == 1, text
+        assert {f: f.read_bytes() for f in before} == before, text  # nothing written
+        assert text.count("Refusing to write through the link") == 1, text
+    else:
+        assert result.returncode == 0, text
+        assert text.count("hooks.json") <= 1, text  # named at most once (I9)
