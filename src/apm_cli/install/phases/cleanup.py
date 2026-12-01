@@ -462,6 +462,7 @@ def _unsafe_hook_config(target, project_root: Path) -> str | None:
     """The merged hook config of *target* when its path is linked or escapes; else None."""
     from apm_cli.integration.hook_bundle import hook_cleanup_root
     from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
+    from apm_cli.integration.hook_ownership import project_hook_config, target_user_scope
     from apm_cli.utils.path_security import has_symlink_component
 
     config = _MERGE_HOOK_TARGETS.get(target.name)
@@ -469,56 +470,20 @@ def _unsafe_hook_config(target, project_root: Path) -> str | None:
         return None
     json_path = project_root / target.root_dir / config.config_filename
     root = hook_cleanup_root(target, project_root)
-    for path in (json_path, json_path.parent / _APM_HOOKS_SIDECAR):
+    # User scope writes through a user's linked config, as merge does (#5578).
+    project = project_hook_config(root, json_path, user_scope=target_user_scope(target))
+    if not project and json_path.is_symlink():
+        try:
+            regular = json_path.resolve(strict=True).is_file()
+        except (OSError, RuntimeError):
+            regular = False
+        if not regular:  # never read through a link to a FIFO, device or nothing
+            return portable_relpath(json_path, project_root)
+    checked = json_path if project else json_path.parent
+    for path in (checked, json_path.parent / _APM_HOOKS_SIDECAR):
         if root is None or not path.is_relative_to(root) or has_symlink_component(root, path):
             return portable_relpath(json_path, project_root)
     return None
-
-
-def _edited_hook_configs(target, project_root: Path, marker: str) -> list[str]:
-    """Merged configs holding an entry *marker* recorded that no longer matches (edited)."""
-    from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
-    from apm_cli.integration.hook_ownership import (
-        read_hook_object,
-    )
-
-    config = _MERGE_HOOK_TARGETS.get(target.name)
-    if config is None:
-        return []
-    json_path = project_root / target.root_dir / config.config_filename
-    try:
-        hooks = read_hook_object(json_path).get(config.event_container_key)
-        sidecar = read_hook_object(json_path.parent / _APM_HOOKS_SIDECAR)
-    except (OSError, ValueError, TypeError):
-        return []
-    if not isinstance(hooks, dict) or not isinstance(sidecar, dict):
-        return []
-    try:
-        return _unmatched_records(hooks, sidecar, marker, json_path, project_root)
-    except (TypeError, AttributeError):
-        # A malformed config: retirement reports it through its own failure path.
-        return []
-
-
-def _unmatched_records(hooks, sidecar, marker, json_path: Path, project_root: Path) -> list[str]:
-    from apm_cli.integration.hook_ownership import reinject_apm_source_from_sidecar
-
-    recorded = sum(
-        1
-        for entries in sidecar.values()
-        if isinstance(entries, list)
-        for entry in entries
-        if isinstance(entry, dict) and entry.get("_apm_source") == marker
-    )
-    reinject_apm_source_from_sidecar(hooks, sidecar)
-    matched = sum(
-        1
-        for entries in hooks.values()
-        if isinstance(entries, list)
-        for entry in entries
-        if isinstance(entry, dict) and entry.get("_apm_source") == marker
-    )
-    return [portable_relpath(json_path, project_root)] if recorded > matched else []
 
 
 def _warn_kept_hook(ctx: InstallContext, dependency, subject: str, reason: str, step: str) -> None:
@@ -533,12 +498,18 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
     marker, as ``apm uninstall`` does; an entry APM did not write stays, and
     one the user edited stays with a warning. A linked or escaping hook
     config is never read or written. Returns False when a config could not be
-    retired, so the lock row stays for the next install to retry.
+    retired, or an edited entry stays claimed, so the lock row stays for the
+    next install to retry.
     """
     from types import SimpleNamespace
 
     from apm_cli.integration.hook_integrator import HookIntegrator
-    from apm_cli.integration.hook_ownership import dependency_hook_source_marker
+    from apm_cli.integration.hook_ownership import (
+        dependency_hook_source_marker,
+        edited_entry_notice,
+        kept_entry_claims,
+        restore_records,
+    )
 
     apm_modules_dir = ctx.apm_modules_dir
     targets = _orphan_hook_targets(ctx)
@@ -565,16 +536,22 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
     for target in targets:
         path = _unsafe_hook_config(target, project_root)
         (unsafe if path else safe).append(path or target)
+    key = dependency.get_unique_key()
+    claims = []
     for target in safe:
-        for path in _edited_hook_configs(target, project_root, marker):
-            _warn_kept_hook(
-                ctx,
-                dependency,
-                f"an edited hook entry in {path}",
-                "it no longer matches what APM deployed",
-                "Remove the entry manually if it is no longer needed.",
-            )
+        for notice in edited_entry_notice(project_root, target, {marker}, key):
+            ctx.diagnostics.warn(notice, package=key)
+        claims.append(kept_entry_claims(project_root, target, {marker}))
     stats = HookIntegrator().reconcile_package_target_restriction(package, project_root, safe)
+    for claim in claims:
+        if claim and not stats["failed_paths"]:
+            restore_records(*claim)  # An edited entry stays claimed (R134).
+    refusals = stats.get("refusals", [])
+    for refusal in refusals:
+        # Housekeeping keeps an unparseable user config byte-for-byte: one named [!] (#5596).
+        ctx.diagnostics.warn(refusal, package=key)
+    if refusals:
+        return False
     failed = [*unsafe, *stats["failed_paths"]]
     for path in failed:
         _warn_kept_hook(
@@ -584,7 +561,9 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
             "the file could not be rewritten safely",
             "Repair the file or its linked parent; the next install retries the removal.",
         )
-    return not failed
+    # An edited entry keeps its claim, and its lock row with it, so the next
+    # install names it again until it is removed or restored (R134).
+    return not failed and not any(claims)
 
 
 def _remove_dropped_package_dirs(ctx: InstallContext, decision) -> None:

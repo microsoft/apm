@@ -2,10 +2,10 @@
 
 PROMISE: P-INV-I7 -- with CLAUDE_CONFIG_DIR set to $HOME the Claude root scopes
 to ".", and ``apm install -g`` still deploys a dependency's skill there and
-records it, while a destination that escapes that root through a symlink is
-still refused with nothing written outside it (source: #5096 scope record).
+records it, and a skills directory the user linked inside that root is written
+through and kept a link (source: #5096 scope record; #5578 R45).
 CELL: OP=install|uninstall SRC=git PRIM=skill SCOPE=user TGT=claude(CLAUDE_CONFIG_DIR=HOME)
-GATE=destination-safe|destination-symlink-escape
+GATE=destination-safe|destination-user-link
 owner: integration/targets.py get_integration_prefixes (allow-list prefixes
 validate_deploy_path checks)
 """
@@ -27,7 +27,7 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.e2e,
     pytest.mark.requires_apm_binary,
-    pytest.mark.promise("P-INV-I7"),
+    pytest.mark.promise("P-INV-I7", "P-LAW-links.scope_policy"),
 ]
 
 _REMOTE = "https://github.com/fixture/skills"
@@ -148,7 +148,8 @@ def test_install_g_deploys_a_skill_when_claude_config_dir_is_home(
     assert not (world.home / "skills" / "demo").exists(), _evidence(removed)
 
 
-def test_a_symlinked_skills_dir_under_a_home_claude_root_is_refused(
+@pytest.mark.lifecycle_smoke
+def test_a_symlinked_skills_dir_under_a_home_claude_root_is_written_through(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     world = _World(tmp_path, apm_binary_path)
@@ -158,20 +159,22 @@ def test_a_symlinked_skills_dir_under_a_home_claude_root_is_refused(
         (world.home / "skills").symlink_to(outside, target_is_directory=True)
     except (OSError, NotImplementedError):
         pytest.skip("symbolic links are unavailable")
-
-    before = world.state()
+    pointer = os.readlink(world.home / "skills")
 
     result = world.install()
 
-    # P-INV-I7: the escape is refused before any write. The manifest, lockfile
-    # and deployed set are byte-identical, the link stays, and nothing lands
-    # outside the root. The refusal names the link and the next step (#5156).
-    assert result.returncode == 1, _evidence(result)
-    text = " ".join((result.stdout + result.stderr).split())
-    assert "Refusing deployment through a symlinked path component: skills." in text, text
-    assert "Replace the symlink with a regular directory or remove it, then retry." in text
-    assert "This is a bug" not in text, text
-    assert world.state() == before, _evidence(result)
+    # R76 (regent 17:47): a link the user owns inside a -g harness root is
+    # written through, not refused (R45, P-LAW-links.scope_policy, #5578). The
+    # skill lands in the link's target, the link stays the same link, and the
+    # lock row keeps the logical path the user configured.
+    assert result.returncode == 0, _evidence(result)
     assert (world.home / "skills").is_symlink(), _evidence(result)
-    assert list(outside.rglob("*")) == [], _evidence(result)
-    assert not (world.manifest.parent / "apm.lock.yaml").exists(), _evidence(result)
+    assert os.readlink(world.home / "skills") == pointer, _evidence(result)
+    assert (outside / "demo" / "SKILL.md").read_text(encoding="ascii") == _SKILL
+    assert "skills/demo/SKILL.md" in world.claims(), _evidence(result)
+
+    removed = world.uninstall()
+
+    assert removed.returncode == 0, _evidence(removed)
+    assert (world.home / "skills").is_symlink() and outside.is_dir(), _evidence(removed)
+    assert not (outside / "demo").exists(), _evidence(removed)

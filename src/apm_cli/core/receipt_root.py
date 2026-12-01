@@ -154,11 +154,13 @@ def profile_mcp_entries(client: Any, config: Path) -> dict[str, Any] | None:
 
     Read like a recorded file: one non-following, non-blocking open of a singly
     linked regular file, then parsed and extracted by the harness's own adapter
-    (#5649).
+    (#5649): its ``config_from_text`` for a non-JSON format or layout, else the
+    user-config JSON owner its own read uses (BOM-aware, object required).
     """
     from tomlkit.exceptions import TOMLKitError
 
     from apm_cli.core.conflict_detector import MCPConflictDetector
+    from apm_cli.integration.user_config_reader import parse_user_json
 
     key = getattr(client, "mcp_servers_key", None) if client is not None else None
     if not key:
@@ -170,11 +172,12 @@ def profile_mcp_entries(client: Any, config: Path) -> dict[str, Any] | None:
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
                 return None
             text = handle.read().decode("utf-8")
-        data = client.config_from_text(text)  # the harness adapter owns its format
+        parse = getattr(client, "config_from_text", None)
+        data = parse(text, config) if parse else parse_user_json(text, config, require_object=True)
         if not isinstance(data, dict):
             return None
         return dict(MCPConflictDetector(_ProfileConfig(data, key)).get_existing_server_configs())
-    except (OSError, ValueError, TypeError, TOMLKitError):
+    except (OSError, ValueError, TypeError, RecursionError, TOMLKitError):
         return None
 
 

@@ -54,6 +54,8 @@ def reconcile_dropped_targets(
     user_scope: bool = False,
 ) -> dict[str, int]:
     """Clean merge-hook JSON entries/sidecars for targets no longer declared."""
+    from .hook_ownership import target_user_scope
+    from .hook_shared_scope import other_scope_owner
     from .targets import KNOWN_TARGETS, scoped_profile_or_none
 
     stats: dict[str, int] = {"files_removed": 0, "errors": 0}
@@ -76,7 +78,7 @@ def reconcile_dropped_targets(
                 _reconcile_sidecar_only_orphan(sidecar_path, stats)
             continue
 
-        errors_before = stats["errors"]
+        errors_before, refused_before = stats["errors"], len(stats.get("refusals", []))
         _hi.HookIntegrator._clean_apm_entries_from_json(
             json_path,
             stats,
@@ -84,12 +86,17 @@ def reconcile_dropped_targets(
             sidecar_path=sidecar_path,
             defaults=config.top_level_defaults,
             root=project_root,
+            user_scope=target_user_scope(scoped),
+            shared=other_scope_owner(scoped, json_path, user_scope=target_user_scope(scoped)),
         )
+        # A parse refusal is reported once, as an install error (#5596).
+        refused = len(stats.get("refusals", [])) > refused_before
         if stats["errors"] > errors_before:
-            _rich_warning(
-                f"Hook config {json_path} is unreadable or malformed; left "
-                f"unmodified. {HOOK_CONFIG_UNREADABLE.sentence()}"
-            )
+            if not refused:
+                _rich_warning(
+                    f"Hook config {json_path} is unreadable or malformed; left "
+                    f"unmodified. {HOOK_CONFIG_UNREADABLE.sentence()}"
+                )
             _hi._log.warning(
                 "Dropped-target hook config %s is unreadable/malformed; "
                 "left unmodified for manual review.",

@@ -1103,7 +1103,7 @@ def test_another_profiles_mcp_config_is_read_only_as_a_singly_linked_regular_fil
         os.link(source, config)
     before = config.lstat()
 
-    client = SimpleNamespace(mcp_servers_key="mcpServers", config_from_text=json.loads)
+    client = SimpleNamespace(mcp_servers_key="mcpServers")  # a JSON harness
     entries = profile_mcp_entries(client, config)
 
     assert entries == (servers if kind == "regular" else None)

@@ -186,7 +186,7 @@ class HermesClientAdapter(CopilotClientAdapter):
             return {self.mcp_servers_key: {}}
         return self._servers_view(data)
 
-    def config_from_text(self, text: str):
+    def config_from_text(self, text: str, path: Path):
         """The ``{"mcp_servers": {...}}`` view of ``config.yaml`` *text* (#5649)."""
         try:
             data = load_yaml_str(text)

@@ -17,6 +17,10 @@ drives it through the root-stat seam.
 CELL: SCOPE=user OP=install -g after HOME is recreated, with one receipt and
 one MCP evidence file spanning two COPILOT_HOME profiles under HOME (#5633)
 x {untouched, one recorded file edited in either profile}.
+
+CELL: SCOPE=user OP=install -g after HOME is recreated, with MCP evidence
+spanning two HERMES_HOME profiles (config.yaml, read through the Hermes
+adapter; #5649) x {untouched, one entry edited in the unselected profile}.
 """
 
 from __future__ import annotations
@@ -317,3 +321,68 @@ def test_recreated_home_with_an_edited_file_in_either_profile_is_refused(
     assert "appears to have been recreated" in _out(refused)
     assert "run 'apm install -g' to write new receipts for this root" in _out(refused)
     assert _tree(world.home) == state
+
+
+# -- Two HERMES_HOME profiles in one MCP evidence file (#5649) -------------------
+
+
+def _hermes(world, *args: str):
+    return driver.run(world, ["install", *args, "--target", "hermes"], scope="user")
+
+
+def _two_hermes_profiles(world) -> tuple[dict[str, Path], Path]:
+    """Deploy one MCP server into Hermes profiles a then b; return them and the evidence."""
+    use_policy(world, "allow")
+    profiles = {name: world.home / f"hermes-{name}" for name in ("a", "b")}
+    for home in profiles.values():
+        home.mkdir()
+    package = LocalPackageFactory(world.root / "owned").create(
+        "o-mcp", version="1.0.0", mcp_dependencies=[_DECLARATION]
+    )
+    world.env["HERMES_HOME"] = str(profiles["a"])
+    for step in (
+        _hermes(world, str(package.root)),
+        driver.run(world, ["approve", str(package.root)], scope="user"),
+        _hermes(world),
+    ):
+        assert step.returncode == 0, _out(step)
+    world.env["HERMES_HOME"] = str(profiles["b"])
+    deployed = _hermes(world)
+    assert deployed.returncode == 0, _out(deployed)
+    (evidence,) = world.apm_home.glob("deployment-receipts/mcp/*.json")
+    configs = {w["config"] for w in json.loads(evidence.read_text("utf-8"))["writes"]}
+    assert configs == {(home / "config.yaml").as_posix() for home in profiles.values()}
+    return profiles, evidence
+
+
+def test_recreated_home_with_two_untouched_hermes_profiles_rebinds(lifecycle_world) -> None:
+    """Both Hermes profiles' entries unchanged: install -g rebinds the MCP evidence."""
+    world = lifecycle_world
+    profiles, evidence = _two_hermes_profiles(world)
+    state = {name: _tree(home) for name, home in profiles.items()}
+    _recreate_home(world)
+
+    again = _hermes(world)
+
+    assert again.returncode == 0, _out(again)
+    assert "appears to have been recreated" not in _out(again)
+    assert "Set aside MCP write evidence" not in _out(again)
+    rebound = json.loads(evidence.read_text("utf-8"))
+    assert rebound["root_identity"][1] == world.home.stat().st_ino
+    assert {name: _tree(home) for name, home in profiles.items()} == state
+
+
+def test_recreated_home_with_an_edited_hermes_entry_is_not_rebound(lifecycle_world) -> None:
+    """An edited entry in the unselected Hermes profile: no rebind, nothing touched."""
+    world = lifecycle_world
+    profiles, evidence = _two_hermes_profiles(world)
+    _recreate_home(world)
+    config = profiles["a"] / "config.yaml"
+    config.write_text(config.read_text("utf-8").replace("--stdio", "--edited"), "utf-8")
+    state = {name: _tree(home) for name, home in profiles.items()}
+    recorded = evidence.read_bytes()
+
+    again = _hermes(world)
+
+    assert evidence.read_bytes() == recorded, _out(again)
+    assert {name: _tree(home) for name, home in profiles.items()} == state

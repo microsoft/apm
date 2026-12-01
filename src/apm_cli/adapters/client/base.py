@@ -289,8 +289,15 @@ def warn_unreadable_config_once(logger, config_path: Path, exc: Exception) -> No
     logger.warning("Could not read %s: %s", config_path, exc)
 
 
+def symlinked_mcp_config_refusal(config_path: Path) -> str:
+    """The MCP link refusal, naming ``link -> target`` when the config itself is a link."""
+    from ...integration.hook_ownership import named_link
+
+    return _SYMLINKED_MCP_CONFIG.format(path=named_link(config_path, str(config_path)))
+
+
 def _warn_symlinked_mcp_config(config_path: Path) -> None:
-    library_logger().warning(_SYMLINKED_MCP_CONFIG.format(path=config_path), symbol="warning")
+    library_logger().warning(symlinked_mcp_config_refusal(config_path), symbol="warning")
 
 
 class MCPClientAdapter(ABC):
@@ -597,14 +604,6 @@ class MCPClientAdapter(ABC):
         """Get the current MCP configuration."""
         pass
 
-    def config_from_text(self, text: str):
-        """The native view :meth:`get_current_config` returns, parsed from config *text*.
-
-        The adapter owns its config format: a recreated root's other profile is
-        read safely by the caller and parsed here (#5649). JSON by default.
-        """
-        return json.loads(text)
-
     def validate_config_for_install(self) -> bool:
         """Allow adapters to refuse unsafe configs before existing-server shortcuts."""
         return True
@@ -650,12 +649,14 @@ class MCPClientAdapter(ABC):
                     symbol="warning",
                 )
             return None
-        if not raw.strip():
+        if not raw.lstrip("\ufeff").strip():
             return {}
-        try:
-            config = json.loads(raw)
-        except json.JSONDecodeError:
-            config = None
+        from ...integration.user_config_reader import REFUSED, parse_mcp_json_or_warn
+
+        root = None if self.user_scope else self.project_root
+        config = parse_mcp_json_or_warn(raw, config_path, root)
+        if config is REFUSED:
+            return None
         if not isinstance(config, dict):
             library_logger().warning(
                 f"Could not parse {config_path} as a JSON object -- skipping config "
@@ -711,7 +712,7 @@ class MCPClientAdapter(ABC):
         through, a symbolic link is refused with ``OSError``.
         """
         if self._is_linked_project_config(config_path):
-            raise OSError(_SYMLINKED_MCP_CONFIG.format(path=config_path))
+            raise OSError(symlinked_mcp_config_refusal(config_path))
         trailing_newline = self.json_config_trailing_newline
         journal_config_write(
             config_path,

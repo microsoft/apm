@@ -1,0 +1,136 @@
+"""The owner that reads a user-owned config or refuses it by name (#5596)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from apm_cli.integration.user_config_reader import (
+    UTF8_BOM,
+    UnparseableUserConfigError,
+    decode_user_config,
+    parse_user_json,
+    parse_user_toml,
+    render_user_json,
+)
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-ownership.preserve_unowned")]
+
+_PATH = Path("/p/.claude/settings.json")
+
+
+@pytest.mark.parametrize(
+    ("text", "position"),
+    [
+        ('{\n  "model": "opus",\n}\n', "line 3 column 1"),
+        ('{\n  "model": "op', "line 2 column 12"),
+        ("", "line 1 column 1"),
+        (UTF8_BOM + UTF8_BOM + "{}", "line 1 column 1"),
+    ],
+    ids=["trailing-comma", "truncated", "empty", "double-bom"],
+)
+def test_parse_error_names_the_file_and_position(text: str, position: str) -> None:
+    with pytest.raises(UnparseableUserConfigError) as caught:
+        parse_user_json(text, _PATH, shown=".claude/settings.json")
+
+    message = str(caught.value)
+    assert message.startswith("Refusing to change .claude/settings.json: it is not valid JSON")
+    assert position in message and "left the file unchanged" in message
+    assert message.isascii()
+
+
+def test_bom_is_accepted_and_written_back() -> None:
+    document = parse_user_json(UTF8_BOM + '{"model": "opus"}', _PATH)
+    document["hooks"] = {}
+
+    rendered = render_user_json(document)
+
+    assert rendered == UTF8_BOM + '{\n  "model": "opus",\n  "hooks": {}\n}\n'
+    assert render_user_json(parse_user_json('{"a": 1}', _PATH)) == '{\n  "a": 1\n}\n'
+
+
+def test_non_utf8_bytes_are_refused_by_name() -> None:
+    with pytest.raises(UnparseableUserConfigError, match=r"byte 1: not UTF-8 text"):
+        decode_user_config(b"{\xff}", _PATH, kind="JSON")
+
+
+def test_toml_error_names_the_file_and_position() -> None:
+    with pytest.raises(UnparseableUserConfigError) as caught:
+        parse_user_toml('model = "x"\n[mcp_servers.a\n', Path("c.toml"), shown=".codex/config.toml")
+
+    message = str(caught.value)
+    assert "Refusing to change .codex/config.toml: it is not valid TOML (line 2" in message
+    assert " at line " not in message
+
+
+def test_read_only_mcp_view_names_an_unparseable_config_once(tmp_path: Path) -> None:
+    """A read-only MCP view reads a broken config as empty, named once per run."""
+    from unittest.mock import patch
+
+    from apm_cli.adapters.client.cursor import CursorClientAdapter
+
+    config = tmp_path / ".cursor" / "mcp.json"
+    config.parent.mkdir()
+    config.write_text('{\n  "mcpServers": {},\n}\n', encoding="utf-8")
+    adapter = CursorClientAdapter(project_root=tmp_path)
+
+    with patch("apm_cli.core.null_logger._rich_warning") as warn:
+        assert adapter.get_current_config() == {}
+        assert adapter.get_current_config() == {}
+
+    warn.assert_called_once()
+    message = warn.call_args.args[0]
+    assert message.startswith("Refusing to change .cursor/mcp.json: it is not valid JSON (line 3")
+    assert config.read_text(encoding="utf-8") == '{\n  "mcpServers": {},\n}\n'
+
+
+def test_a_non_object_root_is_refused_only_when_an_object_is_required() -> None:
+    assert parse_user_json("[]", _PATH) == []
+    with pytest.raises(UnparseableUserConfigError) as caught:
+        parse_user_json("[]", _PATH, shown=".claude/settings.json", require_object=True)
+
+    assert str(caught.value).startswith(
+        "Refusing to change .claude/settings.json: it is not a JSON object (root: found an array)"
+    )
+
+
+def test_bom_user_mcp_config_feeds_collision_detection(tmp_path: Path, monkeypatch) -> None:
+    """A BOM-prefixed Copilot user config still lists its servers for collision checks."""
+    from apm_cli.adapters.client.copilot import CopilotClientAdapter
+    from apm_cli.core.conflict_detector import MCPConflictDetector
+
+    monkeypatch.delenv("COPILOT_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    config = tmp_path / ".copilot" / "mcp-config.json"
+    config.parent.mkdir()
+    config.write_text(UTF8_BOM + '{"mcpServers": {"apm-srv": {"command": "mine"}}}', "utf-8")
+    adapter = CopilotClientAdapter(project_root=tmp_path, user_scope=True)
+    assert Path(adapter.get_config_path()) == config
+
+    existing = MCPConflictDetector(adapter).get_existing_server_configs()
+
+    assert existing == {"apm-srv": {"command": "mine"}}
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_bom_claude_mcp_config_feeds_collision_detection(
+    tmp_path: Path, monkeypatch, scope: str
+) -> None:
+    """A BOM .mcp.json or ~/.claude.json still lists the same-name user server; bytes kept."""
+    from apm_cli.adapters.client.claude import ClaudeClientAdapter
+    from apm_cli.core.conflict_detector import MCPConflictDetector
+
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    user_scope = scope == "user"
+    config = tmp_path / (".claude.json" if user_scope else ".mcp.json")
+    raw = (UTF8_BOM + '{"mcpServers": {"apm-srv": {"command": "mine"}}}').encode("utf-8")
+    config.write_bytes(raw)
+    adapter = ClaudeClientAdapter(project_root=tmp_path, user_scope=user_scope)
+    assert Path(adapter.get_config_path()).resolve() == config.resolve()
+
+    existing = MCPConflictDetector(adapter).get_existing_server_configs()
+
+    assert existing == {"apm-srv": {"command": "mine"}}
+    assert config.read_bytes() == raw

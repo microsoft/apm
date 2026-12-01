@@ -987,15 +987,25 @@ _HARNESS_CONFIGS = {
 }
 
 
-@pytest.mark.parametrize("change", ["unchanged", "edited"])
-@pytest.mark.parametrize("runtime", sorted(_HARNESS_CONFIGS))
+_JSON_HARNESSES = ("antigravity", "claude", "cursor", "gemini", "kiro", "opencode", "vscode")
+_CHANGES = ("unchanged", "edited", "malformed")
+_HARNESS_CASES = [
+    *[(runtime, change) for runtime in sorted(_HARNESS_CONFIGS) for change in _CHANGES],
+    # A leading BOM is valid input to these harnesses' own reads (#5596).
+    *[(runtime, "bom") for runtime in _JSON_HARNESSES],
+]
+
+
+@pytest.mark.promise("P-OWN-deployment-provenance-state", "P-LAW-ownership.preserve_unowned")
+@pytest.mark.parametrize(("runtime", "change"), _HARNESS_CASES)
 def test_a_recreated_root_reverifies_another_profile_through_its_harness_adapter(
     project: Path, monkeypatch: pytest.MonkeyPatch, runtime: str, change: str
 ) -> None:
     """#5649: an entry recorded in another profile's config, in that harness's own format.
 
     The recorded hash is what the harness adapter fingerprints from its selected
-    config; the same bytes in another profile rebind, an edited entry is refused.
+    config. The same entry in another profile rebinds (with a leading BOM too);
+    an edited entry or a truncated, unparsable config is refused.
     """
     from apm_cli.core.conflict_detector import MCPConflictDetector
     from apm_cli.factory import _MCP_CLIENT_REGISTRY, ClientFactory
@@ -1014,8 +1024,15 @@ def test_a_recreated_root_reverifies_another_profile_through_its_harness_adapter
     recorded = mcp_native_hash(client.managed_server_config(native))
     other = project / "other-profile" / selected.name
     other.parent.mkdir()
-    edited = text.replace("--stdio", "--edited")
-    other.write_text(text if change == "unchanged" else edited, encoding="utf-8")
+    other.write_text(
+        {
+            "unchanged": text,
+            "bom": "\ufeff" + text,
+            "edited": text.replace("--stdio", "--edited"),
+            "malformed": text[: len(text) // 2],
+        }[change],
+        encoding="utf-8",
+    )
     _install_write(project, _Logger())
     path = McpWriteReceipts.open(project, user_scope=False).path
     data = json.loads(path.read_text())
@@ -1025,7 +1042,7 @@ def test_a_recreated_root_reverifies_another_profile_through_its_harness_adapter
     evidence, config = path.read_bytes(), other.read_bytes()
     _recreate_root(monkeypatch, project)
 
-    if change == "unchanged":
+    if change in ("unchanged", "bom"):
         store = McpWriteReceipts.open_for_install(project, user_scope=False, logger=_Logger())
         store.save()
         rebound = json.loads(path.read_text())

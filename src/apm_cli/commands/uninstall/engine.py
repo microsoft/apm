@@ -1628,6 +1628,9 @@ def _sync_integrations_after_uninstall(
         evidence=evidence,
     )
     counts["hooks"] = result.get("files_removed", 0)
+    for refusal in result.get("refusals", []):
+        # An unparseable user config is kept byte-for-byte; the uninstall fails (#5596).
+        logger.error(refusal)
     unsafe_hook_paths = result.get("unsafe_paths", [])
     if unsafe_hook_paths:
         noun = "path" if len(unsafe_hook_paths) == 1 else "paths"
@@ -1648,7 +1651,9 @@ def _sync_integrations_after_uninstall(
                 display_path = path.as_posix()
         else:
             display_path = path.as_posix()
-        logger.warning(f"Preserved managed hook path: {display_path}")
+        from apm_cli.integration.hook_ownership import named_link
+
+        logger.warning(f"Preserved managed hook path: {named_link(path, display_path)}")
 
     # Phase 2: Re-integrate from remaining installed packages.
     #

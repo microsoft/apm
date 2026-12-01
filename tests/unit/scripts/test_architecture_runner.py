@@ -704,6 +704,7 @@ install-deployment-lifecycle-serialization
 install-deployment-lifecycle-serialization-closed-world
 install-deployment-mcp-admission
 install-deployment-mcp-native-comparison
+install-deployment-user-config-parse-routing
 install-deployment-mcp-ownership-migration
 install-deployment-mcp-registry-resolution
 install-deployment-orphan-selection
@@ -863,6 +864,7 @@ transport-platform-external-executable-owner
 transport-platform-git-cache-identity
 transport-platform-git-child-environment
 transport-platform-git-semver-preflight
+transport-platform-github-api-base-owner
 transport-platform-github-credential-class
 transport-platform-github-throttle
 transport-platform-gitlab-sparse-plan

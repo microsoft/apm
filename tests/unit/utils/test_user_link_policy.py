@@ -1,0 +1,169 @@
+"""The user-scope link allowance of the shared link walk (#5578).
+
+PROMISE: P-LAW-links.scope_policy -- only a user-scope command enters the
+allowance; inside it, a healthy link the user owns at or below a harness root
+is followed, while a dangling or looping link, or a link outside every root,
+stays refused.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from apm_cli.utils.path_security import (
+    PathTraversalError,
+    ensure_path_within,
+    first_symlink_component,
+    following_user_links,
+    user_link_logical_path,
+)
+
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.promise("P-LAW-links.scope_policy"),
+    pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink"),
+]
+
+
+@pytest.fixture
+def home(tmp_path: Path) -> Path:
+    root = tmp_path / "home"
+    (tmp_path / "dotfiles" / "claude").mkdir(parents=True)
+    root.mkdir()
+    (root / ".claude").symlink_to(tmp_path / "dotfiles" / "claude", target_is_directory=True)
+    return root
+
+
+def test_a_link_is_refused_outside_a_user_scope_command(home: Path) -> None:
+    assert first_symlink_component(home, home / ".claude" / "settings.json") == home / ".claude"
+    assert user_link_logical_path(home / ".claude" / "settings.json") is None
+
+
+def test_a_healthy_link_under_a_harness_root_is_followed(home: Path, tmp_path: Path) -> None:
+    deployed = home / ".claude" / "hooks" / "p.sh"
+    with following_user_links([home / ".claude"]):
+        assert first_symlink_component(home, deployed) is None
+        assert (
+            ensure_path_within(deployed, home)
+            == (tmp_path / "dotfiles" / "claude" / "hooks" / "p.sh").resolve()
+        )
+        logical = user_link_logical_path(deployed)
+    assert logical == home.resolve() / ".claude" / "hooks" / "p.sh"
+
+
+@pytest.mark.parametrize("kind", ["dangling", "loop", "outside-roots"])
+def test_other_links_stay_refused(home: Path, tmp_path: Path, kind: str) -> None:
+    if kind == "dangling":
+        link = home / ".cursor"
+        link.symlink_to(tmp_path / "missing", target_is_directory=True)
+    elif kind == "loop":
+        link = home / ".cursor"
+        link.symlink_to(link)
+    else:
+        link = home / "elsewhere"
+        link.symlink_to(tmp_path / "dotfiles", target_is_directory=True)
+    with following_user_links([home / ".claude", home / ".cursor"]):
+        assert first_symlink_component(home, link / "x") == link
+        with pytest.raises((PathTraversalError, OSError, RuntimeError)):
+            ensure_path_within(link / "x", home)
+
+
+def test_a_home_harness_root_follows_only_its_deployment_destinations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.integration.targets import user_scope_link_policy
+
+    home = tmp_path / "home"
+    (tmp_path / "out").mkdir()
+    (home / ".apm" / "apm_modules").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+    skills = home / "skills"
+    skills.symlink_to(tmp_path / "out", target_is_directory=True)
+    source = home / ".apm" / "apm_modules" / "pkg"
+    source.symlink_to(tmp_path / "out", target_is_directory=True)
+
+    with user_scope_link_policy(True):
+        assert first_symlink_component(home, skills / "demo" / "SKILL.md") is None
+        assert first_symlink_component(home, source / "SKILL.md") == source
+
+
+def test_a_tree_removal_never_goes_through_a_user_link(home: Path) -> None:
+    """Writing through a -g user link is allowed; deleting through one never is (S113)."""
+    from apm_cli.utils.user_link_policy import strict_user_links
+
+    probe = home / ".claude" / "skills"
+    with following_user_links([home / ".claude"]):
+        assert first_symlink_component(home, probe) is None
+        strict = strict_user_links(lambda: first_symlink_component(home, probe))
+        assert strict() == home / ".claude"
+        assert first_symlink_component(home, probe) is None
+
+
+@pytest.mark.parametrize("foreign", ["link", "target", "target-dir"])
+def test_a_link_is_followed_only_when_the_user_owns_link_target_and_directory(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, foreign: str
+) -> None:
+    from apm_cli.utils.path_security import followed_user_link, user_owned_link
+
+    dotfiles = tmp_path / "dotfiles" / "claude"
+    (dotfiles / "settings.json").write_text("{}\n", encoding="utf-8")
+    link = home / ".claude"
+    config = link / "settings.json"
+    assert user_owned_link(config) and user_owned_link(link)
+    owned = {
+        "link": home / ".claude",
+        "target": dotfiles / "settings.json",
+        "target-dir": dotfiles,
+    }[foreign]
+    monkeypatch.setenv(
+        "APM_TEST_FOREIGN_OWNED", os.pathsep.join({str(owned), str(owned.resolve())})
+    )
+    with following_user_links([home / ".claude"]):
+        assert not followed_user_link(link) or foreign == "target"
+        assert not user_owned_link(config)
+
+
+def test_a_package_reference_never_escapes_into_a_linked_harness_root(
+    home: Path, tmp_path: Path
+) -> None:
+    package = home / ".apm" / "apm_modules" / "p"
+    package.mkdir(parents=True)
+    escape = package / ".." / ".." / ".." / ".claude" / "x.sh"
+    with following_user_links([home / ".claude"]):
+        with pytest.raises(PathTraversalError):
+            ensure_path_within(escape, package)
+        assert ensure_path_within(home / ".claude" / "x.sh", home)
+
+
+def test_a_foreign_intermediate_link_in_a_link_target_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """settings.json -> bridge/settings.json with bridge -> an owned dir: bridge is checked too."""
+    from apm_cli.utils import path_security
+
+    owned = tmp_path / "owned"
+    owned.mkdir()
+    (owned / "settings.json").write_text("{}\n", encoding="utf-8")
+    bridge = tmp_path / "bridge"
+    bridge.symlink_to(owned, target_is_directory=True)
+    link = tmp_path / "settings.json"
+    link.symlink_to(bridge / "settings.json")
+    assert path_security.user_owned_link(link)
+    real_lstat = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        # The I/O boundary: only the bridge link itself reads as another user's.
+        info = real_lstat(path, *args, **kwargs)
+        if os.fspath(path) != str(bridge):
+            return info
+        fields = list(info[:10])
+        fields[4] = 65534  # st_uid
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    assert not path_security.user_owned_link(link)

@@ -948,9 +948,9 @@ def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: st
         pytest.param(
             "src/apm_cli/integration/hook_integrator.py",
             "                with provenance.recorded_config_write(json_path, skeleton=defaults or {}):\n"
-            '                    write_seam.atomic_write_text(json_path, json.dumps(data, indent=2) + "\\n")\n',
+            "                    write_seam.atomic_write_text(json_path, render_user_json(data))\n",
             "                with provenance.recorded_config_write(json_path, skeleton=defaults or {}):\n"
-            '                    json_path.write_text(json.dumps(data, indent=2) + "\\n")\n',
+            "                    json_path.write_text(render_user_json(data))\n",
             id="raw-write-text",
         ),
         pytest.param(
@@ -3561,6 +3561,23 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A registry update download skips the locked-hash check for an unchanged version.",
     ),
     MutationCase(
+        guard_id="install-deployment-user-config-parse-routing",
+        rule_id="install-deployment-user-config-parse-routing",
+        path="src/apm_cli/adapters/client/cursor.py",
+        old=(
+            "        return read_user_json_view(\n"
+            "            Path(config_path), None if self.user_scope else self.project_root\n"
+            "        )\n"
+        ),
+        new=(
+            "        try:\n"
+            "            return json.loads(Path(config_path).read_text())\n"
+            "        except ValueError:\n"
+            "            return {}\n"
+        ),
+        intent="A new MCP reader parses a user config itself and reads a broken one as empty.",
+    ),
+    MutationCase(
         guard_id="marketplace-catalog-origin-fetch-pin",
         rule_id="marketplace-integrations-catalog-origin",
         path="src/apm_cli/marketplace/client.py",
@@ -4446,6 +4463,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="GitAuthEnvBuilder regains a parallel URL rewrite safety policy.",
     ),
     MutationCase(
+        guard_id="transport-platform-github-api-base-owner",
+        rule_id="transport-platform-github-api-base-owner",
+        path="src/apm_cli/policy/discovery.py",
+        old='api_url = f"{github_api_base(host)}/repos/{owner}/{repo}/contents/{file_path}"',
+        new='api_url = f"https://{host}/api/v3/repos/{owner}/{repo}/contents/{file_path}"',
+        intent="A call site regrows an inline GitHub-family API base outside host_providers.",
+    ),
+    MutationCase(
         guard_id="transport-platform-github-credential-class",
         rule_id="transport-platform-github-credential-class",
         path="src/apm_cli/core/host_providers.py",
@@ -4601,7 +4626,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-rmtree-callback-fallback-attempt",
         rule_id="transport-platform-rmtree-callback-no-follow-chmod",
         path="src/apm_cli/utils/file_ops.py",
-        old="os.chmod(path, stat.S_IWRITE, follow_symlinks=False)",
+        old="os.chmod(path, mode, follow_symlinks=False)",
         new="os.lstat(path)",
         intent="A plain chmod sits in a NotImplementedError handler with no no-follow attempt.",
     ),
@@ -4609,20 +4634,20 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-rmtree-callback-fallback-follow",
         rule_id="transport-platform-rmtree-callback-no-follow-chmod",
         path="src/apm_cli/utils/file_ops.py",
-        old="os.chmod(path, stat.S_IWRITE)\n",
-        new="os.chmod(path, stat.S_IWRITE, follow_symlinks=True)\n",
+        old="os.chmod(path, mode)\n",
+        new="os.chmod(path, mode, follow_symlinks=True)\n",
         intent="The no-follow fallback asks chmod to follow a link.",
     ),
     MutationCase(
         guard_id="transport-platform-rmtree-callback-fallback-nested",
         rule_id="transport-platform-rmtree-callback-no-follow-chmod",
         path="src/apm_cli/utils/file_ops.py",
-        old="            os.chmod(path, stat.S_IWRITE, follow_symlinks=False)\n",
+        old="        os.chmod(path, mode, follow_symlinks=False)\n",
         new=(
-            "            try:\n"
-            "                os.chmod(path, stat.S_IWRITE, follow_symlinks=False)\n"
-            "            except NotImplementedError:\n"
-            "                pass\n"
+            "        try:\n"
+            "            os.chmod(path, mode, follow_symlinks=False)\n"
+            "        except NotImplementedError:\n"
+            "            pass\n"
         ),
         intent="An inner handler consumes the no-follow attempt, so the outer fallback follows.",
     ),
@@ -4630,8 +4655,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-rmtree-callback-no-follow-chmod",
         rule_id="transport-platform-rmtree-callback-no-follow-chmod",
         path="src/apm_cli/utils/file_ops.py",
-        old="os.chmod(path, stat.S_IWRITE, follow_symlinks=False)",
-        new="os.chmod(path, stat.S_IWRITE)",
+        old="os.chmod(path, mode, follow_symlinks=False)",
+        new="os.chmod(path, mode)",
         intent="The rmtree read-only callback changes a mode through a link again.",
     ),
     MutationCase(
@@ -5456,6 +5481,22 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         intent="The path_security owner stops defining filesystem-aware containment.",
     ),
     MutationCase(
+        guard_id="transport-platform-url-path-security",
+        rule_id="transport-platform-url-path-security",
+        path="src/apm_cli/utils/path_security.py",
+        old="    return user_owned_link(Path(text))",
+        new="    return True",
+        intent="A -g command follows any link under a harness root without the owner check (R117).",
+    ),
+    MutationCase(
+        guard_id="transport-platform-url-path-security",
+        rule_id="transport-platform-url-path-security",
+        path="src/apm_cli/integration/hook_ownership.py",
+        old="    if not user_owned_link(json_path):\n        # Another user's",
+        new="    if False:\n        # Another user's",
+        intent="Hook cleanup resolves a config link another user owns (R117).",
+    ),
+    MutationCase(
         guard_id="install-deployment-local-bundle-hook-trust",
         rule_id="install-deployment-local-bundle-hook-trust",
         path="src/apm_cli/install/services.py",
@@ -5590,15 +5631,15 @@ def test_owner_rules_report_nothing_before_mutation(
         pytest.param(
             "mutation_writes.neutral_hook_contract",
             "src/apm_cli/integration/hook_integrator.py",
-            "drop_source_entries(json_config[container], owned_markers, keep_events=cleared_events)",
+            "drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)",
             "json_config.setdefault(container, {})",
             id="merged-hooks-stop-retiring-undeclared-events-3665",
         ),
         pytest.param(
             "mutation_writes.neutral_hook_contract",
             "src/apm_cli/integration/hook_integrator.py",
-            "drop_source_entries(json_config[container], owned_markers, keep_events=cleared_events)",
-            "drop_source_entries(json_config[container], {source_marker}, keep_events=cleared_events)",
+            "drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)",
+            "drop_source_entries(json_config[container], {source_marker}, cleared_events, keeps)",
             id="merged-hooks-retire-without-legacy-leaf-markers",
         ),
         pytest.param(

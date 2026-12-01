@@ -251,6 +251,70 @@ _MCP_NATIVE_COMPARISON_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] =
 )
 _MCP_RUNTIME_NAME_GATE = r"""\{\s*["']claude["']\s*,\s*["']codex["']\s*\}"""
 
+# Every merge and cleanup reader of a user-owned hook or MCP config parses
+# through integration/user_config_reader.py, which refuses an unparseable file
+# by name instead of reading it as empty (#5596).
+_USER_CONFIG_PARSE_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    (
+        "src/apm_cli/integration/hook_ownership.py",
+        "read_merged_hook_config",
+        ("return parse_user_json(text, json_path, shown=shown, require_object=True)",),
+    ),
+    (
+        "src/apm_cli/integration/hook_ownership.py",
+        "read_hook_object",
+        ("return parse_user_json(text, path, shown=shown, require_object=True)",),
+    ),
+    (
+        "src/apm_cli/integration/hook_cursor_preflight.py",
+        "_read_config",
+        ("data = parse_user_json(text, path, shown=shown, require_object=True)",),
+    ),
+    (
+        "src/apm_cli/adapters/client/base.py",
+        "MCPClientAdapter._parse_json_config_for_update",
+        ("config = parse_mcp_json_or_warn(raw, config_path, root)",),
+    ),
+    (
+        "src/apm_cli/adapters/client/codex.py",
+        "CodexClientAdapter.get_current_config",
+        ("return parse_user_toml(text, path, shown=shown, tables=('mcp_servers',))",),
+    ),
+    (
+        "src/apm_cli/adapters/client/claude.py",
+        "ClaudeClientAdapter.get_current_config",
+        ("data = read_user_json_view(path, None if self._is_user_scope() else self.project_root)",),
+    ),
+)
+# Closed world: modules that read user-owned hook or MCP configs may parse
+# JSON or TOML only in these functions; every other read goes through
+# user_config_reader, so a new ``json.loads`` with an empty fallback fails.
+_USER_CONFIG_READER_PREFIXES = (
+    "src/apm_cli/adapters/client/",
+    "src/apm_cli/integration/hook_",
+    "src/apm_cli/integration/mcp_integrator",
+)
+_USER_CONFIG_RAW_PARSERS = frozenset(
+    {"json.loads", "json.load", "tomlkit.parse", "tomlkit.load", "tomllib.loads"}
+)
+_USER_CONFIG_RAW_PARSE_ALLOWED = frozenset(
+    {
+        # Re-parses APM's own serialized output before writing it.
+        ("src/apm_cli/adapters/client/codex.py", "CodexClientAdapter._write_config"),
+        # JSONC by design; refuses a malformed file with its position.
+        ("src/apm_cli/adapters/client/intellij.py", "IntelliJClientAdapter._read_config"),
+        # APM's own ownership sidecar and read-only audit projections.
+        ("src/apm_cli/integration/hook_ownership.py", "read_merge_sidecar"),
+        ("src/apm_cli/integration/hook_ownership.py", "canonicalize_hook_sidecar"),
+        ("src/apm_cli/integration/hook_ownership.py", "project_apm_owned_hook_entries"),
+        ("src/apm_cli/integration/hook_ownership.py", "_strict_object"),
+        # Package-shipped sources (hook descriptors, package.json module type), not user configs.
+        ("src/apm_cli/integration/hook_bundle.py", "is_deployed_hook_module_metadata"),
+        ("src/apm_cli/integration/hook_bundle.py", "_hook_module_type"),
+        ("src/apm_cli/integration/hook_source_selection.py", "_parse_hook_json"),
+    }
+)
+
 _DRIFT_OWNER = "src/apm_cli/install/drift.py"
 _DRIFT_CLAIMS_OWNER = "src/apm_cli/install/drift_claims.py"
 _DRIFT_CLASSIFICATION_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
@@ -582,6 +646,41 @@ def _check_mcp_native_comparison(provider: FactsProvider) -> Iterable[Violation]
         )
     )
     return findings
+
+
+def _check_user_config_parse_routing(provider: FactsProvider) -> Iterable[Violation]:
+    """User-owned hook and MCP configs parse through the refusal owner (#5596)."""
+    rule_id = "install-deployment-user-config-parse-routing"
+    paths = tuple(dict.fromkeys(path for path, _, _ in _USER_CONFIG_PARSE_CONTRACTS))
+    _, failures = _read_required(provider, rule_id, paths)
+    if failures:
+        return failures
+    findings = list(_function_contract_violations(provider, rule_id, _USER_CONFIG_PARSE_CONTRACTS))
+    for prefix in _USER_CONFIG_READER_PREFIXES:
+        for path in _python_paths(provider, under=prefix):
+            findings.extend(_raw_user_config_parses(provider, rule_id, path))
+    return findings
+
+
+def _raw_user_config_parses(
+    provider: FactsProvider, rule_id: str, path: str
+) -> Iterable[Violation]:
+    """Raw JSON/TOML parses in a user-config reader module outside the allowlist."""
+    index = provider.tree_index(path)
+    if index is None:
+        return
+    for function in index.functions():
+        qualname = index.function_qualname(function)
+        if (path, qualname) in _USER_CONFIG_RAW_PARSE_ALLOWED:
+            continue
+        for node in index.own_scope(function):
+            if isinstance(node, ast.Call) and ast.unparse(node.func) in _USER_CONFIG_RAW_PARSERS:
+                yield violation(
+                    rule_id,
+                    path,
+                    f"{qualname} parses a config with {ast.unparse(node.func)}; read a "
+                    "user-owned hook or MCP config through integration/user_config_reader.py",
+                )
 
 
 def _check_drift_unmanaged_classification(provider: FactsProvider) -> Iterable[Violation]:
@@ -927,6 +1026,13 @@ RULES: tuple[Rule, ...] = (
         guard_ids=("install-deployment-mcp-native-comparison",),
         description="Same-name MCP connections must be compared through native_comparison_clients.",
         check=_check_mcp_native_comparison,
+    ),
+    Rule(
+        id="install-deployment-user-config-parse-routing",
+        group=GROUP,
+        guard_ids=("install-deployment-user-config-parse-routing",),
+        description="User-owned hook and MCP configs must parse through user_config_reader.",
+        check=_check_user_config_parse_routing,
     ),
     Rule(
         id="install-deployment-drift-claim-classification",

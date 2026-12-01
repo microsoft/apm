@@ -61,8 +61,8 @@
     },
     {
       "id": "host-credential-resolution",
-      "decision": "Host + credential resolution and effective provider identity consumed by dependency drift and dependency-scoped lock seeds, including registry-proxy route equivalence of lock rows; authenticated host access: escalation chain entry point and auth-outcome classification; helper credential outcome reporting (git credential approve after acceptance, reject after a verified rejection)",
-      "owner": "core/auth.py (AuthResolver, AuthResolver.try_with_fallback, AuthResolver.github_rest_headers, AuthResolver.bearer_headers, AuthResolver.gitlab_rest_headers), core/auth_outcome.py (classify_auth_outcome), install/repository_access.py (inaccessible and not-found install diagnostics), core/auth_chain.py (run_ado_chain, report_helper_outcome), core/token_manager.py (GitHubTokenManager.report_git_helper_credential), core/host_providers.py (effective_host_provider_identity), deps/artifactory_orchestrator.py (ArtifactoryRouter.routing_target, routes_to_locked_proxy); consumers: drift.py, tiered_ref_resolver.py, deps/outdated_ref_cache.py (ls-remote cache key), and every Azure DevOps egress (install/validation.py, install/pipeline.py, deps/download_strategies.py, deps/clone_engine.py, deps/git_reference_resolver.py, deps/github_downloader_validation.py, marketplace/ref_resolver.py, marketplace/client.py, policy/discovery.py, policy/_gitlab.py)",
+      "decision": "Host + credential resolution and effective provider identity consumed by dependency drift and dependency-scoped lock seeds, including registry-proxy route equivalence of lock rows; authenticated host access: escalation chain entry point and auth-outcome classification; helper credential outcome reporting (git credential approve after acceptance, reject after a verified rejection); the GitHub-family REST API base each credentialed request targets",
+      "owner": "core/auth.py (AuthResolver, AuthResolver.try_with_fallback, AuthResolver.github_rest_headers, AuthResolver.bearer_headers, AuthResolver.gitlab_rest_headers), core/auth_outcome.py (classify_auth_outcome), install/repository_access.py (inaccessible and not-found install diagnostics), core/auth_chain.py (run_ado_chain, report_helper_outcome), core/token_manager.py (GitHubTokenManager.report_git_helper_credential), core/host_providers.py (effective_host_provider_identity, github_api_base: GitHub-family REST API base, GHE.com at https://api.<subdomain>.ghe.com), deps/artifactory_orchestrator.py (ArtifactoryRouter.routing_target, routes_to_locked_proxy); consumers: drift.py, tiered_ref_resolver.py, deps/outdated_ref_cache.py (ls-remote cache key), and every Azure DevOps egress (install/validation.py, install/pipeline.py, deps/download_strategies.py, deps/clone_engine.py, deps/git_reference_resolver.py, deps/github_downloader_validation.py, marketplace/ref_resolver.py, marketplace/client.py, policy/discovery.py, policy/_gitlab.py)",
       "selectors": [
         "src/apm_cli/core/auth.py",
         "src/apm_cli/core/auth_chain.py",
@@ -81,6 +81,7 @@
         "transport-platform-auth-outcome-owner",
         "transport-platform-authenticated-egress",
         "transport-platform-credential-report-owner",
+        "transport-platform-github-api-base-owner",
         "transport-platform-github-credential-class",
         "transport-platform-host-credential-resolution"
       ]
@@ -96,7 +97,11 @@
       "id": "url-path-containment-decoding",
       "decision": "Symlink-component containment, filesystem-aware (case-insensitive) path containment and strict percent-encoded URL-path decoding",
       "owner": "utils/path_security.py (has_symlink_component, filesystem_containment, decode_url_path_segments); the uninstall in-use hook cwd check (install/local_bundle_hook_cwd.py, consumed by install/local_bundle_hook_trust.py) decides containment through ensure_path_within (#5310)",
-      "selectors": ["src/apm_cli/utils/path_security.py", "src/apm_cli/utils/realpath.py"],
+      "selectors": [
+        "src/apm_cli/utils/path_security.py",
+        "src/apm_cli/utils/realpath.py",
+        "src/apm_cli/utils/user_link_policy.py"
+      ],
       "guards": ["transport-platform-url-path-security"]
     },
     {

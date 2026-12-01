@@ -231,7 +231,7 @@ class IntelliJClientAdapter(CopilotClientAdapter):
                 + _rerun_after("check its permissions and UTF-8 encoding")
             ) from exc
         try:
-            config = self.config_from_text(raw)
+            config = json.loads(_strip_jsonc_trailing_commas(_strip_jsonc_comments(raw)))
         except json.JSONDecodeError as exc:
             raise IntelliJConfigError(
                 f"JetBrains Copilot MCP config at '{path}' is malformed JSON ({exc}). "
@@ -279,9 +279,12 @@ class IntelliJClientAdapter(CopilotClientAdapter):
                 + _rerun_after("check permissions and free space")
             ) from exc
 
-    def config_from_text(self, text: str):
-        """Parse JSONC ``mcp.json`` *text*: comments and trailing commas allowed."""
-        return json.loads(_strip_jsonc_trailing_commas(_strip_jsonc_comments(text)))
+    def config_from_text(self, text: str, path: Path):
+        """Another profile's JSONC ``mcp.json`` *text*: comments and trailing commas (#5649)."""
+        from ...integration.user_config_reader import parse_user_json
+
+        plain = _strip_jsonc_trailing_commas(_strip_jsonc_comments(text))
+        return parse_user_json(plain, path, require_object=True)
 
     def get_current_config(self) -> dict:
         """Read canonical config, failing closed on malformed or unreadable data."""
