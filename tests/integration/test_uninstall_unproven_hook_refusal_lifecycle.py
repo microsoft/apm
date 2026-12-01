@@ -115,18 +115,23 @@ def test_uninstall_refuses_an_entry_whose_ownership_record_is_deleted(
 
 
 def test_a_users_twin_survives_uninstall(tmp_path: Path, apm_binary_path: Path) -> None:
-    """The user's unmarked byte-identical twin is unproven: refused, named, nothing changed."""
+    """R189 (v0.39.2 contract): the user's unmarked byte-identical twin is no refusal.
+
+    Uninstall completes (exit 0): only APM's proven copy goes, the twin stays
+    (R135, named at most once by rule F), and apm.yml and the lock lose p.
+    """
     cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
     twin = _add_twin(cell)
-    before = _uninstall_state(cell)
 
     result = _uninstall(cell)
 
-    assert result.returncode == 1, _text(result)
-    assert "p's former PreToolUse/Bash" in _text(result), _text(result)
-    assert _uninstall_state(cell) == before
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert "Cannot remove" not in text and "Uninstall stopped" not in text, text
+    assert text.count("p's former PreToolUse/Bash") <= 1, text
     remaining = json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
-    assert twin in remaining, _text(result)
+    assert remaining == [twin], text
+    assert cell.spec not in (cell.world.project / "apm.yml").read_text(encoding="utf-8"), text
 
 
 def _legacy_leaf_markers(cell: _Scoped) -> None:
