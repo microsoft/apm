@@ -693,18 +693,13 @@ def _source_subdirectory(source: dict, source_type: str, plugin_name: str | None
     return ""
 
 
-# (marketplace, plugin, fields) already warned in this process: install
-# validation and dependency resolution both resolve a named plugin (#5635).
-_BLANK_FIELDS_WARNED: set[tuple[str, str, str]] = set()
-
-
-def _warn_blank_source_fields(
-    plugin: MarketplacePlugin, marketplace_name: str, emit: Callable[[str], None]
-) -> None:
-    """Warn once that a blank ``path``/``subdir`` is ignored (#5635 ruling).
+def _warn_blank_source_fields(plugin: MarketplacePlugin, emit: Callable[[str], None]) -> None:
+    """Name a blank ``path``/``subdir`` that is ignored (#5635 ruling).
 
     v0.39.2 installed the repository root for a blank or whitespace-only value;
     it still does, and the field is named so the author can remove or fill it.
+    The console prints one line per message (install's resolve phase skips a
+    warning this command already printed).
     """
     source = plugin.source
     if not isinstance(source, dict):
@@ -715,13 +710,10 @@ def _warn_blank_source_fields(
     if source_type not in {"github", "git-subdir", "gitlab", "url"} or not blank:
         return
     fields = " and ".join(f"'{key}'" for key in blank)
-    seen = (marketplace_name, plugin.name, fields)
-    if seen in _BLANK_FIELDS_WARNED:
-        return
-    _BLANK_FIELDS_WARNED.add(seen)
     emit(
-        f"Plugin '{plugin.name}' has a blank {source_type} source {fields}; "
-        "ignored, so the repository root is installed"
+        f"Plugin '{plugin.name}' has a blank {source_type} source {fields}; it is "
+        "ignored and the repository root is installed. Remove it, or set the "
+        "plugin's subdirectory."
     )
 
 
@@ -1255,7 +1247,8 @@ def resolve_marketplace_plugin(
             marketplace_repo=source.repo,
             plugin_root=manifest.plugin_root,
         )
-    _warn_blank_source_fields(plugin, marketplace_name, _emit_warning)
+    if warning_handler is not None:  # a read-only lookup stays silent
+        _warn_blank_source_fields(plugin, warning_handler)
 
     if dep_ref is None and _is_in_marketplace_source(plugin, source):
         in_repo_path, path_ref = _extract_in_repo_path_and_ref(

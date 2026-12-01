@@ -372,8 +372,11 @@ def _build_dependency_graph(ctx: InstallContext, resolver):
     )
     ctx.dependency_graph = dependency_graph
     _attach_resolver_marketplace_provenance(ctx, resolver)
+    from apm_cli.utils import console
+
     for warning in dependency_graph.dependency_tree.resolution_warnings if ctx.logger else ():
-        ctx.logger.warning(warning)
+        if warning not in console.EMITTED:  # named-install validation may have shown it
+            ctx.logger.warning(warning)
     return dependency_graph
 
 

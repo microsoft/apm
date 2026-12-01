@@ -2665,12 +2665,11 @@ class TestOneRemoteSourcePathValidator:
             name="demo", source={"source": "gitlab", "repo": "acme/mono", "subdir": " ", "path": ""}
         )
         warnings: list[str] = []
-        resolver._BLANK_FIELDS_WARNED.discard(("mk", "demo", "'subdir' and 'path'"))
-        resolver._warn_blank_source_fields(plugin, "mk", warnings.append)
-        resolver._warn_blank_source_fields(plugin, "mk", warnings.append)
+        resolver._warn_blank_source_fields(plugin, warnings.append)
         assert warnings == [
-            "Plugin 'demo' has a blank gitlab source 'subdir' and 'path'; "
-            "ignored, so the repository root is installed"
+            "Plugin 'demo' has a blank gitlab source 'subdir' and 'path'; it is ignored "
+            "and the repository root is installed. Remove it, or set the plugin's "
+            "subdirectory."
         ]
 
     @pytest.mark.parametrize("path", ["packages/%2e%2e/x", "packages/./tool", "packages/../../x"])

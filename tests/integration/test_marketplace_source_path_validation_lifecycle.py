@@ -285,3 +285,35 @@ def test_blank_source_path_installs_the_root_with_one_warning(
         absent_row.get("virtual_path"),
         absent_row["resolved_commit"],
     )
+
+
+def test_a_blank_field_warns_once_on_the_console_from_apm_yml_and_update(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The blank-field warning reaches the console as one [!] line with its remedy.
+
+    A plain ``apm install`` (from apm.yml) and ``apm update`` resolve through the
+    dependency resolver, not the named-install path: the warning must still be
+    one ``[!]`` line, never a raw ``WARNING apm_cli.`` log line.
+    """
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _market(world, {"source": "github", "repo": _PACKED_REPO, "path": "  "})
+    project = world.consumer(
+        "declared", targets=("copilot",), deps=[{"name": "tool", "marketplace": "mk"}]
+    )
+    world.apm(
+        project, "marketplace", "add", remote_url("market"), "--name", "mk", "--path", _CATALOG
+    )
+
+    for command in (("install",), ("update", "--yes")):
+        result = world.apm(project, *command, expect=None)
+
+        text = result.stdout + result.stderr
+        assert result.returncode == 0, (command, output(result))
+        warned = [line for line in text.splitlines() if "has a blank" in line]
+        assert len(warned) == 1 and "[!]" in warned[0], (command, warned)
+        assert "'path'" in warned[0], (command, warned)
+        assert "Remove it, or set the plugin's subdirectory." in output(result), command
+        assert "WARNING apm_cli." not in text, (command, output(result))
+    skills = _skills(project)
+    assert any(rel.endswith("/root-skill/SKILL.md") for rel in skills), skills
