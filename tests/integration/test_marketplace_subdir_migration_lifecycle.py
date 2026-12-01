@@ -80,9 +80,15 @@ def _state(project: Path) -> tuple:
 
 
 def _to_subdir(
-    world: MarketplacePackWorld, repository, repo: str = _PACKED_REPO, subdir: str | None = _SUBDIR
+    world: MarketplacePackWorld,
+    repository,
+    repo: str = _PACKED_REPO,
+    subdir: str | None = _SUBDIR,
+    ref: str | None = None,
 ) -> None:
     entry = {"source": "github", "repo": repo, **({"subdir": subdir} if subdir else {})}
+    if ref:
+        entry["ref"] = ref
     write(repository.worktree / _CATALOG, _catalog(entry, {}) + "\n")
     world.repos.commit(repository, message="the catalog names a subdirectory")
 
@@ -245,6 +251,35 @@ def test_catalog_moved_to_another_repository_keeps_the_root_with_one_remedy(
     assert "Migrating" not in text, text
     assert (project / "apm.yml").read_bytes() == manifest_bytes
     assert lock_dep(world.lock(project), _IN_MARKET).get("virtual_path") is None
+
+
+def test_a_catalog_ref_other_than_the_declared_ref_keeps_the_root_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """RT F2 (QL class 3): a subdirectory at another ref is not migrated; the root is
+    kept, named once with the switch, apm.yml is byte-identical, and a rerun is stable."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    project, repository = _stale_root(world, "moved-ref")
+    _to_subdir(world, repository, ref="no-such-ref")
+    manifest_bytes = (project / "apm.yml").read_bytes()
+    kept = f"{_ROOT_KEY} stays the locked root of tool@mk"
+
+    result = world.apm(project, "update", "--yes", expect=None)
+
+    text = output(result)
+    assert result.returncode == 0, text
+    assert text.count(kept) == 1, text
+    assert "at no-such-ref" in text and _SWITCH in text, text
+    assert "Migrating" not in text, text
+    assert (project / "apm.yml").read_bytes() == manifest_bytes
+    assert lock_dep(world.lock(project), _IN_MARKET).get("virtual_path") is None
+    settled = _state(project)
+
+    again = world.apm(project, "update", "--yes", expect=None)
+
+    assert again.returncode == 0, output(again)
+    assert output(again).count(kept) == 1, output(again)
+    assert _state(project) == settled
 
 
 def _hooked(root: Path, name: str) -> None:
