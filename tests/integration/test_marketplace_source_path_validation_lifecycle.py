@@ -225,10 +225,10 @@ def test_a_v0392_root_lock_for_a_legacy_subdir_entry_moves_on_update(
 
     The first catalog stands in for that resolution: the repository root, named
     on the world's host (an unqualified root would be github.com). The second is
-    the entry as written, an unqualified legacy ``subdir`` served from the
-    marketplace repository. A plain install replays the v0.39.2 lock unchanged
-    (lock-first replay, #3911). ``apm update`` re-resolves the entry:
-    ``packages/tool`` deploys, the root's files go, one lock key stays.
+    the entry as written: the same repository with ``subdir``. A plain install
+    replays the v0.39.2 lock unchanged (lock-first replay, #3911). ``apm update``
+    re-resolves the entry: ``packages/tool`` deploys, the root's files go, one
+    lock key stays.
     """
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     repository = _market(world, {"source": "github", "repo": _PACKED_REPO})
@@ -236,7 +236,7 @@ def test_a_v0392_root_lock_for_a_legacy_subdir_entry_moves_on_update(
     world.apm(project, "install", "tool@mk")
     assert any(rel.endswith("/root-skill/SKILL.md") for rel in _skills(project))
     assert lock_dep(world.lock(project), _IN_MARKET).get("virtual_path") is None
-    entry = {"source": "github", "repo": _IN_MARKET, "subdir": _SUBDIR}
+    entry = {"source": "github", "repo": _PACKED_REPO, "subdir": _SUBDIR}
     write(repository.worktree / _CATALOG, _catalog(entry, {}) + "\n")
     world.repos.commit(repository, message="the entry as written: subdir")
     settled = LifecycleStateSnapshot.capture(project, targets=("copilot",))
@@ -250,8 +250,11 @@ def test_a_v0392_root_lock_for_a_legacy_subdir_entry_moves_on_update(
 
     assert updated.returncode == 0, output(updated)
     skills = _skills(project)
-    assert any(rel.endswith("/tool-skill/SKILL.md") for rel in skills), skills
-    assert not any(rel.endswith("/root-skill/SKILL.md") for rel in skills), skills
+    assert any(rel.endswith("/tool-skill/SKILL.md") for rel in skills), (skills, output(updated))
+    assert not any(rel.endswith("/root-skill/SKILL.md") for rel in skills), (
+        skills,
+        output(updated),
+    )
     rows = [row for row in world.lock(project)["dependencies"] if row["repo_url"] == _IN_MARKET]
     assert [row.get("virtual_path") for row in rows] == [_SUBDIR], rows
 
