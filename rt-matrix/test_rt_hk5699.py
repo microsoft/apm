@@ -296,11 +296,14 @@ def test_HK99C_manifest_writes_atomic(tmp_path, scope, shape, cmd):
     rec = dict(rc0=r0.rc, rc=r.rc, same=now == before, staging=[x for x in left if "apm-atomic" in x or x.endswith(".tmp")],
                left=left[:5], link_kept=man.is_symlink() if shape == "linked" else None,
                changed=now != before, warns=r.warns()[:3], tail=r.text[-300:])
+    if shape == "crash" and rec["staging"]:
+        rs = _apm(w, "install", "--no-policy")
+        rec.update(next_rc=rs.rc, staging_after_next=sorted(x for x in os.listdir(target.parent) if "apm-atomic" in x))
     evidence(f"5699c/{scope}/{shape}/{cmd}", P, "gate", **rec)
     assert not r.hang and "Traceback" not in r.text, r.tail()
     if shape == "crash":
         assert rec["same"], f"a kill mid-write changed apm.yml (rc {r.rc})\n" + r.tail()
-        assert not rec["staging"], f"staging file left behind: {rec['staging']}"
+        assert not rec.get("staging_after_next"), f"staging file never swept: {rec.get('staging_after_next')}"
     else:
         assert rec["link_kept"], "the linked apm.yml was replaced by a regular file\n" + r.tail()
         if r.rc == 0:

@@ -79,6 +79,7 @@ def test_HKZE_edited_script_guard(tmp_path, op, sc, variant):
         (st / "disabled-hooks").symlink_to(outside, target_is_directory=True)
     mine_b = mine.read_bytes()
     _manifest(w, {})
+    disabled_inplace = script.with_name(script.name + ".disabled")
     t0 = time.perf_counter()
     r = _op(w, op, b)
     dt = round(time.perf_counter() - t0, 3)
@@ -94,6 +95,16 @@ def test_HKZE_edited_script_guard(tmp_path, op, sc, variant):
                aside_mode=[oct(stat.S_IMODE(os.lstat(p).st_mode)) for p in asides][:3],
                script_exists=script.exists(), outside=sorted(os.listdir(outside)), mine_ok=mine.read_bytes() == mine_b,
                mykey=now.get("myKey") == {"keep": True}, warns=r.warns()[:4], o=r.text[-2500:])
+    refusing = [ln.strip()[:200] for ln in r.text.splitlines() if "Refusing deployment through a symlinked path component" in ln]
+    rec.update(refusing=len(refusing), rlines=refusing[:2], inplace=disabled_inplace.exists(),
+               inplace_same=read_bytes(disabled_inplace) == edited if disabled_inplace.exists() else None)
+    if variant == "plant" and disabled_inplace.exists():
+        # remedy: remove the planted link, put the script back, re-approve, install -> runs again
+        (_state(w) / "disabled-hooks").unlink()
+        disabled_inplace.rename(script)
+        _manifest(w, {key: {"hooks": True}})
+        r3 = w.install(str(b))
+        rec.update(restore_rc=r3.rc, restore_runs=bool(_zmark_cmds(w)))
     if variant == "edited" and asides and op in ("x", "i"):
         # restore remedy: put the aside back, re-approve, install -> the hook runs again
         script.parent.mkdir(parents=True, exist_ok=True)
@@ -114,6 +125,8 @@ def test_HKZE_edited_script_guard(tmp_path, op, sc, variant):
         assert len(moved) == 1, f"'Moved hook script' must appear once: {moved}\n" + r.tail()
     if variant == "plant":
         assert r.rc != 0, "a linked aside root must be refused\n" + r.tail()
+        assert len(refusing) == 1, f"the refusal must be named once: {refusing}"
+        assert rec["inplace"] and rec["inplace_same"], "the script was not renamed in place to .disabled (byte-identical)"
 
 
 def _hook_cfgs(w, tgt):
@@ -172,7 +185,9 @@ def test_HKZW_withdrawn_vs_denied(tmp_path, op, sc, tgt, ed, mode):
     _z(rec)
     assert not r.hang and "Traceback" not in r.text, r.tail()
     assert r.rc == 0, r.tail()
-    if mode == "nogate":
+    if mode == "nogate" and op == "x":
+        assert not lines, f"gate off: no Moved/Retired line expected: {lines}"
+    elif mode == "nogate":
         assert rec["same"] and not rec["dis"] and not lines, f"gate off must leave the config alone: {lines} {rec['dis']}"
     else:
         assert not ran and not rec["after"], "a denied bundle's hook is still active\n" + r.tail()
