@@ -193,7 +193,8 @@ def test_prune_keeps_an_edited_file_of_the_orphan_and_names_it(
     pruned = _output(world.apm("prune"))
 
     assert (
-        f"Skipped removing {_E_SKILL}/SKILL.md: file has been edited since APM deployed it"
+        f"Kept {_E_SKILL}/SKILL.md: edited since APM deployed it. "
+        "Move it aside or restore it, or delete it if you no longer need it."
     ) in pruned, pruned
     assert edited.read_bytes() == edited_bytes
     assert "_local/e" not in _rows(world)

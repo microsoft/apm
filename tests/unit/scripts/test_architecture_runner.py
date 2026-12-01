@@ -613,6 +613,7 @@ contracts-tooling-dependency-identity
 contracts-tooling-frontmatter-yaml
 contracts-tooling-generation-footer
 contracts-tooling-governance-evidence
+contracts-tooling-kept-note-owner
 contracts-tooling-lifecycle-script-gate
 contracts-tooling-lifecycle-policy-errors
 contracts-tooling-linter-cache-content-key
@@ -722,6 +723,7 @@ install-deployment-primitive-classification
 install-deployment-prospective-dry-run-plan
 install-deployment-install-entry-routing
 install-deployment-install-commit-order
+install-deployment-install-transactional-pipeline
 install-deployment-deploy-write-seam
 install-deployment-provenance-state
 install-deployment-ref-recheck-ownership

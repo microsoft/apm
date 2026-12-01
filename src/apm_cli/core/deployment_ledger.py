@@ -57,6 +57,8 @@ _LEGACY_TARGET_PREFIXES = {
     ".gemini/": "gemini",
     ".codex/": "codex",
     ".opencode/": "opencode",
+    # Antigravity's hook scripts; the rest of .agents/ is shared by several targets.
+    ".agents/hooks/": "antigravity",
 }
 _LEGACY_USER_TARGET_PREFIXES = {
     ".copilot/": "copilot",
