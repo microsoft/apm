@@ -138,6 +138,52 @@ def test_new_git_attempt_preserves_its_own_non_auth_failure_chain(
     transport.fetch_file_with_commit.assert_called_once_with(dep.virtual_path)
 
 
+@pytest.mark.parametrize("raised", ("no-from", "from-none"))
+def test_a_wrapper_without_its_own_answer_keeps_the_throttle_blocking_auth(
+    tmp_path: Path, raised: str
+) -> None:
+    """D1: a throttle as implicit context, under a wrapper with no answer of its own
+    (no status, no response, no challenge wording), still withholds every credential."""
+    resolver = AuthResolver()
+    dep = _dep()
+    dep.reference = _SHA
+    throttle = GitHubThrottleError(GitHubThrottle(429, "http-429"), "github.com")
+    cause = GitHubThrottleError(GitHubThrottle(403, "remaining-zero"), "github.com")
+
+    def fail(_path: str) -> None:
+        try:
+            raise cause
+        except GitHubThrottleError:
+            if raised == "from-none":
+                raise GitFileTransportError("sparse Git transport failed") from None
+            raise GitFileTransportError("sparse Git transport failed")  # noqa: B904
+
+    transport = MagicMock()
+    transport.fetch_file_with_commit.side_effect = fail
+    factory = MagicMock(return_value=transport)
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch.object(resolver, "resolve") as resolve,
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        with patch.object(downloader, "download_raw_file", side_effect=throttle):
+            downloader._strategies._git_file_transport_factory = factory
+            with pytest.raises(RuntimeError, match="sparse Git transport failed") as error:
+                downloader.download_virtual_file_package(dep, tmp_path / "package")
+
+    resolve.assert_not_called()
+    assert "GitHub API throttle" in str(error.value)
+    assert factory.call_count == 1
+    envs = [value for value in factory.call_args.kwargs.values() if isinstance(value, dict)]
+    headers = [
+        header
+        for env in envs
+        for header in _git_config_entries(env).get("http.extraheader", [])
+        if header.strip()
+    ]
+    assert headers == []
+
+
 def _assert_github_basic_header(value: str, token: str) -> None:
     """Assert one canonical x-access-token Basic header."""
     assert value.startswith("Authorization: Basic ")
