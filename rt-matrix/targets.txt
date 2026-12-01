@@ -1,2 +1,3 @@
 # label  commit-sha  suites
-# stabilization carry set template (fill SHA): sXk <sha> hk5684o ; sXz <sha> hkzb3
+s27k ff01196ac7bf14225acaec51f785836b50883479 hk5684o
+s27z ff01196ac7bf14225acaec51f785836b50883479 hkzb3
