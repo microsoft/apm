@@ -239,6 +239,15 @@ def test_ls(tmp_path, case):
         assert not (w.outside / "missing").exists(), f"{key}: target created"
     if cp.returncode != 0:
         assert named >= 1 or any("link" in ln.lower() for ln in obs["lines"]), "a refusal that names nothing"
+    if os.environ.get("RT_LS_FINAL") and not WIN:
+        g = scope == "global"
+        if when == "race" and kind != "dangling" and g:
+            assert cp.returncode == 1 and named == 1, f"{key}: -g race must refuse rc 1 named once (rc {cp.returncode}, named {named})"
+        if when == "static" and g and kind != "dangling":
+            assert named >= 1, f"{key}: static -g removed or kept something without naming it"
+            if deleted:
+                skipped = [ln for ln in obs["lines"] if "Skipped removing" in ln or "Kept skill directory" in ln]
+                assert not skipped, f"{key}: message says kept/skipped but files at the target were deleted"
     # Parity versus the 100d05d0 baseline (recorded locally, never on public CI).
     base = json.loads(BASELINE.read_text()).get(bkey) if BASELINE and BASELINE.exists() else None
     if base is None:
