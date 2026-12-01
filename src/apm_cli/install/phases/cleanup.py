@@ -530,9 +530,13 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
         )
         marker = dependency_hook_source_marker(ref)
         # A still-declared dependency that renders the same marker (the same
-        # local package name moved to a new path) just wrote these entries (#5641).
+        # local package name moved to a new path) just wrote these entries in the
+        # targets this run deployed; retire the old ones elsewhere (#5641, R158).
         if marker in _declared_hook_markers(ctx):
-            return True
+            written = {target.name for target in ctx.targets or ()}
+            targets = [target for target in targets if target.name not in written]
+            if not targets:
+                return True
     except (ValueError, TypeError) as exc:
         _warn_kept_hook(
             ctx,
@@ -555,10 +559,11 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
             ctx.diagnostics.warn(notice, package=key)
         claims.append((target.name, kept_entry_claims(project_root, target, {marker})))
     stats = HookIntegrator().reconcile_package_target_restriction(package, project_root, safe)
+    failed_targets = set(stats.get("failed_targets", ()))
     for name, claim in claims:
-        # Per target: a config that failed keeps its old sidecar, others keep theirs (R134).
-        if claim and name not in stats["failed_targets"]:
-            restore_records(*claim)  # An edited entry stays claimed (R134).
+        # An edited entry stays claimed (R134) in every target whose own retirement ran.
+        if claim and name not in failed_targets:
+            restore_records(*claim)
     for refusal in stats.get("refusals", []):
         # Housekeeping keeps an unparseable user config byte-for-byte: one named [!] (#5596).
         ctx.diagnostics.warn(refusal, package=key)
