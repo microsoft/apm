@@ -229,6 +229,45 @@ def _special_root_refusals(
     return refused
 
 
+def _write_pending(
+    pending: list[tuple[int, str, Path, str]],
+    results: list[UserRootCompileResult],
+    log: _logging_module.Logger,
+) -> None:
+    """Write every pending root in one validated batch and record each outcome."""
+    from .output_writer import CompiledOutputPolicyError, CompiledOutputWriter
+
+    try:
+        verdict = CompiledOutputWriter().write_many(
+            {path: content for _, _, path, content in pending}
+        )
+    except CompiledOutputPolicyError:
+        for index, name, path, _ in pending:
+            results[index] = UserRootCompileResult(
+                name,
+                path,
+                "error:critical hidden characters in compiled output",
+                has_critical_security=True,
+            )
+    except OSError as exc:
+        log.warning("user_root_context: failed to write output batch: %s", exc)
+        for index, name, path, _ in pending:
+            results[index] = UserRootCompileResult(name, path, f"error:{exc}")
+    else:
+        for index, name, path, _ in pending:
+            findings = verdict.findings_by_file.get(str(path), [])
+            if findings:
+                log.warning(
+                    "user_root_context: %s contains %s hidden character(s) "
+                    "-- run 'apm audit --file %s' to inspect",
+                    path,
+                    len(findings),
+                    path,
+                )
+            log.debug("user_root_context: wrote %s", path)
+            results[index] = UserRootCompileResult(name, path, "written")
+
+
 def compile_user_root_contexts(
     targets: Iterable[TargetProfile],
     source_root: Path,
@@ -457,34 +496,6 @@ def compile_user_root_contexts(
         pending.append((index, scoped.name, output_path, content))
 
     if pending:
-        try:
-            verdict = CompiledOutputWriter().write_many(
-                {path: content for _, _, path, content in pending}
-            )
-        except CompiledOutputPolicyError:
-            for index, name, path, _ in pending:
-                results[index] = UserRootCompileResult(
-                    name,
-                    path,
-                    "error:critical hidden characters in compiled output",
-                    has_critical_security=True,
-                )
-        except OSError as exc:
-            log.warning("user_root_context: failed to write output batch: %s", exc)
-            for index, name, path, _ in pending:
-                results[index] = UserRootCompileResult(name, path, f"error:{exc}")
-        else:
-            for index, name, path, _ in pending:
-                findings = verdict.findings_by_file.get(str(path), [])
-                if findings:
-                    log.warning(
-                        "user_root_context: %s contains %s hidden character(s) "
-                        "-- run 'apm audit --file %s' to inspect",
-                        path,
-                        len(findings),
-                        path,
-                    )
-                log.debug("user_root_context: wrote %s", path)
-                results[index] = UserRootCompileResult(name, path, "written")
+        _write_pending(pending, results, log)
 
     return results
