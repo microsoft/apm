@@ -23,16 +23,17 @@ P = "P-LAW-links.preserve_user_links"
 KILL_HOOK = Path(apm_cli.__file__).resolve().parents[2] / "tests/integration/_deploy_kill"
 
 
-def _state(root: Path) -> dict:
+def _state(root: Path, norm: str = "") -> dict:
     out = {}
     if not root.exists() and not root.is_symlink():
         return out
     for p in sorted([root, *root.rglob("*")]) if root.is_dir() else [root]:
         key = str(p.relative_to(root.parent))
         if p.is_symlink():
-            out[key] = ("link", os.readlink(p))
+            out[key] = ("link", os.readlink(p).replace(norm, "<T>") if norm else os.readlink(p))
         elif p.is_file():
-            out[key] = hashlib.sha256(p.read_bytes()).hexdigest()
+            data = p.read_bytes()
+            out[key] = hashlib.sha256(data.replace(norm.encode(), b"<T>") if norm else data).hexdigest()
         else:
             out[key] = "<dir>"
     return out
@@ -68,6 +69,31 @@ CASES = ["user_link", "package_link", "journal_dotdot", "journal_abs", "toctou_s
 def test_HK48J_replay_containment(tmp_path, case):
     if not KILL_HOOK.is_dir():
         pytest.skip("N/A: no _deploy_kill seam in this checkout")
+    k = _scenario(tmp_path / "k", case, kill=True)
+    c = _scenario(tmp_path / "c", case, kill=False)
+    r2, stores, stores_after, named = k["r2"], k["stores"], k["stores_after"], k["named"]
+    escaped = sorted(x for x in k["after"] if k["after"][x] != c["after"].get(x))
+    evidence(f"5648j/{case}", P, "gate", rc1=k["r1"].rc, rck=k["rk"].rc, stores=len(stores), rc2=r2.rc, hang=r2.hang,
+             changed=k["changed"], escaped=escaped, ctl_rc2=c["r2"].rc, ctl_changed=c["changed"],
+             diff={x: _diff(k["after"][x], c["after"].get(x, {})) for x in escaped},
+             stores_after=len(stores_after), named=named[:3], warns=r2.warns()[:4])
+    assert not r2.hang and "Traceback" not in r2.text, r2.tail()
+    if case == "user_link":
+        assert k["r1"].rc == 0 and k["rk"].rc == 137 and stores, "setup: kill did not leave a journal"
+        assert r2.rc == 0, "the replay through the user's dotfiles link failed\n" + r2.tail()
+    assert not escaped, f"SENTINEL: the replay left outside-root state that a clean install does not: {escaped}\n" + r2.tail()
+    if case in ("journal_dotdot", "journal_abs") and stores:
+        assert stores_after, "a journal with an escaping entry was discarded instead of kept\n" + r2.tail()
+        assert named, "the kept journal / escaping entry was not named\n" + r2.tail()
+
+
+def _diff(a: dict, b: dict) -> dict:
+    return {x: [a.get(x, "-")[:12] if isinstance(a.get(x), str) else a.get(x), b.get(x, "-")[:12] if isinstance(b.get(x), str) else b.get(x)]
+            for x in sorted(set(a) | set(b)) if a.get(x) != b.get(x)}
+
+
+def _scenario(tmp_path, case, kill):
+    tmp_path.mkdir(parents=True)
     scope = "project" if case == "project_scope_link" else "user"
     w = World(tmp_path, scope)
     evil = w.iso.root / "evil"
@@ -94,7 +120,7 @@ def test_HK48J_replay_containment(tmp_path, case):
     w.manifest()
     r1 = w.install()
     _skill(w, "v2")
-    rk = _kill(w)
+    rk = _kill(w) if kill else None
     stores = _stores(w)
     if case in ("journal_dotdot", "journal_abs") and stores:
         j = stores[0] / "journal.jsonl"
@@ -105,28 +131,13 @@ def test_HK48J_replay_containment(tmp_path, case):
     if case == "toctou_swap":
         skills.unlink()
         os.symlink(evil, skills)
-    guard = {"evil": _state(evil), "outside": _state(outside)}
-    if case not in ("user_link",):
-        guard["dot"] = _state(dot)
+    n = str(tmp_path)
+    guard = {"evil": _state(evil, n), "outside": _state(outside, n), "dot": _state(dot, n)}
     r2 = w.install()
-    after = {"evil": _state(evil), "outside": _state(outside)}
-    if "dot" in guard:
-        after["dot"] = _state(dot)
-    changed = sorted(k for k in guard if guard[k] != after[k])
-    stores_after = _stores(w)
+    after = {"evil": _state(evil, n), "outside": _state(outside, n), "dot": _state(dot, n)}
     named = [ln for ln in r2.text.splitlines() if ("[!]" in ln or "[x]" in ln) and ("journal" in ln.lower() or "interrupted" in ln.lower() or "outside" in ln)]
-    evidence(f"5648j/{case}", P, "gate", rc1=r1.rc, rck=rk.rc, stores=len(stores), rc2=r2.rc, hang=r2.hang,
-             changed=changed, stores_after=len(stores_after), named=named[:3], warns=r2.warns()[:4])
-    assert not r2.hang and "Traceback" not in r2.text, r2.tail()
-    if case == "user_link":
-        assert r1.rc == 0 and rk.rc == 137 and stores, f"setup: kill did not leave a journal (rc1 {r1.rc}, rck {rk.rc})"
-        assert r2.rc == 0, "the replay through the user's dotfiles link failed\n" + r2.tail()
-        assert (dot / "mine.md").read_text() == "user\n", "the user's own dotfiles file changed"
-        assert (dot / "s/SKILL.md").is_file(), "the replay did not land in the user's link target"
-    assert not changed, f"SENTINEL: wrote outside the deploy root: {changed}\n" + r2.tail()
-    if case in ("journal_dotdot", "journal_abs") and stores:
-        assert stores_after, "a journal with an escaping entry was discarded instead of kept\n" + r2.tail()
-        assert named, "the kept journal / escaping entry was not named\n" + r2.tail()
+    return {"r1": r1, "rk": rk or type("R0", (), {"rc": None})(), "stores": stores, "r2": r2, "after": after,
+            "changed": sorted(x for x in guard if guard[x] != after[x]), "stores_after": _stores(w), "named": named}
 
 
 CYCLES = {
@@ -162,4 +173,12 @@ def test_HK48J_cycle_shapes(tmp_path, shape):
     assert r.rc == 1, f"expected rc 1, got {r.rc}\n" + r.tail()
     assert set(os.listdir(w.home)) - set(before) <= {".apm", ".apm-local", ".cache"}, "wrote into HOME"
     assert {p: os.readlink(p) for p in links if p.is_symlink()} == links, "a cycling link was changed or removed"
-    assert named, "the cycling link is not named\n" + r.tail()
+    _cycle_wording(r, ".cursor/hooks.json" if target == "cursor" else ".claude")
+
+
+def _cycle_wording(r, link: str):
+    assert "Errno" not in r.text, "raw errno in the refusal\n" + r.tail()
+    loop = [ln for ln in r.text.splitlines() if "symlink loop" in ln.lower()]
+    assert len(loop) == 1, f"expected one 'symlink loop' line, got {len(loop)}\n" + r.tail()
+    assert link in loop[0], f"the loop line does not name {link}: {loop[0]}"
+    assert any(x in loop[0].lower() for x in ("point it at", "remove it", "retry")), f"no remedy: {loop[0]}"

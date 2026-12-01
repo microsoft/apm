@@ -404,7 +404,7 @@ def test_HK48_R158c_last_hook_in_linked_root_keeps_config(tmp_path, target, link
     assert b"pkga.py" not in real_cfg.read_bytes(), "the last hook was not removed\n" + r.tail()
 
 
-@pytest.mark.parametrize("shape", ["root_cycle", "chain_cycle", "config_cycle"])
+@pytest.mark.parametrize("shape", ["root_cycle", "chain_cycle", "config_cycle", "codexhome_self", "codexhome_chain"])
 def test_HK48_codex_link_cycle_refused(tmp_path, shape):
     """A linked ~/.codex whose target links back (or a looping config link): -g install is refused, no
     RecursionError / Traceback, no hang, nothing written into the dotfiles."""
@@ -414,7 +414,19 @@ def test_HK48_codex_link_cycle_refused(tmp_path, shape):
     if os.path.lexists(codex):
         shutil.rmtree(codex) if codex.is_dir() and not codex.is_symlink() else codex.unlink()
     a, b = w.dot / "ca", w.dot / "cb"
-    if shape == "root_cycle":
+    link = codex
+    if shape.startswith("codexhome"):
+        # CODEX_HOME elsewhere (resolved deploy root), ~/.codex absent
+        ch = w.iso.root / "ch"
+        w.env["CODEX_HOME"] = str(ch)
+        link = ch
+        if shape == "codexhome_self":
+            os.symlink(ch, ch)
+        else:
+            os.symlink(a, ch)
+            os.symlink(b, a)
+            os.symlink(a, b)
+    elif shape == "root_cycle":
         os.symlink(a, codex)
         os.symlink(codex, a)
     elif shape == "chain_cycle":
@@ -423,15 +435,21 @@ def test_HK48_codex_link_cycle_refused(tmp_path, shape):
         os.symlink(a, b)
     else:
         codex.mkdir()
+        link = codex / "hooks.json"
         os.symlink(w.dot / "h1.json", codex / "hooks.json")
         os.symlink(codex / "hooks.json", w.dot / "h1.json")
     w.hooked()
     w.manifest()
     before = sorted(os.listdir(w.dot))
     r = w.install()
+    loop = [ln.strip() for ln in r.text.splitlines() if "symlink loop" in ln.lower()]
     evidence(f"5648/cycle/{shape}", "P-LAW-links.preserve_user_links", "gate", rc=r.rc, hang=r.hang,
-             dot=sorted(os.listdir(w.dot)), warns=r.warns()[:3])
+             dot=sorted(os.listdir(w.dot)), warns=r.warns()[:3], loop=loop[:3], errno="Errno" in r.text,
+             full=r.text[-2500:])
     assert not r.hang, "hang on a link cycle\n" + r.tail()
     assert "RecursionError" not in r.text and "Traceback" not in r.text, r.tail()
     assert sorted(os.listdir(w.dot)) == before, "something was written into the dotfiles\n" + r.tail()
     assert r.rc not in (0, None), "a link cycle was not refused\n" + r.tail()
+    assert "Errno" not in r.text, "raw errno in the refusal\n" + r.tail()
+    assert len(loop) == 1 and link.name in loop[0], f"expected one 'symlink loop' line naming {link.name}: {loop}\n" + r.tail()
+    assert any(x in loop[0].lower() for x in ("point it at", "remove it", "retry")), f"no remedy: {loop[0]}"
