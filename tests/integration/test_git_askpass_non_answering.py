@@ -148,3 +148,51 @@ def test_a_local_git_child_never_fetches_from_a_promisor(tmp_path: Path) -> None
 
     assert result.returncode != 0
     assert seen == []
+
+
+def test_a_caller_and_a_user_askpass_are_both_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caller's GIT_ASKPASS=echo and a user's own askpass in the environment are both
+    replaced: against a 401, the user's askpass never runs and no Authorization is sent."""
+    marker = tmp_path / "user-askpass-ran"
+    script = tmp_path / ("user-askpass.cmd" if sys.platform == "win32" else "user-askpass.sh")
+    if sys.platform == "win32":
+        script.write_text(f'@echo off\r\ntype nul > "{marker}"\r\necho secret\r\n')
+    else:
+        script.write_text(f"#!/bin/sh\ntouch '{marker}'\necho secret\n")
+        script.chmod(0o755)
+    monkeypatch.setenv("GIT_ASKPASS", str(script))
+    monkeypatch.setenv("SSH_ASKPASS", str(script))
+
+    caller_env = git_subprocess_env({"GIT_ASKPASS": "echo"})
+    user_env = git_subprocess_env()
+    assert caller_env["GIT_ASKPASS"] == user_env["GIT_ASKPASS"] == non_answering_askpass()
+
+    env = {
+        **user_env,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "credential.helper",
+        "GIT_CONFIG_VALUE_0": "",
+    }
+    seen: list[str | None] = []
+    server = _challenging_server(seen)
+    try:
+        result = subprocess.run(
+            [_GIT, "ls-remote", f"http://127.0.0.1:{server.server_port}/private.git"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result.returncode != 0
+    assert seen, "the server was asked"
+    assert [value for value in seen if value] == []
+    assert not marker.exists()
