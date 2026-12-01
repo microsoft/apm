@@ -1633,6 +1633,10 @@ def compile(  # noqa: PLR0913 -- Click handler
     if global_:
         from click.core import ParameterSource
 
+        from ...integration.targets import user_scope_link_policy
+
+        ctx.with_resource(user_scope_link_policy(True))
+
         allowed_with_global = {"global_", "dry_run", "verbose", "clean"}
         flag_names = {
             "chatmode": "--chatmode",

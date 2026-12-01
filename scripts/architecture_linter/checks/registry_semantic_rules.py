@@ -203,7 +203,7 @@ _USER_ROOT_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         (
             "if path.is_symlink():\n    return 'skipped-symlink'",
             "ensure_path_within(path, deploy_root)",
-            "existing = path.read_text(encoding='utf-8')",
+            "existing = read_compiled_root(path)",
             "protected = protected_user_root_status(path, existing)",
             "if protected is not None:\n    return protected",
             "if existing != expected:\n    return 'skipped-modified'",

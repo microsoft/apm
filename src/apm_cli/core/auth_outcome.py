@@ -261,10 +261,17 @@ _STATUS_PREFIX = (
 )
 _REJECTED_STATUS_RE = re.compile(_STATUS_PREFIX + r"401\b", re.IGNORECASE)
 _FORBIDDEN_STATUS_RE = re.compile(_STATUS_PREFIX + r"403\b", re.IGNORECASE)
+# Git prints only "The requested URL returned error: 429" for an HTTP 429.
+_THROTTLED_STATUS_RE = re.compile(_STATUS_PREFIX + r"429\b", re.IGNORECASE)
 # A proxy challenge is about the proxy credential, never the host credential.
 _PROXY_SIGNAL_RE = re.compile(r"proxy|\b407\b", re.IGNORECASE)
 _URL_RE = re.compile(r"[a-z][a-z0-9+.-]*://[^\s'\"<>]+", re.IGNORECASE)
 _QUOTED_RE = re.compile(r"'[^'\n]*'")
+
+
+def _names_throttle_status(text: str) -> bool:
+    """Whether *text* reports HTTP 429 as its own status (never inside a URL or quote)."""
+    return _THROTTLED_STATUS_RE.search(_QUOTED_RE.sub(" ", _URL_RE.sub(" ", text))) is not None
 
 
 def _says_throttled(text: str) -> bool:
@@ -357,8 +364,10 @@ def _own_answer(error: BaseException) -> bool:
             texts.append(value)
     prose = _URL_RE.sub(" ", "\n".join(texts))
     lowered = prose.lower()
-    return bool(_OWN_CHALLENGE_RE.search(prose)) or any(
-        phrase in lowered for phrase in _REJECTED_PHRASES
+    return (
+        bool(_OWN_CHALLENGE_RE.search(prose))
+        or _names_throttle_status(prose)
+        or any(phrase in lowered for phrase in _REJECTED_PHRASES)
     )
 
 
@@ -557,7 +566,7 @@ def _classify_text(
 ) -> AuthOutcome:
     detail = sanitize_diagnostic_detail(text)
     lowered = text.lower()
-    if _says_throttled(text):
+    if _says_throttled(text) or 429 in statuses or _names_throttle_status(text):
         return AuthOutcome(AuthOutcomeKind.THROTTLED, detail)
     if any(phrase in lowered for phrase in _TLS_PHRASES):
         return AuthOutcome(AuthOutcomeKind.TLS, detail)
@@ -678,6 +687,16 @@ def hides_forbidden_body(error: object) -> bool:
     if _says_throttled(text):
         return False
     return 403 in statuses or _FORBIDDEN_STATUS_RE.search(_URL_RE.sub(" ", text)) is not None
+
+
+def reports_http_429(error: object) -> bool:
+    """Whether *error*'s own answer is an HTTP 429 (a status, a response, or git's report)."""
+    text, statuses, responses = _flatten_error(_normalize_error(error))
+    return (
+        429 in statuses
+        or any(getattr(response, "status_code", None) == 429 for response in responses)
+        or _names_throttle_status(text)
+    )
 
 
 def is_repository_not_found(error: object) -> bool:

@@ -20,7 +20,6 @@ unit-testable in isolation and mirrors the existing
 
 from __future__ import annotations
 
-import copy
 import re
 import subprocess
 import time
@@ -44,7 +43,7 @@ from ..utils.github_host import (
 )
 from .bare_cache import build_clone_failure_message, build_no_credential_message
 from .git_lazy import git_command_error
-from .github_rate_limit import GitHubThrottleError
+from .github_rate_limit import GitHubThrottleError, mark_credential_presented
 from .transport_selection import (
     TransportAttempt,
     TransportPlan,
@@ -108,23 +107,6 @@ def _unanswered_public_challenge(
     Message-only: it picks the wording after the chain ran and never escalates.
     """
     return error is not None and bool(presented) and not any(presented) and is_auth_failure(error)
-
-
-def _own_outcome(error: BaseException, presented: list[bool]) -> BaseException:
-    """The credentialed public attempt's failure, detached from the anonymous one.
-
-    The credentialed retry is raised while the anonymous challenge is handled,
-    so its implicit context carries "could not read Username"; the answer a
-    presented credential got (for example "repository not found") stands alone.
-    """
-    if not (presented and presented[-1]) or error.__cause__ is not None:
-        return error
-    try:
-        detached = copy.copy(error)
-    except Exception:
-        return error
-    detached.__context__ = None
-    return detached
 
 
 def _debug(msg: str) -> None:
@@ -506,9 +488,9 @@ class CloneEngine:
                 if plan.strict or isinstance(e, GitHubThrottleError):
                     break
 
-        repository_not_found = last_error is not None and is_repository_not_found(
-            _own_outcome(last_error, public_presented)
-        )
+        if last_error is not None and public_presented and public_presented[-1]:
+            mark_credential_presented(last_error)
+        repository_not_found = last_error is not None and is_repository_not_found(last_error)
         error_msg = build_clone_failure_message(
             repo_url_base=repo_url_base,
             plan=plan,

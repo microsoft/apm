@@ -1723,6 +1723,9 @@ def git_remote_refs(
     git_args: Sequence[str] = (),
 ) -> subprocess.CompletedProcess[str]:
     """Run ``git ls-remote`` with the canonical validated child environment."""
+    advertised = _advertised_listing(remote_url, env, options, patterns, git_args)
+    if advertised is not None:
+        return advertised
     child_env = git_network_env(remote_url, env)
     # auth-delegated: callers resolve credential and bearer policy before this executor.
     git_executable = get_git_executable()
@@ -1749,6 +1752,57 @@ def git_remote_refs(
     except subprocess.TimeoutExpired:
         # auth-delegated: callers resolve credential and bearer policy before this executor.
         raise subprocess.TimeoutExpired([git_executable, "ls-remote"], timeout) from None
+
+
+_LISTED_PREFIXES = {"refs/heads/*": "refs/heads/", "refs/tags/*": "refs/tags/"}
+
+
+def _advertised_listing(
+    remote_url: str,
+    env: dict[str, object] | None,
+    options: Sequence[str],
+    patterns: Sequence[str],
+    git_args: Sequence[str],
+) -> subprocess.CompletedProcess[str] | None:
+    """The anonymous listing an OPEN probe already read for this URL, or ``None``.
+
+    A hidden 403 is typed by one anonymous probe of the URL git contacts; when
+    the repository answered it with its ref advertisement, the listing that
+    follows is that advertisement (#5691): no second request. Only for an
+    anonymous listing of branches, tags and HEAD with inert git args; anything
+    else runs git as before.
+    """
+    if env is None:
+        return None
+    head = tuple(options) == ("--symref",) and tuple(patterns[:1]) == ("HEAD",)
+    wanted = tuple(patterns[1:] if head else patterns)
+    if not head and options:
+        if set(options) - {"--tags", "--heads"} or wanted:
+            return None
+        wanted = ("refs/tags/*", "refs/heads/*") if "--heads" in options else ("refs/tags/*",)
+    if not wanted or any(pattern not in _LISTED_PREFIXES for pattern in wanted):
+        return None
+    values = [str(value) for key, value in env.items() if key.startswith("GIT_CONFIG")]
+    if any("authorization" in value.lower() for value in values):
+        return None  # a credentialed listing is never answered from an anonymous one
+    try:
+        from apm_cli.deps.anonymous_ref_listing import _inert, parse_advertisement
+        from apm_cli.deps.github_rate_limit import probed_advertisement
+
+        if not _inert(git_args):
+            return None
+        effective = effective_git_url(remote_url, dict(env))
+        data = probed_advertisement(effective) if effective else None
+        if data is None:
+            return None
+        listed = parse_advertisement(
+            data, tuple(_LISTED_PREFIXES[pattern] for pattern in wanted), head=head
+        )
+    except Exception:  # any doubt: git answers
+        return None
+    return subprocess.CompletedProcess(
+        ["git", "ls-remote", *options, remote_url, *patterns], 0, listed, ""
+    )
 
 
 def init_git_remote_worktree(
