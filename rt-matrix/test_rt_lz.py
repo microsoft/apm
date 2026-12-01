@@ -22,8 +22,9 @@ DEP_HOST = {"github": "github.com", "ghe": "acme.ghe.com", "ghes": "ghes.example
             "ado": "dev.azure.com", "mirror": "github.com", "generic": "git.example.com"}
 # AUTH binding scope (QL 04:06): auth-first by design -> exactly 1 up-front resolution, excluded from the 0 rule.
 AUTH_FIRST_HOSTS = {"ghe", "ado"}
-GHES_AUTH_FIRST_CALLERS = ("download_github_file", "resolve_commit_sha_for_ref", "_cache_git_env",
-                           "_persistent_cache_checkout")
+# AUTH 04:3x exact frames (#5573): download_github_file, resolve_commit_sha_for_ref, _cache_git_env (and
+# _persistent_cache_checkout only through _cache_git_env); thin wrappers _resolve_commit_sha_for_ref/_download_github_file.
+GHES_AUTH_FIRST_CALLERS = ("download_github_file", "resolve_commit_sha_for_ref", "_cache_git_env")
 
 
 def _split(host_key, resolves):
@@ -39,8 +40,11 @@ def _split(host_key, resolves):
 def scope_verdict(host_key, mode, resolves, challenged):
     pinned, scoped = _split(host_key, resolves)
     msgs = []
-    if len(pinned) > 1:
-        msgs.append(f"auth-first pinned resolutions {len(pinned)} (expected exactly 1): "
+    per_org = {}
+    for e in pinned:
+        per_org[(e.get("host"), e.get("org"))] = per_org.get((e.get("host"), e.get("org")), 0) + 1
+    if any(n > 1 for n in per_org.values()):
+        msgs.append(f"auth-first pinned resolutions per (host, org) {per_org} (expected exactly 1): "
                     f"{sorted({e.get('callers', '') for e in pinned})[:3]}")
     if host_key in AUTH_FIRST_HOSTS and mode in ("anon", "throttle403", "throttle429") and len(pinned) != 1:
         msgs.append(f"auth-first host made {len(pinned)} up-front resolutions (expected exactly 1)")
@@ -100,7 +104,9 @@ def _kw(host_key, mode, private, source="env"):
 
 
 def _count(res, host):
-    resolves = [e for e in res.spy if e["fn"] == "AuthResolver.resolve" and (e.get("host") or "").lower() == host]
+    # AUTH 04:3x: count resolutions at the owner; a cache hit is not a resolution.
+    resolves = [e for e in res.spy if e["fn"] == "AuthResolver.resolve" and (e.get("host") or "").lower() == host
+                and e.get("miss", "True") in (True, "True")]
     sources = [e for e in res.spy if e["fn"].startswith("GitHubTokenManager.resolve_")]
     purposes = [e for e in res.spy if e["fn"] == "GitHubTokenManager.get_token_for_purpose"]
     shim = [e.get("command") or e["event"] for e in res.cred_events()]

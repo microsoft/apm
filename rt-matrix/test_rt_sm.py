@@ -127,7 +127,7 @@ def _lock_field_diff(before: bytes | None, after: bytes | None):
     return out
 
 
-R173A_ALLOWED = ("resolved_commit", "content_hash", "provenance", "marketplace")
+R173A_ALLOWED = ("resolved_commit", "content_hash", "source_digest", "provenance", "marketplace")  # QL: source_digest allowed
 
 
 def _assert_r173a(before, after):

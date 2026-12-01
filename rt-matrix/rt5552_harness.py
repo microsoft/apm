@@ -91,11 +91,18 @@ if _spos.environ.get("APM_RT_SPY_LOG"):
                         callers.append(f.f_code.co_filename.split("apm_cli/")[-1] + ":" + f.f_code.co_name)
                     f = f.f_back
                 info["callers"] = " < ".join(callers)
-                _splog(cls.__name__ + "." + name, **info)
-                return orig(self, *a, **k)
+                cache = getattr(self, "_cache", None)
+                before = len(cache) if isinstance(cache, dict) else None
+                try:
+                    return orig(self, *a, **k)
+                finally:
+                    if before is not None:
+                        info["miss"] = len(cache) > before  # a real resolution filled the cache
+                    _splog(cls.__name__ + "." + name, **info)
             setattr(cls, name, w)
 
         _spwrap(_spau.AuthResolver, "resolve", ["host", "org"])
+        _spwrap(_spau.AuthResolver, "resolve_for_remote", ["remote_url"])
         _spwrap(_sptm.GitHubTokenManager, "get_token_for_purpose", ["purpose"])
         _spwrap(_sptm.GitHubTokenManager, "resolve_credential_from_git", ["host"])
         _spwrap(_sptm.GitHubTokenManager, "resolve_git_helper_credential", ["host"])

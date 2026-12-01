@@ -1,3 +1,3 @@
 # label  commit-sha  suites
-rc-4e9d 4e9dad6b1e57722e028b46e14b11d8eedb2e6098 rc
-pr5631i 4e9dad6b1e57722e028b46e14b11d8eedb2e6098 sh,ar,5552
+sm-83d1 83d160c998b4422d5e6a13003f9f17c4ef6f8efc sm
+lz6-5679 3efe370502485bdeeb33efe87a2e2bded9a7915b lz
