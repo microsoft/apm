@@ -24,8 +24,10 @@ in the same `apm.yml` write, and named once (`Removed approval for <package>
 from executables.allow`). Reinstalling the package then needs `apm approve`
 again before its hooks or MCP executables run. Other approvals are untouched,
 including the key of a package that stays installed because another package
-still needs it. `--dry-run` names the approval it would remove and writes
-nothing.
+still needs it. The `executables` block itself stays, even when its last
+approval goes, so the executables gate stays on. Personal `apm approve --user`
+grants in `$APM_HOME/config.json` are not changed. `--dry-run` names the
+approval it would remove and writes nothing.
 
 ## Arguments
 

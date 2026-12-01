@@ -29,6 +29,7 @@ pytestmark = [
 ]
 
 _REMOVED = "Removed approval for {key} from executables.allow"
+_WITHHELD = "hooks skipped (not approved in executables.allow)"
 
 
 def _hook_package(root: Path, name: str) -> None:
@@ -102,7 +103,7 @@ def test_uninstall_removes_only_the_packages_own_approval(
     after = _allow(manifest_path)
     assert after == {key: before[key] for key in ("./vendor/q", "acme/tool")}, after
     assert text.count(_REMOVED.format(key="./vendor/p")) == 1, text
-    assert "Removed approval for ./vendor/q" not in text and "acme/tool" not in text, text
+    assert text.count("Removed approval for ") == 1, text  # q and acme/tool: no line (==0)
 
 
 def test_a_reinstalled_package_needs_a_fresh_approval(
@@ -114,9 +115,19 @@ def test_a_reinstalled_package_needs_a_fresh_approval(
 
     reinstalled = world.apm("install", "./vendor/p", expect=None)
 
-    assert reinstalled.returncode == 0, _text(reinstalled)
+    text = _text(reinstalled)
+    assert reinstalled.returncode == 0, text
     assert "./vendor/p" not in _allow(world.project / "apm.yml")
     assert "p.sh" not in _settings(world), "the hook deployed on a retired approval"
+    assert text.count(_WITHHELD) == 1, text
+    withheld_line = text.split(_WITHHELD, 1)[1].split("[", 1)[0]
+    assert withheld_line.count("apm approve ") == 1, withheld_line
+
+    # I2 before approval: a rerun deploys no hook and changes no byte.
+    settled = (_settings(world), (world.project / "apm.yml").read_bytes())
+    rerun = world.apm("install", expect=None)
+    assert rerun.returncode == 0, _text(rerun)
+    assert (_settings(world), (world.project / "apm.yml").read_bytes()) == settled
 
     approved = world.apm("approve", "./vendor/p", expect=None)
     assert approved.returncode == 0, _text(approved)
@@ -124,6 +135,41 @@ def test_a_reinstalled_package_needs_a_fresh_approval(
 
     assert deployed.returncode == 0, _text(deployed)
     assert "p.sh" in _settings(world), _text(deployed)
+
+
+def test_retiring_the_only_approval_keeps_the_gate_on(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The last grant goes, the (now empty) executables block stays: the gate is still on."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    (world.project / ".claude").mkdir()
+    _hook_package(world.project / "vendor" / "p", "p")
+    manifest_path = world.project / "apm.yml"
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": ["./vendor/p"]},
+            "executables": {"allow": {"./vendor/p": {"hooks": True}}},
+        },
+        manifest_path,
+    )
+    world.apm("install")
+    assert "p.sh" in _settings(world), "the approved hook did not deploy"
+
+    result = world.apm("uninstall", "./vendor/p", expect=None)
+
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert text.count(_REMOVED.format(key="./vendor/p")) == 1, text
+    assert (load_yaml(manifest_path) or {}).get("executables") == {"allow": {}}
+
+    reinstalled = world.apm("install", "./vendor/p", expect=None)
+
+    assert reinstalled.returncode == 0, _text(reinstalled)
+    assert "p.sh" not in _settings(world), "the hook deployed with the gate turned off"
+    assert _text(reinstalled).count(_WITHHELD) == 1, _text(reinstalled)
 
 
 def test_uninstall_dry_run_names_the_approval_and_writes_nothing(
@@ -158,7 +204,8 @@ def test_a_still_needed_package_keeps_its_approval(tmp_path: Path, apm_binary_pa
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     world.publish("e", _skill_package)
     world.publish("d", lambda root, name: _skill_package(root, name, ("test/e",)))
-    allow = {"test/e": {"hooks": True}, "test/d": {"hooks": True}}
+    # test/d still needs test/e; acme/tool is the user's own entry for no dependency.
+    allow = {"test/e": {"hooks": True}, "test/d": {"hooks": True}, "acme/tool": {"hooks": True}}
     dump_yaml(
         {
             "name": "proj",
@@ -177,7 +224,7 @@ def test_a_still_needed_package_keeps_its_approval(tmp_path: Path, apm_binary_pa
     assert result.returncode == 0, text
     assert "test/e stays installed because test/d still depends on it" in text, text
     assert _allow(world.project / "apm.yml") == allow
-    assert "Removed approval" not in text, text
+    assert text.count("Removed approval for ") == 0, text
 
 
 def test_user_scope_uninstall_retires_the_approval(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -203,3 +250,4 @@ def test_user_scope_uninstall_retires_the_approval(tmp_path: Path, apm_binary_pa
     assert result.returncode == 0, text
     assert _allow(user_manifest) == {"acme/tool": {"hooks": True}}
     assert text.count(_REMOVED.format(key=str(q))) == 1, text
+    assert text.count("Removed approval for ") == 1, text

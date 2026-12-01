@@ -782,6 +782,11 @@ class GateMachine(RuleBasedStateMachine):
         )
         if result is not None and result.returncode == 0:
             self.declared.discard(kind)
+            # R126 (#5694): uninstall retires the package's own manifest allow entry,
+            # so a reinstall needs a fresh approval. A deny entry and a personal
+            # ``--user`` grant (config.json, the user-scope store here) stay.
+            if self.scope == "project" and self.store_state.get(kind) == "allow":
+                del self.store_state[kind]
 
     @rule()
     @precondition(lambda self: self.scope == "project")
