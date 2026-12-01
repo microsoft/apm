@@ -250,3 +250,13 @@ def test_b4_a_throttled_presented_token_consults_no_secondary_source() -> None:
         _presented(resolver, "remote: API rate limit exceeded\nfatal: error: 403\n")
     assert manager.resolve_credential_from_gh_cli.call_count == 0
     assert manager.resolve_credential_from_git.call_count == 0
+
+
+def test_a_gh_token_that_also_fails_ends_the_chain_without_a_fill() -> None:
+    """AUTH v1.6 (v0.39.2 parity): a gh token that gets the same 404 stands; no fill."""
+    resolver, manager = _resolver()
+    manager.resolve_credential_from_gh_cli.return_value = "gh-" + _TOKEN
+    with pytest.raises(subprocess.CalledProcessError):
+        _presented(resolver, _NOT_FOUND)
+    assert manager.resolve_credential_from_gh_cli.call_count == 1
+    assert manager.resolve_credential_from_git.call_count == 0
