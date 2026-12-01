@@ -471,6 +471,7 @@ def _preflight_uninstall_writes(
 
     refusal_scope = {"user_scope": scope is InstallScope.USER, "packages": packages}
     refusal_scope |= {"kept_paths": kept_paths, "trust_lockfile": trust_lockfile}  # (#5677)
+    refusal_scope["dry_run"] = dry_run  # a dry run names an invalid manifest once (R132r)
     from .recorded_targets import refuse_refused_hook_cleanup
 
     refuse_refused_hook_cleanup(  # dry run included (#5593)
@@ -479,28 +480,14 @@ def _preflight_uninstall_writes(
     if dry_run:
         return (None, False)
     _refuse_unvalidated_paths(lockfile, removed_keys, deploy_root, scope, logger, kept_paths)
-    from ...integration.hook_shared_scope import (
-        refuse_special_merged_hook_configs,
-        refuse_unreadable_shared_lockfile,
-    )
-    from .recorded_targets import cleanup_target_names, refuse_refused_hook_cleanup
+    from ...integration.hook_shared_scope import refuse_unreadable_shared_lockfile
+    from .recorded_targets import cleanup_target_names
 
     user_scope = scope is InstallScope.USER
     names = cleanup_target_names(deploy_root, manifest_path, lockfile, user_scope=user_scope)
     scoped = {"user_scope": user_scope, "targets": names}  # the targets cleanup touches
-    if refuse_special_merged_hook_configs(deploy_root, logger, **scoped) or (
-        refuse_unreadable_shared_lockfile(deploy_root, logger, **scoped)
-    ):
-        sys.exit(1)
-    refusal_scope = {"user_scope": user_scope, "packages": packages, "dry_run": dry_run}
-    refusal_scope["kept_paths"] = kept_paths
-    refuse_refused_hook_cleanup(  # dry run included (#5593)
-        deploy_root, manifest_path, lockfile, removed_keys, logger, **refusal_scope
-    )
-    if dry_run:
-        return (None, False)
-    _refuse_unvalidated_paths(lockfile, removed_keys, deploy_root, scope, logger, kept_paths)
-    if refuse_unreadable_shared_lockfile(deploy_root, logger, user_scope=user_scope, targets=names):
+    # A non-regular config is named by refuse_refused_hook_cleanup above, the one owner (R1).
+    if refuse_unreadable_shared_lockfile(deploy_root, logger, **scoped):
         sys.exit(1)
     if not surviving_deps:
         return (None, False)
