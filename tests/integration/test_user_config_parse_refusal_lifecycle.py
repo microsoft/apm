@@ -37,7 +37,6 @@ from tests.integration.test_intellij_mcp_config_lifecycle import (
     _write_consumer,
     _write_mcp_package,
 )
-from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -61,11 +60,6 @@ _HOOK_CONFIGS = {
     name: f"{KNOWN_TARGETS[name].root_dir}/{config.config_filename}"
     for name, config in _MERGE_HOOK_TARGETS.items()
 }
-_DECLARATION_DROPPED = KnownFailure(
-    "#5593",
-    "a refused uninstall still drops the package's declaration and lock row",
-    r"state changed after a refused uninstall",
-)
 
 
 def _text(result) -> str:
@@ -257,7 +251,6 @@ def test_cleanup_refuses_an_unparseable_hook_config_by_name(
     assert {key: cleaned[key] for key in _USER_KEYS} == _USER_KEYS
 
 
-@_DECLARATION_DROPPED.mark()
 def test_uninstall_refuses_an_unparseable_hook_config_by_name(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
