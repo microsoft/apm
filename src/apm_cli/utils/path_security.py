@@ -610,6 +610,74 @@ def refuse_foreign_user_link(path: Path) -> None:
         raise PathTraversalError(_foreign_link_refusal(link))
 
 
+def pin_user_links_before_changes(paths: Iterable[Path]) -> str | None:
+    """Judge every link between HOME and each of *paths* before a command changes anything.
+
+    R-5720-preflight: uninstall -g removes through the user-owned links install -g
+    writes through. Each link is judged once (:func:`_judged_link`); a foreign one, or
+    one whose target is no longer the directory its verdict judged, returns the one
+    refusal naming it. A user-owned link's target directory is opened and held for the
+    command (closed by :func:`close_preflight_link_pins` at the command boundary), so every
+    later delete below it lands in that directory, even if the link is swapped
+    mid-command (``preflight_link_fd``). ``None`` when nothing is refused.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    roots = _USER_LINK_ROOTS.get()
+    if not roots:
+        return None
+    pins = invocation_memo("preflight-link-pins")
+    home = os.path.abspath(Path.home()).rstrip(os.sep) + os.sep
+    seen: set[str] = set()
+    for path in paths:
+        absolute = os.path.abspath(path)
+        if not absolute.startswith(home):
+            continue
+        for candidate in reversed(Path(absolute).parents):
+            text = str(candidate)
+            if text in seen or not text.startswith(home):
+                continue
+            seen.add(text)
+            try:
+                if not S_ISLNK(os.lstat(text).st_mode):
+                    continue
+            except OSError:
+                break  # missing: nothing below it to remove through
+            allowed, key = _judged_link(text, roots)
+            if not allowed or key is None:
+                return _foreign_link_refusal(candidate)
+            try:
+                fd = os.open(text, _DIR_FLAGS)
+            except OSError:
+                continue  # a file link: the path gates judge it
+            if not _opened_is(fd, key):
+                os.close(fd)
+                return _foreign_link_refusal(candidate)
+            if pins is None or text in pins:
+                os.close(fd)
+                continue
+            pins[text] = fd
+            _PREFLIGHT_FDS.append(fd)
+    return None
+
+
+# Every held preflight descriptor, so the command boundary closes them even after
+# the invocation memo that indexes them is gone.
+_PREFLIGHT_FDS: list[int] = []
+
+
+def close_preflight_link_pins() -> None:
+    """Close every descriptor :func:`pin_user_links_before_changes` held (command end)."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    pins = invocation_memo("preflight-link-pins")
+    if pins:
+        pins.clear()
+    while _PREFLIGHT_FDS:
+        with contextlib.suppress(OSError):
+            os.close(_PREFLIGHT_FDS.pop())
+
+
 def foreign_link_refusal(paths: Iterable[Path]) -> str | None:
     """The one refusal naming the first ``-g`` foreign link on any of *paths*, or ``None``.
 

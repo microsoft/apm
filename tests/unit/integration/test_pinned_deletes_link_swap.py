@@ -279,3 +279,40 @@ def test_a_project_directory_swapped_to_a_link_mid_batch_never_deletes_outside(
 
     assert _tree(outside) == before
     assert not (project / ".claude" / "skills.orig" / "b" / "SKILL.md").exists()
+
+
+def test_preflight_pins_a_user_owned_link_and_leaks_no_descriptor(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R-5720-preflight: a user-owned link below a root is pinned to the directory judged,
+    a delete under it lands there after the link is swapped, a foreign link is refused
+    before any change, and the command boundary closes every held descriptor."""
+    from apm_cli.utils.path_security import (
+        close_preflight_link_pins,
+        pin_user_links_before_changes,
+    )
+
+    dotfiles = tmp_path / "dotfiles"
+    (dotfiles / "s").mkdir(parents=True)
+    (dotfiles / "s" / "SKILL.md").write_text("s\n", encoding="utf-8")
+    (home / ".claude").mkdir()
+    link = home / ".claude" / "skills"
+    link.symlink_to(dotfiles, target_is_directory=True)
+    swapped_in = _foreign_tree(tmp_path)
+    before_fds, before = _open_fds(), _tree(swapped_in)
+
+    with invocation_scope(), following_user_links([home / ".claude"]):
+        assert pin_user_links_before_changes([link / "s" / "SKILL.md"]) is None
+        link.unlink()
+        link.symlink_to(swapped_in, target_is_directory=True)
+        with write_seam.pinned_deletes():
+            write_seam.unlink(link / "s" / "SKILL.md", missing_ok=True)
+        close_preflight_link_pins()
+        _foreign(monkeypatch, swapped_in)
+        refused = pin_user_links_before_changes([link / "a" / "SKILL.md"])
+        close_preflight_link_pins()
+
+    assert not (dotfiles / "s" / "SKILL.md").exists()
+    assert _tree(swapped_in) == before
+    assert refused is not None and "skills" in refused
+    assert _open_fds() == before_fds

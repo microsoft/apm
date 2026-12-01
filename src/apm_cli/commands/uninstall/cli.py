@@ -517,6 +517,11 @@ def _refuse_unvalidated_paths(
     """
     from ...core.scope import InstallScope
 
+    if scope is InstallScope.USER and (
+        refusal := _pin_recorded_links(lockfile, dependency_keys, deploy_root, kept_paths)
+    ):
+        logger.error(f"Uninstall stopped: {refusal} No APM writes were made.")  # named once
+        sys.exit(1)
     rejected = uninstall_unvalidated_paths(
         lockfile,
         dependency_keys,
@@ -537,6 +542,29 @@ def _refuse_unvalidated_paths(
         f"{LOCKFILE_UNMANAGED_PATHS.clause()}; no APM writes were made."
     )
     sys.exit(1)
+
+
+def _enter_user_link_policy(ctx, global_: bool) -> None:
+    """Enter the -g link policy for the command; its preflight pins close at its end (R-5720)."""
+    from ...integration.targets import user_scope_link_policy
+    from ...utils.path_security import close_preflight_link_pins
+
+    ctx.with_resource(user_scope_link_policy(global_))
+    ctx.call_on_close(close_preflight_link_pins)
+
+
+def _pin_recorded_links(lockfile, dependency_keys, deploy_root, kept_paths) -> str | None:
+    """R-5720-preflight: judge and pin every link on the paths this uninstall -g removes."""
+    from ...core.deployment_ledger import DeploymentLedgerCodec
+    from ...utils.path_security import pin_user_links_before_changes
+
+    if lockfile is None or not dependency_keys:
+        return None
+    paths = DeploymentLedgerCodec.cleanup_snapshot(lockfile, dependency_keys).paths
+    root = Path(deploy_root)
+    return pin_user_links_before_changes(
+        root / path for path in paths if "://" not in path and path not in kept_paths
+    )
 
 
 def _sync_integrations_for_manifest(
@@ -1213,9 +1241,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
     )
 
     scope = InstallScope.USER if global_ else InstallScope.PROJECT
-    from ...integration.targets import user_scope_link_policy
-
-    ctx.with_resource(user_scope_link_policy(global_))
+    _enter_user_link_policy(ctx, global_)
 
     manifest_path = get_manifest_path(scope)
     apm_dir = require_current_cli(get_apm_dir(scope), command="apm uninstall")
