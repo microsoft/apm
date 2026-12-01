@@ -1878,10 +1878,11 @@ class _NativeBefore:
 def _native_ownership_before(lockfile, lockfile_path) -> _NativeBefore:
     """Snapshot what a failed native reconcile must restore (req-na-004)."""
     from ...claude_plugins.registrar import native_ownership
+    from ...deps.lockfile_regular import read_lockfile_bytes
 
     if lockfile is None:
         return _NativeBefore({}, None)
-    return _NativeBefore(native_ownership(lockfile), lockfile_path.read_bytes())
+    return _NativeBefore(native_ownership(lockfile), read_lockfile_bytes(lockfile_path))
 
 
 def _resync_native_registration_after_uninstall(

@@ -375,16 +375,83 @@ def _recorded_targets(lockfile) -> frozenset[str] | None:
         return None
 
 
-def _covered(path: str, claims: frozenset[str]) -> bool:
-    """Exact or directory-claim (``dir/``) coverage, in O(path depth) set lookups."""
-    if path in claims:
+_UNREADABLE = object()
+
+
+def _covered(path: str, claims: tuple[frozenset[str], ...]) -> bool:
+    """Whether *path* is claimed, lies below a directory claim, or is a directory holding one.
+
+    O(path depth). A retiring directory that still holds a claimed path is the
+    other scope's too: cleanup's deferred directory pass would otherwise rmtree
+    the claimed file with it (#5678 review).
+    """
+    files, dirs, holders = claims
+    path = path.rstrip("/")  # a directory claim may be spelled with or without "/"
+    if path in files or path + "/" in holders:
         return True
-    cut = path.find("/")
-    while cut != -1:
-        if path[: cut + 1] in claims:
-            return True
-        cut = path.find("/", cut + 1)
-    return False
+    parts = path.split("/")
+    return any("/".join(parts[:depth]) + "/" in dirs for depth in range(1, len(parts)))
+
+
+def _lock_identity(lock_root: Path):
+    """``(resolved lock path, stat signature)``; the signature is ``None`` when absent."""
+    from apm_cli.deps.lockfile import resolve_lockfile_path_for_read
+
+    path = os.path.realpath(resolve_lockfile_path_for_read(lock_root, read_only=True))
+    try:
+        info = os.stat(path)
+    except OSError:
+        return path, None
+    return path, (info.st_ino, info.st_size, info.st_mtime_ns)
+
+
+def _other_scope_claims(lock_root: Path):
+    """The other scope's claim index (files, directory prefixes); ``None`` when no lockfile.
+
+    Built once per invocation (#5622 perf): every package's stale cleanup in a
+    bulk install asks it. Keyed by the resolved lock path and revalidated by
+    one ``stat``, so a symlinked HOME never aliases and a lock rewritten during
+    the command is read again. ``_UNREADABLE`` when it cannot be read (callers
+    fail closed).
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("hook-shared-scope-claims")
+    key, signature = _lock_identity(lock_root)
+    cached = memo.get(key) if memo is not None else None
+    if cached is not None and cached[0] == signature:
+        return cached[1]
+    try:
+        _path, lockfile = _read_other_lockfile(lock_root)
+    except Exception:
+        index = _UNREADABLE
+    else:
+        index = None
+        if lockfile is not None:
+            paths = {
+                path for locked in lockfile.get_all_dependencies() for path in locked.deployed_files
+            } | set(lockfile.local_deployed_files)
+            # Any claim may be a directory, slash or not; a file has no descendants anyway.
+            dirs = frozenset(path.rstrip("/") + "/" for path in paths)
+            holders = frozenset(
+                "/".join(parts[:depth]) + "/"
+                for parts in (path.rstrip("/").split("/") for path in paths)
+                for depth in range(1, len(parts))
+            )
+            index = (frozenset(path.rstrip("/") for path in paths), dirs, holders)
+    if memo is not None:
+        memo[key] = (signature, index)
+    return index
+
+
+def _shares_home(project_root: Path, user_scope: bool | None) -> bool:
+    """Whether *project_root* is HOME, so the other install scope deploys to the same tree."""
+    if user_scope is None:
+        return False
+    try:
+        return os.path.realpath(project_root) == os.path.realpath(Path.home())
+    except (OSError, ValueError):
+        return False
 
 
 def other_scope_claim(project_root: Path, *, user_scope: bool | None):
@@ -392,19 +459,17 @@ def other_scope_claim(project_root: Path, *, user_scope: bool | None):
 
     Decided once per call site: a project not rooted at HOME, or an unknown
     *user_scope*, never shares a file. An unreadable other lockfile claims
-    every path (fail closed). Lookups are O(path depth) set probes.
+    every path below a root the other scope deploys to (fail closed;
+    :func:`drop_other_scope_files` names them, I7). Lookups are O(path depth).
     """
-    if user_scope is None:
-        return lambda _path: False
-    try:
-        shared = os.path.realpath(project_root) == os.path.realpath(Path.home())
-    except (OSError, ValueError):
-        shared = False
-    if not shared:
+    if not _shares_home(project_root, user_scope):
         return lambda _path: False
     claims = _other_scope_claims(_other_scope_root(user_scope=user_scope))
+    if claims is _UNREADABLE:
+        roots = other_scope_roots(user_scope=user_scope)
+        return lambda path: any(_below(path, root) for root in roots)
     if claims is None:
-        return lambda _path: True
+        return lambda _path: False
     return lambda path: _covered(path, claims)
 
 
@@ -414,43 +479,89 @@ def drop_other_scope_files(managed_files, project_root: Path, *, user_scope: boo
     A project rooted at HOME and user scope deploy to the same tree, so a
     package installed in both records the same hook scripts; deleting them for
     one scope would leave the other scope's kept entries running a missing
-    script. An unreadable other lockfile keeps every file (fail closed).
+    script. An unreadable other lockfile keeps every file below a root the
+    other scope deploys to (fail closed) and names them once; a file no other
+    scope could have deployed is removed as usual (I7, #5622).
     *user_scope* is the caller's declared scope; ``None`` (unknown) changes nothing.
     """
     managed_files = set(managed_files)
-    if not managed_files:
+    if not managed_files or not _shares_home(project_root, user_scope):
         return managed_files
-    claimed = other_scope_claim(project_root, user_scope=user_scope)
-    return {path for path in managed_files if not claimed(path)}
+    lock_root = _other_scope_root(user_scope=user_scope)
+    claims = _other_scope_claims(lock_root)
+    if claims is _UNREADABLE:
+        roots = other_scope_roots(user_scope=user_scope)
+        kept = {path for path in managed_files if any(_below(path, root) for root in roots)}
+        _name_kept_for_unreadable(kept, lock_root, user_scope=user_scope)
+        return managed_files - kept
+    if claims is None:
+        return managed_files
+    return {path for path in managed_files if not _covered(path, claims)}
 
 
-def _other_scope_claims(lock_root: Path) -> frozenset[str] | None:
-    """The deployed paths the other scope's lockfile records (``None``: unreadable).
+def _below(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip("/") + "/")
 
-    Read once per command invocation, however many cleanups ask.
+
+def other_scope_roots(*, user_scope: bool) -> frozenset[str]:
+    """The HOME-relative roots the other install scope may deploy to (the caller's inverted).
+
+    From the KNOWN_TARGETS owner table: each target's root for the other scope
+    as this environment resolves it AND, at user scope, its default root, so a
+    file deployed before a root variable (CODEX_HOME, COPILOT_HOME, ...) moved is
+    still the other scope's (fail closed).
+    """
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    roots = set()
+    for profile in KNOWN_TARGETS.values():
+        try:
+            other = profile.for_scope(user_scope=not user_scope)
+        except Exception:
+            other = None
+        candidates = [getattr(other, "root_dir", None)]
+        if not user_scope and getattr(profile, "user_supported", True):
+            candidates.append(profile.user_root_dir or profile.root_dir)  # default user root
+        roots.update(str(root).replace("\\", "/") for root in candidates if root)
+    return frozenset(roots)
+
+
+def _name_kept_for_unreadable(kept: set, lock_root: Path, *, user_scope: bool) -> None:
+    """Name each file kept for an unreadable other-scope lock once per command.
+
+    Packages are cleaned one by one, so a later package's kept files get their own
+    line; the repair step is printed once per lockfile (#5622 review, I7/I9).
     """
     from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.core.remediation import SHARED_SCOPE_LOCKFILE_UNREADABLE, kept_note
+    from apm_cli.utils.console import _rich_warning
+    from apm_cli.utils.diagnostics import printable_ascii_text
 
-    memo = invocation_memo("hook-shared-scope-other-claims")
-    key = str(lock_root)
-    if memo is not None and key in memo:
-        return memo[key]
-    claims: frozenset[str] | None
-    try:
-        _path, lockfile = _read_other_lockfile(lock_root)
-        claims = (
-            frozenset()
-            if lockfile is None
-            else frozenset(
-                path for locked in lockfile.get_all_dependencies() for path in locked.deployed_files
-            )
-            | frozenset(lockfile.local_deployed_files)
-        )
-    except Exception:
-        claims = None
-    if memo is not None:
-        memo[key] = claims
-    return claims
+    if not kept:
+        return
+    memo = invocation_memo("hook-shared-scope-kept")
+    key = os.fspath(lock_root)
+    named = memo.setdefault(key, set()) if memo is not None else set()
+    first, kept = not named, set(kept) - named
+    if not kept:
+        return
+    named |= kept
+    # Every file is named: this command drops its record, so only the user can retire them.
+    shown = ", ".join(printable_ascii_text(path) for path in sorted(kept))
+    lockfile = printable_ascii_text(os.path.join(key, "apm.lock.yaml"))
+    remedy = SHARED_SCOPE_LOCKFILE_UNREADABLE.bind(lockfile=lockfile)
+    # The other scope repairs its own lockfile: -g for user scope, plain for HOME.
+    remedy = remedy if user_scope else remedy.with_command("apm install -g")
+    _rich_warning(
+        kept_note(
+            f"{len(kept)} deployed file(s) the other install scope may still use ({shown})",
+            f"its lockfile {lockfile} is unreadable",
+            remedy.sentence() + " Then delete any of these files no install scope uses."
+            if first
+            else "Once that lockfile is repaired, delete any of these no install scope uses.",
+        ),
+        symbol="warning",
+    )
 
 
 def other_scope_owner(target, json_path: Path, *, user_scope: bool) -> SharedScopeOwner:
@@ -513,13 +624,14 @@ def retirement_keep(target, json_path: Path, markers: frozenset[str]):
 
 
 def unreadable_shared_lockfiles(
-    project_root: Path, *, user_scope: bool, targets: frozenset[str] | None = None
+    project_root: Path, *, user_scope: bool, targets: Collection[str] | None = None
 ) -> list[tuple[Path, Path]]:
     """Each shared merged hook config whose other scope's lockfile is unreadable, and that lock.
 
     A command that would clean such a config refuses before any change: the
-    other scope's entries cannot be told from its own (#5595). *targets*
-    limits the scan to the configs this run may write (``None``: every one).
+    other scope's entries cannot be told from its own (#5595). *targets* (the
+    target names the command cleans; ``None`` for all) keeps a config the
+    command never touches from blocking it.
     """
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
     from apm_cli.integration.targets import KNOWN_TARGETS, scoped_profile_or_none
@@ -546,9 +658,13 @@ def unreadable_shared_lockfiles(
 
 
 def refuse_unreadable_shared_lockfile(
-    project_root: Path, logger, *, user_scope: bool, targets: frozenset[str] | None = None
+    project_root: Path, logger, *, user_scope: bool, targets: Collection[str] | None = None
 ) -> bool:
-    """Refuse in ONE line (config, lockfile, remedy, I9) when a shared config's other lock is unreadable."""
+    """Refuse in ONE line (config, lockfile, remedy, I9) when a shared config's other lock is unreadable.
+
+    *targets* (the target names the command cleans; ``None`` for all) keeps a
+    config the command never touches from blocking it (#5622).
+    """
     named = unreadable_shared_lockfiles(project_root, user_scope=user_scope, targets=targets)
     if named:
         from apm_cli.core.remediation import SHARED_SCOPE_LOCKFILE_UNREADABLE

@@ -24,6 +24,7 @@ from ..core.scope import InstallScope, manifest_file
 
 # APM Dependencies
 from ..deps.lockfile import LockFile, LockfileFormatError, get_lockfile_path
+from ..deps.lockfile_regular import read_lockfile_bytes
 from ..deps.lockfile_write_authority import (
     LockfileWriter,
     flush_lockfile_writes,
@@ -96,8 +97,6 @@ def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger, deci
     from ..integration.targets import active_targets, resolve_targets
     from ..utils.path_security import PathTraversalError, SymlinkedDeployError
 
-    if refuse_unreadable_shared_lockfile(project_root, logger, user_scope=False):
-        return True  # another scope's entries cannot be told apart (#5595)
     explicit = list(apm_package.canonical_targets) or None
     try:
         targets = resolve_targets(project_root, user_scope=False, explicit_target=explicit)
@@ -114,11 +113,18 @@ def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger, deci
         except Exception:
             return False
     except PathTraversalError as exc:
+        if refuse_unreadable_shared_lockfile(project_root, logger, user_scope=False):
+            return True  # an unknown selection checks every shared config (fail closed)
         # A target root escaping the project is the same refusal (#5587).
         logger.error(f"Prune stopped: {exc} Nothing was changed.")
         return True
     except Exception:
-        return False  # the reconciliation below reports an unresolvable target
+        # The reconciliation below reports an unresolvable target; fail closed meanwhile.
+        return refuse_unreadable_shared_lockfile(project_root, logger, user_scope=False)
+    names = {target.name for target in targets}
+    # Only the configs prune reconciles: another target's shared file never blocks it (#5595).
+    if refuse_unreadable_shared_lockfile(project_root, logger, user_scope=False, targets=names):
+        return True
     refused = refused_hook_config_links(project_root, targets)
     for shown in refused:
         logger.warning(f"Refusing to rewrite a linked hook config: {shown}")
@@ -161,7 +167,7 @@ def _decide_before_any_change(apm_package, apm_modules_dir: Path, logger):
     project_root = Path.cwd()
     lockfile_path = get_lockfile_path(project_root)
     try:
-        before = lockfile_path.read_bytes() if lockfile_path.is_file() else None
+        before = read_lockfile_bytes(lockfile_path) if lockfile_path.is_file() else None
         lockfile = LockFile.read(lockfile_path)
         declared = apm_package.get_all_apm_dependencies()
         decision = _orphan_decision(
@@ -369,7 +375,7 @@ def prune(ctx, dry_run):
         try:
             # Reconciliation that left the lockfile as it was cannot change the decision.
             unchanged = not native_retired and early[0] == (
-                lockfile_path.read_bytes() if lockfile_path.is_file() else None
+                read_lockfile_bytes(lockfile_path) if lockfile_path.is_file() else None
             )
             decision = (
                 early[1]
@@ -845,7 +851,7 @@ def _native_ownership(lockfile, lockfile_path):
 
     if lockfile is None:
         return None, None
-    return native_ownership(lockfile), lockfile_path.read_bytes()
+    return native_ownership(lockfile), read_lockfile_bytes(lockfile_path)
 
 
 def _resync_native_plugins(
