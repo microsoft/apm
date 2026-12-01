@@ -43,7 +43,7 @@ from ..utils.atomic_io import atomic_write_text
 from ..utils.git_env import run_git_text
 from ..utils.git_sparse import apply_sparse_cone, materialize_tracked_symlinks
 from ..utils.path_security import PathTraversalError, ensure_path_within
-from .cached_repo import cached_repo_env, cached_repo_is_trusted
+from .cached_repo import cached_repo_env, cached_repo_is_trusted, remember_ceiling
 from .integrity import verify_checkout_sha
 from .locking import atomic_land, cleanup_incomplete, shard_lock, stage_path
 from .paths import get_git_checkouts_path, get_git_db_path
@@ -418,9 +418,9 @@ class GitCache:
         self._moved: dict[str, str] = {}
         self._db_root = get_git_db_path(cache_root)
         self._checkouts_root = get_git_checkouts_path(cache_root)
+        self._checkouts_real_memo: str | None = None
         if read_only:
             # A reader (apm audit --ci) never creates, evicts or records entries.
-            self._checkouts_real = os.path.normcase(os.path.realpath(self._checkouts_root))
             return
 
         # Ensure bucket directories exist
@@ -428,12 +428,21 @@ class GitCache:
         self._checkouts_root.mkdir(parents=True, exist_ok=True)
         os.chmod(str(self._db_root), 0o700)
         os.chmod(str(self._checkouts_root), 0o700)
-        # Resolved once: a linked cache root is configuration, not a lookup to re-check.
-        self._checkouts_real = os.path.normcase(os.path.realpath(self._checkouts_root))
 
         # Clean up any stale incomplete operations from previous crashes
         cleanup_incomplete(self._db_root)
         cleanup_incomplete(self._checkouts_root)
+
+    @property
+    def _checkouts_real(self) -> str:
+        """The resolved checkouts root: a linked cache root is configuration, resolved once.
+
+        Resolved on first lookup, not at construction: a command that never reads a
+        checkout (apm outdated) pays no realpath for it.
+        """
+        if self._checkouts_real_memo is None:
+            self._checkouts_real_memo = os.path.normcase(os.path.realpath(self._checkouts_root))
+        return self._checkouts_real_memo
 
     def get_checkout(
         self,
@@ -675,12 +684,15 @@ class GitCache:
         checkout_dir = self._checkouts_root / shard_key / sha / variant
         expected = os.path.join(self._checkouts_real, os.path.normcase(shard_key), sha)
         # Equal, not merely inside: a link to a sibling shard stays within the root.
-        if os.path.normcase(os.path.realpath(checkout_dir.parent)) != expected:
+        real_parent = os.path.realpath(checkout_dir.parent)
+        if os.path.normcase(real_parent) != expected:
             self._name_unused_entry(checkout_dir.parent)
             raise PathTraversalError(
                 f"Cached checkout directory {checkout_dir.parent} is a link; "
                 "remove it and retry (nothing was changed)."
             )
+        # The proven real path is the checkout's git ceiling: no second resolve (S8).
+        remember_ceiling(checkout_dir.parent, real_parent)
         return checkout_dir
 
     def _name_unused_entry(self, sha_dir: Path) -> None:
