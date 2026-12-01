@@ -46,7 +46,7 @@ FAIL_CLOSED_POLICY_CHECKS = frozenset({"dependency-content-hashes"})
 # -- Helpers -------------------------------------------------------
 
 
-def _load_raw_apm_yml(project_root: Path) -> dict | None:
+def _load_raw_apm_yml(project_root: Path, *, quiet: bool = False) -> dict | None:
     """Load raw apm.yml as a dict for policy checks that inspect raw fields.
 
     This helper is called **after** :pymethod:`APMPackage.from_apm_yml` has
@@ -62,7 +62,8 @@ def _load_raw_apm_yml(project_root: Path) -> dict | None:
 
     Returns ``None`` when the file is absent, unreadable, malformed YAML,
     or not a mapping -- but logs a warning so the failure is visible
-    rather than silently swallowed.
+    rather than silently swallowed. *quiet* skips the warning for a caller
+    whose manifest parse owner refuses the same file with a named remedy.
     """
     import yaml
 
@@ -76,7 +77,8 @@ def _load_raw_apm_yml(project_root: Path) -> dict | None:
         # TOCTOU: file disappeared between exists() check and open(); normal condition.
         return None
     except yaml.YAMLError as exc:
-        _logger.warning("Malformed YAML in %s: %s", apm_yml_path, exc)
+        if not quiet:
+            _logger.warning("Malformed YAML in %s: %s", apm_yml_path, exc)
         return None
     except OSError as exc:
         _logger.warning("Cannot read %s: %s", apm_yml_path, exc)

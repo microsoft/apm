@@ -42,6 +42,7 @@ pytestmark = [
         "P-OWN-local-bundle-hook-trust",
         "P-LAW-ownership.preserve_unowned",
         "P-INV-I1",
+        "P-INV-I4",
         "P-INV-I7",
     ),
 ]
@@ -426,3 +427,341 @@ def test_move_aside_refuses_a_linked_apm_directory(tmp_path: Path, apm_binary_pa
     assert config.read_bytes() == shipped, "the config moved or changed"
     assert list(outside.iterdir()) == [], "a file was written through the link"
     assert rel in _claims(world, consumer), "the unmoved config lost its claim"
+
+
+def test_hookless_reinstall_after_withdrawn_approval_moves_an_edited_config_aside(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Gate monotonicity (#5667, R168, I4): withdrawing the approval and then explicitly
+    installing a hookless version leaves nothing of the bundle's hooks active; an
+    edited config is moved aside, never kept running. The explicit install runs the
+    scope-wide re-check, so it retires every local bundle trust no longer admits."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    consumer, producer, _bundle, _key = _installed(world, tmp_path, "withdrawn")
+    config = _config(consumer)
+    rel = _rel(consumer, config)
+    assert _scripts(consumer), "the bundle's script did not deploy"
+    config.write_bytes(config.read_bytes() + _EDIT.encode())
+    edited = config.read_bytes()
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["executables"] = {}  # withdraw the approval, no command in between
+    dump_yaml(manifest, consumer / "apm.yml")
+
+    shutil.rmtree(producer / ".apm" / "hooks")
+    hookless, _ = _pack(world, producer, tmp_path, "1.0.1")
+    result = world.apm(consumer, "install", str(hookless))
+
+    text = _squeezed(result)
+    assert result.returncode == 0, text
+    # Nothing of the withdrawn bundle can run: no active config, no script.
+    hooks_dir = consumer / ".github" / "hooks"
+    active = sorted(hooks_dir.glob("*.json")) if hooks_dir.is_dir() else []
+    assert active == [], f"a hook config of a withdrawn approval stayed active: {active}"
+    assert _scripts(consumer) == [], "the withdrawn bundle's script stayed"
+    # Nothing left anywhere under the hooks root runs the bundle's script.
+    leftover = [p for p in hooks_dir.rglob("*") if p.is_file()] if hooks_dir.is_dir() else []
+    assert not any("x.sh" in p.read_text(encoding="utf-8", errors="ignore") for p in leftover)
+    (aside,) = _asides(consumer)
+    assert aside.read_bytes() == edited, "the moved-aside bytes differ"
+    if sys.platform != "win32":
+        assert aside.stat().st_mode & 0o111 == 0, "the moved-aside copy is executable"
+    assert _named(text, f"Moved hook config {rel} ") == 1, text
+    assert text.count(f"Moved hook config {rel} ") == 1, text
+    assert f"Delete {_rel(consumer, aside)} once you have reviewed it" in text, text
+    assert "Kept hook config" not in text, text
+    assert rel not in _claims(world, consumer)
+    # I2: a rerun moves nothing more and names nothing.
+    before = tree_bytes(consumer)
+    again = world.apm(consumer, "install", str(hookless))
+    assert again.returncode == 0, output(again)
+    assert tree_bytes(consumer) == before
+    assert "Moved hook config" not in _squeezed(again)
+    # Step 9: the printed remedy, executed: delete the reviewed aside, rerun, converged.
+    aside.unlink()
+    after = world.apm(consumer, "install", str(hookless))
+    assert after.returncode == 0, output(after)
+    assert _asides(consumer) == [] and not config.exists()
+    assert "Moved hook config" not in _squeezed(after)
+
+
+def test_explicit_bundle_install_refuses_an_unparsable_scope_manifest(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The explicit-bundle re-check reads the scope manifest: an unparsable one is ONE
+    named refusal with its fix, before policy discovery reads it and before any write;
+    never a raw logger line or a traceback. The fix, executed, installs."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    consumer, _producer, bundle, _key = _installed(world, tmp_path, "bad-manifest")
+    good = (consumer / "apm.yml").read_bytes()
+    (consumer / "apm.yml").write_text("name: [unclosed\n", encoding="utf-8")
+    before = tree_bytes(consumer)
+
+    result = world.apm(consumer, "install", str(bundle), expect=None)
+
+    text = _squeezed(result)
+    assert result.returncode == 1, text
+    assert text.count("Failed to parse") == 1, text
+    refusal = r"\[x\] Failed to parse \S*apm\.yml: .*?\. Fix it, then rerun the install\."
+    assert len(re.findall(refusal, text)) == 1, text
+    for raw in ("WARNING", "Malformed YAML", "Error installing dependencies", "Traceback"):
+        assert raw not in text, text
+    assert tree_bytes(consumer) == before, "the refused install changed files"
+
+    # Step 9: the fix, executed: a parsable manifest installs again.
+    (consumer / "apm.yml").write_bytes(good)
+    fixed = world.apm(consumer, "install", str(bundle), expect=None)
+    assert fixed.returncode == 0, output(fixed)
+
+
+def test_plain_install_refuses_an_unparsable_manifest_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The install entry's raw manifest read is quiet (I9): a plain install of an
+    unparsable apm.yml is one named [x] refusal, never a raw logger line."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    consumer = world.consumer("plain-bad-manifest", targets=("copilot",))
+    (consumer / "apm.yml").write_text("name: [unclosed\n", encoding="utf-8")
+    before = tree_bytes(consumer)
+
+    result = world.apm(consumer, "install", expect=None)
+
+    text = _squeezed(result)
+    assert result.returncode == 1, text
+    assert len(re.findall(r"\[x\] Failed to parse \S*apm\.yml", text)) == 1, text
+    for raw in ("WARNING apm_cli", "Malformed YAML", "Traceback"):
+        assert raw not in text, text
+    assert tree_bytes(consumer) == before, "the refused install changed files"
+
+
+def _withdrawn_edit(world: MarketplacePackWorld, tmp_path: Path, name: str):
+    """An approved consumer whose bundle config the user edited, then withdrew the grant."""
+    consumer, producer, bundle, _key = _installed(world, tmp_path, name)
+    config = _config(consumer)
+    config.write_bytes(config.read_bytes() + _EDIT.encode())
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["executables"] = {}
+    dump_yaml(manifest, consumer / "apm.yml")
+    return consumer, producer, bundle, config
+
+
+def test_a_rejected_bundle_invocation_changes_nothing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Validate first, then mutate: a bundle install refused for its flags leaves the
+    withdrawn bundle's config in place, unmoved; the next valid command moves it."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    consumer, _producer, bundle, config = _withdrawn_edit(world, tmp_path, "rejected-flag")
+    before = tree_bytes(consumer)
+
+    result = world.apm(consumer, "install", str(bundle), "--update", expect=None)
+
+    text = _squeezed(result)
+    assert result.returncode == 2, text
+    assert text.count("not valid with a local bundle install") == 1, text
+    assert "Moved hook config" not in text, text
+    assert tree_bytes(consumer) == before, "the refused install changed files"
+    assert _asides(consumer) == [] and config.exists()
+
+    # The next valid command re-checks the scope and moves the edited config aside.
+    valid = world.apm(consumer, "install", expect=None)
+    valid_text = _squeezed(valid)
+    assert valid.returncode == 0, valid_text
+    assert not config.exists() and len(_asides(consumer)) == 1, valid_text
+    assert _named(valid_text, f"Moved hook config {_rel(consumer, config)} ") == 1, valid_text
+
+
+def _changed(before: dict[str, bytes], after: dict[str, bytes]) -> set[str]:
+    return {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
+
+
+@pytest.mark.parametrize("change", ["denied", "withdrawn"])
+def test_a_scope_without_a_manifest_is_rechecked(
+    tmp_path: Path, apm_binary_path: Path, change: str
+) -> None:
+    """Local bundles create no manifest, so the scope's gate comes from the user layer.
+
+    [denied]: a user-level deny turns the gate on, and the explicit (hookless) reinstall
+    re-checks the scope: the edited config moves aside and nothing else of it stays (I4).
+    [withdrawn]: emptying the user allow list leaves no layer opting into the gate
+    (``build_exec_trust_context``: a project block, a user deny or org policy), so trust
+    admits every hook, as it did at install; the config stays, byte-identical, unnamed.
+    """
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    producer = _producer(world)
+    bundle, key = _pack(world, producer, tmp_path, "1.0.0")
+    consumer = world.consumer("no-manifest", targets=("copilot",))
+    (consumer / "apm.yml").unlink()
+    user_config = Path(world.env["APM_HOME"]) / "config.json"
+    user_config.write_text(json.dumps({"executables": {"allow": {key: {"hooks": True}}}}))
+    world.apm(consumer, "install", str(bundle))
+    config = _config(consumer)
+    config.write_bytes(config.read_bytes() + _EDIT.encode())
+    edited = config.read_bytes()
+    deny = {key: {"hooks": True}} if change == "denied" else {}
+    user_config.write_text(json.dumps({"executables": {"allow": {}, "deny": deny}}))
+    (consumer / "apm.yml").unlink(missing_ok=True)  # the scope holds no manifest
+    shutil.rmtree(producer / ".apm" / "hooks")
+    hookless, _ = _pack(world, producer, tmp_path, "1.0.1")
+    before = tree_bytes(consumer)
+
+    result = world.apm(consumer, "install", str(hookless), expect=None)
+
+    text = _squeezed(result)
+    assert result.returncode == 0, text
+    after = tree_bytes(consumer)
+    rel = _rel(consumer, config)
+    if change == "withdrawn":
+        assert config.read_bytes() == edited, "a config trust still admits changed"
+        assert _asides(consumer) == []
+        for claim in ("Moved hook config", "no longer admitted", "Retired hooks"):
+            assert claim not in text, text
+        return
+    assert not config.exists(), "a config of a denied grant stayed active"
+    (aside,) = _asides(consumer)
+    assert aside.read_bytes() == edited
+    assert _named(text, f"Moved hook config {rel} ") == 1, text
+    # The full state diff, exactly: the config became the aside; the bundle's own
+    # retirement (its scripts, its approval record) and the lock that records it; and
+    # the scope manifest the bundle install bootstraps. Every other path is unchanged.
+    scripts = {path for path in before if path.startswith(".github/hooks/scripts/")}
+    assert scripts, "the bundle's script was not deployed"
+    expected = {rel, _rel(consumer, aside), "apm.yml", "apm.lock.yaml", ".github/apm-hooks.json"}
+    assert _changed(before, after) == expected | scripts, _changed(before, after)
+    assert not scripts & after.keys(), "a retired script stayed"
+
+
+@pytest.mark.parametrize("destination", ["empty", "unrelated-manifest"])
+def test_an_install_into_another_root_rechecks_the_source_grants(
+    tmp_path: Path, apm_binary_path: Path, destination: str
+) -> None:
+    """With --root, the re-check reads the grants the bundle handler reads (the source
+    manifest): on a hookless reinstall, an empty destination, or one whose own unrelated
+    manifest still grants the bundle, has the withdrawn bundle's edited config moved aside."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    producer = _producer(world)
+    bundle, key = _pack(world, producer, tmp_path, "1.0.0")
+    source = world.consumer("rooted-source", targets=("copilot",))
+    _allow(source, key)
+    dest = world.isolated.work_root / "rooted-dest"
+    (dest / ".github").mkdir(parents=True)
+    if destination == "unrelated-manifest":
+        write(dest / "apm.yml", "name: dest\nversion: 0.1.0\ntargets: [copilot]\n")
+        _allow(dest, key)
+    world.apm(source, "install", "--root", str(dest), str(bundle))
+    (config,) = (dest / ".github" / "hooks").glob("*.json")
+    config.write_bytes(config.read_bytes() + _EDIT.encode())
+    edited = config.read_bytes()
+    manifest = load_yaml(source / "apm.yml")
+    manifest["executables"] = {}
+    dump_yaml(manifest, source / "apm.yml")
+    shutil.rmtree(producer / ".apm" / "hooks")
+    hookless, _ = _pack(world, producer, tmp_path, "1.0.1")
+
+    result = world.apm(source, "install", "--root", str(dest), str(hookless), expect=None)
+
+    text = _squeezed(result)
+    assert result.returncode == 0, text
+    assert not config.exists(), "the destination kept a withdrawn bundle's config active"
+    (aside,) = _asides(dest)
+    assert aside.read_bytes() == edited
+    assert _named(text, f"Moved hook config {_rel(dest, config)} ") == 1, text
+
+
+def test_a_refused_archive_install_leaves_no_extraction(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A refused archive install removes its extraction directory (every exit)."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    producer = _producer(world)
+    world.apm(producer, "install", "--no-policy")
+    world.apm(producer, "pack", "--archive", "-o", str(tmp_path / "arch"))
+    (archive,) = [p for p in (tmp_path / "arch").iterdir() if p.is_file()]
+    consumer = world.consumer("archive-refused", targets=("copilot",))
+    (consumer / "apm.yml").write_text("name: [unclosed\n", encoding="utf-8")
+    temp_root = world.isolated.temp_root
+    before = sorted(temp_root.glob("apm-local-bundle-*")) if temp_root.is_dir() else []
+
+    tree = tree_bytes(consumer)
+
+    result = world.apm(consumer, "install", str(archive), expect=None)
+
+    text = _squeezed(result)
+    assert result.returncode == 1, text
+    assert text.count("Failed to parse") == 1, text
+    assert tree_bytes(consumer) == tree, "the refused install changed files"
+    after = sorted(temp_root.glob("apm-local-bundle-*")) if temp_root.is_dir() else []
+    assert after == before, f"the refused install left its extraction behind: {after}"
+
+
+_PATHS = [
+    pytest.param("explicit", "project", id="explicit-with-hooks-project"),
+    pytest.param("hookless", "project", id="explicit-hookless-project"),
+    pytest.param("install", "project", id="install-project"),
+    pytest.param("update", "project", id="update-project"),
+    pytest.param("prune", "project", id="prune-project"),
+    pytest.param("explicit", "user", id="explicit-with-hooks-user"),
+    pytest.param("hookless", "user", id="explicit-hookless-user"),
+    pytest.param("install", "user", id="install-user"),
+    pytest.param("update", "user", id="update-user"),
+]
+
+
+@pytest.mark.parametrize(("path", "scope"), _PATHS)
+def test_withdrawn_approval_moves_an_edited_config_aside_on_every_path(
+    tmp_path: Path, apm_binary_path: Path, path: str, scope: str
+) -> None:
+    """Gate monotonicity (R168, I4): after the approval is withdrawn, every command
+    that re-checks bundle trust leaves nothing of the bundle's hooks active; an edited
+    per-file config is moved aside (inactive, byte-identical), its script unregistered."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    producer = _producer(world)
+    bundle, key = _pack(world, producer, tmp_path, "1.0.0")
+    user = scope == "user"
+    if user:
+        manifest_dir = world.isolated.home / ".apm"
+        write(manifest_dir / "apm.yml", "name: user\nversion: 0.1.0\ntargets: [copilot]\n")
+        deploy_root, cwd, flags = world.isolated.home, world.isolated.work_root, ("-g",)
+        hooks_root = deploy_root / ".copilot" / "hooks"
+        aside_root = manifest_dir / "disabled-hooks"
+    else:
+        manifest_dir = world.consumer(f"{path}-{scope}", targets=("copilot",))
+        deploy_root, cwd, flags = manifest_dir, manifest_dir, ()
+        hooks_root = deploy_root / ".github" / "hooks"
+        aside_root = deploy_root / ".apm" / "disabled-hooks"
+    _allow(manifest_dir, key)
+    world.apm(cwd, "install", *flags, str(bundle))
+    (config,) = hooks_root.glob("*.json")
+    assert any(hooks_root.rglob("x.sh")), "the bundle's script did not deploy"
+    config.write_bytes(config.read_bytes() + _EDIT.encode())
+    edited = config.read_bytes()
+    manifest = load_yaml(manifest_dir / "apm.yml")
+    manifest["executables"] = {}  # withdraw the approval
+    dump_yaml(manifest, manifest_dir / "apm.yml")
+
+    if path == "hookless":  # the next version ships no hooks
+        shutil.rmtree(producer / ".apm" / "hooks")
+        bundle, _ = _pack(world, producer, tmp_path, "1.0.1")
+    argv = {
+        "explicit": ("install", *flags, str(bundle)),
+        "hookless": ("install", *flags, str(bundle)),
+        "install": ("install", *flags),
+        "update": ("update", *flags),
+        "prune": ("prune",),
+    }[path]
+    result = world.apm(cwd, *argv, expect=None)
+
+    text = _squeezed(result)
+    assert result.returncode == 0, text
+    assert not config.exists(), "an edited config of a withdrawn approval stayed active"
+    active = sorted(hooks_root.glob("*.json")) if hooks_root.is_dir() else []
+    assert active == [], active
+    assert not any(hooks_root.rglob("x.sh")) if hooks_root.is_dir() else True
+    asides = sorted(aside_root.rglob("*.disabled")) if aside_root.is_dir() else []
+    assert len(asides) == 1, asides
+    assert asides[0].read_bytes() == edited, "the moved-aside bytes differ"
+    if sys.platform != "win32":
+        assert asides[0].stat().st_mode & 0o111 == 0, "the moved-aside copy is executable"
+    assert _named(text, f"Moved hook config {config.relative_to(deploy_root).as_posix()} ") == 1
+    assert "Could not retire" not in text, text
+    if user:
+        assert "'apm install -g <bundle>'" in text, text

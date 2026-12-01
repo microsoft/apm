@@ -1595,8 +1595,8 @@ def test_trust_owner_reads_the_scope_manifest_closed_world(path: str, old: str, 
         (
             "install-deployment-bundle-user-scope-root",
             "src/apm_cli/commands/install.py",
-            "                    user_scope=global_,\n",
-            "                    user_scope=False,\n",
+            "                    _bundle_project_root,\n                    user_scope=global_,\n",
+            "                    _bundle_project_root,\n                    user_scope=False,\n",
         ),
         (
             "install-deployment-update-content-integrity",

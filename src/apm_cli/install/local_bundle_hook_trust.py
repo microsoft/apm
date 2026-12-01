@@ -692,11 +692,7 @@ def _script_path(project_root: Path, value: str, targets: Any) -> tuple[Path, Pa
 def _remove_unedited(
     project_root: Path, rows: Collection[str], recorded: dict[str, str], targets: Any
 ) -> set[str]:
-    """Remove deployed hook scripts whose bytes still match the lock; edits are kept.
-
-    Returns the rows whose file could not be removed, including a present file
-    whose path is refused; their claims must stay.
-    """
+    """Remove hook scripts still matching the lock (edits kept); return rows not removed."""
     from apm_cli.integration import write_seam
     from apm_cli.integration.base_integrator import BaseIntegrator
     from apm_cli.utils.content_hash import compute_file_hash
@@ -744,11 +740,7 @@ def _still_running(project_root: Path, targets: Any, slug: str, hook_files, scri
 def bundle_hooks_in_use(
     project_root: Path, targets: Any, slug: str, *, lock_dir: Path | None
 ) -> tuple[str, ...]:
-    """Hook configs that still run *slug*'s scripts, read before anything is written (#5291).
-
-    The same check :func:`retire_bundle_hooks` refuses on; a caller runs it
-    first so a refused uninstall writes nothing, not even its resume note.
-    """
+    """Hook configs still running *slug*'s scripts, read before any write (#5291)."""
     project_root = Path(project_root)
     _state, hook_files, scripts = _bundle_hook_inputs(
         project_root, targets, slug, local_bundle_paths(lock_dir)
@@ -899,8 +891,10 @@ class BundleHookTargetsUnresolved(RuntimeError):
     """The scope's targets could not be resolved, so no hook was re-checked."""
 
 
-def scope_bundle_hook_inputs(scope: Any, apm_package: Any, *, no_policy: bool, logger: Any):
-    """Return ``(deploy_root, targets, allow_provider)`` for one command scope."""
+def scope_bundle_hook_inputs(
+    scope: Any, apm_package: Any, *, no_policy: bool, logger: Any, trust_root: Path | None = None
+):
+    """Return ``(deploy_root, targets, allow_provider)``; grants are read at *trust_root* if set."""
     from apm_cli.core.scope import get_deploy_root, is_user_scope
     from apm_cli.integration.targets import resolve_targets
     from apm_cli.security.executables import resolve_project_exec_allow_map
@@ -914,8 +908,9 @@ def scope_bundle_hook_inputs(scope: Any, apm_package: Any, *, no_policy: bool, l
         raise BundleHookTargetsUnresolved(str(exc)) from exc
 
     def allow_provider() -> dict[str, dict[str, bool]]:
+        grants = trust_root or root
         return resolve_project_exec_allow_map(
-            root, apm_package, user_scope=user_scope, no_policy=no_policy, logger=logger
+            grants, apm_package, user_scope=user_scope, no_policy=no_policy, logger=logger
         )
 
     return root, targets, allow_provider
@@ -928,17 +923,19 @@ def reconcile_scope_bundle_hooks(
     no_policy: bool = False,
     logger: Any = None,
     dry_run: bool = False,
+    trust_root: Path | None = None,
 ) -> list[UnadmittedBundleHooks]:
-    """Re-check one scope's local-bundle hooks and canvas extensions.
+    """Re-check one scope's local-bundle hooks and canvas extensions; return the unadmitted.
 
-    Install, update and prune call this. Returns the unadmitted hooks.
+    Install, update and prune call this; an explicit bundle install reads its grants
+    at the source root (*trust_root*), as the bundle handler does.
     """
     from apm_cli.core.scope import get_apm_dir, is_user_scope
 
     from .local_bundle_canvas import retire_unadmitted_bundle_canvas
 
     root, targets, allow_provider = scope_bundle_hook_inputs(
-        scope, apm_package, no_policy=no_policy, logger=logger
+        scope, apm_package, no_policy=no_policy, logger=logger, trust_root=trust_root
     )
     # A bundle installed with --target may hold hooks in a target the manifest
     # does not name: every hook target of the scope is re-checked.
