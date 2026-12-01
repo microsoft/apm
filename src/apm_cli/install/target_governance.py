@@ -74,18 +74,34 @@ def install_governance(
     return file_prefixes, uri_schemes
 
 
-def own_hook_script_rows(records: dict, owner: str, targets: Iterable[Any]) -> dict:
+def hook_script_dir(locked: Any) -> str | None:
+    """The directory a locked package's hook scripts deploy under: its install dir name.
+
+    The hook integrator names it ``install_path.name``, so an ``alias:`` names it,
+    not the repository (#5660 review). ``None`` when the row cannot say.
+    """
+    from pathlib import Path
+
+    try:
+        return locked.to_dependency_ref().get_install_path(Path("apm_modules")).name
+    except (AttributeError, TypeError, ValueError, OSError):
+        return None
+
+
+def own_hook_script_rows(records: dict, owner: str, profiles: Any, intent: Any) -> dict:
     """*records* with *owner*'s own v0.39.2 ``legacy`` hook-script rows re-attributed (R187).
 
     v0.39.2 recorded antigravity's copied hook scripts under the unattributed
     ``legacy`` target, so stale cleanup never retired them (#5570). A row is
-    re-attributed only under *owner*'s own script directory below a target's
-    shared ``.agents`` hook-scripts parent; the reconciler owns the re-keying.
+    re-attributed only under *owner*'s own script directory (the intent's
+    ``hook_script_dir``, see :func:`hook_script_dir`) below a target's shared
+    ``.agents`` hook-scripts parent; the reconciler owns the re-keying.
     """
     from apm_cli.core.deployment_state import DeploymentReconciler
     from apm_cli.integration.hook_command_paths import hook_scripts_parent
 
-    leaf = owner.rstrip("/").rsplit("/", 1)[-1]
+    leaf = intent.hook_script_dir or owner.rstrip("/").rsplit("/", 1)[-1]
+    targets = profiles.values()
     parents = {}
     for target in targets:
         primitives = getattr(target, "primitives", None)
