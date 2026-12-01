@@ -635,25 +635,36 @@ def own_scope_hook_entries(entries: dict, targets, rel: str, project_root: Path)
     owner = other_scope_owner(target, config_path, user_scope=target_user_scope(target))
     if not owner.markers:
         return entries
+    # This scope's own owner: its installed sources say which bindings it ships.
+    mine = other_scope_owner(target, config_path, user_scope=not target_user_scope(target))
     kept: dict[str, object] = {}
     for event, rows in entries.items():
         if not isinstance(rows, list):
             kept[event] = rows  # a sidecar's non-list value compares as written
             continue
         for entry in rows:
-            if not _other_scope_only(owner, entry, event):
+            if not _other_scope_only(owner, entry, event, mine):
                 kept.setdefault(event, []).append(entry)
     return {event: rows for event, rows in kept.items() if rows}
 
 
-def _other_scope_only(owner: SharedScopeOwner, entry: object, event: str) -> bool:
-    """Whether *entry* is proven the other scope's and this scope does not claim it (#5658)."""
-    if not owner.keeps(entry, event):
+def _other_scope_only(owner: SharedScopeOwner, entry: object, event: str, mine) -> bool:
+    """Whether *entry* is proven the other scope's and this scope does not claim it (#5658).
+
+    A malformed marker is never filtered (audit reports it). A scope-neutral
+    entry is jointly claimed only when this scope's sources ship that exact
+    binding too; after one scope updates an inline hook, the old binding is
+    the other scope's alone.
+    """
+    marker = entry.get("_apm_source") if isinstance(entry, dict) else None
+    if not isinstance(marker, str) or not owner.keeps(entry, event):
         return False
     claimed = owner.retiring_markers
-    if claimed is None or entry.get("_apm_source") not in claimed:
+    if claimed is None or marker not in claimed:
         return True
-    return entry_scope_form(entry, owner.root_dir) is not None
+    if entry_scope_form(entry, owner.root_dir) is not None:
+        return True
+    return not mine.claims_inline(entry, marker, event)
 
 
 def _declares_target(manifest_root: Path, name: str) -> bool:

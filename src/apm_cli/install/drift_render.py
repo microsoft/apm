@@ -97,17 +97,10 @@ def _inline_diff_for(scratch_path: Path, project_path: Path) -> str:
 
 
 def _user_scope(project_root: Path | None) -> bool:
-    """Whether *project_root* is the user metadata workspace (its remedies name ``-g``).
+    """Whether *project_root* is the user metadata workspace (its remedies name ``-g``)."""
+    from apm_cli.core.scope import is_user_workspace
 
-    The same test ``get_workspace_deploy_root`` applies, so ``APM_HOME=$HOME``
-    (workspace and deploy root are one directory) is still user scope.
-    """
-    from apm_cli.core.scope import InstallScope, get_apm_dir
-
-    return (
-        project_root is not None
-        and project_root.resolve() == get_apm_dir(InstallScope.USER).resolve()
-    )
+    return project_root is not None and is_user_workspace(project_root)
 
 
 def render_drift_text(

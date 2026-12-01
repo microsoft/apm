@@ -1256,6 +1256,69 @@ def test_a_duplicated_owned_entry_fails_its_scopes_audit(
     assert result.returncode == 1, result.stdout + result.stderr
     assert "settings.json" in result.stdout + result.stderr
     assert _audit_state(shared) == before, "audit wrote to the shared config or a scope's files"
+    # The other scope's duplicate is not this scope's (#5658): its audit and frozen pass.
+    other = _audit(shared, user=not user)
+    assert other.returncode == 0, other.stdout + other.stderr
+    args = ("install", "--frozen") if user else ("install", "--frozen", "-g")
+    frozen = shared.apm(*args, expect=None)
+    assert frozen.returncode == 0, frozen.stdout + frozen.stderr
+
+
+@pytest.mark.parametrize("changing", ["project", "user"])
+def test_audits_pass_after_one_scope_updates_a_shared_inline_hook(
+    tmp_path: Path, apm_binary_path: Path, changing: str
+) -> None:
+    """Both scopes ship inline X; one moves to Y, the other keeps X. Each scope claims only
+    the binding its own sources ship, so both untouched audits pass."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    pkgc = shared.world.isolated.package_root / "pkgc"
+    _inline_package(pkgc, "pkgc", "echo pkgc-x")
+    shared._manifest(shared.home, "home", pkgc)
+    shared._manifest(shared.user_dir, "user", pkgc)
+    shared.install("project-first")
+    changer_is_user = changing == "user"
+    moved = shared.world.isolated.package_root / "packages-y" / "pkgc"
+    _inline_package(moved, "pkgc", "echo pkgc-y")
+    directory = shared.user_dir if changer_is_user else shared.home
+    shared._manifest(directory, "user" if changer_is_user else "home", moved)
+    shared.apm(*(("install", "-g") if changer_is_user else ("install",)))
+    assert _runs(shared.config, "pkgc-x") and _runs(shared.config, "pkgc-y")
+
+    for user in (False, True):
+        result = _audit(shared, user=user)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_frozen_install_refuses_a_reordered_managed_entry_as_audit_does(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Swapping two of one scope's managed entries is an edit to both audit and frozen (I3)."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    dump_yaml(
+        {
+            "name": "home",
+            "version": "1.0.0",
+            "targets": [_TARGET],
+            "dependencies": {"apm": [str(shared.pkga), str(shared.pkgb)]},
+            "executables": {"allow": {str(p): {"hooks": True} for p in (shared.pkga, shared.pkgb)}},
+        },
+        shared.home / "apm.yml",
+    )
+    shared._manifest(shared.user_dir, "user", None)
+    shared.apm("install")
+    config = json.loads(shared.config.read_text(encoding="utf-8"))
+    rows = config["hooks"]["PreToolUse"]
+    assert len(rows) == 2, rows
+    rows.reverse()
+    shared.config.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    before = _audit_state(shared)
+
+    audit = _audit(shared, user=False)
+    frozen = shared.apm("install", "--frozen", expect=None)
+
+    assert audit.returncode == 1, audit.stdout + audit.stderr
+    assert frozen.returncode == 1, frozen.stdout + frozen.stderr
+    assert _audit_state(shared) == before, "a refused frozen install changed state"
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")

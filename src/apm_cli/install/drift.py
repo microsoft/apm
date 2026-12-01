@@ -973,13 +973,13 @@ def diff_scratch_against_project(
                 from apm_cli.integration.hook_ownership import project_apm_owned_hook_entries
 
                 sidecar_rel, key = projection_spec
-                s_bytes = project_apm_owned_hook_entries(
-                    s_bytes, _normalize((scratch_root / sidecar_rel).read_bytes()), key
-                )
-                p_bytes = project_apm_owned_hook_entries(
-                    p_bytes, _normalize((project_root / sidecar_rel).read_bytes()), key
-                )
-                s_bytes, p_bytes = own_scope((s_bytes, p_bytes), targets, rel, project_root)
+                # This scope's rows only, before the duplicate check (#5658).
+                rows = [
+                    _normalize((r / sidecar_rel).read_bytes()) for r in (scratch_root, project_root)
+                ]
+                rows = own_scope(tuple(rows), targets, sidecar_rel, project_root)
+                s_bytes = project_apm_owned_hook_entries(s_bytes, rows[0], key)
+                p_bytes = project_apm_owned_hook_entries(p_bytes, rows[1], key)
             elif rel in merge_sidecar_paths:
                 from apm_cli.integration.hook_ownership import canonicalize_hook_sidecar
 

@@ -496,3 +496,15 @@ def test_a_package_hook_source_parses_as_the_one_json_reader_does(tmp_path, raw:
             _read_hook_source(path)
     else:
         assert _read_hook_source(path) == expected
+
+
+@pytest.mark.parametrize("marker", [["pkga"], {"name": "pkga"}, 7])
+def test_a_malformed_marker_is_never_filtered_as_the_other_scopes(marker) -> None:
+    """A sidecar row whose _apm_source is not a string stays in this scope's audit (reported),
+    instead of raising out of the ownership check (Copilot, #5662)."""
+    from apm_cli.integration.hook_shared_scope import _other_scope_only
+
+    owner = SharedScopeOwner(markers=frozenset({"pkga"}), retiring_markers=frozenset())
+    entry = {"_apm_source": marker, "hooks": [{"type": "command", "command": "echo x"}]}
+
+    assert _other_scope_only(owner, entry, "PreToolUse", owner) is False
