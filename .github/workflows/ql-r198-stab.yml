@@ -15,12 +15,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - side: v0.39.2
-            sha: 7c7f799310c4333c4584c18a09e2c974c465d9a4
+          - side: pr5622-b7f9b9ff
+            sha: b7f9b9ffa014a6d80a9ac3295d909e46c752e1d7
           - side: pr5717-c292d03b
             sha: c292d03bdbe74f14e344e32c3e943d5687b25c43
-          - side: main-2e6c52cc
-            sha: 2e6c52cc8d4479c95822ae2b2f65838d3ffe11f0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,7 +26,7 @@ jobs:
           fetch-depth: 0
       - run: |
           git fetch --no-tags origin ${{ matrix.sha }}
-          git checkout ${{ matrix.sha }} -- src
+          git checkout ${{ matrix.sha }} -- src tests
           echo "SRC-FROM ${{ matrix.sha }}"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -43,11 +41,10 @@ jobs:
           APM_PERF_COUNT_BUDGETS_MEASURE: "1"
         run: |
           set +e
-          uv run --frozen --no-sync --extra dev python .github/ql/linked_g50.py > linked.txt 2>&1
           python3 .github/ql/caller_counter.py
           mkdir -p /tmp/qlcallers
           uv run --frozen --no-sync --extra dev python -m pytest -p no:cacheprovider -q -n 0 \
-            tests/integration/test_perf_count_budgets.py -k "within_its_count_budget" > pytest.log 2>&1
+            tests/integration/test_perf_count_budgets.py -k "test_journey_stays_within_its_count_budget and update" > pytest.log 2>&1
           grep -o 'MEASURED {.*}' pytest.log > measured.txt
           tail -40 pytest.log > pytest-tail.txt
           cp -r /tmp/qlcallers callers
