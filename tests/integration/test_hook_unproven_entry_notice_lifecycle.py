@@ -320,9 +320,7 @@ def test_a_sidecar_recreated_by_a_sibling_still_names_the_entry(
 
     assert "k.sh" in cell.sidecar.read_text(encoding="utf-8")
     assert "p.sh" in cell.config.read_text(encoding="utf-8")
-    # k's merge names the config first, while the record is still missing (#5642, R133
-    # ruling a); the one-line-per-config memo then keeps p's retire path silent.
-    _assert_named_once(result, _file_line(cell, "is missing"), _FILE_REMEDY)
+    _assert_named_once(result, _file_line(cell, "has no record of it"), _FILE_REMEDY)
 
 
 def test_a_corrupt_sidecar_names_the_entry(tmp_path: Path, apm_binary_path: Path) -> None:
