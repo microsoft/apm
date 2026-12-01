@@ -189,7 +189,7 @@ def _path_of(w, cmd):
 
 
 MATCHER = ("u_subst", "u_backtick", "u_hardlink", "u_copy", "u_bashc", "u_env", "u_eval", "u_sh", "u_dot",
-           "u_symlink", "u_exec", "u_echo", "u_cat", "u_case")
+           "u_symlink", "u_exec", "u_echo", "u_cat", "u_case", "u_newline", "u_sho")
 
 
 def _zmark_cmds(w):
@@ -206,7 +206,7 @@ def _zmark_cmds(w):
     return hits
 
 
-@pytest.mark.parametrize("kind", ["user_entry", "lookalike", "link_script", *MATCHER])
+@pytest.mark.parametrize("kind", ["user_entry", "lookalike", "link_script", "edited_script", *MATCHER])
 @pytest.mark.parametrize("sc", ["project", "user"])
 @pytest.mark.parametrize("op", ["x", "i", "u", "p"])
 def test_HKZ_probe(tmp_path, kind, sc, op):
@@ -243,6 +243,9 @@ def test_HKZ_probe(tmp_path, kind, sc, op):
         watch[str(look)] = look.read_bytes()
         doc["hooks"].setdefault("PostToolUse", []).append(
             {"matcher": "Edit", "hooks": [{"type": "command", "command": str(look)}]})
+    elif kind == "edited_script":
+        script.write_bytes(script.read_bytes() + b"echo ZMARK-EDITED\n")
+        rec["edited_sha"] = __import__("hashlib").sha256(script.read_bytes()).hexdigest()
     elif kind in MATCHER:
         S = str(script)
         udir = w.base / ".claude/hooks/user"
@@ -271,7 +274,7 @@ def test_HKZ_probe(tmp_path, kind, sc, op):
             ucmd = {"u_subst": f'echo "$(printf %s {S})"', "u_backtick": f"echo `printf %s {S}`",
                     "u_bashc": f"bash -c '{S}'", "u_env": f"FOO=1 {S}", "u_eval": f'eval "{S}"',
                     "u_sh": f"sh {S}", "u_dot": f". {S}", "u_exec": f"exec {S}", "u_echo": f"echo {S}",
-                    "u_cat": f"cat {S}"}[kind]
+                    "u_cat": f"cat {S}", "u_newline": f"true\n{S}", "u_sho": f"sh -o errexit {S}"}[kind]
         rec["ucmd"] = ucmd.replace(str(w.base), "<B>")
         doc["hooks"].setdefault("PostToolUse", []).append(
             {"matcher": "Edit", "hooks": [{"type": "command", "command": ucmd}]})
@@ -307,7 +310,10 @@ def test_HKZ_probe(tmp_path, kind, sc, op):
                ucmd_aside=json.dumps(ucmd)[1:-1] in dis_text if kind in MATCHER else None,
                hl_exists=(w.base / ".claude/hooks/user/hl.sh").exists() if kind == "u_hardlink" else None, watch_ok={k: (read_bytes(__import__("pathlib").Path(k)) == v)
                                                                    for k, v in watch.items()},
-               script_link=script.is_symlink(), lookalike_active=("zprod-user" in flat),
+               script_link=script.is_symlink(), script_exists=script.exists(),
+               aside_scripts=[str(p) for root in (w.base / ".apm/disabled-hooks", w.mroot / "disabled-hooks", w.home / ".apm/disabled-hooks")
+                              if root.is_dir() for p in root.rglob("*.disabled") if "x.sh" in p.name][:3],
+               moved_script=sum("Moved hook script" in ln for ln in r.text.splitlines()), lookalike_active=("zprod-user" in flat),
                moved=sum("Moved hook " in ln for ln in r.text.splitlines()),
                mlines=[ln.strip()[:240] for ln in r.text.splitlines() if "Moved hook " in ln][:4],
                warns=r.warns()[:4], o=r.text[-3000:])
