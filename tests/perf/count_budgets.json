@@ -517,61 +517,61 @@
       "fs.files_written": {
         "budget": 440,
         "measured": 419,
-        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46588807455 (harness bccbe946, src overlaid), max of 2 runs (first run writes bytecode)",
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs (first run writes bytecode)",
         "pr": "#5704"
       },
       "fs.hash_objects": {
         "budget": 449,
         "measured": 427,
-        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46588807455 (harness bccbe946, src overlaid), max of 2 runs",
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
         "pr": "#5704"
       },
       "fs.hashed_bytes": {
-        "budget": 223899,
-        "measured": 213237,
-        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46588807455 (harness bccbe946, src overlaid), max of 2 runs",
+        "budget": 228577,
+        "measured": 217692,
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
         "pr": "#5704"
       },
       "fs.lockfile_reads": {
         "budget": 9,
         "measured": 8,
-        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46588807455 (harness bccbe946, src overlaid), max of 2 runs",
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
         "pr": "#5704"
       },
       "fs.lstat_calls": {
-        "budget": 4325,
-        "measured": 4119,
-        "reason": "QL R198 bar: v0.39.2 7c7f7993 x 1.05 (50 skills, one local package); CI probe run 46588807455 (harness bccbe946, src overlaid), max of 2 runs; main 4126a471 measured 4121",
+        "budget": 4752,
+        "measured": 4525,
+        "reason": "QL R198 bar: v0.39.2 7c7f7993 x 1.05 (50 skills, one local package); CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs; main 4126a471 measured 4527",
         "pr": "#5704"
       },
       "fs.realpath_calls": {
         "budget": 446,
         "measured": 424,
-        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46588807455 (harness bccbe946, src overlaid), max of 2 runs",
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
         "pr": "#5704"
       },
       "fs.stat_calls": {
-        "budget": 8637,
-        "measured": 8225,
-        "reason": "QL R198 bar: v0.39.2 7c7f7993 x 1.05 (50 skills, one local package); CI probe run 46588807455 (harness bccbe946, src overlaid), max of 2 runs; main 4126a471 measured 8383",
+        "budget": 8634,
+        "measured": 8222,
+        "reason": "QL R198 bar: v0.39.2 7c7f7993 x 1.05 (50 skills, one local package); CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs; main 4126a471 measured 8380",
         "pr": "#5704"
       },
       "git.remote": {
         "budget": 3,
         "measured": 2,
-        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46588807455 (harness bccbe946, src overlaid), max of 2 runs",
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
         "pr": "#5704"
       },
       "http.connects": {
         "budget": 1,
         "measured": 0,
-        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46588807455 (harness bccbe946, src overlaid), max of 2 runs",
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
         "pr": "#5704"
       },
       "http.requests": {
         "budget": 1,
         "measured": 0,
-        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46588807455 (harness bccbe946, src overlaid), max of 2 runs",
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
         "pr": "#5704"
       }
     },
@@ -579,55 +579,55 @@
       "fs.files_written": {
         "budget": 181,
         "measured": 172,
-        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46588807455 (harness bccbe946, src overlaid), max of 2 runs (first run writes bytecode)",
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs (first run writes bytecode)",
         "pr": "#5704"
       },
       "fs.hash_objects": {
         "budget": 448,
         "measured": 426,
-        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46588807455 (harness bccbe946, src overlaid), max of 2 runs",
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
         "pr": "#5704"
       },
       "fs.hashed_bytes": {
-        "budget": 220461,
-        "measured": 209962,
-        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46588807455 (harness bccbe946, src overlaid), max of 2 runs",
+        "budget": 225143,
+        "measured": 214421,
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
         "pr": "#5704"
       },
       "fs.lockfile_reads": {
         "budget": 8,
         "measured": 7,
-        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46588807455 (harness bccbe946, src overlaid), max of 2 runs",
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
         "pr": "#5704"
       },
       "fs.lstat_calls": {
-        "budget": 4960,
-        "measured": 4723,
-        "reason": "QL R198 bar: v0.39.2 7c7f7993 x 1.05 (50 skills, one local package); CI probe run 46588807455 (harness bccbe946, src overlaid), max of 2 runs; main 4126a471 measured 4725",
+        "budget": 5467,
+        "measured": 5206,
+        "reason": "QL R198 bar: v0.39.2 7c7f7993 x 1.05 (50 skills, one local package); CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs; main 4126a471 measured 5208",
         "pr": "#5704"
       },
       "fs.realpath_calls": {
         "budget": 508,
         "measured": 483,
-        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46588807455 (harness bccbe946, src overlaid), max of 2 runs",
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
         "pr": "#5704"
       },
       "fs.stat_calls": {
-        "budget": 9125,
-        "measured": 8690,
-        "reason": "QL R198 bar: v0.39.2 7c7f7993 x 1.05 (50 skills, one local package); CI probe run 46588807455 (harness bccbe946, src overlaid), max of 2 runs; main 4126a471 measured 8848",
+        "budget": 9122,
+        "measured": 8687,
+        "reason": "QL R198 bar: v0.39.2 7c7f7993 x 1.05 (50 skills, one local package); CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs; main 4126a471 measured 8845",
         "pr": "#5704"
       },
       "http.connects": {
         "budget": 1,
         "measured": 0,
-        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46588807455 (harness bccbe946, src overlaid), max of 2 runs",
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
         "pr": "#5704"
       },
       "http.requests": {
         "budget": 1,
         "measured": 0,
-        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46588807455 (harness bccbe946, src overlaid), max of 2 runs",
+        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
         "pr": "#5704"
       }
     }
