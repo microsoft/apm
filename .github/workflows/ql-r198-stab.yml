@@ -17,8 +17,8 @@ jobs:
         include:
           - side: v0.39.2
             sha: 7c7f799310c4333c4584c18a09e2c974c465d9a4
-          - side: pr5718-28559791
-            sha: 28559791886a0a9ed9ad004af2bf5bea90fdf97e
+          - side: main-100d05d0
+            sha: 100d05d07e02338d1e35c4e771bc1ba282c40d98
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
