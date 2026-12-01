@@ -10,7 +10,10 @@
     "outcome.status_matches_state"
   ],
   "regression_tests": [
+    "tests/integration/test_cached_repo_config.py::test_a_linked_cache_root_still_serves_its_checkouts",
     "tests/integration/test_cached_repo_config.py::test_a_linked_sha_dir_leaving_the_cache_is_refused_before_any_eviction",
+    "tests/integration/test_cached_repo_config.py::test_a_set_aside_cache_entry_is_named_once_per_command",
+    "tests/integration/test_cached_repo_config.py::test_the_named_remedy_restores_a_warm_cache",
     "tests/lifecycle/scenarios/test_cache_entry_not_regular.py::test_a_non_directory_checkout_entry_is_discarded_and_the_cache_heals"
   ]
 }

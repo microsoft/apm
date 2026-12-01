@@ -605,11 +605,12 @@ def refuse_special_merged_hook_configs(
 
 
 def refuse_install_on_unreadable_lockfile(scope, logger, *, dry_run: bool) -> None:
-    """Refuse install/update/lock before any write when the other scope's lockfile is unreadable.
+    """Refuse install/update before any write when the other scope's lockfile is unreadable.
 
     A project rooted at HOME and ``-g`` merge hooks into one config; with the
     other scope's lockfile unreadable its entries cannot be told apart, so
-    install, update and lock exit 1 with nothing changed (#5645, R130).
+    install and update exit 1 with nothing changed (#5645, R130). ``apm lock``
+    never rewrites that config, so it never asks (#5654).
     """
     from apm_cli.core.scope import InstallScope, get_deploy_root
 

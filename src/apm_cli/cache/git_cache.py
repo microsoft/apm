@@ -42,7 +42,7 @@ from pathlib import Path
 from ..utils.atomic_io import atomic_write_text
 from ..utils.git_env import run_git_text
 from ..utils.git_sparse import apply_sparse_cone, materialize_tracked_symlinks
-from ..utils.path_security import ensure_path_within
+from ..utils.path_security import PathTraversalError, ensure_path_within
 from .cached_repo import cached_repo_env, cached_repo_is_trusted
 from .integrity import verify_checkout_sha
 from .locking import atomic_land, cleanup_incomplete, shard_lock, stage_path
@@ -414,6 +414,7 @@ class GitCache:
         self._checkouts_root = get_git_checkouts_path(cache_root)
         if read_only:
             # A reader (apm audit --ci) never creates, evicts or records entries.
+            self._checkouts_real = os.path.normcase(os.path.realpath(self._checkouts_root))
             return
 
         # Ensure bucket directories exist
@@ -421,6 +422,8 @@ class GitCache:
         self._checkouts_root.mkdir(parents=True, exist_ok=True)
         os.chmod(str(self._db_root), 0o700)
         os.chmod(str(self._checkouts_root), 0o700)
+        # Resolved once: a linked cache root is configuration, not a lookup to re-check.
+        self._checkouts_real = os.path.normcase(os.path.realpath(self._checkouts_root))
 
         # Clean up any stale incomplete operations from previous crashes
         cleanup_incomplete(self._db_root)
@@ -524,14 +527,11 @@ class GitCache:
             require_reachable_commit(self._cache_root, url, shard_key, sha, env=env)
         variant = _variant_key(sparse_paths)
 
-        checkout_dir = self._checkouts_root / shard_key / sha / variant
+        checkout_dir = self._contained_checkout_dir(shard_key, sha, variant)
         if os.path.lexists(checkout_dir) and (
             checkout_dir.is_symlink() or not checkout_dir.is_dir()
         ):
             # Before any trust check reads it: a FIFO, file or link is discarded (#5652).
-            # Its parent is contained first, so a linked shard or SHA directory never
-            # lets the lock or the eviction touch a path outside the cache.
-            ensure_path_within(checkout_dir.parent, self._checkouts_root)
             with shard_lock(checkout_dir):
                 self._evict_obstruction(checkout_dir)
 
@@ -655,6 +655,56 @@ class GitCache:
         _log.debug("%s", note)
         return self._record_checkout_access(final_dir)
 
+    def _contained_checkout_dir(self, shard_key: str, sha: str, variant: str) -> Path:
+        """The checkout path, once its shard and SHA directories are proven inside the cache.
+
+        The single entry for every lookup (hit, miss, integrity, obstruction): a linked
+        shard or SHA directory leaving the cache raises before any lock, read, eviction
+        or create touches it, and so does one linked to a sibling shard: its resolved
+        path must be the lexical one. Only the final component may be a link (evicted
+        as one). A linked cache root is configuration, resolved once at construction.
+        Cost: one realpath per lookup (a few lstat), no spawn.
+        """
+        checkout_dir = self._checkouts_root / shard_key / sha / variant
+        expected = os.path.join(self._checkouts_real, os.path.normcase(shard_key), sha)
+        # Equal, not merely inside: a link to a sibling shard stays within the root.
+        if os.path.normcase(os.path.realpath(checkout_dir.parent)) != expected:
+            self._name_unused_entry(checkout_dir.parent)
+            raise PathTraversalError(
+                f"Cached checkout directory {checkout_dir.parent} is a link; "
+                "remove it and retry (nothing was changed)."
+            )
+        return checkout_dir
+
+    def _name_unused_entry(self, sha_dir: Path) -> None:
+        """One [!] line per command naming the linked cache directory a lookup did not use.
+
+        The caller then fetches without the cache (exit 0), so the line is the only
+        sign the entry was set aside (I7). It names the directory that is the link as
+        the user removes it, never where it points (I9: once, however many lookups
+        meet it).
+        """
+        from ..core.invocation_memo import invocation_memo
+        from ..utils.console import _rich_warning
+        from ..utils.diagnostics import printable_ascii_text
+        from ..utils.paths import relative_posix
+
+        entry = next((p for p in (sha_dir.parent, sha_dir) if p.is_symlink()), sha_dir)
+        # The path to remove, as the user spells it: ~/... under HOME, else absolute.
+        absolute = Path(os.path.abspath(entry))
+        rest = relative_posix(absolute, Path.home())
+        shown = printable_ascii_text(f"~/{rest}" if rest else absolute.as_posix())
+        named = invocation_memo("git-cache-unused-entries")
+        if named is not None:
+            if shown in named:
+                return
+            named[shown] = True
+        _rich_warning(
+            f"Cached checkout directory {shown} is a link; it was not used. "
+            "Remove it to reuse the cache.",
+            symbol="warning",
+        )
+
     def _read_only_checkout(
         self,
         shard_key: str,
@@ -670,7 +720,12 @@ class GitCache:
         sha = next((v for v in (locked_sha, ref) if v and _SHA_RE.match(v)), None)
         if sha is None:
             raise LookupError("read-only git cache needs a pinned commit")
-        checkout_dir = self._checkouts_root / shard_key / sha.lower() / _variant_key(sparse_paths)
+        try:
+            checkout_dir = self._contained_checkout_dir(
+                shard_key, sha.lower(), _variant_key(sparse_paths)
+            )
+        except PathTraversalError as exc:
+            raise LookupError("cached checkout lies outside the cache") from exc
         if not (
             # A linked entry is a miss, never followed into a trust check (#5652).
             checkout_dir.is_dir()
