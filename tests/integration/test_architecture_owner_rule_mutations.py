@@ -398,7 +398,7 @@ def test_dependency_unique_key_cannot_drop_the_port(
 def test_lock_commit_backstop_catches_a_lockfile_build_without_the_backstop() -> None:
     """R63: the deletion mutant the single MutationCase no longer targets stays caught."""
     path = "src/apm_cli/install/phases/lockfile.py"
-    original = "            refuse_throttle_unresolved_rows(self.ctx)\n"
+    original = "            commit_guard.refuse_throttle_unresolved_rows(self.ctx)\n"
     source = (ROOT / path).read_text(encoding="utf-8")
     assert source.count(original) == 1
     rule = "contracts-tooling-lock-commit-backstop"
