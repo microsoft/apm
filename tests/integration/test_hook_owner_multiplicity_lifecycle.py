@@ -19,7 +19,7 @@ import pytest
 
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
-from apm_cli.utils.yaml_io import dump_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, write
 from tests.integration.test_hook_unproven_entry_notice_lifecycle import _hook_package
 from tests.lifecycle.owner_multiplicity import OBLIGATION, cell_id, cells
@@ -273,9 +273,11 @@ def test_a_package_that_drops_its_hooks_never_keeps_a_record_for_the_user_twin(
 def test_a_copy_two_packages_sharing_a_leaf_name_leave_behind_is_named_once(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Rule: a legacy leaf record two installed packages could both own proves at most
-    one copy. When both leave, the other copy runs their former script: it is named
-    once with how to remove it, the script it runs stays, and the lock records neither."""
+    """Rule: a copy is retired by the record that proves it. A legacy leaf record two
+    installed packages could both own proves at most one copy, so when the other
+    package's canonical record already proves one, uninstalling both retires that one;
+    the copy left runs their former script and is named once with how to remove it,
+    the script stays, and the lock records neither (no silent leftover)."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     repos = {}
     for org in ("org1", "org2"):
@@ -398,18 +400,41 @@ def test_uninstall_after_a_package_dropped_its_hooks_keeps_the_user_twin_named(
     assert world.specs["a"] not in world.lock_text, world.lock_text
 
 
+def _remote_scripted_world(tmp_path: Path, apm_binary_path: Path) -> _World:
+    world = _World(tmp_path, apm_binary_path, {"OWNERS": "1", "TGT": "claude", "SCOPE": "project"})
+    spec = world.world.publish("a", _hook_package)
+    world.specs = {"a": spec}
+    world.manifest([spec])
+    installed = world.apm("install")
+    assert installed.returncode == 0, _text(installed)
+    return world
+
+
+@pytest.mark.parametrize("source", ["local", "remote"])
+@pytest.mark.parametrize("approval", ["allowed", "ungated"])
 def test_uninstall_refuses_when_the_lock_claims_hooks_and_the_record_is_gone(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, source: str, approval: str
 ) -> None:
-    """R133 stays: the package still ships hooks the lock claims, and the record was
-    deleted by hand, so which entry is APM's cannot be told: refused once, nothing changed."""
-    world = _scripted_world(tmp_path, apm_binary_path)
+    """R133 stays: the lock still claims the package's hooks and the record was deleted
+    by hand, so which entry is APM's cannot be told: refused once, nothing changed."""
+    build = _scripted_world if source == "local" else _remote_scripted_world
+    world = build(tmp_path, apm_binary_path)
+    if approval == "ungated":  # the lock row carries no executable status
+        lock_path = world.world.project / "apm.lock.yaml"
+        lock = load_yaml(lock_path)
+        for row in lock.get("dependencies") or []:
+            row.pop("exec_status", None)
+        dump_yaml(lock, lock_path)
+    (entry,) = _script_entries(world)
+    doc = json.loads(world.config.read_text(encoding="utf-8"))
+    doc["hooks"]["PreToolUse"].append(json.loads(entry))  # the user's identical twin
+    world.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
     (world.config.parent / "apm-hooks.json").unlink()
-    before = world.config.read_bytes()
+    before = (world.config.read_bytes(), world.lock_text)
 
     result = world.apm("uninstall", world.specs["a"])
 
     text = _text(result)
     assert result.returncode == 1, text
     assert text.count("apm-hooks.json is missing") == 1, text
-    assert world.config.read_bytes() == before
+    assert (world.config.read_bytes(), world.lock_text) == before

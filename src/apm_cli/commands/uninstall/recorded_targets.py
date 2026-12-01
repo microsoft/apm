@@ -189,7 +189,7 @@ def refuse_refused_hook_cleanup(
         for path in row.deployed_files
         if path not in kept
     }
-    removed_files |= _claimed_hook_configs(lockfile, removed_keys, targets)
+    removed_files |= _claimed_hook_configs(lockfile, removed_keys, targets, scope)
     left = (deploy_root, targets, _SurvivingRows(lockfile, removed_keys), removed_files)
     owners = lock_hook_markers(lockfile, removed_keys)
     unproven = edited_entries_left_by_removal(*left, refusing=True, owners=owners)
@@ -377,17 +377,35 @@ def _cleanup_mcp_ownership(
     )
 
 
-def _claimed_hook_configs(lockfile: Any, removed_keys: Any, targets: Any) -> set[str]:
-    """The merged hook configs a removed package still deploys hooks to (R133).
+def _claimed_hook_configs(lockfile: Any, removed_keys: Any, targets: Any, scope: Any) -> set[str]:
+    """The merged hook configs a removed package still claims hooks for (R133).
 
-    A missing ``apm-hooks.json`` is lost evidence only for these; after a package
-    dropped its hooks, APM removed the record itself and the entry is the user's.
+    A missing ``apm-hooks.json`` is lost evidence for these: the package's row
+    records executables it deployed, or the installed package still ships hooks
+    (an unreadable or missing copy counts, fail closed). After a package dropped
+    its hooks it claims neither, APM removed the record itself, and a remaining
+    entry is the user's. Cost: one hook-directory listing per removed package.
     """
-    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.core.scope import InstallScope, get_modules_dir
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS, HookIntegrator
     from apm_cli.security.executables import TRUST_DEPLOYED
 
     rows = [lockfile.get_dependency(key) for key in removed_keys] if lockfile is not None else []
-    if not any(row is not None and row.exec_status == TRUST_DEPLOYED for row in rows):
+    rows = [row for row in rows if row is not None]
+    modules = get_modules_dir(
+        InstallScope.USER if scope.get("user_scope") else InstallScope.PROJECT
+    )
+
+    def ships_hooks(row: Any) -> bool:
+        if row.exec_status == TRUST_DEPLOYED:
+            return True
+        try:
+            package = row.to_dependency_ref().get_install_path(modules)
+            return not package.is_dir() or bool(HookIntegrator().find_hook_files(package))
+        except Exception:
+            return True
+
+    if not any(ships_hooks(row) for row in rows):
         return set()
     return {
         f"{target.root_dir}/{config.config_filename}"
