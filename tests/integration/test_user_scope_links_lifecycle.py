@@ -1250,3 +1250,57 @@ def test_uninstall_g_never_deletes_a_config_behind_a_user_link_apm_cannot_claim(
     else:
         assert result.returncode == 0, text
         assert text.count("hooks.json") <= 1, text  # named at most once (I9)
+
+
+def test_uninstalling_an_instruction_package_refuses_before_any_change_beside_a_linked_config(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """G6 (#5602 review): uninstalling instruction-only package A while survivor B's hooks
+    live in a linked .claude/settings.json is refused BEFORE any change: rc 1, the config
+    named once, and apm.yml, the lock, apm_modules, every deployed file, the link and its
+    referent byte-identical (the single uninstall preflight owns it)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    project = world.project
+    hooked = world.isolated.package_root / "p"
+    _hook_package(hooked)
+    instructions = world.isolated.package_root / "a"
+    write(instructions / "apm.yml", "name: a\nversion: 1.0.0\n")
+    write(instructions / ".apm" / "instructions" / "a.instructions.md", "---\n---\nKeep.\n")
+    (project / ".claude").mkdir(exist_ok=True)
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [str(instructions), str(hooked)]},
+            "executables": {"allow": {str(hooked): {"hooks": True}}},
+        },
+        project / "apm.yml",
+    )
+    world.apm("install")
+    link = project / ".claude" / "settings.json"
+    assert "p.sh" in link.read_text(encoding="utf-8")
+    real = world.isolated.work_root / "dotfiles-settings.json"
+    real.write_bytes(link.read_bytes())
+    link.unlink()
+    os.symlink(real, link)
+    pointer = os.readlink(link)
+
+    def state() -> dict:
+        files = {
+            path.relative_to(project).as_posix(): path.read_bytes()
+            for path in sorted(project.rglob("*"))
+            if path.is_file() and not path.is_symlink()
+        }
+        return {"files": files, "link": os.readlink(link), "real": real.read_bytes()}
+
+    before = state()
+
+    result = world.apm("uninstall", str(instructions), expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert "Traceback" not in text, text
+    assert text.count(f".claude/settings.json -> {pointer}") == 1, text
+    assert text.count("Uninstall refused before any change.") == 1, text
+    assert state() == before, f"a refused uninstall changed state: {text}"
