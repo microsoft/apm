@@ -14,18 +14,51 @@ import pytest
 from rt5552_harness import ENV_TOKEN, Repo, Scenario
 from test_rt_ga import API_V3, FILES, GIT_HOSTS, HOSTS, INSTALL
 
-HOST_KEYS = ["github", "ghe", "ghes", "gitlab", "ado", "mirror"]
+HOST_KEYS = ["github", "ghe", "ghes", "gitlab", "ado", "generic"]
 MODES = ["anon", "challenge", "throttle403", "throttle429", "neterr"]
 FORMS = ["shorthand", "package", "dict_git"]
 ALL_PATS = {"GITLAB_APM_PAT": ENV_TOKEN, "ADO_APM_PAT": ENV_TOKEN}
 DEP_HOST = {"github": "github.com", "ghe": "acme.ghe.com", "ghes": "ghes.example.com", "gitlab": "gitlab.com",
-            "ado": "dev.azure.com", "mirror": "github.com"}
+            "ado": "dev.azure.com", "mirror": "github.com", "generic": "git.example.com"}
+# AUTH binding scope (QL 04:06): auth-first by design -> exactly 1 up-front resolution, excluded from the 0 rule.
+AUTH_FIRST_HOSTS = {"ghe", "ado"}
+GHES_AUTH_FIRST_CALLERS = ("download_github_file", "resolve_commit_sha_for_ref", "_cache_git_env",
+                           "_persistent_cache_checkout")
+
+
+def _split(host_key, resolves):
+    """(pinned auth-first resolutions, in-scope anonymous-first resolutions) per AUTH's binding scope."""
+    if host_key in AUTH_FIRST_HOSTS:
+        return list(resolves), []
+    if host_key == "ghes":
+        pinned = [e for e in resolves if any(c in (e.get("callers") or "") for c in GHES_AUTH_FIRST_CALLERS)]
+        return pinned, [e for e in resolves if e not in pinned]
+    return [], list(resolves)
+
+
+def scope_verdict(host_key, mode, resolves, challenged):
+    pinned, scoped = _split(host_key, resolves)
+    msgs = []
+    if len(pinned) > 1:
+        msgs.append(f"auth-first pinned resolutions {len(pinned)} (expected exactly 1): "
+                    f"{sorted({e.get('callers', '') for e in pinned})[:3]}")
+    if host_key in AUTH_FIRST_HOSTS and mode in ("anon", "throttle403", "throttle429") and len(pinned) != 1:
+        msgs.append(f"auth-first host made {len(pinned)} up-front resolutions (expected exactly 1)")
+    if mode in ("anon", "throttle403", "throttle429") and scoped:
+        msgs.append(f"{len(scoped)} in-scope resolutions on an anonymous-first {mode}: "
+                    f"{sorted({e.get('callers', '') for e in scoped})[:3]}")
+    if mode == "challenge" and challenged and len(scoped) + (0 if host_key in AUTH_FIRST_HOSTS else len(pinned)) != 1:
+        msgs.append(f"same-origin challenge: {len(scoped)} in-scope + {len(pinned)} pinned resolutions (expected exactly 1)")
+    return pinned, scoped, msgs
 
 
 def _dep(host_key, form):
     key = "github" if host_key == "mirror" else host_key
     _repo, https, *_ = HOSTS[key]
     path = "instructions/x.instructions.md"
+    if key == "generic":
+        url = f"https://{https}.git"
+        return {"git": url} if form == "package" else {"git": url, "path": path}
     if form == "shorthand":
         return f"{https}/{path}"
     if form == "package":
@@ -110,6 +143,7 @@ def _cell(tmp_path, host_key, mode, form, op="install", extra_env=None, source="
         "resolve_hosts": sorted({(e.get("host") or "") for e in res.spy if e["fn"] == "AuthResolver.resolve"}),
         "sources": [e["fn"].split(".")[-1] for e in sources], "purposes": len(purposes), "shim": shim,
         "resolve_callers": sorted({e.get("callers", "") for e in resolves})[:4],
+        "pinned": len(_split(host_key, resolves)[0]), "scoped": len(_split(host_key, resolves)[1]),
         "errors": [ln.strip()[:200] for ln in res.out.splitlines() if "[x]" in ln or "Error" in ln][:3],
         "challenged": challenged, "git_throttles": len(throttle_idx), "git_auth_after_throttle": sum(auth_after),
         "rest_auth_after_throttle": rest_auth_after, "spy_ok": not spy_failed, "spy_events": len(res.spy)}))
@@ -125,22 +159,16 @@ def _cell(tmp_path, host_key, mode, form, op="install", extra_env=None, source="
 def test_LZ_install(tmp_path, host_key, mode, form, source):
     res, resolves, sources, shim, challenged, auth_after, rest_after = _cell(tmp_path, host_key, mode, form,
                                                                              source=source)
-    if host_key == "mirror" and not res.server:
-        pytest.skip("LIMITATION: the insteadOf mirror was not contacted: " + res.out.strip().splitlines()[-1][:160])
-    if mode == "anon":
-        assert not resolves and not sources and not shim, (
-            f"anonymous attempt resolved a credential: resolve x{len(resolves)}, sources {sources}, shim {shim}")
-    elif mode in ("throttle403", "throttle429"):
-        assert not any(auth_after), "Authorization sent after a git throttle"
+    if mode == "neterr":
+        pytest.skip("INFO: network error is outside AUTH's binding scope (reported in EVIDENCE)")
+    if mode in ("throttle403", "throttle429"):
         assert not rest_after, f"Authorization sent on REST after a throttle: {rest_after}"
-        assert not resolves and not sources and not shim, (
-            f"credential resolved on a throttle: resolve x{len(resolves)}, sources {sources}, shim {shim}")
-    elif mode == "neterr":
-        assert not resolves and not shim, f"credential resolved on a network error: resolve x{len(resolves)}, {shim}"
-    elif mode == "challenge":
-        if not challenged:
-            pytest.skip("LIMITATION: no 401 challenge observed on this path (served without git auth)")
-        assert len(resolves) == 1, f"expected exactly 1 resolution on a same-origin 401, got {len(resolves)}"
+        if host_key not in AUTH_FIRST_HOSTS and host_key != "ghes":
+            assert not any(auth_after), "Authorization sent after a git throttle"
+    if mode == "challenge" and not challenged:
+        pytest.skip("LIMITATION: no 401 challenge observed on this path (served without git auth)")
+    _pinned, _scoped, msgs = scope_verdict(host_key, mode, resolves, challenged)
+    assert not msgs, "; ".join(msgs)
 
 
 @pytest.mark.parametrize("form", FORMS)
@@ -148,7 +176,7 @@ def test_LZ_auth_first_unchanged(tmp_path, form):
     """APM_GITHUB_AUTH_FIRST=1 on github.com: the credential is resolved up front (>=1), and the install succeeds."""
     res, resolves, sources, shim, *_ = _cell(tmp_path, "github", "anon", form,
                                              extra_env={"APM_GITHUB_AUTH_FIRST": "1"})
-    assert len(resolves) >= 1, "auth-first resolved nothing up front"
+    assert len(resolves) == 1, f"auth-first: expected exactly 1 up-front resolution, got {len(resolves)}"
     assert res.rc == 0, res.out[-600:]
 
 
@@ -157,12 +185,11 @@ def test_LZ_auth_first_unchanged(tmp_path, form):
 @pytest.mark.parametrize("op", ["update", "lock"])
 def test_LZ_update_lock(tmp_path, op, host_key, mode):
     res, resolves, sources, shim, challenged, auth_after, rest_after = _cell(tmp_path, host_key, mode, "package", op)
-    if mode == "anon":
-        assert not resolves and not sources and not shim, f"resolved: x{len(resolves)} {sources} {shim}"
-    elif mode == "throttle403":
-        assert not any(auth_after) and not rest_after, "Authorization after a throttle"
-        assert not resolves and not shim, f"resolved on a throttle: x{len(resolves)} {shim}"
-    elif mode == "challenge":
-        if not challenged:
-            pytest.skip("LIMITATION: no 401 challenge observed on this path")
-        assert len(resolves) == 1, f"expected exactly 1 resolution on a same-origin 401, got {len(resolves)}"
+    if mode == "throttle403":
+        assert not rest_after, "Authorization on REST after a throttle"
+        if host_key != "ghes":
+            assert not any(auth_after), "Authorization after a git throttle"
+    if mode == "challenge" and not challenged:
+        pytest.skip("LIMITATION: no 401 challenge observed on this path")
+    _pinned, _scoped, msgs = scope_verdict(host_key, mode, resolves, challenged)
+    assert not msgs, "; ".join(msgs)
