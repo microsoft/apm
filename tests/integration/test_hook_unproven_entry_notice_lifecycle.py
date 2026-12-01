@@ -531,3 +531,28 @@ def test_update_keeps_an_edited_entry_and_writes_the_new_one(
     assert again.returncode == 0, _text(again)
     assert cell.config.read_bytes() == settled
     assert _edited_entry(cell) == edited
+
+
+def test_a_retire_before_a_sibling_merge_states_the_end_state(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R151: whichever runs first, the one R133 line states the record as the command leaves it."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    # "a" sorts before "k", so a's retire runs before k's merge rewrites the record.
+    cell = _Scoped(world, "claude", False, world.project / "vendor" / "a", "./vendor/a")
+    _hook_package(cell.package, "a")
+    _hook_package(world.project / "vendor" / "k", "k")
+    cell.config.parent.mkdir(parents=True, exist_ok=True)
+    cell.manifest(["./vendor/a", "./vendor/k"])
+    cell.apm("install")
+    cell.sidecar.unlink()
+
+    _drop_hooks(cell.package)
+    result = cell.apm("install")
+
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert text.count(f"Kept the hook entries in {cell.shown}: ") == 1, text
+    _assert_named_once(result, _file_line(cell, "has no record of it"), _FILE_REMEDY)
+    assert "apm-hooks.json is missing" not in text, text
+    assert "k.sh" in cell.sidecar.read_text(encoding="utf-8")  # the end state

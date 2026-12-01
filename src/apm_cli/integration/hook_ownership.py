@@ -1510,12 +1510,13 @@ def _unrecorded_lines(
     from apm_cli.core.invocation_memo import invocation_memo
 
     named = invocation_memo("hook-unrecorded-files")
-    if named is not None:
-        if shown in named:
-            return []  # One file-level line per config per command (R133).
-        named[shown] = True
+    if named is not None and shown in named:
+        return []  # One file-level line per config per command (R133).
     state = _record_state(json_path, sidecar, unreadable)
-    return _unrecorded_notice(kept, shown, target.root_dir, state)
+    lines = _unrecorded_notice(kept, shown, target.root_dir, state)
+    if named is not None:
+        named[shown] = (lines, kept)  # a later merge restates it to the end state (R151)
+    return lines
 
 
 def edited_entries_left_by_removal(
