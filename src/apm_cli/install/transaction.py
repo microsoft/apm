@@ -673,8 +673,10 @@ class InstallTransaction:
         if migrated is None:
             return
         current, legacy, snapshot = migrated
+        from apm_cli.deps.lockfile_regular import read_lockfile_bytes
+
         with contextlib.suppress(OSError):
-            if not legacy.exists() and current.read_bytes() == snapshot:
+            if not legacy.exists() and read_lockfile_bytes(current) == snapshot:
                 current.rename(legacy)
 
     def journal_materialization_moves(

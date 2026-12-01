@@ -2413,6 +2413,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The entry gate reads the lockfile with a blocking open again (#5619).",
     ),
     MutationCase(
+        guard_id="contracts-tooling-lockfile-regular-scan",
+        rule_id="contracts-tooling-lockfile-regular-read",
+        path="src/apm_cli/commands/outdated.py",
+        old="    lockfile = LockFile.read(lockfile_path)\n",
+        new='    lockfile = LockFile.from_yaml(lockfile_path.read_text(encoding="utf-8"))\n',
+        intent="A command reads apm.lock.yaml raw, outside the owner, and blocks on a FIFO (#5666).",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-lockfile-regular-write",
         rule_id="contracts-tooling-lockfile-regular-read",
         path="src/apm_cli/deps/lockfile.py",
