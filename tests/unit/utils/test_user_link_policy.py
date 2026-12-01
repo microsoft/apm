@@ -544,3 +544,57 @@ def test_a_g_delete_goes_only_through_a_harness_root_link_never_one_below_it(
         with write_seam.pinned_deletes(), pytest.raises(PathTraversalError, match=below):
             write_seam.unlink(target / "b.md")
     assert _tree(other) == before
+
+
+def test_a_g_batch_opens_a_root_link_only_as_the_identity_its_verdict_judged(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R-198u: ~/.claude names another tree, then the dotfiles tree while it is judged,
+    then the other tree again when it is opened: the open must be the judged directory,
+    so the delete is refused by name and nothing changes in either tree."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration import write_seam
+
+    monkeypatch.setenv("HOME", str(home))
+    claude = home / ".claude"
+    dotfiles = tmp_path / "dotfiles" / "claude"
+    _skills(dotfiles, "s1")
+    other = tmp_path / "other"
+    _skills(other, "s1")
+    claude.unlink()
+    claude.symlink_to(other, target_is_directory=True)
+    _foreign(monkeypatch, other)
+    before = (_tree(other), _tree(dotfiles))
+
+    def point(target: Path) -> None:
+        claude.unlink()
+        claude.symlink_to(target, target_is_directory=True)
+
+    real_stat, real_open = os.stat, os.open
+    state = {"judged": False, "opened": False}
+
+    def stat(path, *args, **kwargs):
+        result = real_stat(path, *args, **kwargs)
+        if not state["judged"] and os.fspath(path) == str(claude) and not args and not kwargs:
+            state["judged"] = True  # the identity read saw the other tree; judge the dotfiles
+            point(dotfiles)
+        return result
+
+    def open_(path, flags, *args, **kwargs):
+        if (
+            state["judged"]
+            and not state["opened"]
+            and os.fspath(path) == ".claude"
+            and not flags & os.O_NOFOLLOW
+        ):
+            state["opened"] = True
+            point(other)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(os, "open", open_)
+    with invocation_scope(), following_user_links([claude]):
+        with write_seam.pinned_deletes(), pytest.raises(PathTraversalError, match="claude"):
+            write_seam.unlink(claude / "skills" / "s1" / "SKILL.md")
+    assert state["judged"]
+    assert (_tree(other), _tree(dotfiles)) == before

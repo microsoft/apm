@@ -468,6 +468,9 @@ class PinnedDirs:
             return os.open(name, _DIR_FLAGS | os.O_NOFOLLOW, dir_fd=parent)
         except OSError:
             pass
+        pinned = preflight_link_fd(candidate)
+        if pinned is not None:
+            return pinned  # the directory the preflight judged, whatever the link names now
         try:
             info = os.lstat(name, dir_fd=parent)
         except OSError:
@@ -478,18 +481,14 @@ class PinnedDirs:
             # A delete goes through a harness root's own link (#5598), never through
             # a link below a root (S113): the directory it verified is the only one.
             raise PathTraversalError(_delete_link_refusal(candidate))
-        # The identity the verdict is keyed on (_link_identity): the directory
-        # opened must be that one, not whatever the link names a moment later.
-        identity = _link_identity(candidate)
-        if identity is None:
-            return None
-        _refuse_unjudged_link(candidate, roots)
+        allowed, key = _judged_link(candidate, roots)
+        if not allowed:
+            raise PathTraversalError(_foreign_link_refusal(Path(candidate)))
         try:
             fd = os.open(name, _DIR_FLAGS, dir_fd=parent)
         except OSError:
             return None
-        opened = os.fstat(fd)
-        if (opened.st_dev, opened.st_ino) != identity[2][:2]:
+        if key is not None and not _opened_is(fd, key):
             os.close(fd)
             raise PathTraversalError(_foreign_link_refusal(Path(candidate)))
         return fd
@@ -523,13 +522,85 @@ def _is_ancestor_or_self(candidate: str, directory: str) -> bool:
 
 def _refuse_unjudged_link(text: str, roots: tuple[str, ...]) -> None:
     """The walk's verdict on the link at *text*: raise unless followed or user owned."""
+    if not _judged_link(text, roots)[0]:
+        raise PathTraversalError(_foreign_link_refusal(Path(text)))
+
+
+def _judged_link(text: str, roots: tuple[str, ...]) -> tuple[bool, tuple | None]:
+    """(the walk's verdict on the link at *text*, the identity that verdict judged).
+
+    One :func:`_link_identity` read keys the per-command verdict memo and is
+    returned with it, so a caller that then opens the link can require the
+    directory it opened to be the one judged (fstat), never a later target.
+    ``None`` identity: outside HOME and every root path (not judged, as in the
+    walk) or unreadable.
+    """
     home = os.path.abspath(Path.home()).rstrip(os.sep) + os.sep
     on_root_path = _on_root_path(text, roots)
     if not on_root_path and not text.startswith(home):
-        return
+        return True, None
+    key = _link_identity(text)
     link = Path(text)
-    if not (followed_user_link(link) if on_root_path else user_owned_link(link)):
-        raise PathTraversalError(_foreign_link_refusal(link))
+    if on_root_path:
+        if os.path.basename(text) in APM_OWN_STATE_NAMES:
+            return False, key
+
+        def verdict() -> bool:
+            return _user_owned_link_keyed(link, key) and not _reaches_apm_or_package_source(text)
+
+        name = "path-security-followed-user-link"
+    else:
+
+        def verdict() -> bool:
+            return _user_owned_link_keyed(link, key)
+
+        name = "path-security-user-owned-link"
+    if key is None:
+        return verdict(), None
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(name)
+    if memo is not None and key in memo:
+        return memo[key], key
+    allowed = verdict()
+    if _link_identity(text) != key:
+        # The link changed while it was judged: that verdict is not about *key*.
+        return False, key
+    if memo is not None:
+        memo[key] = allowed
+    return allowed, key
+
+
+def _user_owned_link_keyed(link: Path, key: tuple | None) -> bool:
+    if key is None:
+        return _user_owned_link(link)
+    return _per_command("path-security-user-owned-link", key, lambda: _user_owned_link(link))
+
+
+def _opened_is(fd: int, key: tuple) -> bool:
+    """Whether the directory open at *fd* is the final target *key* (:func:`_link_identity`) judged."""
+    opened = os.fstat(fd)
+    return (opened.st_dev, opened.st_ino) == key[2][:2]
+
+
+def preflight_link_fd(candidate: str) -> int | None:
+    """A duplicate of the descriptor a delete preflight pinned for the link *candidate*, or ``None``.
+
+    The uninstall and prune ``-g`` preflight judges each user-owned link on a
+    recorded path before any change and holds its target open (invocation
+    memo ``preflight-link-pins``, absolute link path to descriptor): a later
+    delete under that link lands in the directory judged then.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    pins = invocation_memo("preflight-link-pins")
+    held = pins.get(os.path.abspath(candidate)) if pins else None
+    if held is None:
+        return None
+    try:
+        return os.dup(held)
+    except OSError:
+        return None
 
 
 def refuse_foreign_user_link(path: Path) -> None:
