@@ -227,13 +227,16 @@ def executed_paths(command: str) -> frozenset[str]:
 
 
 def executed_script_words(command: str) -> tuple[str, ...]:
-    """:func:`executed_paths` as spelled (``/`` separators, case kept), for a resolver."""
-    words = _words(command) or ()
+    """:func:`executed_paths` as spelled (``/`` separators, case kept), for a resolver.
+
+    A Windows path survives tokenizing: separators become ``/`` BEFORE the POSIX
+    split, as the R189c twin owner does (#5699), so ``C:\\Users\\...`` stays a path.
+    """
+    words = _words(command.replace("\\", "/")) or ()
     return tuple(
-        word.replace("\\", "/")
+        word
         for word in _executed_words(list(words))
-        if "/" in word.replace("\\", "/")
-        and posixpath.basename(word.replace("\\", "/")) not in _LAUNCHERS
+        if "/" in word and posixpath.basename(word) not in _LAUNCHERS
     )
 
 

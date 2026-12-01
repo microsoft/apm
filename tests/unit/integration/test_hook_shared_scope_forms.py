@@ -656,6 +656,12 @@ def test_an_interpreter_path_alone_is_no_provenance(tmp_path, command: str, clai
         # A user's own script beside it is never APM's, at either target.
         ("bash $HOME/.claude/hooks/pkga/a.sh", "/bin/bash ~/my-hook.sh", False),
         ("bash {home}/.cursor/hooks/pkga/a.sh", "/bin/bash ~/my-hook.sh", False),
+        # A Windows command spells the same script with backslashes (#5699, Windows CG).
+        (
+            "bash C:/Users/me/.claude/hooks/pkga/a.sh",
+            "bash C:\\Users\\me\\.claude\\hooks\\pkga\\a.sh -x",
+            True,
+        ),
     ],
     ids=[
         "claude-home-var",
@@ -665,6 +671,7 @@ def test_an_interpreter_path_alone_is_no_provenance(tmp_path, command: str, clai
         "cursor-home-var",
         "claude-user-script",
         "cursor-user-script",
+        "windows-backslashes",
     ],
 )
 def test_a_user_scope_script_is_the_same_script_however_home_is_spelled(
