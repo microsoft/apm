@@ -70,6 +70,18 @@ def _world(tmp_path, kind):
     return w, link, dest, seed
 
 
+def _servers(dest: Path) -> dict:
+    out = {}
+    for k, v in _tree(dest).items():
+        if k.endswith(".json") or (k == "" and dest.suffix == ".json"):
+            try:
+                doc = json.loads(v)
+                out[k or dest.name] = {kk: sorted(vv) if isinstance(vv, dict) else str(vv)[:40] for kk, vv in doc.items()}
+            except ValueError:
+                out[k or dest.name] = "UNPARSABLE:" + v[:120].decode("utf-8", "replace")
+    return out
+
+
 def _seed_ok(dest: Path, seed: dict) -> bool:
     for k, v in seed.items():
         p = dest / k if k else dest
@@ -95,7 +107,8 @@ def test_HK98R_writes_through_only_user_owned_links(tmp_path, kind, owner, op):
     w, link, dest, seed = _world(tmp_path, kind)
     pointer = os.readlink(link)
     pre = _tree(dest)
-    if op == "uninstall":
+    _servers_pre = _servers(dest)
+    if op in ("uninstall", "compile"):
         r0 = w.install()
         if r0.rc != 0:
             pytest.skip(f"N/A: user-owned setup install failed (rc {r0.rc})")
@@ -110,15 +123,16 @@ def test_HK98R_writes_through_only_user_owned_links(tmp_path, kind, owner, op):
              (link.name in ln or str(dest) in ln)]
     evidence(f"5598r/{kind}/{owner}/{op}", P, "gate", rc=r.rc, hang=r.hang, wrote=wrote, link_kept=link.is_symlink()
              and os.readlink(link) == pointer, seed_ok=_seed_ok(dest, seed), named=named[:3], warns=r.warns()[:3],
-             back_to_pre=post == pre, added=sorted(set(post) - set(mid))[:4])
+             back_to_pre=post == pre, added=sorted(set(post) - set(mid))[:4], servers=_servers(dest),
+             pre_servers=_servers_pre, rtext=r.text[-1200:])
     assert not r.hang and "Traceback" not in r.text, r.tail()
     assert link.is_symlink() and os.readlink(link) == pointer, "the user's link was replaced or repointed\n" + r.tail()
     assert _seed_ok(dest, seed), "the user's own content at the destination changed\n" + r.tail()
     if owner == "user":
         assert r.rc == 0, f"user-owned {op} failed\n" + r.tail()
         if op == "uninstall" and mid != pre:
-            ok = post == pre or (not dest.is_dir() and _seed_ok(dest, seed) and b"rtsrv" not in post.get("", b"")
-                                 and b"rt rule" not in post.get("", b""))
+            ok = post == pre or (_seed_ok(dest, seed) and not any(b"rtsrv" in v or b"rt rule" in v for v in post.values())
+                                 and set(post) <= set(pre))
             assert ok, f"uninstall left APM content at the destination: {sorted(set(post) - set(pre))}\n" + r.tail()
         return
     assert not wrote, f"wrote through a {owner} link: {sorted(set(post) - set(mid))}\n" + r.tail()
