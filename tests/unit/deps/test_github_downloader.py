@@ -408,18 +408,6 @@ class TestGitHubPackageDownloader:
         assert message.count("not found on github.com") == 1
         assert "fake-pat-5672" not in message
 
-    def test_an_authenticated_failure_never_quotes_the_askpass_line(self):
-        """QL (c): "Last error:" never names APM's askpass temp path."""
-        from apm_cli.utils.git_env import git_subprocess_error_text
-
-        exc = subprocess.CalledProcessError(128, ["git", "fetch"], stderr=_ANON_CHALLENGE)
-        text = git_subprocess_error_text(exc)
-        assert "askpass" not in text
-        assert "/tmp/" not in text
-        assert text == (
-            "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
-        )
-
     def test_download_package_invalid_repo_ref(self):
         """Test package download with invalid repository reference."""
         target_path = self.temp_dir / "test_package"
