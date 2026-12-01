@@ -440,12 +440,21 @@ def robust_rmtree(
     path_s = _without_trailing_separators(str(path))
 
     def _do_rmtree() -> None:
-        if _is_link(path_s):
+        # One lstat answers both "is the root a link" and the root's identity (S8).
+        try:
+            info: os.stat_result | None = os.lstat(path_s)
+        except OSError:
+            info = None
+        isjunction = getattr(os.path, "isjunction", None)
+        if (info is not None and stat.S_ISLNK(info.st_mode)) or (
+            isjunction is not None and isjunction(path_s)
+        ):
             # A link root is removed itself: never descended, never made writable.
             _remove_link(path_s)
             return
         failures: list[OSError] = []
-        root_identity = _identity(path_s)  # recovery is anchored to this directory
+        # Recovery is anchored to this directory.
+        root_identity = None if info is None else (info.st_dev, info.st_ino)
 
         def recover_or_record(func: Callable, failed_path: str, exc_info: Any) -> None:
             try:
