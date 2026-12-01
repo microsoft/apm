@@ -2357,12 +2357,17 @@ def test_bundle_reinstall_over_a_v0_39_2_lock_without_hash_keys(
 
 
 @pytest.mark.parametrize(
-    "command", [("deps", "list"), ("outdated",)], ids=["deps-list", "outdated"]
+    "command",
+    [("deps", "list"), ("deps", "tree"), ("outdated",)],
+    ids=["deps-list", "deps-tree", "outdated"],
 )
 def test_plain_readers_read_a_malformed_bundle_hash_as_shipped(
     tmp_path: Path, apm_binary_path: Path, command: tuple[str, ...]
 ) -> None:
-    """R132r port trap: plain readers keep their v0.39.2 exit 0 and output (R140 is bundle-only)."""
+    """R132r port trap: plain readers keep their v0.39.2 exit 0 and output (R140 is bundle-only).
+
+    `apm list` is not a case: it lists scripts and never reads the lock.
+    """
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     _producer, bundle, key = _packed_bundle(world, tmp_path)
     consumer = _approved_consumer(world, "plain-reader-consumer", key)
