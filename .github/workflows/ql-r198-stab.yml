@@ -15,8 +15,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - side: stab-perf-197e4011
-            sha: 197e4011f058cb84aa4ced79a0501a395696b397
+          - side: stab-perf-af1444b1
+            sha: af1444b10393e11cf92d84f449b288efdfd79597
           - side: pr5717-c292d03b
             sha: c292d03bdbe74f14e344e32c3e943d5687b25c43
     steps:
@@ -44,7 +44,7 @@ jobs:
           python3 .github/ql/caller_counter.py
           mkdir -p /tmp/qlcallers
           uv run --frozen --no-sync --extra dev python -m pytest -p no:cacheprovider -q -n 0 \
-            tests/integration/test_perf_count_budgets.py -k "test_journey_stays_within_its_count_budget and update" > pytest.log 2>&1
+            tests/integration/test_perf_count_budgets.py -k "within_its_count_budget" > pytest.log 2>&1
           grep -o 'MEASURED {.*}' pytest.log > measured.txt
           tail -40 pytest.log > pytest-tail.txt
           cp -r /tmp/qlcallers callers
