@@ -15,8 +15,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - side: pr5622-b7f9b9ff
-            sha: b7f9b9ffa014a6d80a9ac3295d909e46c752e1d7
+          - side: stab-perf-197e4011
+            sha: 197e4011f058cb84aa4ced79a0501a395696b397
           - side: pr5717-c292d03b
             sha: c292d03bdbe74f14e344e32c3e943d5687b25c43
     steps:
