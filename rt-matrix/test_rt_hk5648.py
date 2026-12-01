@@ -402,3 +402,36 @@ def test_HK48_R158c_last_hook_in_linked_root_keeps_config(tmp_path, target, link
     else:
         assert cfg.is_symlink(), "the config link was replaced\n" + r.tail()
     assert b"pkga.py" not in real_cfg.read_bytes(), "the last hook was not removed\n" + r.tail()
+
+
+@pytest.mark.parametrize("shape", ["root_cycle", "chain_cycle", "config_cycle"])
+def test_HK48_codex_link_cycle_refused(tmp_path, shape):
+    """A linked ~/.codex whose target links back (or a looping config link): -g install is refused, no
+    RecursionError / Traceback, no hang, nothing written into the dotfiles."""
+    w = World(tmp_path, "user", targets=("codex",), mkdirs=False)
+    w.env["CODEX_HOME"] = str(w.home / ".codex")
+    codex = w.home / ".codex"
+    if os.path.lexists(codex):
+        shutil.rmtree(codex) if codex.is_dir() and not codex.is_symlink() else codex.unlink()
+    a, b = w.dot / "ca", w.dot / "cb"
+    if shape == "root_cycle":
+        os.symlink(a, codex)
+        os.symlink(codex, a)
+    elif shape == "chain_cycle":
+        os.symlink(a, codex)
+        os.symlink(b, a)
+        os.symlink(a, b)
+    else:
+        codex.mkdir()
+        os.symlink(w.dot / "h1.json", codex / "hooks.json")
+        os.symlink(codex / "hooks.json", w.dot / "h1.json")
+    w.hooked()
+    w.manifest()
+    before = sorted(os.listdir(w.dot))
+    r = w.install()
+    evidence(f"5648/cycle/{shape}", "P-LAW-links.preserve_user_links", "gate", rc=r.rc, hang=r.hang,
+             dot=sorted(os.listdir(w.dot)), warns=r.warns()[:3])
+    assert not r.hang, "hang on a link cycle\n" + r.tail()
+    assert "RecursionError" not in r.text and "Traceback" not in r.text, r.tail()
+    assert sorted(os.listdir(w.dot)) == before, "something was written into the dotfiles\n" + r.tail()
+    assert r.rc not in (0, None), "a link cycle was not refused\n" + r.tail()
