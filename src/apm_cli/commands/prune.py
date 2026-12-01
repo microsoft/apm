@@ -143,8 +143,9 @@ def _refuse_lock_graph(lockfile: LockFile | None, removed: set[str], logger, not
 def _decide_before_any_change(apm_package, apm_modules_dir: Path, logger):
     """Read-only pre-pass: decide, and refuse a broken lock graph, before prune changes anything.
 
-    Returns ``(lockfile bytes, decision)`` for the main pass to reuse while the
-    lockfile is unchanged. Anything that stops the check refuses (fail closed).
+    Returns ``(lockfile bytes, decision, lockfile)`` for the main pass to reuse
+    while the lockfile is unchanged. Anything that stops the check refuses
+    (fail closed).
     """
     project_root = Path.cwd()
     lockfile_path = get_lockfile_path(project_root)
@@ -164,7 +165,41 @@ def _decide_before_any_change(apm_package, apm_modules_dir: Path, logger):
         sys.exit(1)
     removed = set(decision.removed_keys) | set(decision.stale_keys)
     _refuse_lock_graph(lockfile, removed, logger, "Nothing was changed.")
-    return before, decision
+    return before, decision, lockfile
+
+
+def _prune_may_rewrite_hooks(apm_package, decision, lockfile) -> bool:
+    """Whether this prune can rewrite a merged hook config, so the link preflight applies.
+
+    It can when it removes a package or a stale record, repairs a deployment
+    owner, or re-checks a local bundle's deployed hooks. A prune with nothing
+    to do writes no hook config, so a linked one never stops it (R132r).
+    Anything that cannot be checked counts as work (fail closed).
+    """
+    if decision.removed_keys or decision.stale_keys:
+        return True
+    if lockfile is not None and DeploymentLedgerCodec.owner_reference_violations(
+        lockfile, ledger=DeploymentLedgerCodec.from_lockfile(lockfile)
+    ):
+        return True
+    from ..core.scope import get_apm_dir
+    from ..install.local_bundle_hook_trust import (
+        bundle_hook_recheck_targets,
+        deployed_bundle_hook_keys,
+        local_bundle_paths,
+        scope_bundle_hook_inputs,
+    )
+
+    try:
+        if local_bundle_paths(get_apm_dir(InstallScope.PROJECT)):
+            return True
+        root, targets, _allow = scope_bundle_hook_inputs(
+            InstallScope.PROJECT, apm_package, no_policy=True, logger=None
+        )
+        targets = bundle_hook_recheck_targets(targets, root=root, user_scope=False)
+        return bool(deployed_bundle_hook_keys(root, targets))
+    except Exception:
+        return True
 
 
 def _preflight_prune_survivors(
@@ -247,7 +282,11 @@ def prune(ctx, dry_run):
 
         early = _decide_before_any_change(apm_package, apm_modules_dir, logger)
         # Before the first change, including the bundle-hook re-check below (#5587).
-        if not dry_run and pruned_hooks_preflight_refused(apm_package, Path.cwd(), logger):
+        if (
+            not dry_run
+            and _prune_may_rewrite_hooks(apm_package, early[1], early[2])
+            and pruned_hooks_preflight_refused(apm_package, Path.cwd(), logger)
+        ):
             sys.exit(1)
 
         # Runs before the lockfile is read: retiring a revoked bundle's hooks
