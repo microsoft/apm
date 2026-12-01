@@ -375,7 +375,7 @@ _BUNDLE_HOOK_TRUST_REQUIRED: dict[str, tuple[str, ...]] = {
         "if None in keys:",
         "HookIntegrator().retire_local_bundle_hooks(slug, project_root, hook_targets, current)",
         "hook_scripts_parent(target.name, target.root_dir)",
-        "kept, unwritten = _retire_per_file(project_root, targets, item)",
+        "kept, unwritten = _retire_per_file(project_root, targets, item, retained | unmoved)",
         "_drop_lock_rows(lock_dir, rows)",
         "            retired = retire_bundle_hooks(",
         # The scope re-check retires bundle canvas through the same pass.

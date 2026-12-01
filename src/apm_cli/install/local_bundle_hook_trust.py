@@ -28,6 +28,7 @@ from apm_cli.install.hook_script_refs import (
     runs_script,
     script_refs,
 )
+from apm_cli.install.local_bundle_hook_configs import settle_edited_configs
 from apm_cli.install.local_bundle_hook_cwd import commands_without_cwd, runs_through_cwd
 from apm_cli.install.local_bundle_hook_states import (
     BundleHookStates,
@@ -328,7 +329,7 @@ def _hooks_prefixes(targets: Any) -> tuple[str, ...]:
 
 
 def _retire_per_file(
-    project_root: Path, targets: Any, item: UnadmittedBundleHooks
+    project_root: Path, targets: Any, item: UnadmittedBundleHooks, retain: Collection[str] = ()
 ) -> tuple[set[str], set[str]]:
     """Remove one bundle's per-file hook files; return ``(kept, unwritten_sidecars)``.
 
@@ -366,7 +367,7 @@ def _retire_per_file(
                 continue
             key, files = records[item.slug]
             write_per_file_bundle_record(
-                sidecar, item.slug, key, [value for value in files if value in kept]
+                sidecar, item.slug, key, [v for v in files if v in kept or v in retain]
             )
         except (OSError, ValueError, TypeError):
             unwritten.add(_record_value(sidecar, Path(project_root)))
@@ -767,6 +768,7 @@ def retire_bundle_hooks(
     reason: str | None,
     logger: Any = None,
     diagnostics: Any = None,
+    revoked: bool | None = None,
 ) -> BundleHookRetirement:
     """Retire every hook one local bundle deployed earlier; its reinstall registers none.
 
@@ -801,21 +803,26 @@ def retire_bundle_hooks(
         return BundleHookRetirement(True, tuple(failed))
     if state is None and not rows:
         return BundleHookRetirement(False)
-    # Hook configs register executables and always go; an edited script is kept.
-    configs = tuple(sorted(state.hook_files)) if state else ()
+    # An edited hook config is kept, or moved aside when trust is revoked (#5667).
+    recorded = dict(lockfile.local_deployed_file_hashes) if lockfile is not None else {}
+    revoked = reason is not None if revoked is None else revoked
+    report = (diagnostics, logger)
+    configs, retained, unmoved = settle_edited_configs(
+        project_root, targets, state, lock_paths, recorded, lock_dir, slug, revoked, reason, report
+    )
     item = UnadmittedBundleHooks(slug, reason or "", configs)
-    kept, unwritten = _retire_per_file(project_root, targets, item)
-    kept = {_relative_value(value, project_root) for value in kept}
+    kept, unwritten = _retire_per_file(project_root, targets, item, retained | unmoved)
+    kept = {_relative_value(value, project_root) for value in kept | unmoved}
+    retained = {_relative_value(value, project_root) for value in retained}
     undeleted: set[str] = set()
-    if kept or unwritten:
+    if kept or unwritten or retained:
         # A retained hook config still points at the scripts: they and every
         # retained claim stay until the config itself can be removed.
         rows -= scripts
     else:
-        recorded = dict(lockfile.local_deployed_file_hashes) if lockfile is not None else {}
         undeleted = _remove_unedited(project_root, scripts, recorded, targets)
         rows -= undeleted
-    rows -= {value for value in rows if _relative_value(value, project_root) in kept}
+    rows -= {value for value in rows if _relative_value(value, project_root) in kept | retained}
     if rows and lock_dir is not None:
         _drop_lock_rows(lock_dir, rows)
     failed_paths = tuple(sorted(kept | unwritten | undeleted))
