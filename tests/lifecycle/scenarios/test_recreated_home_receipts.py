@@ -373,7 +373,11 @@ def test_recreated_home_with_two_untouched_hermes_profiles_rebinds(lifecycle_wor
 
 
 def test_recreated_home_with_an_edited_hermes_entry_is_not_rebound(lifecycle_world) -> None:
-    """An edited entry in the unselected Hermes profile: no rebind, nothing touched."""
+    """An edited entry in the unselected Hermes profile: exit 0, one named notice, no rebind.
+
+    The command stays fail-soft for MCP evidence (QL R136) but is never silent:
+    exactly one console warning names the unrebound evidence and its remedy.
+    """
     world = lifecycle_world
     profiles, evidence = _two_hermes_profiles(world)
     _recreate_home(world)
@@ -384,5 +388,14 @@ def test_recreated_home_with_an_edited_hermes_entry_is_not_rebound(lifecycle_wor
 
     again = _hermes(world)
 
-    assert evidence.read_bytes() == recorded, _out(again)
+    assert again.returncode == 0, _out(again)
+    notices = [
+        line
+        for line in _out(again).splitlines()
+        if line.lstrip().startswith("[!]") and "appears to have been recreated" in line
+    ]
+    assert len(notices) == 1, _out(again)
+    assert str(evidence) in notices[0]
+    assert "run 'apm install -g' to write new receipts for this root" in notices[0]
+    assert evidence.read_bytes() == recorded
     assert {name: _tree(home) for name, home in profiles.items()} == state

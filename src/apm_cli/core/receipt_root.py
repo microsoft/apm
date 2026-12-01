@@ -12,6 +12,7 @@ the rejection names the likely cause and the remedy (:func:`unbound_receipt_erro
 
 from __future__ import annotations
 
+import logging
 import os
 import stat
 from collections.abc import Callable, Mapping
@@ -156,9 +157,9 @@ def profile_mcp_entries(client: Any, config: Path) -> dict[str, Any] | None:
     linked regular file, then parsed and extracted by the harness's own adapter
     (#5649): its ``config_from_text`` for a non-JSON format or layout, else the
     user-config JSON owner its own read uses (BOM-aware, object required).
+    Any read, parse or shape failure (including a non-object server table the
+    detector would coerce) fails the proof closed.
     """
-    from tomlkit.exceptions import TOMLKitError
-
     from apm_cli.core.conflict_detector import MCPConflictDetector
     from apm_cli.integration.user_config_reader import parse_user_json
 
@@ -172,12 +173,16 @@ def profile_mcp_entries(client: Any, config: Path) -> dict[str, Any] | None:
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
                 return None
             text = handle.read().decode("utf-8")
-        parse = getattr(client, "config_from_text", None)
+    except (OSError, ValueError):
+        return None
+    parse = getattr(client, "config_from_text", None)
+    try:
         data = parse(text, config) if parse else parse_user_json(text, config, require_object=True)
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) or not isinstance(data.get(key, {}), Mapping):
             return None
         return dict(MCPConflictDetector(_ProfileConfig(data, key)).get_existing_server_configs())
-    except (OSError, ValueError, TypeError, RecursionError, TOMLKitError):
+    except Exception as exc:  # any adapter parse failure is an unproven profile (#5649)
+        logging.getLogger(__name__).debug("Unproven MCP profile %s: %r", config, exc)
         return None
 
 
@@ -191,7 +196,9 @@ def recorded_bytes_hash(path: Path) -> str:
     import codecs
     import hashlib
 
-    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    # Non-blocking: a FIFO swapped in after the lstat check is refused, never waited on.
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    descriptor = os.open(path, flags)
     with os.fdopen(descriptor, "rb") as handle:
         metadata = os.fstat(handle.fileno())
         if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:

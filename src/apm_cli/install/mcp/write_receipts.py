@@ -166,10 +166,12 @@ def journal_mcp_writes(project_root: Path, *, user_scope: bool, logger: Any) -> 
             store.forget_absent()
             store.save()
         except (OSError, ValueError) as exc:
-            if not writes:
-                _log.debug("MCP write evidence left unchanged", exc_info=True)
-            else:
+            if writes:
                 logger.warning(f"Could not record the MCP entries this install wrote: {exc}")
+            elif isinstance(exc, McpRecreatedRootError):
+                logger.warning(str(exc))  # never silent: the evidence stays unbound (#5649)
+            else:
+                _log.debug("MCP write evidence left unchanged", exc_info=True)
 
 
 class McpWriteReceipts:

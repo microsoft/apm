@@ -1082,7 +1082,7 @@ def test_recreated_root_rebinds_when_every_recorded_file_holds_its_bytes(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows receipts are not rebound")
-@pytest.mark.parametrize("kind", ["regular", "fifo", "symlink", "hard-link"])
+@pytest.mark.parametrize("kind", ["regular", "fifo", "symlink", "hard-link", "array-servers"])
 def test_another_profiles_mcp_config_is_read_only_as_a_singly_linked_regular_file(
     tmp_path: Path, kind: str
 ) -> None:
@@ -1099,6 +1099,9 @@ def test_another_profiles_mcp_config_is_read_only_as_a_singly_linked_regular_fil
         os.mkfifo(config)  # opened non-blocking: a FIFO without a writer never hangs
     elif kind == "symlink":
         config.symlink_to(source)
+    elif kind == "array-servers":
+        # A list the extraction would coerce back into the entry is not an object (#5653).
+        config.write_text(json.dumps({"mcpServers": [["demo", servers["demo"]]]}), "utf-8")
     else:
         os.link(source, config)
     before = config.lstat()
@@ -1109,6 +1112,21 @@ def test_another_profiles_mcp_config_is_read_only_as_a_singly_linked_regular_fil
     assert entries == (servers if kind == "regular" else None)
     after = config.lstat()  # the reader leaves the file as it found it
     assert (after.st_mode, after.st_nlink) == (before.st_mode, before.st_nlink)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows receipts are not rebound")
+def test_a_fifo_swapped_in_for_a_recorded_file_is_refused_without_blocking(
+    tmp_path: Path,
+) -> None:
+    """The proof hash opens non-blocking: a FIFO raced in after lstat is refused, not awaited."""
+    from apm_cli.core.receipt_root import recorded_bytes_hash
+
+    fifo = tmp_path / "SKILL.md"
+    os.mkfifo(fifo)
+
+    with pytest.raises(ValueError, match="not a singly linked regular file"):
+        recorded_bytes_hash(fifo)
+    assert fifo.is_fifo()
 
 
 def test_a_malformed_root_identity_never_rebinds_through_the_file_proof(
