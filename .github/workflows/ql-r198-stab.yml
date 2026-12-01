@@ -1,23 +1,28 @@
-name: QL stab perf
-# Probe only (never merged): tree-10 journey counters + per-caller attribution, main vs v0.39.2.
+name: QL R198 stab
+# Probe only (never merged): R198 at stabilization SHAs vs v0.39.2 in one run.
+# All tree-10 + 50-skill journeys (MEASURE), linked ~/.claude -g, per-caller fs counts.
 on:
   push:
-    branches: ['ql-fb/stab-perf']
+    branches: ['ql-fb/r198-stab']
 permissions:
   contents: read
 jobs:
-  measure:
-    name: stab perf ${{ matrix.side }}
+  side:
+    name: R198 ${{ matrix.side }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - side: main
-            sha: 76d066e9610dc2923cb2ebea63e7c530f4c7f0c4
           - side: v0.39.2
             sha: 7c7f799310c4333c4584c18a09e2c974c465d9a4
+          - side: main
+            sha: 76d066e9610dc2923cb2ebea63e7c530f4c7f0c4
+          - side: b2b3-union-fixes
+            sha: d3d94666686af3731885e85ca4ebd4c28bea36b8
+          - side: hook-owner-folds
+            sha: d2d2d5516781b82788f5ab2ab14ce18c535e9d9a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,28 +39,29 @@ jobs:
         with:
           enable-cache: false
       - run: uv sync --frozen --extra dev
-      - name: Caller-keyed counter (probe only)
-        run: |
-          python3 .github/ql/caller_counter.py
-          mkdir -p /tmp/qlcallers
       - name: Measure
         env:
           APM_E2E_TESTS: "1"
           APM_PERF_COUNT_BUDGETS_MEASURE: "1"
         run: |
           set +e
+          uv run --frozen --no-sync --extra dev python .github/ql/linked_g50.py > linked.txt 2>&1
+          python3 .github/ql/caller_counter.py
+          mkdir -p /tmp/qlcallers
           uv run --frozen --no-sync --extra dev python -m pytest -p no:cacheprovider -q -n 0 \
-            tests/integration/test_perf_count_budgets.py -k "test_journey_stays" > pytest.log 2>&1
+            tests/integration/test_perf_count_budgets.py -k "within_its_count_budget" > pytest.log 2>&1
           grep -o 'MEASURED {.*}' pytest.log > measured.txt
-          tail -60 pytest.log > pytest-tail.txt
+          tail -40 pytest.log > pytest-tail.txt
           cp -r /tmp/qlcallers callers
-          ls callers
-          exit 0
+          wc -l measured.txt; grep -c VARIANT linked.txt
+          test -s measured.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
         with:
-          name: stab-perf-${{ matrix.side }}
+          name: r198-${{ matrix.side }}
           path: |
             measured.txt
+            linked.txt
             pytest-tail.txt
             callers/
           retention-days: 3

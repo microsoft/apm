@@ -6,12 +6,16 @@ old = """            def wrapper(*a, **k):
                 return real(*a, **k)"""
 new = """            def wrapper(*a, **k):
                 _bump(_fs, key)
-                import traceback as _tb
                 where = "<non-apm>"
-                for fr in reversed(_tb.extract_stack(limit=14)[:-1]):
-                    if "apm_cli" in fr.filename:
-                        where = fr.filename.split("apm_cli/", 1)[-1] + ":" + fr.name + ":" + str(fr.lineno)
+                f = sys._getframe(1)
+                depth = 0
+                while f is not None and depth < 14:
+                    fn = f.f_code.co_filename
+                    if "apm_cli" in fn:
+                        where = fn.split("apm_cli/", 1)[-1] + ":" + f.f_code.co_name + ":" + str(f.f_lineno)
                         break
+                    f = f.f_back
+                    depth += 1
                 _bump(_callers, key + " " + where)
                 return real(*a, **k)"""
 assert old in s, "counter wrapper shape changed"
