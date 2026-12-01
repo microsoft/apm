@@ -577,6 +577,46 @@ def _other_scope_claims(lock_root: Path) -> frozenset[str] | None:
     return claims
 
 
+def other_scope_scripts(target, json_path: Path, *, user_scope: bool) -> frozenset[str]:
+    """Resolved paths of the files the other scope sharing *json_path* records (#5646).
+
+    An entry that executes one is that scope's, never this scope's to name
+    (see :func:`runs_other_scope_script`). Empty when the scopes do not share
+    the file, or the other lockfile is absent or unreadable (nothing is excused).
+    """
+    other_config = _other_scope_config(target, json_path, user_scope=user_scope)
+    if other_config is None or not _same_file(json_path, other_config):
+        return frozenset()
+    try:
+        _path, lockfile = _read_other_lockfile(_other_scope_root(user_scope=user_scope))
+    except Exception:
+        return frozenset()
+    if lockfile is None:
+        return frozenset()
+    home = Path.home()  # both scopes deploy under HOME when they share a config
+    return frozenset(
+        os.path.realpath(home / path)
+        for locked in lockfile.get_all_dependencies()
+        for path in locked.deployed_files
+    )
+
+
+def runs_other_scope_script(commands, theirs: frozenset[str]) -> bool:
+    """Whether every command executes, as a whole path, a script in *theirs*.
+
+    Matched by the resolved executed operand (:func:`_script_paths`), never by
+    substring: ``x.sh.bak`` or ``/tmp/<same relative path>`` is not theirs. An
+    undecidable command is not theirs, so it is still named (I7).
+    """
+    if not theirs or not commands:
+        return False
+    for command in commands:
+        paths = _script_paths(command, Path.home())
+        if not paths or not all(path in theirs for path in paths):
+            return False
+    return True
+
+
 def other_scope_owner(target, json_path: Path, *, user_scope: bool) -> SharedScopeOwner:
     """What the other install scope owns in *json_path* when both scopes share it.
 
