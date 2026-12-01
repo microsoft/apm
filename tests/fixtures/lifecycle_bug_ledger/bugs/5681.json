@@ -24,6 +24,7 @@
     "tests/integration/test_hook_owner_multiplicity_lifecycle.py::test_a_copy_two_packages_sharing_a_leaf_name_leave_behind_is_named_once",
     "tests/integration/test_hook_owner_multiplicity_lifecycle.py::test_uninstall_after_a_package_dropped_its_hooks_keeps_the_user_twin_named",
     "tests/integration/test_hook_owner_multiplicity_lifecycle.py::test_uninstall_refuses_when_the_lock_claims_hooks_and_the_record_is_gone",
-    "tests/integration/test_hook_owner_multiplicity_lifecycle.py::test_a_package_whose_installed_copy_lost_its_hooks_leaves_its_entry_named"
+    "tests/integration/test_hook_owner_multiplicity_lifecycle.py::test_a_package_whose_installed_copy_lost_its_hooks_leaves_its_entry_named",
+    "tests/integration/test_hook_owner_multiplicity_lifecycle.py::test_a_package_that_dropped_its_hooks_but_keeps_an_mcp_server_leaves_the_twin_named"
   ]
 }

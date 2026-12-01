@@ -453,15 +453,15 @@ def _cleanup_mcp_ownership(
 def _claimed_hook_configs(lockfile: Any, removed_keys: Any, targets: Any, scope: Any) -> set[str]:
     """The merged hook configs a removed package still claims hooks for (R133).
 
-    A missing ``apm-hooks.json`` is lost evidence for these: the package's row
-    records executables it deployed, or the installed package still ships hooks
-    (an unreadable or missing copy counts, fail closed). After a package dropped
-    its hooks it claims neither, APM removed the record itself, and a remaining
-    entry is the user's. Cost: one hook-directory listing per removed package.
+    A missing ``apm-hooks.json`` is lost evidence for these while the installed
+    package still ships hooks (an unreadable or missing copy counts, fail closed).
+    After a package dropped its hooks, even one still deploying an MCP server or
+    another executable, APM removed the record itself and a remaining entry is
+    the user's: kept and named once, its script held. Cost: one hook-directory
+    listing per removed package.
     """
     from apm_cli.core.scope import InstallScope, get_modules_dir
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS, HookIntegrator
-    from apm_cli.security.executables import TRUST_DEPLOYED
 
     rows = [lockfile.get_dependency(key) for key in removed_keys] if lockfile is not None else []
     rows = [row for row in rows if row is not None]
@@ -470,8 +470,7 @@ def _claimed_hook_configs(lockfile: Any, removed_keys: Any, targets: Any, scope:
     )
 
     def ships_hooks(row: Any) -> bool:
-        if row.exec_status == TRUST_DEPLOYED:
-            return True
+        # Hook evidence only: exec_status folds every executable kind (MCP, bins) together.
         try:
             package = row.to_dependency_ref().get_install_path(modules)
             return not package.is_dir() or bool(HookIntegrator().find_hook_files(package))
