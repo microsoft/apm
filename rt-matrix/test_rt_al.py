@@ -41,10 +41,15 @@ def _guard_entries(settings: Path):
     return [e for e in doc.get("hooks", {}).get("PreToolUse", []) if "guard.py" in json.dumps(e)]
 
 
+class _World(MarketplacePackWorld):
+    def apm(self, cwd, *args, expect=0, sid="mp"):
+        for ci in ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILDKITE", "GITLAB_CI"):
+            self.env.pop(ci, None)  # a CI runner makes install implicitly --frozen
+        return super().apm(cwd, *args, expect=expect, sid=sid)
+
+
 def _setup(tmp_path, kind):
-    world = MarketplacePackWorld.create(tmp_path, APM)
-    for ci in ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILDKITE", "GITLAB_CI"):
-        world.env.pop(ci, None)
+    world = _World.create(tmp_path, APM)
     tree = world.isolated.package_root / "pkg"
     _pkg(tree, "1.0.0", hooks=True)
     project = world.consumer("p", targets=("claude",))

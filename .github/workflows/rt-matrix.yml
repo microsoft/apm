@@ -130,6 +130,7 @@ jobs:
             "$py" -m pytest $files -p no:xdist -rA -q --junitxml=junit.xml > out.log 2>&1
           fi
           rc=$?
+          echo "RT-CHECKOUT $(git -C "$RT_REPO" rev-parse HEAD)" >> out.log
           set -e
           if tail -n 3 out.log | grep -qE "no tests ran|collected 0 items" || grep -qE "^ERROR: file or directory not found" out.log; then
             echo "::error::no tests collected for $files"; tail -n 30 out.log; exit 1
