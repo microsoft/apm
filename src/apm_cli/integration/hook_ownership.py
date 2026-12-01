@@ -417,7 +417,7 @@ def reinject_apm_source_from_sidecar(hooks: dict, sidecar_data: dict) -> None:
     """Restore sidecar ownership markers onto matching in-memory entries."""
     from apm_cli.integration.hook_live_owners import live_hook_owners, proving_owners
 
-    live = live_hook_owners()
+    live: list = []  # read once, and only when two owners record identical content
     for event_name, sidecar_entries in sidecar_data.items():
         if not isinstance(sidecar_entries, list) or not isinstance(hooks.get(event_name), list):
             # A missing or malformed event on disk holds no entry to mark (#5137).
@@ -430,7 +430,12 @@ def reinject_apm_source_from_sidecar(hooks: dict, sidecar_data: dict) -> None:
                 found = owners.setdefault(json.dumps(comparable, sort_keys=True), [])
                 if sidecar_entry["_apm_source"] not in found:
                     found.append(sidecar_entry["_apm_source"])
-        pool = {key: deque(proving_owners(found, live)) for key, found in owners.items()}
+        if any(len(found) > 1 for found in owners.values()) and not live:
+            live.append(live_hook_owners())
+        pool = {
+            key: deque(proving_owners(found, live[0] if live else None))
+            for key, found in owners.items()
+        }
 
         for disk_entry in hooks[event_name]:
             if not isinstance(disk_entry, dict) or "_apm_source" in disk_entry:
@@ -1828,11 +1833,15 @@ def edited_records(hooks: dict, sidecar: dict, markers: set[str], kept: list) ->
         if _owned_entry(entry) and entry["_apm_source"] in markers
     )
     retained: dict[str, list[dict]] = {}
+    seen: set[tuple[str, str]] = set()  # *markers* spell one owner: one slot per content (R163)
     for event, records in sidecar.items():
         for record in records if isinstance(records, list) else ():
             if not (_owned_entry(record) and record["_apm_source"] in markers):
                 continue
             key = _content_key(record)
+            if (event, key) in seen:
+                continue
+            seen.add((event, key))
             if on_disk[key]:
                 on_disk[key] -= 1
             elif any(e == event and _same_slot(record, entry, event) for e, entry in kept):
