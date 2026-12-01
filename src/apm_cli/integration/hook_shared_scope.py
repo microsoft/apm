@@ -438,6 +438,9 @@ def other_scope_owner(target, json_path: Path, *, user_scope: bool) -> SharedSco
 def own_scope_hook_projection(projection: bytes, targets, rel: str, config_path: Path) -> bytes:
     """*projection* without the entries the other scope sharing *config_path* owns (#5658).
 
+    *projection* is the APM-owned slice of the merged config or its canonical
+    ownership sidecar: ``{event: [entries carrying _apm_source]}``.
+
     Audit compares one scope's rendering against a merged config two scopes
     share; the other scope's entries are judged by the same owner uninstall
     and prune keep them by (:meth:`SharedScopeOwner.keeps`), so each scope's
@@ -464,8 +467,11 @@ def own_scope_hook_projection(projection: bytes, targets, rel: str, config_path:
     if not owner.markers:
         return projection
     entries = json.loads(projection)
-    kept: dict[str, list] = {}
+    kept: dict[str, object] = {}
     for event, rows in entries.items():
+        if not isinstance(rows, list):
+            kept[event] = rows  # a sidecar's non-list value compares as written
+            continue
         for entry in rows:
             if not _other_scope_only(owner, entry) and entry not in kept.setdefault(event, []):
                 kept[event].append(entry)

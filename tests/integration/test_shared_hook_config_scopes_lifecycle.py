@@ -86,8 +86,8 @@ class SharedWorld:
         else:
             self._manifest(self.home, "home", None)
 
-    def apm(self, *args: str):
-        return self.world.apm(*args, cwd=self.home)
+    def apm(self, *args: str, expect: int | None = 0):
+        return self.world.apm(*args, cwd=self.home, expect=expect)
 
     def install(self, order: str) -> None:
         commands = [("install",), ("install", "-g")]

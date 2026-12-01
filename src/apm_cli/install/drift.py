@@ -1018,9 +1018,16 @@ def diff_scratch_against_project(
                 )
             elif rel in merge_sidecar_paths:
                 from apm_cli.integration.hook_ownership import canonicalize_hook_sidecar
+                from apm_cli.integration.hook_shared_scope import own_scope_hook_projection
 
                 s_bytes = canonicalize_hook_sidecar(s_bytes)
                 p_bytes = canonicalize_hook_sidecar(p_bytes)
+                # The shared sidecar holds both scopes' rows: judge only this scope's (#5658).
+                config_rel = next(c for c, (sc, _) in merge_config_specs.items() if sc == rel)
+                s_bytes, p_bytes = (
+                    own_scope_hook_projection(side, targets, config_rel, project_root / config_rel)
+                    for side in (s_bytes, p_bytes)
+                )
         except (OSError, ValueError) as exc:
             findings.append(
                 DriftFinding(
