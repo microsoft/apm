@@ -409,3 +409,60 @@ def test_LZ_v9_gitlab_private(tmp_path, source, form):
         assert not [x for x in shim if x in ("gh", "credential-fill")], f"gh/fill consulted with a PAT set: {shim}"
         if first is not None:
             assert "PRIVATE-TOKEN" in (first.get("auth_kinds") or []), f"first REST read lacks PRIVATE-TOKEN: {first}"
+
+
+# ---------------- QL 06:0x AUTH #3185 parity (B1-B4): a PRESENTED token answered 404 -> exactly ONE gh lookup and
+# ONE credential fill, same origin, memo-capped; never after a throttle.
+
+def _b_cell(tmp_path, deps, *, ok_tokens, bad_token_mode="404", cell=""):
+    repo = "rt-org/rules"
+    s = Scenario(tmp_path, [Repo(repo, FILES, private=True)])
+    s.manifest(deps)
+    res = s.run(INSTALL, tokens=True, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS,
+                env_extra={"APM_RT_SPY_DEPTH": "10"}, server_password=FILL_TOKEN, auth_ok=False,
+                default_mode="404", ok_tokens=ok_tokens, bad_token_mode=bad_token_mode, spy=True)
+    gh = [e for e in res.shim if e["event"] == "gh"]
+    fills = [e for e in res.shim if e["event"] == "credential-fill"]
+    gh_rest = [e for e in res.http if e.get("host") in ("api.github.com", "raw.githubusercontent.com")]
+    print("EVIDENCE " + json.dumps({
+        "cell": cell, "exit": res.rc, "gh": len(gh), "fills": [(e.get("host"), e.get("path")) for e in fills],
+        "rest": [(e["host"], e["status"], e.get("auth_kinds")) for e in gh_rest][:10],
+        "token_sources": [e["fn"].split(".")[-1] for e in res.spy if e["fn"].startswith("GitHubTokenManager.resolve_")],
+        "errors": [ln.strip()[:220] for ln in res.out.splitlines() if "[x]" in ln or "+-" in ln][:3]}))
+    assert not res.leaked()
+    return res, gh, fills, gh_rest
+
+
+@pytest.mark.parametrize("form", ["shorthand", "package"])
+def test_LZ_b1_wrong_org_pat_404_one_gh_one_fill(tmp_path, form):
+    """B1: GITHUB_APM_PAT is presented and answered 404 (wrong org); then exactly 1 gh lookup and 1 credential
+    fill, both for github.com; the fill's credential opens the repository; exit 0."""
+    dep = "rt-org/rules" if form == "package" else "rt-org/rules/instructions/x.instructions.md"
+    res, gh, fills, rest = _b_cell(tmp_path, [dep], ok_tokens=[FILL_TOKEN], cell=f"B1-{form}")
+    assert res.rc == 0, "under-send: the helper credential was never tried\n" + res.out[-800:]
+    assert len(gh) == 1, f"expected exactly 1 gh lookup, got {len(gh)}"
+    assert len(fills) == 1, f"expected exactly 1 credential fill, got {len(fills)}"
+    assert all((e.get("host") or "").lower() == "github.com" for e in fills), f"fill for another origin: {fills}"
+
+
+def test_LZ_b2_repeated_origin_path_no_second_chain(tmp_path):
+    """B2: the same private repository declared three times in one command: the 404 -> gh -> fill chain runs once."""
+    repo = "rt-org/rules"
+    res, gh, fills, rest = _b_cell(tmp_path, [f"{repo}/instructions/x.instructions.md",
+                                              f"{repo}/instructions/y.instructions.md",
+                                              f"{repo}/instructions/z.instructions.md"],
+                                   ok_tokens=[FILL_TOKEN], cell="B2-repeated")
+    assert res.rc == 0, res.out[-800:]
+    assert len(gh) <= 1 and len(fills) <= 1, f"second chain: gh={len(gh)} fills={len(fills)}"
+
+
+@pytest.mark.parametrize("form", ["shorthand", "package"])
+def test_LZ_b3_429_after_presented_token_no_gh_no_fill(tmp_path, form):
+    """B3: the presented PAT is answered 429: a throttle never walks on to gh or a credential fill (D1(a))."""
+    dep = "rt-org/rules" if form == "package" else "rt-org/rules/instructions/x.instructions.md"
+    res, gh, fills, rest = _b_cell(tmp_path, [dep], ok_tokens=[FILL_TOKEN], bad_token_mode="429", cell=f"B3-{form}")
+    assert not gh and not fills, f"credential walk after a throttle: gh={len(gh)} fills={len(fills)}"
+    assert not res.remote_null_rows(), "null lock row after a throttle"
+    if res.rc == 0:
+        rows = [r for r in res.rows() if r.get("repo_url")]
+        assert all(r.get("resolved_commit") for r in rows)

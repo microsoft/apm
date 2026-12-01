@@ -277,7 +277,18 @@ def _rt_send(self, request, **kwargs):
             mode = cfg["path_modes"][kind]
         if mode == "404then429":  # anonymous 404 (private-looking), then the authenticated retry is throttled
             mode = "429" if auth else "404"
-        if auth and cfg.get("auth_ok", True):
+        if auth and cfg.get("ok_tokens") is not None:
+            # Token-specific acceptance (#3185 parity): only the listed tokens open the repository; any other
+            # presented token gets bad_token_mode (default 404: a wrong-org PAT on a private repository).
+            _hdr = request.headers.get("Authorization") or request.headers.get("PRIVATE-TOKEN") or ""
+            _tok = _hdr.split()[-1] if _hdr else ""
+            if _hdr.lower().startswith("basic"):
+                try:
+                    _tok = _rtb64.b64decode(_tok).decode().split(":", 1)[-1]
+                except Exception:
+                    pass
+            mode = "ok" if _tok in cfg["ok_tokens"] else cfg.get("bad_token_mode", "404")
+        elif auth and cfg.get("auth_ok", True):
             mode = "ok"
         if mode == "ok" and bare:
             rest = segs[3:]
@@ -954,7 +965,8 @@ class Scenario:
             server_username: str = "x-access-token", hostile_git: str | None = None,
             insteadof_fault: tuple = (), py_code: str | None = None, before_spawn=None,
             spy: bool = False, env_pats: bool = True, status_port: int = 0,
-            probe_listing: dict | None = None) -> Result:
+            probe_listing: dict | None = None, ok_tokens: list | None = None,
+            bad_token_mode: str = "404") -> Result:
         mapped = {r.name: r for r in self.repos if r.mapped}
         private = tuple(self.objs[r.name] for r in self.repos if r.private)
         fac = LocalGitHttpServerFactory(self.iso.repository_root, real_git=Path(self.git), env=self.base_env)
@@ -1024,6 +1036,7 @@ class Scenario:
                 "redirect": redirect,
                 "probe_redirect": probe_redirect,
                 "probe_listing": probe_listing,
+                "ok_tokens": ok_tokens, "bad_token_mode": bad_token_mode,
             }
             env = {
                 **shim.environment,
