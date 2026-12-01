@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from apm_cli.core.auth import AuthResolver
 from apm_cli.core.invocation_memo import invocation_scope
@@ -120,6 +121,7 @@ def test_an_anonymous_first_success_resolves_no_credential(form: str) -> None:
 
 
 _AUTH_FIRST = {
+    # Excluded rows (AUTH binding scope): auth-first by code, exactly 1 resolve, up front.
     "ghes": (
         DependencyReference(
             repo_url="acme/widgets",
@@ -128,29 +130,28 @@ _AUTH_FIRST = {
             is_virtual=True,
         ),
         {"GITHUB_HOST": _GHES},
-        _SHA.encode(),
     ),
-    "gitlab": (
+    "ghe-cloud": (
         DependencyReference(
             repo_url="acme/widgets",
-            host="gitlab.com",
+            host="acme.ghe.com",
             virtual_path="prompts/p.prompt.md",
             is_virtual=True,
         ),
         {},
-        b'{"id": "' + _SHA.encode() + b'"}',
     ),
 }
 
 
 @pytest.mark.parametrize("host", _AUTH_FIRST, ids=list(_AUTH_FIRST))
 def test_an_auth_first_origin_resolves_its_credential_once(host: str) -> None:
-    """GHES / GitLab: the commits API, the listing and the memo key share ONE resolution."""
-    dep, env, body = _AUTH_FIRST[host]
+    """GHES / GHE Cloud (#5573): the commits API, the listing and the memo key share ONE
+    resolution, made before the first request, and no anonymous attempt precedes it."""
+    dep, env = _AUTH_FIRST[host]
     resolver, manager = _resolver()
     with (
         patch.dict(os.environ, env, clear=True),
-        _http(body),
+        _http(_SHA.encode()) as get,
         patch("apm_cli.utils.git_env.git_remote_refs", side_effect=_ls_remote),
         invocation_scope(),
     ):
@@ -160,3 +161,103 @@ def test_an_auth_first_origin_resolves_its_credential_once(host: str) -> None:
             assert downloader._refs.memoized_remote_refs(dep)
 
     assert _resolutions(manager) == 1
+    first = get.call_args_list[0].kwargs.get("headers") or {}
+    assert "Authorization" in first, "an auth-first host never makes an anonymous attempt first"
+
+
+def test_an_anonymous_gitlab_file_download_resolves_no_credential() -> None:
+    """GitLab is anonymous-first: a public file fetched anonymously resolves nothing."""
+    dep = DependencyReference(
+        repo_url="acme/widgets",
+        host="gitlab.com",
+        virtual_path="prompts/p.prompt.md",
+        is_virtual=True,
+    )
+    resolver, manager = _resolver()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch(
+            "apm_cli.deps.download_strategies.DownloadDelegate._download_gitlab_file_via_git",
+            return_value=b"# prompt\n",
+        ),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        content = downloader._strategies.download_gitlab_file(dep, "prompts/p.prompt.md", "main")
+
+    assert content == b"# prompt\n"
+    assert _resolutions(manager) == 0
+
+
+def test_a_challenged_gitlab_file_download_resolves_once_and_retries_with_the_token() -> None:
+    """The anonymous attempt is challenged (401): exactly 1 resolution, then a token attempt."""
+    from apm_cli.deps.git_file_transport import GitFileTransportError
+
+    dep = DependencyReference(
+        repo_url="acme/private",
+        host="gitlab.com",
+        virtual_path="prompts/p.prompt.md",
+        is_virtual=True,
+    )
+    modes: list[str] = []
+
+    def fetch(_self, _dep, _path, _ref, *, auth_mode: str, **_kwargs) -> bytes:
+        modes.append(auth_mode)
+        if auth_mode == "native":
+            raise GitFileTransportError(
+                "fatal: unable to access 'https://gitlab.com/acme/private.git/': "
+                "The requested URL returned error: 401"
+            )
+        return b"# private\n"
+
+    resolver, manager = _resolver()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch(
+            "apm_cli.deps.download_strategies.DownloadDelegate._download_gitlab_file_via_git",
+            fetch,
+        ),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        content = downloader._strategies.download_gitlab_file(dep, "prompts/p.prompt.md", "main")
+
+    assert content == b"# private\n"
+    assert modes[0] == "native" and modes[-1] == "managed"
+    assert _resolutions(manager) == 1
+
+
+def test_a_throttled_gitlab_file_download_resolves_nothing() -> None:
+    """D1: a rate-limited anonymous attempt never resolves or sends a credential."""
+    from apm_cli.deps.git_file_transport import GitFileTransportError
+
+    dep = DependencyReference(
+        repo_url="acme/widgets",
+        host="gitlab.com",
+        virtual_path="prompts/p.prompt.md",
+        is_virtual=True,
+    )
+    modes: list[str] = []
+
+    def fetch(_self, _dep, _path, _ref, *, auth_mode: str, **_kwargs) -> bytes:
+        modes.append(auth_mode)
+        raise GitFileTransportError(
+            "fatal: unable to access 'https://gitlab.com/acme/widgets.git/': "
+            "The requested URL returned error: 429"
+        )
+
+    resolver, manager = _resolver()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch(
+            "apm_cli.deps.download_strategies.DownloadDelegate._download_gitlab_file_via_git",
+            fetch,
+        ),
+        patch("requests.get", side_effect=requests.exceptions.ConnectionError("down")),
+        patch("requests.Session.get", side_effect=requests.exceptions.ConnectionError("down")),
+        patch("apm_cli.deps.download_strategies._backoff_sleep"),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        with pytest.raises(RuntimeError):
+            downloader._strategies.download_gitlab_file(dep, "prompts/p.prompt.md", "main")
+
+    assert "managed" not in modes
+    assert _resolutions(manager) == 0

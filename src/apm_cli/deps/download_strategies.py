@@ -908,26 +908,14 @@ class DownloadDelegate:
             dep_ref=dep_ref,
             use_ssh=initial_transport_scheme(dep_ref, self._host._protocol_pref) == "ssh",
         )
-        anonymous_plan = self._host._transport_selector.select(
-            dep_ref=dep_ref,
-            cli_pref=self._host._protocol_pref,
-            allow_fallback=self._host._allow_fallback,
-            has_token=False,
-            candidate_url=candidate_url,
-        )
-        initial = anonymous_plan.attempts[0]
-        initial_ctx = resolver.resolve_for_remote(
-            host,
-            initial.effective_url or initial.requested_url or candidate_url,
-            dependency_repository_owner(dep_ref),
-            port=dep_ref.port,
-            host_type=dep_ref.host_type,
-        )
+        # Anonymous first (#5672): no credential is resolved before the first
+        # attempt. A same-origin failure that is not a rate limit resolves the
+        # credential once and appends the token attempts to this plan.
         plan = self._host._transport_selector.select(
             dep_ref=dep_ref,
             cli_pref=self._host._protocol_pref,
             allow_fallback=self._host._allow_fallback,
-            has_token=bool(initial_ctx.token),
+            has_token=False,
             candidate_url=candidate_url,
         )
         notice = fallback_port_warning(dep_ref, plan)
@@ -940,6 +928,8 @@ class DownloadDelegate:
                 _rich_warning(notice, symbol="warning")
 
         rest_eligible = False
+        rest_token: str | None = None
+        escalated = False
         failures: list[str] = []
         last_error: GitFileTransportError | None = None
         previous_attempt = None
@@ -950,12 +940,16 @@ class DownloadDelegate:
                 use_ssh=attempt.scheme == "ssh",
             )
             effective_url = attempt.effective_url or requested_url
-            attempt_ctx = resolver.resolve_for_remote(
-                host,
-                effective_url,
-                dependency_repository_owner(dep_ref),
-                port=dep_ref.port,
-                host_type=dep_ref.host_type,
+            attempt_ctx = (
+                resolver.resolve_for_remote(
+                    host,
+                    effective_url,
+                    dependency_repository_owner(dep_ref),
+                    port=dep_ref.port,
+                    host_type=dep_ref.host_type,
+                )
+                if attempt.use_token
+                else None
             )
             git_env = (
                 resolver.git_env_for_remote(attempt_ctx, effective_url)
@@ -993,6 +987,10 @@ class DownloadDelegate:
                 rest_eligible = rest_eligible or self._gitlab_rest_eligible(
                     effective_url, host_info.api_base
                 )
+                if not escalated and not attempt.use_token:
+                    escalated, rest_token = self._gitlab_escalate(
+                        dep_ref, plan, attempt, exc, effective_url, candidate_url, host_info
+                    )
             else:
                 if verbose_callback:
                     verbose_callback(
@@ -1001,7 +999,9 @@ class DownloadDelegate:
                 return content
 
         if rest_eligible:
-            return self._download_gitlab_file_via_rest(dep_ref, file_path, ref, verbose_callback)
+            return self._download_gitlab_file_via_rest(
+                dep_ref, file_path, ref, verbose_callback, token=rest_token
+            )
         failure_detail = "; ".join(failures)
         raise RuntimeError(
             redact_git_diagnostic(
@@ -1013,27 +1013,75 @@ class DownloadDelegate:
             )
         ) from last_error
 
+    def _gitlab_escalate(
+        self,
+        dep_ref: DependencyReference,
+        plan,
+        attempt,
+        exc: GitFileTransportError,
+        effective_url: str,
+        candidate_url: str,
+        host_info,
+    ) -> tuple[bool, str | None]:
+        """After an anonymous HTTPS attempt failed: resolve the credential once, add token attempts.
+
+        Same escalation trigger as ``AuthResolver.try_with_fallback`` for a Git
+        operation: any failure except a rate limit (#3185, D1). Returns
+        ``(escalated, token)``; a throttle or SSH failure resolves nothing.
+        """
+        from ..core.auth_outcome import AuthOutcomeKind, classify_auth_outcome
+
+        if attempt.scheme not in ("https", "http"):
+            return False, None
+        outcome = classify_auth_outcome(host_info=host_info, error=exc)
+        if outcome.kind is AuthOutcomeKind.THROTTLED:
+            return False, None
+        host = dep_ref.host or default_host()
+        ctx = self._host.auth_resolver.resolve_for_remote(
+            host,
+            effective_url,
+            dependency_repository_owner(dep_ref),
+            port=dep_ref.port,
+            host_type=dep_ref.host_type,
+        )
+        if not ctx.token:
+            return True, None
+        token_plan = self._host._transport_selector.select(
+            dep_ref=dep_ref,
+            cli_pref=self._host._protocol_pref,
+            allow_fallback=self._host._allow_fallback,
+            has_token=True,
+            candidate_url=candidate_url,
+        )
+        # The loop iterates plan.attempts in place: the token attempts run next.
+        plan.attempts.extend(
+            candidate
+            for candidate in token_plan.attempts
+            if candidate.use_token and candidate not in plan.attempts
+        )
+        return True, ctx.token
+
     def _download_gitlab_file_via_rest(
         self,
         dep_ref: DependencyReference,
         file_path: str,
         ref: str,
         verbose_callback=None,
+        *,
+        token: str | None = None,
     ) -> bytes:
-        """Read the existing GitLab REST endpoint after transport authorization."""
+        """Read the existing GitLab REST endpoint after transport authorization.
+
+        *token* is the credential the executed Git plan resolved after a
+        same-origin challenge, or ``None`` (anonymous), so the REST read
+        resolves nothing of its own (#5672).
+        """
         host = dep_ref.host or default_host()
         host_info = self._host.auth_resolver.classify_host(
             host, port=dep_ref.port, host_type=dep_ref.host_type
         )
         project_path = dep_ref.repo_url
         org = project_path.split("/")[0]
-        file_ctx = self._host.auth_resolver.resolve(
-            host,
-            org,
-            port=dep_ref.port,
-            host_type=dep_ref.host_type,
-        )
-        token = file_ctx.token
         headers = AuthResolver.gitlab_rest_headers(token)
 
         api_base = host_info.api_base.rstrip("/")
