@@ -266,7 +266,7 @@ def test_g_uninstall_through_a_deployed_directory_the_user_linked_out(
     if result.returncode == 0:  # followed: removed through the link, the link kept, named once
         for name in apm_files:
             assert not (outside / name).exists(), (name, text)
-        assert text.count(f"Kept {rel}") == (1 if where == "skill" else 0), text
+        assert text.count(f"Kept {rel}") == 1, text  # named once, hooks too
         return
     # Refused: nothing deleted at the target, the link named once, no "Kept" line.
     assert result.returncode == 1, text

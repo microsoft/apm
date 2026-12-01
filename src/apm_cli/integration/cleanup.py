@@ -1949,6 +1949,28 @@ def _name_released_link_once(key: str) -> bool:
     return first
 
 
+def _pinned_links_removed_through(result: CleanupResult) -> list[str]:
+    """HOME-relative user links below a harness root that a -g delete went through.
+
+    Read from the preflight pins already held for this command, so naming them
+    costs no filesystem call (R198); a harness root itself is never named.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.utils import path_security
+
+    pins = invocation_memo("preflight-link-pins") or {}
+    roots = set(path_security._USER_LINK_ROOTS.get() or ())
+    home = os.path.abspath(Path.home())
+    deleted = [os.path.abspath(target) for target in result.deleted_targets]
+    links = []
+    for link in pins:
+        if link in roots or not link.startswith(home + os.sep):
+            continue
+        if any(path.startswith(link + os.sep) for path in deleted):
+            links.append(os.path.relpath(link, home).replace(os.sep, "/"))
+    return links
+
+
 def _name_released_links(result: CleanupResult, diagnostics, dep_key: str) -> None:
     """Name each kept user-linked directory once, unless a delete through it was refused.
 
@@ -1956,6 +1978,8 @@ def _name_released_links(result: CleanupResult, diagnostics, dep_key: str) -> No
     went through it, so no "Kept" line contradicts that refusal (B-LS2).
     """
     refused = refused_link_names()
+    if result.user_scope:
+        result.linked_out.extend(_pinned_links_removed_through(result))
     for stale_path in result.linked_out:
         key = stale_path.rstrip("/")
         if any(key == link or key.endswith(f"/{link}") or link.endswith(key) for link in refused):
