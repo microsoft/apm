@@ -1775,6 +1775,8 @@ def _stale_content_outcome(
     """
     if evidence.consent_kept_link(stale_path, stale_target):
         return lambda: _keep_consent_link(result, diagnostics, stale_path, dep_key)
+    if _followed_user_dir_link(stale_target):
+        return lambda: _release_followed_link(result, diagnostics, stale_path, dep_key)
     # Unlinking a managed final symlink removes no file content, so it
     # keeps its own rule (callers opt in via allow_final_symlink).
     if allow_final_symlink and stale_target.is_symlink():
@@ -1809,6 +1811,37 @@ def name_refused_link_once(link_rel: str | None) -> bool:
     first = key not in named
     named[key] = True
     return first
+
+
+def _followed_user_dir_link(stale_target: Path) -> bool:
+    """Whether a -g deployed directory is now a link the user owns that -g follows.
+
+    Its APM files were removed through it like any followed link (#5578); the link
+    itself is the user's, so it stays and is never reported as a skipped file (B-LS2).
+    """
+    from apm_cli.utils.path_security import followed_user_link
+
+    try:
+        return (
+            stale_target.is_symlink() and stale_target.is_dir() and followed_user_link(stale_target)
+        )
+    except OSError:
+        return False
+
+
+def _release_followed_link(
+    result: CleanupResult, diagnostics, stale_path: str, dep_key: str
+) -> None:
+    """Keep the user's linked directory once its APM files are gone; name it once."""
+    result.released.append(stale_path)
+    diagnostics.warn(
+        kept_note(
+            stale_path.rstrip("/"),
+            "it is a link you own; APM removed only its own files through it",
+            KEPT_DELETE_MANUALLY,
+        ),
+        package=dep_key,
+    )
 
 
 def _keep_replaced_by_link(
