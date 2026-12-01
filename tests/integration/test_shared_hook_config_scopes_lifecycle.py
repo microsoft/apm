@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -1557,3 +1558,51 @@ def test_classification_sees_the_shared_script_before_any_unlink(
     assert all(p.is_file() for p in scripts), "a script the other scope records was unlinked"
     other_lock = shared.scope_state(user=not retiring_user)["apm.lock.yaml"] or b""
     assert b"pkga.sh" in other_lock, "the other scope's script claim was dropped"
+
+
+def test_an_edited_entry_in_a_shared_config_names_an_entry_level_remedy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R143a: ~/.codex/hooks.json is shared by the HOME project and -g. The project's pkga
+    entry was edited, so the project's uninstall keeps it and names it ONCE with an
+    entry-level remedy (remove or restore that entry), never 'move aside or delete' the
+    file -- which would take the other scope's entries with it."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home, user_dir = world.isolated.home, world.isolated.config_root
+    packages = {name: world.isolated.package_root / name for name in ("pkga", "pkgb")}
+    for name, root in packages.items():
+        _inline_package(root, name, f"echo {name}-marker")
+    for directory, name, package in ((home, "home", "pkga"), (user_dir, "user", "pkgb")):
+        dep = str(packages[package])
+        dump_yaml(
+            {
+                "name": name,
+                "version": "1.0.0",
+                "targets": ["codex"],
+                "dependencies": {"apm": [dep]},
+                "executables": {"allow": {dep: {"hooks": True}}},
+            },
+            directory / "apm.yml",
+        )
+    config = home / KNOWN_TARGETS["codex"].root_dir / _MERGE_HOOK_TARGETS["codex"].config_filename
+    config.parent.mkdir(parents=True, exist_ok=True)
+    world.apm("install", cwd=home)
+    world.apm("install", "-g", cwd=home)
+    assert _runs(config, "pkga-marker") and _runs(config, "pkgb-marker")
+    config.write_text(
+        config.read_text(encoding="utf-8").replace("echo pkga-marker", "echo pkga-marker --mine"),
+        encoding="utf-8",
+    )
+
+    result = world.apm("uninstall", str(packages["pkga"]), cwd=home, expect=None)
+
+    text = result.stdout + result.stderr
+    assert result.returncode == 0, text
+    assert _runs(config, "pkga-marker --mine"), "the edited entry was removed"
+    assert _runs(config, "pkgb-marker"), "the other scope's entry was removed"
+    flat = " ".join(text.split())  # a long line may wrap
+    segments = re.split(r"(?=\[[!ix+*>]\])", flat)
+    named = [s for s in segments if s.startswith("[!]") and ".codex/hooks.json" in s]
+    assert len(named) == 1, text
+    assert "entry" in named[0], named[0]
+    assert "Move it aside" not in named[0] and "delete it if" not in named[0], named[0]
