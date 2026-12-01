@@ -1826,3 +1826,43 @@ def test_same_named_manifests_never_pin_the_projects_stale_root_local_hook(
     assert result.returncode == 0, result.stdout + result.stderr
     assert "echo home-v1" not in commands(), "the project's stale root-local hook was kept"
     assert commands().count("echo home-v2") == (1 if change == "changed" else 0), commands()
+
+
+def test_upgrade_never_retires_a_user_edited_copy_of_a_home_root_local_hook(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R188 negative (AUD): the v0.39.2 `-g` copy of the HOME project's root-local hook is
+    recorded by BOTH scopes' rows, but the user edited it. Only an entry an exact record
+    proves is retired, so the upgraded `-g` keeps the edited entry byte-identical (and its
+    script), whatever the proven retire predicate says about its script path."""
+    from apm_cli.utils.yaml_io import load_yaml
+
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    marker = "home-only"
+    _home_root_local_hook(shared, marker)
+    shared.install("project-first")
+    script = next(shared.home.joinpath(".claude").rglob(f"{marker}.sh"))
+    for path in (shared.config, shared.sidecar):  # the v0.39.2 -g form, in both files
+        path.write_text(
+            path.read_text(encoding="utf-8").replace("${CLAUDE_PROJECT_DIR}", "$HOME"),
+            encoding="utf-8",
+        )
+    config = json.loads(shared.config.read_text(encoding="utf-8"))
+    for row in config["hooks"]["PreToolUse"]:
+        for handler in row.get("hooks", []):
+            if f"{marker}.sh" in handler["command"]:
+                handler["command"] += " --strict"  # the user's edit: no record matches it
+    shared.config.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    (edited,) = shared.entries(marker)
+    user_lock = shared.user_dir / "apm.lock.yaml"
+    data = load_yaml(user_lock)
+    project_rows = load_yaml(shared.home / "apm.lock.yaml")["local_deployed_files"]
+    data["local_deployed_files"] = sorted({*data.get("local_deployed_files", []), *project_rows})
+    dump_yaml(data, user_lock)
+
+    upgraded = shared.apm("install", "-g")
+
+    assert upgraded.returncode == 0, upgraded.stdout + upgraded.stderr
+    assert edited in shared.entries(marker), "a user-edited entry was retired"
+    assert sum("--strict" in json.dumps(e) for e in shared.entries(marker)) == 1
+    assert script.is_file(), "the script a kept entry runs was deleted"

@@ -620,19 +620,25 @@ def _declares_target(manifest_root: Path, name: str) -> bool:
     return name in declared
 
 
-def retirement_keep(target, json_path: Path, markers: frozenset[str]):
+def retirement_keep(target, json_path: Path, markers: frozenset[str], *, proven=False):
     """The entries a package-scoped retirement in *json_path* must keep (#5595).
 
     The other scope sharing the config keeps its own entries
     (:meth:`SharedScopeOwner.keeps`). ``None`` when that scope's lockfile is
-    unreadable: the retirement refuses.
+    unreadable: the retirement refuses. *proven* (R188): the caller retires
+    only entries its own lock rows prove its own (an earlier ``-g`` copy,
+    #5646), so the rendering form decides, not which scope records the
+    marker. Only a marked entry (an exact record match) is ever retired, so
+    an edited or unproven entry stays either way.
     """
     from apm_cli.integration.hook_ownership import LocalBundleMarkers, target_user_scope
 
     if isinstance(markers, LocalBundleMarkers):
         return NO_SHARED_OWNER.keeps  # a local bundle is never another scope's dependency
     shared = other_scope_owner(target, json_path, user_scope=target_user_scope(target))
-    return None if shared.unreadable is not None else shared.keeps
+    if shared.unreadable is not None:
+        return None
+    return replace(shared, retiring_markers=None).keeps if proven else shared.keeps
 
 
 def unreadable_shared_lockfiles(
@@ -895,7 +901,7 @@ def retire_marker_entries(
         sidecar = json_path.parent / _APM_HOOKS_SIDECAR
         # (errors, parse refusals) so far: a refusal names its own paths (#5609, I7).
         mark, existed = user_config.cleanup_mark(stats), json_path.exists()
-        owned = retirement_keep(target, json_path, markers)
+        owned = retirement_keep(target, json_path, markers, proven=retire is not None)
         if owned is None:
             stats["errors"] += 1
         else:
