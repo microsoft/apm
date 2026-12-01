@@ -24,6 +24,7 @@ _GIT = shutil.which("git")
 
 pytestmark = [
     pytest.mark.component,
+    pytest.mark.windows_compat,
     pytest.mark.promise("P-LAW-auth.credentials_isolated"),
     pytest.mark.skipif(_GIT is None, reason="git is required"),
 ]
