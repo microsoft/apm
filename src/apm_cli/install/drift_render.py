@@ -94,6 +94,16 @@ def _inline_diff_for(scratch_path: Path, project_path: Path) -> str:
     return ""
 
 
+def _user_scope(project_root: Path | None) -> bool:
+    """Whether *project_root* is the user metadata workspace (its remedies name ``-g``)."""
+    from apm_cli.core.scope import get_workspace_deploy_root
+
+    return (
+        project_root is not None
+        and get_workspace_deploy_root(project_root) != project_root.resolve()
+    )
+
+
 def render_drift_text(
     findings: list[DriftFinding],
     verbose: bool = False,
@@ -168,7 +178,9 @@ def render_drift_text(
         ]
         # Never destructive (RA-044): see install/local_edits.py.
         for bundle in sorted({finding.package == LOCAL_BUNDLE_OWNER for finding in edited}):
-            choices = edited_file_remediations(bundle=bundle, exportable=bool(exportable))
+            choices = edited_file_remediations(
+                bundle=bundle, exportable=bool(exportable), user_scope=_user_scope(project_root)
+            )
             lines.append(f"  {STATUS_SYMBOLS['info']} {either_sentence(*choices)}")
         if len(edited) < len(findings):
             lines.append(f"  {STATUS_SYMBOLS['info']} {RESYNC_DEPLOYED.sentence()}")

@@ -932,7 +932,7 @@ class InstallService:
         from apm_cli.claude_plugins.registrar import native_deployed_drift
         from apm_cli.deps.lockfile import LockFile
         from apm_cli.install.errors import FrozenInstallError
-        from apm_cli.install.local_edits import edited_file_remediations
+        from apm_cli.install.local_edits import edited_file_remediations, refuse_edited_hook_entries
         from apm_cli.policy.ci_checks import resolve_audit_scope, verify_deployed_file_hashes
         from apm_cli.policy.ci_checks import resolve_claim_targets as claims  # #5312
 
@@ -942,6 +942,8 @@ class InstallService:
             return
         deploy_root, user_scope, targets = resolve_audit_scope(lockfile_path.parent, committed)
         targets = claims(lockfile_path.parent, committed, user_scope=user_scope, targets=targets)
+        if not deployed:
+            refuse_edited_hook_entries(deploy_root, targets, user_scope=user_scope)
         drifted, unresolved = verify_deployed_file_hashes(deploy_root, committed, targets)
         if not deployed and drifted:
             # Stale APM output (receipt-proven) is replaced, then re-verified.

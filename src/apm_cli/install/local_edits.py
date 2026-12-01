@@ -287,3 +287,27 @@ def unedited_apm_output(
     return frozenset(
         relative for path, (relative, observed) in actual.items() if baselines.get(path) == observed
     )
+
+
+def refuse_edited_hook_entries(deploy_root: Path, targets, *, user_scope: bool) -> None:
+    """Refuse a frozen install over an edited APM-managed hook entry (#5688).
+
+    Install would silently rewrite it; ``apm audit --ci`` reports it with the
+    same remediation (I3). Runs before any change, so nothing is written.
+    """
+    from apm_cli.install.drift_replay_support import owned_hook_entry_drift
+
+    edited = owned_hook_entry_drift(deploy_root, list(targets))
+    if not edited:
+        return
+    from apm_cli.core.remediation import either_sentence
+    from apm_cli.install.errors import FrozenInstallError
+
+    advice = either_sentence(*edited_file_remediations(user_scope=user_scope, exportable=False))
+    raise FrozenInstallError(
+        "--frozen: an APM-managed hook entry was edited or removed.",
+        reasons=[
+            f"  - {rel}: a managed hook entry differs from its recorded copy" for rel in edited
+        ],
+        tip=f"Tip: nothing was deployed. {advice}",
+    )

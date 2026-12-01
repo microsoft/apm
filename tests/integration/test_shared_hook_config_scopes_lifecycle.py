@@ -1680,3 +1680,30 @@ def test_a_replacement_installed_for_one_target_retires_the_old_entries_elsewher
     assert "pkgr-old" not in claude_text, "the old Claude entry outlived its package"
     lock = (world.project / "apm.lock.yaml").read_text(encoding="utf-8").replace("\\", "/")
     assert "old/pkgr" not in lock and "new/pkgr" in lock, lock
+
+
+@pytest.mark.parametrize("edited", ["project", "user"])
+@pytest.mark.parametrize("order", _ORDERS)
+def test_frozen_install_refuses_an_edited_managed_hook_entry(
+    tmp_path: Path, apm_binary_path: Path, order: str, edited: str
+) -> None:
+    """#5688: install --frozen never silently rewrites an edited hook entry; it refuses
+    before any change, names the config once with a remedy, and agrees with audit --ci."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.install(order)
+    user = edited == "user"
+    _edit_entries(shared, "pkgb.sh" if user else "pkga.sh")
+    before = _audit_state(shared)
+
+    args = ("install", "--frozen", "-g") if user else ("install", "--frozen")
+    result = shared.apm(*args, expect=None)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert output.count(".claude/settings.json") == 1, output
+    assert ("apm install -g" if user else "apm install") in output, output
+    assert "Traceback" not in output, output
+    assert _audit_state(shared) == before, "a refused frozen install changed state"
+    audit = _audit(shared, user=user)
+    assert audit.returncode == 1, audit.stdout + audit.stderr
+    assert _remedies(result) == _remedies(audit), output + audit.stdout + audit.stderr

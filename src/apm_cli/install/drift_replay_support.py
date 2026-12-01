@@ -137,3 +137,44 @@ def own_hook_entries_remain(project_root: Path, rel: str, spec, targets) -> bool
     except (OSError, ValueError):
         return False
     return own != b"{}"
+
+
+def _owned_rows(raw: bytes) -> dict[str, list[str]]:
+    """Each event's owned entries as sorted canonical JSON (order-free comparison)."""
+    parsed = json.loads(raw)
+    return {
+        event: sorted(json.dumps(entry, sort_keys=True) for entry in rows)
+        for event, rows in parsed.items()
+        if isinstance(rows, list) and rows
+    }
+
+
+def owned_hook_entry_drift(deploy_root: Path, targets) -> list[str]:
+    """Merged hook configs where an entry this scope recorded is edited or gone (#5688).
+
+    The ownership sidecar records each APM-written entry; an entry the user
+    edited no longer matches its row. The other sharing scope's entries are
+    filtered from both sides (#5658), so each scope judges only its own.
+    """
+    from apm_cli.install.manifest_reconcile import merge_hook_config_projection_specs
+    from apm_cli.integration.hook_ownership import (
+        canonicalize_hook_sidecar,
+        project_apm_owned_hook_entries,
+    )
+    from apm_cli.utils.normalization import _normalize
+
+    edited: list[str] = []
+    for rel, (sidecar_rel, key) in sorted(merge_hook_config_projection_specs(targets).items()):
+        sidecar, config = deploy_root / sidecar_rel, deploy_root / rel
+        if not sidecar.is_file():
+            continue
+        try:
+            rows = _normalize(sidecar.read_bytes())
+            live = _normalize(config.read_bytes()) if config.is_file() else None
+            present = project_apm_owned_hook_entries(live, rows, key) if live else b"{}"
+            pair = own_scope((canonicalize_hook_sidecar(rows), present), targets, rel, deploy_root)
+            if _owned_rows(pair[0]) != _owned_rows(pair[1]):
+                edited.append(rel)
+        except (OSError, ValueError):
+            edited.append(rel)
+    return edited
