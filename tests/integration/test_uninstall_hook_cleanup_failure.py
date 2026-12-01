@@ -1,5 +1,6 @@
 """Component contract for uninstall hook-cleanup failures."""
 
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -113,27 +114,45 @@ def test_uninstall_reports_real_managed_hook_unlink_failure(
 ) -> None:
     """A HookIntegrator unlink failure reaches the CLI as a nonzero outcome."""
     package, hook_file = _prepare_hook_install(tmp_path, monkeypatch)
-    original_unlink = Path.unlink
+    original_unlink = os.unlink
     failure_active = False
+    hook_identity = None
+    failed: list[str] = []
 
-    def fail_hook_unlink(path: Path, *args, **kwargs) -> None:
-        if failure_active and path == hook_file:
-            raise OSError("simulated hook unlink failure")
-        original_unlink(path, *args, **kwargs)
+    def fail_hook_unlink(path, *args, dir_fd=None, **kwargs) -> None:
+        # Cleanup deletes relative to a pinned directory (os.unlink(name, dir_fd=...),
+        # #5720) or by path: fail either spelling of the hook file, by identity.
+        if failure_active and hook_identity is not None:
+            try:
+                info = os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
+            except OSError:
+                info = None
+            if info is not None and (info.st_dev, info.st_ino) == hook_identity:
+                failed.append("pinned" if dir_fd is not None else "path")
+                raise OSError("simulated hook unlink failure")
+        if dir_fd is None:
+            original_unlink(path, *args, **kwargs)
+        else:
+            original_unlink(path, *args, dir_fd=dir_fd, **kwargs)
 
     def recreate_hook_after_preflight(*_args, **_kwargs) -> int:
         nonlocal failure_active
         hook_file.parent.mkdir(parents=True, exist_ok=True)
         hook_file.write_text('{"version": 1}\n', encoding="ascii")
+        nonlocal hook_identity
+        stat = hook_file.stat()
+        hook_identity = (stat.st_dev, stat.st_ino)
         failure_active = True
         return 0
 
-    monkeypatch.setattr(Path, "unlink", fail_hook_unlink)
+    monkeypatch.setattr(os, "unlink", fail_hook_unlink)
+    monkeypatch.setattr(os, "supports_dir_fd", {*os.supports_dir_fd, fail_hook_unlink})
     _inject_after_target_preflight(monkeypatch, recreate_hook_after_preflight)
     monkeypatch.chdir(tmp_path)
 
     result = CliRunner().invoke(uninstall, [package])
 
+    assert failed, "the injected unlink failure never fired"
     _assert_incomplete_cleanup(result, hook_file)
 
 
@@ -243,3 +262,30 @@ def test_cleanup_snapshot_prefers_canonical_ledger_hash() -> None:
 
     assert snapshot.paths == frozenset({hook_path})
     assert snapshot.hashes == {hook_path: "sha256:canonical"}
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="a read-only directory does not stop root or a Windows unlink",
+)
+def test_uninstall_reports_a_hook_its_directory_will_not_let_it_remove(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A real unlink failure (the hook's directory is read-only) fails the uninstall."""
+    package, hook_file = _prepare_hook_install(tmp_path, monkeypatch)
+
+    def lock_hook_directory_after_preflight(*_args, **_kwargs) -> int:
+        hook_file.parent.mkdir(parents=True, exist_ok=True)
+        hook_file.write_text('{"version": 1}\n', encoding="ascii")
+        hook_file.parent.chmod(0o555)
+        return 0
+
+    _inject_after_target_preflight(monkeypatch, lock_hook_directory_after_preflight)
+    monkeypatch.chdir(tmp_path)
+    try:
+        result = CliRunner().invoke(uninstall, [package])
+    finally:
+        hook_file.parent.chmod(0o755)
+
+    _assert_incomplete_cleanup(result, hook_file)
