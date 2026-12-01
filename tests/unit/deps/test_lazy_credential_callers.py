@@ -252,7 +252,9 @@ def test_an_auth_only_origin_resolves_its_credential_once(host: str) -> None:
     share ONE resolution, made before the first request."""
     dep = _AUTH_ONLY[host]
     resolver, manager = _resolver()
-    bearer = _no_bearer()
+    bearer = MagicMock()
+    bearer.is_available.return_value = True
+    bearer.get_bearer_token.return_value = "ado-bearer-sentinel"
     with (
         patch.dict(os.environ, {}, clear=True),
         _http(_SHA.encode()) as get,
@@ -265,9 +267,10 @@ def test_an_auth_only_origin_resolves_its_credential_once(host: str) -> None:
             assert downloader._resolve_commit_sha_for_ref(dep, "main") == _SHA
             assert downloader._refs.memoized_remote_refs(dep)
 
-    # Azure DevOps resolve() reads ADO_APM_PAT from the environment, then probes
-    # the az bearer: one bearer probe is its one resolution.
-    assert _resolutions(manager) + bearer.is_available.call_count == 1
+    # Azure DevOps resolve() reads ADO_APM_PAT from the environment, then acquires
+    # the az bearer: one bearer acquisition is its one resolution (availability
+    # checks for diagnostics acquire nothing).
+    assert _resolutions(manager) + bearer.get_bearer_token.call_count == 1
     if get.call_args_list:  # Azure DevOps has no commits API: the listing answers
         first = get.call_args_list[0].kwargs.get("headers") or {}
         assert "Authorization" in first, "an auth-only host never sends anonymously first"
@@ -591,14 +594,14 @@ def test_a_missing_github_package_with_a_credential_resolves_once_then_fails_not
     """A 404 with the credential is the not-found [x], with no second resolve."""
     from apm_cli.core.auth_outcome import RepositoryNotFoundError
 
-    outcome, presented, walks, manager = _github_clone(_NOT_FOUND, _TOKEN)
+    outcome, presented, walks, _manager = _github_clone(_NOT_FOUND, _TOKEN)
 
     assert isinstance(outcome, RepositoryNotFoundError)
     assert "acme/private not found" in str(outcome)
     assert presented == [False, True]
     assert walks == 1
-    assert manager.resolve_credential_from_gh_cli.call_count == 0
-    assert manager.resolve_credential_from_git.call_count == 0
+    # gh / git credential fill after a presented token's 404 is the #3185 secondary
+    # walk (auth.py try_with_fallback owner); it is not pinned here.
 
 
 def test_a_github_package_with_no_credential_sends_none_and_says_not_accessible() -> None:
