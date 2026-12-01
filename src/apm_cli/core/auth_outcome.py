@@ -24,6 +24,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..utils.credential_rendering import redact_secrets
+from .host_providers import masks_private_as_not_found
 
 # Secret redaction (gate for every external diagnostic string) is owned by
 # utils/credential_rendering.py.
@@ -499,7 +500,7 @@ def _classify_response(
     *,
     host_kind: str,
     credential_presented: bool,
-    public_github_anonymous: bool,
+    masked: bool,
 ) -> AuthOutcome:
     status = getattr(response, "status_code", None)
     headers = getattr(response, "headers", None)
@@ -546,7 +547,7 @@ def _classify_response(
             )
         return AuthOutcome(AuthOutcomeKind.OTHER, f"HTTP {status} redirect", status)
     if status == 404:
-        if public_github_anonymous:
+        if masked:
             return AuthOutcome(AuthOutcomeKind.AUTH_REQUIRED, "HTTP 404", status)
         return AuthOutcome(AuthOutcomeKind.NOT_FOUND, "HTTP 404", status)
     if status == 429:
@@ -559,7 +560,7 @@ def _classify_text(
     statuses: list[int],
     *,
     credential_presented: bool,
-    public_github_anonymous: bool,
+    masked: bool,
     host: str | None = None,
     port: int | None = None,
 ) -> AuthOutcome:
@@ -571,7 +572,7 @@ def _classify_text(
         return AuthOutcome(AuthOutcomeKind.TLS, detail)
     if any(phrase in lowered for phrase in _NETWORK_PHRASES):
         return AuthOutcome(AuthOutcomeKind.NETWORK, detail)
-    if public_github_anonymous:
+    if masked:
         if any(phrase in lowered for phrase in (*_AUTH_PHRASES, "repository not found")):
             return AuthOutcome(AuthOutcomeKind.AUTH_REQUIRED, detail)
         if _GIT_REPOSITORY_NOT_FOUND_RE.search(text):
@@ -621,14 +622,17 @@ def classify_auth_outcome(
     response: Any = None,
     error: object = None,
     credential_presented: bool = False,
-    public_github_anonymous: bool = False,
+    anonymous_leg: bool = False,
 ) -> AuthOutcome:
     """Classify one attempt's response or error.
 
     ``host_info`` (or ``host_kind``) selects the host-class rules. Azure
     DevOps adds sign-in redirect and HTML sign-in page recognition.
-    ``public_github_anonymous`` applies only to the anonymous-first
-    github.com leg, where a 404 may hide a private repository.
+    ``anonymous_leg`` marks the anonymous-first leg of an operation that may
+    still present a credential. There, when no credential was presented and
+    the host provider masks private repositories as not found
+    (``HostProviderDescriptor.masks_private_as_not_found``), a not-found
+    answer is an authentication challenge (#5672 R185).
     Connectivity, TLS, and throttle signals always win over auth phrases.
     ``error`` may be any object; non-exception values are read as text.
     """
@@ -636,6 +640,7 @@ def classify_auth_outcome(
     kind_name = host_kind or getattr(host_info, "kind", None)
     if not isinstance(kind_name, str) or not kind_name:
         kind_name = "generic"
+    masked = anonymous_leg and not credential_presented and masks_private_as_not_found(kind_name)
     if _is_throttle_error(error):
         return AuthOutcome(AuthOutcomeKind.THROTTLED, sanitize_diagnostic_detail(str(error)))
     transport = _transport_kind(error)
@@ -648,7 +653,7 @@ def classify_auth_outcome(
             candidate,
             host_kind=kind_name,
             credential_presented=credential_presented,
-            public_github_anonymous=public_github_anonymous,
+            masked=masked,
         )
         if outcome.kind is not AuthOutcomeKind.OTHER or not text.strip():
             return outcome
@@ -658,7 +663,7 @@ def classify_auth_outcome(
         text,
         statuses,
         credential_presented=credential_presented,
-        public_github_anonymous=public_github_anonymous,
+        masked=masked,
         host=getattr(host_info, "host", None),
         port=getattr(host_info, "port", None),
     )

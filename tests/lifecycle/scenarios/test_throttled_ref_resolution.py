@@ -1185,3 +1185,265 @@ def test_a_text_throttle_while_verifying_a_commit_fails_naming_the_remedy(
     assert "is reachable (HTTP 403 rate limit)" in out, out
     assert out.count("APM_GITHUB_AUTH_FIRST") == 1, out
     assert _authorized(world) == []
+
+
+# -- #5672 / R162: credential resolution only after the origin denies (D1) ------
+_HELPER_PASSWORD = "ghp_" + "LazyHelper5672Sentinel".ljust(36, "0")
+
+
+def _sentinels(world):
+    """No token in the env; a logging credential helper for github.com; a logging gh.
+
+    Every credential source APM can consult without an env token is a sentinel,
+    so each resolution is counted where it happens.
+    """
+    from pathlib import Path
+
+    from tests.utils.local_ado_org_fixture import install_logging_credential_helper
+
+    for name in ("GITHUB_APM_PAT", "GITHUB_TOKEN", "GH_TOKEN", "APM_GITHUB_AUTH_FIRST"):
+        world.env.pop(name, None)
+    helper = install_logging_credential_helper(
+        Path(world.env["GIT_CONFIG_GLOBAL"]),
+        world.root / "sentinel-helper",
+        username="x-access-token",
+        password=_HELPER_PASSWORD,
+        hosts=(GITHUB_HOST, API_HOST),
+    )
+    shims = world.root / "sentinel-bin"
+    shims.mkdir()
+    gh_log = shims / "gh.log"
+    gh = shims / "gh"
+    gh.write_text(f'#!/bin/sh\necho "$*" >> "{gh_log}"\nexit 1\n', encoding="ascii")
+    gh.chmod(0o755)
+    world.env["PATH"] = f"{shims}:{world.env['PATH']}"
+    manifest = {"name": "lazy-consumer", "version": "1.0.0", "dependencies": {"apm": [DEP]}}
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    return helper, gh_log
+
+
+def _gh_calls(gh_log) -> list[str]:
+    return gh_log.read_text(encoding="ascii").splitlines() if gh_log.exists() else []
+
+
+@pytest.mark.parametrize("listing", ["ok", "failed"])
+@pytest.mark.parametrize("throttle", THROTTLES.values(), ids=THROTTLES.keys())
+def test_a_throttle_resolves_no_credential_from_any_source(
+    lifecycle_world, throttle, listing
+) -> None:
+    """R162 (a): a rate limit never consults gh or the credential helper (D1(a))."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    helper, gh_log = _sentinels(world)
+    _throttle(world, *throttle)
+    if listing == "failed":
+        _break_ls_remote(world)
+
+    result = _install(world)
+
+    assert helper.gets() == ()
+    assert _gh_calls(gh_log) == []
+    assert world.services.proxy.hosts_receiving(_HELPER_PASSWORD) == set()
+    if listing == "ok":
+        assert result.returncode == 0, _out(result)
+        assert (_row(world) or {}).get("resolved_commit") == repo.head
+    else:
+        assert result.returncode == 1, _out(result)
+        assert _null_rows(world) == []
+
+
+@pytest.mark.parametrize("form", ["file", "package", "dict"])
+def test_an_anonymous_success_resolves_no_credential(lifecycle_world, form) -> None:
+    """R152: on github.com an anonymous success reads no credential source in any caller
+    (validation, listing, clone, file download, listing memo), for each dependency form."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    _second_package(world)
+    helper, gh_log = _sentinels(world)
+    dep = {
+        "file": DEP,
+        "package": SECOND,
+        "dict": {"git": f"https://{GITHUB_HOST}/{SLUG}.git", "path": FILE},
+    }[form]
+    manifest = {"name": "lazy-consumer", "version": "1.0.0", "dependencies": {"apm": [dep]}}
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    assert helper.gets() == ()
+    assert _gh_calls(gh_log) == []
+    assert world.services.proxy.hosts_receiving(_HELPER_PASSWORD) == set()
+    if form != "package":
+        assert (_row(world) or {}).get("resolved_commit") == repo.head
+
+
+def test_auth_first_reads_one_credential_for_the_dependency(lifecycle_world) -> None:
+    """R152 exclusion: APM_GITHUB_AUTH_FIRST=1 keeps auth-first, and every caller
+    (validation, commits API, listing, file download) shares one resolution."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    helper, _gh_log = _sentinels(world)
+    world.env["APM_GITHUB_AUTH_FIRST"] = "1"
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    assert (_row(world) or {}).get("resolved_commit") == repo.head
+    assert len(helper.gets()) == 1, helper.events()
+    assert world.services.proxy.hosts_receiving(_HELPER_PASSWORD) <= {API_HOST, GITHUB_HOST}
+
+
+@pytest.mark.parametrize("denial", [401, 404], ids=["challenge-401", "private-404"])
+def test_a_denial_resolves_exactly_one_credential_for_the_origin(lifecycle_world, denial) -> None:
+    """R162 (b)/(c): a 401, or the 404 that hides a private repository, resolves once."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    helper, _gh_log = _sentinels(world)
+    world.services.script(
+        API_HOST,
+        f"/repos/{SLUG}/commits",
+        denial,
+        {"WWW-Authenticate": 'Basic realm="GitHub"'} if denial == 401 else {},
+        when=lambda request: _HELPER_PASSWORD not in "".join(request.header_values()),
+    )
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    assert (_row(world) or {}).get("resolved_commit") == repo.head
+    assert len(helper.gets()) == 1, helper.events()
+    assert world.services.proxy.hosts_receiving(_HELPER_PASSWORD) <= {API_HOST, GITHUB_HOST}
+    assert API_HOST in world.services.proxy.hosts_receiving(_HELPER_PASSWORD)
+
+
+# -- #5672 / R166 (C): GHES is auth-first: one credential read, before its first request --
+_GHES = HOST_ALIASES["ghes"][0]
+_MARKER = "/__credential_helper_marker"
+_GH_MARKER = "/__gh_marker"
+_MARKER_HELPER = """\
+import json, ssl, sys, urllib.request
+
+action = sys.argv[1] if len(sys.argv) > 1 else ""
+stdin = "" if MARKER == "/__gh_marker" else sys.stdin.read()  # gh is not fed stdin
+fields = dict(line.split("=", 1) for line in stdin.splitlines() if "=" in line)
+with open(LOG, "a", encoding="utf-8") as handle:
+    handle.write(json.dumps({"action": action, "host": fields.get("host", "")}) + "\\n")
+if action == "get" or MARKER == "/__gh_marker":
+    # One marker through the world proxy: its ordered log sequences this call.
+    try:
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({"https": PROXY}),
+            urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=CA)),
+        )
+        opener.open("https://" + MARK_HOST + MARKER, timeout=10).close()
+    except Exception:
+        pass
+    if PASSWORD and fields.get("host", "").lower() == MARK_HOST:
+        print("username=x-access-token")
+        print("password=" + PASSWORD)
+    if not PASSWORD:
+        sys.exit(1)
+"""
+
+
+def _marker_script(world, root, marker: str, *, answers: bool) -> Path:
+    """A launcher that logs its call and sends *marker* through the world proxy."""
+    import stat
+    import sys
+
+    root.mkdir()
+    script = root / "marker.py"
+    script.write_text(
+        f"LOG = {str(root / 'calls.jsonl')!r}\n"
+        f"PROXY = {world.services.proxy_url!r}\n"
+        f"CA = {world.env['REQUESTS_CA_BUNDLE']!r}\n"
+        f"MARK_HOST = {_GHES!r}\nMARKER = {marker!r}\n"
+        f"PASSWORD = {(_HELPER_PASSWORD if answers else '')!r}\n" + _MARKER_HELPER,
+        encoding="ascii",
+    )
+    launcher = root / "launch"
+    launcher.write_text(f'#!/bin/sh\nexec {sys.executable} {script} "$@"\n', encoding="ascii")
+    launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR)
+    return launcher
+
+
+def _marker_helper(world) -> None:
+    """A credential helper and a ``gh`` that each send a marker through the world proxy,
+    so the proxy's ordered log sequences every credential source APM can consult."""
+    import shutil
+
+    helper = _marker_script(world, world.root / "marker-helper", _MARKER, answers=True)
+    with Path(world.env["GIT_CONFIG_GLOBAL"]).open("a", encoding="utf-8") as config:
+        config.write(f"[credential]\n\thelper = {helper}\n")
+    gh = _marker_script(world, world.root / "marker-gh", _GH_MARKER, answers=False)
+    shims = world.root / "marker-bin"
+    shims.mkdir()
+    shutil.copy(gh, shims / "gh")
+    world.env["PATH"] = f"{shims}:{world.env['PATH']}"
+
+
+def test_ghes_auth_first_reads_its_credential_once_before_its_first_request(
+    lifecycle_world,
+) -> None:
+    """R166 fallback: GHES is auth-first by code. A shorthand dependency carries
+    ``default_host()`` (models/dependency/reference.py ~L1583), so install validation
+    takes the credentialed ``git ls-remote`` probe (install/validation.py
+    ``_validate_ado_git_package``) and the clone plan presents its token
+    (deps/clone_engine.py ~L252). The helper is read exactly once, before the first
+    GHES request, and its credential reaches GHES only."""
+    world = lifecycle_world
+    _second_package(world)
+    for name in ("GITHUB_APM_PAT", "GITHUB_TOKEN", "GH_TOKEN", "APM_GITHUB_AUTH_FIRST"):
+        world.env.pop(name, None)
+    world.env["GITHUB_HOST"] = _GHES
+    _marker_helper(world)
+    manifest = {"name": "ghes-consumer", "version": "1.0.0", "dependencies": {"apm": [SECOND]}}
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    requests = [
+        r for r in world.services.proxy.observations if r.host == _GHES and r.method != "CONNECT"
+    ]
+    first = next(i for i, r in enumerate(requests) if not r.path.startswith((_MARKER, _GH_MARKER)))
+    helper_marks = [i for i, r in enumerate(requests) if r.path.startswith(_MARKER)]
+    gets = [call for call in _marker_calls(world, "marker-helper") if call["action"] == "get"]
+    assert len(gets) == 1, gets
+    assert helper_marks and helper_marks[0] < first, [(r.method, r.path) for r in requests]
+    assert world.services.proxy.hosts_receiving(_HELPER_PASSWORD) == {_GHES}
+
+
+def _marker_calls(world, name: str) -> list[dict]:
+    import json
+
+    log = world.root / name / "calls.jsonl"
+    lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    return [json.loads(line) for line in lines if line]
+
+
+def test_a_private_ghes_repository_resolves_exactly_one_credential(lifecycle_world) -> None:
+    """AUD (c): GHES git answers anonymous requests 404 (a private repository): one
+    resolution, and its credential reaches GHES only."""
+    world = lifecycle_world
+    _second_package(world)
+    for name in ("GITHUB_APM_PAT", "GITHUB_TOKEN", "GH_TOKEN", "APM_GITHUB_AUTH_FIRST"):
+        world.env.pop(name, None)
+    world.env["GITHUB_HOST"] = _GHES
+    _marker_helper(world)
+    manifest = {"name": "ghes-consumer", "version": "1.0.0", "dependencies": {"apm": [SECOND]}}
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    world.services.script(
+        _GHES,
+        f"/{SECOND}",
+        404,
+        when=lambda request: _HELPER_PASSWORD not in "".join(request.header_values()),
+    )
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    gets = [call for call in _marker_calls(world, "marker-helper") if call["action"] == "get"]
+    assert len(gets) == 1, gets
+    assert world.services.proxy.hosts_receiving(_HELPER_PASSWORD) == {_GHES}

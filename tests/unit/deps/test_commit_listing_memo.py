@@ -195,14 +195,16 @@ def test_admission_of_a_cloned_commit_reuses_the_runs_listing(package_first: boo
         ref_name="main",
     )
 
+    resolver = _resolver()  # one AuthResolver per command, as install builds it
+
     def admit() -> None:
-        downloader = GitHubPackageDownloader(auth_resolver=_resolver())
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
         downloader._tiered_resolver = MagicMock()
         downloader._tiered_resolver.remotely_resolved.return_value = False
         admit_pinned_commit(downloader, package, None, resolved=resolved)
 
     def resolve_file() -> None:
-        downloader = GitHubPackageDownloader(auth_resolver=_resolver())
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
         assert downloader._resolve_commit_sha_for_ref(_file("gitlab.com"), "main") == _SHA
 
     order = (admit, resolve_file) if package_first else (resolve_file, admit)
@@ -522,3 +524,40 @@ def test_an_azure_devops_chain_lists_once_from_one_starting_credential() -> None
             assert _commits(refs.memoized_remote_refs(dep)) == {_SHA}
 
     assert calls.count(True) == 1, calls
+
+
+# -- #5672 (R152): keying the memo never resolves a credential ------------------
+
+
+def test_the_memo_key_never_resolves_a_credential() -> None:
+    """A GHES baseline lookup is keyed without resolving; once the auth cache
+    holds the dependency's credential, it names the entry without a new lookup."""
+    manager = MagicMock(spec=GitHubTokenManager)
+    manager.setup_environment.return_value = {}
+    manager.get_token_for_purpose.return_value = _TOKEN_A
+    manager.resolve_credential_from_gh_cli.return_value = None
+    manager.resolve_credential_from_git.return_value = None
+    dep = DependencyReference(repo_url="acme/private", host="ghes.example.com")
+
+    def resolutions() -> int:
+        return (
+            sum(
+                1
+                for c in manager.get_token_for_purpose.call_args_list
+                if len(c.args) < 2  # the downloader's env snapshot passes env
+            )
+            + manager.resolve_credential_from_gh_cli.call_count
+            + manager.resolve_credential_from_git.call_count
+        )
+
+    with patch.dict(os.environ, {"GITHUB_HOST": "ghes.example.com"}, clear=True):
+        resolver = AuthResolver(token_manager=manager)
+        refs = GitHubPackageDownloader(auth_resolver=resolver)._refs
+        identity, chained = refs._credential_identity(dep, None)
+        assert (identity, chained) == ("pending", True)
+        assert resolutions() == 0
+        resolver.resolve_for_dep(dep)  # the listing's own plan resolves it
+        resolved = resolutions()
+        identity, _chained = refs._credential_identity(dep, None)
+        assert identity.startswith("token:") and _TOKEN_A not in identity
+        assert resolutions() == resolved

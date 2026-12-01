@@ -355,8 +355,11 @@ class TestResolve:
         assert ctx.token == "cred-token"
         assert ctx.source == "git-credential-fill"
         assert credential_children.gh_hosts == ["github.com"]
-        # Host-level request: no path line, so helpers answer for the host.
-        assert credential_children.fills == [{"protocol": "https", "host": "github.com"}]
+        # Repository-scoped (#5672, AUTH #5679 (1)): a useHttpPath helper answers
+        # the repository's account whatever the call order.
+        assert credential_children.fills == [
+            {"protocol": "https", "host": "github.com", "path": "Devolutions/RDM"}
+        ]
 
     def test_global_var_resolves_for_non_default_host(self):
         """GITHUB_APM_PAT resolves for *.ghe.com (any host, not just default)."""

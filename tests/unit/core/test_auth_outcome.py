@@ -226,7 +226,7 @@ def test_html_page_is_ok_outside_azure_devops() -> None:
 
 def test_public_github_anonymous_404_may_hide_a_private_repository() -> None:
     assert classify_auth_outcome(
-        host_kind="github", response=_response(404), public_github_anonymous=True
+        host_kind="github", response=_response(404), anonymous_leg=True
     ).is_auth_failure
     assert not classify_auth_outcome(host_kind="github", response=_response(404)).is_auth_failure
 
@@ -253,8 +253,42 @@ def test_repository_not_found_is_neither_network_nor_auth(error: str, not_found:
 def test_public_github_anonymous_git_404_may_hide_a_private_repository() -> None:
     """The anonymous leg escalates on Git's 404 wording as it does on GitHub's."""
     assert classify_auth_outcome(
-        host_kind="github", error=_GIT_404, public_github_anonymous=True
+        host_kind="github", error=_GIT_404, anonymous_leg=True
     ).is_auth_failure
+
+
+_GITLAB_404 = (
+    "remote: The project you were looking for could not be found or you don't have "
+    "permission to view it.\nfatal: repository 'https://gitlab.com/g/p.git/' not found"
+)
+
+
+@pytest.mark.parametrize(
+    ("host_kind", "anonymous_leg", "credential_presented", "challenge"),
+    [
+        ("gitlab", True, False, True),
+        ("generic", True, False, True),
+        ("ghes", True, False, True),
+        ("ado", True, False, False),
+        ("gitlab", False, False, False),
+        ("gitlab", True, True, False),
+    ],
+)
+def test_only_a_masking_host_anonymous_leg_reads_404_as_a_challenge(
+    host_kind: str, anonymous_leg: bool, credential_presented: bool, challenge: bool
+) -> None:
+    """#5672 R185: the provider decides; ADO and non-anonymous legs keep NOT_FOUND."""
+    for error in (_GITLAB_404, None):
+        outcome = classify_auth_outcome(
+            host_kind=host_kind,
+            error=error,
+            response=None if error else _response(404),
+            anonymous_leg=anonymous_leg,
+            credential_presented=credential_presented,
+        )
+        assert outcome.is_auth_failure is challenge
+        if not challenge:
+            assert outcome.kind is AuthOutcomeKind.NOT_FOUND
 
 
 def test_authorization_headers_use_last_active_extraheader() -> None:
@@ -406,7 +440,7 @@ def test_github_403_is_a_throttle_only_on_documented_signals(
     response = SimpleNamespace(status_code=403, headers=headers, text=body)
     outcome = classify_auth_outcome(
         host_kind="github",
-        public_github_anonymous=True,
+        anonymous_leg=True,
         error=_ThrottleProbeError(response),
     )
     assert outcome.kind is AuthOutcomeKind[expected]
@@ -428,7 +462,7 @@ def test_a_repository_named_for_a_throttle_is_not_a_throttle(stderr: str) -> Non
     from apm_cli.core.auth_outcome import AuthOutcomeKind, classify_auth_outcome
 
     error = subprocess.CalledProcessError(128, ["git", "clone"], output="", stderr=stderr)
-    outcome = classify_auth_outcome(host_kind="github", public_github_anonymous=True, error=error)
+    outcome = classify_auth_outcome(host_kind="github", anonymous_leg=True, error=error)
 
     assert outcome.kind is AuthOutcomeKind.AUTH_REQUIRED
 
@@ -461,7 +495,7 @@ def test_a_later_challenge_is_not_read_as_the_throttle_it_followed() -> None:
     error = _raised_while_handling_a_throttle(challenge)
 
     assert error.__context__ is not None and error.__cause__ is None
-    outcome = classify_auth_outcome(host_kind="github", public_github_anonymous=True, error=error)
+    outcome = classify_auth_outcome(host_kind="github", anonymous_leg=True, error=error)
     assert outcome.kind is AuthOutcomeKind.AUTH_REQUIRED
 
 
@@ -471,7 +505,7 @@ def test_a_failure_without_its_own_challenge_keeps_the_throttle_it_followed() ->
 
     error = _raised_while_handling_a_throttle(RuntimeError("download failed"))
 
-    outcome = classify_auth_outcome(host_kind="github", public_github_anonymous=True, error=error)
+    outcome = classify_auth_outcome(host_kind="github", anonymous_leg=True, error=error)
     assert outcome.kind is AuthOutcomeKind.THROTTLED
 
 
@@ -487,7 +521,7 @@ def test_a_rest_refusal_raised_while_handling_a_throttle_is_its_own_answer() -> 
     )
     error = _raised_while_handling_a_throttle(requests.HTTPError(response=response))
 
-    outcome = classify_auth_outcome(host_kind="github", public_github_anonymous=True, error=error)
+    outcome = classify_auth_outcome(host_kind="github", anonymous_leg=True, error=error)
     assert outcome.kind is AuthOutcomeKind.AUTH_REQUIRED
 
 
@@ -506,7 +540,7 @@ def test_a_throttle_git_printed_is_still_a_throttle() -> None:
         "The requested URL returned error: 403\n",
     )
 
-    outcome = classify_auth_outcome(host_kind="github", public_github_anonymous=True, error=error)
+    outcome = classify_auth_outcome(host_kind="github", anonymous_leg=True, error=error)
     assert outcome.kind is AuthOutcomeKind.THROTTLED
 
 
@@ -525,7 +559,7 @@ def test_a_prompt_git_could_not_answer_is_an_auth_challenge(public: bool) -> Non
         "terminal prompts disabled\n",
     )
 
-    outcome = classify_auth_outcome(host_kind="github", public_github_anonymous=public, error=error)
+    outcome = classify_auth_outcome(host_kind="github", anonymous_leg=public, error=error)
     assert outcome.kind is AuthOutcomeKind.AUTH_REQUIRED
 
 
@@ -544,7 +578,7 @@ def test_a_rate_limit_header_is_a_throttle_even_when_the_body_cannot_be_read() -
 
     outcome = classify_auth_outcome(
         host_kind="github",
-        public_github_anonymous=True,
+        anonymous_leg=True,
         error=_ThrottleProbeError(_Unreadable()),
     )
     assert outcome.kind is AuthOutcomeKind.THROTTLED

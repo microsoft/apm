@@ -220,6 +220,10 @@ _LISTING_MEMO = "commit-resolution-listings"
 # The identity of every listing APM sends no credential with (anonymous
 # REST fallback, git with credential helpers only, SSH keys): one entry.
 _NO_CREDENTIAL = "none"
+# A baseline listing whose credential is not known yet: resolving it only to
+# key the memo would defeat lazy resolution (#5672), so the entry is keyed by
+# the credential that produces it.
+_PENDING = "pending"
 # Shape tag of a memoized listing: branches, tags and the HEAD symref (#5560).
 _HEAD_LISTING = "symref"
 
@@ -351,6 +355,50 @@ def _diagnostic_reason(exc: BaseException) -> str:
     if isinstance(exc, GitCredentialOriginError):
         return text  # both hosts and the remedy, never cut
     return text if len(text) <= 300 else f"{text[:297]}..."
+
+
+def _git_answer_is_challenge(exc: BaseException, host_kind: str) -> bool:
+    """Whether git's own answer to the listing was an auth challenge.
+
+    The listing wraps git's failure (with auth advice) in a RuntimeError, and
+    git's error may have been raised while an earlier commits-API refusal was
+    handled; classify git's answer alone, never the advice or that refusal.
+    """
+    import copy
+
+    answer = exc.__cause__ or exc
+    try:
+        answer = copy.copy(answer)
+        answer.__cause__ = answer.__context__ = None
+    except Exception:
+        return False
+    return classify_auth_outcome(host_kind=host_kind, error=answer).is_auth_failure
+
+
+def _inaccessible_remedy(dep_ref: DependencyReference, exc: BaseException) -> str | None:
+    """One "not found or not accessible" reason when the listing could not see the
+    repository (AUTH D1 2(d)): anonymously a missing and a private repository look
+    the same, and a credential's 404 does not tell them apart either. The token
+    names come from the precedence owner; nothing is read or resolved."""
+    from ..core.host_providers import classify_host_provider
+    from ..core.token_manager import GitHubTokenManager
+
+    host = dep_ref.host or default_host()
+    provider = classify_host_provider(host, host_type=dep_ref.host_type)
+    if not isinstance(exc, RepositoryNotFoundError) and not _git_answer_is_challenge(
+        exc, provider.kind
+    ):
+        return None
+    names = [*GitHubTokenManager.TOKEN_PRECEDENCE.get(provider.credential_purpose, ())]
+    if provider.kind in ("github", "ghe_cloud", "ghes"):
+        names.append(f"'gh auth login --hostname {bare_host(host)}'")
+    names.append("a git credential helper")
+    sources = names[0] if len(names) == 1 else f"{', '.join(names[:-1])}, or {names[-1]}"
+    return (
+        f"{dep_ref.repo_url} was not found on {bare_host(host)}, or it is not accessible "
+        f"with the credentials tried. Check the name; for a private repository, provide "
+        f"a credential for {bare_host(host)} ({sources})."
+    )
 
 
 class GitReferenceResolver:
@@ -763,7 +811,7 @@ class GitReferenceResolver:
             and not classify_auth_outcome(
                 host_kind="github",
                 error=e,
-                public_github_anonymous=True,
+                anonymous_leg=True,
             ).is_auth_failure
         ):
             error_msg += non_auth_failure_advice(e, dep_host or default_host())
@@ -936,12 +984,8 @@ class GitReferenceResolver:
                     host_type=dep_ref.host_type,
                     unauth_first=True,
                 )
-            file_ctx = host.auth_resolver.resolve(
-                target_host,
-                org,
-                port=dep_ref.port,
-                host_type=dep_ref.host_type,
-            )
+            # The dependency's shared scope: one resolution per command (#5672).
+            file_ctx = host.auth_resolver.credential_for_dep(dep_ref).context()
             auth_first_ctx.append(file_ctx)
             return _request(file_ctx.token, file_ctx.git_env)
         except GitHubThrottleError as throttle:
@@ -1068,7 +1112,10 @@ class GitReferenceResolver:
             if isinstance(exc, GitCredentialOriginError):
                 self._record_unresolved(dep_ref, reason)
             else:
-                self._record_unresolved(dep_ref, f"{remedy} (git ls-remote: {reason})")
+                inaccessible = _inaccessible_remedy(dep_ref, exc)
+                self._record_unresolved(
+                    dep_ref, inaccessible or f"{remedy} (git ls-remote: {reason})"
+                )
             return None
 
     def memoized_remote_refs(self, dep_ref: DependencyReference) -> list[RemoteRef]:
@@ -1114,9 +1161,31 @@ class GitReferenceResolver:
             return _NO_CREDENTIAL, public_first
         if public_first:
             return _NO_CREDENTIAL, True
-        token = host._resolve_dep_token(dep_ref)
-        identity = _token_identity(token) if token else _NO_CREDENTIAL
-        return identity, bool(dep_ref.is_azure_devops())
+        generic = getattr(host, "_is_generic_dependency_host", None)
+        if generic is not None and generic(dep_ref) is True:
+            # Generic hosts never get an APM token; git's own helpers answer.
+            return _NO_CREDENTIAL, False
+        # Never resolve only to key the memo (#5672): a credential the auth
+        # cache already holds names the entry; otherwise the listing's own
+        # producer does.
+        known = self._dep_token_identity_if_cached(dep_ref)
+        if known is None:
+            return _PENDING, True
+        return known, bool(dep_ref.is_azure_devops())
+
+    def _dep_token_identity_if_cached(self, dep_ref: DependencyReference) -> str | None:
+        """Identity of the credential ``resolve_for_dep`` would return, only if already cached.
+
+        Peeks the dependency's shared credential handle, so it never resolves
+        anything new.
+        """
+        try:
+            ctx = self._host.auth_resolver.credential_for_dep(dep_ref).peek()
+        except Exception:
+            return None
+        if ctx is None:
+            return None
+        return _token_identity(ctx.token) if ctx.token else _NO_CREDENTIAL
 
     def _chain_token_identity(self, dep_ref: DependencyReference) -> str | None:
         """Identity of the token the public anonymous-first chain escalates to, if already known.
@@ -1134,9 +1203,7 @@ class GitReferenceResolver:
         host = dep_ref.host or default_host()
         org = repository_owner(dep_ref.repo_url)
         try:
-            if auth.has_cached_resolution(host, org, **scope) is not True:
-                return None
-            token = getattr(auth.resolve(host, org, **scope), "token", None)
+            token = getattr(auth.cached_context(host, org, **scope), "token", None)
         except Exception:
             return None
         return _token_identity(token) if token else None
@@ -1174,26 +1241,33 @@ class GitReferenceResolver:
         # is part of the key, so a plain listing is never served from here.
         origin = (*_listing_origin(dep_ref, self._host._protocol_pref), _HEAD_LISTING)
         identity, chained = self._credential_identity(dep_ref, attempt)
+        public_chain = chained and identity == _NO_CREDENTIAL
         key = (*origin, identity)
         free_key = (*origin, _NO_CREDENTIAL)
         memo = invocation_memo(_LISTING_MEMO)
         listings = self._listings if memo is None else memo
 
         def candidates() -> list[tuple]:
+            # A pending identity is named as soon as the auth cache holds it
+            # (another lookup's listing resolved it): read, never resolve.
+            current = (
+                identity if identity != _PENDING else self._dep_token_identity_if_cached(dep_ref)
+            )
             found = []
             route = listings.get(("route", *origin))
             if route:
                 found.append((*origin, route))
-            found.append(key)
-            if chained:
-                if dep_ref.is_azure_devops():
-                    produced = listings.get(("chain", *origin, identity))
-                    if produced:
-                        found.append((*origin, produced))
-                elif attempt is None:
+            if current is not None:
+                found.append((*origin, current))
+            if chained and attempt is None:
+                if public_chain:
                     escalated = self._chain_token_identity(dep_ref)
                     if escalated:
                         found.append((*origin, escalated))
+                elif current is not None:
+                    produced = listings.get(("chain", *origin, current))
+                    if produced:
+                        found.append((*origin, produced))
             return found
 
         def cached_answer():
@@ -1241,8 +1315,13 @@ class GitReferenceResolver:
             listings.setdefault((*origin, producer), listed)
             if producer.startswith("ssh:"):
                 listings.setdefault(("route", *origin), producer)
-            if chained and dep_ref.is_azure_devops():
-                listings.setdefault(("chain", *origin, identity), producer)
+            # The listing has resolved what it needed: a pending identity is
+            # now in the auth cache and can alias its producer.
+            starting = (
+                identity if identity != _PENDING else self._dep_token_identity_if_cached(dep_ref)
+            )
+            if chained and starting is not None and starting != producer:
+                listings.setdefault(("chain", *origin, starting), producer)
             return listed
 
     # -- resolve (clone-and-introspect) --------------------------------

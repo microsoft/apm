@@ -120,7 +120,8 @@ def test_gitlab_https_resolution_retains_native_credential_lookup(
     )
 
     assert context.token == "helper-token"
-    lookup.assert_called_once_with("gitlab.com", port=8443)
+    # Repository-scoped lookup (#5672, AUTH #5679 (1)).
+    lookup.assert_called_once_with("gitlab.com", port=8443, path="group/repo")
 
 
 @pytest.mark.parametrize(

@@ -278,12 +278,8 @@ def test_an_unreadable_rewrite_config_sends_no_credential() -> None:
     assert _resolutions(manager) == 0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#5672: GHES resolves its credential before the anonymous attempt; lazy "
-    "resolution makes this 0",
-)
 def test_a_throttled_ghes_listing_resolves_no_credential() -> None:
+    """#5672: GHES resolves no credential before the anonymous attempt is denied."""
     listing = _Listing(_git_failure(403))
     resolver, manager = _resolver()
     with (

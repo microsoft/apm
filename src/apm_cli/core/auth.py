@@ -56,6 +56,13 @@ from apm_cli.core.auth_outcome import (  # noqa: F401 -- SecretRedactionFilter r
     sanitize_diagnostic_detail,
 )
 from apm_cli.core.catalog_credentials import CatalogCredential, resolve_catalog_credential
+from apm_cli.core.credential_handle import (
+    CredentialHandle,
+    detect_token_type,
+    origin_key,
+    repository_path,
+    shared_handle,
+)
 from apm_cli.core.host_providers import (
     HOST_PROVIDERS,
     bare_host,
@@ -260,6 +267,7 @@ class AuthResolver:
             read_strict_host_credentials()
         )
         self._cache: dict[AuthCacheKey, AuthContext] = {}
+        self._handles: dict[tuple, CredentialHandle] = {}
         self._lock = threading.Lock()
         # F2/F3 #852: optional logger lets the install command route the
         # verbose auth-source line through CommandLogger and the deferred
@@ -297,6 +305,7 @@ class AuthResolver:
         """Clear resolved auth contexts when a caller needs fresh env state."""
         with self._lock:
             self._cache.clear()
+            self._handles.clear()
         self._helper_cache.clear()
 
     def _helper_credential(self, host_info: HostInfo, path: str | None):
@@ -369,6 +378,47 @@ class AuthResolver:
             return compatibility_name if compatibility_token else None
         return compatibility_token or None
 
+    def _cache_key(self, host, org, port, host_type, path, remote_url) -> AuthCacheKey:
+        return AuthCacheKey(
+            host.lower() if host else host,
+            port,
+            self._cache_host_type(host, host_type),
+            org.lower() if org else "",
+            path or "",
+            git_transport_cache_key(remote_url),
+        )
+
+    def _handle(
+        self, host: str, org: str | None, repo_path: str | None = None, **scope
+    ) -> CredentialHandle:
+        """One handle per effective (origin, path, helper policy); every caller resolves the
+        same repository-scoped scope, so call order never picks the account (#2545, #5672)."""
+        remote_url, host_type, port = (scope.get(k) for k in ("remote_url", "host_type", "port"))
+        kind = self.classify_host(host, port=port, host_type=host_type).kind
+        native = (
+            remote_url is None
+            or git_transport_policy(kind, remote_url).allow_native_credential_lookup
+        )
+        path = repository_path(repo_path or scope.get("path"), remote_url) or None
+        key = origin_key(
+            host,
+            port,
+            self._cache_host_type(host, host_type),
+            org,
+            repo_path=path,
+            remote_url=remote_url,
+            native_lookup=native,
+        )
+        canonical = {k: v for k, v in scope.items() if k != "remote_url" or not native}
+        canonical["path"] = path
+        return shared_handle(
+            self._handles, self._lock, key, lambda: self.resolve(host, org, **canonical)
+        )
+
+    def cached_context(self, host: str, org: str | None, **scope) -> AuthContext | None:
+        """The shared handle's resolved context for this scope, or ``None``; never resolves."""
+        return self._handle(host, org, **scope).peek()
+
     def has_cached_resolution(
         self,
         host: str,
@@ -379,17 +429,12 @@ class AuthResolver:
         path: str | None = None,
         remote_url: str | None = None,
     ) -> bool:
-        """Return whether credential resolution already ran for this scope."""
-        key = AuthCacheKey(
-            host.lower() if host else host,
-            port,
-            self._cache_host_type(host, host_type),
-            org.lower() if org else "",
-            path or "",
-            git_transport_cache_key(remote_url),
-        )
+        """Return whether credential resolution already ran for this scope (or its handle)."""
+        scope = {"port": port, "host_type": host_type, "path": path, "remote_url": remote_url}
+        key = self._cache_key(host, org, port, host_type, path, remote_url)
         with self._lock:
-            return key in self._cache
+            hit = key in self._cache
+        return hit or self.cached_context(host, org, **scope) is not None
 
     # -- host classification ------------------------------------------------
 
@@ -419,38 +464,7 @@ class AuthResolver:
             credential_purpose=provider.credential_purpose,
         )
 
-    # -- token type detection -----------------------------------------------
-
-    @staticmethod
-    def detect_token_type(token: str) -> str:
-        """Classify a token string by its prefix.
-
-        Note: EMU (Enterprise Managed Users) tokens use standard PAT
-        prefixes (``ghp_`` or ``github_pat_``).  There is no prefix that
-        identifies a token as EMU-scoped -- that's a property of the
-        account, not the token format.
-
-        Prefix reference (docs.github.com):
-        - ``github_pat_`` -> fine-grained PAT
-        - ``ghp_``        -> classic PAT
-        - ``ghu_``        -> OAuth user-to-server (e.g. ``gh auth login``)
-        - ``gho_``        -> OAuth app token
-        - ``ghs_``        -> GitHub App installation (server-to-server)
-        - ``ghr_``        -> GitHub App refresh token
-        """
-        if token.startswith("github_pat_"):
-            return "fine-grained"
-        if token.startswith("ghp_"):
-            return "classic"
-        if token.startswith("ghu_"):
-            return "oauth"
-        if token.startswith("gho_"):
-            return "oauth"
-        if token.startswith("ghs_"):
-            return "github-app"
-        if token.startswith("ghr_"):
-            return "github-app"
-        return "unknown"
+    detect_token_type = staticmethod(detect_token_type)
 
     @staticmethod
     def gitlab_rest_headers(
@@ -539,14 +553,7 @@ class AuthResolver:
         ``AuthContext``. Also flows into ``git credential fill`` so git's
         helpers can return port-specific credentials.
         """
-        key = AuthCacheKey(
-            host.lower() if host else host,
-            port,
-            self._cache_host_type(host, host_type),
-            org.lower() if org else "",
-            path or "",
-            git_transport_cache_key(remote_url),
-        )
+        key = self._cache_key(host, org, port, host_type, path, remote_url)
         with self._lock:
             cached = self._cache.get(key)
             if cached is not None:
@@ -603,38 +610,27 @@ class AuthResolver:
         host_type: str | None = None,
     ) -> AuthContext:
         """Resolve one context after applying its canonical remote policy."""
-        return self.resolve(
-            host,
-            org,
-            port=port,
-            host_type=host_type,
-            remote_url=remote_url,
-        )
+        return self._handle(
+            host, org, port=port, host_type=host_type, remote_url=remote_url
+        ).context()
 
     def resolve_for_dep(self, dep_ref: DependencyReference) -> AuthContext:
-        """Resolve auth from a ``DependencyReference``.
+        """Resolve auth from a ``DependencyReference`` (resolves its shared handle)."""
+        return self.credential_for_dep(dep_ref).context()
 
-        Threads ``dep_ref.port`` through so the resolver (and any downstream
-        git credential helper) can discriminate same-host multi-port setups.
+    def credential_for_dep(self, dep_ref: DependencyReference) -> CredentialHandle:
+        """The dependency's shared handle (port-aware); nothing resolves until ``context()``.
+
+        #2545: an opted-out github.com dependency keeps the path-scoped lookup
+        the anonymous-first retry uses.
         """
         host = dep_ref.host or default_host()
         org = dependency_repository_owner(dep_ref)
-        # Issue #2545: an opted-out github.com dependency resolves credentials
-        # directly instead of after an anonymous probe; keep the same
-        # path-scoped lookup the anonymous-first retry uses.
-        path = (
-            dep_ref.repo_url
-            if self.classify_host(host, port=dep_ref.port, host_type=dep_ref.host_type).kind
-            == "github"
-            and self._github_auth_first_enabled()
-            else None
-        )
-        return self.resolve(
-            host,
-            org,
-            port=dep_ref.port,
-            host_type=dep_ref.host_type,
-            path=path,
+        kind = self.classify_host(host, port=dep_ref.port, host_type=dep_ref.host_type).kind
+        auth_first = kind == "github" and self._github_auth_first_enabled()
+        path = dep_ref.repo_url if auth_first else None
+        return self._handle(
+            host, org, dep_ref.repo_url, port=dep_ref.port, host_type=dep_ref.host_type, path=path
         )
 
     def uses_public_github_anonymous_first(
@@ -644,21 +640,13 @@ class AuthResolver:
         port: int | None = None,
         host_type: str | None = None,
     ) -> bool:
-        """Return whether HTTPS repository access must start anonymously.
+        """Return whether HTTPS repository access must start anonymously (exact host).
 
-        This exact-host decision is owned here so validation, ref resolution,
-        cache fetches, and clone execution cannot drift into separate host
-        checks. GitHub Enterprise, ADO, GitLab, and generic hosts retain their
-        existing authentication order.
-
-        Issue #2545: exact-host github.com normally answers ``True``, but the
-        ``--auth-first`` CLI flag / ``APM_GITHUB_AUTH_FIRST`` env var /
-        ``github_auth_first`` config (``get_apm_github_auth_first()``, in
-        that resolution order) opt out to ``False`` for users behind a
-        TLS-inspecting proxy whose intercepting CA chain has no revocation
-        info, where the isolated anonymous attempt cannot complete a TLS
-        handshake even though a plain ``git clone`` (which inherits the real
-        git/TLS config) succeeds.
+        Owned here so validation, ref resolution, cache fetches and clones never
+        drift; non-github.com hosts keep their order. #2545: ``--auth-first`` /
+        ``APM_GITHUB_AUTH_FIRST`` / ``github_auth_first`` config (that order) opt
+        github.com out, e.g. behind a TLS-inspecting proxy the isolated anonymous
+        attempt cannot handshake through.
         """
         if (
             self.classify_host(
@@ -720,7 +708,7 @@ class AuthResolver:
         return classify_auth_outcome(
             host_kind="github",
             error=exc,
-            public_github_anonymous=True,
+            anonymous_leg=True,
         ).is_auth_failure
 
     # -- fallback strategy --------------------------------------------------
@@ -799,7 +787,7 @@ class AuthResolver:
             host_type=host_type,
         )
         if host_info.kind == "ado":
-            ado_ctx = self.resolve(host, org, port=port, host_type=host_type)
+            ado_ctx = self._handle(host, org, path, port=port, host_type=host_type).context()
 
             def _ado_env(attempt_ctx: AuthContext) -> dict[str, str]:
                 if remote_url is not None:
@@ -832,19 +820,21 @@ class AuthResolver:
             unauth_first and host_info.kind == "github" and not lazy_public_github
         )
         attempt_unauthenticated = unauth_first and not github_auth_first_opted_out
-        auth_ctx: AuthContext | None = None
-        if not lazy_public_github:
-            # Opted-out github.com keeps the path-scoped credential lookup the
-            # anonymous-first retry uses, so credential.useHttpPath helpers
-            # (e.g. GCM multi-account) still select the per-repository account.
-            auth_ctx = self.resolve(
-                host,
-                org,
-                port=port,
-                host_type=host_type,
-                path=(path if host_info.kind == "gitlab" or github_auth_first_opted_out else None),
-            )
-            host_info = auth_ctx.host_info
+        # Opted-out github.com and GitLab keep the path-scoped credential lookup
+        # the anonymous-first retry uses, so credential.useHttpPath helpers
+        # (e.g. GCM multi-account) still select the per-repository account.
+        resolve_path = (
+            path
+            if lazy_public_github or github_auth_first_opted_out or host_info.kind == "gitlab"
+            else None
+        )
+        # The scope's shared handle: resolved at most once, only when needed (#5672).
+        handle = self._handle(host, org, path, port=port, host_type=host_type, path=resolve_path)
+        if not lazy_public_github and not attempt_unauthenticated:
+            # Only an attempt that carries a credential first resolves one up
+            # front; an anonymous-first attempt resolves nothing until the same
+            # origin challenges it (#5672).
+            host_info = handle.context().host_info
         if lazy_public_github:
             unauth_env = self.build_public_github_anonymous_git_env(base_env=base_env)
         else:
@@ -859,16 +849,7 @@ class AuthResolver:
                 self._inherit_ambient_github_tls(unauth_env)
 
         def _auth_context() -> AuthContext:
-            nonlocal auth_ctx
-            if auth_ctx is None:
-                auth_ctx = self.resolve(
-                    host,
-                    org,
-                    port=port,
-                    host_type=host_type,
-                    path=path if lazy_public_github else None,
-                )
-            return auth_ctx
+            return handle.context()
 
         def _git_env_for_context(ctx: AuthContext) -> dict[str, str]:
             if base_env is None:
@@ -880,14 +861,15 @@ class AuthResolver:
                 verbose_callback(msg)
 
         def _escalates(exc: BaseException, token: str | None) -> bool:
-            """Escalate a classified auth failure, or other errors unless throttled (#3185)."""
+            """Escalate a classified auth failure; a presented credential's other
+            failures too unless throttled (#3185). Anonymous: a challenge only (#5672)."""
             outcome = classify_auth_outcome(
                 host_info=host_info,
                 error=exc,
                 credential_presented=bool(token),
-                public_github_anonymous=lazy_public_github and not token,
+                anonymous_leg=attempt_unauthenticated and not token,
             )
-            if not isinstance(exc, AuthAttemptFailed):
+            if token and not isinstance(exc, AuthAttemptFailed):
                 return outcome.kind is not AuthOutcomeKind.THROTTLED
             return outcome.is_auth_failure
 
@@ -927,31 +909,17 @@ class AuthResolver:
                     base_env=base_env,
                 )
 
-            _log(f"trying gh auth token for {host_info.display_name}")
-            gh_token = self._gh_cli_token(host_info)
-            if gh_token:
-                _log(f"gh auth token resolved a credential for {host_info.display_name}")
-                self.note_credential_source_tried(host_info, "gh auth token")
-                return operation(
-                    gh_token,
-                    _secondary_credential_env(gh_token, "gh-auth-token"),
-                )
-            path_suffix = f" (path={path})" if path else ""
-            _log(f"trying git credential fill for {host_info.display_name}{path_suffix}")
-            cred = self._token_manager.resolve_credential_from_git(
-                host_info.host,
-                port=host_info.port,
-                path=path,
-                **self._strict_fill_kwargs(host_info),
+            # The secondary chain runs at most once per (origin, path) per command
+            # (AUTH D1 2(d), ruling B); a later caller reuses its answer.
+            scope = origin_key(
+                host, port, self._cache_host_type(host, host_type), org, repo_path=path
             )
-            if cred:
-                _log(f"git credential fill resolved a credential for {host_info.display_name}")
-                self.note_credential_source_tried(host_info, "git credential helper")
-                return operation(
-                    cred,
-                    _secondary_credential_env(cred, "git-credential-fill"),
-                )
-            raise exc
+            key = ("secondary", *scope)
+            lookup = lambda: self._secondary_credential(host_info, path, _log)  # noqa: E731
+            found = shared_handle(self._handles, self._lock, key, lookup).context()
+            if found is None:
+                raise exc
+            return operation(found[0], _secondary_credential_env(*found))
 
         # Hosts that never have public repos -> auth-only
         if host_info.kind == "ghe_cloud":
@@ -1045,6 +1013,30 @@ class AuthResolver:
         _log(f"No token available, trying unauthenticated access to {host_info.display_name}")
         return operation(None, unauth_env)
 
+    def _secondary_credential(
+        self, host_info: HostInfo, path: str | None, _log
+    ) -> tuple[str, str] | None:
+        """gh auth token, then git credential fill: the v0.39.2 secondary chain."""
+        _log(f"trying gh auth token for {host_info.display_name}")
+        gh_token = self._gh_cli_token(host_info)
+        if gh_token:
+            _log(f"gh auth token resolved a credential for {host_info.display_name}")
+            self.note_credential_source_tried(host_info, "gh auth token")
+            return gh_token, "gh-auth-token"
+        path_suffix = f" (path={path})" if path else ""
+        _log(f"trying git credential fill for {host_info.display_name}{path_suffix}")
+        cred = self._token_manager.resolve_credential_from_git(
+            host_info.host,
+            port=host_info.port,
+            path=path,
+            **self._strict_fill_kwargs(host_info),
+        )
+        if cred:
+            _log(f"git credential fill resolved a credential for {host_info.display_name}")
+            self.note_credential_source_tried(host_info, "git credential helper")
+            return cred, "git-credential-fill"
+        return None
+
     # -- error context ------------------------------------------------------
 
     def build_error_context(
@@ -1074,10 +1066,8 @@ class AuthResolver:
         context. Callers MUST only set this when the bearer attempt
         actually ran (see :class:`BearerFallbackOutcome.bearer_attempted`).
         """
-        # Exact github.com resolves path-scoped credentials whether or not the
-        # auth-first opt-out (issue #2545) skipped the anonymous probe.
-        path = dep_url if self.classify_host(host, port=port).kind == "github" else None
-        auth_ctx = self.resolve(host, org, port=port, path=path)
+        # The diagnostic reads the dependency's shared handle (#2545, #5672).
+        auth_ctx = self._handle(host, org, dep_url, port=port).context()
         host_info = auth_ctx.host_info
         display = host_info.display_name
 
@@ -1562,6 +1552,14 @@ class AuthResolver:
         if token:
             return token, self._identify_env_source(purpose), "basic"
         return None
+
+    def has_env_credential(self, host_info: HostInfo) -> bool:
+        """Whether an env token is configured for this host class (names only: no value
+        read, gh or fill). Per-org GitHub variables are not consulted (GitLab sparse)."""
+        if self._strict_scope_withholds(host_info):
+            return False
+        purpose = self._purpose_for_host(host_info)
+        return self._token_manager.get_token_env_var_for_purpose(purpose) is not None
 
     def _credential_lookup_env(self, host_info: HostInfo) -> dict[str, str] | None:
         """Environment for a ``git credential fill`` child, or None to inherit."""
