@@ -979,6 +979,37 @@ class TestRootProjectPrimitives:
 
         assert (project / ".claude" / "rules" / "local-rules.md").exists()
 
+    def test_root_apm_edited_stale_file_is_named_once(self, tmp_path, apm_binary_path):
+        """R143: a local .apm/ file whose source is gone but that the user edited is kept,
+        named exactly once, with a non-destructive next step first (no second logger line)."""
+        project = self._make_project(tmp_path)
+
+        def install():
+            return subprocess.run(
+                [apm_binary_path, "install"],
+                cwd=project,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+
+        assert install().returncode == 0
+        deployed = project / ".claude" / "rules" / "local-rules.md"
+        deployed.write_text(deployed.read_text() + "\nmine\n")
+        edited = deployed.read_bytes()
+        (project / ".apm" / "instructions" / "local-rules.instructions.md").unlink()
+
+        result = install()
+
+        combined = " ".join((result.stdout + result.stderr).split())
+        assert result.returncode == 0, combined
+        assert deployed.read_bytes() == edited
+        assert combined.count(".claude/rules/local-rules.md") == 1, combined
+        assert (
+            "Kept .claude/rules/local-rules.md: edited since APM deployed it. "
+            "Move it aside or restore it, or delete it if you no longer need it."
+        ) in combined, combined
+
     def test_root_apm_hooks_deployed(self, tmp_path, apm_binary_path):
         """root .apm/hooks/ is detected and integrated (not just instructions).
 

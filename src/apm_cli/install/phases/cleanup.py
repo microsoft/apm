@@ -192,10 +192,16 @@ def _run_cleanup(
                     for path in _orphan_dep.deployed_files
                 }
                 continue
-            if not _retire_orphan_hooks(ctx, _orphan_dep):
-                # A hook config it could not rewrite keeps the row for a retry.
-                orphan_cleanup_retained.setdefault(_orphan_key, {})
-            orphan_only_files = list(decision.removed_files[_orphan_key])
+            kept_scripts: set[str] = set()
+            if not _retire_orphan_hooks(ctx, _orphan_dep, kept_scripts):
+                # A hook config it could not rewrite keeps the row for a retry; a
+                # script a kept hook entry still runs stays deployed and claimed (R94d).
+                orphan_cleanup_retained.setdefault(_orphan_key, {}).update(
+                    {path: _orphan_dep.deployed_file_hashes.get(path) for path in kept_scripts}
+                )
+            orphan_only_files = [
+                path for path in decision.removed_files[_orphan_key] if path not in kept_scripts
+            ]
             if not orphan_only_files:
                 continue
             _orphan_result = remove_stale_deployed_files(
@@ -499,7 +505,7 @@ def _declared_hook_markers(ctx: InstallContext) -> frozenset[str]:
     return frozenset(markers)
 
 
-def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
+def _retire_orphan_hooks(ctx: InstallContext, dependency, kept_scripts: set[str]) -> bool:
     """Retire the merged hook entries APM recorded for an undeclared dependency (#5057).
 
     The hook owner removes only entries carrying the dependency's ownership
@@ -507,11 +513,13 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
     one the user edited stays with a warning. A linked or escaping hook
     config is never read or written. Returns False when a config could not be
     retired, or an edited entry stays claimed, so the lock row stays for the
-    next install to retry.
+    next install to retry. *kept_scripts* gains the deployed scripts a kept
+    entry still runs (R94d): they stay, so no entry runs a missing file.
     """
     from types import SimpleNamespace
 
     from apm_cli.integration.hook_integrator import HookIntegrator
+    from apm_cli.integration.hook_merge_keeps import kept_script_claims
     from apm_cli.integration.hook_ownership import (
         dependency_hook_source_marker,
         edited_entry_notice,
@@ -558,7 +566,14 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
         for notice in edited_entry_notice(project_root, target, {marker}, key):
             ctx.diagnostics.warn(notice, package=key)
         claims.append((target.name, kept_entry_claims(project_root, target, {marker})))
-    stats = HookIntegrator().reconcile_package_target_restriction(package, project_root, safe)
+    integrator = HookIntegrator()
+    stats = integrator.reconcile_package_target_restriction(package, project_root, safe)
+    script_root = integrator._get_package_name(package, project_root)
+    for target in safe:
+        held = kept_script_claims(
+            project_root, target, script_root, {marker}, dependency.deployed_files
+        )
+        kept_scripts.update(portable_relpath(path, project_root) for path in held.target_paths)
     failed_targets = set(stats.get("failed_targets", ()))
     for name, claim in claims:
         # An edited entry stays claimed (R134) in every target whose own retirement ran.
@@ -579,7 +594,12 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
         )
     # An edited entry keeps its claim, and its lock row with it, so the next
     # install names it again until it is removed or restored (R134).
-    return not failed and not refused and not any(claim for _name, claim in claims)
+    return (
+        not failed
+        and not refused
+        and not kept_scripts
+        and not any(claim for _name, claim in claims)
+    )
 
 
 def _remove_dropped_package_dirs(ctx: InstallContext, decision) -> None:
