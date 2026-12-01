@@ -3650,24 +3650,29 @@ def _run_train_gate(step: WorkflowNode, tmp_path: Path, env: dict[str, str]) -> 
 
 
 def _assert_h4_step(step: WorkflowNode) -> None:
-    """Rule H4 runs on every pull request over the body (env only) and the PR's commits."""
+    """Rule H4 runs on every pull request over the body (env only) and the PR's commits,
+    read from git over fresh base tip..head (#5682), never the capped API."""
     assert step["name"] == "Known cells cite no issue this PR closes"
     assert step["if"] == "github.event_name == 'pull_request'"
     assert "continue-on-error" not in step
     assert step["env"] == {
         "PR_BODY": "${{ github.event.pull_request.body }}",
-        "PR_COMMITS_API": (
-            "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/commits"
-        ),
+        "PR_HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
+        "PR_BASE_REF": "${{ github.event.pull_request.base.ref }}",
         "PR_COMMIT_COUNT": "${{ github.event.pull_request.commits }}",
-        "GH_TOKEN": "${{ github.token }}",
     }
-    assert "${{" not in step["run"], "the PR body must never be inlined in run"
+    assert "${{" not in step["run"], "the PR body and refs must never be inlined in run"
     commands = shell_commands(step)
     assert commands[0] == ["printf", "%s", "$PR_BODY", ">", "$RUNNER_TEMP/pr-body.md"]
-    # Fail closed: an API error stops the step instead of checking the body alone.
-    api = ["gh", "api", "$PR_COMMITS_API", "--paginate", "--jq", ".[].commit.message | @json"]
-    assert commands[1][: len(api) + 3] == [*api, ">", "$RUNNER_TEMP/pr-commits.jsonl", "||"]
+    # Fail closed: a base fetch error stops the step instead of checking the body alone.
+    fetch = [
+        "git",
+        "fetch",
+        "--no-tags",
+        "origin",
+        "+refs/heads/$PR_BASE_REF:refs/h4/base-tip",
+    ]
+    assert commands[1][: len(fetch) + 1] == [*fetch, "||"]
     assert commands[1][-2:] == ["1;", "}"]
     assert commands[2] == [
         "uv",
@@ -3679,8 +3684,10 @@ def _assert_h4_step(step: WorkflowNode) -> None:
         "-m",
         "tests.quality.known_cell_closing",
         "$RUNNER_TEMP/pr-body.md",
-        "--commits",
-        "$RUNNER_TEMP/pr-commits.jsonl",
+        "--head-sha",
+        "$PR_HEAD_SHA",
+        "--base-tip",
+        "refs/h4/base-tip",
         "--commit-count",
         "$PR_COMMIT_COUNT",
     ]
@@ -3825,11 +3832,14 @@ def _assert_lint_chain_single_owner(ci: WorkflowNode, train: WorkflowNode) -> No
     assert [str(step.get("uses", "")).partition("@")[0] for step in lint_steps] == [
         "actions/checkout",
         "astral-sh/setup-uv",
-        LINT_CHAIN_ACTION,
         "",
+        LINT_CHAIN_ACTION,
     ]
-    assert lint_steps[2]["with"] == {"base-sha": LINT_CHAIN_BASE}
-    _assert_h4_step(lint_steps[3])
+    assert lint_steps[3]["with"] == {"base-sha": LINT_CHAIN_BASE}
+    # H4 reads the PR's commits from git: the whole history must be present, and H4
+    # runs before the lint chain's --depth=1 base fetch marks the clone shallow (#5682).
+    assert lint_steps[0].get("with") == {"fetch-depth": 0}
+    _assert_h4_step(lint_steps[2])
     guard = workflow_job(train, TRAIN_GUARD_JOB)
     assert guard["permissions"] == {"contents": "read", "issues": "read", "pull-requests": "read"}
     chain = [step for step in _run_steps(guard) if step.get("uses") == LINT_CHAIN_ACTION]
@@ -4296,7 +4306,7 @@ def test_lint_chain_owner_drift_fails(mutation: str) -> None:
         steps = train["jobs"][TRAIN_GUARD_JOB]["steps"]
         steps[:] = [step for step in steps if step.get("uses") != LINT_CHAIN_ACTION]
     else:
-        ci["jobs"]["lint"]["steps"][2]["with"]["base-sha"] = (
+        ci["jobs"]["lint"]["steps"][3]["with"]["base-sha"] = (
             "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}"
         )
     with pytest.raises(AssertionError):
