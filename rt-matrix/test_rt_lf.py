@@ -18,6 +18,7 @@ import base64
 import json
 import shutil
 import socket
+import subprocess
 import sys
 
 import pytest
@@ -47,6 +48,8 @@ def _sentinel(s, where):
     env = {}
     if where == "env":
         env = {"GIT_ASKPASS": str(script), "SSH_ASKPASS": str(script)}
+    elif where == "ssh_env":  # SSH_ASKPASS alone, forced (the user's ssh would call it even with a terminal)
+        env = {"SSH_ASKPASS": str(script), "SSH_ASKPASS_REQUIRE": "force"}
     elif where == "config":
         s.gitconfig(f"[core]\n\taskPass = {script}\n")
     return log, env
@@ -82,14 +85,16 @@ def _evidence(cell, res, log, extra=None):
            "git_children": len(kids),
            "cache_children": sorted({json.dumps(k, sort_keys=True) for k in kids if k["in_cache"]}),
            "user_askpass_children": sorted({k["sub"] or "" for k in kids if k["askpass_is_user"]}),
-           "errors": [ln.strip()[:220] for ln in res.out.splitlines() if "[x]" in ln or "fatal" in ln][:3],
+           "errors": [ln.strip()[:260] for ln in res.out.splitlines() if "[x]" in ln or "fatal" in ln or "+-" in ln][:4],
+           "cache_notes": [ln.strip()[:200] for ln in res.out.splitlines()
+                           if any(w in ln.lower() for w in ("discard", "untrusted", "warning", "evict", "rebuil"))][:3],
            **(extra or {})}
     print("EVIDENCE " + json.dumps(rec))
     return rec
 
 
 @pytest.mark.parametrize("where", ["env", "config"])
-@pytest.mark.parametrize("variant", ["warm", "remat", "pinned_missing"])
+@pytest.mark.parametrize("variant", ["warm", "remat", "remat_scrubbed", "pinned_missing", "pinned_missing_scrubbed"])
 @pytest.mark.parametrize("kind", ["subdir", "package"])
 def test_LF_warm_cache_lazy_fetch_never_asks_user(tmp_path, kind, variant, where):
     s = Scenario(tmp_path, [Repo(REPO, LF_FILES, private=True)])
@@ -105,10 +110,21 @@ def test_LF_warm_cache_lazy_fetch_never_asks_user(tmp_path, kind, variant, where
     bare_ino = {b.name: b.stat().st_ino for b in bares}
     # Run 2 starts from the cache only: the project's installed copy goes (my scenario's own dirs).
     shutil.rmtree(s.consumer / "apm_modules", ignore_errors=True)
-    if variant == "remat":
+    if variant.startswith("remat"):
         for c in s.iso.root.rglob("checkouts_v1"):
             shutil.rmtree(c, ignore_errors=True)
-    if variant == "pinned_missing":
+    if variant.endswith("_scrubbed"):
+        # Emulate the fixed cache: drop the remote.<url>.* keys a by-URL fetch writes (the known trust-check discard),
+        # so run 2 reaches the partial bare and any lazy fetch inside it.
+        for b in bares:
+            got = subprocess.run([s.git, "--git-dir", str(b), "config", "--get-regexp", r"^remote\."],
+                                 env=s.base_env, capture_output=True, text=True)
+            for line in got.stdout.splitlines():
+                k = line.split(" ", 1)[0]
+                if not k.startswith("remote.origin."):
+                    subprocess.run([s.git, "--git-dir", str(b), "config", "--unset-all", k], env=s.base_env,
+                                   capture_output=True)
+    if variant.startswith("pinned_missing"):
         v2 = s.advance(REPO, {"pkgs/sub/.apm/instructions/sub.instructions.md": b"v2\n",
                               "instructions/x.instructions.md": b"v2\n"})
         dep = DEPS[kind] + "#" + v2
@@ -130,12 +146,12 @@ def test_LF_warm_cache_lazy_fetch_never_asks_user(tmp_path, kind, variant, where
         pytest.skip("LIMITATION: the seeded bare was not reused (not a warm-cache run): " + json.dumps(rec)[:300])
 
 
-@pytest.mark.parametrize("askpass", ["none", "env"])
+@pytest.mark.parametrize("askpass", ["none", "env", "ssh_env", "config"])
 @pytest.mark.parametrize("kind", ["package", "subdir", "file"])
 def test_LF_cold_private_no_credential_sends_no_authorization(tmp_path, kind, askpass):
     s = Scenario(tmp_path, [Repo(REPO, LF_FILES, private=True)])
     s.manifest([DEPS[kind]])
-    log, env = _sentinel(s, "env") if askpass == "env" else (s.iso.root / "askpass-sentinel.log", {})
+    log, env = _sentinel(s, askpass) if askpass != "none" else (s.iso.root / "askpass-sentinel.log", {})
     res = s.run(INSTALL, tokens=False, env_pats=False, auth_ok=False, default_mode="404", raw_mode="404",
                 api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, server_password=ENV_TOKEN,
                 git_fault={REPO: "200fwd"}, env_extra=env)
