@@ -147,6 +147,7 @@ def test_compile_output_write_failure_keeps_every_output(
     assert (source / "nested/AGENTS.md").read_text(encoding="ascii") == "user nested notes\n"
 
 
+@pytest.mark.lifecycle_smoke
 @pytest.mark.parametrize("interrupt", ["SIGINT", "SIGTERM"])
 def test_interrupted_fresh_install_rolls_back_manifest_lock_and_staging(
     tmp_path: Path, apm_binary_path: Path, interrupt: str

@@ -231,25 +231,41 @@ def test_a_fifo_hook_file_is_unknown_without_blocking(tmp_path) -> None:
         signal.signal(signal.SIGALRM, previous)
 
 
-def test_a_scope_lockfile_is_read_once_per_invocation(tmp_path, monkeypatch) -> None:
+def test_a_scope_lockfile_is_read_once_per_invocation(tmp_path) -> None:
     """T3 cost budget: P=50 packages x (other-scope owner + retiring markers) read the
-    lockfile ONCE (base: 100 reads); a rewrite within the command is read again."""
+    lockfile ONCE per invocation (base: 100 reads). Bytes swapped under an unchanged
+    stat are not read again; a rewrite that changes the stat is."""
     from apm_cli.core.invocation_memo import invocation_scope
-    from apm_cli.deps.lockfile import LockFile
     from apm_cli.integration.hook_shared_scope import _lockfile_owner, _retiring_markers
 
     lock = tmp_path / "apm.lock.yaml"
-    lock.write_text('lockfile_version: "1"\ndependencies: []\n', encoding="utf-8")
-    reads: list = []
-    original = LockFile.read.__func__
-    monkeypatch.setattr(
-        LockFile, "read", classmethod(lambda cls, path: reads.append(path) or original(cls, path))
-    )
+    good = b'lockfile_version: "1"\ndependencies: []\n'
+    lock.write_bytes(good)
     with invocation_scope():
-        for _ in range(50):
-            _lockfile_owner(tmp_path)
-            _retiring_markers(tmp_path)
-        assert len(reads) == 1
-        lock.write_text('lockfile_version: "1"\ndependencies: []\n\n', encoding="utf-8")
-        _lockfile_owner(tmp_path)
-        assert len(reads) == 2
+        owners = {_lockfile_owner(tmp_path) for _ in range(50)}
+        assert all(_retiring_markers(tmp_path) is not None for _ in range(50))
+        assert len(owners) == 1 and next(iter(owners)).unreadable is None
+        stamp = lock.stat()
+        with open(lock, "r+b") as handle:  # same inode and size: unreadable bytes
+            handle.write(b"[" * len(good))
+        os.utime(lock, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        assert _lockfile_owner(tmp_path).unreadable is None, "the lockfile was read again"
+        lock.write_bytes(b"[" * (len(good) + 1))
+        assert _lockfile_owner(tmp_path).unreadable == lock, "a rewrite was not read again"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+def test_a_fifo_other_scope_lockfile_is_unreadable_without_blocking(tmp_path) -> None:
+    """R130: a FIFO at the other scope's apm.lock.yaml is never opened; the config is refused."""
+    from apm_cli.integration.hook_shared_scope import _lockfile_owner
+
+    os.mkfifo(tmp_path / "apm.lock.yaml")
+    previous = signal.signal(signal.SIGALRM, lambda *_: pytest.fail("blocked on a FIFO"))
+    signal.alarm(10)
+    try:
+        owner = _lockfile_owner(tmp_path)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+    assert owner.unreadable == tmp_path / "apm.lock.yaml"
+    assert owner.claims_file is True
