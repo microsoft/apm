@@ -422,6 +422,7 @@ def _handle_global_flag(dry_run: bool, logger: CommandLogger, *, clean: bool = F
     import yaml
 
     from ...compilation import compile_user_root_contexts
+    from ...compilation.user_root_context import COPILOT_CUSTOM_INSTRUCTIONS_DIRS
     from ...core.errors import TargetResolutionError
     from ...core.scope import InstallScope, get_apm_dir
     from ...models.manifest_io import InvalidManifestError
@@ -533,6 +534,12 @@ def _handle_global_flag(dry_run: bool, logger: CommandLogger, *, clean: bool = F
             logger.verbose_detail(f"{tname}: skipped (no global instructions)")
         elif status == "skipped-native-rules":
             logger.verbose_detail(f"{tname}: skipped (instructions already in native rules)")
+        elif status == "skipped-env-reader":
+            logger.info(
+                f"{tname}: kept {display_path} because {COPILOT_CUSTOM_INSTRUCTIONS_DIRS} "
+                "lists its directory, so Copilot CLI reads it.",
+                symbol="info",
+            )
         elif status == "skipped-redundant":
             logger.info(
                 f"{tname}: retained redundant {display_path}. "

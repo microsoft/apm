@@ -221,11 +221,18 @@ compiled fallback. This uses the user rules directory, including an absolute
 `CLAUDE_CONFIG_DIR` outside your home, not the current project's rules. Other
 targets retain their existing output.
 
+For Copilot, `apm compile -g` writes no root file. Copilot reads user-scope
+instructions from `~/.copilot/instructions/`, which `apm install -g` already
+fills, and no Copilot reader loads `~/.copilot/AGENTS.md`. The exception is
+`COPILOT_CUSTOM_INSTRUCTIONS_DIRS`: when it lists the Copilot directory, Copilot
+CLI reads that `AGENTS.md`, so `--clean` keeps it and prints an `[i]` note.
+
 The complete Claude instruction selection is checked by the compiled-output
 security policy before native-rule suppression or cleanup, including dry-run.
 Critical hidden characters fail compilation without changing the Claude root.
 
-An existing redundant user `CLAUDE.md` is retained until you explicitly clean it:
+An existing redundant user `CLAUDE.md`, or a `~/.copilot/AGENTS.md` written by
+an earlier version, is retained until you explicitly clean it:
 
 ```bash
 apm compile -g --clean --dry-run

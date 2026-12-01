@@ -1,14 +1,22 @@
-"""Installed-CLI regressions for global Claude native-rule deduplication."""
+"""Installed-CLI regressions for global native-rule deduplication.
+
+Claude (#2792/#3119) omits instructions already in native rules. Copilot
+(#5553) has no user-scope root-context reader at all, so compile -g never
+writes ~/.copilot/AGENTS.md and --clean retires only an unchanged copy.
+"""
 
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
 from apm_cli.compilation.constants import AGENTS_MD_GENERATED_MARKER
+from apm_cli.compilation.user_root_context import _generate_content, discover_global_instructions
+from apm_cli.primitives.discovery import clear_discovery_cache
 from apm_cli.utils.yaml_io import dump_yaml_roundtrip, load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
@@ -20,6 +28,13 @@ pytestmark = [
     pytest.mark.e2e,
     pytest.mark.requires_apm_binary,
     pytest.mark.requires_e2e_mode,
+    pytest.mark.promise(
+        "P-OWN-distributed-agents-output-preparation",
+        "P-LAW-routing.authorized_targets_only",
+        "P-LAW-ownership.preserve_unowned",
+        "P-INV-I2",
+        "P-INV-I5",
+    ),
 ]
 
 _STYLE = "GLOBAL-STYLE-SENTINEL"
@@ -507,3 +522,201 @@ def test_project_and_global_native_rules_do_not_cross_scope(
     )
     assert project_memory.read_bytes() == project_before
     assert lifecycle.memory.read_bytes() == global_memory
+
+
+# ---------------------------------------------------------------------------
+# Copilot (#5553): no supported reader loads ~/.copilot/AGENTS.md
+# ---------------------------------------------------------------------------
+
+_COPILOT = "GLOBAL-COPILOT-SENTINEL"
+_COMPILE_HINT = re.compile(r"Run 'apm compile -g' to update root context files for ([^.]*)\.")
+
+
+@dataclass
+class _CopilotLifecycle:
+    """Issue #5553 world: one global instruction, targets copilot, codex, claude."""
+
+    isolated: IsolatedApmEnvironment
+    environment: dict[str, str]
+    runner: ApmLifecycleRunner
+    project: Path
+
+    @property
+    def home(self) -> Path:
+        return self.isolated.home
+
+    @property
+    def root(self) -> Path:
+        return self.home / ".copilot" / "AGENTS.md"
+
+    @property
+    def native(self) -> Path:
+        return self.home / ".copilot" / "instructions" / "general.instructions.md"
+
+    @property
+    def codex(self) -> Path:
+        return self.home / ".codex" / "AGENTS.md"
+
+    def roots(self) -> dict[str, Path]:
+        return {
+            "copilot": self.home / ".copilot",
+            "codex": self.home / ".codex",
+            "claude": self.home / ".claude",
+            "project": self.project,
+        }
+
+    def run(self, *arguments: str) -> str:
+        """Run from a project directory; assert exit 0, ASCII and no duplicate status lines."""
+        result = self.runner.run(
+            arguments,
+            scenario_id="global-copilot-root-dedup",
+            cwd=self.project,
+            env=self.environment,
+        )
+        output = result.stdout + result.stderr
+        assert result.returncode == 0, output
+        assert output.isascii(), output
+        assert "Traceback" not in output
+        lines = [line for line in result.stdout.splitlines() if line.lstrip().startswith("[")]
+        assert len(lines) == len(set(lines)), output
+        return " ".join(output.split())
+
+    def legacy_root(self) -> bytes:
+        """Write the exact ~/.copilot/AGENTS.md that compile -g produced before #5553."""
+        clear_discovery_cache()
+        try:
+            instructions = discover_global_instructions(self.home / ".apm")
+        finally:
+            clear_discovery_cache()
+        assert [path.file_path.name for path in instructions] == ["general.instructions.md"]
+        content = _generate_content(instructions).encode("utf-8")
+        assert content.startswith(AGENTS_MD_GENERATED_MARKER.encode())
+        self.root.write_bytes(content)
+        return content
+
+
+def _create_copilot_lifecycle(tmp_path: Path, apm_binary_path: Path) -> _CopilotLifecycle:
+    """Replay the issue script: manifest targets, policy on, global (no applyTo) rule."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "lifecycle", base_env=dict(os.environ))
+    environment = isolated.subprocess_env()
+    environment["APM_NO_CACHE"] = "1"
+    for variable in (
+        "COPILOT_HOME",
+        "COPILOT_CUSTOM_INSTRUCTIONS_DIRS",
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
+    ):
+        environment.pop(variable, None)
+    factory = LocalPackageFactory(isolated.package_root)
+    package = factory.create("user-primitives")
+    factory.add_instruction(
+        package, "general", f"## Global instructions\n\n- Prefer concise output. {_COPILOT}\n"
+    )
+    apm_home = isolated.home / ".apm"
+    apm_home.mkdir(parents=True, exist_ok=True)
+    (apm_home / "apm.yml").write_text(
+        "name: global-config\nversion: 0.1.0\n"
+        "targets:\n  - copilot\n  - codex\n  - claude\n"
+        f"dependencies:\n  apm:\n    - {package.root.as_posix()}\n",
+        encoding="utf-8",
+    )
+    project = LocalPackageFactory(isolated.work_root).create("consumer").root
+    lifecycle = _CopilotLifecycle(
+        isolated, environment, ApmLifecycleRunner((str(apm_binary_path),)), project
+    )
+    installed = lifecycle.run("install", "--global", "--parallel-downloads", "0")
+    hinted = _COMPILE_HINT.search(installed)
+    assert hinted is not None, installed
+    assert [name.strip() for name in hinted.group(1).split(",")] == ["codex", "claude"]
+    assert _COPILOT in lifecycle.native.read_text(encoding="utf-8")
+    assert not lifecycle.root.exists()
+    return lifecycle
+
+
+@pytest.mark.lifecycle_smoke
+def test_copilot_compile_global_writes_codex_but_never_the_unread_copilot_root(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The issue script: install hint and compile agree that Copilot needs no root."""
+    lifecycle = _create_copilot_lifecycle(tmp_path, apm_binary_path)
+    before = ArtifactSnapshotSet.capture(lifecycle.roots())
+
+    output = lifecycle.run("compile", "--global", "--clean")
+
+    assert not lifecycle.root.exists()
+    assert _COPILOT in lifecycle.codex.read_text(encoding="utf-8")
+    assert "copilot" not in output
+    after = ArtifactSnapshotSet.capture(lifecycle.roots())
+    for unchanged in ("copilot", "claude", "project"):
+        assert after.snapshot(unchanged) == before.snapshot(unchanged)
+    lifecycle.run("compile", "--global")
+    lifecycle.run("install", "--global", "--frozen", "--parallel-downloads", "0")
+    lifecycle.run("compile", "--global")
+    assert ArtifactSnapshotSet.capture(lifecycle.roots()) == after
+
+
+@pytest.mark.lifecycle_smoke
+def test_copilot_unchanged_generated_root_is_removed_only_by_clean(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A legacy generated copy is kept with a hint; each hinted command does what it says."""
+    lifecycle = _create_copilot_lifecycle(tmp_path, apm_binary_path)
+    lifecycle.run("compile", "-g")
+    codex_before = lifecycle.codex.read_bytes()
+    legacy = lifecycle.legacy_root()
+
+    output = lifecycle.run("compile", "-g")
+
+    assert lifecycle.root.read_bytes() == legacy
+    assert "copilot: retained redundant ~/.copilot/AGENTS.md" in output
+    assert "Run 'apm compile -g --clean --dry-run' to preview safe cleanup." in output
+    before_preview = ArtifactSnapshotSet.capture(lifecycle.roots())
+    preview = lifecycle.run("compile", "-g", "--clean", "--dry-run")
+    assert ArtifactSnapshotSet.capture(lifecycle.roots()) == before_preview
+    assert "copilot: would remove redundant ~/.copilot/AGENTS.md (dry-run)" in preview
+
+    cleaned = lifecycle.run("compile", "-g", "--clean")
+
+    assert not lifecycle.root.exists()
+    assert "copilot: removed redundant ~/.copilot/AGENTS.md" in cleaned
+    assert lifecycle.native.is_file()
+    assert lifecycle.codex.read_bytes() == codex_before
+    after = ArtifactSnapshotSet.capture(lifecycle.roots())
+    assert after.snapshot("project") == before_preview.snapshot("project")
+    lifecycle.run("compile", "-g", "--clean")
+    assert ArtifactSnapshotSet.capture(lifecycle.roots()) == after
+
+
+@pytest.mark.lifecycle_smoke
+@pytest.mark.parametrize("ownership", ["hand-authored", "edited-generated", "custom-dirs-reader"])
+def test_copilot_clean_never_removes_a_personal_root(
+    tmp_path: Path, apm_binary_path: Path, ownership: str
+) -> None:
+    """A missing marker, an edited copy or a configured reader each forbid deletion."""
+    lifecycle = _create_copilot_lifecycle(tmp_path, apm_binary_path)
+    if ownership == "hand-authored":
+        lifecycle.root.write_bytes(b"# My Copilot notes\nKeep these.\n")
+    elif ownership == "edited-generated":
+        lifecycle.root.write_bytes(lifecycle.legacy_root() + b"\n# My edit\n")
+    else:
+        lifecycle.legacy_root()
+        lifecycle.environment["COPILOT_CUSTOM_INSTRUCTIONS_DIRS"] = str(lifecycle.root.parent)
+    content = lifecycle.root.read_bytes()
+
+    output = lifecycle.run("compile", "-g")
+    lifecycle.run("compile", "-g", "--clean", "--dry-run")
+    cleaned = lifecycle.run("compile", "-g", "--clean")
+
+    assert lifecycle.root.read_bytes() == content
+    expected = {
+        "hand-authored": "hand-authored",
+        "edited-generated": "edited or unverifiable",
+        "custom-dirs-reader": (
+            "copilot: kept ~/.copilot/AGENTS.md because COPILOT_CUSTOM_INSTRUCTIONS_DIRS "
+            "lists its directory, so Copilot CLI reads it."
+        ),
+    }[ownership]
+    assert expected in output
+    assert expected in cleaned
+    assert "retained redundant" not in output
+    assert _COPILOT in lifecycle.codex.read_text(encoding="utf-8")

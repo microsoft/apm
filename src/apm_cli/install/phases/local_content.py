@@ -35,8 +35,9 @@ materialize_local_package
 
 import contextlib
 import shutil
+import stat
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -338,7 +339,7 @@ def _copy_tree_dereferencing_validated(
 
     For every entry in *src*:
 
-    * Regular file  -> ``shutil.copy2`` to *dst*.
+    * Regular file  -> ``shutil.copy2`` to *dst*, made owner-writable.
     * Symlink       -> resolve per-file, validate that the resolved target
                        stays within *pkg_root* via ``ensure_path_within``,
                        then ``shutil.copy2`` the resolved content (or recurse
@@ -414,14 +415,29 @@ def _copy_tree_dereferencing_validated(
                 _copy_tree_dereferencing_validated(
                     resolved, dst_entry, pkg_root, _visited=_visited | {resolved}
                 )
-                shutil.copystat(resolved, dst_entry)
+                _copy_owner_writable(resolved, dst_entry, shutil.copystat)
             else:
-                shutil.copy2(resolved, dst_entry)
+                _copy_owner_writable(resolved, dst_entry, shutil.copy2)
         elif entry.is_dir():
             _copy_tree_dereferencing_validated(entry, dst_entry, pkg_root, _visited=_visited)
-            shutil.copystat(entry, dst_entry)
+            _copy_owner_writable(entry, dst_entry, shutil.copystat)
         else:
-            shutil.copy2(entry, dst_entry)
+            _copy_owner_writable(entry, dst_entry, shutil.copy2)
+
+
+def _copy_owner_writable(src: Path, dst: Path, copy: Callable[[Path, Path], object]) -> None:
+    """Copy with *copy* (``copy2`` / ``copystat``), then grant the owner write access.
+
+    A read-only source (a Nix store path, a read-only mount) must still yield
+    a copy APM can replace and remove (#5544); the other mode bits, such as a
+    script's execute bit, are kept. The source is never modified.
+    """
+    copy(src, dst)
+    info = dst.stat()
+    wanted = stat.S_IRWXU if stat.S_ISDIR(info.st_mode) else stat.S_IRUSR | stat.S_IWUSR
+    mode = stat.S_IMODE(info.st_mode)
+    if mode & wanted != wanted:
+        dst.chmod(mode | wanted)
 
 
 def _copy_local_package(dep_ref, install_path, base_dir, *, project_root, logger):
