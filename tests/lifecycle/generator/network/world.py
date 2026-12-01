@@ -62,6 +62,19 @@ _INERT_CLIS = {
 }
 
 
+def request_auth(observation: ScriptedRequest) -> str:
+    """``sentinel:<VAR>`` per sentinel the request carried, ``other`` for any other
+    credential header, else ``anon``."""
+    values = observation.header_values()
+    names = [name for name, secret in SENTINELS.items() if any(secret in v for v in values)]
+    if names:
+        return "|".join(f"sentinel:{name}" for name in names)
+    credential_headers = ("authorization", "private-token", "job-token", "deploy-token")
+    if any(key.lower() in credential_headers for key, _ in observation.headers):
+        return "other"
+    return "anon"
+
+
 class _FaultedServices(WorldServices):
     """World services whose every handler passes through the HOST's fault layer."""
 
@@ -134,8 +147,12 @@ class NetWorld:
         self.faults.disarm()
         self.when_requests = len(self.observations)
         # Runs even when the measured command timed out: the request trail of a hang.
+        # The auth flag names the sentinel variable a request carried (never its
+        # value). 3xx-cross-origin rows stay neutral in public logs (QL).
+        flagged = self.faults.resp != "3xx-cross-origin"
         trail = [
             f"{o.status} {o.method} {o.host}{o.path}"
+            + (f" auth={request_auth(o)}" if flagged else "")
             for o in self.observations[: self.when_requests]
         ]
         print("TRAIL " + json.dumps({"host": self.spec.name, "requests": trail[-40:]}))
