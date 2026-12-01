@@ -518,61 +518,61 @@
         "budget": 440,
         "measured": 419,
         "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs (first run writes bytecode)",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.hash_objects": {
         "budget": 449,
         "measured": 427,
         "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.hashed_bytes": {
         "budget": 228577,
         "measured": 217692,
         "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.lockfile_reads": {
         "budget": 9,
         "measured": 8,
         "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.lstat_calls": {
         "budget": 4752,
         "measured": 4525,
         "reason": "QL R198 bar: v0.39.2 7c7f7993 x 1.05 (50 skills, one local package); CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs; main 4126a471 measured 4527",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.realpath_calls": {
         "budget": 446,
         "measured": 424,
         "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.stat_calls": {
         "budget": 8634,
         "measured": 8222,
         "reason": "QL R198 bar: v0.39.2 7c7f7993 x 1.05 (50 skills, one local package); CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs; main 4126a471 measured 8380",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "git.remote": {
         "budget": 3,
         "measured": 2,
         "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "http.connects": {
         "budget": 1,
         "measured": 0,
         "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "http.requests": {
         "budget": 1,
         "measured": 0,
         "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
-        "pr": "#5704"
+        "pr": "#5720"
       }
     },
     "install-g-50-skills": {
@@ -580,55 +580,55 @@
         "budget": 181,
         "measured": 172,
         "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs (first run writes bytecode)",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.hash_objects": {
         "budget": 448,
         "measured": 426,
         "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.hashed_bytes": {
         "budget": 225143,
         "measured": 214421,
         "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.lockfile_reads": {
         "budget": 8,
         "measured": 7,
         "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.lstat_calls": {
         "budget": 5467,
         "measured": 5206,
         "reason": "QL R198 bar: v0.39.2 7c7f7993 x 1.05 (50 skills, one local package); CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs; main 4126a471 measured 5208",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.realpath_calls": {
         "budget": 508,
         "measured": 483,
         "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.stat_calls": {
         "budget": 9122,
         "measured": 8687,
         "reason": "QL R198 bar: v0.39.2 7c7f7993 x 1.05 (50 skills, one local package); CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs; main 4126a471 measured 8845",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "http.connects": {
         "budget": 1,
         "measured": 0,
         "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "http.requests": {
         "budget": 1,
         "measured": 0,
         "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
-        "pr": "#5704"
+        "pr": "#5720"
       }
     },
     "install-g-50-skills-linked": {
@@ -692,61 +692,61 @@
         "budget": 29,
         "measured": 27,
         "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.hash_objects": {
         "budget": 162,
         "measured": 154,
         "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.hashed_bytes": {
         "budget": 8064,
         "measured": 7680,
         "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.lockfile_reads": {
         "budget": 12,
         "measured": 11,
         "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.lstat_calls": {
         "budget": 8323,
         "measured": 7926,
         "reason": "R-198u bar: v0.39.2 7c7f7993 project uninstall lstat (7926) x 1.05, same-run CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.realpath_calls": {
         "budget": 997,
         "measured": 949,
         "reason": "R-198u bar: v0.39.2 7c7f7993 project uninstall realpath (949) x 1.05, same-run CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.stat_calls": {
         "budget": 3254,
         "measured": 3099,
         "reason": "R-198u bar: v0.39.2 7c7f7993 project uninstall stat (3099) x 1.05, same-run CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "git.remote": {
         "budget": 3,
         "measured": 2,
         "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "http.connects": {
         "budget": 1,
         "measured": 0,
         "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "http.requests": {
         "budget": 1,
         "measured": 0,
         "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       }
     },
     "uninstall-g-50-skills": {
@@ -754,55 +754,55 @@
         "budget": 13,
         "measured": 12,
         "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.hash_objects": {
         "budget": 162,
         "measured": 154,
         "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.hashed_bytes": {
         "budget": 8027,
         "measured": 7644,
         "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.lockfile_reads": {
         "budget": 12,
         "measured": 11,
         "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.lstat_calls": {
         "budget": 7218,
         "measured": 6874,
         "reason": "R-198u bar: v0.39.2 7c7f7993 uninstall -g lstat (6874) x 1.05, same-run CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.realpath_calls": {
         "budget": 959,
         "measured": 913,
         "reason": "R-198u bar: v0.39.2 7c7f7993 uninstall -g realpath (913) x 1.05, same-run CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.stat_calls": {
         "budget": 3145,
         "measured": 2995,
         "reason": "R-198u bar: v0.39.2 7c7f7993 uninstall -g stat (2995) x 1.05, same-run CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "http.connects": {
         "budget": 1,
         "measured": 0,
         "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "http.requests": {
         "budget": 1,
         "measured": 0,
         "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       }
     },
     "uninstall-g-50-skills-linked": {
@@ -810,55 +810,55 @@
         "budget": 13,
         "measured": 12,
         "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.hash_objects": {
         "budget": 162,
         "measured": 154,
         "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.hashed_bytes": {
         "budget": 8027,
         "measured": 7644,
         "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.lockfile_reads": {
         "budget": 12,
         "measured": 11,
         "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.lstat_calls": {
         "budget": 13880,
         "measured": 13219,
         "reason": "R-198u bar: <= main 100d05d0's linked uninstall -g lstat (13880); v0.39.2 7c7f7993 refuses a linked ~/.claude (#5598) so has no row, and measured is that bar / 1.05; CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.realpath_calls": {
         "budget": 969,
         "measured": 922,
         "reason": "R-198u bar: <= main 100d05d0's linked uninstall -g realpath (969); v0.39.2 7c7f7993 refuses a linked ~/.claude (#5598) so has no row, and measured is that bar / 1.05; CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "fs.stat_calls": {
         "budget": 3388,
         "measured": 3226,
         "reason": "R-198u bar: <= main 100d05d0's linked uninstall -g stat (3388); v0.39.2 7c7f7993 refuses a linked ~/.claude (#5598) so has no row, and measured is that bar / 1.05; CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "http.connects": {
         "budget": 1,
         "measured": 0,
         "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       },
       "http.requests": {
         "budget": 1,
         "measured": 0,
         "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5704"
+        "pr": "#5720"
       }
     }
   }
