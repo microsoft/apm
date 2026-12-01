@@ -16,14 +16,11 @@ fixed askpass, and no ``ext``/``fd`` transports.
 
 from __future__ import annotations
 
-import logging
 import os
 import re
 import stat
 from collections.abc import Callable, Iterator
 from pathlib import Path
-
-_log = logging.getLogger(__name__)
 
 _BOOL = frozenset({"true", "false", "yes", "no", "on", "off", "1", "0", ""})
 _REFSPEC = re.compile(r"\+?refs/[A-Za-z0-9_./*-]+:refs/[A-Za-z0-9_./*-]+")
@@ -89,6 +86,7 @@ _CONFIG_RULES: dict[tuple[str, str | None, str], Callable[[str], bool]] = {
     ("branch", "*", "remote"): lambda v: v == "origin",
     ("branch", "*", "merge"): _BRANCH_MERGE.fullmatch,
 }
+_OWN_URL_REMOTE_KEYS = frozenset({"promisor", "partialclonefilter"})
 _WORKTREE_KEYS = frozenset(
     {
         ("core", None, "sparsecheckout"),
@@ -179,12 +177,22 @@ def _config_entries(path: Path) -> Iterator[tuple[str, str | None, str, str]]:
 
 
 def _check_config(path: Path, *, origin_ok: OriginCheck, worktree: bool) -> None:
-    for section, subsection, key, value in _config_entries(path):
+    entries = list(_config_entries(path))
+    # A filtered fetch by URL makes Git record that URL as a promisor remote
+    # (#5687); only this repository's own remote.origin.url, spelled exactly.
+    own_urls = (
+        set()
+        if worktree
+        else {v for s, sub, k, v in entries if (s, sub, k) == ("remote", "origin", "url")}
+    )
+    for section, subsection, key, value in entries:
         if section == "remote" and subsection == "origin" and key == "url" and not worktree:
             if not origin_ok(value):
                 raise UntrustedCachedRepoError("remote.origin.url does not name this repository")
             continue
         rule_key = (section, "*" if section == "branch" and subsection else subsection, key)
+        if section == "remote" and subsection in own_urls and key in _OWN_URL_REMOTE_KEYS:
+            rule_key = ("remote", "origin", key)
         rule = _CONFIG_RULES.get(rule_key)
         if rule is None or (worktree and rule_key not in _WORKTREE_KEYS) or not rule(value):
             shown = f"{section}.{subsection}.{key}" if subsection else f"{section}.{key}"
@@ -297,6 +305,11 @@ def require_trusted_cached_repo(
         raise UntrustedCachedRepoError(f"unreadable git state: {error}") from error
 
 
+# Cache paths already announced as discarded in this command run: one line each
+# (#5639). Per invocation, so a long-lived process never silences a later run.
+_DISCARD_ANNOUNCED = "cached-repo-discard-announced"
+
+
 def cached_repo_is_trusted(
     repo: Path,
     *,
@@ -304,18 +317,41 @@ def cached_repo_is_trusted(
     origin_ok: OriginCheck,
     alternates_root: Path | None = None,
 ) -> bool:
-    """Whether :func:`require_trusted_cached_repo` accepts *repo*."""
+    """Whether :func:`require_trusted_cached_repo` accepts *repo*.
+
+    A refused repository is never used: every caller discards it and fetches
+    again (a read-only reader falls back to a fresh clone). It is announced
+    once per path per command run through the console helpers, as one ``[!]``
+    line naming the cache path; never as a raw logging line (#5639).
+    """
     try:
         require_trusted_cached_repo(
             repo, bare=bare, origin_ok=origin_ok, alternates_root=alternates_root
         )
     except UntrustedCachedRepoError as error:
-        from ..utils.git_env import redact_git_diagnostic
-
-        reason = redact_git_diagnostic(str(error))
-        _log.warning("[!] Discarding cached git repository %s: %s", repo.name, reason)
+        _announce_discard(repo, str(error))
         return False
     return True
+
+
+def _announce_discard(repo: Path, reason: str) -> None:
+    from ..core.invocation_memo import invocation_memo
+    from ..utils.console import _rich_warning
+    from ..utils.diagnostics import printable_ascii_text
+    from ..utils.git_env import redact_git_diagnostic
+
+    key = os.path.abspath(repo)
+    announced = invocation_memo(_DISCARD_ANNOUNCED)
+    if announced is not None:
+        if key in announced:
+            return
+        announced[key] = True
+    shown = printable_ascii_text(key)
+    detail = printable_ascii_text(redact_git_diagnostic(reason))
+    _rich_warning(
+        f"Discarding cached git repository {shown} ({detail}); fetching it again.",
+        symbol="warning",
+    )
 
 
 def validate_cached_links(repo: Path, paths: list[str] | None, env: dict[str, str]) -> None:
