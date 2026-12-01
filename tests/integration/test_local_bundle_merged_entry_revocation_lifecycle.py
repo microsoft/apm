@@ -416,3 +416,34 @@ def test_an_edited_bundle_script_moves_aside_when_the_approval_is_withdrawn(
     cell.run_active_hooks(sentinel)
     assert not sentinel.exists(), "a remaining entry runs the bundle's script"
     assert notes.read_text(encoding="utf-8") == "mine\n"
+
+
+def test_a_hook_script_reached_through_a_linked_directory_is_never_moved(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A bundle script whose directory a user linked outside the project is neither moved
+    nor deleted through the link: named once, exit 1 (R186a), the outside tree unchanged."""
+    cell, _bundle, _key = _approved(tmp_path, apm_binary_path, "project")
+    (script,) = (cell.base / ".claude" / "hooks").rglob("x.sh")
+    rel = script.relative_to(cell.base).as_posix()
+    outside = tmp_path / "outside-scripts"
+    outside.mkdir()
+    (outside / "x.sh").write_bytes(script.read_bytes() + b"# tuned\n")
+    before = {p.name: p.read_bytes() for p in outside.iterdir()}
+    folder = script.parent
+    for child in folder.iterdir():
+        child.unlink()
+    folder.rmdir()
+    folder.symlink_to(outside, target_is_directory=True)
+    cell.allow()
+
+    result = cell.apm("install", "--no-policy")
+
+    text = " ".join(output(result).split())
+    assert result.returncode == 1, text
+    assert text.count(f"Kept hook script {rel} of local bundle 'zprod'") == 1, text
+    assert "Moved hook script" not in text, text
+    assert folder.is_symlink()
+    assert {p.name: p.read_bytes() for p in outside.iterdir()} == before
+    disabled = cell.state / "disabled-hooks"
+    assert not disabled.is_dir() or not list(disabled.rglob("x.sh.disabled"))
