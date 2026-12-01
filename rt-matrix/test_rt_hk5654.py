@@ -8,8 +8,8 @@ O  other scope: a HOME-root prune of its orphan keeps the -g scope's entries and
    the same package recorded by -g).
 C  corrupt sidecar on prune: no hang / no traceback; exit recorded for the per-ref compare with v0.39.2;
    settings.json user keys kept.
-E  edited orphan (R132): prune = preflight refusal (exit 1, nothing changed, the edited file named once);
-   drop (install) = commit the rest, the edited file kept and named once.
+E  edited orphan (R137(b)): on drop and prune the kept edited file is named EXACTLY once ([!] + remedy),
+   bytes kept, exit 0 (R132r class 3; the lock row drop ships, R134p).
 """
 
 from __future__ import annotations
@@ -182,8 +182,7 @@ def test_HK54_E_edited_orphan_kept_named_once(tmp_path, phase, edited):
              named_lines=lines[:3], lock_same=read_bytes(w.lock()) == lock_before, warns=r.warns()[:4])
     assert not r.hang, r.tail()
     assert read_bytes(p) == edited_bytes, "the edited orphan file was deleted or changed\n" + r.tail()
-    assert len(lines) == 1, f"the edited file must be named exactly once, got {len(lines)}: {lines}\n" + r.tail()
-    if phase == "prune":
-        assert r.rc == 1, f"R132: prune of an edited orphan must be a preflight refusal (exit 1), got {r.rc}\n" + r.tail()
-        assert read_bytes(w.lock()) == lock_before, "R132: prune refusal must change nothing (lock)\n" + r.tail()
-
+    assert len(lines) == 1, f"R137(b): the edited file must be named exactly once, got {len(lines)}: {lines}\n" + r.tail()
+    assert lines[0].lstrip().startswith("[!]"), f"R137(b): the naming line must be a [!] warning: {lines[0]}"
+    assert any(w in lines[0].lower() for w in ("manually", "delete", "remove")), f"no remedy: {lines[0]}"
+    assert r.rc == 0, f"R137(b)/R132r: {phase} of an edited orphan exits 0, got {r.rc}\n" + r.tail()
