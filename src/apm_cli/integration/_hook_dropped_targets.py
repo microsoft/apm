@@ -195,6 +195,35 @@ def dropped_hook_targets(project_root: Path, resolved_targets, markers, user_sco
     ]
 
 
+def held_dropped_target_scripts(
+    project_root: Path, resolved_targets, markers, removed_scripts, user_scope: bool
+) -> set[str]:
+    """Removed scripts an entry the retirement keeps on a dropped target runs (R161a, R189c).
+
+    The retirement keeps an edited or unrecorded entry there, so the script it
+    runs stays deployed too: no kept entry is left running a missing file.
+    """
+    from .hook_merge_keeps import _runs_any, name_former_twins
+    from .hook_ownership import read_hook_object
+
+    dropped = dropped_hook_targets(project_root, resolved_targets, markers, user_scope)
+    held = set(name_former_twins(project_root, dropped, removed_scripts, None))
+    scripts = {str(s).replace("\\", "/") for s in removed_scripts if "/hooks/" in str(s)}
+    for target in dropped if scripts else ():
+        config = _hi._MERGE_HOOK_TARGETS[target.name]
+        json_path = project_root / target.root_dir / config.config_filename
+        unproven = _unrecorded_inline(json_path, config, frozenset(markers))
+        try:
+            hooks = read_hook_object(json_path, regular_only=True).get(config.event_container_key)
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+        for event, entries in (hooks if isinstance(hooks, dict) and unproven else {}).items():
+            for entry in entries if isinstance(entries, list) else ():
+                if isinstance(entry, dict) and _marked_key(entry) in unproven:
+                    held |= {script for script in scripts if _runs_any(event, entry, {script})}
+    return held
+
+
 def _retire_proven(result: dict, project_root: Path, target, markers: frozenset[str]) -> None:
     from apm_cli.integration.cleanup_verdict import kept_file_line
 

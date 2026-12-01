@@ -73,8 +73,12 @@ _TARGET_LAYOUT = {
 _CALLERS = ["uninstall", "prune"]
 
 
-def _stub_download_package(hook_commands: dict[str, str]):
-    """Build a ``download_package`` stub that materializes a hooked fixture package."""
+def _stub_download_package(hook_commands: dict[str, str], *, scripts: bool = False):
+    """Build a ``download_package`` stub that materializes a hooked fixture package.
+
+    With *scripts*, each ``./scripts/<name>`` a command runs ships beside the hook
+    file, so the package deploys it.
+    """
 
     def _download(
         _self: GitHubPackageDownloader,
@@ -106,6 +110,10 @@ def _stub_download_package(hook_commands: dict[str, str]):
         if command is not None:
             hooks_dir = install_path / ".apm" / "hooks"
             hooks_dir.mkdir(parents=True, exist_ok=True)
+            if scripts:
+                script = hooks_dir / command.split()[-1]
+                script.parent.mkdir(parents=True, exist_ok=True)
+                script.write_text(f"#!/bin/sh\necho {pkg_name}\n", encoding="utf-8")
             (hooks_dir / "pre.json").write_text(
                 json.dumps(
                     {
@@ -181,13 +189,17 @@ def _run_cli(project: Path, monkeypatch: pytest.MonkeyPatch, args: list[str]) ->
 
 
 def _run_install(
-    project: Path, monkeypatch: pytest.MonkeyPatch, hook_commands: dict[str, str]
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    hook_commands: dict[str, str],
+    *,
+    scripts: bool = False,
 ) -> object:
     with patch.object(
         GitHubPackageDownloader,
         "download_package",
         autospec=True,
-        side_effect=_stub_download_package(hook_commands),
+        side_effect=_stub_download_package(hook_commands, scripts=scripts),
     ):
         return _run_cli(project, monkeypatch, ["install", "--no-policy"])
 
@@ -240,13 +252,16 @@ def _pre_tool_use_commands(config_path: Path) -> list[str]:
     return commands
 
 
-def _install_two_packages_two_targets(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _install_two_packages_two_targets(
+    project: Path, monkeypatch: pytest.MonkeyPatch, *, scripts: bool = False
+) -> None:
     """Install pkg-a + pkg-b under [claude, codex], both with merged hooks."""
     _write_project(project, ["acme/pkg-a", "acme/pkg-b"], ["claude", "codex"])
     result = _run_install(
         project,
         monkeypatch,
         {"acme/pkg-a": "./scripts/pkg-a-hook.sh", "acme/pkg-b": "./scripts/pkg-b-hook.sh"},
+        scripts=scripts,
     )
     assert result.exit_code == 0, result.output
 
@@ -346,9 +361,11 @@ def test_a_dropped_target_keeps_an_unproven_entry_of_the_removed_package(
     the removed package are retired. An entry marked inline with no ownership record, or
     one the user edited, is kept and named once; removal still succeeds (exit 0)."""
     project = tmp_path / f"proj-{kind}-{caller}"
-    _install_two_packages_two_targets(project, monkeypatch)
+    _install_two_packages_two_targets(project, monkeypatch, scripts=True)
     codex_settings = project / ".codex" / "hooks.json"
     codex_sidecar = project / ".codex" / "apm-hooks.json"
+    script = project / ".codex" / "hooks" / "pkg-b" / "scripts" / "pkg-b-hook.sh"
+    script_bytes = script.read_bytes()
     config, sidecar, entry = _pkg_b_codex_entry(codex_settings, codex_sidecar)
     if kind == "unrecorded":
         entry["_apm_source"] = "acme/pkg-b"  # a legacy inline marker, no record
@@ -378,6 +395,9 @@ def test_a_dropped_target_keeps_an_unproven_entry_of_the_removed_package(
     assert named == 1, output
     if kind == "edited":
         assert "acme/pkg-b" in _sidecar_sources(codex_sidecar), "the edit lost its claim (R134)"
+    if caller == "uninstall":
+        # The kept entry still runs its script: never left pointing at a deleted file (R189c).
+        assert script.is_file() and script.read_bytes() == script_bytes, output
 
 
 @pytest.mark.parametrize("caller", _CALLERS)
