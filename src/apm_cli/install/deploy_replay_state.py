@@ -270,41 +270,6 @@ def _through_link(path: Path, root: Path) -> bool:
     return os.path.realpath(path) != os.path.normpath(os.path.join(real_root, direct[1]))
 
 
-def resolved_unit(unit: Any, root: Path | None) -> Any:
-    """*unit* with where a ``-g`` write through a link below *root* lands (live rollback).
-
-    Live rollback restores a unit only while it still resolves there, so a link
-    re-pointed between the write and a failed install's rollback is never
-    written through (#5648); units off a link record nothing (perf).
-    """
-    from dataclasses import replace
-
-    if root is None or not user_link_policy_active():
-        return unit
-    if not Path(unit.path).is_relative_to(root) or not _through_link(unit.path, root):
-        return unit
-    return replace(unit, resolved=os.path.realpath(unit.path))
-
-
-def repointed(unit: Any) -> str | None:
-    """The kept reason when *unit* no longer resolves where it was written, else ``None``."""
-    recorded = getattr(unit, "resolved", None)
-    if recorded is not None and os.path.realpath(unit.path) != recorded:
-        return f"kept: {_REPOINTED}"
-    return None
-
-
-def vacated_ancestors(units: Iterable[Any], crosses_link: Callable[[Path], bool]) -> list:
-    """Directories rollback created that it may remove: none of a re-pointed unit's."""
-    return [
-        a
-        for unit in units
-        if not repointed(unit)
-        for a in unit.absent_ancestors
-        if not crosses_link(a)
-    ]
-
-
 def require_same_resolution(line: Mapping[str, Any], path: Path, root: Path) -> None:
     """A deploy-root unit must resolve where it did at the write (#5648, RT-HK TOCTOU).
 
