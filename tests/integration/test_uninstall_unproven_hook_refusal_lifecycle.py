@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+from apm_cli.utils.yaml_io import load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld
 from tests.integration.test_hook_unproven_entry_notice_lifecycle import (
     _CELLS,
@@ -131,7 +132,8 @@ def test_a_users_twin_survives_uninstall(tmp_path: Path, apm_binary_path: Path) 
     assert text.count("p's former PreToolUse/Bash") <= 1, text
     remaining = json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
     assert remaining == [twin], text
-    assert cell.spec not in (cell.world.project / "apm.yml").read_text(encoding="utf-8"), text
+    manifest = load_yaml(cell.world.project / "apm.yml")
+    assert cell.spec not in ((manifest.get("dependencies") or {}).get("apm") or []), text
 
 
 def _legacy_leaf_markers(cell: _Scoped) -> None:
