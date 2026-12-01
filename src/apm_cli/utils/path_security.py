@@ -30,7 +30,7 @@ import os
 import urllib.parse as _up
 from collections.abc import Iterable, Iterator
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from stat import S_ISDIR, S_ISLNK, S_ISREG
+from stat import S_ISDIR, S_ISLNK, S_ISREG, S_ISSOCK
 from typing import BinaryIO
 
 from .file_ops import robust_rmtree
@@ -620,12 +620,26 @@ class NotRegularFileError(OSError):
     """Raised by :func:`open_regular_file` for a FIFO, socket, device or directory."""
 
 
+_SOCKET_OPEN_ERRORS = frozenset(
+    code for code in (errno.ENXIO, getattr(errno, "EOPNOTSUPP", None)) if code is not None
+)
+
+
+def _is_socket(path: Path, *, follow_links: bool) -> bool:
+    try:
+        mode = os.stat(path).st_mode if follow_links else os.lstat(path).st_mode
+    except OSError:
+        return False
+    return S_ISSOCK(mode)
+
+
 def open_regular_file(path: Path, *, follow_links: bool = False) -> BinaryIO:
     """Open *path* for binary reading only as a regular file.
 
     Never blocking: the file is opened non-blocking, then judged on the
-    opened descriptor, so a FIFO or device raises ``NotRegularFileError``
-    instead of waiting for a writer. Unless *follow_links*, never through a
+    opened descriptor, so a FIFO, device or directory raises
+    ``NotRegularFileError`` instead of waiting for a writer; so does a socket,
+    which cannot be opened at all. Unless *follow_links*, never through a
     final-component link; where ``O_NOFOLLOW`` is unavailable (Windows) a
     link is refused by ``lstat`` first. With *follow_links* the file a link
     points at must itself be regular.
@@ -634,7 +648,13 @@ def open_regular_file(path: Path, *, follow_links: bool = False) -> BinaryIO:
         raise OSError(errno.ELOOP, "refusing to read through a link", str(path))
     nofollow = 0 if follow_links else getattr(os, "O_NOFOLLOW", 0)
     flags = os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    descriptor = os.open(path, flags)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as exc:
+        # A socket cannot be opened at all (ENXIO; EOPNOTSUPP on macOS): judge it, not the errno.
+        if exc.errno in _SOCKET_OPEN_ERRORS and _is_socket(path, follow_links=follow_links):
+            raise NotRegularFileError(errno.EINVAL, "not a regular file", str(path)) from exc
+        raise
     try:
         if not S_ISREG(os.fstat(descriptor).st_mode):
             raise NotRegularFileError(errno.EINVAL, "not a regular file", str(path))

@@ -16,6 +16,7 @@ from apm_cli.claude_plugins.registrar import (
     reconcile_native_plugins,
 )
 from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+from apm_cli.deps.lockfile_regular import read_lockfile_bytes
 from apm_cli.deps.lockfile_write_authority import (
     flush_lockfile_writes,
     remove_lockfile,
@@ -76,7 +77,7 @@ def run(ctx: InstallContext) -> None:
     # The lock on disk before this command commits, restored verbatim when the
     # rollback carries no service change (#4685).
     original = (
-        lock_path.read_bytes()
+        read_lockfile_bytes(lock_path)
         if ctx.existing_lockfile is not None and lock_path.is_file()
         else None
     )

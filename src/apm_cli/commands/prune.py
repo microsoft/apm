@@ -24,6 +24,7 @@ from ..core.scope import InstallScope, manifest_file
 
 # APM Dependencies
 from ..deps.lockfile import LockFile, LockfileFormatError, get_lockfile_path
+from ..deps.lockfile_regular import read_lockfile_bytes
 from ..deps.lockfile_write_authority import (
     LockfileWriter,
     flush_lockfile_writes,
@@ -196,7 +197,7 @@ def _decide_before_any_change(apm_package, apm_modules_dir: Path, logger):
     project_root = Path.cwd()
     lockfile_path = get_lockfile_path(project_root)
     try:
-        before = lockfile_path.read_bytes() if lockfile_path.is_file() else None
+        before = read_lockfile_bytes(lockfile_path) if lockfile_path.is_file() else None
         lockfile = LockFile.read(lockfile_path)
         declared = apm_package.get_all_apm_dependencies()
         decision = _orphan_decision(
@@ -356,7 +357,7 @@ def prune(ctx, dry_run):
         try:
             # Reconciliation that left the lockfile as it was cannot change the decision.
             unchanged = not native_retired and early[0] == (
-                lockfile_path.read_bytes() if lockfile_path.is_file() else None
+                read_lockfile_bytes(lockfile_path) if lockfile_path.is_file() else None
             )
             decision = (
                 early[1]
@@ -830,7 +831,7 @@ def _native_ownership(lockfile, lockfile_path):
 
     if lockfile is None:
         return None, None
-    return native_ownership(lockfile), lockfile_path.read_bytes()
+    return native_ownership(lockfile), read_lockfile_bytes(lockfile_path)
 
 
 def _resync_native_plugins(

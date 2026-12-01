@@ -199,11 +199,12 @@ def locked_package_refs(path: Path | None) -> list[DependencyReference]:
     raises ``ValueError``: org policy cannot judge packages it cannot list.
     """
     from ..deps.lockfile import LockFile
+    from ..deps.lockfile_regular import read_lockfile_text
 
     if path is None or not (path.exists() or path.is_symlink()):
         return []
     try:
-        lockfile = LockFile.from_yaml(path.read_text(encoding="utf-8"))
+        lockfile = LockFile.from_yaml(read_lockfile_text(path))
         return [dep.to_dependency_ref() for dep in lockfile.get_package_dependencies()]
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ValueError(

@@ -169,11 +169,13 @@ def _read_bundle_lockfile(bundle_dir: Path) -> dict[str, Any] | None:
 
     Warns (never refuses) when a newer APM than this one wrote it.
     """
+    from ..deps.lockfile_regular import read_lockfile_text
+
     lf_path = bundle_dir / "apm.lock.yaml"
     if not lf_path.is_file():
         return None
     try:
-        data = load_yaml_str(lf_path.read_text(encoding="utf-8"))
+        data = load_yaml_str(read_lockfile_text(lf_path))
     except (yaml.YAMLError, OSError):
         return None
     if not isinstance(data, dict):
