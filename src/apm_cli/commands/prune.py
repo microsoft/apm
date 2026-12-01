@@ -300,13 +300,14 @@ def _prune_may_rewrite_hooks(apm_package, decision, lockfile, ledger) -> bool:
     """
     if decision.removed_keys or decision.stale_keys:
         return True
+    bundle_paths: frozenset[str] = frozenset()
     if lockfile is not None:
         if ledger is None:
             return True
         if DeploymentLedgerCodec.owner_reference_violations(lockfile, ledger=ledger):
             return True
-        if DeploymentLedgerCodec.local_bundle_values(ledger):
-            return True
+        # Only a bundle's deployed hooks are rechecked; a skill-only bundle rewrites none.
+        bundle_paths = DeploymentLedgerCodec.local_bundle_values(ledger)
     from ..install.local_bundle_hook_trust import (
         bundle_hook_recheck_targets,
         deployed_bundle_hook_keys,
@@ -318,7 +319,7 @@ def _prune_may_rewrite_hooks(apm_package, decision, lockfile, ledger) -> bool:
             InstallScope.PROJECT, apm_package, no_policy=True, logger=None
         )
         targets = bundle_hook_recheck_targets(targets, root=root, user_scope=False)
-        return bool(deployed_bundle_hook_keys(root, targets))
+        return bool(deployed_bundle_hook_keys(root, targets, bundle_paths))
     except Exception:
         return True
 
