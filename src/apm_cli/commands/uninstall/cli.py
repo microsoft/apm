@@ -77,6 +77,7 @@ from .local_reanchor import (
     _undo_reanchor,
     discard_set_aside_copies,
 )
+from .profile_scope import report_selected_profile_packages as _report_selected_profile_packages
 from .selection_shrink import (
     _shrink_surviving_selections,
     shrink_retired_paths,
@@ -1162,24 +1163,6 @@ def _split_selected_profile_packages(
         lockfile,
         lambda package: _removed_lock_key(package, lockfile),
     )
-
-
-def _report_selected_profile_packages(
-    retained_packages: list, logger: CommandLogger, *, dry_run: bool
-) -> None:
-    """Explain why packages removed from the selected profile stay declared."""
-    for package in retained_packages:
-        label = _dependency_public_label(package)
-        if dry_run:
-            logger.progress(
-                f"Dry run: Would remove {label} from the selected profile only; "
-                "another profile still uses it"
-            )
-        else:
-            logger.progress(
-                f"Removed {label} from the selected profile; kept in apm.yml "
-                "because another profile still uses it"
-            )
 
 
 def _dry_run_with_selected_profile(

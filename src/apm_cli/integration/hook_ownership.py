@@ -81,9 +81,9 @@ def user_link_target(json_path: Path, root: Path | None, *, user_scope: bool) ->
     """
     if project_hook_config(root, json_path, user_scope=user_scope) or not json_path.is_symlink():
         return json_path
-    from apm_cli.utils.path_security import followed_user_link, user_link_policy_active
+    from apm_cli.utils.path_security import owned_link_target, user_link_policy_active
 
-    if not followed_user_link(json_path):
+    if owned_link_target(json_path) is None:
         # Another user's link or target, or one into APM's or a package's tree, is
         # never rewritten or deleted (#5578, #5648).
         if user_link_policy_active() and os.path.exists(json_path):
@@ -284,10 +284,10 @@ def merge_config_target(json_path: Path, *, user_scope: bool) -> Path:
     except (OSError, RuntimeError):
         usable = False
     if usable:
-        from apm_cli.utils.path_security import followed_user_link
+        from apm_cli.utils.path_security import owned_link_target
 
         # Another user's link, or one into APM's or a package's tree (#5648).
-        if not followed_user_link(json_path):
+        if owned_link_target(json_path) is None:
             raise foreign_link_refusal(json_path)
     if not usable:
         shown = shown_config_path(json_path, None, user_scope=True)

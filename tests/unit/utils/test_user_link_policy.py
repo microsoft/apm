@@ -231,6 +231,7 @@ def test_a_containment_failure_through_a_home_link_names_the_link(
     outside = tmp_path / "elsewhere"
     (outside / "windsurf").mkdir(parents=True)
     (home / ".codeium").symlink_to(outside, target_is_directory=True)
+    _foreign(monkeypatch, outside)  # a link the user owns is followed (R193)
     root = home / ".codeium" / "windsurf"
     with following_user_links([root]), pytest.raises(PathTraversalError) as refused:
         ensure_path_within(root / "skills" / "x.md", home)

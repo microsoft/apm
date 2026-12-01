@@ -5718,7 +5718,7 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-url-path-security",
         rule_id="transport-platform-url-path-security",
         path="src/apm_cli/integration/hook_ownership.py",
-        old="    if not followed_user_link(json_path):\n        # Another user's",
+        old="    if owned_link_target(json_path) is None:\n        # Another user's",
         new="    if False:\n        # Another user's",
         intent="Hook cleanup resolves a config link another user owns (R117).",
     ),
