@@ -164,6 +164,15 @@ def merge_edited_notice(
     return list(dict.fromkeys(lines))
 
 
+def _config_readable(json_path: Path) -> bool:
+    """Whether the merged config is absent or parses; never blocks on a special file."""
+    try:
+        _ho.read_hook_object(json_path)
+    except (OSError, ValueError, TypeError):
+        return False
+    return True
+
+
 def kept_script_claims(project_root: Path, target, name, markers, managed, *, preview=False):
     """Keep claimed the deployed scripts of *name* an entry left in *target*'s config runs (R94d).
 
@@ -196,6 +205,17 @@ def kept_script_claims(project_root: Path, target, name, markers, managed, *, pr
     if prefix in _ho._hook_script_claims(managed):
         claimed = sorted({str(path) for path in managed if str(path).startswith(prefix)})
         json_path = project_root / target.root_dir / config.config_filename
+        if not _config_readable(json_path):
+            # An unreadable or malformed config may still run any of these scripts:
+            # keep them all with its entries until the next install can read it (R171b).
+            return HookIntegrationResult(
+                files_integrated=0,
+                files_updated=0,
+                files_skipped=0,
+                target_paths=[
+                    project_root / path for path in claimed if (project_root / path).is_file()
+                ],
+            )
         root = hook_cleanup_root(target, project_root)
         try:  # the record as the retirement left it; unreadable proves nothing
             sidecar = _sidecar_owners(json_path.parent / "apm-hooks.json")[0]
