@@ -121,9 +121,16 @@ def _walk_managed(
 
 
 def _permitted_user_link(path: Path) -> bool:
-    """Whether a ``-g`` command writes through the file link *path* (read-only check)."""
+    """Whether a ``-g`` command writes through the file link *path* (read-only check).
+
+    Only a merged hook config is written through; every other deployed file that is
+    a link is refused by the integrators, so the audit reports it as drift (I6).
+    """
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
     from apm_cli.utils.path_security import owned_link_target
 
+    if path.name not in {config.config_filename for config in _MERGE_HOOK_TARGETS.values()}:
+        return False
     target = owned_link_target(path)
     return target is not None and target.is_file()
 
