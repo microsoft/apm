@@ -516,6 +516,37 @@ def test_unknown_claude_event_never_retires_the_deployed_entries(lifecycle_world
     scenario.finish()
 
 
+def test_an_edited_unapproved_hook_source_retires_its_entries(lifecycle_world) -> None:
+    """Sibling of the re-approve cell (QL): when the package's hook source changes and
+    is NOT re-approved, the content-bound approval no longer admits it, so install
+    names the skip once with the approve hint and retires the deployed entries and
+    script (I4: a withdrawn approval never keeps hooks running); exit 0."""
+    use_policy(lifecycle_world, "allow")
+    root = _hook_package(lifecycle_world, "f-gate", {"PreToolUse": [_GUARD]})
+    scenario = _approved_scenario(lifecycle_world, "f-gate", root, ("claude",))
+    assert scenario.run("install").result.returncode == 0
+    claude = lifecycle_world.project / ".claude"
+    assert "check.sh" in (claude / "settings.json").read_text(encoding="utf-8")
+    hooks = {"PreToolUse": [_GUARD], "PreToolUseX": [_GUARD]}
+    (root / ".apm" / "hooks" / "guard.json").write_text(
+        json.dumps({"hooks": hooks}), encoding="ascii"
+    )
+    scenario.source_moved()
+
+    step = scenario.run("install", requested=scenario.model.revoke("f-gate", {"hook"}))
+
+    assert step.result.returncode == 0, step.output
+    text = " ".join(step.output.split())
+    assert text.count("hooks skipped (not approved in executables.allow)") == 1, text
+    assert "Run 'apm approve" in text, text
+    assert "Hook entry not supported by Claude Code" not in text, text  # never rendered
+    settings = claude / "settings.json"
+    deployed = settings.read_text(encoding="utf-8") if settings.exists() else ""
+    assert "check.sh" not in deployed and "PreToolUseX" not in deployed, deployed
+    assert not list((claude / "hooks").rglob("check.sh")) if (claude / "hooks").exists() else True
+    scenario.finish()
+
+
 def test_unknown_claude_event_is_skipped_and_other_targets_keep_their_bytes(
     lifecycle_world,
 ) -> None:
