@@ -125,8 +125,12 @@ def move_aside(
         write_seam.rename(path, aside)
     except OSError:
         write_seam.copyfile(path, aside)
+        write_seam.chmod(aside, 0o600)  # set before the source goes
         write_seam.unlink(path)
-    write_seam.chmod(aside, 0o600)
+        return aside
+    # The move is complete: a mode the filesystem refuses does not make it unmoved.
+    with contextlib.suppress(OSError):
+        write_seam.chmod(aside, 0o600)
     return aside
 
 
@@ -165,10 +169,12 @@ def moved_aside_notice(
     remedy = BUNDLE_HOOK_CONFIG_RESTORE
     if user_scope:  # a -g bundle is restored at user scope
         remedy = remedy.with_command("apm install -g <bundle>")
+    command = "apm install -g <bundle>" if user_scope else "apm install <bundle>"
     restore = (
         f"To restore it, {remedy.bind(aside=shown).clause()}."
         if revoked
-        else f"Copy {shown} back to {rel} if you still need it."
+        else f"If you still need it, reinstall a version of local bundle '{slug}' that "
+        f"ships its hooks ('{command}'), then copy {shown} back to {rel}."
     ) + f" Delete {shown} once you have reviewed it."
 
     return (
@@ -184,6 +190,7 @@ def config_key(project_root: Path, value: str) -> str:
     linked parent directory (a user link such as ``~/.copilot``) are normalised. The
     file name itself is not followed, so a linked config never merges with its target.
     """
+    value = value.replace("\\", "/")  # one spelling per file, as contained_bundle_path reads it
     path = Path(value) if Path(value).is_absolute() else Path(project_root) / value
     return os.path.normcase(os.path.join(os.path.realpath(path.parent), path.name))
 

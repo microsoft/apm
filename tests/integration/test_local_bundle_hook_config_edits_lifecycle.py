@@ -186,7 +186,10 @@ def test_reinstall_without_hooks_keeps_an_edited_config(
         assert "no recorded hash proves it unedited" in text, text
         assert "you edited it" not in text, text
         shown = _rel(consumer, aside)
-        assert f"Copy {shown} back to {rel} if you still need it" in text, text
+        assert "If you still need it, reinstall a version of local bundle " in text, text
+        assert f"ships its hooks ('apm install <bundle>'), then copy {shown} back to {rel}." in (
+            text
+        ), text
         assert f"Delete {shown} once you have reviewed it" in text, text
         assert rel not in _claims(world, consumer)
         assert not _scripts(consumer), "the dropped bundle's script stayed"
