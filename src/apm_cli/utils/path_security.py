@@ -652,6 +652,7 @@ def pin_user_links_before_changes(paths: Iterable[Path]) -> str | None:
     pins = invocation_memo("preflight-link-pins")
     home = os.path.abspath(Path.home()).rstrip(os.sep) + os.sep
     seen: set[str] = set()
+    listings: dict[str, tuple[frozenset[str], frozenset[str]] | None] = {}
     for path in paths:
         absolute = os.path.abspath(path)
         if not absolute.startswith(home):
@@ -661,11 +662,12 @@ def pin_user_links_before_changes(paths: Iterable[Path]) -> str | None:
             if text in seen or not text.startswith(home):
                 continue
             seen.add(text)
-            try:
-                if not S_ISLNK(os.lstat(text).st_mode):
-                    continue
-            except OSError:
+            # One scandir per parent, not one lstat per component (R-198u -g lstat bar).
+            listing = _child_links(str(candidate.parent), listings)
+            if listing is None or candidate.name not in listing[0]:
                 break  # missing: nothing below it to remove through
+            if candidate.name not in listing[1]:
+                continue
             allowed, key = _judged_link(text, roots)
             if not allowed or key is None:
                 return _foreign_link_refusal(candidate)
@@ -689,6 +691,22 @@ def pin_user_links_before_changes(paths: Iterable[Path]) -> str | None:
 _PREFLIGHT_FDS: list[int] = []
 
 
+def _child_links(directory: str, listings: dict) -> tuple[frozenset[str], frozenset[str]] | None:
+    """(every child name, the children that are links) of *directory*, listed once."""
+    if directory not in listings:
+        try:
+            with os.scandir(directory) as entries:
+                children = [(entry.name, entry.is_symlink()) for entry in entries]
+        except OSError:
+            listings[directory] = None
+        else:
+            listings[directory] = (
+                frozenset(name for name, _ in children),
+                frozenset(name for name, linked in children if linked),
+            )
+    return listings[directory]
+
+
 def close_preflight_link_pins() -> None:
     """Close every descriptor :func:`pin_user_links_before_changes` held (command end)."""
     from apm_cli.core.invocation_memo import invocation_memo
@@ -706,23 +724,24 @@ def link_below_root_refusal(root: Path, rel_paths: Iterable[str]) -> str | None:
 
     R-5720-preflight (project scope, A2): uninstall and prune judge the paths they
     remove before any change; a directory below the deploy root replaced by a link
-    is named once, never per file and never after a change. One ``lstat`` per
-    distinct parent directory.
+    is named once, never per file and never after a change. One ``scandir`` per
+    distinct parent directory, no per-component ``lstat``.
     """
     seen: set[str] = set()
+    listings: dict = {}
     for rel in rel_paths:
         current = Path(root)
         for part in Path(rel).parts[:-1]:
-            current = current / part
+            parent, current = current, current / part
             text = str(current)
             if text in seen:
                 continue
             seen.add(text)
-            try:
-                if not S_ISLNK(os.lstat(text).st_mode):
-                    continue
-            except OSError:
+            listing = _child_links(str(parent), listings)
+            if listing is None or part not in listing[0]:
                 break
+            if part not in listing[1]:
+                continue
             shown = relative_posix(current, Path(root)) or text
             try:
                 pointer = os.readlink(text)
