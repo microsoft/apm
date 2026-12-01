@@ -2905,24 +2905,6 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Uninstall keeps servers the gates no longer allow by admitting every recorded one.",
     ),
     MutationCase(
-        guard_id="install-deployment-gate-retirement",
-        rule_id="install-deployment-gate-retirement",
-        path="src/apm_cli/commands/uninstall/recorded_targets.py",
-        old=(
-            "        plan = uninstall_mcp_plan(\n"
-            "            deploy_root, manifest_path, lockfile, removed_keys, user_scope=False\n"
-            "        )\n"
-            "        stale = plan.stale if plan is not None else frozenset()\n"
-        ),
-        new=(
-            "        from apm_cli.models.apm_package import APMPackage\n\n"
-            "        stale = MCPIntegrator.get_server_names(\n"
-            "            APMPackage.from_apm_yml(manifest_path).get_mcp_dependencies()\n"
-            "        )\n"
-        ),
-        intent="The uninstall preflight derives its own MCP set beside cleanup's plan (#5602).",
-    ),
-    MutationCase(
         guard_id="install-deployment-hook-pin-frozen-audit-parity",
         rule_id="install-deployment-hook-pin-frozen-audit-parity",
         path="src/apm_cli/install/service.py",
@@ -5484,6 +5466,24 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         old="    return rebuild_retired_kinds(deployed, retired, dep.deployed_files)\n",
         new="    return tuple(sorted(retired))\n",
         intent="Retired kinds skip the deployment-evidence filter and name undeployed canvas.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-gate-retirement",
+        rule_id="install-deployment-gate-retirement",
+        path="src/apm_cli/commands/uninstall/recorded_targets.py",
+        old=(
+            "        plan = uninstall_mcp_plan(\n"
+            "            deploy_root, manifest_path, lockfile, removed_keys, user_scope=False\n"
+            "        )\n"
+            "        stale = plan.stale if plan is not None else frozenset()\n"
+        ),
+        new=(
+            "        from apm_cli.models.apm_package import APMPackage\n\n"
+            "        stale = MCPIntegrator.get_server_names(\n"
+            "            APMPackage.from_apm_yml(manifest_path).get_mcp_dependencies()\n"
+            "        )\n"
+        ),
+        intent="The uninstall preflight derives its own MCP set beside cleanup's plan (#5602).",
     ),
     MutationCase(
         guard_id="install-deployment-deploy-write-seam",

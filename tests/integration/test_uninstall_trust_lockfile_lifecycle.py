@@ -260,6 +260,7 @@ def test_trust_lockfile_deletes_nothing_when_receipt_state_is_unreadable(
     assert "Deleted " not in text, text
 
 
+@pytest.mark.lifecycle_smoke  # the R189 refusal rebind runs in PR CI (LC2)
 def test_trust_lockfile_refuses_an_edited_hook_before_any_change(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
