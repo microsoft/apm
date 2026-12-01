@@ -350,8 +350,8 @@ def test_a_fifo_config_is_the_one_refusal_named_over_an_unmanaged_lock_path(
     output = result.stdout + result.stderr
     errors = [line for line in output.splitlines() if line.lstrip().startswith("[x]")]
     assert result.returncode == 1, output
-    assert len(errors) == 1, output
-    assert _REFUSAL in errors[0] and config.name in errors[0], output
+    assert len(errors) == 1 and _REFUSED in errors[0], output  # R1: one [x] (R126)
+    assert _named_once(result, config), output
     assert "records paths APM does not manage" not in output, output
     assert stat.S_ISFIFO(config.lstat().st_mode)
     assert _state(world) == before, "uninstall changed state before refusing"

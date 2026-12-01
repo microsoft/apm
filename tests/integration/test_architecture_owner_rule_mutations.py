@@ -292,6 +292,21 @@ def test_uninstall_lsp_target_selection_cannot_bypass_owner(
     assert any(item.rule_id == rule for item in report.violations)
 
 
+def test_install_target_selection_guard_catches_the_projection_site_alone() -> None:
+    """G2: the pipeline's second target-decision site is guarded on its own; the matrix
+    case drops only the first."""
+    path = "src/apm_cli/install/pipeline.py"
+    lead = "        from apm_cli.models.apm_package import package_target_selection\n\n"
+    old = lead + "        target_decision = resolve_effective_target_decision(\n"
+    new = lead + "        target_decision = _resolve_effective_target_decision_REMOVED(\n"
+    source = _source(path)
+    assert source.count(old) == 1
+    rule = "registry_delegation.install_target_selection"
+    report = run_selected_rules(ROOT, (rule,), source_overrides={path: source.replace(old, new)})
+    assert report.failures == ()
+    assert any(item.rule_id == rule for item in report.violations)
+
+
 @pytest.mark.parametrize(
     "replacement",
     [
@@ -874,7 +889,7 @@ def test_codex_native_content_and_ownership_gates_cannot_be_bypassed(
     """Native integrity and cold-cache identity use their canonical owners."""
     rule_id = "marketplace-integrations-codex-native-lifecycle"
     source = (ROOT / path).read_text(encoding="utf-8")
-    assert old in source
+    assert source.count(old) == 1
     report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: source.replace(old, new)})
     assert report.failures == ()
     assert any(violation.rule_id == rule_id for violation in report.violations)
@@ -943,7 +958,7 @@ def test_package_selector_identity_cannot_bypass_interpreted_references(
     incomplete-removal claim)."""
     rule_id = "install-deployment-prospective-dry-run-plan"
     source = (ROOT / path).read_text(encoding="utf-8")
-    assert old in source
+    assert source.count(old) == 1
     report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: source.replace(old, new)})
     assert report.failures == ()
     assert any(violation.rule_id == rule_id for violation in report.violations)
@@ -1297,7 +1312,7 @@ def test_local_source_compare_cannot_bypass_the_normalizing_owner(
     """#5049: uninstall judges a local source against its copy through one normalizing owner."""
     rule_id = "install-deployment-single-file-materialization"
     source = (ROOT / path).read_text(encoding="utf-8")
-    assert old in source
+    assert source.count(old) == 1
     report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: source.replace(old, new)})
     assert report.failures == ()
     assert any(violation.rule_id == rule_id for violation in report.violations)
@@ -1308,15 +1323,33 @@ def test_local_source_compare_cannot_bypass_the_normalizing_owner(
     [
         pytest.param(
             "src/apm_cli/install/template.py",
+            "            logger=ctx.logger,\n            scope=ctx.scope,\n"
+            "            skill_subset=selection.skill_subset,\n"
             "            skill_pairing=selection.skill_pairing,\n",
-            "",
-            id="deploy-drops-pairing",
+            "            logger=ctx.logger,\n            scope=ctx.scope,\n"
+            "            skill_subset=selection.skill_subset,\n",
+            id="deploy-drops-pairing-integrate",
+        ),
+        pytest.param(
+            "src/apm_cli/install/template.py",
+            "            logger=capture_body(logger, dep_key),\n            scope=ctx.scope,\n"
+            "            skill_subset=selection.skill_subset,\n"
+            "            skill_pairing=selection.skill_pairing,\n",
+            "            logger=capture_body(logger, dep_key),\n            scope=ctx.scope,\n"
+            "            skill_subset=selection.skill_subset,\n",
+            id="deploy-drops-pairing-captured",
         ),
         pytest.param(
             "src/apm_cli/install/services.py",
-            "        skill_pairing=skill_pairing,\n",
-            "",
-            id="skill-integrator-drops-pairing",
+            "\n        skill_pairing=skill_pairing,\n        ctx=ctx,\n",
+            "\n        ctx=ctx,\n",
+            id="skill-integrator-drops-pairing-direct",
+        ),
+        pytest.param(
+            "src/apm_cli/install/services.py",
+            "            skill_pairing=skill_pairing,\n            scope=scope,\n",
+            "            scope=scope,\n",
+            id="skill-integrator-drops-pairing-projection",
         ),
         pytest.param(
             "src/apm_cli/deps/lockfile.py",
@@ -1342,7 +1375,7 @@ def test_skill_pairing_cannot_bypass_selection_owner(path: str, old: str, new: s
     """req-rs-018: every deploy, replay and frozen path keeps the exact pairing (#3763)."""
     rule_id = "install-deployment-selection-merge"
     source = (ROOT / path).read_text(encoding="utf-8")
-    assert old in source
+    assert source.count(old) == 1
     report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: source.replace(old, new)})
     assert report.failures == ()
     assert any(violation.rule_id == rule_id for violation in report.violations)
@@ -1504,7 +1537,7 @@ def test_gated_hooks_retire_and_replay_through_trust_owner(path: str, old: str, 
     """Gated hooks retire at install and stay withheld in audit replay (#3924)."""
     rule_id = "install-deployment-executable-trust-context"
     source = (ROOT / path).read_text(encoding="utf-8")
-    assert source.count(old) >= 1
+    assert source.count(old) == 1
     mutated = source.replace(old, new)
     ast.parse(mutated, filename=path)
 
@@ -2857,7 +2890,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="hooks-integrations-sidecar-rebuild-owner",
         rule_id="mutation_writes.sidecar_rebuild_owner",
-        path="src/apm_cli/integration/hook_ownership.py",
+        path="src/apm_cli/integration/hook_source_cleanup.py",
         old="sidecar_out = rebuilt(hooks, retained_records(hooks, sidecar_data, source_markers))",
         new="sidecar_out = extract_apm_source_sidecar(hooks)",
         intent="Cleanup rebuilds the sidecar itself and drops another owner's kept record (R179).",
@@ -4217,10 +4250,9 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="registry-delegation-install-target-selection",
         rule_id="registry_delegation.install_target_selection",
         path="src/apm_cli/install/pipeline.py",
-        old="target_decision = resolve_effective_target_decision(",
-        new="target_decision = _resolve_effective_target_decision_REMOVED(",
+        old="        )\n        target_decision = resolve_effective_target_decision(\n",
+        new="        )\n        target_decision = _resolve_effective_target_decision_REMOVED(\n",
         intent="Install pipeline stops resolving the shared EffectiveTargetDecision.",
-        replace_all=True,
     ),
     MutationCase(
         guard_id="registry-delegation-manifest-target-declaration",
@@ -7581,9 +7613,17 @@ def test_manifest_target_declaration_guard_rejects_raw_readers(
         ),
         pytest.param(
             "src/apm_cli/models/manifest_targets.py",
-            "data = load_manifest(manifest_path)",
-            "data = load_yaml(manifest_path)",
-            id="target-declaration-read-bypasses-owner",
+            "                return None\n            data = load_manifest(manifest_path)\n",
+            "                return None\n            data = load_yaml(manifest_path)\n",
+            id="target-declaration-read-bypasses-owner-optional",
+        ),
+        pytest.param(
+            "src/apm_cli/models/manifest_targets.py",
+            "    try:\n        data = load_manifest(manifest_path)\n"
+            "    except UnicodeDecodeError as exc:\n",
+            "    try:\n        data = load_yaml(manifest_path)\n"
+            "    except UnicodeDecodeError as exc:\n",
+            id="target-declaration-read-bypasses-owner-strict",
         ),
         pytest.param(
             "src/apm_cli/commands/audit.py",
@@ -7608,7 +7648,7 @@ def test_manifest_target_declaration_guard_rejects_raw_readers(
 def test_consumer_manifest_guard_rejects_anchor_bypasses(path: str, old: str, new: str) -> None:
     """Every apm.yml read refuses YAML anchors and aliases (req-mf-020(b), #3858)."""
     source = _source(path)
-    assert source.count(old) >= 1
+    assert source.count(old) == 1
     mutated = source.replace(old, new)
     ast.parse(mutated, filename=path)
     rule_id = "install-deployment-consumer-manifest-rewrite"
@@ -8539,7 +8579,7 @@ def test_package_content_hash_guard_rejects_second_streams_and_hashers(
 ) -> None:
     """Hash framing hardening keeps one hasher, one recorder and the row's stream (#4000)."""
     source = (ROOT / path).read_text(encoding="utf-8")
-    assert old in source
+    assert source.count(old) == 1
     rule = "install-deployment-package-content-hash"
     report = run_selected_rules(ROOT, (rule,), source_overrides={path: source.replace(old, new, 1)})
     assert report.failures == ()
