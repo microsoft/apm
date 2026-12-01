@@ -32,6 +32,14 @@ pytestmark = [
 ]
 
 _REMEDY = "Replace the symlink with a regular directory or remove it, then retry."
+# One owner, one wording per fact (R126): a looping link is named as a loop (#5648).
+_LOOP_REMEDY = (
+    "It is a symlink loop: point it at a real directory or file, or remove it, then retry."
+)
+
+
+def _remedy(kind: str) -> str:
+    return _LOOP_REMEDY if kind == "loop" else _REMEDY
 
 
 def _project(tmp_path: Path, apm_binary_path: Path, kind: str) -> tuple[ReplayWorld, Path]:
@@ -77,9 +85,10 @@ def test_install_refuses_a_broken_project_skills_link_before_any_write(
 
     assert result.returncode == 1, text
     assert "Traceback" not in text and "This is a bug" not in text, text
-    assert (
-        f"Refusing deployment through a symlinked path component: .claude/skills. {_REMEDY}" in text
+    refusal = (
+        f"Refusing deployment through a symlinked path component: .claude/skills. {_remedy(kind)}"
     )
+    assert text.count(refusal) == 1, text
     assert not outside.exists(), "wrote through the link"
     assert not (world.project / "apm.lock.yaml").exists()
     assert tree_digest(world.project) == before
@@ -102,8 +111,8 @@ def test_install_g_refuses_a_broken_skills_link_before_any_write(
 
     assert result.returncode == 1, text
     assert "Traceback" not in text and "This is a bug" not in text, text
-    if kind == "dangling":  # #5174's standard refusal already covers this kind
-        assert f"Refusing deployment through a symlinked path component: skills. {_REMEDY}" in text
+    refusal = f"Refusing deployment through a symlinked path component: skills. {_remedy(kind)}"
+    assert text.count(refusal) == 1, text  # #5174's one refusal, worded per fact (R126)
     assert world.state() == before, text
     assert (world.home / "skills").is_symlink() and not outside.exists()
     assert os.readlink(world.home / "skills") == target
@@ -126,9 +135,9 @@ def test_a_symlinked_deploy_refusal_names_the_link_and_next_step(
         result, link = world.install(), "skills"
     text = _squeezed(result)
 
-    standard = f"Refusing deployment through a symlinked path component: {link}. {_REMEDY}"
+    standard = f"Refusing deployment through a symlinked path component: {link}. {_remedy(kind)}"
     assert result.returncode == 1, text
-    assert standard in text, f"nonstandard symlink refusal: {text}"
+    assert text.count(standard) == 1, f"nonstandard symlink refusal: {text}"
 
 
 @pytest.mark.lifecycle_smoke
@@ -147,3 +156,32 @@ def test_install_g_writes_through_a_skills_link_the_user_owns(
     assert link.is_symlink() and os.readlink(link) == target
     assert (outside / "demo" / "SKILL.md").is_file(), text
     assert "skills/demo/SKILL.md" in world.claims(), text
+
+
+@pytest.mark.lifecycle_smoke
+def test_install_g_refuses_a_nested_skills_link_another_user_owns(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R117 negative control for the nested-chain anchor (#5648): skills -> an owned
+    directory whose inner link another user owns is refused, named, nothing written."""
+    world, outside = _user(tmp_path, apm_binary_path, "outside")
+    foreign = world.root / "foreign-demo"
+    foreign.mkdir()
+    inner = outside / "demo"
+    inner.symlink_to(foreign, target_is_directory=True)
+    spelled = world.home / "skills" / "demo"
+    world.env["APM_TEST_FOREIGN_OWNED"] = os.pathsep.join(
+        sorted({str(spelled), str(inner), str(foreign), str(foreign.resolve())})
+    )
+    pointer, before = os.readlink(inner), world.state()
+
+    result = world.install()
+    text = _squeezed(result)
+
+    assert result.returncode == 1, text
+    assert "Traceback" not in text and "This is a bug" not in text, text
+    refusal = f"Refusing deployment through a symlinked path component: skills/demo. {_REMEDY}"
+    assert text.count(refusal) == 1, text  # R81 / I9: the refused link, named once
+    assert inner.is_symlink() and os.readlink(inner) == pointer
+    assert not any(foreign.iterdir()), "wrote through a foreign link"
+    assert world.state() == before, text

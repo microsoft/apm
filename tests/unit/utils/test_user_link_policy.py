@@ -167,3 +167,86 @@ def test_a_foreign_intermediate_link_in_a_link_target_is_refused(
 
     monkeypatch.setattr(os, "lstat", lstat)
     assert not path_security.user_owned_link(link)
+
+
+def test_a_nested_dotfiles_chain_is_followed_from_its_outer_link(
+    home: Path, tmp_path: Path
+) -> None:
+    """~/.claude -> dotfiles/claude with dotfiles/claude/skills -> dotfiles/skills (#5598)."""
+    (tmp_path / "dotfiles" / "skills" / "s").mkdir(parents=True)
+    (tmp_path / "dotfiles" / "claude" / "skills").symlink_to(
+        tmp_path / "dotfiles" / "skills", target_is_directory=True
+    )
+    deployed = home / ".claude" / "skills" / "s" / "SKILL.md"
+    with following_user_links([home / ".claude"]):
+        assert (
+            ensure_path_within(deployed, home)
+            == (tmp_path / "dotfiles" / "skills" / "s" / "SKILL.md").resolve()
+        )
+        package = home / ".apm" / "apm_modules" / "p"
+        package.mkdir(parents=True)
+        with pytest.raises(PathTraversalError):
+            ensure_path_within(package / ".." / ".." / ".." / ".claude" / "skills" / "x", package)
+
+
+def test_a_link_is_never_followed_when_the_apm_cache_cannot_be_located(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5648: the package/APM-tree guard fails closed when the cache root errors."""
+    from apm_cli.utils.path_security import followed_user_link
+
+    with following_user_links([home / ".claude"]):
+        assert followed_user_link(home / ".claude")
+
+    def unavailable(**_kwargs):
+        raise ValueError("cache root unavailable")
+
+    monkeypatch.setattr("apm_cli.cache.paths.get_cache_root", unavailable)
+    with following_user_links([home / ".claude"]):
+        assert not followed_user_link(home / ".claude")
+
+
+def test_the_foreign_owner_seam_never_grants_ownership(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The test-only seam reports an impossible owner, so even a process running as
+    nobody (65534) never sees a seamed path as its own."""
+    from apm_cli.utils.path_security import user_owned_link
+
+    link = home / ".claude"
+    monkeypatch.setenv("APM_TEST_FOREIGN_OWNED", os.pathsep.join({str(link), str(link.resolve())}))
+    monkeypatch.setattr(os, "getuid", lambda: 65534)
+    assert not user_owned_link(link)
+
+
+def test_each_link_is_judged_once_per_command(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cost (#5648 AUD): a -g install writing many files under one followed link walks
+    that link's chain once per command, not once per file. The real owner decides; a
+    later seam flip on the same, unmoved link is not re-walked within the command
+    (ownership changes need root), while the next command walks it again."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    link = home / ".claude"
+    with invocation_scope(), following_user_links([link]):
+        assert first_symlink_component(home, link / "f0.md") is None
+        monkeypatch.setenv("APM_TEST_FOREIGN_OWNED", str(link))
+        for index in range(1, 50):
+            assert first_symlink_component(home, link / f"f{index}.md") is None
+    with invocation_scope(), following_user_links([link]):
+        assert first_symlink_component(home, link / "f0.md") == link
+
+
+def test_a_link_repointed_mid_command_is_judged_afresh(home: Path, tmp_path: Path) -> None:
+    """R117 / #5648 AUD (TOCTOU): the verdict is keyed by where the link points now, so a
+    link re-pointed into a package mid-command is refused, not served a stale verdict."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    package = tmp_path / "pkg"
+    (package / "claude").mkdir(parents=True)
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+    link = home / ".claude"
+    with invocation_scope(), following_user_links([link]):
+        assert first_symlink_component(home, link / "a.md") is None
+        link.unlink()
+        link.symlink_to(package / "claude", target_is_directory=True)
+        assert first_symlink_component(home, link / "b.md") == link
