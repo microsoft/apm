@@ -43,6 +43,7 @@ from apm_cli.integration.hook_bundle import (
     hook_cleanup_root,
     iter_deployable_hook_bundle_files,
 )
+from apm_cli.integration.hook_candidate_scope import rebuilt_sidecar
 from apm_cli.integration.hook_command_paths import (
     SCRIPTS_SUBDIR_HOOK_TARGETS,
     hook_scripts_parent,
@@ -88,9 +89,6 @@ from apm_cli.integration.hook_ownership import (
     sidecar_records_nothing,
     target_user_scope,
     write_hook_sidecar,
-)
-from apm_cli.integration.hook_ownership import (
-    extract_apm_source_sidecar as _extract_apm_source_sidecar,
 )
 from apm_cli.integration.hook_ownership import (
     reinject_apm_source_from_sidecar as _reinject_apm_source_from_sidecar,
@@ -1519,7 +1517,8 @@ class HookIntegrator(BaseIntegrator):
         write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)
 
         if config.schema_strict:
-            sidecar_out = _extract_apm_source_sidecar(json_config.get(container, {}))
+            # Other owners' retained records survive the rebuild (R179).
+            sidecar_out = rebuilt_sidecar(json_config[container], sidecar_data, owned_markers)
 
             # Write sidecar
             sidecar_path = target_dir / _APM_HOOKS_SIDECAR
@@ -2031,7 +2030,7 @@ class HookIntegrator(BaseIntegrator):
             # Local-bundle hooks are not dependency-owned; keep them (#3700).
             # Another scope's entries in a shared config stay, with the file (#5595).
             modified = drop_dependency_owned_entries(data[container], shared.keeps)
-            kept = _extract_apm_source_sidecar(data[container]) if had_sidecar else {}
+            kept = rebuilt_sidecar(data[container], {}, ()) if had_sidecar else {}
             if not data[container]:
                 del data[container]
 
