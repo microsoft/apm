@@ -30,12 +30,35 @@ pytestmark = [
 
 _PROBE = Path(__file__).resolve().parents[1] / "fixtures" / "perf" / "dirfd_probe"
 _SKILLS = ("one", "two", "three")
+_MARKER_SITE = "import os\nopen(os.environ['APM_ENTRY_MARKER'], 'w').close()\n"
+
+
+@pytest.fixture(scope="module")
+def source_entry_point(apm_binary_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """*apm_binary_path*, when it loads a sitecustomize from PYTHONPATH; else skip.
+
+    Both cells observe the CLI through a PYTHONPATH sitecustomize, which a frozen
+    (PyInstaller) binary never loads: one ``apm --version`` with a marker one tells.
+    """
+    import subprocess
+
+    site = tmp_path_factory.mktemp("entry-site")
+    (site / "sitecustomize.py").write_text(_MARKER_SITE, encoding="utf-8")
+    marker = site / "loaded"
+    env = {**os.environ, "APM_ENTRY_MARKER": str(marker)}
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(site), env.get("PYTHONPATH", ""))))
+    subprocess.run(
+        [str(apm_binary_path), "--version"], env=env, capture_output=True, timeout=120, check=False
+    )
+    if not marker.exists():
+        pytest.skip("the probe needs the source entry point")
+    return apm_binary_path
 
 
 def test_g_uninstall_removes_skill_files_relative_to_a_pinned_directory(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, source_entry_point: Path
 ) -> None:
-    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    world = ReplayWorld.create(tmp_path, source_entry_point)
     home = world.isolated.home
     package = world.isolated.package_root / "s"
     write(package / "apm.yml", "name: s\nversion: 1.0.0\n")
@@ -88,13 +111,13 @@ _LINK_CHANGE = Path(__file__).resolve().parents[1] / "fixtures" / "link_change"
 
 
 def test_g_uninstall_never_follows_a_link_that_appears_mid_command(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, source_entry_point: Path
 ) -> None:
     """R-5720: a deployed skill directory that becomes a link (to a directory outside the
     harness root) while uninstall -g runs is never followed: nothing at the link's target
     is removed, the command exits 1, names the link once and reports the cleanup as
     incomplete."""
-    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    world = ReplayWorld.create(tmp_path, source_entry_point)
     home = world.isolated.home
     package = world.isolated.package_root / "s"
     write(package / "apm.yml", "name: s\nversion: 1.0.0\n")
