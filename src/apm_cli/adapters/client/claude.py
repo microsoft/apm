@@ -308,7 +308,10 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         if not self._supports_runtime_env_substitution:
             return None
         key = self.determine_config_key(server_url, server_name, server_info)
-        previous = (self.get_current_config().get(self.mcp_servers_key) or {}).get(key)
+        from ...core.conflict_detector import object_server_table
+
+        current = self.get_current_config()
+        previous = (object_server_table(current, self.mcp_servers_key) or {}).get(key)
         return previous if isinstance(previous, dict) else None
 
     def _record_env_diagnostics(self, config_key, server_config, previously_baked):
@@ -364,7 +367,9 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         """Explain a preserved entry where apm.yml has references or APM writes a path."""
         if self._is_user_scope():
             return None
-        servers = self.get_current_config().get(self.mcp_servers_key) or {}
+        from ...core.conflict_detector import object_server_table
+
+        servers = object_server_table(self.get_current_config(), self.mcp_servers_key) or {}
         # Self-defined servers keep their declared name as the key (#3493);
         # registry servers use the historical short key.
         native = servers.get(name, servers.get(self.determine_config_key(name, None)))
@@ -558,12 +563,15 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         path = self._user_claude_json_path() if self._is_user_scope() else self._project_mcp_path()
         if not path.is_file():
             return {"mcpServers": {}}
+        # BOM-aware like the merge parser, so a same-name user server is seen (#5596).
+        from ...core.conflict_detector import object_server_table
         from ...integration.user_config_reader import read_user_json_view
 
-        # BOM-aware like the merge parser, so a same-name user server is seen (#5596).
         data = read_user_json_view(path, None if self._is_user_scope() else self.project_root)
-        servers = data.get("mcpServers") if isinstance(data, dict) else None
-        return {"mcpServers": dict(servers) if isinstance(servers, dict) else {}}
+        # A non-object table stays as read, so the one rule (object_server_table)
+        # reports it as not an object and no proof treats it as empty (#5653).
+        table = object_server_table(data, "mcpServers")
+        return {"mcpServers": data["mcpServers"] if table is None else table}
 
     def update_config(
         self, config_updates, enabled=True, *, managed_fields: set[str] | None = None

@@ -585,7 +585,7 @@ def test_member_skipped_as_modified_is_never_stale(
         _assert_nothing_deleted(before, root)
         assert result.returncode == 0, output
         assert _MODIFIED in output, output
-        for cleanup_line in ("Kept user-edited file", "Skipped removing", "Cleaned"):
+        for cleanup_line in ("edited since APM deployed it", "Skipped removing", "Cleaned"):
             assert cleanup_line not in output, output
         assert edited.read_text(encoding="ascii").endswith("USER EDIT\n")
         assert (root / _X / "references/a.md").read_bytes() == sibling
@@ -617,7 +617,7 @@ def test_user_edit_variants_never_lose_bytes(
     _assert_nothing_deleted(before, world.project)
     assert result.returncode == (1 if case in ("R2", "R4") else 0), output
     assert _MODIFIED in output, output
-    assert "Cleaned" not in output and "Kept user-edited file" not in output, output
+    assert "Cleaned" not in output and "edited since APM deployed it" not in output, output
     assert deployed.read_text(encoding="ascii").endswith(_USER_EDIT)
     # R4 fails before its lockfile commits, so it restores what it wrote (#4282).
     expected_a = "reference a v2\n" if case == "R1" else "reference a, version A\n"

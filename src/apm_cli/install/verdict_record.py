@@ -122,6 +122,7 @@ ENV_ALLOWLIST = (
 ENV_NOT_VERDICT = (
     "APM_INSTALL_FAST_PATH",
     "APM_TEST_FAIL_LOCK_REPLACE",
+    "APM_TEST_FOREIGN_OWNED",
     "APM_TEST_LOCK_COMMIT",
     # CI detection for the record only: CI never hits or records (QL D2).
     "TF_BUILD",

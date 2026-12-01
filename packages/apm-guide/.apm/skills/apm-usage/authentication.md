@@ -124,6 +124,23 @@ and transport behavior. Azure DevOps Services uses `ADO_APM_PAT`, then `az`
 bearer, then path-scoped `git credential fill`. Azure DevOps Server uses
 `ADO_APM_PAT` then fill.
 
+Wherever a request is tried anonymously first (`github.com`, and GitLab
+operations that start anonymously), no credential source above is consulted
+until that same host challenges it: HTTP 401, a 403 that is not a rate limit,
+git's "Authentication failed" / "could not read Username", or a 404 that may
+hide a private repository (never on Azure DevOps). Network, TLS, timeout, proxy
+and 5xx errors resolve nothing; a rate limit (403 throttle or 429) never
+resolves or sends a credential; an anonymous success resolves nothing.
+
+GHES is auth-first: every credentialed GHES request (commits API, ref
+listing, validation, clone, sparse checkout, file download, cache key)
+resolves the credential exactly once, up front, per repository origin,
+including install-time validation of host-less shorthand (it parses to the
+`GITHUB_HOST` host). The one exception is the raw `owner/repo` probe used when
+a package string does not parse, which tries anonymously first and sends a
+credential only on an auth challenge: a 401, or a 404 that GHES returns for a
+private repository.
+
 For multi-account Git Credential Manager setups, see the [Multi-account Git Credential Manager](https://microsoft.github.io/apm/getting-started/authentication/#multi-account-git-credential-manager) section in the main authentication guide.
 
 ## SSH clone prerequisites
@@ -332,6 +349,10 @@ export GITHUB_APM_PAT_MYORG=ghp_ghes_token
 apm install myorg/internal-package       # resolves to github.company.com
 apm pack                                 # marketplace.json also resolves against github.company.com
 ```
+
+`GITHUB_HOST` takes a host name, optionally with `:port`. Case, a leading
+`https://` and a trailing slash or dot are ignored; a path, query or
+credentials stop the command with an error before any host is contacted.
 
 Mixed hosts in one command: the server's package and explicit `github.com/`
 packages each keep their own host, subpath and ref. The server's entry is

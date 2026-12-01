@@ -168,8 +168,9 @@ def credential_fill_env(base_env: Mapping[str, str]) -> dict[str, str]:
     unattended run never waits on an interactive sign-in.
     """
     env = dict(base_env)
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    env["GIT_ASKPASS"] = "" if sys.platform != "win32" else "echo"
+    from apm_cli.utils.git_env import set_non_answering_prompts
+
+    set_non_answering_prompts(env)
     if _truthy_env(env.get("CI")) or not _stdin_is_interactive():
         env["GCM_INTERACTIVE"] = "0"
     return env
@@ -679,6 +680,45 @@ class GitHubTokenManager:
 
 
 # Convenience functions for common use cases
+def credential_sources_hint(purpose: str) -> str:
+    """The token variables a host class reads (precedence order), then a credential helper.
+
+    Pure: names only, nothing is read or resolved. Error remedies use it so each
+    host names its own variables (never another host's).
+    """
+    names = [*GitHubTokenManager.TOKEN_PRECEDENCE.get(purpose, ()), "a git credential helper"]
+    if len(names) < 3:
+        return " or ".join(names)
+    return f"{', '.join(names[:-1])}, or {names[-1]}"
+
+
+def inaccessible_repository_message(
+    repo: str, host: str, host_type: str | None = None, *, credential_presented: bool = True
+) -> str:
+    """The one "not found or not accessible" failure for a repository (AUTH D1 2(d)).
+
+    Anonymously, and with a credential that cannot see it, a missing and a
+    private repository look the same, so the failure names both. The remedy
+    lists the host's own token variables, ``gh auth login`` on GitHub-class
+    hosts, and a git credential helper. Pure: nothing is read or resolved.
+    """
+    from apm_cli.core.host_providers import bare_host, classify_host_provider
+
+    provider = classify_host_provider(host, host_type=host_type)
+    name = bare_host(host)
+    names = [*GitHubTokenManager.TOKEN_PRECEDENCE.get(provider.credential_purpose, ())]
+    if provider.kind in ("github", "ghe_cloud", "ghes"):
+        names.append(f"'gh auth login --hostname {name}'")
+    names.append("a git credential helper")
+    sources = " or ".join(names) if len(names) < 3 else f"{', '.join(names[:-1])}, or {names[-1]}"
+    return (
+        f"Repository {repo} was not found on {name}, or it is not accessible "
+        + ("with the credentials tried" if credential_presented else "without a credential")
+        + ". Check the name; for a private repository, provide a "
+        f"credential for {name} ({sources})."
+    )
+
+
 def setup_runtime_environment(env: dict[str, str] | None = None) -> dict[str, str]:
     """Set up complete runtime environment for all AI CLIs."""
     manager = GitHubTokenManager()

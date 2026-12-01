@@ -40,6 +40,8 @@ class SharedScopeOwner:
     target_name: str = ""
     # Marker -> the other scope's installed sources of that marker (#5641).
     sources: tuple[tuple[str, Path], ...] = ()
+    # A dependency wipe's own root-local keep (#5655); None outside a wipe.
+    root_keep: object = None
     # The markers the retiring scope records; ``None`` when unknown (unreadable).
     retiring_markers: frozenset[str] | None = None
     # Targets the other scope's lockfile records deployments for; ``None`` when
@@ -57,6 +59,8 @@ class SharedScopeOwner:
         ships that exact binding (event, matcher and command, #5659); *event* is
         the config event the entry sits under (``None`` matches any event).
         """
+        if self.root_keep is not None and self.root_keep(entry):
+            return True
         marker = entry.get("_apm_source") if isinstance(entry, dict) else None
         if marker not in self.markers:
             return False
@@ -268,13 +272,48 @@ def _shipped_bindings(root: Path, target_name: str) -> frozenset[Binding] | None
         return memo[key]
     result: frozenset[Binding] | None
     try:
-        if not root.is_dir():
-            raise OSError(f"{root} is missing")
+        if not root.is_dir() or unreadable_hook_sources(root):
+            raise OSError(f"{root} is missing or unreadable")
         bindings: set[Binding] = set()
         for path in HookIntegrator().find_hook_files(root):
             bindings.update(_source_bindings(_read_hook_source(path), target_name))
         result = frozenset(bindings)
     except (OSError, UnicodeError, ValueError, LookupError, TypeError):
+        result = None
+    if memo is not None:
+        memo[key] = result
+    return result
+
+
+def _shipped_commands(root: Path) -> frozenset[str] | None:
+    """Every hook command an installed package (or ``.apm`` root) ships.
+
+    ``None`` (unknown, so callers fail closed) when the root is missing or any
+    of its hook files cannot be read or parsed, a special file included; an
+    empty set for a readable root that ships no hooks. Files are found by the
+    hook owner (``HookIntegrator.find_hook_files``), parsed, and their commands
+    read through the canonical grammar (``hook_contract.walk_hook_commands``:
+    every accepted command key), so a command compares by value whatever its
+    JSON escaping or source key. Computed once per command invocation.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.hook_contract import walk_hook_commands
+    from apm_cli.integration.hook_integrator import HookIntegrator
+
+    memo = invocation_memo(_SHIPPED_MEMO)
+    key = str(root)
+    if memo is not None and key in memo:
+        return memo[key]
+    result: frozenset[str] | None
+    try:
+        if not root.is_dir() or unreadable_hook_sources(root):
+            raise OSError(f"{root} is missing or unreadable")
+        commands: set[str] = set()
+        for path in HookIntegrator().find_hook_files(root):
+            document = _read_hook_source(path)
+            commands.update(declaration.command for declaration in walk_hook_commands(document))
+        result = frozenset(commands)
+    except (OSError, UnicodeError, ValueError):
         result = None
     if memo is not None:
         memo[key] = result
@@ -512,16 +551,108 @@ def removed_markers(lock_root: Path, survivors) -> frozenset[str]:
     return owner.markers - _markers(survivors, lock_root).markers
 
 
-def _covered(path: str, claims: frozenset[str]) -> bool:
-    """Exact or directory-claim (``dir/``) coverage, in O(path depth) set lookups."""
-    if path in claims:
+_UNREADABLE = object()
+
+
+def _covered(path: str, claims: tuple[frozenset[str], ...]) -> bool:
+    """Whether *path* is claimed, lies below a directory claim, or is a directory holding one.
+
+    O(path depth). A retiring directory that still holds a claimed path is the
+    other scope's too: cleanup's deferred directory pass would otherwise rmtree
+    the claimed file with it (#5678 review).
+    """
+    files, dirs, holders = claims
+    path = path.rstrip("/")  # a directory claim may be spelled with or without "/"
+    if path in files or path + "/" in holders:
         return True
-    cut = path.find("/")
-    while cut != -1:
-        if path[: cut + 1] in claims:
-            return True
-        cut = path.find("/", cut + 1)
-    return False
+    parts = path.split("/")
+    return any("/".join(parts[:depth]) + "/" in dirs for depth in range(1, len(parts)))
+
+
+def _claim_index(paths) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    """The (files, directory claims, claimed-path holders) index :func:`_covered` reads."""
+    paths = set(paths)
+    # Any claim may be a directory, slash or not; a file has no descendants anyway.
+    dirs = frozenset(path.rstrip("/") + "/" for path in paths)
+    holders = frozenset(
+        "/".join(parts[:depth]) + "/"
+        for parts in (path.rstrip("/").split("/") for path in paths)
+        for depth in range(1, len(parts))
+    )
+    return frozenset(path.rstrip("/") for path in paths), dirs, holders
+
+
+def _lock_identity(lock_root: Path):
+    """``(resolved lock path, stat signature)``; the signature is ``None`` when absent."""
+    from apm_cli.deps.lockfile import resolve_lockfile_path_for_read
+
+    path = os.path.realpath(resolve_lockfile_path_for_read(lock_root, read_only=True))
+    try:
+        info = os.stat(path)
+    except OSError:
+        return path, None
+    return path, (info.st_ino, info.st_size, info.st_mtime_ns)
+
+
+def _other_scope_claims(lock_root: Path):
+    """The other scope's claim index (files, directory prefixes); ``None`` when no lockfile.
+
+    Built once per invocation (#5622 perf): every package's stale cleanup in a
+    bulk install asks it. Keyed by the resolved lock path and revalidated by
+    one ``stat``, so a symlinked HOME never aliases and a lock rewritten during
+    the command is read again. ``_UNREADABLE`` when it cannot be read (callers
+    fail closed).
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("hook-shared-scope-claims")
+    key, signature = _lock_identity(lock_root)
+    cached = memo.get(key) if memo is not None else None
+    if cached is not None and cached[0] == signature:
+        return cached[1]
+    try:
+        _path, lockfile = _read_other_lockfile(lock_root)
+    except Exception:
+        index = _UNREADABLE
+    else:
+        index = None
+        if lockfile is not None:
+            paths = {
+                path for locked in lockfile.get_all_dependencies() for path in locked.deployed_files
+            } | set(lockfile.local_deployed_files)
+            index = _claim_index(paths)
+    if memo is not None:
+        memo[key] = (signature, index)
+    return index
+
+
+def _shares_home(project_root: Path, user_scope: bool | None) -> bool:
+    """Whether *project_root* is HOME, so the other install scope deploys to the same tree."""
+    if user_scope is None:
+        return False
+    try:
+        return os.path.realpath(project_root) == os.path.realpath(Path.home())
+    except (OSError, ValueError):
+        return False
+
+
+def other_scope_claim(project_root: Path, *, user_scope: bool | None):
+    """A predicate: does the other scope sharing HOME record this path (#5595)?
+
+    Decided once per call site: a project not rooted at HOME, or an unknown
+    *user_scope*, never shares a file. An unreadable other lockfile claims
+    every path below a root the other scope deploys to (fail closed;
+    :func:`drop_other_scope_files` names them, I7). Lookups are O(path depth).
+    """
+    if not _shares_home(project_root, user_scope):
+        return lambda _path: False
+    claims = _other_scope_claims(_other_scope_root(user_scope=user_scope))
+    if claims is _UNREADABLE:
+        roots = other_scope_roots(user_scope=user_scope)
+        return lambda path: any(_below(path, root) for root in roots)
+    if claims is None:
+        return lambda _path: False
+    return lambda path: _covered(path, claims)
 
 
 def drop_other_scope_files(managed_files, project_root: Path, *, user_scope: bool | None) -> set:
@@ -530,51 +661,89 @@ def drop_other_scope_files(managed_files, project_root: Path, *, user_scope: boo
     A project rooted at HOME and user scope deploy to the same tree, so a
     package installed in both records the same hook scripts; deleting them for
     one scope would leave the other scope's kept entries running a missing
-    script. An unreadable other lockfile keeps every file (fail closed).
+    script. An unreadable other lockfile keeps every file below a root the
+    other scope deploys to (fail closed) and names them once; a file no other
+    scope could have deployed is removed as usual (I7, #5622).
     *user_scope* is the caller's declared scope; ``None`` (unknown) changes nothing.
     """
     managed_files = set(managed_files)
-    if not managed_files or user_scope is None:
+    if not managed_files or not _shares_home(project_root, user_scope):
         return managed_files
-    try:
-        shared = os.path.realpath(project_root) == os.path.realpath(Path.home())
-    except (OSError, ValueError):
-        shared = False
-    if not shared:
-        return managed_files
-    claims = _other_scope_claims(_other_scope_root(user_scope=user_scope))
+    lock_root = _other_scope_root(user_scope=user_scope)
+    claims = _other_scope_claims(lock_root)
+    if claims is _UNREADABLE:
+        roots = other_scope_roots(user_scope=user_scope)
+        kept = {path for path in managed_files if any(_below(path, root) for root in roots)}
+        _name_kept_for_unreadable(kept, lock_root, user_scope=user_scope)
+        return managed_files - kept
     if claims is None:
-        return set()
+        return managed_files
     return {path for path in managed_files if not _covered(path, claims)}
 
 
-def _other_scope_claims(lock_root: Path) -> frozenset[str] | None:
-    """The deployed paths the other scope's lockfile records (``None``: unreadable).
+def _below(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip("/") + "/")
 
-    Read once per command invocation, however many cleanups ask.
+
+def other_scope_roots(*, user_scope: bool) -> frozenset[str]:
+    """The HOME-relative roots the other install scope may deploy to (the caller's inverted).
+
+    From the KNOWN_TARGETS owner table: each target's root for the other scope
+    as this environment resolves it AND, at user scope, its default root, so a
+    file deployed before a root variable (CODEX_HOME, COPILOT_HOME, ...) moved is
+    still the other scope's (fail closed).
+    """
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    roots = set()
+    for profile in KNOWN_TARGETS.values():
+        try:
+            other = profile.for_scope(user_scope=not user_scope)
+        except Exception:
+            other = None
+        candidates = [getattr(other, "root_dir", None)]
+        if not user_scope and getattr(profile, "user_supported", True):
+            candidates.append(profile.user_root_dir or profile.root_dir)  # default user root
+        roots.update(str(root).replace("\\", "/") for root in candidates if root)
+    return frozenset(roots)
+
+
+def _name_kept_for_unreadable(kept: set, lock_root: Path, *, user_scope: bool) -> None:
+    """Name each file kept for an unreadable other-scope lock once per command.
+
+    Packages are cleaned one by one, so a later package's kept files get their own
+    line; the repair step is printed once per lockfile (#5622 review, I7/I9).
     """
     from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.core.remediation import SHARED_SCOPE_LOCKFILE_UNREADABLE, kept_note
+    from apm_cli.utils.console import _rich_warning
+    from apm_cli.utils.diagnostics import printable_ascii_text
 
-    memo = invocation_memo("hook-shared-scope-other-claims")
-    key = str(lock_root)
-    if memo is not None and key in memo:
-        return memo[key]
-    claims: frozenset[str] | None
-    try:
-        _path, lockfile = _read_other_lockfile(lock_root)
-        claims = (
-            frozenset()
-            if lockfile is None
-            else frozenset(
-                path for locked in lockfile.get_all_dependencies() for path in locked.deployed_files
-            )
-            | frozenset(lockfile.local_deployed_files)
-        )
-    except Exception:
-        claims = None
-    if memo is not None:
-        memo[key] = claims
-    return claims
+    if not kept:
+        return
+    memo = invocation_memo("hook-shared-scope-kept")
+    key = os.fspath(lock_root)
+    named = memo.setdefault(key, set()) if memo is not None else set()
+    first, kept = not named, set(kept) - named
+    if not kept:
+        return
+    named |= kept
+    # Every file is named: this command drops its record, so only the user can retire them.
+    shown = ", ".join(printable_ascii_text(path) for path in sorted(kept))
+    lockfile = printable_ascii_text(os.path.join(key, "apm.lock.yaml"))
+    remedy = SHARED_SCOPE_LOCKFILE_UNREADABLE.bind(lockfile=lockfile)
+    # The other scope repairs its own lockfile: -g for user scope, plain for HOME.
+    remedy = remedy if user_scope else remedy.with_command("apm install -g")
+    _rich_warning(
+        kept_note(
+            f"{len(kept)} deployed file(s) the other install scope may still use ({shown})",
+            f"its lockfile {lockfile} is unreadable",
+            remedy.sentence() + " Then delete any of these files no install scope uses."
+            if first
+            else "Once that lockfile is repaired, delete any of these no install scope uses.",
+        ),
+        symbol="warning",
+    )
 
 
 def other_scope_scripts(target, json_path: Path, *, user_scope: bool) -> frozenset[str]:
@@ -675,25 +844,36 @@ def own_scope_hook_entries(entries: dict, targets, rel: str, project_root: Path)
     owner = other_scope_owner(target, config_path, user_scope=target_user_scope(target))
     if not owner.markers:
         return entries
+    # This scope's own owner: its installed sources say which bindings it ships.
+    mine = other_scope_owner(target, config_path, user_scope=not target_user_scope(target))
     kept: dict[str, object] = {}
     for event, rows in entries.items():
         if not isinstance(rows, list):
             kept[event] = rows  # a sidecar's non-list value compares as written
             continue
         for entry in rows:
-            if not _other_scope_only(owner, entry, event):
+            if not _other_scope_only(owner, entry, event, mine):
                 kept.setdefault(event, []).append(entry)
     return {event: rows for event, rows in kept.items() if rows}
 
 
-def _other_scope_only(owner: SharedScopeOwner, entry: object, event: str) -> bool:
-    """Whether *entry* is proven the other scope's and this scope does not claim it (#5658)."""
-    if not owner.keeps(entry, event):
+def _other_scope_only(owner: SharedScopeOwner, entry: object, event: str, mine) -> bool:
+    """Whether *entry* is proven the other scope's and this scope does not claim it (#5658).
+
+    A malformed marker is never filtered (audit reports it). A scope-neutral
+    entry is jointly claimed only when this scope's sources ship that exact
+    binding too; after one scope updates an inline hook, the old binding is
+    the other scope's alone.
+    """
+    marker = entry.get("_apm_source") if isinstance(entry, dict) else None
+    if not isinstance(marker, str) or not owner.keeps(entry, event):
         return False
     claimed = owner.retiring_markers
-    if claimed is None or entry.get("_apm_source") not in claimed:
+    if claimed is None or marker not in claimed:
         return True
-    return entry_scope_form(entry, owner.root_dir) is not None
+    if entry_scope_form(entry, owner.root_dir) is not None:
+        return True
+    return not mine.claims_inline(entry, marker, event)
 
 
 def _declares_target(manifest_root: Path, name: str) -> bool:
@@ -736,13 +916,14 @@ def retirement_keep(target, json_path: Path, markers: frozenset[str], *, proven=
 
 
 def unreadable_shared_lockfiles(
-    project_root: Path, *, user_scope: bool, targets: frozenset[str] | None = None
+    project_root: Path, *, user_scope: bool, targets: Collection[str] | None = None
 ) -> list[tuple[Path, Path]]:
     """Each shared merged hook config whose other scope's lockfile is unreadable, and that lock.
 
     A command that would clean such a config refuses before any change: the
-    other scope's entries cannot be told from its own (#5595). *targets*
-    limits the scan to the configs this run may write (``None``: every one).
+    other scope's entries cannot be told from its own (#5595). *targets* (the
+    target names the command cleans; ``None`` for all) keeps a config the
+    command never touches from blocking it.
     """
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
     from apm_cli.integration.targets import KNOWN_TARGETS, scoped_profile_or_none
@@ -769,9 +950,13 @@ def unreadable_shared_lockfiles(
 
 
 def refuse_unreadable_shared_lockfile(
-    project_root: Path, logger, *, user_scope: bool, targets: frozenset[str] | None = None
+    project_root: Path, logger, *, user_scope: bool, targets: Collection[str] | None = None
 ) -> bool:
-    """Refuse in ONE line (config, lockfile, remedy, I9) when a shared config's other lock is unreadable."""
+    """Refuse in ONE line (config, lockfile, remedy, I9) when a shared config's other lock is unreadable.
+
+    *targets* (the target names the command cleans; ``None`` for all) keeps a
+    config the command never touches from blocking it (#5622).
+    """
     named = unreadable_shared_lockfiles(project_root, user_scope=user_scope, targets=targets)
     if named:
         from apm_cli.core.remediation import SHARED_SCOPE_LOCKFILE_UNREADABLE
@@ -853,64 +1038,6 @@ def report_unverified_entries(hooks: dict, shared: SharedScopeOwner, config: Pat
             stats["kept_unverified"] = stats.get("kept_unverified", 0) + 1
 
 
-def special_merged_hook_configs(
-    project_root: Path, *, user_scope: bool, targets: Collection[str] | None = None
-) -> list[Path]:
-    """Each existing merged hook config that is not a regular file (a FIFO, socket, device).
-
-    Read through the one non-blocking owner, ``path_security.open_regular_file``,
-    so the probe itself never waits on a FIFO (#5561, R122). A link is followed,
-    as merge and cleanup do; a missing or dangling path is left to them.
-    """
-    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
-    from apm_cli.integration.targets import KNOWN_TARGETS, scoped_profile_or_none
-    from apm_cli.utils.path_security import NotRegularFileError, open_regular_file
-
-    special = []
-    for name, config in _MERGE_HOOK_TARGETS.items():
-        if targets is not None and name not in targets:
-            continue  # cleanup never touches a target outside its selection
-        profile = KNOWN_TARGETS.get(name)
-        target = (
-            scoped_profile_or_none(profile, user_scope=user_scope) if profile is not None else None
-        )
-        if target is None:
-            continue
-        json_path = project_root / target.root_dir / config.config_filename
-        if not os.path.lexists(json_path):
-            continue
-        try:
-            with open_regular_file(json_path, follow_links=True):
-                pass
-        except NotRegularFileError:
-            special.append(json_path)
-        except OSError:
-            continue
-    return special
-
-
-def refuse_special_merged_hook_configs(
-    project_root: Path, logger, *, user_scope: bool, targets: Collection[str] | None = None
-) -> bool:
-    """Name each non-regular merged hook config before any change; return whether any.
-
-    Uninstall would otherwise remove packages, the manifest and lock rows and
-    only then fail to clean that config (R81/R101, R93).
-    """
-    from apm_cli.integration.hook_ownership import special_hook_config_refusal
-
-    special = special_merged_hook_configs(project_root, user_scope=user_scope, targets=targets)
-    for path in special:
-        logger.error(
-            special_hook_config_refusal(
-                path, project_root, user_scope=user_scope, subject="clean hooks from a config"
-            )
-        )
-    if special:
-        logger.progress("Nothing was changed.")
-    return bool(special)
-
-
 def shares_home_config(deploy_root: Path, *, user_scope: bool) -> bool:
     """Whether a HOME-rooted project and user scope both deploy into *deploy_root*."""
     try:
@@ -976,7 +1103,7 @@ def retire_user_scope_root_local(project_root: Path, targets, dependency_claimed
     """
     from apm_cli.utils.path_security import PathTraversalError
 
-    markers = frozenset(_root_local_markers(Path.home()))
+    markers = root_local_markers(Path.home())
     current = {os.path.realpath(Path(project_root) / row) for row in dependency_claimed}
     claimed = _user_root_local_claims(Path(project_root)) - current
     stats = {"files_removed": 0, "errors": 0, "failed_paths": [], "failed_targets": []}
@@ -1018,12 +1145,19 @@ def _kept_by(owned, retire):
 
 
 def retire_marker_entries(
-    project_root: Path, targets, markers: frozenset[str], *, dry_run=False, retire=None
+    project_root: Path,
+    targets,
+    markers: frozenset[str],
+    *,
+    dry_run=False,
+    retire=None,
+    keep_events=(),
 ) -> dict:
     """Remove *markers*' entries from each merged target config; the one retire loop.
 
     The other scope's entries stay (:func:`retirement_keep`, #5595); with
-    *retire*, only the entries it accepts go (#5646). A config the removal
+    *retire*, only the entries it accepts go (#5646); Claude entries under a
+    refused *keep_events* stay (#5584). A config the removal
     empties is reported in ``deleted_paths``; a target that fails names its
     config and sidecar in ``failed_paths``.
     """
@@ -1055,6 +1189,7 @@ def retire_marker_entries(
                 sidecar_path=sidecar, dry_run=dry_run, defaults=config.top_level_defaults,
                 root=hook_cleanup_root(target, project_root),
                 user_scope=target_user_scope(target), keep=kept,
+                keep_events=frozenset(keep_events if target.name == "claude" else ()),
             )  # fmt: skip
         if existed and not dry_run and not json_path.exists():
             stats["deleted_paths"].append(portable_relpath(json_path, project_root))
@@ -1088,14 +1223,16 @@ def _user_root_local_claims(project_root: Path) -> frozenset[str]:
 
 
 _SCRIPT_PATH = re.compile(
-    r"(?:\$\{?[A-Za-z_]\w*\}?|~)?[^\s\"'`]*\.(?:sh|bash|js|mjs|cjs|ts|py|ps1|cmd|bat)"
+    r"(?:\$\{?(?:env:)?[A-Za-z_]\w*\}?|~)?[^\s\"'`]*"
+    r"\.(?:sh|bash|zsh|js|mjs|cjs|ts|py|rb|pl|php|lua|ps1|psm1|cmd|bat|exe)"
 )
 _INTERPRETERS = frozenset(
     {"bash", "sh", "zsh", "dash", "node", "deno", "bun", "python", "python3", "py", "ruby",
-     "perl", "pwsh", "powershell", "cmd"}
+     "perl", "php", "lua", "pwsh", "powershell", "cmd"}
 )  # fmt: skip
 _SHELL_OPERATORS = ("&&", "||", ";", "|", "`", "$(", "<", ">", "\n")
 _COMMAND_KEYS = frozenset({"command", "bash", "powershell"})
+_UNREADABLE_ROOT_WARNED: set[str] = set()
 
 
 def _entry_commands(value: object):
@@ -1148,7 +1285,10 @@ def _script_paths(command: str, project_root: Path) -> list[str] | None:
     if not _SCRIPT_PATH.fullmatch(executed):
         return []
     home = str(Path.home())
-    for variable in ("${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR"):
+    for variable in (
+        "${env:CLAUDE_PROJECT_DIR}", "$env:CLAUDE_PROJECT_DIR", "${CLAUDE_PROJECT_DIR}",
+        "$CLAUDE_PROJECT_DIR",
+    ):  # fmt: skip
         executed = executed.replace(variable, str(project_root))
     for variable in ("${HOME}", "$HOME"):
         executed = executed.replace(variable, home)
@@ -1176,3 +1316,261 @@ def _sidecar_names_local(project_root: Path, target) -> bool:
         return not sidecar.is_file() or '"_local' in sidecar.read_text(encoding="utf-8")
     except (OSError, UnicodeError):
         return True  # unreadable: let the owner refuse and name it
+
+
+def root_local_markers(project_root: Path) -> frozenset[str]:
+    """The markers merge writes for *project_root*'s own ``.apm/hooks`` entries (#5655).
+
+    The name merge uses (the root's ``apm.yml`` name, or the synthetic
+    package's fallback when there is none), plus the legacy spellings.
+    """
+    from types import SimpleNamespace
+
+    from apm_cli.integration.hook_integrator import HookIntegrator
+
+    info = SimpleNamespace(package=SimpleNamespace(name="_local"), install_path=project_root)
+    name = HookIntegrator._get_root_local_package_name(info, Path(project_root))
+    marker = "_local" if name == "_local" else f"_local/{name}"
+    return frozenset({marker, *_root_local_markers(Path(project_root))})
+
+
+def _root_deployed_scripts(project_root: Path, *, user_scope: bool) -> frozenset[str] | None:
+    """Resolved paths of the files the root's own lock rows claim (``local_deployed_files``)."""
+    from apm_cli.core.scope import manifest_root
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+
+    try:
+        lock = LockFile.read(get_lockfile_path(manifest_root(project_root, user_scope=user_scope)))
+    except Exception:
+        return None
+    rows = lock.local_deployed_files if lock is not None else []
+    return frozenset(os.path.realpath(Path(project_root) / row) for row in rows)
+
+
+def unreadable_hook_sources(root: Path) -> list[Path]:
+    """The hook sources under *root* that exist but cannot be read (R138, class 3).
+
+    A hook directory (``.apm/hooks`` or ``hooks``) that cannot be listed, a
+    dangling link in its place, a ``.apm/hooks`` that is not a directory, and
+    every hook file that is not a readable, parseable regular file (a FIFO,
+    socket or device is judged without opening it). Never blocks.
+    """
+    from apm_cli.integration.hook_integrator import HookIntegrator
+
+    found: list[Path] = []
+    for name in (".apm/hooks", "hooks"):
+        directory = Path(root) / name
+        if not os.path.lexists(directory):
+            continue
+        if not directory.is_dir():
+            if name == ".apm/hooks" or not directory.exists():
+                found.append(directory)  # a dangling link, or not a directory at all
+            continue
+        try:
+            os.listdir(directory)
+        except OSError:
+            found.append(directory)
+    if found:
+        return found
+    try:
+        hook_files = HookIntegrator().find_hook_files(Path(root))
+    except OSError:
+        return [Path(root) / ".apm" / "hooks"]
+    for path in hook_files:
+        try:
+            _read_hook_source(path)
+        except (OSError, UnicodeError, ValueError):
+            found.append(path)
+    return found
+
+
+def warn_unreadable_root_hooks(project_root: Path) -> bool:
+    """Name each unreadable root hook source once, with the remedy (R138, class 3).
+
+    Its merged entries cannot be refreshed or told apart, so install and the
+    dependency wipe remove them; fixing the source and running ``apm install``
+    restores them. Returns whether any source was unreadable.
+    """
+    from apm_cli.core.remediation import PROJECT_HOOK_FILE_UNREADABLE
+    from apm_cli.utils.console import _rich_warning
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    unreadable = unreadable_hook_sources(Path(project_root))
+    for path in unreadable:
+        if str(path) in _UNREADABLE_ROOT_WARNED:
+            continue
+        _UNREADABLE_ROOT_WARNED.add(str(path))
+        _rich_warning(
+            printable_ascii_text(
+                f"Could not read the project hook source {path}, so its merged hook "
+                f"entries were removed. {PROJECT_HOOK_FILE_UNREADABLE.sentence()}"
+            ),
+            symbol="warning",
+        )
+    return bool(unreadable)
+
+
+def unreadable_root(integrator, package_info, project_root: Path) -> bool:
+    """Whether *package_info* is the project's own root and a hook source of it is unreadable.
+
+    Its merged entries are then retired as if it shipped none (no entry
+    outlives its script, and nothing merges from a source that cannot be
+    read), and each source is named once with the remedy (R138, class 3).
+    """
+    if not integrator._is_root_local_package(package_info, project_root):
+        return False
+    return warn_unreadable_root_hooks(Path(package_info.install_path))
+
+
+def root_local_keep(project_root: Path, *, user_scope: bool = False):
+    """The predicate a dependency wipe keeps the project's own root-local entries by (#5655).
+
+    A marker alone never keeps an entry: a local-path dependency's
+    ``_local/<slug>`` can spell the project's own marker. An entry stays only
+    when EVERY command it runs is the root's own (R138): an inline command the
+    root's hook files ship verbatim, or a script whose resolved path is a file
+    the root's lock rows (``local_deployed_files``) claim, never a file name.
+    An unreadable root falls back to the wipe and is named once; the next
+    install restores its entries (no entry outlives a deleted script). A
+    root-local entry under a marker the root no longer spells (its manifest
+    was renamed since install) stays only on script evidence.
+    """
+    markers = root_local_markers(project_root)
+    shipped = _shipped_commands(Path(project_root))
+    if shipped is None:
+
+        def wipe(entry: object) -> bool:
+            if isinstance(entry, dict) and entry.get("_apm_source") in markers:
+                warn_unreadable_root_hooks(project_root)  # named once, only when it matters
+            return False
+
+        return wipe
+    from apm_cli.core.scope import InstallScope, home_project_owns_root_local
+
+    # At -g with a project at HOME, ~/.apm/ is that project's: its lock is the evidence (#5646).
+    evidence_user = user_scope and not home_project_owns_root_local(InstallScope.USER)
+    deployed = _root_deployed_scripts(project_root, user_scope=evidence_user)
+
+    def ships(command: str, *, scripts_only: bool = False) -> bool:
+        paths = _script_paths(command, Path(project_root))
+        if paths is None:
+            return False
+        if not paths:
+            return not scripts_only and command in shipped
+        return deployed is not None and all(path in deployed for path in paths)
+
+    def keep(entry: object) -> bool:
+        marker = entry.get("_apm_source") if isinstance(entry, dict) else None
+        if not isinstance(marker, str) or not (marker == "_local" or marker.startswith("_local/")):
+            return False
+        commands = list(_entry_commands(entry))
+        if not commands:  # prompt or agent handlers: each one the root ships, verbatim
+            return marker in markers and _ships_handlers(entry, Path(project_root))
+        # A root renamed since install wrote another _local/<name>: only scripts its
+        # own lock rows claim prove the entry is still the root's (#5654 thread).
+        scripts_only = marker not in markers
+        return all(ships(command, scripts_only=scripts_only) for command in commands)
+
+    return keep
+
+
+def wipe_owner(target, json_path: Path, project_root: Path, targets) -> SharedScopeOwner:
+    """The owner a dependency wipe of *json_path* keeps entries by (#5595, #5655).
+
+    The other scope's entries (:func:`other_scope_owner`) and the project's own
+    root-local entries (:func:`root_local_keep`) both stay.
+    """
+    from apm_cli.integration.hook_ownership import target_user_scope
+
+    owner = other_scope_owner(target, json_path, user_scope=target_user_scope(target))
+    keep = root_local_keep(project_root, user_scope=any(map(target_user_scope, targets)))
+    return replace(owner, root_keep=keep)
+
+
+def merge_owner(integrator, package_info, target, json_path: Path, project_root: Path, user_scope):
+    """The owner a merge of *package_info* into *json_path* keeps prior entries by.
+
+    The other scope's entries (:func:`other_scope_owner`) stay. A local-path
+    dependency whose directory name spells the project's own marker
+    (``_local/<name>``) shares it: the project's merge keeps the dependency's
+    entries and the dependency's merge keeps the project's, each told apart by
+    what its own source ships (a script by resolved path), never by marker.
+    """
+    owner = other_scope_owner(target, json_path, user_scope=user_scope) if target else None
+    owner = owner or NO_SHARED_OWNER
+    name = integrator._get_package_name(package_info, project_root)
+    marker = integrator._get_hook_source_marker(package_info, project_root, name)
+    if target is None or marker not in root_local_markers(Path(project_root)):
+        return owner
+    if not integrator._is_root_local_package(package_info, project_root):
+        return replace(owner, root_keep=root_local_keep(project_root, user_scope=user_scope))
+    keep = _colliding_dependency_keep(
+        Path(project_root), Path(package_info.install_path), marker, name, target, user_scope
+    )
+    return owner if keep is None else replace(owner, root_keep=keep)
+
+
+def _colliding_dependency_keep(project_root: Path, source_root: Path, marker, name, target, user):
+    """Keep the entries the local dependency sharing the root's *marker* ships (collision)."""
+    from apm_cli.core.scope import get_apm_home
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+
+    if not marker.startswith("_local/"):
+        return None
+    modules = [project_root / "apm_modules"] + ([get_apm_home() / "apm_modules"] if user else [])
+    dependency = next((m / marker for m in modules if (m / marker).is_dir()), None)
+    config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+    if dependency is None or config is None:
+        return None
+    dependency_ships, root_ships = _shipped_commands(dependency), _shipped_commands(source_root)
+    if dependency_ships is None or root_ships is None:
+        return None
+    scripts = project_root / (hook_scripts_parent(config.target_key, target.root_dir) + name)
+    base = os.path.realpath(scripts)
+
+    def ships_file(root: Path, rel: str) -> bool:
+        return any((root / sub / rel).is_file() for sub in (".apm/hooks", "hooks", "."))
+
+    def dependency_command(command: str) -> bool:
+        paths = _script_paths(command, project_root)
+        if paths is None:
+            return False
+        if not paths:
+            return command in dependency_ships and command not in root_ships
+        rels = [os.path.relpath(path, base) for path in paths]
+        return all(
+            not rel.startswith("..")
+            and ships_file(dependency, rel)
+            and not ships_file(source_root, rel)
+            for rel in rels
+        )
+
+    def keep(entry: object) -> bool:
+        if not isinstance(entry, dict) or entry.get("_apm_source") != marker:
+            return False
+        commands = list(_entry_commands(entry))
+        return bool(commands) and all(map(dependency_command, commands))
+
+    return keep
+
+
+def _ships_handlers(entry: dict, root: Path) -> bool:
+    """Whether every handler of a command-less *entry* is one the root's hook files ship."""
+    from apm_cli.integration.hook_integrator import HookIntegrator
+
+    handlers = entry.get("hooks")
+    if not isinstance(handlers, list) or not handlers:
+        return False
+    shipped: set[str] = set()
+    try:
+        for path in HookIntegrator().find_hook_files(root):
+            document = _read_hook_source(path)
+            events = document.get("hooks", {}) if isinstance(document, dict) else {}
+            for groups in events.values() if isinstance(events, dict) else ():
+                for group in groups if isinstance(groups, list) else ():
+                    for handler in group.get("hooks", []) if isinstance(group, dict) else ():
+                        shipped.add(json.dumps(handler, sort_keys=True))
+    except (OSError, UnicodeError, ValueError, AttributeError):
+        return False
+    return all(json.dumps(handler, sort_keys=True) in shipped for handler in handlers)

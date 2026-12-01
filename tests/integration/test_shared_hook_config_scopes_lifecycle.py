@@ -433,6 +433,292 @@ def test_other_scope_targeting_elsewhere_protects_nothing_here(
     assert shared.scope_state(user=True) == user_before
 
 
+_HOME_NOTE = "~/.apm/ primitives belong to the project rooted at your home directory"
+
+
+def _home_root_local_hook(shared: SharedWorld, marker: str) -> None:
+    """A script hook in the HOME project's own .apm/hooks, which is also ~/.apm/hooks."""
+    hooks_dir = shared.home / ".apm" / "hooks"
+    write(hooks_dir / "scripts" / f"{marker}.sh", "#!/bin/bash\nexit 0\n")
+    command = {"type": "command", "command": f"bash ./scripts/{marker}.sh"}
+    root_hooks = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [command]}]}}
+    write(hooks_dir / "home.json", json.dumps(root_hooks))
+
+
+@pytest.mark.parametrize("order", _ORDERS)
+def test_home_root_local_hook_is_deployed_once_by_project_scope(
+    tmp_path: Path, apm_binary_path: Path, order: str
+) -> None:
+    """#5646: ~/.apm/hooks is the HOME project's .apm/; -g never deploys it again.
+
+    In either order the shared config holds exactly one entry for the hook, in
+    the project form, owned by the project; the user lock claims none of it, and
+    -g says once that the content is the project's.
+    """
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    marker = "home-only"
+    _home_root_local_hook(shared, marker)
+    commands = [("install",), ("install", "-g")]
+    results = [
+        shared.apm(*command) for command in (commands[::-1] if order == "user-first" else commands)
+    ]
+    user_result = results[1] if order == "project-first" else results[0]
+
+    assert all(result.returncode == 0 for result in results), [r.stderr for r in results]
+    entries = shared.entries(marker)
+    assert len(entries) == 1, f"one entry expected: {entries}"
+    assert "CLAUDE_PROJECT_DIR" in json.dumps(entries[0]), entries
+    assert [row["_apm_source"] for row in shared.owned(marker)] == ["_local/home"]
+    user_lock = (shared.user_dir / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert marker not in user_lock, user_lock
+    output = " ".join((user_result.stdout + user_result.stderr).split())
+    assert output.count(_HOME_NOTE) == 1, output
+
+    before = shared.config.read_bytes()
+    again = shared.apm("install", "-g")  # I2: converged, -g leaves the project's entry alone
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert shared.config.read_bytes() == before
+
+
+@pytest.mark.parametrize("retiring", ["project", "user"])
+def test_home_root_local_hook_survives_the_other_scopes_uninstall(
+    tmp_path: Path, apm_binary_path: Path, retiring: str
+) -> None:
+    """#5646: uninstall in one scope removes only that scope's entries.
+
+    Either scope's uninstall leaves the project's root-local entry byte-identical
+    (#5655), never adds a user-form copy of it, and keeps the other scope's
+    package entry, rows, manifest and lock.
+    """
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    marker = "home-only"
+    _home_root_local_hook(shared, marker)
+    shared.install("project-first")
+    entries = shared.entries(marker)
+    assert len(entries) == 1, entries
+    package, kept = (shared.pkga, "pkgb") if retiring == "project" else (shared.pkgb, "pkga")
+    kept_entries, kept_rows = shared.entries(kept), shared.owned(kept)
+    other_before = shared.scope_state(user=retiring == "project")
+
+    args = (
+        ("uninstall", str(package)) if retiring == "project" else ("uninstall", "-g", str(package))
+    )
+    result = shared.apm(*args)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert shared.entries(kept) == kept_entries, "the other scope's package entry changed"
+    assert shared.owned(kept) == kept_rows, "the other scope's ownership rows changed"
+    assert shared.scope_state(user=retiring == "project") == other_before  # I5
+    assert shared.entries(package.name) == []
+    # Either scope's uninstall leaves the project's root-local entry byte-identical (#5655).
+    assert shared.entries(marker) == entries, "the project's root-local entry changed"
+
+
+_KEPT_LINE = "[!] Kept the hook entries in .claude/settings.json"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash ~/mine/b.sh",
+        # Lookalikes of the project's recorded pkga script: never the project's.
+        "bash $HOME/.claude/hooks/pkga/scripts/pkga.sh.bak",
+        "bash /tmp/.claude/hooks/pkga/scripts/pkga.sh",
+    ],
+    ids=["own-script", "backup-name", "other-root"],
+)
+@pytest.mark.parametrize("record", ["missing", "corrupt"])
+def test_user_scope_still_names_the_users_entry_in_a_shared_config(
+    tmp_path: Path, apm_binary_path: Path, record: str, command: str
+) -> None:
+    """R133 + #5646: in the config a HOME project shares with -g, the R133 file-level
+    note skips only entries running a script the project's lock records (its entries,
+    not -g's to name), matched by whole resolved path. The user's own entry, running a
+    script no scope records or a lookalike of the project's, is still named once.
+    (An unreadable project lockfile stops -g before any merge, nothing changed, so
+    it never reaches this note.)"""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.install("project-first")
+    doc = json.loads(shared.config.read_text(encoding="utf-8"))
+    mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+    doc["hooks"].setdefault("PreToolUse", []).append(mine)
+    shared.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    if record == "missing":
+        shared.sidecar.unlink()
+    else:
+        shared.sidecar.write_text("{not json", encoding="utf-8")
+
+    result = shared.apm("install", "-g")
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert output.count(_KEPT_LINE) == 1, output
+    assert shared.entries_matching(command) == [mine], shared.config.read_text("utf-8")
+
+
+def test_home_project_audit_replays_its_hooks_only_root(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5646: the user-scope replay gate never hides a HOME project's own hooks-only
+    ~/.apm/ from the project's audit: install, then audit --ci, is clean."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    _home_root_local_hook(shared, "home-only")
+    installed = shared.apm("install")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert len(shared.entries("home-only")) == 1
+
+    audit = shared.world.apm("audit", "--ci", cwd=shared.home, expect=None)
+
+    assert audit.returncode == 0, audit.stdout + audit.stderr
+
+
+@pytest.mark.parametrize("change", ["changed", "removed"])
+def test_same_named_manifests_never_pin_the_projects_stale_root_local_hook(
+    tmp_path: Path, apm_binary_path: Path, change: str
+) -> None:
+    """#5646: with the HOME project and user manifests both named "home", user scope
+    claims none of ~/.apm/ (install -g skips it), so a root-local inline hook the
+    project changes or removes is retired, never kept as -g's."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared._manifest(shared.user_dir, "home", shared.pkgb)
+    hooks_dir = shared.home / ".apm" / "hooks"
+
+    def root_hook(command: str) -> None:
+        entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+        write(hooks_dir / "home.json", json.dumps({"hooks": {"PreToolUse": [entry]}}))
+
+    def commands() -> str:
+        return shared.config.read_text(encoding="utf-8") if shared.config.exists() else ""
+
+    root_hook("echo home-v1")
+    shared.install("project-first")
+    assert commands().count("echo home-v1") == 1, commands()
+
+    if change == "changed":
+        root_hook("echo home-v2")
+    else:
+        (hooks_dir / "home.json").unlink()
+    result = shared.apm("install")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "echo home-v1" not in commands(), "the project's stale root-local hook was kept"
+    assert commands().count("echo home-v2") == (1 if change == "changed" else 0), commands()
+
+
+def _unshared_hook_target() -> str:
+    """A target whose user root differs from its project root, from the owner table."""
+    return next(
+        name
+        for name, profile in sorted(KNOWN_TARGETS.items())
+        if name in _MERGE_HOOK_TARGETS
+        and (user := profile.for_scope(user_scope=True)) is not None
+        and not os.path.isabs(str(user.root_dir))
+        and user.root_dir != profile.root_dir
+    )
+
+
+def test_an_unreadable_user_lock_never_blocks_a_prune_of_unshared_targets(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5678 review (R184e): a HOME project whose targets share no merged hook config with
+    user scope prunes while the user lockfile is unreadable; the user scope's
+    ~/.claude/settings.json it never reconciles does not block it and stays byte-identical."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.apm("install", "-g")
+    target = _unshared_hook_target()
+    dump_yaml(
+        {"name": "home", "version": "1.0.0", "targets": [target], "dependencies": {"apm": []}},
+        shared.home / "apm.yml",
+    )
+    user_lock = shared.user_dir / "apm.lock.yaml"
+    user_lock.write_text("lockfile_version: [unterminated\n", encoding="utf-8")
+    watched = [shared.config, shared.sidecar, user_lock, shared.user_dir / "apm.yml"]
+    before = {path: path.read_bytes() for path in watched}
+
+    result = shared.world.apm("prune", cwd=shared.home, expect=None)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, output
+    assert "another install scope shares" not in output, output
+    assert {path: path.read_bytes() for path in watched} == before
+
+
+def _tree_bytes(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
+
+
+@pytest.mark.parametrize(
+    ("case", "refuses"),
+    [
+        ("shared-hook-package", True),
+        ("hookless-package-shared-target", True),
+        ("unshared-target", False),
+        ("nothing-to-prune", False),
+    ],
+)
+def test_prune_under_a_corrupt_user_lock_refuses_only_a_shared_reconcile(
+    tmp_path: Path, apm_binary_path: Path, case: str, refuses: bool
+) -> None:
+    """R188 interplay of #5602 (a prune that prunes nothing never refuses, R132r), #5595
+    (a shared config whose other lock is unreadable refuses) and #5622 (only the configs
+    prune reconciles count). With a corrupt user lock, prune refuses byte-identical when it
+    reconciles the shared claude config for a pruned package, hooks or not; it proceeds when
+    it prunes only an unshared target's package (changes stay in the project's own write
+    set) or prunes nothing (no file under HOME changes)."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    target = _unshared_hook_target() if case == "unshared-target" else _TARGET
+    package = shared.pkga
+    if case in ("hookless-package-shared-target", "nothing-to-prune"):
+        package = shared.world.isolated.package_root / "pkgc"
+        write(package / "apm.yml", "name: pkgc\nversion: 1.0.0\n")
+        write(
+            package / ".apm" / "instructions" / "c.instructions.md", "---\napplyTo: '**'\n---\nC\n"
+        )
+    manifest = {"name": "home", "version": "1.0.0", "targets": [target]}
+    declared = {"dependencies": {"apm": [str(package)]}}
+    allow = {"executables": {"allow": {str(package): {"hooks": True}}}}
+    dump_yaml({**manifest, **declared, **allow}, shared.home / "apm.yml")
+    shared.apm("install")
+    shared.apm("install", "-g")
+    if case != "nothing-to-prune":
+        dump_yaml({**manifest, "dependencies": {"apm": []}}, shared.home / "apm.yml")
+    user_lock = shared.user_dir / "apm.lock.yaml"
+    user_lock.write_text("lockfile_version: [unterminated\n", encoding="utf-8")
+    before = _tree_bytes(shared.home)
+
+    result = shared.world.apm("prune", cwd=shared.home, expect=None)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    after = _tree_bytes(shared.home)
+    changed = {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
+    if refuses:
+        assert result.returncode == 1, output
+        # #5645 (I9): ONE refusal line naming the config, the lockfile and the remedy.
+        assert output.count("another install scope shares") == 1, output
+        assert "Refusing to clean a hook config" not in output, output
+        assert changed == set(), sorted(changed)
+        return
+    assert result.returncode == 0, output
+    assert "another install scope shares" not in output, output
+    if case == "nothing-to-prune":
+        assert changed == set(), sorted(changed)
+        return
+    root = str(KNOWN_TARGETS[target].root_dir).rstrip("/") + "/"
+    own = [
+        path
+        for path in changed
+        if path == "apm.lock.yaml"
+        # This deploy's own receipts in the machine store retire with its files.
+        or path.startswith(("apm_modules/", root, ".apm/deployment-receipts/"))
+    ]
+    assert sorted(changed) == sorted(own), sorted(changed)
+    assert not changed & {".apm/apm.yml", ".apm/apm.lock.yaml"}, sorted(changed)
+    assert any(path.startswith(root) for path in changed), "the pruned package was not cleaned"
+
+
 # -- #5595 amended record (7295155713): ownership comes from the recording scope ----------
 
 
@@ -1079,6 +1365,36 @@ def test_an_inline_bash_key_copy_the_other_scope_ships_is_kept(
     assert shared.scope_state(user=not retiring_user) == other_before
 
 
+def test_a_renamed_home_project_keeps_its_root_local_hook_through_a_user_uninstall(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5654 thread (root-local marker recovery): the HOME project installs its root-local
+    hook as _local/home, then renames its manifest without reinstalling. `uninstall -g`
+    of a user dependency keeps that entry and row byte-identical, never duplicates it,
+    and leaves no command pointing at a missing script."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    marker = "home-only"
+    _home_root_local_hook(shared, marker)
+    shared.install("project-first")
+    entries, rows = shared.entries(marker), shared.owned(marker)
+    assert len(entries) == 1 and [row["_apm_source"] for row in rows] == ["_local/home"]
+    shared._manifest(shared.home, "house", shared.pkga)  # renamed, not reinstalled
+    project_before = shared.scope_state(user=False)
+
+    result = shared.apm("uninstall", "-g", str(shared.pkgb))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert shared.entries("pkgb") == []
+    assert shared.entries(marker) == entries, "the renamed project's hook was lost"
+    assert shared.owned(marker) == rows
+    assert shared.scope_state(user=False) == project_before
+    home = str(shared.home)
+    text = shared.config.read_text(encoding="utf-8")
+    text = text.replace("${CLAUDE_PROJECT_DIR}", home).replace("$HOME", home)
+    scripts = re.findall(r"/[^\s\"']+\.sh", text)
+    assert scripts and all(Path(script).is_file() for script in scripts), scripts
+
+
 # -- audit (#5658) ---------------------------------------------------------------
 
 
@@ -1256,6 +1572,69 @@ def test_a_duplicated_owned_entry_fails_its_scopes_audit(
     assert result.returncode == 1, result.stdout + result.stderr
     assert "settings.json" in result.stdout + result.stderr
     assert _audit_state(shared) == before, "audit wrote to the shared config or a scope's files"
+    # The other scope's duplicate is not this scope's (#5658): its audit and frozen pass.
+    other = _audit(shared, user=not user)
+    assert other.returncode == 0, other.stdout + other.stderr
+    args = ("install", "--frozen") if user else ("install", "--frozen", "-g")
+    frozen = shared.apm(*args, expect=None)
+    assert frozen.returncode == 0, frozen.stdout + frozen.stderr
+
+
+@pytest.mark.parametrize("changing", ["project", "user"])
+def test_audits_pass_after_one_scope_updates_a_shared_inline_hook(
+    tmp_path: Path, apm_binary_path: Path, changing: str
+) -> None:
+    """Both scopes ship inline X; one moves to Y, the other keeps X. Each scope claims only
+    the binding its own sources ship, so both untouched audits pass."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    pkgc = shared.world.isolated.package_root / "pkgc"
+    _inline_package(pkgc, "pkgc", "echo pkgc-x")
+    shared._manifest(shared.home, "home", pkgc)
+    shared._manifest(shared.user_dir, "user", pkgc)
+    shared.install("project-first")
+    changer_is_user = changing == "user"
+    moved = shared.world.isolated.package_root / "packages-y" / "pkgc"
+    _inline_package(moved, "pkgc", "echo pkgc-y")
+    directory = shared.user_dir if changer_is_user else shared.home
+    shared._manifest(directory, "user" if changer_is_user else "home", moved)
+    shared.apm(*(("install", "-g") if changer_is_user else ("install",)))
+    assert _runs(shared.config, "pkgc-x") and _runs(shared.config, "pkgc-y")
+
+    for user in (False, True):
+        result = _audit(shared, user=user)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_frozen_install_refuses_a_reordered_managed_entry_as_audit_does(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Swapping two of one scope's managed entries is an edit to both audit and frozen (I3)."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    dump_yaml(
+        {
+            "name": "home",
+            "version": "1.0.0",
+            "targets": [_TARGET],
+            "dependencies": {"apm": [str(shared.pkga), str(shared.pkgb)]},
+            "executables": {"allow": {str(p): {"hooks": True} for p in (shared.pkga, shared.pkgb)}},
+        },
+        shared.home / "apm.yml",
+    )
+    shared._manifest(shared.user_dir, "user", None)
+    shared.apm("install")
+    config = json.loads(shared.config.read_text(encoding="utf-8"))
+    rows = config["hooks"]["PreToolUse"]
+    assert len(rows) == 2, rows
+    rows.reverse()
+    shared.config.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    before = _audit_state(shared)
+
+    audit = _audit(shared, user=False)
+    frozen = shared.apm("install", "--frozen", expect=None)
+
+    assert audit.returncode == 1, audit.stdout + audit.stderr
+    assert frozen.returncode == 1, frozen.stdout + frozen.stderr
+    assert _audit_state(shared) == before, "a refused frozen install changed state"
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
@@ -1680,6 +2059,81 @@ def test_a_replacement_installed_for_one_target_retires_the_old_entries_elsewher
     assert "old/pkgr" not in lock and "new/pkgr" in lock, lock
 
 
+@pytest.mark.parametrize("touched", ["unrelated", "related"])
+def test_uninstall_judges_the_other_lock_only_for_configs_it_cleans(
+    tmp_path: Path, apm_binary_path: Path, touched: str
+) -> None:
+    """The shared-lockfile refusal reads only the targets this uninstall cleans: with the
+    user lockfile corrupt, a HOME project whose package touches only an unshared target
+    uninstalls (rc 0, the shared config unchanged); one that touches the shared config
+    refuses once, naming the config and the lockfile, and changes nothing."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.apm("install", "-g")  # pkgb writes the shared ~/.claude/settings.json
+    if touched == "unrelated":
+        _set_targets(shared.home, ["windsurf"])  # its user config lives elsewhere
+        (shared.home / KNOWN_TARGETS["windsurf"].root_dir).mkdir(exist_ok=True)
+    shared.apm("install")
+    other_lock = shared.user_dir / "apm.lock.yaml"
+    corrupt = _corrupt(other_lock)
+    config_before = shared.config.read_bytes()
+    before = _home_state(shared)
+
+    result = shared.world.apm("uninstall", str(shared.pkga), cwd=shared.home, expect=None)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    stopped = "Stopped: another install scope shares"
+    if touched == "unrelated":
+        assert result.returncode == 0, output
+        assert output.count(stopped) == 0, output
+        declared = (load_yaml(shared.home / "apm.yml") or {}).get("dependencies") or {}
+        assert str(shared.pkga) not in (declared.get("apm") or []), declared
+        assert shared.config.read_bytes() == config_before
+        assert other_lock.read_bytes() == corrupt
+    else:
+        assert result.returncode == 1, output
+        assert output.count(stopped) == 1, output
+        assert output.count(str(shared.config)) == 1, output
+        assert output.count(str(other_lock)) == 1, output
+        assert _home_state(shared) == before, "a refused uninstall left a change"
+
+
+def _home_bytes(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
+
+
+def test_apm_lock_never_refuses_on_an_unreadable_shared_scope_lock(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5622 review (#5654 rule): `apm lock` never rewrites a shared hook config, so an
+    unreadable user lock does not stop it: rc 0, only the project lockfile changes, no
+    refusal. `apm install` on the same world still refuses (the negative)."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.install("project-first")
+    user_lock = shared.user_dir / "apm.lock.yaml"
+    user_lock.write_text("lockfile_version: [unterminated\n", encoding="utf-8")
+    project_lock = shared.home / "apm.lock.yaml"
+    project_lock.unlink()
+    before = _home_bytes(shared.home)
+
+    locked = shared.world.apm("lock", cwd=shared.home, expect=None)
+
+    output = " ".join((locked.stdout + locked.stderr).split())
+    after = _home_bytes(shared.home)
+    changed = {p for p in before.keys() | after.keys() if before.get(p) != after.get(p)}
+    assert locked.returncode == 0, output
+    assert "Stopped:" not in output and "another install scope shares" not in output, output
+    assert changed == {"apm.lock.yaml"}, sorted(changed)
+
+    installed = shared.world.apm("install", cwd=shared.home, expect=None)
+
+    assert installed.returncode == 1, installed.stdout + installed.stderr
+    assert _home_bytes(shared.home) == after, "a refused install changed state"
+
+
 @pytest.mark.parametrize("edited", ["project", "user"])
 @pytest.mark.parametrize("order", _ORDERS)
 def test_frozen_install_refuses_an_edited_managed_hook_entry(
@@ -1866,95 +2320,8 @@ def test_an_edited_entry_in_a_shared_config_names_an_entry_level_remedy(
         assert body(predicted[0], "Would keep ") == body(named[0], "Kept "), (predicted, named)
 
 
-_HOME_NOTE = "~/.apm/ primitives belong to the project rooted at your home directory"
-
-
 def _bare(record: dict) -> dict:
     return {key: value for key, value in record.items() if key != "_apm_source"}
-
-
-def _home_root_local_hook(shared: SharedWorld, marker: str) -> None:
-    """A script hook in the HOME project's own .apm/hooks, which is also ~/.apm/hooks."""
-    hooks_dir = shared.home / ".apm" / "hooks"
-    write(hooks_dir / "scripts" / f"{marker}.sh", "#!/bin/bash\nexit 0\n")
-    command = {"type": "command", "command": f"bash ./scripts/{marker}.sh"}
-    root_hooks = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [command]}]}}
-    write(hooks_dir / "home.json", json.dumps(root_hooks))
-
-
-@pytest.mark.parametrize("order", _ORDERS)
-def test_home_root_local_hook_is_deployed_once_by_project_scope(
-    tmp_path: Path, apm_binary_path: Path, order: str
-) -> None:
-    """#5646: ~/.apm/hooks is the HOME project's .apm/; -g never deploys it again.
-
-    In either order the shared config holds exactly one entry for the hook, in
-    the project form, owned by the project; the user lock claims none of it, and
-    -g says once that the content is the project's.
-    """
-    shared = SharedWorld(tmp_path, apm_binary_path)
-    marker = "home-only"
-    _home_root_local_hook(shared, marker)
-    commands = [("install",), ("install", "-g")]
-    results = [
-        shared.apm(*command) for command in (commands[::-1] if order == "user-first" else commands)
-    ]
-    user_result = results[1] if order == "project-first" else results[0]
-
-    assert all(result.returncode == 0 for result in results), [r.stderr for r in results]
-    entries = shared.entries(marker)
-    assert len(entries) == 1, f"one entry expected: {entries}"
-    assert "CLAUDE_PROJECT_DIR" in json.dumps(entries[0]), entries
-    assert [row["_apm_source"] for row in shared.owned(marker)] == ["_local/home"]
-    user_lock = (shared.user_dir / "apm.lock.yaml").read_text(encoding="utf-8")
-    assert marker not in user_lock, user_lock
-    output = " ".join((user_result.stdout + user_result.stderr).split())
-    assert output.count(_HOME_NOTE) == 1, output
-
-    before = shared.config.read_bytes()
-    again = shared.apm("install", "-g")  # I2: converged, -g leaves the project's entry alone
-    assert again.returncode == 0, again.stdout + again.stderr
-    assert shared.config.read_bytes() == before
-
-
-@pytest.mark.parametrize("retiring", ["project", "user"])
-def test_home_root_local_hook_survives_the_other_scopes_uninstall(
-    tmp_path: Path, apm_binary_path: Path, retiring: str
-) -> None:
-    """#5646: uninstall in one scope removes only that scope's entries.
-
-    A -g uninstall leaves the project's root-local entry byte-identical. A project
-    uninstall re-integrates its remaining dependencies, not its root-local content,
-    so the next `apm install` restores that entry; neither command ever leaves a
-    user-form copy of it, and the other scope's package entry stays.
-    """
-    shared = SharedWorld(tmp_path, apm_binary_path)
-    marker = "home-only"
-    _home_root_local_hook(shared, marker)
-    shared.install("project-first")
-    entries = shared.entries(marker)
-    assert len(entries) == 1, entries
-    package, kept = (shared.pkga, "pkgb") if retiring == "project" else (shared.pkgb, "pkga")
-    kept_entries, kept_rows = shared.entries(kept), shared.owned(kept)
-    other_before = shared.scope_state(user=retiring == "project")
-
-    args = (
-        ("uninstall", str(package)) if retiring == "project" else ("uninstall", "-g", str(package))
-    )
-    result = shared.apm(*args)
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert shared.entries(kept) == kept_entries, "the other scope's package entry changed"
-    assert shared.owned(kept) == kept_rows, "the other scope's ownership rows changed"
-    assert shared.scope_state(user=retiring == "project") == other_before  # I5
-    assert shared.entries(package.name) == []
-    if retiring == "user":
-        assert shared.entries(marker) == entries, "the project's root-local entry changed"
-        return
-    assert all(entry == entries[0] for entry in shared.entries(marker)), shared.entries(marker)
-    restored = shared.apm("install")
-    assert restored.returncode == 0, restored.stdout + restored.stderr
-    assert shared.entries(marker) == entries, "exactly the project's entry is restored"
 
 
 @pytest.mark.parametrize("ownership", ["sidecar", "legacy-inline"])
@@ -2020,96 +2387,6 @@ def test_upgrade_retires_the_user_scope_copy_of_a_home_root_local_hook(
 
     assert restored.returncode == 0, restored.stdout + restored.stderr
     assert shared.entries(marker) == [entry], shared.entries(marker)
-
-
-_KEPT_LINE = "[!] Kept the hook entries in .claude/settings.json"
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "bash ~/mine/b.sh",
-        # Lookalikes of the project's recorded pkga script: never the project's.
-        "bash $HOME/.claude/hooks/pkga/scripts/pkga.sh.bak",
-        "bash /tmp/.claude/hooks/pkga/scripts/pkga.sh",
-    ],
-    ids=["own-script", "backup-name", "other-root"],
-)
-@pytest.mark.parametrize("record", ["missing", "corrupt"])
-def test_user_scope_still_names_the_users_entry_in_a_shared_config(
-    tmp_path: Path, apm_binary_path: Path, record: str, command: str
-) -> None:
-    """R133 + #5646: in the config a HOME project shares with -g, the R133 file-level
-    note skips only entries running a script the project's lock records (its entries,
-    not -g's to name), matched by whole resolved path. The user's own entry, running a
-    script no scope records or a lookalike of the project's, is still named once.
-    (An unreadable project lockfile stops -g before any merge, nothing changed, so
-    it never reaches this note.)"""
-    shared = SharedWorld(tmp_path, apm_binary_path)
-    shared.install("project-first")
-    doc = json.loads(shared.config.read_text(encoding="utf-8"))
-    mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
-    doc["hooks"].setdefault("PreToolUse", []).append(mine)
-    shared.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-    if record == "missing":
-        shared.sidecar.unlink()
-    else:
-        shared.sidecar.write_text("{not json", encoding="utf-8")
-
-    result = shared.apm("install", "-g")
-
-    output = " ".join((result.stdout + result.stderr).split())
-    assert output.count(_KEPT_LINE) == 1, output
-    assert shared.entries_matching(command) == [mine], shared.config.read_text("utf-8")
-
-
-def test_home_project_audit_replays_its_hooks_only_root(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """#5646: the user-scope replay gate never hides a HOME project's own hooks-only
-    ~/.apm/ from the project's audit: install, then audit --ci, is clean."""
-    shared = SharedWorld(tmp_path, apm_binary_path)
-    _home_root_local_hook(shared, "home-only")
-    installed = shared.apm("install")
-    assert installed.returncode == 0, installed.stdout + installed.stderr
-    assert len(shared.entries("home-only")) == 1
-
-    audit = shared.world.apm("audit", "--ci", cwd=shared.home, expect=None)
-
-    assert audit.returncode == 0, audit.stdout + audit.stderr
-
-
-@pytest.mark.parametrize("change", ["changed", "removed"])
-def test_same_named_manifests_never_pin_the_projects_stale_root_local_hook(
-    tmp_path: Path, apm_binary_path: Path, change: str
-) -> None:
-    """#5646: with the HOME project and user manifests both named "home", user scope
-    claims none of ~/.apm/ (install -g skips it), so a root-local inline hook the
-    project changes or removes is retired, never kept as -g's."""
-    shared = SharedWorld(tmp_path, apm_binary_path)
-    shared._manifest(shared.user_dir, "home", shared.pkgb)
-    hooks_dir = shared.home / ".apm" / "hooks"
-
-    def root_hook(command: str) -> None:
-        entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
-        write(hooks_dir / "home.json", json.dumps({"hooks": {"PreToolUse": [entry]}}))
-
-    def commands() -> str:
-        return shared.config.read_text(encoding="utf-8") if shared.config.exists() else ""
-
-    root_hook("echo home-v1")
-    shared.install("project-first")
-    assert commands().count("echo home-v1") == 1, commands()
-
-    if change == "changed":
-        root_hook("echo home-v2")
-    else:
-        (hooks_dir / "home.json").unlink()
-    result = shared.apm("install")
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "echo home-v1" not in commands(), "the project's stale root-local hook was kept"
-    assert commands().count("echo home-v2") == (1 if change == "changed" else 0), commands()
 
 
 def test_upgrade_never_retires_a_user_edited_copy_of_a_home_root_local_hook(

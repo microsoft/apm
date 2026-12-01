@@ -18,6 +18,7 @@ import pytest
 from apm_cli.hook_contract import HOOK_COMMAND_KEYS
 from apm_cli.integration.hook_shared_scope import (
     SharedScopeOwner,
+    _claim_index,
     _covered,
     entry_scope_form,
 )
@@ -90,7 +91,17 @@ def test_each_scope_retires_only_its_own_rendering(form: str, retiring_user: boo
 
 
 def _scan_covered(path: str, claims) -> bool:
-    return path in claims or any(c.endswith("/") and path.startswith(c) for c in claims)
+    """A full scan: an exact claim, below a claim (any claim may be a directory), or a
+    directory holding one (#5678 review)."""
+    path = path.rstrip("/")
+    for claim in claims:
+        bare = claim.rstrip("/")
+        parts = bare.split("/")
+        if path == bare or path.startswith(bare + "/"):
+            return True
+        if any("/".join(parts[:depth]) == path for depth in range(1, len(parts))):
+            return True
+    return False
 
 
 def test_covered_matches_a_full_scan_on_mixed_exact_and_directory_claims():
@@ -118,7 +129,8 @@ def test_covered_matches_a_full_scan_on_mixed_exact_and_directory_claims():
     for drop_root in (False, True):
         kept = [c for c in claims if not (drop_root and c == "/")]
         for path in paths:
-            assert _covered(path, frozenset(kept)) == _scan_covered(path, kept), path
+            index = _claim_index(kept)
+            assert _covered(path, index) == _scan_covered(path, kept), path
 
 
 class _CountingSet(frozenset):
@@ -136,9 +148,10 @@ def test_covered_costs_depth_lookups_per_path_not_claims():
     claims += [f"f{i}/a/b.py" for i in range(25)]
     stale = [f"x{i}/" + "/".join(f"s{j}" for j in range(depth)) + "/run.sh" for i in range(50)]
     _CountingSet.lookups = 0
-    indexed = _CountingSet(claims)
+    indexed = tuple(_CountingSet(part) for part in _claim_index(claims))
     assert not any(_covered(path, indexed) for path in stale)
-    assert _CountingSet.lookups <= len(stale) * (depth + 2)
+    # Per path: the file and holder lookups plus one per ancestor, never one per claim.
+    assert _CountingSet.lookups <= len(stale) * (depth + 3)
 
 
 def _source(root, command: str) -> None:
@@ -196,11 +209,12 @@ def test_a_shipped_command_matches_whatever_its_json_escaping(
     assert owner.unverified(_entry(command)) is False
 
 
-@pytest.mark.parametrize("shape", ["bom", "duplicate-key"])
+@pytest.mark.parametrize("shape", ["bom", "duplicate-key", "malformed", "non-object"])
 def test_a_shipped_source_parses_as_the_strict_user_config_reader_does(tmp_path, shape) -> None:
     """B2 #5674 x #5609: a shipped hook source reads through parse_strict_json. A leading
     BOM is accepted, so its bindings decide; a repeated key keeps the last value, as
-    before. Only the shipped binding stays the other scope's; nothing is unverified."""
+    before. Only the shipped binding stays the other scope's; nothing is unverified.
+    A malformed or non-object source is unknown: every inline entry stays (fail closed)."""
     other = tmp_path / "other" / "pkga"
     shipped = {
         "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo x"}]}]
@@ -210,16 +224,21 @@ def test_a_shipped_source_parses_as_the_strict_user_config_reader_does(tmp_path,
     }
     if shape == "bom":
         text = "\ufeff" + json.dumps({"hooks": shipped})
-    else:
+    elif shape == "duplicate-key":
         text = '{"hooks": ' + json.dumps(stale) + ', "hooks": ' + json.dumps(shipped) + "}"
+    elif shape == "malformed":
+        text = '{"hooks": ' + json.dumps(shipped) + ","
+    else:
+        text = json.dumps([shipped])
     (other / ".apm" / "hooks").mkdir(parents=True)
     (other / ".apm" / "hooks" / "p.json").write_text(text, encoding="utf-8")
     owner = SharedScopeOwner(
         markers=frozenset({"pkga"}), root_dir=".claude", sources=(("pkga", other),)
     )
+    readable = shape in ("bom", "duplicate-key")
     assert owner.keeps(_entry("echo x")) is True
-    assert owner.keeps(_entry("echo y")) is False
-    assert owner.unverified(_entry("echo x")) is False
+    assert owner.keeps(_entry("echo y")) is not readable
+    assert owner.unverified(_entry("echo x")) is not readable
 
 
 @pytest.mark.parametrize("key", HOOK_COMMAND_KEYS)
@@ -402,7 +421,7 @@ def test_other_scope_claims_cover_exact_paths_and_claimed_directories(
     """The indexed coverage lookup keeps the exact and directory-claim semantics (#5595)."""
     from apm_cli.integration.hook_shared_scope import _covered
 
-    claims = frozenset({".claude/hooks/pkga/a.sh", ".claude/skills/"})
+    claims = _claim_index({".claude/hooks/pkga/a.sh", ".claude/skills/"})
     assert _covered(path, claims) is covered
 
 
@@ -522,3 +541,15 @@ def test_a_package_hook_source_parses_as_the_one_json_reader_does(tmp_path, raw:
             _read_hook_source(path)
     else:
         assert _read_hook_source(path) == expected
+
+
+@pytest.mark.parametrize("marker", [["pkga"], {"name": "pkga"}, 7])
+def test_a_malformed_marker_is_never_filtered_as_the_other_scopes(marker) -> None:
+    """A sidecar row whose _apm_source is not a string stays in this scope's audit (reported),
+    instead of raising out of the ownership check (Copilot, #5662)."""
+    from apm_cli.integration.hook_shared_scope import _other_scope_only
+
+    owner = SharedScopeOwner(markers=frozenset({"pkga"}), retiring_markers=frozenset())
+    entry = {"_apm_source": marker, "hooks": [{"type": "command", "command": "echo x"}]}
+
+    assert _other_scope_only(owner, entry, "PreToolUse", owner) is False

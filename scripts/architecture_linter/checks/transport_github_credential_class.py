@@ -45,7 +45,7 @@ def _check_is_github_hostname(provider: FactsProvider, inv: frozenset[str]) -> l
     for needle in (
         'if h == "github.com":',
         'if h.endswith(".ghe.com"):',
-        'ghes_host = os.environ.get("GITHUB_HOST", "").lower()',
+        "ghes_host = predicate_github_host()",
         "and ghes_host == h",
     ):
         if stripped.count(needle) != 1:
@@ -78,7 +78,7 @@ def _check_github_credential_class(provider: FactsProvider) -> tuple[Violation, 
             (
                 ("sub", 'return host == "github.com"', 1, "eq"),
                 ("sub", 'return host.endswith(".ghe.com")', 1, "eq"),
-                ("sub", 'configured = os.environ.get("GITHUB_HOST", "").lower()', 1, "eq"),
+                ("sub", "configured = predicate_github_host()", 1, "eq"),
                 ("sub", "and configured == host", 1, "eq"),
                 ("sub", "matcher=_matches_github,", 1, "eq"),
                 ("sub", "matcher=_matches_ghe_cloud,", 1, "eq"),

@@ -126,6 +126,7 @@ _SEAMED_FUNCTIONS: dict[str, frozenset[str] | None] = {
     "src/apm_cli/install/services.py": frozenset({"integrate_local_bundle"}),
     "src/apm_cli/install/local_bundle_canvas.py": None,
     "src/apm_cli/install/local_bundle_hook_trust.py": None,
+    "src/apm_cli/install/local_bundle_hook_scripts.py": None,
     "src/apm_cli/install/local_bundle_pending.py": None,
     # Target roots created at -g go through the seam's foreign-link refusal (#5578).
     "src/apm_cli/install/phases/targets.py": frozenset(

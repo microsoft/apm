@@ -157,22 +157,25 @@ def own_hook_entries_remain(project_root: Path, rel: str, spec, targets) -> bool
 
     sidecar = project_root / spec[0]
     try:
-        owned = project_apm_owned_hook_entries(
-            _normalize((project_root / rel).read_bytes()),
-            _normalize(sidecar.read_bytes()) if sidecar.is_file() else b"{}",
-            spec[1],
+        raw = _normalize(sidecar.read_bytes()) if sidecar.is_file() else b"{}"
+        (rows,) = own_scope((raw,), targets, spec[0], project_root)
+        own = project_apm_owned_hook_entries(
+            _normalize((project_root / rel).read_bytes()), rows, spec[1]
         )
-        (own,) = own_scope((owned,), targets, rel, project_root)
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError):
         return False
     return own != b"{}"
 
 
 def _owned_rows(raw: bytes) -> dict[str, list[str]]:
-    """Each event's owned entries as sorted canonical JSON (order-free comparison)."""
+    """Each event's owned entries as canonical JSON, in order (audit compares order too).
+
+    The sidecar records rows in the config's order after ``canonical_hook_order``,
+    so a reordered managed entry is an edit for frozen install as for audit.
+    """
     parsed = json.loads(raw)
     return {
-        event: sorted(json.dumps(entry, sort_keys=True) for entry in rows)
+        event: [json.dumps(entry, sort_keys=True) for entry in rows]
         for event, rows in parsed.items()
         if isinstance(rows, list) and rows
     }
@@ -212,13 +215,14 @@ def owned_hook_entry_drift(deploy_root: Path, targets) -> list[tuple[str, list[s
         if not sidecar.is_file():
             continue
         try:
-            rows = _normalize(sidecar.read_bytes())
+            # This scope's rows only, before the duplicate check (#5658).
+            raw = canonicalize_hook_sidecar(_normalize(sidecar.read_bytes()))
+            (rows,) = own_scope((raw,), targets, sidecar_rel, deploy_root)
             live = _normalize(config.read_bytes()) if config.is_file() else None
             present = project_apm_owned_hook_entries(live, rows, key) if live else b"{}"
-            pair = own_scope((canonicalize_hook_sidecar(rows), present), targets, rel, deploy_root)
-            recorded, live_rows = _owned_rows(pair[0]), _owned_rows(pair[1])
+            recorded, live_rows = _owned_rows(rows), _owned_rows(present)
             if recorded != live_rows:
                 edited.append((rel, _unmatched_markers(recorded, live_rows)))
-        except (OSError, ValueError):
+        except (OSError, ValueError, TypeError):
             edited.append((rel, []))
     return edited

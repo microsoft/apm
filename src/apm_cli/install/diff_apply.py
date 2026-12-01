@@ -758,6 +758,11 @@ def try_apply(
             raise Decline("lockfile from another apm version")
         if lock.lsp_servers or lock.local_deployed_files:
             raise Decline("local content or LSP")
+        if any(
+            dep.marketplace_plugin_name and dep.discovered_via and not dep.virtual_path
+            for dep in lock.dependencies.values()
+        ):
+            raise Decline("locked marketplace root")  # resolve names a stale root (#5669)
         if (project_root / ".apm").exists():
             raise Decline("root project primitives")
         _refuse_native_plugins(project_root, lock)

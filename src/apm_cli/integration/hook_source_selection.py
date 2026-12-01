@@ -6,6 +6,7 @@ import logging
 import os
 import posixpath
 import re
+import stat
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import partial
@@ -36,10 +37,7 @@ from apm_cli.integration.hook_file_routing import (
     legacy_routing_widening,
     raise_for_legacy_routing,
 )
-from apm_cli.integration.hook_native_formats import (
-    require_antigravity_matchers,
-    require_claude_native_events,
-)
+from apm_cli.integration.hook_native_formats import require_claude_native_events
 from apm_cli.integration.hook_script_operands import (
     CONTAINED_REFERENCE,
     AmbiguousCommand,
@@ -73,17 +71,13 @@ class HookSourceSelection:
         package_info: Any,
         event_maps: dict[str, dict[str, str]],
     ) -> None:
-        """Refuse retired-routing widening and hooks with no faithful native rendering."""
+        """Refuse retired-routing widening and Claude events without a native pair."""
         package_label = hook_package_label(package_info)
         self.require_configured_routing(package_label)
-        parse = partial(_parse_hook_json, logger=_LOG)
         require_claude_native_events(
-            self.descriptors_for("claude"), parse, event_maps, package_label
-        )
-        require_antigravity_matchers(
-            self.descriptors_for("antigravity"),
-            parse,
-            event_maps.get("antigravity", {}),
+            self.descriptors_for("claude"),
+            partial(_parse_hook_json, logger=_LOG),
+            event_maps,
             package_label,
         )
 
@@ -474,8 +468,13 @@ def _referenced_hook_source_files(
 def _parse_hook_json(hook_file: Path, *, logger: logging.Logger) -> dict | None:
     """Parse a hook document, normalizing supported naked hook slices."""
     try:
-        with open(hook_file, encoding="utf-8") as file:
-            data = json.load(file)
+        # Never blocks: a FIFO or device is refused on the opened descriptor (R138).
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        descriptor = os.open(hook_file, flags)
+        with os.fdopen(descriptor, "rb") as file:
+            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                return None
+            data = json.loads(file.read().decode("utf-8"))
         if not isinstance(data, dict):
             return None
         if "hooks" not in data and data and all(isinstance(value, list) for value in data.values()):
@@ -493,7 +492,7 @@ def _parse_hook_json(hook_file: Path, *, logger: logging.Logger) -> dict | None:
             )
             return None
         return data
-    except (json.JSONDecodeError, OSError):
+    except (ValueError, OSError):
         return None
 
 

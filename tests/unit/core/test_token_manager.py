@@ -2,12 +2,12 @@
 
 import os
 import subprocess
-import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from apm_cli.core.token_manager import GitHubTokenManager, _sanitize_credential_path
+from apm_cli.utils.git_env import non_answering_askpass
 
 pytestmark = pytest.mark.unit
 
@@ -274,13 +274,12 @@ class TestResolveCredentialFromGit:
             assert call_env["GIT_TERMINAL_PROMPT"] == "0"
 
     def test_git_askpass_set_to_empty(self):
-        """GIT_ASKPASS is set to empty string (not 'echo') to prevent prompt echo."""
+        """GIT_ASKPASS answers no prompt (never 'echo', never empty)."""
         mock_result = MagicMock(returncode=0, stdout="password=tok\n")
         with patch("subprocess.run", return_value=mock_result) as mock_run:
             GitHubTokenManager.resolve_credential_from_git("github.com")
             call_env = mock_run.call_args.kwargs["env"]
-            expected = "echo" if sys.platform == "win32" else ""
-            assert call_env["GIT_ASKPASS"] == expected
+            assert call_env["GIT_ASKPASS"] == non_answering_askpass()
 
     def test_rejects_password_prompt_as_token(self):
         """Rejects 'Password for ...' prompt text echoed back by GIT_ASKPASS."""

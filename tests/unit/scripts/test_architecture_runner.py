@@ -806,6 +806,7 @@ mutation_writes.mcp_package_launcher
 mutation_writes.mcp_passthrough_denylist
 mutation_writes.mcp_remote_shape_table
 mutation_writes.mcp_remote_transport_normalization
+mutation_writes.mcp_server_table_shape
 mutation_writes.mcp_target_selection
 mutation_writes.neutral_hook_contract
 mutation_writes.opencode_enabled_intent
@@ -855,6 +856,7 @@ transport-platform-archive-extraction-limits
 transport-platform-artifactory-full-commit-sha
 transport-platform-artifactory-netrc-isolation
 transport-platform-auth-outcome-owner
+transport-platform-auth-phrase-owner
 transport-platform-authenticated-egress
 transport-platform-cache-cleanup-outcome
 transport-platform-cached-repo-git
@@ -872,10 +874,12 @@ transport-platform-git-credential-origin
 transport-platform-git-semver-preflight
 transport-platform-github-api-base-owner
 transport-platform-github-credential-class
+transport-platform-github-host-env-owner
 transport-platform-github-throttle
 transport-platform-gitlab-sparse-plan
 transport-platform-held-directory-release
 transport-platform-held-root-registration
+transport-platform-hidden-forbidden-routing
 transport-platform-host-credential-resolution
 transport-platform-host-reference-coordinates
 transport-platform-http-session-construction
@@ -884,6 +888,7 @@ transport-platform-marketplace-catalog-credentials
 transport-platform-marketplace-package-remote
 transport-platform-network-host-parsing
 transport-platform-origin-bounded-redirect
+transport-platform-private-not-found-owner
 transport-platform-proxy-http-token
 transport-platform-ref-freshness
 transport-platform-release-metadata-discovery

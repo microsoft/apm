@@ -252,6 +252,18 @@ class IntelliJClientAdapter(CopilotClientAdapter):
             )
         return config
 
+    def _server_table(self, config: dict, path: Path) -> dict:
+        """The config's server table through the one object-table rule (#5653)."""
+        from ...core.conflict_detector import object_server_table
+
+        servers = object_server_table(config, self.mcp_servers_key)
+        if servers is None:
+            raise IntelliJConfigError(
+                f"JetBrains Copilot MCP config at '{path}' has a non-object "
+                "'servers' value. " + _rerun_after("fix the file")
+            )
+        return servers
+
     def _validate_owned_config_path(self, path: Path) -> None:
         """Reject writes outside the adapter-owned canonical and legacy files."""
         candidate = os.path.normcase(os.path.abspath(path))
@@ -281,6 +293,13 @@ class IntelliJClientAdapter(CopilotClientAdapter):
                 + _rerun_after("check permissions and free space")
             ) from exc
 
+    def config_from_text(self, text: str, path: Path):
+        """Another profile's JSONC ``mcp.json`` *text*: comments and trailing commas (#5649)."""
+        from ...integration.user_config_reader import parse_user_json
+
+        plain = _strip_jsonc_trailing_commas(_strip_jsonc_comments(text))
+        return parse_user_json(plain, path, require_object=True)
+
     def get_current_config(self) -> dict:
         """Read canonical config, failing closed on malformed or unreadable data."""
         return self._read_config(Path(self.get_config_path()))
@@ -295,7 +314,7 @@ class IntelliJClientAdapter(CopilotClientAdapter):
     def update_config(self, config_updates: dict) -> None:
         """Merge server updates into canonical config with an atomic write."""
         current = self.get_current_config()
-        servers = dict(current.get(self.mcp_servers_key) or {})
+        servers = self._server_table(current, Path(self.get_config_path()))
         servers.update(config_updates)
         updated = dict(current)
         updated[self.mcp_servers_key] = servers
@@ -315,13 +334,13 @@ class IntelliJClientAdapter(CopilotClientAdapter):
 
         canonical = self._read_config(canonical_path)
         legacy = self._read_config(legacy_path)
-        legacy_servers = dict(legacy.get(self.mcp_servers_key) or {})
+        legacy_servers = self._server_table(legacy, legacy_path)
         migrated = set(legacy_servers)
         migrated.intersection_update(owned_names)
         if not migrated:
             return set()
 
-        canonical_servers = dict(canonical.get(self.mcp_servers_key) or {})
+        canonical_servers = self._server_table(canonical, canonical_path)
         for name in sorted(migrated):
             if name not in canonical_servers:
                 canonical_servers[name] = legacy_servers[name]

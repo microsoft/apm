@@ -132,16 +132,23 @@ def _reaching_link(units: Iterable[Any], path: Path, apm_home: Path, root: Path)
 def journal_relative(
     path: Path, apm_home: Path, root: Path, units: Iterable[Any]
 ) -> tuple[str, str]:
-    """``(base, path)``: *path* under APM home or the root, else relative to the link reaching it.
+    """``(base, path)``: relative to the journaled link reaching *path*, else under APM home or
+    the root.
 
-    A path under neither, not the target of a journaled link under the root, is
-    kept absolute, and replay refuses it.
+    A -g write through a user's config link journals the link, then its target:
+    the target is keyed by that link (replay restores it only through the same
+    link) even when it also lies below the root, where no ledger row vouches for
+    a dotfiles path. A path reached by no journaled link and under neither base
+    is kept absolute, and replay refuses it.
     """
+    links = [unit for unit in units if unit.kind == "symlink"]  # none: no syscall (perf)
+    via = (
+        _reaching_link(links, path, apm_home, root) if links and not os.path.islink(path) else None
+    )
+    if via:
+        return "link", via[0]
     direct = _direct_relative(path, apm_home, root)
-    if direct is not None:
-        return direct
-    via = _reaching_link(units, path, apm_home, root)
-    return ("link", via[0]) if via else ("root", str(path))
+    return direct if direct is not None else ("root", str(path))
 
 
 def unit_link(units: Iterable[Any], unit: Any, base: str, apm_home: Path, root: Path):

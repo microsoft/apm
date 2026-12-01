@@ -23,7 +23,7 @@
       "id": "orphan-package-selection",
       "decision": "Every command's orphan removal decision: install cleanup and --dry-run, targeted install, prune, uninstall and their dry runs, apm audit --ci no-orphans, and deps list / compile inspection",
       "owner": "install/orphans.py (decide_orphan_removal: keyword-only, no-default inputs; command differences are inputs; consumes deps/reachability.py; file deletion stays with the cleanup owner); a still-needed local root re-keys through commands/uninstall/local_reanchor.py from the same walk (#4889), and a path the re-key re-ranks takes the writer install's order selects, proven by an offline audit replay or refused (commands/uninstall/local_reanchor_writers.py, #5048)",
-      "selectors": ["src/apm_cli/install/orphans.py", "src/apm_cli/commands/_helpers.py", "src/apm_cli/commands/uninstall/mcp_survivors.py", "src/apm_cli/commands/uninstall/local_reanchor.py", "src/apm_cli/commands/uninstall/local_reanchor_writers.py"],
+      "selectors": ["src/apm_cli/install/orphans.py", "src/apm_cli/commands/_helpers.py", "src/apm_cli/commands/uninstall/mcp_survivors.py", "src/apm_cli/commands/uninstall/local_reanchor.py", "src/apm_cli/commands/uninstall/local_reanchor_writers.py", "src/apm_cli/commands/uninstall/still_needed.py"],
       "guards": ["install-deployment-orphan-selection", "install-deployment-reanchor-writer-prediction", "install-deployment-local-reparent-rule"]
     },
     {
@@ -63,13 +63,14 @@
     {
       "id": "deployment-provenance-state",
       "decision": "Deployment provenance / state",
-      "owner": "deployment_ledger.py (DeploymentLedgerCodec and installation-bound DeploymentMaterializationSession); receipt claim keys route through install/deployed_paths.py (deployed_path_entry) and retain the admitted key through postcommit binding; authenticated same-writer target handoffs require a guarded actual copy, never adopted-receipt rebinding; live install and uninstall survivor sessions persist actual final-rendered skill writes, with final-lock-success binding; each receipt key keeps a short history of earlier hashes this installation wrote (core/receipt_history.py, read only by the session's trusted-baseline decision, never deletion evidence; #4428); a re-anchored local owner moves its receipts to the new key with that history (core/deployment_reanchor.py, #4889); a file a restored older lock no longer claims is reclaimed only by this installation's own same-writer receipt whose bytes it holds and that equal the render (core/deployment_reclaim.py, #5399); cleanup retires confirmed outcomes once per phase before survivor copies; read-only index: skill_support.build_skill_ownership_maps, exposed by SkillIntegrator._build_ownership_maps with integrate-phase snapshot lifetime",
+      "owner": "deployment_ledger.py (DeploymentLedgerCodec and installation-bound DeploymentMaterializationSession); receipt claim keys route through install/deployed_paths.py (deployed_path_entry) and retain the admitted key through postcommit binding; authenticated same-writer target handoffs require a guarded actual copy, never adopted-receipt rebinding; live install and uninstall survivor sessions persist actual final-rendered skill writes, with final-lock-success binding; each receipt key keeps a short history of earlier hashes this installation wrote (core/receipt_history.py, read only by the session's trusted-baseline decision, never deletion evidence; #4428); a re-anchored local owner moves its receipts to the new key with that history (core/deployment_reanchor.py, #4889); a file a restored older lock no longer claims is reclaimed only by this installation's own same-writer receipt whose bytes it holds and that equal the render (core/deployment_reclaim.py, #5399); a receipt whose root was recreated (same path, scope and installation identity, another inode) binds only when every recorded deployed file (contained, unlinked, singly linked regular file) and, for MCP write evidence, every recorded MCP entry re-verifies by hash; nothing recorded proves nothing; otherwise the refusal names the recreated root, the receipt and the remedy (core/receipt_root.py, install/mcp/write_receipts.py; #5611); cleanup retires confirmed outcomes once per phase before survivor copies; read-only index: skill_support.build_skill_ownership_maps, exposed by SkillIntegrator._build_ownership_maps with integrate-phase snapshot lifetime",
       "selectors": [
         "src/apm_cli/core/deployment_ledger.py",
         "src/apm_cli/core/_deployment_queries.py",
         "src/apm_cli/core/_deployment_legacy.py",
         "src/apm_cli/core/legacy_lock_evidence.py",
         "src/apm_cli/core/receipt_history.py",
+        "src/apm_cli/core/receipt_root.py",
         "src/apm_cli/core/deployment_reanchor.py",
         "src/apm_cli/core/deployment_reclaim.py",
         "src/apm_cli/integration/skill_support.py",
@@ -281,6 +282,8 @@
       "selectors": [
         "src/apm_cli/integration/base_integrator.py",
         "src/apm_cli/integration/cleanup.py",
+        "src/apm_cli/integration/cleanup_support.py",
+        "src/apm_cli/integration/cleanup_kept_links.py",
         "src/apm_cli/integration/cleanup_verdict.py",
         "src/apm_cli/integration/command_integrator.py",
         "src/apm_cli/install/services.py",
@@ -311,6 +314,7 @@
       "owner": "security/executables.py (exec_trust_context_for_project, resolve_project_exec_allow_map, resolve_exec_decision, authorized_exec_map, package_type_approved, compose_trust_bin); install/exec_gate.py adapters consume it and never treat a missing map as authorization; every deploy-path allow-map consumer receives an owner-produced map (#4018); security/executables.py canonical_approval_spec resolves every approve/deny/explain spec to the store identity (#4189); security/trust.py approve_command names the install scope (apm approve -g) and approval_scan_dir reads the unit the install gate parked (#4154); install/exec_skip_reasons.py words why install or pack withheld a parked executable and names that command (#4714); security/exec_kinds.py names the kinds a gate retirement removes in install's words (#4567)",
       "selectors": [
         "src/apm_cli/security/executables.py",
+        "src/apm_cli/security/executables_support.py",
         "src/apm_cli/security/exec_kinds.py",
         "src/apm_cli/install/local_bundle_pending.py",
         "src/apm_cli/install/exec_skip_reasons.py"
@@ -451,6 +455,7 @@
       "selectors": [
         "src/apm_cli/install/deployed_paths.py",
         "src/apm_cli/commands/uninstall/engine.py",
+        "src/apm_cli/commands/uninstall/engine_support.py",
         "src/apm_cli/commands/uninstall/local_survivors.py",
         "src/apm_cli/commands/uninstall/recorded_targets.py"
       ],
@@ -515,10 +520,13 @@
     {
       "id": "local-bundle-hook-trust",
       "decision": "Whether a deployed local bundle's hooks and canvas extensions are still admitted by the approval key that admitted them, under the current project, user and org trust (#4027)",
-      "owner": "install/local_bundle_hook_trust.py (deployed_bundle_hook_keys, unadmitted_bundle_hooks, retire_unadmitted_bundle_hooks, reconcile_scope_bundle_hooks); the approval record is written and read only by integration/hook_ownership.py (local_bundle_hook_source_marker, parse_local_bundle_hook_source); the commands a hook runs and whether one runs a bundle script are install/hook_script_refs.py (hook_commands, runs_script, #5106); whether a hook runs a bundle script through its cwd is install/local_bundle_hook_cwd.py (runs_through_cwd, #5281); retirement, including a bundle reinstall (retire_bundle_hooks, #4216), goes through HookIntegrator.retire_local_bundle_hooks from this owner only; install/local_bundle_canvas.py gate_bundle_canvas gates a bundle's canvas extensions and retires them with this owner's helpers; 'apm uninstall <bundle>' selects a bundle in commands/uninstall/local_bundle.py and retires its deployed hooks through retire_bundle_hooks (#3700); consumers: commands/install.py, commands/update.py, commands/prune.py, commands/uninstall/local_bundle.py, policy/ci_checks.py",
+      "owner": "install/local_bundle_hook_trust.py (deployed_bundle_hook_keys, unadmitted_bundle_hooks, retire_unadmitted_bundle_hooks, reconcile_scope_bundle_hooks); the approval record is written and read only by integration/hook_ownership.py (local_bundle_hook_source_marker, parse_local_bundle_hook_source); the commands a hook runs and whether one runs a bundle script are install/hook_script_refs.py (hook_commands, runs_script, #5106); whether a hook runs a bundle script through its cwd is install/local_bundle_hook_cwd.py (runs_through_cwd, #5281); the merged entries a bundle's scripts run from, and whether its deployed hooks are admitted, are install/local_bundle_hook_entries.py (configs_still_running, bundle_hooks_withdrawn, #5667); retirement, including a bundle reinstall (retire_bundle_hooks, #4216), goes through HookIntegrator.retire_local_bundle_hooks from this owner only; install/local_bundle_canvas.py gate_bundle_canvas gates a bundle's canvas extensions and retires them with this owner's helpers; 'apm uninstall <bundle>' selects a bundle in commands/uninstall/local_bundle.py and retires its deployed hooks through retire_bundle_hooks (#3700); consumers: commands/install.py, commands/update.py, commands/prune.py, commands/uninstall/local_bundle.py, policy/ci_checks.py",
       "selectors": [
         "src/apm_cli/install/local_bundle_hook_trust.py",
+        "src/apm_cli/install/local_bundle_hook_configs.py",
+        "src/apm_cli/install/local_bundle_hook_scripts.py",
         "src/apm_cli/install/local_bundle_hook_cwd.py",
+        "src/apm_cli/install/local_bundle_hook_entries.py",
         "src/apm_cli/install/local_bundle_hook_states.py",
         "src/apm_cli/install/hook_script_refs.py",
         "src/apm_cli/install/local_bundle_markdown_hooks.py",

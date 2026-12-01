@@ -14,6 +14,7 @@
     "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_an_edit_to_one_scopes_entry_fails_only_that_scopes_audit",
     "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_a_scope_without_hooks_passes_audit_beside_the_other_scopes_entries",
     "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_an_edit_to_an_entry_both_scopes_claim_fails_both_audits",
-    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_a_duplicated_owned_entry_fails_its_scopes_audit"
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_a_duplicated_owned_entry_fails_its_scopes_audit",
+    "tests/integration/test_shared_hook_config_scopes_lifecycle.py::test_audits_pass_after_one_scope_updates_a_shared_inline_hook"
   ]
 }

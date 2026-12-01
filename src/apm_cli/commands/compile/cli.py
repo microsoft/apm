@@ -1420,14 +1420,17 @@ def _run_compilation(  # noqa: PLR0912 -- one flow per compile mode
 
     if result.success and not dry_run:
         from ...install.manifest_reconcile import reconcile_project_deployed_state
+        from ...utils.diagnostics import DiagnosticCollector
 
+        reconciled = DiagnosticCollector(verbose=verbose)
         reconcile_project_deployed_state(
             Path(_src).resolve(),
             explicit_target=target,
             deploy_root=Path(".").resolve(),
             lock_root=Path(".").resolve(),
-            verbose=verbose,
+            diagnostics=reconciled,
         )
+        reconciled.render_summary()
 
     perf_stats.render_summary(logger, project_root=str(_src))
 

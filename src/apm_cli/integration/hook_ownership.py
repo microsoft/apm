@@ -231,13 +231,13 @@ def refused_uninstall_hook_configs(
     """Merged hook configs uninstall's hook sync would refuse to read (#5593, #5602 review).
 
     The sync reads every config whose sidecar records an owner (a survivor's too)
-    or cannot be read; one recording nothing it skips. Read-only, so a dry run
-    refuses the same way.
+    or cannot be read; one recording nothing it skips. Read-only: a dry run refuses alike.
     Each refusal is named lexically: ``~/`` only below HOME at user scope,
     an external root's absolute path otherwise. A config that is not valid JSON
-    adds the parse owner's message to *unparseable* instead (#5609), and one that
-    is not a regular file (a FIFO) is left to the special-config owner (#5674).
+    adds the parse owner's message to *unparseable* instead (#5609); one that is
+    not a regular file is named with the others.
     """
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
     from apm_cli.integration.user_config_reader import UnparseableUserConfigError
 
     named = []
@@ -251,20 +251,24 @@ def refused_uninstall_hook_configs(
             owners = None
         if owners is not None and not owners:
             continue
+        box = _MERGE_HOOK_TARGETS[target.name].event_container_key  # 'hooks: []' named (QL)
         try:
-            read_cleanup_hook_configs(json_path, sidecar, root, user_scope=user_scope)
+            read_cleanup_hook_configs(
+                json_path, sidecar, root, user_scope=user_scope, container=box
+            )
         except UnparseableUserConfigError as exc:
             if unparseable is not None:
                 unparseable.append(str(exc))
         except (OSError, ValueError):
-            if os.path.exists(json_path) and not os.path.isfile(json_path):
-                continue  # not a regular file: refused_special names it (#5674)
             if not json_path.is_relative_to(project_root):
-                named.append(json_path.as_posix())
+                shown = json_path.as_posix()
             elif user_scope:
-                named.append(f"~/{json_path.relative_to(project_root).as_posix()}")
+                shown = f"~/{json_path.relative_to(project_root).as_posix()}"
             else:
-                named.append(_shown_link(project_root, root, json_path))
+                shown = _shown_link(project_root, root, json_path)
+            # The one preflight owner names a FIFO, socket or device with its reason (R1).
+            special = os.path.exists(json_path) and not os.path.isfile(json_path)
+            named.append(f"{shown}: it is not a regular file" if special else shown)
     return named
 
 
@@ -322,7 +326,12 @@ def cleanup_config_target(
 
 
 def read_cleanup_hook_configs(
-    json_path: Path, sidecar_path: Path | None, root: Path | None, *, user_scope: bool
+    json_path: Path,
+    sidecar_path: Path | None,
+    root: Path | None,
+    *,
+    user_scope: bool,
+    container=None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Read a merged hook config and its sidecar for cleanup, as merge reads them (#5541).
 
@@ -331,7 +340,8 @@ def read_cleanup_hook_configs(
     neither file is read through a final link or as a non-regular file;
     ``OSError`` reports a refusal, so the caller keeps and names the file.
     At user scope a final link is followed to its target, which must be a
-    regular file. The sidecar is APM's own record, always a regular file.
+    regular file. The sidecar is APM's own record, always a regular file. A *container*
+    that is not an object is refused by name, like any unparseable config.
     """
     project = project_hook_config(root, json_path, user_scope=user_scope)
     if project and has_symlink_component(root, json_path.parent):
@@ -340,8 +350,13 @@ def read_cleanup_hook_configs(
     # A user-scope link was resolved by user_link_target: the file read is never
     # a link, FIFO or device, so a special target raises instead of blocking.
     config = user_link_target(json_path, root, user_scope=user_scope)
-    shown = user_config.display_path(json_path, root if project else None)
-    return read_hook_object(config, regular_only=True, shown=shown), sidecar
+    shown = user_config.display_path(json_path, root if project else None, user_scope=user_scope)
+    data = read_hook_object(config, regular_only=True, shown=shown)
+    if container:  # one shape decision for preflight, retire and uninstall (QL)
+        user_config.require_object_member(data, container, shown)
+        if user_config.non_string_marker(sidecar) is not None:
+            raise ValueError(f"{sidecar_path}: an ownership marker is not text")
+    return data, sidecar
 
 
 def require_hook_event_lists(
@@ -419,18 +434,27 @@ def _shown_path(path: Path, project_root: Path) -> str:
 
 def reinject_apm_source_from_sidecar(hooks: dict, sidecar_data: dict) -> None:
     """Restore sidecar ownership markers onto matching in-memory entries."""
+    from apm_cli.integration.hook_live_owners import live_hook_owners, proving_owners
+
+    live: list = []  # read once, and only when two owners record identical content
     for event_name, sidecar_entries in sidecar_data.items():
         if not isinstance(sidecar_entries, list) or not isinstance(hooks.get(event_name), list):
             # A missing or malformed event on disk holds no entry to mark (#5137).
             continue
-        pool: dict[str, deque[str]] = {}  # identical records prove ONE entry, any owner (R163)
+        # One slot per (content, live owner), in sidecar order (R163, R163b).
+        owners: dict[str, list[str]] = {}
         for sidecar_entry in sidecar_entries:
             if isinstance(sidecar_entry, dict) and "_apm_source" in sidecar_entry:
                 comparable = {k: v for k, v in sidecar_entry.items() if k != "_apm_source"}
-                content_key = json.dumps(comparable, sort_keys=True)
-                sources = pool.setdefault(content_key, deque())
-                if not sources:  # a second record, even another package's, proves nothing
-                    sources.append(sidecar_entry["_apm_source"])
+                found = owners.setdefault(json.dumps(comparable, sort_keys=True), [])
+                if sidecar_entry["_apm_source"] not in found:
+                    found.append(sidecar_entry["_apm_source"])
+        if any(len(found) > 1 for found in owners.values()) and not live:
+            live.append(live_hook_owners())
+        pool = {
+            key: deque(proving_owners(found, live[0] if live else None))
+            for key, found in owners.items()
+        }
 
         for disk_entry in hooks[event_name]:
             if not isinstance(disk_entry, dict) or "_apm_source" in disk_entry:
@@ -860,24 +884,13 @@ def dependency_hook_source_marker(dependency_ref) -> str:
 def verified_apm_hook_files(project_root: Path, lock) -> frozenset[str]:
     """Return the merged hook configs and sidecars APM provably owns (#5277).
 
-    ``unmanaged_files`` counts these as managed. Its guarantee is
-    attestation by committed records: a committer who can forge the lock or
-    the apm.yml approval can already add a ``deployed_files`` row, so content
-    is not re-bound here. A config and its ``apm-hooks.json`` sidecar count
-    only while ownership verifies:
-
-    - both are regular files reached through no link (a FIFO never blocks);
-    - both parse as strict JSON objects;
-    - every sidecar entry's ``_apm_source`` names a dependency *lock*
-      records, or a local bundle whose exact approval key apm.yml grants
-      ``hooks: true`` (and does not deny);
-    - each event of the config's hooks container holds exactly the sidecar's
-      entries, and no event the sidecar lacks (a user-authored hook leaves the
-      shared file unmanaged).
-
-    Keys outside the hooks container (a merged ``settings.json`` holds other
-    settings) are covered at file granularity. Anything else stays unmanaged
-    (fail closed).
+    ``unmanaged_files`` counts these as managed, attested by committed records
+    (content is not re-bound). A config and its ``apm-hooks.json`` count only
+    while both are regular, unlinked, strict JSON objects; every sidecar
+    ``_apm_source`` names a locked dependency or a local bundle apm.yml grants
+    ``hooks: true``; and each hooks event holds exactly the sidecar's entries.
+    Keys outside the hooks container count at file granularity; anything else
+    stays unmanaged (fail closed).
     """
     from apm_cli.install.manifest_reconcile import merge_hook_config_projection_specs
     from apm_cli.integration.targets import KNOWN_TARGETS
@@ -1369,111 +1382,14 @@ def hook_file_emptied(data: dict, defaults: dict[str, Any]) -> bool:
     )
 
 
-def clean_source_entries(
-    json_path: Path,
-    source_markers: frozenset[str],
-    stats: dict[str, Any],
-    *,
-    container: str,
-    sidecar_path: Path,
-    dry_run: bool = False,
-    defaults: dict[str, Any] | None = None,
-    root: Path | None = None,
-    user_scope: bool,
-    keep: Callable[..., bool] | None = None,
-) -> None:
-    """Remove one package owner while preserving user and sibling entries.
-
-    Cleanup applies merge's link policy for the declared scope (#5587). An
-    entry *keep* accepts (the other scope's in a shared config, #5595) stays.
-    """
-    from apm_cli.integration import config_file_provenance as provenance
-    from apm_cli.integration.hook_merge_keeps import retained_records  # R179, R192
-    from apm_cli.integration.hook_merge_keeps import sidecar_with_retained as rebuilt
-
-    def retired(entry: Any, event: str) -> bool:
-        owned = isinstance(entry, dict) and entry.get("_apm_source") in source_markers
-        return owned and not (keep is not None and keep(entry, event))
-
-    if not os.path.lexists(json_path) and not sidecar_path.exists():
-        return
-    json_path, root = cleanup_config_target(json_path, root, user_scope=user_scope)
-    try:
-        data, sidecar_data = read_cleanup_hook_configs(
-            json_path, sidecar_path, root, user_scope=user_scope
-        )
-
-        hooks = data.get(container)
-        native_modified = False
-        if isinstance(hooks, dict):
-            if sidecar_data:
-                reinject_apm_source_from_sidecar(hooks, sidecar_data)
-            for event_name in list(hooks):
-                entries = hooks[event_name]
-                if not isinstance(entries, list):
-                    continue
-                filtered = [entry for entry in entries if not retired(entry, event_name)]
-                if len(filtered) == len(entries):
-                    continue
-                native_modified = True
-                if filtered:
-                    hooks[event_name] = filtered
-                else:
-                    del hooks[event_name]
-            if not hooks:
-                data.pop(container, None)
-
-        sidecar_had_source = any(
-            retired(entry, event_name)
-            for event_name, entries in sidecar_data.items()
-            if isinstance(entries, list)
-            for entry in entries
-        )
-        if isinstance(hooks, dict):
-            sidecar_out = rebuilt(hooks, retained_records(hooks, sidecar_data, source_markers))
-        else:
-            sidecar_out = {
-                event_name: [entry for entry in entries if not retired(entry, event_name)]
-                for event_name, entries in sidecar_data.items()
-                if isinstance(entries, list)
-            }
-            sidecar_out = {
-                event_name: entries for event_name, entries in sidecar_out.items() if entries
-            }
-
-        if dry_run:
-            # Match the config and sidecar writes that a real cleanup would make.
-            stats["files_removed"] += int(native_modified) + int(
-                native_modified or sidecar_had_source
-            )
-            return
-        if native_modified:
-            if not remove_emptied_hook_file(json_path, data, defaults or {}, root, stats):
-                with provenance.recorded_config_write(json_path, skeleton=defaults or {}):
-                    write_seam.atomic_write_text(json_path, user_config.render_user_json(data))
-            stats["files_removed"] += 1
-        if native_modified or sidecar_had_source:
-            if sidecar_out:
-                write_hook_sidecar(sidecar_path, sidecar_out)
-            elif sidecar_path.exists():
-                remove_hook_sidecar(sidecar_path)
-            stats["files_removed"] += 1
-    except (ValueError, OSError, TypeError) as exc:
-        user_config.note_cleanup_failure(stats, exc)
-
-
 def retire_unshipped_hooks(
     integrator, package_info, project_root: Path, target, diagnostics, managed_files=None
 ):
     """Retire a package's merged entries for *target* once it ships no hooks there (#5541).
 
-    Left in place, they keep running a script this install deletes. The
-    uninstall owner removes only entries carrying the package's marker. Only
-    a config whose ``apm-hooks.json`` sidecar records the package is
-    rewritten, so a package that never shipped hooks costs one sidecar open.
-    An entry still in the config that APM cannot prove it wrote (edited, or
-    with no readable record) stays, named with its current command (#5559).
-    Returns the empty integration result of a package without hooks.
+    Only entries carrying the package's marker go, and only from a config whose
+    sidecar records it (one sidecar open otherwise). An unproven entry stays,
+    named with its current command (#5559). Returns an empty integration result.
     """
     from apm_cli.core.remediation import kept_note
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS, HookIntegrationResult
@@ -1669,7 +1585,7 @@ def _unrecorded_lines(
         parent = hook_scripts_parent(config.target_key, target.root_dir)
         prefixes = _script_prefixes(config.target_key, parent, name)
         kept = [p for p in kept_unproven_entries(view, {}, markers, prefixes) if p not in adopted]
-    if not kept and (unreadable or wrote):  # R188 inline record kept from #5598
+    if not kept and (unreadable or wrote):  # R188 inline record kept from B3
         from apm_cli.integration.hook_shared_scope import (
             other_scope_scripts,
             runs_other_scope_script,
@@ -1851,11 +1767,15 @@ def edited_records(hooks: dict, sidecar: dict, markers: set[str], kept: list) ->
         if _owned_entry(entry) and entry["_apm_source"] in markers
     )
     retained: dict[str, list[dict]] = {}
+    seen: set[tuple[str, str]] = set()  # *markers* spell one owner: one slot per content (R163)
     for event, records in sidecar.items():
         for record in records if isinstance(records, list) else ():
             if not (_owned_entry(record) and record["_apm_source"] in markers):
                 continue
             key = _content_key(record)
+            if (event, key) in seen:
+                continue
+            seen.add((event, key))
             if on_disk[key]:
                 on_disk[key] -= 1
             elif any(e == event and _same_slot(record, entry, event) for e, entry in kept):
@@ -2109,3 +2029,6 @@ def _forget_sidecar(path: Path) -> None:
     memo = invocation_memo(_SIDECAR_MEMO)
     if memo is not None:
         memo.pop(str(path), None)
+
+
+from apm_cli.integration.hook_source_cleanup import clean_source_entries  # noqa: E402, F401

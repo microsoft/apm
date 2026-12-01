@@ -332,7 +332,20 @@ apm install ./hookpkg-1.0.0                  # rerun the install to deploy
 This writes the same grant as adding the key under `executables.allow` in
 `apm.yml` (or `$APM_HOME/config.json` with `--user`; use `-g` for a bundle
 installed with `apm install -g`). Either path works. `apm approve --pending`
-lists parked bundles with their keys. A key with a wrong digest, a key
+lists parked bundles with their keys.
+
+When a bundle's hooks are retired, APM removes a per-file hook config (for
+example `.github/hooks/<bundle>.json`) only while its bytes match the hash
+recorded at install. An edited config moves to
+`.apm/disabled-hooks/<timestamp>/<path>.disabled` (under `$APM_HOME` with
+`-g`), where it no longer runs, when the approval is revoked or denied; a
+reinstall that ships no hooks keeps it in place instead. A config with no
+recorded hash always moves there. On a revocation or denial, a merged hook
+entry you edited (for example in `.claude/settings.json`) that runs the
+bundle's scripts leaves the active config: it is written as JSON to
+`.apm/disabled-hooks/<timestamp>/<config>.entries.disabled`. Each case prints one `[!]` line naming the file and
+how to restore it. The folder is in your project tree, so review it and
+delete it once you no longer need it. A key with a wrong digest, a key
 printed before the bundle's bytes changed, or a key another layer (org policy
 or the other store) still denies is refused: `apm approve` exits 1 with an
 `[x]` line and writes nothing.

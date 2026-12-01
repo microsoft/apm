@@ -290,11 +290,7 @@ class LockfileBuilder:
 
     def _orphan_decision(self):
         """Ask the orphan owner which previous rows a full install retires."""
-        from apm_cli.install.orphans import (
-            DeploymentClaims,
-            OrphanOperation,
-            decide_orphan_removal,
-        )
+        from apm_cli.install.orphans import DeploymentClaims, OrphanOperation, decide_orphan_removal
 
         return decide_orphan_removal(
             operation=OrphanOperation.INSTALL,
@@ -305,6 +301,7 @@ class LockfileBuilder:
             intended=self.ctx.intended_dep_keys or set(),
             materialized=None,
             reachability=None,
+            retired_roots=(),
             deployment_claims=DeploymentClaims(
                 live_files=frozenset(),
                 retained=getattr(self.ctx, "orphan_cleanup_retained", {}),

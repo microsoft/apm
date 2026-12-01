@@ -183,6 +183,8 @@ def _run_cleanup(
         decision = _orphan_decision(ctx, desired_owners, surviving_files, orphan_cleanup_retained)
         _orphan_results: list = []
         _orphan_deleted_targets: list = []
+        # The declared set does not change during the pass: index it once.
+        declared_markers = _declared_hook_markers(ctx)
         for _orphan_key in sorted(decision.candidate_keys):
             _orphan_dep = existing_lockfile.dependencies[_orphan_key]
             if frozen_disposition.retain_package_orphans:
@@ -194,7 +196,7 @@ def _run_cleanup(
                 }
                 continue
             kept_scripts: set[str] = set()
-            if not _retire_orphan_hooks(ctx, _orphan_dep, kept_scripts):
+            if not _retire_orphan_hooks(ctx, _orphan_dep, kept_scripts, declared_markers):
                 # A hook config it could not rewrite keeps the row for a retry; a
                 # script a kept hook entry still runs stays deployed and claimed (R94d).
                 orphan_cleanup_retained.setdefault(_orphan_key, {}).update(
@@ -444,6 +446,7 @@ def _orphan_decision(
         intended=desired_owners,
         materialized=materialized,
         reachability=None,
+        retired_roots=(),
         deployment_claims=DeploymentClaims(live_files=surviving_files, retained=retained),
     )
 
@@ -511,7 +514,12 @@ def _declared_hook_markers(ctx: InstallContext) -> frozenset[str]:
     return frozenset(markers)
 
 
-def _retire_orphan_hooks(ctx: InstallContext, dependency, kept_scripts: set[str]) -> bool:
+def _retire_orphan_hooks(
+    ctx: InstallContext,
+    dependency,
+    kept_scripts: set[str],
+    declared_markers: frozenset[str] | None = None,
+) -> bool:
     """Retire the merged hook entries APM recorded for an undeclared dependency (#5057).
 
     The hook owner removes only entries carrying the dependency's ownership
@@ -521,6 +529,8 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency, kept_scripts: set[str]
     retired, or an edited entry stays claimed, so the lock row stays for the
     next install to retry. *kept_scripts* gains the deployed scripts a kept
     entry still runs (R94d): they stay, so no entry runs a missing file.
+    *declared_markers* are the still-declared dependencies' markers
+    (``_declared_hook_markers``), computed once per pass.
     """
     from types import SimpleNamespace
 
@@ -546,7 +556,9 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency, kept_scripts: set[str]
         # A still-declared dependency that renders the same marker (the same
         # local package name moved to a new path) just wrote these entries in the
         # targets this run deployed; retire the old ones elsewhere (#5641, R158).
-        if marker in _declared_hook_markers(ctx):
+        if declared_markers is None:
+            declared_markers = _declared_hook_markers(ctx)
+        if marker in declared_markers:
             written = {target.name for target in ctx.targets or ()}
             targets = [target for target in targets if target.name not in written]
             if not targets:
@@ -589,9 +601,9 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency, kept_scripts: set[str]
     )
     failed_targets = set(stats.get("failed_targets", ()))
     for name, claim in claims:
-        # An edited entry stays claimed (R134) in every target whose own retirement ran.
+        # Per target: a config that failed keeps its old sidecar, others keep theirs (R134).
         if claim and name not in failed_targets:
-            restore_records(*claim)
+            restore_records(*claim)  # An edited entry stays claimed (R134).
     for refusal in stats.get("refusals", []):
         # Housekeeping keeps an unparseable user config byte-for-byte: one named [!] (#5596).
         ctx.diagnostics.warn(refusal, package=key)

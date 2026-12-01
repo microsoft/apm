@@ -56,6 +56,7 @@ from apm_cli.integration.hook_command_paths import (
     unresolved_plugin_root_references,
     wrapping_quote,
 )
+from apm_cli.integration.hook_command_warnings import warn_empty_hook_source as _warn_empty
 from apm_cli.integration.hook_command_warnings import warn_unresolved_plugin_root
 from apm_cli.integration.hook_config_io import read_per_file_hook
 from apm_cli.integration.hook_cursor_preflight import preflight_cursor_hooks
@@ -68,7 +69,9 @@ from apm_cli.integration.hook_native_formats import (
     _to_codex_hook_entries,
     _to_cursor_hook_entries,
     _to_gemini_hook_entries,
+    representable_hooks,
     require_claude_native_events,
+    validate_copilot_payload,
 )
 from apm_cli.integration.hook_ownership import (
     EarlierBundleMarkers,
@@ -100,13 +103,18 @@ from apm_cli.integration.hook_ownership import (
     reinject_apm_source_from_sidecar as _reinject_apm_source_from_sidecar,
 )
 from apm_cli.integration.hook_ownership import require_hook_event_lists as _hook_lists
+from apm_cli.integration.hook_reserved_container import (
+    reserved_container_snapshot,
+    settle_reserved_container,
+)
 from apm_cli.integration.hook_shared_scope import (
     NO_SHARED_OWNER,
-    SharedScopeOwner,
     drop_other_scope_files,
-    other_scope_owner,
+    merge_owner,
     report_unverified_entries,
     retire_marker_entries,
+    unreadable_root,
+    wipe_owner,
 )
 from apm_cli.integration.hook_source_selection import (
     HookSourceSelection,
@@ -332,31 +340,6 @@ def _emit_hook_event_diagnostics(
             target_key,
             ", ".join(safe_mismatched),
         )
-
-
-def _validate_copilot_payload(payload: dict) -> list[str]:
-    """Return native payload shape errors before any filesystem mutation."""
-    errors: list[str] = []
-    if payload.get("version") != 1:
-        errors.append("top-level version must equal 1")
-    hooks = payload.get("hooks")
-    if not isinstance(hooks, dict):
-        return [*errors, "top-level hooks must be an object"]
-    for event, entries in hooks.items():
-        if not isinstance(entries, list):
-            errors.append(f"hook event {event!r} must contain a list")
-            continue
-        for index, entry in enumerate(entries):
-            if not isinstance(entry, dict):
-                errors.append(f"hook event {event!r} entry {index} must be an object")
-                continue
-            handlers = entry.get("hooks")
-            if handlers is not None and (
-                not isinstance(handlers, list)
-                or not all(isinstance(handler, dict) for handler in handlers)
-            ):
-                errors.append(f"hook event {event!r} entry {index} handlers must be objects")
-    return errors
 
 
 _MERGE_HOOK_TARGETS: dict[str, _MergeHookConfig] = {
@@ -1091,7 +1074,7 @@ class HookIntegrator(BaseIntegrator):
             ):
                 continue
 
-            hooks = rewritten.get("hooks", {})
+            hooks, _ = representable_hooks(rewritten, "copilot", {}, (package_name, hook_file))
             event_map = _HOOK_EVENT_MAP.get("copilot", {})
             _emit_hook_event_diagnostics(list(hooks.keys()), "copilot", event_map)
             if isinstance(hooks, dict):
@@ -1106,7 +1089,7 @@ class HookIntegrator(BaseIntegrator):
                 rewritten["hooks"] = renamed_hooks
 
             rewritten.setdefault("version", 1)
-            errors = _validate_copilot_payload(rewritten)
+            errors = validate_copilot_payload(rewritten)
             validation = NativePayloadValidation(
                 valid=not errors,
                 contract="copilot-hooks-v1",
@@ -1244,7 +1227,7 @@ class HookIntegrator(BaseIntegrator):
             source_plan=source_plan,
         )
         hook_files = hook_sources.descriptors_for(config.target_key)
-        if not hook_files:  # An earlier release's entries must not outlive it (#5541).
+        if unreadable_root(self, package_info, project_root) or not hook_files:  # #5541, R138
             return retire_unshipped_hooks(
                 self, package_info, project_root, target, diagnostics, managed_files
             )
@@ -1290,11 +1273,11 @@ class HookIntegrator(BaseIntegrator):
         cleared_events: set = set()
 
         json_path = target_dir / config.config_filename
-        # The other scope sharing this config keeps its own renderings (#5595).
-        shared = other_scope_owner(target, json_path, user_scope=user_scope) if target else None
-        keeps = (shared or NO_SHARED_OWNER).keeps
+        shared = merge_owner(self, package_info, target, json_path, project_root, user_scope)
+        keeps = shared.keeps  # the other scope's and a same-marker neighbour's (#5595, #5671)
         config_file = merge_config_target(json_path, user_scope=user_scope)
         json_config = read_merged_hook_config(config_file, project_root, user_scope=user_scope)
+        disk_config = reserved_container_snapshot(config.target_key, json_config)
 
         # Load external ownership metadata before reconciling native entries.
         sidecar_path = target_dir / _APM_HOOKS_SIDECAR
@@ -1335,7 +1318,6 @@ class HookIntegrator(BaseIntegrator):
             if data is None:
                 continue
 
-            # Rewrite script paths for the target
             rewritten, scripts = self._rewrite_hooks_data(
                 data,
                 package_info.install_path,
@@ -1347,13 +1329,13 @@ class HookIntegrator(BaseIntegrator):
                 home_reference=_home_reference,
             )
 
-            # Merge hooks into config (additive)
-            hooks = rewritten.get("hooks", {})
             event_map = _HOOK_EVENT_MAP.get(config.target_key, {})
+            hooks, refused = representable_hooks(
+                rewritten, config.target_key, event_map, (package_name, hook_file), cleared_events
+            )
 
             _emit_hook_event_diagnostics(list(hooks.keys()), config.target_key, event_map)
 
-            # Build reverse map: normalised name -> set of source aliases
             reverse_map: dict[str, set[str]] = {}
             for source_name, norm_name in event_map.items():
                 reverse_map.setdefault(norm_name, set()).add(source_name)
@@ -1367,7 +1349,7 @@ class HookIntegrator(BaseIntegrator):
                 _hook_lists(json_config[container], events, json_path, project_root, user_scope)
                 legacy_content_keys = {
                     self._hook_entry_content_key(entry)
-                    for entry in _legacy_hook_entries(entries, config.target_key)
+                    for entry in _legacy_hook_entries(entries, config.target_key, event_name)
                     if isinstance(entry, dict)
                 }
                 if config.target_key == "claude":
@@ -1381,7 +1363,10 @@ class HookIntegrator(BaseIntegrator):
                 elif config.target_key == "gemini":
                     entries = _to_gemini_hook_entries(entries)
                 elif config.target_key == "antigravity":
-                    entries = _to_antigravity_hook_entries(entries, event_name)
+                    entries = _to_antigravity_hook_entries(
+                        entries, event_name, (package_name, hook_file.name)
+                    )
+                    refused = refused or not entries
 
                 # Mark each entry with APM source for sync/cleanup
                 for entry in entries:
@@ -1474,7 +1459,7 @@ class HookIntegrator(BaseIntegrator):
                         seen_keys.add(dedup_key)
                         deduped.append(entry)
                 json_config[container][event_name] = deduped
-                entries_appended_for_file = True
+                entries_appended_for_file = entries_appended_for_file or bool(entries)
                 # Retain references so ownership stripping also cleans display JSON.
                 file_event_entries.setdefault(event_name, []).extend(
                     e for e in entries if isinstance(e, dict)
@@ -1490,19 +1475,10 @@ class HookIntegrator(BaseIntegrator):
                         file_event_entries,
                     )
                 )
-            else:
-                # Empty sources must not produce misleading success (#1499).
-                rel_hook = hook_file.name
-                _rich_warning(
-                    f"Hook file {rel_hook} contributed no entries to "
-                    f"{config.target_key} settings; skipped."
-                )
-                _log.debug(  # named above by _rich_warning (#5642)
-                    "Hook file %s contributed no entries to %s settings "
-                    "(all events empty or non-list); skipping.",
-                    hook_file,
-                    config.target_key,
-                )
+            elif not refused:
+                _warn_empty(hook_file, config.target_key, _log)
+            elif refused != "events":  # a refused event's kept entries still run its scripts
+                continue  # R63, #5577: nothing from this file deploys, so none of its scripts do
 
             copy_result = copy_deployed_hook_bundle(
                 self,
@@ -1546,11 +1522,13 @@ class HookIntegrator(BaseIntegrator):
                 )
             )
 
-        # Cursor's strict config must not be observable half-written by its watcher.
-        rendered = user_config.render_user_json(json_config)
+        # Atomic for Cursor's watcher; recorded even when unchanged (R135 adoption reads it).
+        # A -g link is written through its path: the journal keys both (#5713).
+        settled = settle_reserved_container(config.target_key, json_config, container, disk_config)
         with provenance.recorded_install_write(json_path, project_root, user_scope):
-            changed = self.write_text_if_changed(
-                config_file, rendered, write_seam.atomic_write_text
+            rendered = user_config.render_user_json(json_config)
+            changed = not settled and self.write_text_if_changed(
+                json_path, rendered, write_seam.atomic_write_text
             )
 
         return HookIntegrationResult(
@@ -1754,20 +1732,26 @@ class HookIntegrator(BaseIntegrator):
         return self._retire_source_markers(project_root, excluded_targets, markers, dry_run)
 
     def retire_local_bundle_hooks(
-        self, bundle_id: str, project_root: Path, targets, current: str | None = None
+        self, bundle_id: str, project_root: Path, targets, current: str | None = None, keep=()
     ):
-        """Remove one local bundle's merged hooks (#3700); entries under *current* stay."""
+        """Remove one local bundle's merged hooks (#3700); entries under *current* stay, and
+        so do entries under a Claude event in *keep* (#5584)."""
         markers = LocalBundleMarkers(bundle_id)
         if current is not None:
             markers = EarlierBundleMarkers(bundle_id, current)
-        return self._retire_source_markers(project_root, targets, markers)
+        return self._retire_source_markers(project_root, targets, markers, keep_events=keep)
 
     def _retire_source_markers(
-        self, project_root: Path, excluded_targets, source_markers: frozenset[str], dry_run=False
+        self,
+        project_root: Path,
+        excluded_targets,
+        source_markers: frozenset[str],
+        dry_run=False,
+        keep_events=(),
     ) -> HookTargetReconcileStats:
         # The one retire loop, shared with -g's root-local retirement (#5646).
         return retire_marker_entries(
-            project_root, excluded_targets, source_markers, dry_run=dry_run
+            project_root, excluded_targets, source_markers, dry_run=dry_run, keep_events=keep_events
         )
 
     _clean_apm_source_from_json = staticmethod(clean_source_entries)
@@ -1849,7 +1833,7 @@ class HookIntegrator(BaseIntegrator):
                     defaults=config.top_level_defaults,
                     root=hook_cleanup_root(t, project_root),
                     user_scope=target_user_scope(t),
-                    shared=other_scope_owner(t, json_path, user_scope=target_user_scope(t)),
+                    shared=wipe_owner(t, json_path, project_root, merge_source),
                 )
         # A kept entry whose owner is unknown leaves uninstall incomplete (R130, #5641).
         stats["errors"] += stats.get("kept_unverified", 0)
@@ -1970,7 +1954,7 @@ class HookIntegrator(BaseIntegrator):
         defaults: dict[str, Any] | None = None,
         root: Path | None = None,
         user_scope: bool = False,
-        shared: SharedScopeOwner = NO_SHARED_OWNER,
+        shared=NO_SHARED_OWNER,
     ) -> None:
         """Remove externally-owned entries from a native hooks JSON file.
 
@@ -1990,7 +1974,7 @@ class HookIntegrator(BaseIntegrator):
         json_path, root = cleanup_config_target(json_path, root, user_scope=user_scope)
         try:
             data, sidecar_data = read_cleanup_hook_configs(
-                json_path, sidecar_path, root, user_scope=user_scope
+                json_path, sidecar_path, root, user_scope=user_scope, container=container
             )
 
             if container not in data:

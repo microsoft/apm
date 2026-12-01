@@ -91,18 +91,17 @@ def iter_relative_script_paths(
 
     *rewritten* holds the edits that produced *command* (``splice_references``
     input). Text those edits inserted is APM output, such as Antigravity's
-    ``./hooks/<pkg>/...``, never an authored reference, so it is skipped.
+    ``./hooks/<pkg>/...``, never an authored reference. It is blanked before
+    matching, keeping offsets, so an authored path that directly follows it
+    (``...x.sh;./scripts/a.sh``) is still found on its own.
     """
-    spans: list[tuple[int, int]] = []
+    masked = command
     offset = 0
     for start, end, replacement in sorted(rewritten):
-        spans.append((start + offset, start + offset + len(replacement)))
+        low = start + offset
+        masked = masked[:low] + " " * len(replacement) + masked[low + len(replacement) :]
         offset += len(replacement) - (end - start)
-    return (
-        match
-        for match in _RELATIVE_SCRIPT_PATH.finditer(command)
-        if not any(low < match.end(1) and match.start(1) < high for low, high in spans)
-    )
+    return iter(_RELATIVE_SCRIPT_PATH.finditer(masked))
 
 
 # Hook targets whose runners use only shells where single quotes keep ``$`` and

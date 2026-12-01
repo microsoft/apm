@@ -344,7 +344,7 @@ def check_bundle_user_scope_root(provider: FactsProvider) -> tuple[Violation, ..
                 )
     facts, failures = _facts_for(provider, _INSTALL_COMMAND, GUARD_BUNDLE_USER_SCOPE_ROOT)
     findings.extend(failures)
-    if not failures and not _present(facts, "user_scope=global_,"):
+    if not failures and not _allow_map_reads_user_scope(_lines(facts)):
         findings.append(
             _summary(
                 GUARD_BUNDLE_USER_SCOPE_ROOT,
@@ -353,6 +353,18 @@ def check_bundle_user_scope_root(provider: FactsProvider) -> tuple[Violation, ..
             )
         )
     return tuple(findings)
+
+
+def _allow_map_reads_user_scope(lines: list[str]) -> bool:
+    """Whether the bundle allow-map call itself passes ``user_scope=global_`` (R126).
+
+    Other calls in the bundle branch pass the same keyword, so the guard reads the
+    arguments of the ``_effective_bundle_allow_map(`` call, not any line.
+    """
+    for index, line in enumerate(lines):
+        if "_effective_bundle_allow_map(" in line:
+            return any("user_scope=global_," in arg for arg in lines[index + 1 : index + 4])
+    return False
 
 
 _BUNDLE_HOOK_TRUST_REQUIRED: dict[str, tuple[str, ...]] = {
@@ -373,9 +385,11 @@ _BUNDLE_HOOK_TRUST_REQUIRED: dict[str, tuple[str, ...]] = {
         "parse_local_bundle_hook_source(",
         "package_type_approved(allow_map, (key,), EXEC_TYPE_HOOKS)",
         "if None in keys:",
-        "HookIntegrator().retire_local_bundle_hooks(slug, project_root, hook_targets, current)",
+        # A refused Claude event may be kept out of the retire (#5584): the call stays here.
+        "HookIntegrator().retire_local_bundle_hooks(",
+        "slug, project_root, hook_targets, current, keep",
         "hook_scripts_parent(target.name, target.root_dir)",
-        "kept, unwritten = _retire_per_file(project_root, targets, item)",
+        "kept, unwritten = _retire_per_file(project_root, targets, item, retained | unmoved)",
         "_drop_lock_rows(lock_dir, rows)",
         "            retired = retire_bundle_hooks(",
         # The scope re-check retires bundle canvas through the same pass.

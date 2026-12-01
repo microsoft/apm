@@ -28,6 +28,12 @@ from apm_cli.utils.paths import portable_relpaths
 _KEPT = "_apm_kept"
 
 
+def owned_by(entry: object, markers) -> bool:
+    """Whether *entry* carries one of *markers*; a non-text marker is never APM's (QL)."""
+    source = entry.get("_apm_source") if isinstance(entry, dict) else None
+    return isinstance(source, str) and source in markers
+
+
 @dataclass(frozen=True)
 class MergeKeeps:
     """The edited entries one merge keeps (*kept*) and the records that stay (*retained*)."""
@@ -67,12 +73,7 @@ class MergeKeeps:
         entries = self.hooks.get(event) if isinstance(self.hooks, dict) else None
         if not isinstance(entries, list):
             return False
-        return any(
-            isinstance(e, dict)
-            and e.get("_apm_source") in self.markers
-            and _same_slot(e, entry, event)
-            for e in entries
-        )
+        return any(owned_by(e, self.markers) and _same_slot(e, entry, event) for e in entries)
 
     def warn(self, diagnostics, integrator, package_info, project_root: Path, target, json_path):
         """Name each kept edited entry once on the merge path (R137); exit stays 0."""
@@ -173,14 +174,14 @@ def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:
         for records in sidecar.values()
         if isinstance(records, list)
         for record in records
-        if isinstance(record, dict) and record.get("_apm_source") in markers and _KEPT not in record
+        if owned_by(record, markers) and _KEPT not in record
     }
     kept = [
         (event, entry)
         for event, entry in candidates
         if _content_key(entry) not in proving
         and any(
-            record["_apm_source"] in markers and _same_slot(record, entry, event)
+            owned_by(record, markers) and _same_slot(record, entry, event)
             for record in retained.get(event, ())
         )
     ]
@@ -327,11 +328,9 @@ def kept_script_claims(project_root: Path, target, name, markers, managed, *, pr
         # left, still marked as this package's) keeps the script.
         mine = {
             event: [
-                {k: v for k, v in e.items() if k != "_apm_source"}
-                if isinstance(e, dict) and e.get("_apm_source") in markers
-                else e
+                {k: v for k, v in e.items() if k != "_apm_source"} if owned_by(e, markers) else e
                 for e in entries
-                if not (preview and isinstance(e, dict) and e.get("_apm_source") in markers)
+                if not (preview and owned_by(e, markers))
             ]
             for event, entries in view.items()
             if isinstance(entries, list)
@@ -542,7 +541,7 @@ def _name_unrecorded_twins(hooks, marker, markers, json_path, target, config, di
         for records in sidecar.values()
         if isinstance(records, list)
         for record in records
-        if isinstance(record, dict) and record.get("_apm_source") in markers
+        if owned_by(record, markers)
     }
     twins = []
     for event, entries in hooks.items():

@@ -307,6 +307,7 @@ def _inspect_installed_orphans(declared_deps, lockfile, apm_modules_dir: Path, i
             direct_refs=tuple(declared_deps),
             dev_refs=(),
         ),
+        retired_roots=(),
         deployment_claims=None,
     )
 

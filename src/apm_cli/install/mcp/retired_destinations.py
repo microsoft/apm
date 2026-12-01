@@ -556,7 +556,11 @@ def moved_root_entry_fingerprints(
     path = Path(client.get_config_path())
     if has_symlink_component(project_root, path) or not path.is_file():
         return {}
-    servers = client.get_current_config().get(client.mcp_servers_key) or {}
+    from apm_cli.core.conflict_detector import object_server_table
+
+    servers = object_server_table(client.get_current_config(), client.mcp_servers_key)
+    if servers is None:
+        return {}  # a non-object server table proves nothing (#5653)
     proven: dict[str, str] = {}
     for name in sorted(names):
         stored = stored_configs.get(name)
@@ -652,7 +656,11 @@ def _settled_in_root_mcp_json(
     path = Path(client.get_config_path())
     if has_symlink_component(project_root, path) or not path.is_file():
         return set()
-    servers = client.get_current_config().get(client.mcp_servers_key) or {}
+    from apm_cli.core.conflict_detector import object_server_table
+
+    servers = object_server_table(client.get_current_config(), client.mcp_servers_key)
+    if servers is None:
+        return set()  # a non-object server table settles nothing (#5653)
     settled = set()
     for name, recorded in hashes.items():
         key = _native_config_key(client, name, stored_config=stored_configs.get(name))

@@ -24,6 +24,7 @@ pattern.
 
 from __future__ import annotations
 
+import os
 import re
 import tempfile
 import threading
@@ -34,10 +35,12 @@ from typing import TYPE_CHECKING, Protocol
 
 from ..core.auth_chain import AdoAuthChainExhaustedError
 from ..core.auth_outcome import (
+    AuthOutcomeKind,
     RepositoryNotFoundError,
     classify_auth_outcome,
     is_repository_not_found,
 )
+from ..core.host_providers import bare_host
 from ..models.apm_package import (
     DependencyReference,
     GitReferenceType,
@@ -51,14 +54,22 @@ from ..models.dependency.host_virtual import (
 )
 from ..utils.git_env import get_git_executable, git_subprocess_error_text
 from ..utils.github_host import (
+    InvalidGitHubHostError,
     default_host,
     is_github_hostname,
 )
 from .git_lazy import git_command_error, loaded_git_module, new_git_command_error
-from .git_remote_ops import exact_branch_or_tag_sha, validate_ls_remote_tag_output
+from .git_remote_ops import (
+    HEAD_LISTING_PATTERNS,
+    RefListing,
+    default_branch_commit,
+    exact_branch_or_tag_sha,
+    validate_ls_remote_tag_output,
+)
 from .github_rate_limit import (
     CommitResolutionThrottledError,
     GitHubThrottleError,
+    non_auth_failure_advice,
     raise_for_github_throttle,
 )
 from .transport_selection import ProtocolPreference, initial_transport_scheme
@@ -139,17 +150,17 @@ def throttle_repository_key(dep_ref: DependencyReference) -> tuple[str, str]:
     return host, str(repo).removesuffix(".git")
 
 
-def _throttle_fallback_names(ref: str, *, declared: bool) -> tuple[str, ...]:
-    """Listing names that answer the commits-API query *ref* (``heads/x`` -> ``refs/heads/x``).
+def _throttle_fallback_names(ref: str) -> tuple[str, ...]:
+    """Listing names that answer *ref*, in the order Git resolves them.
 
-    An undeclared ref is the default branch, which the file download reaches
-    as ``main`` then ``master``; the listing mirrors that order.
+    ``HEAD`` (an undeclared ref) is the origin's default branch (#5560). A
+    ``heads/x`` or ``tags/x`` name follows gitrevisions(7): ``refs/<ref>``,
+    then ``refs/tags/<ref>``, then ``refs/heads/<ref>``; the first that exists wins.
     """
-    for namespace in ("heads", "tags"):
-        if ref.startswith(f"{namespace}/"):
-            return (f"refs/{ref}",)
-    if not declared and ref in ("main", "master"):
-        return (ref, "master" if ref == "main" else "main")
+    if ref == "HEAD":
+        return ("HEAD",)
+    if ref.startswith(("heads/", "tags/")):
+        return (f"refs/{ref}", f"refs/tags/{ref}", f"refs/heads/{ref}")
     return (ref,)
 
 
@@ -207,6 +218,19 @@ _RETRY = "the API rate limit is exhausted; retry after the rate limit resets"
 
 
 _LISTING_MEMO = "commit-resolution-listings"
+# The identity of every listing APM sends no credential with (anonymous
+# REST fallback, git with credential helpers only, SSH keys): one entry.
+_NO_CREDENTIAL = "none"
+# A baseline listing whose credential is not known yet: resolving it only to
+# key the memo would defeat lazy resolution (#5672), so the entry is keyed by
+# the credential that produces it.
+_PENDING = "pending"
+# Shape tag of a memoized listing: branches, tags and the HEAD symref (#5560).
+_HEAD_LISTING = "symref"
+
+# The branch an unpinned Artifactory route is assumed to serve when it cannot
+# report its default branch (the named Artifactory lockfile exclusion, #5560).
+ASSUMED_ARTIFACTORY_BRANCH = "main"
 
 
 def _listing_origin(dep_ref: DependencyReference, protocol_pref) -> tuple:
@@ -246,12 +270,49 @@ def listed_origin_commits(dep_ref: DependencyReference, protocol_pref) -> frozen
     return frozenset(commits)
 
 
-def _reuse_state(attempt: tuple[str | None, object]) -> str:
-    """Memo credential state of a reused attempt: anonymous, or its token's source."""
-    token, ctx = attempt
-    if token is None:
-        return "reuse:anonymous"
-    return f"reuse:{getattr(ctx, 'source', None) or 'token'}"
+# Per-process key for credential identities: a memo dump cannot confirm a
+# guessed token (#5605 auth N1).
+_IDENTITY_KEY = os.urandom(32)
+
+
+def _note(presented: list | None, identity: str) -> None:
+    """Report the producing credential's identity to a listing memo that asked."""
+    if presented is not None:
+        presented.append(identity)
+
+
+def _primary_identity(transport_attempt, remote_url: str, dep_token: str | None) -> str:
+    """What a direct (unchained) listing presented: an SSH route, a token, or none."""
+    if transport_attempt.scheme == "ssh":
+        return _ssh_identity(transport_attempt.effective_url or remote_url)
+    if dep_token and transport_attempt.use_token:
+        return _token_identity(dep_token)
+    return _NO_CREDENTIAL
+
+
+def _presented_identity(token: object) -> str:
+    """Memo identity of what an attempt sent: the token's keyed digest, or none."""
+    return _token_identity(token) if token else _NO_CREDENTIAL
+
+
+def _ssh_identity(url: str) -> str:
+    """``ssh:<user>`` of an SSH remote (``user@host:path`` or ``ssh://user@host/path``)."""
+    from urllib.parse import urlsplit
+
+    if "://" in url:
+        user = urlsplit(url).username or ""
+    else:
+        user = url.split("@", 1)[0] if "@" in url.split(":", 1)[0] else ""
+    return f"ssh:{user}"
+
+
+def _token_identity(token: object) -> str:
+    """A credential's memo identity: a keyed digest (HMAC-SHA256), never the token itself."""
+    import hashlib
+    import hmac
+
+    digest = hmac.new(_IDENTITY_KEY, str(token).encode("utf-8"), hashlib.sha256)
+    return "token:" + digest.hexdigest()[:16]
 
 
 def _listed_commit(dep_ref: DependencyReference, ref: str, listed: list[RemoteRef]) -> str:
@@ -270,7 +331,12 @@ def _listed_commit(dep_ref: DependencyReference, ref: str, listed: list[RemoteRe
         for remote in listed
     ]
     known = {name for _sha, name in records}
-    names = _throttle_fallback_names(ref, declared=bool(dep_ref.reference))
+    names = _throttle_fallback_names(ref)
+    if names == ("HEAD",):
+        head = getattr(listed, "default_branch_commit", None)
+        if head and re.match(r"^(?:[a-f0-9]{40}|[a-f0-9]{64})$", head):
+            return head
+        raise RuntimeError("it names no default branch (HEAD)")
     for name in names:
         wanted = {name} if name.startswith("refs/") else {f"refs/heads/{name}", f"refs/tags/{name}"}
         if not wanted & known:
@@ -292,6 +358,54 @@ def _diagnostic_reason(exc: BaseException) -> str:
     return text if len(text) <= 300 else f"{text[:297]}..."
 
 
+def _git_answer_is_challenge(exc: BaseException, host_kind: str) -> bool:
+    """Whether git's own answer to the listing was an auth challenge or a not-found.
+
+    The listing wraps git's failure (with auth advice) in a RuntimeError, and
+    git's error may have been raised while an earlier commits-API refusal was
+    handled; classify git's answer alone, never the advice or that refusal.
+    """
+    import copy
+
+    answer = exc.__cause__ or exc
+    try:
+        answer = copy.copy(answer)
+        answer.__cause__ = answer.__context__ = None
+    except Exception:
+        return False
+    outcome = classify_auth_outcome(host_kind=host_kind, error=answer, credential_presented=True)
+    # A challenge, or git's own "repository not found" (missing or private alike).
+    return outcome.is_auth_failure or outcome.kind is AuthOutcomeKind.NOT_FOUND
+
+
+def _inaccessible_remedy(
+    dep_ref: DependencyReference, exc: BaseException, auth_resolver, *, ssh: bool
+) -> str | None:
+    """The one "not found or not accessible" reason when the listing could not see
+    the repository (AUTH D1 2(d)); wording from the shared remedy owner.
+
+    "Without a credential" only when APM presented none: the dependency's handle
+    (peeked, never resolved) holds no token. SSH routes and generic hosts let
+    git's own keys or helpers answer, so they keep "with the credentials tried".
+    """
+    from ..core.host_providers import classify_host_provider
+    from ..core.token_manager import inaccessible_repository_message
+
+    host = dep_ref.host or default_host()
+    provider = classify_host_provider(host, host_type=dep_ref.host_type)
+    if not isinstance(exc, RepositoryNotFoundError) and not _git_answer_is_challenge(
+        exc, provider.kind
+    ):
+        return None
+    presented = ssh or provider.kind == "generic"
+    if not presented:
+        ctx = auth_resolver.credential_for_dep(dep_ref).peek()
+        presented = bool(ctx is not None and ctx.token)
+    return inaccessible_repository_message(
+        dep_ref.repo_url, host, dep_ref.host_type, credential_presented=presented
+    )
+
+
 class GitReferenceResolver:
     """Resolve and enumerate Git references for an APM dependency."""
 
@@ -307,6 +421,9 @@ class GitReferenceResolver:
         # credential state): one ls-remote per repository per run (#5552).
         self._listings: dict[object, object] = {}
         self._listing_lock = threading.Lock()
+        # Unpinned Artifactory routes: one resolution and one warning per dependency.
+        self._unpinned_routes: dict[str, tuple[str, str | None]] = {}
+        self._unpinned_lock = threading.Lock()
 
     def unresolved_commit_repositories(self) -> Mapping[tuple[str, str], str]:
         """Repository key (see :func:`throttle_repository_key`) -> remedy, left without a commit."""
@@ -315,18 +432,33 @@ class GitReferenceResolver:
 
     # -- list_remote_refs ----------------------------------------------
 
-    def list_remote_refs(self, dep_ref: DependencyReference) -> list[RemoteRef]:
+    def list_remote_refs(
+        self,
+        dep_ref: DependencyReference,
+        *,
+        include_head: bool = False,
+        presented: list | None = None,
+    ) -> list[RemoteRef]:
         """Enumerate remote tags and branches without cloning.
 
         Uses ``git ls-remote --tags --heads`` for all git hosts (GitHub,
         Azure DevOps, GitLab, generic). Artifactory dependencies return
         an empty list (no git repo), as do all dependencies when
-        registry-only mode (``PROXY_REGISTRY_ONLY``) is active.
+        registry-only mode (``PROXY_REGISTRY_ONLY``) is active. With
+        *include_head* the same listing also reads the ``HEAD`` symref; the
+        result's ``default_branch_commit`` is the default branch tip (#5560).
         """
-        return self._list_remote_refs(dep_ref, include_heads=True)
+        return self._list_remote_refs(
+            dep_ref, include_heads=True, include_head=include_head, presented=presented
+        )
 
     def list_remote_refs_reusing(
-        self, dep_ref: DependencyReference, attempt: tuple[str | None, object]
+        self,
+        dep_ref: DependencyReference,
+        attempt: tuple[str | None, object],
+        *,
+        include_head: bool = False,
+        presented: list | None = None,
     ) -> list[RemoteRef]:
         """Enumerate branches and tags with a prior attempt's credential state, resolving none.
 
@@ -338,7 +470,13 @@ class GitReferenceResolver:
         after a classified Git auth challenge, #3185) and every other
         transport (an ``insteadOf`` SSH rewrite) runs credential-free.
         """
-        return self._list_remote_refs(dep_ref, include_heads=True, reuse_attempt=attempt)
+        return self._list_remote_refs(
+            dep_ref,
+            include_heads=True,
+            reuse_attempt=attempt,
+            include_head=include_head,
+            presented=presented,
+        )
 
     def list_remote_tag_refs(self, dep_ref: DependencyReference) -> list[RemoteRef]:
         """Enumerate remote tags only, preserving annotated-tag metadata."""
@@ -391,14 +529,59 @@ class GitReferenceResolver:
             base_env=host.git_env,
         )
 
+    def _listing_git_env(
+        self,
+        dep_ref: DependencyReference,
+        transport_attempt,
+        dep_token: str | None,
+        dep_auth_ctx,
+        *,
+        reuse_attempt: tuple[str | None, object] | None,
+        rewrite_candidate: str,
+    ) -> dict[str, str]:
+        """The git env of a listing that is not the public github.com anonymous leg."""
+        host = self._host
+        if transport_attempt.scheme == "ssh":
+            from ..utils.git_env import clear_git_auth_env
+
+            ls_env = host._build_noninteractive_git_env()
+            clear_git_auth_env(ls_env)
+            ls_env.pop("GIT_ASKPASS", None)
+            return ls_env
+        if dep_token and transport_attempt.use_token:
+            return self._token_git_env(dep_ref, dep_token, dep_auth_ctx)
+        if dep_ref.is_azure_devops():
+            if reuse_attempt is not None:
+                raise RuntimeError("Azure DevOps listing needs a credential lookup")
+            ado_context = dep_auth_ctx or host.auth_resolver.resolve_for_dep(dep_ref)
+            return host.auth_resolver.git_env_for_remote(
+                ado_context,
+                transport_attempt.effective_url or rewrite_candidate,
+                base_env=host.git_env,
+            )
+        return host._build_noninteractive_git_env(
+            preserve_config_isolation=bool(getattr(dep_ref, "is_insecure", False)),
+            suppress_credential_helpers=reuse_attempt is not None
+            or bool(getattr(dep_ref, "is_insecure", False)),
+        )
+
     def _list_remote_refs(
         self,
         dep_ref: DependencyReference,
         *,
         include_heads: bool,
         reuse_attempt: tuple[str | None, object] | None = None,
+        include_head: bool = False,
+        presented: list | None = None,
     ) -> list[RemoteRef]:
-        """Enumerate remote tags, optionally including branch heads."""
+        """Enumerate remote tags, optionally including branch heads and the HEAD symref.
+
+        *presented*, when given, receives the memo identity of the credential
+        the answering attempt actually presented, after any URL rewrite: an
+        SSH route (``ssh:<user>``), the keyed digest of the token, or the
+        credential-free identity, so the run's listing memo keys the result
+        by its producing credential.
+        """
         host = self._host
 
         if dep_ref.is_artifactory():
@@ -452,32 +635,19 @@ class GitReferenceResolver:
         transport_attempt = transport_plan.attempts[0]
         use_ssh = transport_attempt.scheme == "ssh"
 
-        if public_github_https_first:
-            ls_env: dict[str, str] = {}
-            remote_url = ""
-        elif use_ssh:
-            ls_env = host._build_noninteractive_git_env()
-            from ..utils.git_env import clear_git_auth_env
-
-            clear_git_auth_env(ls_env)
-            ls_env.pop("GIT_ASKPASS", None)
-        elif dep_token and transport_attempt.use_token:
-            ls_env = self._token_git_env(dep_ref, dep_token, dep_auth_ctx)
-        elif is_ado:
-            if reuse_attempt is not None:
-                raise RuntimeError("Azure DevOps listing needs a credential lookup")
-            ado_context = dep_auth_ctx or host.auth_resolver.resolve_for_dep(dep_ref)
-            ls_env = host.auth_resolver.git_env_for_remote(
-                ado_context,
-                transport_attempt.effective_url or rewrite_candidate,
-                base_env=host.git_env,
+        remote_url = ""
+        ls_env = (
+            {}
+            if public_github_https_first
+            else self._listing_git_env(
+                dep_ref,
+                transport_attempt,
+                dep_token,
+                dep_auth_ctx,
+                reuse_attempt=reuse_attempt,
+                rewrite_candidate=rewrite_candidate,
             )
-        else:
-            ls_env = host._build_noninteractive_git_env(
-                preserve_config_isolation=bool(getattr(dep_ref, "is_insecure", False)),
-                suppress_credential_helpers=reuse_attempt is not None
-                or bool(getattr(dep_ref, "is_insecure", False)),
-            )
+        )
 
         if transport_attempt.requested_url is not None:
             remote_url = transport_attempt.requested_url
@@ -498,13 +668,18 @@ class GitReferenceResolver:
         _git_cls = getattr(getattr(loaded_git_module(vars(_gd)), "cmd", None), "Git", None)
         g = _git_cls() if _git_cls is not None else None
         ls_args = ("--tags", "--heads") if include_heads else ("--tags",)
+        patterns: tuple[str, ...] = ()
+        if include_head:
+            # One listing names the branches, the tags and the default branch.
+            ls_args, patterns = ("--symref",), HEAD_LISTING_PATTERNS
+        head_kwarg = {"head": True} if include_head else {}
 
         def _run_remote(url: str, env: dict[str, str]) -> str:
             if g is not None and type(g).__module__.startswith("unittest.mock"):
-                return g.ls_remote(*ls_args, url, env=env)
+                return g.ls_remote(*ls_args, url, *patterns, env=env)
             from ..utils.git_env import git_remote_refs
 
-            result = git_remote_refs(url, env=env, options=ls_args)
+            result = git_remote_refs(url, *patterns, env=env, options=ls_args)
             if result.returncode != 0:
                 # auth-delegated: try_with_fallback (or the caller's resolved
                 # context) selects this environment.
@@ -521,7 +696,7 @@ class GitReferenceResolver:
                     from .anonymous_ref_listing import list_refs_authenticated
 
                     listed = list_refs_authenticated(
-                        remote_url, include_heads=include_heads, env=ls_env
+                        remote_url, include_heads=include_heads, env=ls_env, **head_kwarg
                     )
                     if listed is not None:
                         return ("ok", listed)
@@ -551,11 +726,14 @@ class GitReferenceResolver:
                     from .anonymous_ref_listing import list_refs_anonymously
 
                     listed = list_refs_anonymously(
-                        public_url, include_heads=include_heads, env=git_env
+                        public_url, include_heads=include_heads, env=git_env, **head_kwarg
                     )
                     if listed is not None:
+                        _note(presented, _NO_CREDENTIAL)
                         return ("ok", listed)
-                return ("ok", _run_remote(public_url, git_env))
+                output = _run_remote(public_url, git_env)
+                _note(presented, _presented_identity(token))
+                return ("ok", output)
 
             org = repository_owner(repo_url_base)
             try:
@@ -569,14 +747,16 @@ class GitReferenceResolver:
                     unauth_first=True,
                     base_env=host.git_env,
                 )
-            except (git_command_error(), OSError) as exc:
+            except (git_command_error(), OSError, GitHubThrottleError) as exc:
                 outcome = ("err", exc)
         elif ado_chain:
 
             def _ado_op(_token: str | None, git_env: dict[str, str]) -> tuple[str, str]:
                 # auth-delegated: try_with_fallback walks PAT -> az bearer ->
                 # path-scoped helper and classifies each failure.
-                return ("ok", _run_remote(remote_url, git_env))
+                output = _run_remote(remote_url, git_env)
+                _note(presented, _presented_identity(_token))
+                return ("ok", output)
 
             try:
                 outcome = host.auth_resolver.try_with_fallback(
@@ -594,11 +774,15 @@ class GitReferenceResolver:
             ado_attempts = getattr(outcome[1], "attempts", None) if outcome[0] == "err" else None
         else:
             outcome = _primary_op()
+            if outcome[0] == "ok":
+                _note(presented, _primary_identity(transport_attempt, remote_url, dep_token))
 
         if outcome[0] == "ok":
             if not include_heads:
                 validate_ls_remote_tag_output(outcome[1])
             refs = host._parse_ls_remote_output(outcome[1])
+            if include_head:
+                return RefListing(host._sort_remote_refs(refs), default_branch_commit(outcome[1]))
             return host._sort_remote_refs(refs)
         from ..utils.git_credential_origin import GitCredentialOriginError, refusal_in
 
@@ -632,15 +816,10 @@ class GitReferenceResolver:
             and not classify_auth_outcome(
                 host_kind="github",
                 error=e,
-                public_github_anonymous=True,
+                anonymous_leg=True,
             ).is_auth_failure
         ):
-            error_msg += (
-                f"Could not connect to {dep_host or default_host()} "
-                "(network error, not an auth failure). "
-                "Check your internet connection and proxy settings. "
-                "Run with --verbose for details."
-            )
+            error_msg += non_auth_failure_advice(e, dep_host or default_host())
         elif is_generic:
             if dep_host:
                 host_info = host.auth_resolver.classify_host(dep_host, port=dep_ref.port)
@@ -693,6 +872,8 @@ class GitReferenceResolver:
             fallback = dep_ref.host or default_host()
             backend = backend_for(dep_ref, host.auth_resolver, fallback_host=fallback)
             return backend.build_commits_api_url(dep_ref, "HEAD") is not None
+        except InvalidGitHubHostError:
+            raise
         except Exception:
             return False
 
@@ -808,12 +989,8 @@ class GitReferenceResolver:
                     host_type=dep_ref.host_type,
                     unauth_first=True,
                 )
-            file_ctx = host.auth_resolver.resolve(
-                target_host,
-                org,
-                port=dep_ref.port,
-                host_type=dep_ref.host_type,
-            )
+            # The dependency's shared scope: one resolution per command (#5672).
+            file_ctx = host.auth_resolver.credential_for_dep(dep_ref).context()
             auth_first_ctx.append(file_ctx)
             return _request(file_ctx.token, file_ctx.git_env)
         except GitHubThrottleError as throttle:
@@ -842,6 +1019,40 @@ class GitReferenceResolver:
             # credential an install without the API would use.
             return self._resolve_by_listing(dep_ref, ref, cause)
 
+    def unpinned_artifactory_ref(self, dep_ref: DependencyReference) -> tuple[str, str | None]:
+        """``(fetch_ref, commit)`` for an unpinned dependency on an Artifactory route.
+
+        Artifactory exposes no default branch. A single file on a transparent
+        proxy route already asked its Git origin's commits API for its commit;
+        it asks for ``HEAD`` (:meth:`resolve_commit_sha_for_ref`) and fetches
+        that commit. Every other route, or one that cannot answer, fetches
+        :data:`ASSUMED_ARTIFACTORY_BRANCH` under the named Artifactory lockfile
+        exclusion and warns once per dependency, naming the assumption and the
+        remedy. No route gains a request.
+        """
+        key = str(dep_ref)
+        with self._unpinned_lock:
+            known = self._unpinned_routes.get(key)
+        if known is not None:
+            return known
+        asks_origin = not dep_ref.is_artifactory() and dep_ref.is_virtual_file() is True
+        sha = (self.resolve_commit_sha_for_ref(dep_ref, "HEAD") if asks_origin else None) or ""
+        sha = sha.lower()
+        commit = sha if re.match(r"^(?:[a-f0-9]{40}|[a-f0-9]{64})$", sha) else None
+        answer = (commit, commit) if commit else (ASSUMED_ARTIFACTORY_BRANCH, None)
+        with self._unpinned_lock:
+            first = key not in self._unpinned_routes
+            answer = self._unpinned_routes.setdefault(key, answer)
+        if first and answer[1] is None:
+            from ..utils.console import _rich_warning
+
+            _rich_warning(
+                f"{key}: Artifactory does not report the default branch; assuming "
+                f"'{ASSUMED_ARTIFACTORY_BRANCH}'. Pin #<ref> to choose the branch.",
+                symbol="warning",
+            )
+        return answer
+
     def _record_unresolved(self, dep_ref: DependencyReference, remedy: str) -> None:
         with self._unresolved_lock:
             self._unresolved.setdefault(throttle_repository_key(dep_ref), remedy)
@@ -866,9 +1077,8 @@ class GitReferenceResolver:
         def unresolved(reason: str) -> CommitResolutionThrottledError:
             # APM_GITHUB_AUTH_FIRST only changes public github.com; GHE Cloud
             # and GHES already authenticate up front.
-            auth_first_applies = (
-                attempt[0] is None and (throttle.host or "").lower() == "github.com"
-            )
+            throttled_host = bare_host(throttle.host or "")
+            auth_first_applies = attempt[0] is None and throttled_host == "github.com"
             self._record_unresolved(dep_ref, _THROTTLE_REMEDY if auth_first_applies else _RETRY)
             return CommitResolutionThrottledError(
                 str(dep_ref),
@@ -881,7 +1091,7 @@ class GitReferenceResolver:
         if not _throttle_recovery_host(dep_ref, throttle):
             raise unresolved("no git ls-remote fallback is attempted for this host")
         try:
-            listed = self._memoized_listing(dep_ref, _reuse_state(attempt), attempt)
+            listed = self._memoized_listing(dep_ref, attempt)
             return _listed_commit(dep_ref, ref, listed)
         except Exception as exc:
             raise unresolved(_diagnostic_reason(exc)) from exc
@@ -897,7 +1107,7 @@ class GitReferenceResolver:
         backstop refuses a row without its commit, and ``None`` is returned.
         """
         try:
-            listed = self._memoized_listing(dep_ref, "baseline", None)
+            listed = self._memoized_listing(dep_ref, None)
             return _listed_commit(dep_ref, ref, listed)
         except Exception as exc:
             from ..utils.git_credential_origin import GitCredentialOriginError
@@ -907,42 +1117,221 @@ class GitReferenceResolver:
             if isinstance(exc, GitCredentialOriginError):
                 self._record_unresolved(dep_ref, reason)
             else:
-                self._record_unresolved(dep_ref, f"{remedy} (git ls-remote: {reason})")
+                inaccessible = _inaccessible_remedy(
+                    dep_ref,
+                    exc,
+                    self._host.auth_resolver,
+                    ssh=initial_transport_scheme(dep_ref, self._host._protocol_pref) == "ssh",
+                )
+                self._record_unresolved(
+                    dep_ref, inaccessible or f"{remedy} (git ls-remote: {reason})"
+                )
             return None
+
+    def memoized_remote_refs(self, dep_ref: DependencyReference) -> list[RemoteRef]:
+        """:meth:`list_remote_refs` through the run's listing memo (one ls-remote per origin).
+
+        The commits-API tier's exact listing and commit admission read
+        branches and tags here, so a package and the files of its repository
+        share one listing per run (#5552).
+        """
+        return self._memoized_listing(dep_ref, None)
+
+    def _credential_identity(
+        self,
+        dep_ref: DependencyReference,
+        attempt: tuple[str | None, object] | None,
+    ) -> tuple[str, bool]:
+        """``(identity, chained)`` of the credential a listing of *dep_ref* would present first.
+
+        The identity is a keyed digest of the token APM presents, or
+        :data:`_NO_CREDENTIAL` when APM presents none (credential-free REST
+        fallback, git with its own helpers only, SSH keys): it never depends
+        on the call path. *chained* is true when the listing may move to
+        another credential after a challenge (the public github.com
+        anonymous-first chain, the Azure DevOps PAT -> bearer -> helper
+        chain); the memo then keys the result by the credential that
+        actually produced it.
+        """
+        host = self._host
+        if initial_transport_scheme(dep_ref, host._protocol_pref) == "ssh":
+            return _NO_CREDENTIAL, False
+        public_first = (
+            not getattr(dep_ref, "is_insecure", False)
+            and host.auth_resolver.uses_public_github_anonymous_first(
+                dep_ref.host or default_host(),
+                port=dep_ref.port,
+                host_type=dep_ref.host_type,
+            )
+            is True
+        )
+        if attempt is not None:
+            if attempt[0]:
+                return _token_identity(attempt[0]), False
+            return _NO_CREDENTIAL, public_first
+        if public_first:
+            return _NO_CREDENTIAL, True
+        generic = getattr(host, "_is_generic_dependency_host", None)
+        if generic is not None and generic(dep_ref) is True:
+            # Generic hosts never get an APM token; git's own helpers answer.
+            return _NO_CREDENTIAL, False
+        # Never resolve only to key the memo (#5672): a credential the auth
+        # cache already holds names the entry; otherwise the listing's own
+        # producer does.
+        known = self._dep_token_identity_if_cached(dep_ref)
+        if known is None:
+            return _PENDING, True
+        return known, bool(dep_ref.is_azure_devops())
+
+    def _dep_token_identity_if_cached(self, dep_ref: DependencyReference) -> str | None:
+        """Identity of the credential ``resolve_for_dep`` would return, only if already cached.
+
+        Peeks the dependency's shared credential handle, so it never resolves
+        anything new.
+        """
+        try:
+            ctx = self._host.auth_resolver.credential_for_dep(dep_ref).peek()
+        except Exception:
+            return None
+        if ctx is None:
+            return None
+        return _token_identity(ctx.token) if ctx.token else _NO_CREDENTIAL
+
+    def _chain_token_identity(self, dep_ref: DependencyReference) -> str | None:
+        """Identity of the token the public anonymous-first chain escalates to, if already known.
+
+        Reads only the auth resolver's cache for the scope the chain resolves
+        (never a new resolution): ``None`` when nothing is cached or the
+        cached context carries no token.
+        """
+        auth = self._host.auth_resolver
+        scope = {
+            "port": dep_ref.port,
+            "host_type": dep_ref.host_type,
+            "path": dep_ref.repo_url,
+        }
+        host = dep_ref.host or default_host()
+        org = repository_owner(dep_ref.repo_url)
+        try:
+            token = getattr(auth.cached_context(host, org, **scope), "token", None)
+        except Exception:
+            return None
+        return _token_identity(token) if token else None
 
     def _memoized_listing(
         self,
         dep_ref: DependencyReference,
-        state: str,
         attempt: tuple[str | None, object] | None,
     ) -> list[RemoteRef]:
-        """One listing per (repository, credential state) per run; successes only.
+        """One listing per (repository, endpoint, credential presented) per run; successes only.
 
         The memo is the command's invocation memo, shared by every downloader of
         the run (resolve, validation, install), or this resolver's own outside a
-        command. A credential-free listing never answers an authenticated
-        request, and a failure is not kept, so a later genuine auth challenge
-        can still escalate.
+        command. Each listing is stored under the credential that PRODUCED it,
+        after any URL rewrite (:meth:`_list_remote_refs` reports it): an SSH
+        route, a token's keyed digest, or the credential-free identity. A
+        lookup reads, in chain order, only entries of credentials it would
+        present itself without any new resolution:
+
+        - the SSH route this origin's listings take (``insteadOf``), where APM
+          presents no credential;
+        - its own identity, and for a chain the credential it escalates to
+          (the auth cache's token for public github.com; the producer an
+          Azure DevOps chain from the same starting credential reached);
+        - for a credentialed lookup, a successful credential-free listing of
+          the same origin (a safe downgrade-read, regent R86b; never the
+          reverse).
+
+        An entry is never upgraded or overwritten. A failure is not kept, so
+        a later genuine auth challenge can still escalate.
         """
         from ..core.invocation_memo import invocation_memo
 
-        key = (*_listing_origin(dep_ref, self._host._protocol_pref), state)
+        # Every memoized listing also reads the HEAD symref (#5560): the shape
+        # is part of the key, so a plain listing is never served from here.
+        origin = (*_listing_origin(dep_ref, self._host._protocol_pref), _HEAD_LISTING)
+        identity, chained = self._credential_identity(dep_ref, attempt)
+        public_chain = chained and identity == _NO_CREDENTIAL
+        key = (*origin, identity)
+        free_key = (*origin, _NO_CREDENTIAL)
         memo = invocation_memo(_LISTING_MEMO)
         listings = self._listings if memo is None else memo
+
+        def candidates() -> list[tuple]:
+            # A pending identity is named as soon as the auth cache holds it
+            # (another lookup's listing resolved it): read, never resolve.
+            current = (
+                identity if identity != _PENDING else self._dep_token_identity_if_cached(dep_ref)
+            )
+            found = []
+            route = listings.get(("route", *origin))
+            if route:
+                found.append((*origin, route))
+            if current is not None:
+                found.append((*origin, current))
+            if chained and attempt is None:
+                if public_chain:
+                    escalated = self._chain_token_identity(dep_ref)
+                    if escalated:
+                        found.append((*origin, escalated))
+                elif current is not None:
+                    produced = listings.get(("chain", *origin, current))
+                    if produced:
+                        found.append((*origin, produced))
+            return found
+
+        def cached_answer():
+            for candidate in candidates():
+                hit = listings.get(candidate)
+                if hit is not None:
+                    return hit
+            return None
+
         with self._listing_lock:
             # dict.setdefault is atomic, so resolvers sharing the run's memo
             # agree on one lock per key.
             key_lock = listings.setdefault(("lock", key), threading.Lock())
-        with key_lock:
-            cached = listings.get(key)
+            free_lock = listings.setdefault(("lock", free_key), threading.Lock())
+        cached = cached_answer()
+        if cached is not None:
+            return cached
+        if key != free_key:
+            # Safe downgrade-read (regent R86b): a credentialed lookup may reuse
+            # a successful credential-free listing of the same origin; waiting
+            # on its lock lets an in-flight one finish first. Never the reverse.
+            with free_lock:
+                cached = listings.get(free_key)
             if cached is not None:
                 return cached
+        with key_lock:
+            cached = cached_answer()
+            if cached is not None:
+                return cached
+            presented: list = []
             listed = (
-                self.list_remote_refs(dep_ref)
+                self.list_remote_refs(dep_ref, include_head=True, presented=presented)
                 if attempt is None
-                else self.list_remote_refs_reusing(dep_ref, attempt)
+                else self.list_remote_refs_reusing(
+                    dep_ref, attempt, include_head=True, presented=presented
+                )
             )
-            listings[key] = listed
+            if not presented:
+                # The producing credential is unknown (a replaced listing
+                # seam): a chain keeps nothing, any other lookup its own key.
+                if not chained:
+                    listings.setdefault(key, listed)
+                return listed
+            producer = presented[-1]
+            listings.setdefault((*origin, producer), listed)
+            if producer.startswith("ssh:"):
+                listings.setdefault(("route", *origin), producer)
+            # The listing has resolved what it needed: a pending identity is
+            # now in the auth cache and can alias its producer.
+            starting = (
+                identity if identity != _PENDING else self._dep_token_identity_if_cached(dep_ref)
+            )
+            if chained and starting is not None and starting != producer:
+                listings.setdefault(("chain", *origin, starting), producer)
             return listed
 
     # -- resolve (clone-and-introspect) --------------------------------
@@ -969,12 +1358,12 @@ class GitReferenceResolver:
         if dep_ref.is_artifactory() or (
             host._parse_artifactory_base_url() and host._should_use_artifactory_proxy(dep_ref)
         ):
-            effective_ref = ref or "main"
+            effective_ref, commit = (ref, None) if ref else self.unpinned_artifactory_ref(dep_ref)
             is_commit = re.match(r"^[a-f0-9]{7,40}$", effective_ref.lower()) is not None
             return ResolvedReference(
                 original_ref=original_ref_str,
                 ref_type=GitReferenceType.COMMIT if is_commit else GitReferenceType.BRANCH,
-                resolved_commit=None,
+                resolved_commit=commit,
                 ref_name=effective_ref,
             )
 
