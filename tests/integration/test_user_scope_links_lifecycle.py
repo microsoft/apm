@@ -615,4 +615,8 @@ def test_an_orphan_prune_ignores_a_linked_config_no_record_names(
     assert "Refusing to rewrite a linked hook config" not in text, text
     assert link.is_symlink() and os.readlink(link) == pointer
     assert real.read_bytes() == kept
-    assert "./vendor/o" not in (project / "apm.lock.yaml").read_text(encoding="utf-8"), text
+    lock = project / "apm.lock.yaml"  # prune drops an emptied lockfile
+    assert not lock.exists() or "./vendor/o" not in lock.read_text(encoding="utf-8"), text
+    assert not (project / ".claude" / "rules").exists() or not list(
+        (project / ".claude" / "rules").glob("o*")
+    ), text
