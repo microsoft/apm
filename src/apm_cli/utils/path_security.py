@@ -138,17 +138,28 @@ def user_owned_link(link: Path) -> bool:
     a directory or a regular file; anything foreign or special is refused.
     Judged once per link per command.
     """
-    # Keyed by the link's identity and where it points now: a link replaced or
-    # re-pointed mid-command (or any hop of its chain) is judged afresh.
-    text = os.path.abspath(link)
+    key = _link_identity(os.path.abspath(link))
+    if key is None:
+        return _user_owned_link(link)
+    return _per_command("path-security-user-owned-link", key, lambda: _user_owned_link(link))
+
+
+def _link_identity(text: str) -> tuple | None:
+    """The per-command memo key of a link verdict, or ``None`` when it cannot be read.
+
+    The link's own identity and readlink target, and the final target's
+    identity (one ``stat``): a link replaced or re-pointed mid-command, or any
+    hop of its chain moved to another target, is judged afresh. One lstat, one
+    readlink and one stat, instead of a realpath walk of the target per ask.
+    """
     try:
         info = os.lstat(text)
         pointed = os.readlink(text) if S_ISLNK(info.st_mode) else None
+        final = os.stat(text)
     except OSError:
-        return _user_owned_link(link)
+        return None
     identity = (info.st_dev, info.st_ino, info.st_mode, info.st_ctime_ns, pointed)
-    key = (text, identity, os.path.realpath(text))
-    return _per_command("path-security-user-owned-link", key, lambda: _user_owned_link(link))
+    return (text, identity, (final.st_dev, final.st_ino, final.st_mode))
 
 
 def _user_owned_link(link: Path) -> bool:
@@ -200,7 +211,14 @@ def followed_user_link(link: Path) -> bool:
         return False
     if os.path.basename(text) in APM_OWN_STATE_NAMES:
         return False
-    return user_owned_link(Path(text)) and not _reaches_apm_or_package_source(text)
+    key = _link_identity(text)
+
+    def verdict() -> bool:
+        return _user_owned_link(Path(text)) and not _apm_or_package_source(text)
+
+    if key is None:
+        return verdict()
+    return _per_command("path-security-followed-user-link", key, verdict)
 
 
 def owned_link_target(link: Path) -> Path | None:
@@ -224,7 +242,9 @@ def _reaches_apm_or_package_source(link: str) -> bool:
     package is any directory below HOME (HOME itself excluded: a project may
     be rooted there) that holds an ``apm.yml``.
     """
-    key = (link, os.path.realpath(link))
+    key = _link_identity(link)
+    if key is None:
+        return _apm_or_package_source(link)
     return _per_command("path-security-apm-source", key, lambda: _apm_or_package_source(link))
 
 
