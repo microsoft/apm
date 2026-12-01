@@ -613,20 +613,21 @@ def test_a_scope_without_a_manifest_is_rechecked(
     if change == "withdrawn":
         assert config.read_bytes() == edited, "a config trust still admits changed"
         assert _asides(consumer) == []
-        assert "Moved hook config" not in text, text
+        for claim in ("Moved hook config", "no longer admitted", "Retired hooks"):
+            assert claim not in text, text
         return
     assert not config.exists(), "a config of a denied grant stayed active"
     (aside,) = _asides(consumer)
     assert aside.read_bytes() == edited
     assert _named(text, f"Moved hook config {rel} ") == 1, text
-    # The full state diff: the config became the aside; the rest is the bundle's own
-    # retirement (its scripts, its approval record) and the lock that records it.
-    changed = _changed(before, after)
-    assert {rel, _rel(consumer, aside)} <= changed, changed
-    bookkeeping = {"apm.lock.yaml", ".github/apm-hooks.json"}
-    other = {path for path in changed - {rel, _rel(consumer, aside)} - bookkeeping}
-    assert all(path.startswith(".github/hooks/scripts/") for path in other), other
-    assert all(path not in after for path in other), f"changed, not retired: {other}"
+    # The full state diff, exactly: the config became the aside; the bundle's own
+    # retirement (its scripts, its approval record) and the lock that records it; and
+    # the scope manifest the bundle install bootstraps. Every other path is unchanged.
+    scripts = {path for path in before if path.startswith(".github/hooks/scripts/")}
+    assert scripts, "the bundle's script was not deployed"
+    expected = {rel, _rel(consumer, aside), "apm.yml", "apm.lock.yaml", ".github/apm-hooks.json"}
+    assert _changed(before, after) == expected | scripts, _changed(before, after)
+    assert not scripts & after.keys(), "a retired script stayed"
 
 
 @pytest.mark.parametrize("destination", ["empty", "unrelated-manifest"])
