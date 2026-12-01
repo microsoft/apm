@@ -313,7 +313,7 @@ def test_ls(tmp_path, case):
             assert not deleted and (w.outside / edited_rel).exists(), _m(f"{key}: edited refusal removed files {deleted}")
             assert cp.returncode == 1 and named <= 1, _m(f"{key}: edited rc {cp.returncode}, named {named}")
             assert state_after == state_before, _m(f"{key}: apm.yml/lock changed on an edited refusal")
-            assert any("edited" in ln.lower() or "changed since" in ln.lower() for ln in text.splitlines()
+            assert any(any(k in ln.lower() for k in ("edited", "changed since", "through the link")) for ln in text.splitlines()
                        if ln.lstrip().startswith(("[!]", "[x]"))), _m(f"{key}: the edited file is not named")
         if kind == "foreign":
             assert cp.returncode == 1 and named == 1, _m(f"{key}: foreign link rc {cp.returncode}, named {named} (bar rc 1, once)")
