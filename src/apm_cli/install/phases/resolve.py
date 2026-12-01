@@ -33,6 +33,7 @@ from apm_cli.install.transaction import resolution_for_context
 from apm_cli.models.apm_package import GitReferenceType, ResolvedReference
 from apm_cli.models.dependency import materialization as _materialization
 from apm_cli.models.dependency.replacement import project_manifest_dependencies
+from apm_cli.utils import console
 from apm_cli.utils.short_sha import format_short_sha
 
 if TYPE_CHECKING:
@@ -373,7 +374,8 @@ def _build_dependency_graph(ctx: InstallContext, resolver):
     ctx.dependency_graph = dependency_graph
     _attach_resolver_marketplace_provenance(ctx, resolver)
     for warning in dependency_graph.dependency_tree.resolution_warnings if ctx.logger else ():
-        ctx.logger.warning(warning)
+        if warning not in console.EMITTED:  # named-install validation may have shown it
+            ctx.logger.warning(warning)
     return dependency_graph
 
 
