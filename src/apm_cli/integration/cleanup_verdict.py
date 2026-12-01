@@ -20,7 +20,7 @@ KEPT_FILE_NEXT_STEP = "Move it aside or restore it, or delete it if you no longe
 
 _REASONS = {
     "edited": "edited since APM deployed it",
-    "unreadable": "its content could not be read to verify it",
+    "unreadable": "APM could not verify its content",
 }
 
 

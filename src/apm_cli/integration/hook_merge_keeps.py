@@ -1,4 +1,7 @@
-"""An edited merged hook entry the install merge keeps, named once and still claimed (R137, R134).
+"""What an install or update merge keeps in a shared hook config, and how it is named.
+
+R137/R134: an edited merged hook entry the merge keeps, named once and still claimed.
+R135 (#5642): an exact unrecorded twin is adopted, the rest named once via R133.
 
 A package still shipping a hook re-merges it on install or update. An
 entry of its that the user edited no longer matches the package's record in
@@ -8,13 +11,18 @@ kept entry once per run, with a next step, and keeps its record so later
 runs name it again until the user removes it (exit code unchanged, R132r).
 Only a record no marked entry matches any more is considered, so a user's
 own entry in the same slot as an intact APM entry is never named. On the drop
-path, the scripts an unrecorded kept entry still runs stay claimed (R94d).
+path, the scripts any kept entry still runs stay claimed (R94d).
 """
 
 from __future__ import annotations
 
+import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from apm_cli.integration import hook_ownership as _ho
+from apm_cli.utils.paths import portable_relpaths
 
 
 @dataclass(frozen=True)
@@ -115,13 +123,14 @@ def merge_edited_notice(kept: list, owner: str, shown: str) -> list[str]:
     return list(dict.fromkeys(lines))
 
 
-def unrecorded_script_claims(project_root: Path, target, sidecar: dict, name, markers, managed):
-    """Keep claimed the scripts an unrecorded kept entry still runs (R134, R94d).
+def kept_script_claims(project_root: Path, target, name, markers, managed):
+    """Keep claimed the deployed scripts of *name* an entry left in *target*'s config runs (R94d).
 
-    With no record of *name* in *target*'s config, an unmarked entry still
-    running one of its deployed scripts stays (S4, R133). Its scripts stay
-    deployed and claimed, so the entry keeps working and each later run names
-    the file again until the user resolves it. Otherwise nothing is claimed.
+    Called after a retirement decided what stays: an edited entry, a user's
+    twin, an entry with no readable record, or one a failed rewrite left.
+    None is proven APM's, but each still runs the package's script, so the
+    script stays deployed and claimed (R134); no entry ever runs a missing
+    file. With no such entry nothing is claimed and the scripts go.
     """
     from apm_cli.integration.hook_bundle import hook_cleanup_root
     from apm_cli.integration.hook_command_paths import hook_scripts_parent
@@ -139,9 +148,110 @@ def unrecorded_script_claims(project_root: Path, target, sidecar: dict, name, ma
     if claimed:
         json_path = project_root / target.root_dir / config.config_filename
         root = hook_cleanup_root(target, project_root)
-        view = _owned_view(json_path, root, config, sidecar, target_user_scope(target))
+        # No sidecar: every entry still on disk counts, whoever wrote it.
+        view = _owned_view(json_path, root, config, {}, target_user_scope(target))
         if kept_unproven_entries(view, {}, set(markers), (prefix,)):
             paths = [project_root / path for path in claimed if (project_root / path).is_file()]
     return HookIntegrationResult(
         files_integrated=0, files_updated=0, files_skipped=0, target_paths=paths
+    )
+
+
+# -- R135 (#5642): adopt an exact unrecorded twin, name the rest once -------------
+
+
+def name_merge_kept_entries(
+    hooks: dict,
+    marker: str,
+    markers: frozenset[str],
+    name: str,
+    config,
+    target,
+    project_root: Path,
+    managed_files,
+    deployed: list[Path],
+    user_scope: bool,
+    diagnostics,
+) -> None:
+    """Adopt an exact unrecorded twin, then name what an install merge kept (#5642).
+
+    R135 (amends R94c): an unmarked entry in this config that is
+    byte-identical to the entry this merge renders and runs a script this
+    package claims (in the lock, or deployed by this run: *deployed*, so a
+    first run adopts and a rerun is a fixed point) is APM's: it gives way to the
+    fresh entry instead of being duplicated. Anything weaker is kept
+    and named through :func:`unrecorded_entry_notices` (R133), read before
+    the merge writes, so retire and merge paths share one line per config.
+    """
+    from apm_cli.integration.hook_bundle import hook_cleanup_root
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+
+    if target is None or not isinstance(hooks, dict):
+        return
+    scripts = f"{hook_scripts_parent(config.target_key, target.root_dir)}{name}/"
+    # Exact script files this package claims: its lock rows, or this run's deployments.
+    claimed = {
+        path
+        for path in (*map(str, managed_files or ()), *portable_relpaths(deployed, project_root))
+        if path.startswith(scripts)
+    }
+    if claimed:
+        _adopt_identical_twins(hooks, marker, claimed)
+    if diagnostics is None or not _holds_unmarked(hooks):
+        return  # a full adoption keeps nothing: silent
+    json_path = project_root / target.root_dir / config.config_filename
+    for line in _ho.unrecorded_entry_notices(
+        json_path,
+        hook_cleanup_root(target, project_root),
+        config,
+        target,
+        name=name,
+        markers=set(markers),
+        managed_files=managed_files,
+        user_scope=user_scope,
+    ):
+        diagnostics.warn(line)
+
+
+def _adopt_identical_twins(hooks: dict, marker: str, claimed: set[str]) -> int:
+    def body(entry: dict) -> str:
+        return json.dumps({k: v for k, v in entry.items() if k != "_apm_source"})
+
+    def runs_claimed(event: str, entry: dict) -> bool:
+        return any(
+            re.search(re.escape(path) + r"(?![\w./-])", command)
+            for command in _ho._entry_commands(event, entry)
+            for path in claimed
+        )
+
+    adopted = 0
+    for event, entries in hooks.items():
+        if not isinstance(entries, list):
+            continue
+        for fresh in [e for e in entries if isinstance(e, dict) and e.get("_apm_source") == marker]:
+            twin = next(
+                (
+                    e
+                    for e in entries
+                    if isinstance(e, dict)
+                    and "_apm_source" not in e
+                    and body(e) == body(fresh)
+                    and runs_claimed(event, e)
+                ),
+                None,
+            )
+            if twin is not None:
+                # Adopt by keeping the fresh entry where every merge puts it, so the
+                # first run already has the order a rerun reproduces (I2).
+                del entries[next(i for i, e in enumerate(entries) if e is twin)]
+                adopted += 1
+    return adopted
+
+
+def _holds_unmarked(hooks: dict) -> bool:
+    return any(
+        isinstance(entry, dict) and "_apm_source" not in entry
+        for entries in hooks.values()
+        if isinstance(entries, list)
+        for entry in entries
     )

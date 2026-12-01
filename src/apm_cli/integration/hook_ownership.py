@@ -401,10 +401,10 @@ def read_merge_sidecar(path: Path) -> dict:
         with open_regular_file(path, follow_links=True) as handle:
             data = json.loads(handle.read().decode("utf-8"))
     except (ValueError, OSError) as exc:
-        _log.warning("Failed to read sidecar %s: %s; treating as empty.", path, exc)
+        _log.debug("Failed to read sidecar %s: %s; treating as empty.", path, exc)
         return {}
     if not isinstance(data, dict):
-        _log.warning("Sidecar file %s contains non-dict JSON; treating as empty.", path)
+        _log.debug("Sidecar file %s contains non-dict JSON; treating as empty.", path)
         return {}
     return data
 
@@ -1370,7 +1370,7 @@ def retire_unshipped_hooks(
     """
     from apm_cli.core.remediation import kept_note
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS, HookIntegrationResult
-    from apm_cli.integration.hook_merge_keeps import unrecorded_script_claims
+    from apm_cli.integration.hook_merge_keeps import kept_script_claims
 
     empty = HookIntegrationResult(
         files_integrated=0, files_updated=0, files_skipped=0, target_paths=[]
@@ -1405,7 +1405,7 @@ def retire_unshipped_hooks(
             paths = (json_path, root, config, target)
             for line in _unrecorded_lines(paths, sidecar, name, markers, managed_files, unreadable):
                 diagnostics.warn(line, package=name)
-        return unrecorded_script_claims(project_root, target, sidecar, name, markers, managed_files)
+        return kept_script_claims(project_root, target, name, markers, managed_files)
     if project and json_path.is_symlink():
         # Merge refuses this link at project scope; cleanup fails the same way.
         raise linked_config_refusal(root, json_path)
@@ -1418,7 +1418,7 @@ def retire_unshipped_hooks(
     if not stats["failed_paths"]:
         restore_records(json_path.parent / "apm-hooks.json", retained)
     if diagnostics is None:
-        return empty
+        return kept_script_claims(project_root, target, name, markers, managed_files)
     if stats["failed_paths"]:
         diagnostics.warn(
             kept_note(
@@ -1432,7 +1432,7 @@ def retire_unshipped_hooks(
     elif edited:
         for line in _edited_notice(edited, name, shown):
             diagnostics.warn(line, package=name)
-    return empty
+    return kept_script_claims(project_root, target, name, markers, managed_files)  # R94d
 
 
 def unrecorded_entry_notices(
@@ -1495,10 +1495,9 @@ def _unrecorded_lines(
         return []
     user_scope = target_user_scope(target)
     view = _owned_view(json_path, root, config, sidecar, user_scope)
-    if by_script:
-        kept = kept_unproven_entries(view, {}, markers, (scripts,))
-    else:
-        kept = [
+    kept = kept_unproven_entries(view, {}, markers, (scripts,)) if by_script else []
+    if not kept and (unreadable or (file_evidence and _apm_wrote_unrecorded(json_path))):
+        kept = [  # R133 file-level evidence holds even when no entry runs the script
             (event, entry)
             for event, entries in view.items()
             if isinstance(entries, list)
