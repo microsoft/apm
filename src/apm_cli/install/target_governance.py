@@ -74,23 +74,30 @@ def install_governance(
     return file_prefixes, uri_schemes
 
 
-def shared_hook_script_target(path: str, targets: Iterable[Any]) -> str | None:
-    """The target whose copied hook scripts under the shared ``.agents`` root hold *path*.
+def own_hook_script_rows(records: dict, owner: str, targets: Iterable[Any]) -> dict:
+    """*records* with *owner*'s own v0.39.2 ``legacy`` hook-script rows re-attributed (R187).
 
-    v0.39.2 recorded these under the unattributed ``legacy`` target, so stale
-    cleanup never retired them (#5570); the reconciler re-attributes such a row
-    of the owner's own record on its next run (R187).
+    v0.39.2 recorded antigravity's copied hook scripts under the unattributed
+    ``legacy`` target, so stale cleanup never retired them (#5570). A row is
+    re-attributed only under *owner*'s own script directory below a target's
+    shared ``.agents`` hook-scripts parent; the reconciler owns the re-keying.
     """
+    from apm_cli.core.deployment_state import DeploymentReconciler
     from apm_cli.integration.hook_command_paths import hook_scripts_parent
 
+    leaf = owner.rstrip("/").rsplit("/", 1)[-1]
+    parents = {}
     for target in targets:
         primitives = getattr(target, "primitives", None)
         hooks = primitives.get("hooks") if isinstance(primitives, dict) else None
         root = str(getattr(hooks, "deploy_root", None) or getattr(target, "root_dir", "") or "")
-        if hooks is not None and root.rstrip("/") == ".agents":
-            if path.startswith(hook_scripts_parent(target.name, ".agents")):
-                return target.name
-    return None
+        if hooks is not None and leaf and root.rstrip("/") == ".agents":
+            parents[f"{hook_scripts_parent(target.name, '.agents')}{leaf}/"] = target.name
+
+    def target_for(value: str) -> str | None:
+        return next((name for prefix, name in parents.items() if value.startswith(prefix)), None)
+
+    return DeploymentReconciler.reattribute_own_rows(records, owner, target_for)
 
 
 def is_governed_by_install(path: str, file_prefixes: set[str], uri_schemes: set[str]) -> bool:
