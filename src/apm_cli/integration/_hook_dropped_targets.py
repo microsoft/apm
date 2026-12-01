@@ -221,6 +221,8 @@ def held_dropped_target_scripts(
     dropped = dropped_hook_targets(project_root, resolved_targets, markers, user_scope)
     held = set(name_former_twins(project_root, dropped, removed_scripts, None))
     scripts = {str(s).replace("\\", "/") for s in removed_scripts if "/hooks/" in str(s)}
+    if user_scope and scripts:
+        held |= _linked_kept_scripts(project_root, resolved_targets, markers, scripts)
     for target in dropped if scripts else ():
         config = _hi._MERGE_HOOK_TARGETS[target.name]
         json_path = project_root / target.root_dir / config.config_filename
@@ -236,22 +238,19 @@ def held_dropped_target_scripts(
     return held
 
 
-def _linked_config_keeps(project_root: Path, resolved_targets, markers: frozenset[str]) -> list:
-    """One kept line per dropped -g config that is a user's file link holding a removed entry.
+def _linked_dropped_configs(project_root: Path, resolved_targets, markers: frozenset[str]):
+    """Each dropped -g config that is a user's file link whose sidecar records a removed entry.
 
-    The retirement never writes through such a link (it judges only a regular
-    config, R139), so the removed package's entry stays there; it is named
-    once with the entry-level remedy instead of being left silently (I7).
+    Yields ``(shown, referent, owners)``. The retirement never writes through
+    such a link (it judges only a regular config, R139), so the removed
+    package's entries stay there, and so must the scripts they run.
     """
-    from apm_cli.core.remediation import kept_note
-    from apm_cli.utils.diagnostics import printable_ascii_text
     from apm_cli.utils.path_security import owned_link_target
 
     from .hook_ownership import read_hook_object
     from .targets import KNOWN_TARGETS, scoped_profile_or_none
 
     resolved = {getattr(target, "name", "") for target in resolved_targets or ()}
-    lines = []
     for name, config in _hi._MERGE_HOOK_TARGETS.items() if markers else ():
         if name in resolved or name not in KNOWN_TARGETS:
             continue
@@ -275,14 +274,46 @@ def _linked_config_keeps(project_root: Path, resolved_targets, markers: frozense
             }
         )
         if owners:
-            shown = f"{target.root_dir}/{config.config_filename}"
-            reason = "it is a link, and removing a package never writes through one"
-            step = (
-                f"Remove the entries of {printable_ascii_text(', '.join(owners))} "
-                f"in {shown} yourself; keep the file."
-            )
-            lines.append(kept_note(shown, reason, step))
-    return lines
+            yield f"{target.root_dir}/{config.config_filename}", referent, config, owners
+
+
+def _linked_config_keeps(project_root: Path, resolved_targets, markers: frozenset[str]) -> list:
+    """One kept line per dropped -g config behind a user's file link holding a removed entry (I7)."""
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    reason = "it is a link, and removing a package never writes through one"
+    return [
+        kept_note(
+            shown,
+            reason,
+            f"Remove the entries of {printable_ascii_text(', '.join(owners))} "
+            f"in {shown} yourself; keep the file.",
+        )
+        for shown, _referent, _config, owners in _linked_dropped_configs(
+            project_root, resolved_targets, markers
+        )
+    ]
+
+
+def _linked_kept_scripts(project_root: Path, resolved_targets, markers, scripts) -> set[str]:
+    """Removed *scripts* an entry kept behind a dropped -g config link runs (R189c)."""
+    from .hook_merge_keeps import _runs_any
+    from .hook_ownership import read_hook_object
+
+    held: set[str] = set()
+    for _shown, referent, config, _owners in _linked_dropped_configs(
+        project_root, resolved_targets, frozenset(markers)
+    ):
+        try:
+            hooks = read_hook_object(referent, regular_only=True).get(config.event_container_key)
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+        for event, entries in (hooks if isinstance(hooks, dict) else {}).items():
+            for entry in entries if isinstance(entries, list) else ():
+                if isinstance(entry, dict):
+                    held |= {script for script in scripts if _runs_any(event, entry, {script})}
+    return held
 
 
 def _retire_proven(result: dict, project_root: Path, target, markers: frozenset[str]) -> None:

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -1304,3 +1305,90 @@ def test_uninstalling_an_instruction_package_refuses_before_any_change_beside_a_
     assert text.count(f".claude/settings.json -> {pointer}") == 1, text
     assert text.count("Uninstall refused before any change.") == 1, text
     assert state() == before, f"a refused uninstall changed state: {text}"
+
+
+def _dropped_linked_claude(tmp_path: Path, apm_binary_path: Path):
+    """-g world: p and q deploy hooks to claude and codex; ~/.claude/settings.json is then
+    linked into dotfiles and claude dropped from targets:. Returns (world, q, link, real)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    packages = []
+    for name in ("p", "q"):
+        root = world.isolated.package_root / name
+        write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\n")
+        hooks = {
+            "PreToolUse": [
+                {
+                    "matcher": "Bash",
+                    "hooks": [{"type": "command", "command": f"bash ./scripts/{name}.sh"}],
+                }
+            ]
+        }
+        write(root / ".apm" / "hooks" / f"{name}.json", json.dumps({"hooks": hooks}))
+        write(root / ".apm" / "hooks" / "scripts" / f"{name}.sh", "#!/bin/bash\nexit 0\n")
+        packages.append(root)
+    manifest = {
+        "name": "user",
+        "version": "1.0.0",
+        "targets": ["claude", "codex"],
+        "dependencies": {"apm": [str(package) for package in packages]},
+        "executables": {"allow": {str(package): {"hooks": True} for package in packages}},
+    }
+    dump_yaml(manifest, world.isolated.config_root / "apm.yml")
+    world.apm("install", "-g", cwd=home)
+    link = home / _root("claude") / _config("claude")
+    real = home / "dotfiles" / _config("claude")
+    real.parent.mkdir()
+    link.rename(real)
+    os.symlink(real, link)
+    assert "q.sh" in real.read_text(encoding="utf-8")
+    dump_yaml({**manifest, "targets": ["codex"]}, world.isolated.config_root / "apm.yml")
+    return world, packages[1], link, real
+
+
+def test_user_uninstall_names_a_kept_entry_in_a_linked_dropped_target_config(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I7 (red at 1b6f3615: left silently, named 0 times): `apm uninstall -g q` with claude
+    dropped from targets: and ~/.claude/settings.json a user-owned link keeps q's entry
+    in the referent and names that config exactly once; the link, its referent and the
+    exit code are unchanged, and q leaves the lock."""
+    world, q, link, real = _dropped_linked_claude(tmp_path, apm_binary_path)
+    pointer, kept = os.readlink(link), real.read_bytes()
+    (script,) = (world.isolated.home / _root("claude") / "hooks").rglob("q.sh")
+    script_bytes = script.read_bytes()
+
+    result = world.apm("uninstall", "-g", str(q), cwd=world.isolated.home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
+    assert "Traceback" not in text, text
+    assert text.count("Kept .claude/settings.json: it is a link") == 1, text
+    # I9: no second status line names that config.
+    lines = [line for line in re.split(r"\[[+!x*i>]\]", text) if ".claude/settings.json" in line]
+    assert len(lines) == 1, lines
+    assert "Remove the entries of" in lines[0] and "keep the file" in lines[0], lines
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert real.read_bytes() == kept and "q.sh" in real.read_text(encoding="utf-8")
+    # R189c: the kept entry still runs its script, never a deleted file.
+    assert script.is_file() and script.read_bytes() == script_bytes, text
+    lock = load_yaml(world.isolated.config_root / "apm.lock.yaml") or {}
+    assert not [d for d in lock.get("dependencies") or [] if str(q) in json.dumps(d)], lock
+
+
+def test_user_uninstall_never_adopts_a_foreign_linked_dropped_target_config(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I7 negative control: the same layout with a link another user owns is never
+    named as a kept entry and never written; the link and its referent stay."""
+    world, q, link, real = _dropped_linked_claude(tmp_path, apm_binary_path)
+    pointer, kept = os.readlink(link), real.read_bytes()
+    _foreign(world, link)
+
+    result = world.apm("uninstall", "-g", str(q), cwd=world.isolated.home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert "Traceback" not in text, text
+    assert "Kept .claude/settings.json" not in text, text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert real.read_bytes() == kept
