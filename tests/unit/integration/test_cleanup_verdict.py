@@ -34,3 +34,14 @@ def test_a_shared_dry_run_prediction_uses_the_same_step() -> None:
 
     assert line.startswith("Would keep .codex/hooks.json: ")
     assert "Remove or restore the entry _local/p in .codex/hooks.json yourself" in line
+
+
+def test_antigravity_hook_scripts_are_attributed_to_antigravity() -> None:
+    """A lock row for .agents/hooks/ belongs to antigravity, not the unattributed legacy target."""
+    from apm_cli.core.deployment_ledger import UNATTRIBUTED_TARGET, DeploymentLedgerCodec
+
+    locator = DeploymentLedgerCodec._legacy_locator(".agents/hooks/p/scripts/a.sh")
+    shared = DeploymentLedgerCodec._legacy_locator(".agents/skills/s/SKILL.md")
+
+    assert locator.target == "antigravity"
+    assert shared.target == UNATTRIBUTED_TARGET  # the rest of .agents/ stays shared
