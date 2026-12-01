@@ -487,6 +487,26 @@ def test_explicit_bundle_install_refuses_an_unparsable_scope_manifest(
     assert fixed.returncode == 0, output(fixed)
 
 
+def test_plain_install_refuses_an_unparsable_manifest_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The install entry's raw manifest read is quiet (I9): a plain install of an
+    unparsable apm.yml is one named [x] refusal, never a raw logger line."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    consumer = world.consumer("plain-bad-manifest", targets=("copilot",))
+    (consumer / "apm.yml").write_text("name: [unclosed\n", encoding="utf-8")
+    before = tree_bytes(consumer)
+
+    result = world.apm(consumer, "install", expect=None)
+
+    text = _squeezed(result)
+    assert result.returncode == 1, text
+    assert len(re.findall(r"\[x\] Failed to parse \S*apm\.yml", text)) == 1, text
+    for raw in ("WARNING apm_cli", "Malformed YAML", "Traceback"):
+        assert raw not in text, text
+    assert tree_bytes(consumer) == before, "the refused install changed files"
+
+
 _PATHS = [
     pytest.param("explicit", "project", id="explicit-with-hooks-project"),
     pytest.param("hookless", "project", id="explicit-hookless-project"),
