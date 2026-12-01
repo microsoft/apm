@@ -292,7 +292,7 @@ def test_uninstall_lsp_target_selection_cannot_bypass_owner(
     assert any(item.rule_id == rule for item in report.violations)
 
 
-def test_install_target_selection_guard_catches_the_projection_site_alone() -> None:
+def test_install_target_selection_guard_catches_the_projection_site_alone(capsys) -> None:
     """G2: the pipeline's second target-decision site is guarded on its own; the matrix
     case drops only the first."""
     path = "src/apm_cli/install/pipeline.py"
@@ -304,7 +304,12 @@ def test_install_target_selection_guard_catches_the_projection_site_alone() -> N
     rule = "registry_delegation.install_target_selection"
     report = run_selected_rules(ROOT, (rule,), source_overrides={path: source.replace(old, new)})
     assert report.failures == ()
-    assert any(item.rule_id == rule for item in report.violations)
+    print(render_violations_and_failures(report.violations, report.failures))  # as the CLI does
+    printed = capsys.readouterr().out.splitlines()
+    assert printed == [
+        f"{path}:1:1: {rule} [legacy AC1] install pipeline must resolve the shared EffectiveTargetDecision "
+        "at both sites"
+    ]
 
 
 @pytest.mark.parametrize(
