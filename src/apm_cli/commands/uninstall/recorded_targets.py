@@ -125,7 +125,7 @@ def scoped_uninstall_remedy(entry: Any, packages: str, *, user_scope: bool) -> s
 
 
 def _refuse_invalid_manifest(
-    manifest_path: Path, exc: Exception, logger: Any, packages: str, dry_run: Any
+    manifest_path: Path, exc: Exception, logger: Any, packages: str, scope: dict
 ) -> None:
     """Name a manifest uninstall cannot resolve hook targets from; refuse before any write.
 
@@ -138,7 +138,9 @@ def _refuse_invalid_manifest(
 
     line = f"{manifest_path.name} is not valid: {printable_ascii_text(str(exc))}"
     remedy = UNINSTALL_MANIFEST_INVALID.bind(packages=packages, manifest=manifest_path.name)
-    if dry_run:
+    if scope.get("user_scope"):
+        remedy = remedy.with_command(f"apm uninstall -g {packages}")
+    if scope.get("dry_run"):
         logger.warning(f"{line}. Uninstall would stop before any change. {remedy.sentence()}")
         return
     stop_refused_uninstall(logger, [line], remedy.sentence())
@@ -181,7 +183,7 @@ def refuse_refused_hook_cleanup(
     except InvalidUninstallManifest as exc:
         if not (lockfile and removed_keys):
             return  # nothing locked to clean: uninstall goes on as before (R132r)
-        _refuse_invalid_manifest(manifest_path, exc, logger, packages, scope.get("dry_run"))
+        _refuse_invalid_manifest(manifest_path, exc, logger, packages, scope)
         return
     refused = refused_uninstall_hook_configs(
         deploy_root, targets, lock_hook_markers(lockfile, removed_keys)

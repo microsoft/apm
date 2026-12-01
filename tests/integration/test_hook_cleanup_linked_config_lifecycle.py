@@ -319,7 +319,7 @@ def test_an_unreadable_hook_config_refuses_uninstall_before_any_change(
     assert removed.returncode == 0, _describe(removed)
     assert str(package.root) not in (consumer.root / "apm.yml").read_text(encoding="utf-8")
     # APM created the config for this one entry, so a full removal retires the file.
-    assert not config.exists() or b"echo pkg" not in config.read_bytes()
+    assert not config.exists(), config.read_bytes()
 
 
 @pytest.mark.parametrize("broken", ["apm-hooks.json", "settings.json"])
@@ -491,6 +491,41 @@ def test_without_a_lock_a_manifest_missing_its_version_still_uninstalls(
     assert not (manifest.parent / "apm.lock.yaml").exists()
 
 
+def test_a_user_scope_invalid_manifest_remedy_keeps_g(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The invalid-manifest refusal at -g tells the user to rerun with -g, nothing changed."""
+    from apm_cli.utils.yaml_io import dump_yaml
+    from tests.integration._install_audit_replay_kit import ReplayWorld
+
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home, user_dir = world.isolated.home, world.isolated.config_root
+    sources = LocalPackageFactory(world.isolated.package_root)
+    plain = sources.create("plain", targets=("claude",))
+    sources.add_instruction(plain, "plain", '---\napplyTo: "**"\n---\nPlain.\n')
+    package = plain.root
+    dump_yaml(
+        {
+            "name": "me",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [str(package)]},
+        },
+        user_dir / "apm.yml",
+    )
+    world.apm("install", "-g", cwd=home)
+    manifest = user_dir / "apm.yml"
+    manifest.write_text(manifest.read_text(encoding="utf-8") + "includes: 42\n", "utf-8")
+    tree = _tree(user_dir)
+
+    refused = world.apm("uninstall", "-g", str(package), cwd=home, expect=1)
+
+    text = " ".join((refused.stdout + refused.stderr).split())
+    assert text.count("apm.yml is not valid:") == 1, text
+    assert f"then run 'apm uninstall -g {package}'" in text, text
+    assert _tree(user_dir) == tree, _describe(refused)
+
+
 _INVALID = {  # valid YAML the schema rejects, and the reason uninstall prints
     "includes": (lambda text: text + "includes: 42\n", "'includes' must be 'auto'"),
     "no-version": (
@@ -554,7 +589,7 @@ def test_a_schema_invalid_manifest_is_refused_before_any_change(
     assert str(package.root) not in manifest.read_text(encoding="utf-8")
     config = consumer.root / ".claude" / "settings.json"
     # APM created the config for this one entry, so a full removal retires the file.
-    assert not config.exists() or "echo pkg" not in _commands(config)
+    assert not config.exists(), config.read_text(encoding="utf-8")
 
 
 def test_an_unrelated_linked_config_does_not_block_uninstall(
