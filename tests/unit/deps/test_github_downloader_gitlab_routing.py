@@ -18,7 +18,14 @@ pytestmark = [pytest.mark.unit, pytest.mark.windows_compat]
 _GIT_LOOKUP_ENV_KEYS = ("PATH", "SYSTEMROOT", "PATHEXT")
 
 
-def _download_from_bespoke_gitlab_host(env: dict[str, str]) -> tuple[str, dict[str, str]]:
+# The same origin challenges the anonymous git attempt: only then is the
+# credential resolved (GitLab is anonymous-first, #5672 challenge-only).
+_CHALLENGE = "fatal: could not read Username for 'https://code.acme.com': terminal prompts disabled"
+
+
+def _download_from_bespoke_gitlab_host(
+    env: dict[str, str], git_error: str = "force REST fallback"
+) -> tuple[str, dict[str, str]]:
     """Route an object-form GitLab dependency and return its HTTP request."""
     dep_ref = DependencyReference.parse_from_dict(
         {"git": "https://code.acme.com/group/sub/repo.git", "type": "gitlab"}
@@ -34,7 +41,7 @@ def _download_from_bespoke_gitlab_host(env: dict[str, str]) -> tuple[str, dict[s
             patch.object(
                 downloader._strategies,
                 "_download_gitlab_file_via_git",
-                side_effect=GitFileTransportError("force REST fallback"),
+                side_effect=GitFileTransportError(git_error),
             ),
             patch.object(downloader, "_resilient_get", return_value=response) as mock_get,
         ):
@@ -61,7 +68,8 @@ def test_type_gitlab_routes_trusted_bespoke_host_with_private_token() -> None:
         {
             "APM_GITLAB_HOSTS": "code.acme.com",
             "GITLAB_APM_PAT": "glpat-bespoke",
-        }
+        },
+        git_error=_CHALLENGE,
     )
 
     parsed = urlparse(request_url)
