@@ -86,6 +86,7 @@
         "transport-platform-github-api-base-owner",
         "transport-platform-github-credential-class",
         "transport-platform-github-host-env-owner",
+        "transport-platform-hidden-forbidden-routing",
         "transport-platform-host-credential-resolution"
       ]
     },

@@ -4581,6 +4581,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A module other than package activation can register a held directory.",
     ),
     MutationCase(
+        guard_id="transport-platform-hidden-forbidden-routing",
+        rule_id="transport-platform-hidden-forbidden-routing",
+        path="src/apm_cli/core/host_providers.py",
+        old="    normalized_host = bare_host(host)\n",
+        new="    normalized_host = host.lower()\n",
+        intent="Host classification keeps a trailing dot, so a throttled 'github.com.' escalates.",
+    ),
+    MutationCase(
         guard_id="transport-platform-host-credential-resolution",
         rule_id="transport-platform-host-credential-resolution",
         path="src/apm_cli/deps/download_strategies.py",

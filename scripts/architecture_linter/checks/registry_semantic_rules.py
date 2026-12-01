@@ -562,6 +562,46 @@ def _function_contract_violations(
                 )
 
 
+_HIDDEN_FORBIDDEN_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    (
+        "src/apm_cli/core/auth.py",
+        "AuthResolver.try_with_fallback",
+        (
+            "routed = route_hidden_forbidden(host_info, path, exc, lambda: operation(None, unauth_env))",
+        ),
+    ),
+    (
+        "src/apm_cli/core/listing_route.py",
+        "route_hidden_forbidden",
+        ("probe = probe_listing(host_info.host, host_info.port, path)",),
+    ),
+    (
+        "src/apm_cli/cache/commit_reachability.py",
+        "_throttled_listing",
+        ("probe = probe_listing(host, port, parts.path)",),
+    ),
+    (
+        "src/apm_cli/core/host_providers.py",
+        "classify_host_provider",
+        ("normalized_host = bare_host(host)",),
+    ),
+)
+
+
+def _check_hidden_forbidden_routing(provider: FactsProvider) -> Iterable[Violation]:
+    """A git-hidden GitHub 403 is typed by one anonymous probe before any credential (#5643).
+
+    Host classification normalises through ``bare_host`` so every host form
+    ('github.com.', 'GITHUB.COM') reaches the same throttle rules.
+    """
+    rule_id = "transport-platform-hidden-forbidden-routing"
+    paths = tuple(dict.fromkeys(path for path, _, _ in _HIDDEN_FORBIDDEN_CONTRACTS))
+    _, failures = _read_required(provider, rule_id, paths)
+    if failures:
+        return failures
+    return list(_function_contract_violations(provider, rule_id, _HIDDEN_FORBIDDEN_CONTRACTS))
+
+
 def _check_mcp_native_comparison(provider: FactsProvider) -> Iterable[Violation]:
     """Same-name MCP connections are compared through one adapter-driven owner (#3681)."""
     rule_id = "install-deployment-mcp-native-comparison"
@@ -920,6 +960,13 @@ RULES: tuple[Rule, ...] = (
         guard_ids=("contracts-tooling-root-context-write-eligibility",),
         description="Project and user root mutations must retain canonical ownership protection.",
         check=_check_root_context_write_eligibility,
+    ),
+    Rule(
+        id="transport-platform-hidden-forbidden-routing",
+        group=GROUP,
+        guard_ids=("transport-platform-hidden-forbidden-routing",),
+        description="A git-hidden GitHub 403 is typed by one anonymous probe before any credential.",
+        check=_check_hidden_forbidden_routing,
     ),
     Rule(
         id="install-deployment-mcp-native-comparison",
