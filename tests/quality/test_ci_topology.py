@@ -108,6 +108,9 @@ LIFECYCLE_SMOKE_SHARD_JOBS = (
     "lifecycle-smoke-shard-5",
     "lifecycle-smoke-shard-6",
     "lifecycle-smoke-shard-7",
+    "lifecycle-smoke-shard-8",
+    "lifecycle-smoke-shard-9",
+    "lifecycle-smoke-shard-10",
 )
 LIFECYCLE_SMOKE_SHARDS = tuple(range(1, len(LIFECYCLE_SMOKE_SHARD_JOBS) + 1))
 # The aggregate also requires the cross-shard GATE cell coverage check (#4031).
@@ -115,11 +118,16 @@ LIFECYCLE_SMOKE_GATE_COVERAGE_JOB = "gate-cell-coverage"
 LIFECYCLE_SMOKE_AGGREGATE_NEEDS = (*LIFECYCLE_SMOKE_SHARD_JOBS, LIFECYCLE_SMOKE_GATE_COVERAGE_JOB)
 LIFECYCLE_SMOKE_AGGREGATE_STEP = "Require every lifecycle shard"
 LIFECYCLE_SMOKE_DURATIONS = ".github/ci-durations/lifecycle-smoke.json"
+# Measured shard walls of real runs: the calibration the budget is checked against.
+LIFECYCLE_SMOKE_WALLS = ".github/ci-durations/lifecycle-smoke-walls.json"
+# More unmeasured selected modules than this makes the budget check meaningless.
+LIFECYCLE_SMOKE_MAX_UNMEASURED = 0.10
 LIFECYCLE_SMOKE_CHECK = "Lifecycle Smoke (Linux)"
 LIFECYCLE_SMOKE_RUN_STEP = "Run required lifecycle smoke subset"
 LIFECYCLE_SMOKE_TIMEOUT_MINUTES = 20
-# A balanced shard must expect to finish within this fraction of its cap (#4943):
-# its measured serial seconds over four workers plus the measured job overhead.
+# A shard must expect to finish within this fraction of its cap (#4943): its pole plus
+# the rest of its serial seconds over the MEASURED effective parallelism, plus the
+# measured job overhead (scripts.ci_sharding.lifecycle_calibration).
 LIFECYCLE_SMOKE_CAP_FRACTION = 0.6
 LIFECYCLE_SMOKE_WORKERS = 4
 LIFECYCLE_SMOKE_OVERHEAD_SECONDS = 75
@@ -1384,17 +1392,19 @@ def _largest_serial_unit(
 
 
 def _assert_lifecycle_shard_budget(
-    shards: Sequence[tuple[float, float]], timeout_minutes: int
+    shards: Sequence[tuple[float, float]],
+    timeout_minutes: int,
+    calibration: tuple[float, float] = (LIFECYCLE_SMOKE_WORKERS, LIFECYCLE_SMOKE_OVERHEAD_SECONDS),
 ) -> None:
-    """Every balanced shard must expect to finish well inside its job timeout.
+    """Every shard must expect to finish well inside its job timeout.
 
-    A shard takes its serial seconds over its workers, or its longest serial
-    unit when that is longer, plus the measured job overhead.
+    A shard takes its longest serial unit, then the rest of its serial seconds
+    over the measured effective parallelism, plus the measured job overhead.
     """
+    parallelism, overhead = calibration
     budget = LIFECYCLE_SMOKE_CAP_FRACTION * timeout_minutes * 60
     expected = [
-        ci_sharding.estimated_wall(seconds, largest, LIFECYCLE_SMOKE_WORKERS)
-        + LIFECYCLE_SMOKE_OVERHEAD_SECONDS
+        ci_sharding.projected_wall(seconds, largest, parallelism) + overhead
         for seconds, largest in shards
     ]
     assert max(expected) <= budget, (
@@ -1415,13 +1425,34 @@ def test_lifecycle_shards_fit_their_timeout() -> None:
         durations,
         REPO_ROOT,
     )
+    unmeasured = [
+        module
+        for module in sources
+        if not any(node.partition("::")[0] == module for node in durations)
+    ]
+    assert len(unmeasured) <= LIFECYCLE_SMOKE_MAX_UNMEASURED * len(sources), (
+        f"{len(unmeasured)} of {len(sources)} lifecycle smoke modules have no measured "
+        f"duration in {LIFECYCLE_SMOKE_DURATIONS}; re-seed it (and {LIFECYCLE_SMOKE_WALLS}) "
+        f"from a real run: {sorted(unmeasured)[:5]}"
+    )
     _assert_lifecycle_shard_budget(
         [
             (seconds, _largest_serial_unit(shard, sources, durations))
             for shard, seconds in zip(plan.shards, plan.seconds, strict=True)
         ],
         LIFECYCLE_SMOKE_TIMEOUT_MINUTES,
+        ci_sharding.lifecycle_calibration(REPO_ROOT / LIFECYCLE_SMOKE_WALLS),
     )
+
+
+def test_lifecycle_calibration_covers_every_measured_shard() -> None:
+    """The calibration never projects a recorded real shard below its measured walls."""
+    parallelism, overhead = ci_sharding.lifecycle_calibration(REPO_ROOT / LIFECYCLE_SMOKE_WALLS)
+    runs = json.loads((REPO_ROOT / LIFECYCLE_SMOKE_WALLS).read_text(encoding="utf-8"))["runs"]
+    for shard in (shard for run in runs for shard in run["shards"]):
+        projected = ci_sharding.projected_wall(shard["serial"], shard["pole"], parallelism)
+        assert projected >= shard["pytest"] - 1e-6, shard
+        assert projected + overhead >= shard["job"] - 1e-6, shard
 
 
 @pytest.mark.parametrize(
@@ -1583,9 +1614,9 @@ def test_lifecycle_shard_binding_drift_fails(
         ("python -m pytest", "pytest"),
         ('--shard-index "$LIFECYCLE_SHARD"', ""),
         (f"@{SHARD_FILE_LIST}", " ".join(LIFECYCLE_SMOKE_ROOTS)),
-        ("--durations=20", "--durations=20 -p scripts.ci_sharding --shard-count 7"),
+        ("--durations=20", "--durations=20 -p scripts.ci_sharding --shard-count 10"),
         ('--shard-index "$LIFECYCLE_SHARD"', "--shard-index 1"),
-        ("--shard-count 7", "--shard-count 6"),
+        ("--shard-count 10", "--shard-count 9"),
         (f"--shard-durations {LIFECYCLE_SMOKE_DURATIONS}", ""),
         ("--durations=20", "--durations=20 --splits 2 --group 1"),
         ("--durations=20", "--durations=20 -k partial"),
