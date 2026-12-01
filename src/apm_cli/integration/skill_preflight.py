@@ -124,13 +124,22 @@ def planned_skill_files(
     ignore = _build_deployable_copy_ignore(skip_bin=True, source_plan=source_plan)
     walker = BaseIntegrator()
     planned: dict[Path, Path] = {}
+    parents: dict[Path, Path] = {}
     for key, source in selection.children.items():
         if not (source / "SKILL.md").is_file():
             continue
         if name_filter is not None and source.name not in name_filter:
             continue
         destination = skills_root / promoted_skill_name(source.name)
-        source = source.resolve()
+        # Siblings share one resolved parent: one realpath walk per skills
+        # directory, not per skill; a linked skill still resolves itself.
+        if source.is_symlink():
+            source = source.resolve()
+        else:
+            parent = parents.get(source.parent)
+            if parent is None:
+                parent = parents[source.parent] = source.parent.resolve()
+            source = parent / source.name
         aliases = (source, mirror_root / key) if is_plugin else (source,)
         # The same admitted-member walk the skill copy performs.
         for member in walker.admitted_source_members(source, ignore):
