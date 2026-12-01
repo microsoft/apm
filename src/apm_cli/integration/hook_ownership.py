@@ -230,13 +230,13 @@ def refused_uninstall_hook_configs(
     """Merged hook configs uninstall's hook sync would refuse to read (#5593, #5602 review).
 
     The sync reads every config whose sidecar records an owner (a survivor's too)
-    or cannot be read; one recording nothing it skips. Read-only, so a dry run
-    refuses the same way.
+    or cannot be read; one recording nothing it skips. Read-only: a dry run refuses alike.
     Each refusal is named lexically: ``~/`` only below HOME at user scope,
     an external root's absolute path otherwise. A config that is not valid JSON
     adds the parse owner's message to *unparseable* instead (#5609); one that is
     not a regular file is named with the others.
     """
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
     from apm_cli.integration.user_config_reader import UnparseableUserConfigError
 
     named = []
@@ -250,21 +250,24 @@ def refused_uninstall_hook_configs(
             owners = None
         if owners is not None and not owners:
             continue
+        box = _MERGE_HOOK_TARGETS[target.name].event_container_key  # 'hooks: []' named (QL)
         try:
-            read_cleanup_hook_configs(json_path, sidecar, root, user_scope=user_scope)
+            read_cleanup_hook_configs(
+                json_path, sidecar, root, user_scope=user_scope, container=box
+            )
         except UnparseableUserConfigError as exc:
             if unparseable is not None:
                 unparseable.append(str(exc))
         except (OSError, ValueError):
-            # A non-regular config (a directory or FIFO, or a link to one) is named in
-            # the same block before any change (#5593): this lane has no separate
-            # special-config preflight, so it is never skipped here.
             if not json_path.is_relative_to(project_root):
-                named.append(json_path.as_posix())
+                shown = json_path.as_posix()
             elif user_scope:
-                named.append(f"~/{json_path.relative_to(project_root).as_posix()}")
+                shown = f"~/{json_path.relative_to(project_root).as_posix()}"
             else:
-                named.append(_shown_link(project_root, root, json_path))
+                shown = _shown_link(project_root, root, json_path)
+            # The one preflight owner names a FIFO, socket or device with its reason (R1).
+            special = os.path.exists(json_path) and not os.path.isfile(json_path)
+            named.append(f"{shown}: it is not a regular file" if special else shown)
     return named
 
 
@@ -321,7 +324,12 @@ def cleanup_config_target(
 
 
 def read_cleanup_hook_configs(
-    json_path: Path, sidecar_path: Path | None, root: Path | None, *, user_scope: bool
+    json_path: Path,
+    sidecar_path: Path | None,
+    root: Path | None,
+    *,
+    user_scope: bool,
+    container=None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Read a merged hook config and its sidecar for cleanup, as merge reads them (#5541).
 
@@ -330,7 +338,8 @@ def read_cleanup_hook_configs(
     neither file is read through a final link or as a non-regular file;
     ``OSError`` reports a refusal, so the caller keeps and names the file.
     At user scope a final link is followed to its target, which must be a
-    regular file. The sidecar is APM's own record, always a regular file.
+    regular file. The sidecar is APM's own record, always a regular file. A *container*
+    that is not an object is refused by name, like any unparseable config.
     """
     project = project_hook_config(root, json_path, user_scope=user_scope)
     if project and has_symlink_component(root, json_path.parent):
@@ -339,8 +348,13 @@ def read_cleanup_hook_configs(
     # A user-scope link was resolved by user_link_target: the file read is never
     # a link, FIFO or device, so a special target raises instead of blocking.
     config = user_link_target(json_path, root, user_scope=user_scope)
-    shown = user_config.display_path(json_path, root if project else None)
-    return read_hook_object(config, regular_only=True, shown=shown), sidecar
+    shown = user_config.display_path(json_path, root if project else None, user_scope=user_scope)
+    data = read_hook_object(config, regular_only=True, shown=shown)
+    if container:  # one shape decision for preflight, retire and uninstall (QL)
+        user_config.require_object_member(data, container, shown)
+        if user_config.non_string_marker(sidecar) is not None:
+            raise ValueError(f"{sidecar_path}: an ownership marker is not text")
+    return data, sidecar
 
 
 def require_hook_event_lists(

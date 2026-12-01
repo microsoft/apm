@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import sys
 from pathlib import Path
@@ -47,7 +48,10 @@ pytestmark = [
     ),
 ]
 
-_REFUSAL = "Refusing to clean hooks from a config that is not a regular file"
+# R1 (QL, R126 rebind): one preflight owner (refuse_refused_hook_cleanup) names the config
+# with its reason in its one refusal block.
+_REFUSAL = ": it is not a regular file"
+_REFUSED = "Uninstall refused before any change."
 
 
 def _state(world) -> dict[str, dict]:
@@ -60,8 +64,10 @@ def _state(world) -> dict[str, dict]:
 
 
 def _named_once(result, config: Path) -> bool:
+    """The config named once, with its reason, in the one block; one refusal line."""
     text = " ".join((result.stdout + result.stderr).split())
-    return text.count(_REFUSAL) == 1 and config.name in text
+    line = re.findall(r"Preserved managed hook path: (\S+): it is not a regular file", text)
+    return len(line) == 1 and line[0].endswith(config.name) and text.count(_REFUSED) == 1
 
 
 def _lock_cleans(root: Path, target: str) -> bool:
@@ -347,5 +353,56 @@ def test_a_fifo_config_is_the_one_refusal_named_over_an_unmanaged_lock_path(
     assert len(errors) == 1, output
     assert _REFUSAL in errors[0] and config.name in errors[0], output
     assert "records paths APM does not manage" not in output, output
+    assert stat.S_ISFIFO(config.lstat().st_mode)
+    assert _state(world) == before, "uninstall changed state before refusing"
+
+
+def _q_package(root: Path) -> None:
+    """A second hook package (q) beside p, so a sidecar can record q and not p."""
+    _hook_package(root)
+    (root / "apm.yml").write_text("name: q\nversion: 1.0.0\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_uninstall_refuses_a_fifo_config_whose_sidecar_names_only_another_package(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """R1 residual (QL/LC2): a FIFO merged config whose sidecar records q, not p.
+
+    The one preflight owner judges every config whose sidecar records an owner, so
+    'apm uninstall p' still names it once with its reason, refuses (rc 1), never
+    opens the FIFO (bounded runner, no hang) and leaves every byte as it was.
+    """
+    world = _world(tmp_path, apm_binary_path)
+    user = scope == "user"
+    root = world.isolated.home if user else world.project
+    packages = world.isolated.package_root if user else world.project / "vendor"
+    manifest = (world.isolated.config_root if user else world.project) / "apm.yml"
+    flags = ("-g",) if user else ()
+    p, q = packages / "p", packages / "q"
+    _hook_package(p)
+    _q_package(q)
+    spec = (str(p), str(q)) if user else ("./vendor/p", "./vendor/q")
+    _manifest(manifest, spec[1], "claude")
+    config = root / _config_rel("claude", user=user)
+    config.parent.mkdir(parents=True, exist_ok=True)
+    world.apm("install", *flags, cwd=root)
+    sidecar = config.with_name("apm-hooks.json")
+    q_only = sidecar.read_bytes()
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["apm"] = list(spec)
+    data["executables"]["allow"][spec[0]] = {"hooks": True}
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    world.apm("install", *flags, cwd=root)
+    sidecar.write_bytes(q_only)  # the record names q only
+    config.unlink()
+    os.mkfifo(config)
+    before = _state(world)
+
+    result = world.apm("uninstall", spec[0], *flags, cwd=root, expect=None)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert _named_once(result, config), output
     assert stat.S_ISFIFO(config.lstat().st_mode)
     assert _state(world) == before, "uninstall changed state before refusing"

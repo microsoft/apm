@@ -21,6 +21,14 @@ from pathlib import Path
 import pytest
 
 from apm_cli.integration.targets import KNOWN_TARGETS
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.integration.test_hook_config_special_file_lifecycle import (
+    _config_rel,
+    _full_state,
+    _hook_package,
+    _manifest,
+    _world,
+)
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
@@ -714,6 +722,87 @@ def test_an_unrelated_linked_config_does_not_block_a_skill_only_prune(
     assert outside.read_bytes() == kept
     lock = consumer.root / "apm.lock.yaml"
     assert not lock.exists() or "plain" not in lock.read_text(encoding="utf-8"), _describe(pruned)
+
+
+_SHAPE_LINES = {
+    "hooks-list": "it is not a JSON object ('hooks': found an array)",
+    "marker-number": "it is not a valid hook config ('PreToolUse': found a non-text _apm_source)",
+    "marker-object": "it is not a valid hook config ('PreToolUse': found a non-text _apm_source)",
+}
+
+
+def _break_shape(config: Path, shape: str) -> None:
+    data = json.loads(config.read_text(encoding="utf-8"))
+    if shape == "hooks-list":
+        data["hooks"] = []
+    else:  # the package's own entry carries a marker that is not text: never APM's
+        data["hooks"]["PreToolUse"][0]["_apm_source"] = 5 if shape == "marker-number" else {}
+    config.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def _shape_refusal(shown: str, shape: str) -> str:
+    return (
+        f"Refusing to change {shown}: {_SHAPE_LINES[shape]}. APM left the file unchanged. "
+        f"Fix or remove {shown}, then re-run."
+    )
+
+
+@pytest.mark.parametrize("op", ["uninstall", "retire"])
+@pytest.mark.parametrize("shape", sorted(_SHAPE_LINES))
+def test_a_malformed_hook_config_shape_is_one_named_decision(
+    tmp_path: Path, apm_binary_path: Path, shape: str, op: str
+) -> None:
+    """QL (#5709): one shape owner for every cleanup reader. A non-object 'hooks' or a
+    non-text _apm_source on the package's own entry is refused by name, ONE line in the
+    project-relative spelling, never 'resync', the config byte-identical: uninstall
+    refuses before any change (rc 1); an install that drops the package keeps the entry
+    and names it (housekeeping, rc 0)."""
+    runner, environment, consumer, package = _hooked_consumer(tmp_path, apm_binary_path)
+    config = consumer.root / ".claude" / "settings.json"
+    _break_shape(config, shape)
+    if op == "retire":
+        manifest = consumer.root / "apm.yml"
+        data = load_yaml(manifest)
+        data["dependencies"] = {"apm": []}
+        dump_yaml(data, manifest)
+    before, tree = config.read_bytes(), _tree(consumer.root)
+
+    argv = ("uninstall", str(package.root)) if op == "uninstall" else _INSTALL
+    result = runner.run(argv, scenario_id=op, cwd=consumer.root, env=environment)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == (1 if op == "uninstall" else 0), _describe(result)
+    assert text.count(_shape_refusal(".claude/settings.json", shape)) == 1, text
+    assert str(config) not in text, text  # one relative spelling, never the absolute path
+    assert "resync" not in text and "Traceback" not in text, text
+    assert config.read_bytes() == before
+    if op == "uninstall":
+        assert _tree(consumer.root) == tree, _describe(result)
+
+
+def test_user_uninstall_names_a_non_object_hooks_container(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The -g form of the 'hooks: []' refusal: ~/-relative, named once, nothing changed."""
+    world = _world(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    package = world.isolated.package_root / "p"
+    _hook_package(package)
+    _manifest(world.isolated.config_root / "apm.yml", str(package), "claude")
+    world.apm("install", "-g", cwd=home)
+    config = home / _config_rel("claude", user=True)
+    _break_shape(config, "hooks-list")
+    before = _full_state(home)
+
+    result = world.apm("uninstall", str(package), "-g", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert text.count(_shape_refusal(f"~/{_config_rel('claude', user=True)}", "hooks-list")) == 1, (
+        text
+    )
+    assert "resync" not in text, text
+    assert _full_state(home) == before
 
 
 def test_an_unrelated_linked_config_does_not_block_uninstall(

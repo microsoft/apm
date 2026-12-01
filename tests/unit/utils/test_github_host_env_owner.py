@@ -579,3 +579,24 @@ def test_legacy_receipt_binding_matches_the_loaded_lock_claim(
     assert current.active_owner == f"{loaded}org/rules"
     assert receipt != expected
     assert canonical_bindings({"k": receipt}) == {"k": expected}
+
+
+@pytest.mark.parametrize(
+    "lock_row",
+    [
+        {"repo_url": "Team/Rules", "host": "corp.ghe.com.", "port": 8443},
+        {"repo_url": "Team/Rules", "host": "GitHub.com", "port": 8443},
+        {"repo_url": "Team/Rules", "host": "gitlab.example.com.", "port": 8443},
+    ],
+    ids=["ghe-port", "github-port", "gitlab-port"],
+)
+def test_a_migrated_owner_key_matches_the_loaded_dependency_key(lock_row: dict) -> None:
+    """#5709 review: a ported key migrates to exactly the key its lock row loads as, so
+    owners, receipts and parents still find their dependency after the upgrade."""
+    from apm_cli.deps.lockfile import LockedDependency
+    from apm_cli.models.dependency.identity import canonical_dependency_key
+
+    written = f"{lock_row['host']}:{lock_row['port']}/{lock_row['repo_url']}"
+    loaded = LockedDependency.from_dict(dict(lock_row)).get_unique_key()
+
+    assert canonical_dependency_key(written) == loaded
