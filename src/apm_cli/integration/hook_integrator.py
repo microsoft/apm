@@ -1395,7 +1395,7 @@ class HookIntegrator(BaseIntegrator):
                     kept_entries = [
                         e
                         for e in prior_entries
-                        if keeps(e)
+                        if keeps(e, event_name)
                         or not self._should_remove_prior_merged_entry(
                             e,
                             source_marker=source_marker,
@@ -1434,7 +1434,7 @@ class HookIntegrator(BaseIntegrator):
                             json_config[container][alias] = [
                                 e
                                 for e in json_config[container][alias]
-                                if keeps(e)
+                                if keeps(e, alias)
                                 or not self._should_remove_prior_merged_entry(
                                     e,
                                     source_marker=source_marker,

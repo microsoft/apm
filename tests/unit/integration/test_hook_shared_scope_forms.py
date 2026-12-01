@@ -175,3 +175,40 @@ def test_a_fifo_other_scope_lockfile_is_unreadable_without_blocking(tmp_path) ->
         signal.signal(signal.SIGALRM, previous)
     assert owner.unreadable == tmp_path / "apm.lock.yaml"
     assert owner.claims_file is True
+
+
+@pytest.mark.parametrize(
+    ("event", "matcher", "kept"),
+    [
+        ("PreToolUse", "Bash", True),
+        ("preToolUse", "Bash", True),  # an alias of the same event
+        ("PreToolUse", "Read", False),  # the other scope moved the matcher
+        ("PostToolUse", "Bash", False),  # the other scope moved the event
+    ],
+    ids=["same-binding", "event-alias", "changed-matcher", "changed-event"],
+)
+def test_an_inline_copy_stays_only_for_the_exact_binding_the_other_scope_ships(
+    tmp_path, event: str, matcher: str, kept: bool
+) -> None:
+    """#5659: an inline entry is the other scope's only while it ships that event,
+    matcher and command, rendered for the shared config's target."""
+    other = tmp_path / "other" / "pkga"
+    _source(other, "echo x")
+    owner = SharedScopeOwner(
+        markers=frozenset({"pkga"}),
+        root_dir=".claude",
+        target_name="claude",
+        sources=(("pkga", other),),
+    )
+    entry = {**_entry("echo x"), "matcher": matcher}
+    assert owner.keeps(entry, event) is kept
+
+
+@pytest.mark.parametrize(
+    "command",
+    ['echo "$CLAUDE_PROJECT_DIR"', "cat .claude/settings.json", "echo ${CLAUDE_PROJECT_DIR}/x"],
+)
+def test_author_text_naming_the_project_or_root_is_scope_neutral(command: str) -> None:
+    """S115 r4746947368: only a rewritten script reference (<root>/hooks/) marks a
+    rendering's scope; author text naming CLAUDE_PROJECT_DIR or the root does not."""
+    assert entry_scope_form(_entry(command), ".claude") is None

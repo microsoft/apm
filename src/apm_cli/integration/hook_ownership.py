@@ -412,7 +412,7 @@ def drop_source_entries(
     hooks: dict,
     markers: frozenset[str] | set[str],
     keep_events: frozenset[str] | set[str] = frozenset(),
-    keep: Callable[[Any], bool] = lambda _entry: False,
+    keep: Callable[..., bool] = lambda _entry, _event=None: False,
 ) -> None:
     """Remove entries owned by *markers* from every event outside *keep_events*.
 
@@ -426,10 +426,9 @@ def drop_source_entries(
         entries = hooks[event_name]
         if event_name in keep_events or not isinstance(entries, list):
             continue
+        owned = [isinstance(e, dict) and e.get("_apm_source") in markers for e in entries]
         kept = [
-            e
-            for e in entries
-            if keep(e) or not (isinstance(e, dict) and e.get("_apm_source") in markers)
+            e for e, mine in zip(entries, owned, strict=True) if not mine or keep(e, event_name)
         ]
         if len(kept) == len(entries):
             continue
@@ -474,7 +473,7 @@ def canonical_hook_order(hooks: dict) -> None:
 
 
 def drop_dependency_owned_entries(
-    hooks: dict, keep: Callable[[Any], bool] = lambda _entry: False
+    hooks: dict, keep: Callable[..., bool] = lambda _entry, _event=None: False
 ) -> bool:
     """Remove APM-owned entries except local-bundle ones and drop emptied events.
 
@@ -493,7 +492,7 @@ def drop_dependency_owned_entries(
                 isinstance(entry, dict)
                 and "_apm_source" in entry
                 and not is_local_bundle_hook_source(entry["_apm_source"])
-                and not keep(entry)
+                and not keep(entry, event_name)
             )
         ]
         modified = modified or len(kept) != len(entries)
@@ -1274,7 +1273,7 @@ def clean_source_entries(
     defaults: dict[str, Any] | None = None,
     root: Path | None = None,
     user_scope: bool,
-    keep: Callable[[Any], bool] | None = None,
+    keep: Callable[..., bool] | None = None,
 ) -> None:
     """Remove one package owner while preserving user and sibling entries.
 
@@ -1283,9 +1282,9 @@ def clean_source_entries(
     """
     from apm_cli.integration import config_file_provenance as provenance
 
-    def retired(entry: Any) -> bool:
+    def retired(entry: Any, event: str) -> bool:
         owned = isinstance(entry, dict) and entry.get("_apm_source") in source_markers
-        return owned and not (keep is not None and keep(entry))
+        return owned and not (keep is not None and keep(entry, event))
 
     if not os.path.lexists(json_path) and not sidecar_path.exists():
         return
@@ -1304,7 +1303,7 @@ def clean_source_entries(
                 entries = hooks[event_name]
                 if not isinstance(entries, list):
                     continue
-                filtered = [entry for entry in entries if not retired(entry)]
+                filtered = [entry for entry in entries if not retired(entry, event_name)]
                 if len(filtered) == len(entries):
                     continue
                 native_modified = True
@@ -1316,8 +1315,8 @@ def clean_source_entries(
                 data.pop(container, None)
 
         sidecar_had_source = any(
-            retired(entry)
-            for entries in sidecar_data.values()
+            retired(entry, event_name)
+            for event_name, entries in sidecar_data.items()
             if isinstance(entries, list)
             for entry in entries
         )
@@ -1325,7 +1324,7 @@ def clean_source_entries(
             sidecar_out = extract_apm_source_sidecar(hooks)
         else:
             sidecar_out = {
-                event_name: [entry for entry in entries if not retired(entry)]
+                event_name: [entry for entry in entries if not retired(entry, event_name)]
                 for event_name, entries in sidecar_data.items()
                 if isinstance(entries, list)
             }
