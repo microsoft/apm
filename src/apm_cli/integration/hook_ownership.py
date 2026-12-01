@@ -616,7 +616,12 @@ def project_apm_owned_hook_entries(
     Local-bundle entries are excluded, as replay cannot rebuild them.
     """
 
-    config = json.loads(config_bytes, object_pairs_hook=_reject_duplicate_keys)
+    # The merged config is user-owned: a leading BOM is valid input (#5596).
+    config = parse_user_json(
+        decode_user_config(config_bytes, Path("<config>"), kind="JSON"),
+        Path("<config>"),
+        object_pairs_hook=_reject_duplicate_keys,
+    )
     sidecar = json.loads(sidecar_bytes, object_pairs_hook=_reject_duplicate_keys)
     if not isinstance(config, dict) or not isinstance(sidecar, dict):
         raise ValueError("merged hook config and ownership sidecar must be JSON objects")
@@ -851,8 +856,10 @@ def _strict_object(project_root: Path, path: Path) -> dict[str, Any]:
         raise ValueError(f"linked hook file: {path.name}")
     with open_regular_file(path) as handle:
         raw = handle.read()
-    data = json.loads(
-        raw.decode("utf-8"),
+    # A user-owned config may start with a BOM (#5596); duplicates still refuse.
+    data = parse_user_json(
+        decode_user_config(raw, path, kind="JSON"),
+        path,
         object_pairs_hook=_reject_duplicate_keys,
         parse_constant=_reject_non_json_constant,
     )

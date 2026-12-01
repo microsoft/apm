@@ -42,7 +42,7 @@ class UnparseableUserConfigError(ValueError):
         super().__init__(
             f"Refusing to change {self.shown}: it is not {expected or 'valid ' + kind} ({position}: "
             f"{printable_ascii_text(detail)}). APM left the file unchanged. "
-            "Fix the file, then run the command again."
+            f"Fix or remove {self.shown}, then re-run."
         )
 
 
@@ -65,7 +65,12 @@ def display_path(path: Path, root: Path | None = None) -> str:
 
 
 def parse_user_json(
-    text: str, path: Path, *, shown: str | None = None, require_object: bool = False
+    text: str,
+    path: Path,
+    *,
+    shown: str | None = None,
+    require_object: bool = False,
+    **json_options: Any,
 ) -> Any:
     """Parse the text of a user-owned JSON config, or refuse it by name.
 
@@ -73,10 +78,12 @@ def parse_user_json(
     object it is returned as a :class:`UserJsonDocument` carrying the BOM.
     With *require_object* a valid document whose root is not an object (for
     example ``[]``) is refused by name too: merging would replace it.
+    *json_options* (``object_pairs_hook``, ``parse_constant``) reach
+    :func:`json.loads` for strict readers.
     """
     bom = UTF8_BOM if text.startswith(UTF8_BOM) else ""
     try:
-        data = json.loads(text[len(bom) :])
+        data = json.loads(text[len(bom) :], **json_options)
     except json.JSONDecodeError as exc:
         raise UnparseableUserConfigError(
             shown or str(path),

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -89,24 +90,32 @@ def _assert_refused(
     result, shown: str, position: str, before: dict[str, bytes], world, op: str = "install"
 ) -> None:
     text = _text(result)
-    # One exit for every refusal path: merge, cleanup and MCP alike (I8).
+    # Class 1 (R132r-x): requested content cannot be delivered; one exit (I8).
     assert result.returncode == 1, text
     assert "Traceback" not in text, text
     assert text.count(f"Refusing to change {shown}: it is not ") == 1, text
     assert position in text, text
+    assert f"Fix or remove {shown}, then re-run." in text, text
     assert text.isascii(), text
     # Full-state oracle: apm.yml, lockfile, deployed tree and user file bytes.
     assert tree_digest(world.project) == before, f"state changed after a refused {op}: {text}"
 
 
 def _assert_kept_by_name(result, shown: str, position: str) -> None:
-    """Housekeeping refusal: exit 0, ONE named [!] line with the parse position (R132r)."""
+    """Housekeeping refusal (R132r class 3): exit 0 and exactly ONE [!] line that names
+    the file and carries both the parse position and the remedy."""
     text = _text(result)
     assert result.returncode == 0, text
-    line = f"Refusing to change {shown}: it is not valid JSON ("
-    assert text.count(line) == 1, text
-    assert position in text and "Traceback" not in text and text.isascii(), text
-    assert "APM left the file unchanged. Fix the file, then run the command again." in text, text
+    assert "Traceback" not in text and text.isascii(), text
+    assert text.count(f"Refusing to change {shown}: it is not valid JSON (") == 1, text
+    # One warning line ([!], optional [package] prefix), wrapped lines joined.
+    line = re.compile(
+        r"\[!\] (?:\[[^\]]*\] )?"
+        + re.escape(f"Refusing to change {shown}: it is not valid JSON ({position}:")
+        + r"[^)]*\)\. "
+        + re.escape(f"APM left the file unchanged. Fix or remove {shown}, then re-run.")
+    )
+    assert len(line.findall(text)) == 1, text
 
 
 @pytest.mark.parametrize(
@@ -173,6 +182,8 @@ def test_merge_keeps_a_bom_and_the_user_keys(tmp_path: Path, apm_binary_path: Pa
     converged = tree_digest(world.project)
     world.apm("install")
     assert tree_digest(world.project) == converged
+    # The audit's strict ownership readers accept the BOM too (#5596).
+    world.audit_clean()
 
 
 def _deploy_then_drop(
@@ -499,13 +510,16 @@ def test_dropped_target_cleanup_refuses_an_unparseable_hook_config(
     settings = world.project / ".claude" / "settings.json"
     broken = settings.read_text(encoding="utf-8").rstrip().rstrip("}").rstrip() + ",\n}\n"
     settings.write_text(broken, encoding="utf-8")
+    sidecar = settings.with_name("apm-hooks.json")
+    sidecar_before = sidecar.read_bytes()
     (world.project / ".codex").mkdir()
     _hook_manifest(world, "codex", ["h"])
 
     result = world.apm("install", expect=None)
 
-    _assert_kept_by_name(result, ".claude/settings.json", "line ")
+    _assert_kept_by_name(result, ".claude/settings.json", f"line {broken.count(chr(10))} column 1")
     assert settings.read_text(encoding="utf-8") == broken
+    assert sidecar.read_bytes() == sidecar_before
 
 
 def _user_hook_world(tmp_path: Path, apm_binary_path: Path, target: str) -> ReplayWorld:
@@ -562,3 +576,40 @@ def test_cursor_preflight_link_policy(tmp_path: Path, apm_binary_path: Path, kin
         assert result.returncode == 1, text
         assert name in text, text
         assert target.read_text(encoding="utf-8") == body
+
+
+def test_merge_refusal_changes_no_other_target(tmp_path: Path, apm_binary_path: Path) -> None:
+    """R132r-x class 1: a corrupt .claude/settings.json fails install with exit 1 and the
+    WHOLE project is unchanged: no other target's hooks, lockfile or sidecar move.
+
+    v0.39.2 (7c7f7993, hook_ownership.read_merged_hook_config) read the corrupt
+    file as {} and rewrote it, so this exit 0 -> 1 change is the upgrade note.
+    """
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    package = world.project / "vendor" / "h"
+    write(package / "apm.yml", "name: h\nversion: 1.0.0\n")
+    hook_file = package / ".apm" / "hooks" / "h.json"
+    write(hook_file, json.dumps({"hooks": {"PreToolUse": [_HOOK]}}))
+    for target in ("claude", "codex"):
+        (world.project / KNOWN_TARGETS[target].root_dir).mkdir(parents=True, exist_ok=True)
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": ["claude", "codex"],
+            "dependencies": {"apm": ["./vendor/h"]},
+            "executables": {"allow": {"./vendor/h": {"hooks": True}}},
+        },
+        world.project / "apm.yml",
+    )
+    world.apm("install")
+    # The next install has new hook content for BOTH targets to write.
+    write(hook_file, hook_file.read_text(encoding="utf-8").replace("echo h", "echo h2"))
+    settings = world.project / ".claude" / "settings.json"
+    settings.write_text(_TRAILING_COMMA, encoding="utf-8")
+    before = tree_digest(world.project)
+
+    result = world.apm("install", expect=None)
+
+    _assert_refused(result, ".claude/settings.json", "line 4 column 1", before, world)
+    assert "echo h2" not in (world.project / _HOOK_CONFIGS["codex"]).read_text(encoding="utf-8")
