@@ -24,5 +24,11 @@ s = s.replace("    _fs = {}\n", "    _fs = {}\n    _callers = {}\n", 1)
 anchor = '        if _fs:\n            record["fs"] = _fs\n'
 assert anchor in s
 s = s.replace(anchor, anchor + '        if _callers:\n            with open("/tmp/qlcallers/" + os.path.basename(_LOG), "a") as cf:\n                cf.write(json.dumps(_callers) + "\\n")\n', 1)
+# files_written attribution
+w_old = '                _bump(_fs, "files_written")
+'
+assert w_old in s, "write hook shape changed"
+s = s.replace(w_old, w_old + '                _bump(_callers, "files_written " + "/".join(str(path).split("/")[-3:]))
+', 1)
 open(p, "w").write(s)
 print("patched")

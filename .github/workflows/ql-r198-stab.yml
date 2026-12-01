@@ -17,8 +17,8 @@ jobs:
         include:
           - side: v0.39.2
             sha: 7c7f799310c4333c4584c18a09e2c974c465d9a4
-          - side: stab-perf-af1444b1
-            sha: af1444b10393e11cf92d84f449b288efdfd79597
+          - side: stab-perf-19e55ddc
+            sha: 19e55ddceed83d39a8acaa84ecb5143088e35cfa
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
