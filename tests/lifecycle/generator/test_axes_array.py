@@ -16,6 +16,7 @@ from tests.utils.durable_tree import durable_tree
 
 pytestmark = [
     pytest.mark.unit,
+    pytest.mark.lifecycle_smoke,
     pytest.mark.promise("P-LAW-transaction.failed_command_preserves_state"),
 ]
 
