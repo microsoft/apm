@@ -1,5 +1,5 @@
-name: QL R198 B3 cd1554d9
-# Probe only (never merged): #5704 budget cells and the linked ~/.claude ratio at #5598 cd1554d9.
+name: QL R198 B3 6b42cc02
+# Probe only (never merged): #5704 budget cells and the linked ~/.claude ratio at #5598 6b42cc02.
 # Verdicts are job conclusions, so the OPS feed alone carries PASS/FAIL.
 on:
   push:
@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   budgets:
-    name: R198 budgets (v0.39.2 x1.05) at cd1554d9
+    name: R198 budgets (v0.39.2 x1.05) at 6b42cc02
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -17,9 +17,9 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - run: |
-          git fetch --no-tags origin cd1554d97d58b99aeb5d9427abe7b0286e8cc398
-          git checkout cd1554d97d58b99aeb5d9427abe7b0286e8cc398 -- src
-          echo "SRC-FROM cd1554d97d58b99aeb5d9427abe7b0286e8cc398"
+          git fetch --no-tags origin 6b42cc02c522e70e8ecd0d35b1ef0aacc5a5da62
+          git checkout 6b42cc02c522e70e8ecd0d35b1ef0aacc5a5da62 -- src
+          echo "SRC-FROM 6b42cc02c522e70e8ecd0d35b1ef0aacc5a5da62"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
@@ -32,7 +32,7 @@ jobs:
           APM_E2E_TESTS: "1"
         run: uv run --frozen --no-sync --extra dev python -m pytest -p no:cacheprovider -q -rfE -n 0 tests/integration/test_perf_count_budgets.py -k skill_journey
   linked:
-    name: R198 linked -g lstat <= 3944 and stat <= 9122 at cd1554d9
+    name: R198 linked -g lstat <= 3944 and stat <= 9122 at 6b42cc02
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -41,9 +41,9 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - run: |
-          git fetch --no-tags origin cd1554d97d58b99aeb5d9427abe7b0286e8cc398
-          git checkout cd1554d97d58b99aeb5d9427abe7b0286e8cc398 -- src
-          echo "SRC-FROM cd1554d97d58b99aeb5d9427abe7b0286e8cc398"
+          git fetch --no-tags origin 6b42cc02c522e70e8ecd0d35b1ef0aacc5a5da62
+          git checkout 6b42cc02c522e70e8ecd0d35b1ef0aacc5a5da62 -- src
+          echo "SRC-FROM 6b42cc02c522e70e8ecd0d35b1ef0aacc5a5da62"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
