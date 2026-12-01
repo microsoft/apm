@@ -500,7 +500,7 @@ class PinnedDirs:
             return None  # missing: the path operation reports it
         if not S_ISLNK(info.st_mode):
             return None  # not a directory: the path operation reports it
-        if any(candidate.startswith(root.rstrip(os.sep) + os.sep) for root in roots):
+        if _below_a_root(candidate, roots):
             # A delete goes through a harness root's own link (#5598), never through
             # a link below a root (S113): the directory it verified is the only one.
             raise _delete_link_refused(candidate)
@@ -544,6 +544,37 @@ def _delete_link_refused(candidate: str) -> PathTraversalError:
     refusal = PathTraversalError(symlinked_deploy_refusal(rel))
     refusal.link_rel = rel
     return refusal
+
+
+def _below_a_root(text: str, roots: tuple[str, ...]) -> bool:
+    """Whether *text* lies strictly below a harness root, in HOME's spelling or its real one.
+
+    The roots may be spelled through HOME's real path (``/private/var`` for ``/var``)
+    while a delete path keeps HOME as configured: both spellings are compared.
+    """
+    spellings = {text}
+    home, real = _home_spellings()
+    if real != home and text.startswith(home + os.sep):
+        spellings.add(real + text[len(home) :])
+    return any(
+        spelling.startswith(root.rstrip(os.sep) + os.sep)
+        for spelling in spellings
+        for root in roots
+    )
+
+
+def _home_spellings() -> tuple[str, str]:
+    """HOME as configured and HOME's real path, resolved once per command."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    home = os.path.abspath(Path.home()).rstrip(os.sep)
+    memo = invocation_memo("path-security-home-spellings")
+    if memo is not None and home in memo:
+        return home, memo[home]
+    real = os.path.realpath(home).rstrip(os.sep)
+    if memo is not None:
+        memo[home] = real
+    return home, real
 
 
 def _judged_region(text: str, roots: tuple[str, ...]) -> bool:
