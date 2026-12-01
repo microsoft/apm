@@ -362,13 +362,13 @@ class McpWriteReceipts:
     def _proven_in_profile(self, write: McpWrite) -> bool:
         """Whether *write*'s entry in its recorded config, selected or not, is APM's (#5633).
 
-        A record of another profile (for example another ``COPILOT_HOME``) is
-        read from its own config, once per file, with the runtime adapter's
-        entry extraction and fingerprint. Proof only: writes and cleanup stay
-        restricted to the selected profile.
+        Every record, the selected profile's included, is read from its own
+        config once per file through the hardened reader (one non-following,
+        non-blocking open of a singly linked regular file; the server table
+        must be an object), then the runtime adapter's extraction and
+        fingerprint. Proof only: writes and cleanup stay restricted to the
+        selected profile.
         """
-        if self._selected(write):
-            return self.proven(write)
         from apm_cli.core.receipt_root import profile_mcp_entries
         from apm_cli.install.mcp.ownership import mcp_native_hash
 

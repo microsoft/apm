@@ -932,7 +932,9 @@ def test_a_recreated_root_rebinds_evidence_every_profile_proves(
     assert {config: config.read_bytes() for config in entries} == entries
 
 
-@pytest.mark.parametrize("change", ["edited", "removed", "no-writes", "other-profile-edited"])
+@pytest.mark.parametrize(
+    "change", ["edited", "removed", "no-writes", "other-profile-edited", "array-table"]
+)
 def test_a_recreated_root_without_entry_proof_is_refused_not_set_aside(
     project: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -944,6 +946,9 @@ def test_a_recreated_root_without_entry_proof_is_refused_not_set_aside(
         _write_entries(project, {SERVER: {**ENTRY, "args": ["--edited"]}})
     elif change == "removed":
         _write_entries(project, {})
+    elif change == "array-table":
+        # A list the extraction would coerce back into the entry proves nothing (#5653).
+        _config(project).write_text(json.dumps({"mcpServers": [[SERVER, ENTRY]]}))
     elif change == "other-profile-edited":
         # The entry recorded for another profile's config was edited (#5633).
         _record_other_profile(project, path, {**ENTRY, "args": ["--edited"]})
@@ -1102,3 +1107,28 @@ def test_a_malformed_other_profile_never_logs_its_content(
         assert "SENTINEL" not in stream
         assert secret[0] not in stream
     assert config.read_text(encoding="utf-8") == text
+
+
+def test_a_recreated_root_whose_selected_config_is_a_fifo_is_refused_without_blocking(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5653: the selected profile is read through the hardened reader too."""
+    import os
+    import sys
+
+    from apm_cli.install.mcp.write_receipts import McpRecreatedRootError
+
+    if sys.platform == "win32":
+        pytest.skip("no FIFOs on Windows")
+    _install_write(project, _Logger())
+    path = McpWriteReceipts.open(project, user_scope=False).path
+    evidence = path.read_bytes()
+    _config(project).unlink()
+    os.mkfifo(_config(project))
+    _recreate_root(monkeypatch, project)
+
+    with pytest.raises(McpRecreatedRootError):
+        McpWriteReceipts.open_for_install(project, user_scope=False, logger=_Logger())
+
+    assert path.read_bytes() == evidence
+    assert _config(project).is_fifo()
