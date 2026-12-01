@@ -935,10 +935,12 @@ def test_an_entry_git_removes_while_it_is_listed_is_skipped(
 
 
 def _warm_partial_bare(tmp_path: Path) -> tuple[GitCache, Path, str, str, str]:
-    """A partial cache bare APM's own filtered fetch by URL has warmed (#5687).
+    """A partial cache bare warmed by a filtered fetch by URL, as APM fetches (#5687).
 
     Return the cache, the bare, its URL, its shard and the fetched commit. Git
     itself records the fetched URL as a promisor remote in the bare's config.
+    The fetch runs here with ``GitCache._fetch_sha_into``'s argv: through APM
+    the local origin would serve the commit by lazy fetch first.
     """
     from apm_cli.cache.git_cache import _PARTIAL_BARE_SUFFIX
 
@@ -963,7 +965,7 @@ def _warm_partial_bare(tmp_path: Path) -> tuple[GitCache, Path, str, str, str]:
     _git("-C", str(origin), "commit", "-q", "-am", "two")
     second = _git("-C", str(origin), "rev-parse", "HEAD")
 
-    assert cache._ensure_bare_repo(url, shard, second, partial=True) == bare
+    _git("--git-dir", str(bare), "fetch", "-q", "--filter=blob:none", url, second)
     assert f'[remote "{url}"]' in (bare / "config").read_text(encoding="utf-8"), (
         "git no longer records the fetched URL as a promisor remote"
     )
