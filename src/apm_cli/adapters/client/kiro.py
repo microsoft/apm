@@ -10,7 +10,6 @@ placeholders instead of writing host secrets to disk.
 
 from __future__ import annotations
 
-import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -48,15 +47,14 @@ class KiroClientAdapter(CopilotClientAdapter):
     def get_current_config(self) -> dict[str, Any]:
         """Read the current Kiro MCP config."""
         config_path = Path(self.get_config_path())
-        if not config_path.exists():
-            return {}
-        try:
-            with open(config_path, encoding="utf-8") as f:
-                data = json.load(f)
-            return data if isinstance(data, dict) else {}
-        except (OSError, json.JSONDecodeError) as exc:
-            warn_unreadable_config_once(logger, config_path, exc)
-            return {}
+        from ...integration.user_config_reader import read_user_json_view
+
+        data = read_user_json_view(
+            config_path,
+            None if self.user_scope else self.project_root,
+            lambda exc: warn_unreadable_config_once(logger, config_path, exc),
+        )
+        return data if isinstance(data, dict) else {}
 
     def update_config(self, config_updates: dict[str, dict[str, Any]]) -> bool | None:
         """Merge *config_updates* into Kiro's ``mcpServers`` object.

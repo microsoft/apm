@@ -456,9 +456,6 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     from .phases.targets import reject_undeployable_manifest_targets
 
     reject_undeployable_manifest_targets(apm_package, logger)  # before any write
-    from apm_cli.integration.hook_shared_scope import refuse_install_on_unreadable_lockfile
-
-    refuse_install_on_unreadable_lockfile(scope, logger, dry_run=dry_run)  # before any write
 
     apm_deps = apm_package.get_apm_dependencies()
     dev_apm_deps = apm_package.get_dev_apm_dependencies()
@@ -723,6 +720,9 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
             from .phases import targets as _targets_phase
 
             _run_phase("targets", _targets_phase, ctx)
+            from apm_cli.integration.hook_shared_scope import refuse_install_on_unreadable_lockfile
+
+            refuse_install_on_unreadable_lockfile(ctx)  # before any deployed-file write
             _run_phase("copilot_activate", copilot_plugins.ActivatePhase, ctx)
 
         # --------------------------------------------------------------

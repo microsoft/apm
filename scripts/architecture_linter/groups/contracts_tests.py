@@ -20,6 +20,7 @@ from scripts.architecture_linter.checks.contracts_dependency_replacements import
     RULES as REPLACEMENT_RULES,
 )
 from scripts.architecture_linter.checks.contracts_governance import RULES as GOVERNANCE_RULES
+from scripts.architecture_linter.checks.contracts_kept_note import RULES as KEPT_NOTE_RULES
 from scripts.architecture_linter.checks.contracts_lifecycle_script_gate import (
     RULES as LIFECYCLE_SCRIPT_GATE_RULES,
 )
@@ -29,6 +30,9 @@ from scripts.architecture_linter.checks.contracts_local_path_anchor import (
 )
 from scripts.architecture_linter.checks.contracts_lockfile_generator import (
     RULES as LOCKFILE_GENERATOR_RULES,
+)
+from scripts.architecture_linter.checks.contracts_lockfile_regular_read import (
+    RULES as LOCKFILE_REGULAR_READ_RULES,
 )
 from scripts.architecture_linter.checks.contracts_lockfile_write_authority import (
     RULES as LOCKFILE_WRITE_AUTHORITY_RULES,
@@ -52,10 +56,12 @@ RULES = (
     *REPLACEMENT_RULES,
     *LOCKFILE_GENERATOR_RULES,
     *LOCKFILE_WRITE_AUTHORITY_RULES,
+    *LOCKFILE_REGULAR_READ_RULES,
     *LIFECYCLE_SCRIPT_GATE_RULES,
     *LOCAL_PATH_ANCHOR_RULES,
     *UPDATE_PLAN_REF_RULES,
     *REMEDIATION_RULES,
+    *KEPT_NOTE_RULES,
     *CONFORMANCE_COVERAGE_RULES,
     *APPROVE_COMMAND_RULES,
     *CI_TOPOLOGY_RULES,

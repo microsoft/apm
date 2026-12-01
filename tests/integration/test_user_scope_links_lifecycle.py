@@ -282,10 +282,26 @@ def test_home_rooted_project_refuses_a_linked_config(
     assert _home_state(home) == before, f"state changed after a refused {op}: {text}"
 
 
-@pytest.mark.parametrize(
-    "op", ["install-drop", pytest.param("uninstall", marks=_DECLARATION_DROPPED.mark())]
-)
-@pytest.mark.parametrize("kind", ["regular", "dangling", "directory", "fifo", "loop"])
+# The uninstall preflight refuses a link to a non-regular config before any
+# change (#5622), so those uninstall cells hold; the others still drop the
+# declaration first (#5593).
+_LINK_KIND_CELLS = [
+    pytest.param(
+        op,
+        kind,
+        id=f"{kind}-{op}",
+        marks=(
+            _DECLARATION_DROPPED.mark()
+            if op == "uninstall" and kind not in ("directory", "fifo")
+            else ()
+        ),
+    )
+    for kind in ("regular", "dangling", "directory", "fifo", "loop")
+    for op in ("install-drop", "uninstall")
+]
+
+
+@pytest.mark.parametrize(("op", "kind"), _LINK_KIND_CELLS)
 def test_home_rooted_project_cleanup_refuses_every_link_kind(
     tmp_path: Path, apm_binary_path: Path, op: str, kind: str
 ) -> None:
@@ -406,9 +422,7 @@ def test_user_scope_refuses_a_linked_user_lockfile(tmp_path: Path, apm_binary_pa
     assert _home_state(home) == before, f"state changed after a refused install: {text}"
 
 
-@pytest.mark.parametrize(
-    "op", ["install-drop", pytest.param("uninstall", marks=_DECLARATION_DROPPED.mark())]
-)
+@pytest.mark.parametrize("op", ["install-drop", "uninstall"])
 def test_home_rooted_project_refuses_a_directory_settings_json(
     tmp_path: Path, apm_binary_path: Path, op: str
 ) -> None:
@@ -501,6 +515,35 @@ def test_user_scope_install_refuses_a_link_another_user_owns(
     assert _tree(foreign) == owned, text
     assert _home_state(home) == before, text
     assert link.name in text, text
+
+
+def test_foreign_link_refusal_names_the_full_user_path(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A foreign-owned -g config link below a nested harness root is named in full,
+    ``~/.codeium/windsurf/hooks.json -> <target>``, never by its last two parts (R81)."""
+    world, _ = _user_world(tmp_path, apm_binary_path, "windsurf")
+    home = world.isolated.home
+    profile = KNOWN_TARGETS["windsurf"]
+    rel = f"{profile.user_root_dir or profile.root_dir}/{_MERGE_HOOK_TARGETS['windsurf'].config_filename}"
+    link = home / rel
+    link.parent.mkdir(parents=True)
+    real = home / "dotfiles" / link.name
+    real.parent.mkdir()
+    real.write_text("{}\n", encoding="utf-8")
+    os.symlink(real, link)
+    pointer = os.readlink(link)
+    _foreign(world, link)
+    before = _home_state(home)
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert f"link you do not own: ~/{rel} -> {pointer}" in text, text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert real.read_text(encoding="utf-8") == "{}\n"
+    assert _home_state(home) == before, text
 
 
 @pytest.mark.parametrize("kind", _FOREIGN_KINDS)

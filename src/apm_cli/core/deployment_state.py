@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -239,6 +239,36 @@ class DeploymentReconciler:
         self.project_root = project_root
         self.target_profiles = target_profiles
         self.diagnostics = diagnostics
+
+    @staticmethod
+    def reattribute_own_rows(
+        records: Mapping[str, DeploymentRecord],
+        owner: str,
+        target_for: Callable[[str], str | None],
+    ) -> dict[str, DeploymentRecord]:
+        """Re-key *owner*'s own unattributed rows that *target_for* attributes (R187, #5570).
+
+        A row an older APM wrote under the ``legacy`` target is never stale for
+        any target. Only a row *owner* alone holds is re-attributed; a co-owned
+        row stays as it is.
+        """
+        from dataclasses import replace
+
+        from apm_cli.core.deployment_ledger import UNATTRIBUTED_TARGET
+
+        result: dict[str, DeploymentRecord] = {}
+        for key, record in records.items():
+            locator = record.locator
+            target = (
+                target_for(locator.value)
+                if locator.target == UNATTRIBUTED_TARGET and record.owners == (owner,)
+                else None
+            )
+            if target:
+                record = replace(record, locator=replace(locator, target=target))
+                key = record.locator.key
+            result[key] = record
+        return result
 
     @staticmethod
     def current_claimed_paths(

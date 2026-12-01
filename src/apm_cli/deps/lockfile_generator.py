@@ -137,10 +137,15 @@ def _read(path: Path) -> str | object | None:
     Every gate check reads the file through one call, so a command's entry
     gate opens the lockfile once (perf budget ``fs.lockfile_reads``).
     """
+    from .lockfile_regular import LockfileNotRegularError, read_lockfile_text
+
     try:
-        return path.read_text(encoding="utf-8")
+        return read_lockfile_text(path)
     except FileNotFoundError:
         return None
+    except LockfileNotRegularError as exc:
+        # Refused at the entry gate, before any command writes (#5619).
+        raise LockfileGeneratorError(str(exc)) from exc
     except (OSError, UnicodeDecodeError):
         return _UNPARSEABLE
 

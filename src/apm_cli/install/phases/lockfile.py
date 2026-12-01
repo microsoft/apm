@@ -943,13 +943,10 @@ class LockfileBuilder:
             self.ctx.logger.error(_lock_msg)
 
     def _reconcile_dropped_merge_hook_targets(self) -> None:
-        """Clean merge-hook JSON/sidecar state for targets dropped from ``targets:``.
+        """Clean merge-hook state for targets dropped from ``targets:`` (best-effort).
 
-        Best-effort, matching ``sync_cache_pin_markers_from_existing``'s own
-        convention: a failure here must never abort the install. Internal
-        malformed-state handling already fails closed and warns (see
-        ``HookIntegrator.reconcile_dropped_targets``); this wrapper only
-        guards against an unexpected exception escaping that call.
+        An unexpected exception never aborts the install; a config the owner
+        refused to parse is kept and fails it by name (#5596).
         """
         try:
             from apm_cli.core.scope import InstallScope
@@ -960,7 +957,7 @@ class LockfileBuilder:
 
             declared = declared_target_profiles(self.ctx)
             is_user = getattr(self.ctx, "scope", None) is InstallScope.USER
-            reconcile_dropped_merge_hook_targets(
+            stats = reconcile_dropped_merge_hook_targets(
                 self.ctx.project_root,
                 active_targets=self.ctx.targets,
                 declared_targets=declared,
@@ -969,6 +966,9 @@ class LockfileBuilder:
         except Exception as exc:
             if self.ctx.logger:
                 self.ctx.logger.verbose_detail(f"Dropped-target hook reconciliation skipped: {exc}")
+            return
+        for refusal in stats.get("refusals", []):
+            self.ctx.diagnostics.warn(refusal)
 
     def _reconcile_target_deployed_files(self, lockfile: LockFile | None) -> None:
         """Apply the canonical file contraction owner to the final lockfile."""

@@ -40,6 +40,7 @@ pytestmark = [
     ),
 ]
 
+_TARGETS = sorted(_MERGE_HOOK_TARGETS)  # antigravity's scripts retire too (#5570)
 _USER_ENTRY = {"matcher": "Mine", "hooks": [{"type": "command", "command": "true"}]}
 _CLAUDE_FILES = (".claude/settings.json", ".claude/apm-hooks.json")
 
@@ -199,7 +200,7 @@ def test_install_retires_an_event_a_package_drops(tmp_path: Path, apm_binary_pat
     _assert_converged(world)
 
 
-@pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))
+@pytest.mark.parametrize("target", _TARGETS)
 def test_install_retires_hooks_in_every_merged_target(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:

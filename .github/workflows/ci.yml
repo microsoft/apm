@@ -782,7 +782,7 @@ jobs:
   # loadgroup preserves xdist_group serialization for HOME-mutating tests,
   # matching the merge-group integration scheduler. The cap includes
   # checkout/setup/sync/cleanup; hosted job duration is the release authority.
-  # scripts/ci_sharding.py balances the five shards by the measured
+  # scripts/ci_sharding.py balances the ten shards by the measured
   # lifecycle smoke durations in .github/ci-durations/lifecycle-smoke.json
   # (weights, not an allowlist; #4943) and writes each shard's disjoint test
   # file list; the drift guard below compares them with a full collect.
@@ -833,7 +833,7 @@ jobs:
     - name: Select shard test files
       run: |
         uv run --extra dev python -m scripts.ci_sharding files \
-          --shard-count 5 --shard-index "$LIFECYCLE_SHARD" \
+          --shard-count 10 --shard-index "$LIFECYCLE_SHARD" \
           --shard-durations .github/ci-durations/lifecycle-smoke.json \
           -m 'lifecycle_smoke and not lifecycle_merge_group' --out shard-files.txt \
           tests/integration tests/lifecycle
@@ -899,11 +899,61 @@ jobs:
       LIFECYCLE_SHARD: "5"
     steps: *lifecycle-smoke-steps
 
+  lifecycle-smoke-shard-6:
+    name: Lifecycle Smoke Shard 6 (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      LIFECYCLE_SHARD: "6"
+    steps: *lifecycle-smoke-steps
+
+  lifecycle-smoke-shard-7:
+    name: Lifecycle Smoke Shard 7 (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      LIFECYCLE_SHARD: "7"
+    steps: *lifecycle-smoke-steps
+
+  lifecycle-smoke-shard-8:
+    name: Lifecycle Smoke Shard 8 (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      LIFECYCLE_SHARD: "8"
+    steps: *lifecycle-smoke-steps
+
+  lifecycle-smoke-shard-9:
+    name: Lifecycle Smoke Shard 9 (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      LIFECYCLE_SHARD: "9"
+    steps: *lifecycle-smoke-steps
+
+  lifecycle-smoke-shard-10:
+    name: Lifecycle Smoke Shard 10 (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      LIFECYCLE_SHARD: "10"
+    steps: *lifecycle-smoke-steps
+
   # M-GATE (#4031): the union of every lifecycle shard's visited cells must
   # include both scope spines and cover tests/quality/gate_cell_obligations.json.
   gate-cell-coverage:
     name: GATE Cell Coverage (Linux)
-    needs: [lifecycle-smoke-shard-1, lifecycle-smoke-shard-2, lifecycle-smoke-shard-3, lifecycle-smoke-shard-4, lifecycle-smoke-shard-5]
+    needs: [lifecycle-smoke-shard-1, lifecycle-smoke-shard-2, lifecycle-smoke-shard-3, lifecycle-smoke-shard-4, lifecycle-smoke-shard-5, lifecycle-smoke-shard-6, lifecycle-smoke-shard-7, lifecycle-smoke-shard-8, lifecycle-smoke-shard-9, lifecycle-smoke-shard-10]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -941,7 +991,7 @@ jobs:
 
   lifecycle-smoke:
     name: Lifecycle Smoke (Linux)
-    needs: [lifecycle-smoke-shard-1, lifecycle-smoke-shard-2, lifecycle-smoke-shard-3, lifecycle-smoke-shard-4, lifecycle-smoke-shard-5, gate-cell-coverage]
+    needs: [lifecycle-smoke-shard-1, lifecycle-smoke-shard-2, lifecycle-smoke-shard-3, lifecycle-smoke-shard-4, lifecycle-smoke-shard-5, lifecycle-smoke-shard-6, lifecycle-smoke-shard-7, lifecycle-smoke-shard-8, lifecycle-smoke-shard-9, lifecycle-smoke-shard-10, gate-cell-coverage]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -954,10 +1004,15 @@ jobs:
         SHARD_3_RESULT: ${{ needs.lifecycle-smoke-shard-3.result }}
         SHARD_4_RESULT: ${{ needs.lifecycle-smoke-shard-4.result }}
         SHARD_5_RESULT: ${{ needs.lifecycle-smoke-shard-5.result }}
+        SHARD_6_RESULT: ${{ needs.lifecycle-smoke-shard-6.result }}
+        SHARD_7_RESULT: ${{ needs.lifecycle-smoke-shard-7.result }}
+        SHARD_8_RESULT: ${{ needs.lifecycle-smoke-shard-8.result }}
+        SHARD_9_RESULT: ${{ needs.lifecycle-smoke-shard-9.result }}
+        SHARD_10_RESULT: ${{ needs.lifecycle-smoke-shard-10.result }}
         GATE_COVERAGE_RESULT: ${{ needs.gate-cell-coverage.result }}
       run: |
-        if [ "$SHARD_1_RESULT" != success ] || [ "$SHARD_2_RESULT" != success ] || [ "$SHARD_3_RESULT" != success ] || [ "$SHARD_4_RESULT" != success ] || [ "$SHARD_5_RESULT" != success ]; then
-          echo "::error::Every lifecycle shard must succeed; got '$SHARD_1_RESULT', '$SHARD_2_RESULT', '$SHARD_3_RESULT', '$SHARD_4_RESULT' and '$SHARD_5_RESULT'."
+        if [ "$SHARD_1_RESULT" != success ] || [ "$SHARD_2_RESULT" != success ] || [ "$SHARD_3_RESULT" != success ] || [ "$SHARD_4_RESULT" != success ] || [ "$SHARD_5_RESULT" != success ] || [ "$SHARD_6_RESULT" != success ] || [ "$SHARD_7_RESULT" != success ] || [ "$SHARD_8_RESULT" != success ] || [ "$SHARD_9_RESULT" != success ] || [ "$SHARD_10_RESULT" != success ]; then
+          echo "::error::Every lifecycle shard must succeed; got '$SHARD_1_RESULT', '$SHARD_2_RESULT', '$SHARD_3_RESULT', '$SHARD_4_RESULT', '$SHARD_5_RESULT', '$SHARD_6_RESULT', '$SHARD_7_RESULT', '$SHARD_8_RESULT', '$SHARD_9_RESULT' and '$SHARD_10_RESULT'."
           exit 1
         fi
         if [ "$GATE_COVERAGE_RESULT" != success ]; then

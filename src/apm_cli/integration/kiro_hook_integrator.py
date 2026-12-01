@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from apm_cli.install.deployed_paths import user_link_relpath
 from apm_cli.integration import write_seam
 from apm_cli.integration.hook_bundle import copy_deployed_hook_bundle
+from apm_cli.integration.hook_config_io import read_per_file_hook
 from apm_cli.integration.hook_integrator import (
     _HOOK_EVENT_MAP,
     HookIntegrationResult,
@@ -95,6 +96,7 @@ def _write_kiro_hook_docs(
     diagnostics,
     target_paths: list[Path],
     display_payloads: list,
+    user_scope: bool = False,
 ) -> tuple[int, int, int]:
     """Write Kiro hook docs from one source hook file."""
     files_integrated = 0
@@ -135,7 +137,8 @@ def _write_kiro_hook_docs(
                 )
                 rendered = json.dumps(doc, indent=2) + "\n"
 
-                if target_path.exists() and target_path.read_text(encoding="utf-8") == rendered:
+                existing = read_per_file_hook(target_path, project_root, user_scope=user_scope)
+                if existing is not None and existing == rendered.encode("utf-8"):
                     write_seam.chmod(target_path, 0o600)
                     files_adopted += 1
                     target_paths.append(target_path)
@@ -303,6 +306,7 @@ def integrate_kiro_hooks(
             diagnostics,
             target_paths,
             display_payloads,
+            user_scope,
         )
         files_integrated += written
         files_skipped += skipped
