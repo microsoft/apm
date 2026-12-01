@@ -18,7 +18,13 @@ Every lockfile reader goes through that owner (#5666): the read-only and
 maintenance commands (prune, audit, deps list, outdated) refuse too, within
 10 seconds, naming the path once with the remedy.
 
-CELL: OP={install,update,uninstall,install <bundle>,prune,audit,deps list,outdated}
+An ``apm install <package>`` reads the lockfile's identity for its manifest
+journal (manifest_journal._lock_identity) before the pipeline: that read never
+blocks either. ``apm view`` re-raises the refusal instead of reading the
+lockfile as absent, so it also exits 1 (#5678 upgrade note).
+
+CELL: OP={install,install <package>,update,uninstall,install <bundle>,prune,audit,
+         deps list,outdated,view}
       SRC={local-path,local-bundle} PRIM=skill SCOPE={project,user} LOCK=fifo
 """
 
@@ -116,6 +122,9 @@ def _manifest_root(world, scope: str) -> Path:
 _CELLS = [
     ("install", "project"),
     ("install", "user"),
+    # The manifest journal reads the lockfile identity at install entry (_lock_identity).
+    ("install-package", "project"),
+    ("install-package", "user"),
     ("update", "project"),
     ("update", "user"),
     ("uninstall", "project"),
@@ -128,6 +137,7 @@ _CELLS = [
     ("deps-list", "user"),
     ("outdated", "project"),
     ("outdated", "user"),
+    ("view", "project"),
 ]
 
 
@@ -146,6 +156,7 @@ def test_a_fifo_lockfile_is_refused_without_hanging(lifecycle_world, op, scope) 
 
     line = {
         "install": "install",
+        "install-package": f"install {world.packages['p-child'].spec}",
         "update": "update",
         "uninstall": f"uninstall {skill}",
         "bundle-install": f"install {world.packages['p-pack:bundle'].spec}",
@@ -153,6 +164,7 @@ def test_a_fifo_lockfile_is_refused_without_hanging(lifecycle_world, op, scope) 
         "audit": "audit",
         "deps-list": "deps list",
         "outdated": "outdated",
+        "view": "view p-skill",
     }[op]
     result = _run_bounded(world, line, scope, timeout=_REFUSAL_TIMEOUT)
     output = result.stdout + result.stderr
@@ -260,6 +272,9 @@ _KIND_CELLS = [
     ("prune", "project", "socket"),
     ("audit --ci", "project", "socket"),
     ("audit --ci", "project", "directory"),
+    # Upgrade note (#5678): v0.39.2 `apm view` read such a lockfile as absent and exited 0.
+    ("view p-skill", "project", "directory"),
+    ("view p-skill", "project", "socket"),
 ]
 
 
@@ -317,3 +332,17 @@ def test_the_printed_remedy_lets_the_same_command_succeed(lifecycle_world) -> No
     assert _SAYS not in retried.stdout + retried.stderr
     assert stat.S_ISREG(lock.lstat().st_mode)
     assert "dependencies:" in lock.read_text(encoding="utf-8")
+
+
+@_needs_fifo
+def test_view_of_an_installed_package_reads_a_regular_lockfile(lifecycle_world) -> None:
+    """Control for the view cells: with a regular lockfile `apm view p-skill` succeeds,
+    so their exit 1 comes from the refused lockfile, not from an unresolved package."""
+    world = lifecycle_world
+    installed = driver.run(world, f"install {world.packages['p-skill'].spec}", scope="project")
+    assert installed.returncode == 0, _evidence(installed)
+
+    result = _run_bounded(world, "view p-skill", "project", timeout=_REFUSAL_TIMEOUT)
+
+    assert result.returncode == 0, _evidence(result)
+    assert "p-skill" in result.stdout, _evidence(result)

@@ -15,6 +15,7 @@
     "tests/lifecycle/scenarios/test_lockfile_not_regular.py::test_a_fifo_lockfile_is_refused_without_hanging",
     "tests/lifecycle/scenarios/test_lockfile_not_regular.py::test_the_printed_remedy_lets_the_same_command_succeed",
     "tests/lifecycle/scenarios/test_lockfile_not_regular.py::test_every_non_regular_kind_is_refused_by_name",
-    "tests/integration/test_architecture_owner_rule_mutations.py::test_every_lockfile_route_is_guarded_against_a_blocking_read"
+    "tests/integration/test_architecture_owner_rule_mutations.py::test_every_lockfile_route_is_guarded_against_a_blocking_read",
+    "tests/lifecycle/scenarios/test_lockfile_not_regular.py::test_view_of_an_installed_package_reads_a_regular_lockfile"
   ]
 }
