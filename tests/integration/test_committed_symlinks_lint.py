@@ -120,9 +120,9 @@ def test_a_bad_target_at_a_later_merge_stage_is_named_once(tmp_path: Path) -> No
         "update-index",
         "--index-info",
         stdin=(
+            f"120000 {ours} 1\tconflicted\n"
             f"120000 {ours} 2\tconflicted\n"
             f"120000 {theirs} 3\tconflicted\n"
-            f"120000 {theirs} 1\tconflicted\n"
         ),
     )
 
