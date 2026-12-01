@@ -415,6 +415,7 @@ def name_merge_kept_entries(
         }
     )
     if claimed:
+        claimed |= _rendered_claims(claimed, target, user_scope)
         pattern = _claimed_script_pattern(
             claimed, _root_forms(target, project_root, user_scope), bare=not user_scope
         )
@@ -460,6 +461,16 @@ def _restate_end_state(diagnostics, shown: str, target) -> None:
     for old, new in zip(lines, end, strict=False):
         diagnostics.restate(old, new)
     named[shown] = (end, kept)
+
+
+def _rendered_claims(claimed: set[str], target, user_scope: bool) -> set[str]:
+    """Project-scope claims as this target renders them (Antigravity runs from .agents, #5551)."""
+    from apm_cli.integration.hook_integrator import HookIntegrator
+
+    if user_scope or target.name == "claude":
+        return set()
+    render = HookIntegrator._project_scoped_command_path
+    return {render("", target.name, path, None).removeprefix("./") for path in claimed}
 
 
 def _root_forms(target, root: Path, user_scope: bool) -> list[str]:
@@ -630,6 +641,17 @@ def _holds_unmarked(hooks: dict) -> bool:
         if isinstance(entries, list)
         for entry in entries
     )
+
+
+def former_twin_scripts(project_root: Path, targets, lockfile, keys, warn) -> set:
+    """:func:`name_former_twins` over the deployed files of *lockfile*'s *keys* rows."""
+    removed = {
+        path
+        for key in keys
+        if (row := lockfile.get_dependency(key)) is not None
+        for path in row.deployed_files
+    }
+    return name_former_twins(project_root, targets, removed, warn)
 
 
 def name_former_twins(project_root: Path, targets, removed_scripts, warn) -> set:

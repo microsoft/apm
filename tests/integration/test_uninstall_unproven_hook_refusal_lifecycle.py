@@ -129,13 +129,59 @@ def test_a_users_twin_survives_uninstall(tmp_path: Path, apm_binary_path: Path) 
     text = _text(result)
     assert result.returncode == 0, text
     assert "Cannot remove" not in text and "Uninstall stopped" not in text, text
-    assert text.count("p's former PreToolUse/Bash") == 1, text  # named once (rule F)
+    assert (
+        text.count(
+            f"PreToolUse/Bash hook entry in {cell.shown} that runs a script of the removed package"
+        )
+        == 1
+    ), text  # named once (rule F, R189c owner)
     remaining = json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
     assert remaining == [twin], text
     manifest = load_yaml(cell.world.project / "apm.yml")
     assert cell.spec not in ((manifest.get("dependencies") or {}).get("apm") or []), text
     # Parity with v0.39.2 (7c7f7993): uninstall never edits executables.allow.
     assert cell.spec in manifest["executables"]["allow"], manifest
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_a_users_twin_of_a_former_version_never_refuses_uninstall(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """R189c: S2 refuses only an entry a LIVE record claims and APM cannot prove.
+
+    The user copies p's v1 entry; p v1.1 is reinstalled, so the sidecar records
+    only v1.1's entry, which proves its own copy on disk. The v1 twin is then
+    claimed by no record: uninstall completes (exit 0), names the twin once
+    (rule F) and leaves it byte-identical.
+    """
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", scope)
+    twin = _add_twin(cell)
+    hook_file = cell.package / ".apm" / "hooks" / "p.json"
+    hook_file.write_text(
+        hook_file.read_text(encoding="utf-8").replace("p.sh", "p.sh v1.1"), encoding="utf-8"
+    )
+    cell.apm("install")
+    entries = json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+    assert entries.count(twin) == 1 and len(entries) == 2, entries
+    assert "v1.1" in cell.sidecar.read_text(encoding="utf-8")
+    assert json.dumps(twin["hooks"]) not in cell.sidecar.read_text(encoding="utf-8")  # no stale
+
+    result = _uninstall(cell)
+
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert "Cannot remove" not in text and "Uninstall stopped" not in text, text
+    assert (
+        text.count(
+            f"PreToolUse/Bash hook entry in {cell.shown} that runs a script of the removed package"
+        )
+        == 1
+    ), text  # named once (rule F, R189c owner)
+    remaining = json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+    assert remaining == [twin], text
+    config_root = cell.world.isolated.config_root if cell.user else cell.world.project
+    manifest = load_yaml(config_root / "apm.yml")
+    assert cell.spec not in ((manifest.get("dependencies") or {}).get("apm") or []), text
 
 
 def _legacy_leaf_markers(cell: _Scoped) -> None:

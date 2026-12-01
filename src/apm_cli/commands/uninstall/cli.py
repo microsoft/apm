@@ -1674,18 +1674,10 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             cleanup_keys = removed_keys | builtins.set(projected_orphans) | profile_keys
             cleanup_outcome = SelectedCleanupOutcome()
             # A user entry still running a removed package's script keeps it (R189c).
-            from ...integration.hook_merge_keeps import name_former_twins
+            from ...integration.hook_merge_keeps import former_twin_scripts
 
-            held_scripts = name_former_twins(
-                deploy_root,
-                cleanup_targets,
-                {
-                    path
-                    for key in cleanup_keys
-                    if (row := lockfile.get_dependency(key)) is not None
-                    for path in row.deployed_files
-                },
-                logger.warning,
+            held_scripts = former_twin_scripts(
+                deploy_root, cleanup_targets, lockfile, cleanup_keys, logger.warning
             )
             reconcile_target_deployed_files(
                 project_root=deploy_root,

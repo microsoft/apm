@@ -142,7 +142,8 @@ def test_a_user_twin_survives_reinstall_and_uninstall(
 
     text = _text(removed)
     assert removed.returncode == 0, text
-    assert "Cannot remove" not in text and text.count("p's former") == 1, text
+    assert "Cannot remove" not in text, text
+    assert text.count("that runs a script of the removed package") == 1, text  # rule F
     left = _entries(cell)
     assert [pair for pair in left if "p.sh" in pair[1]] == [(event, entry)], left  # the twin
     assert not cell.sidecar.exists() or _records(cell) + _records(cell, kept=True) == 0
