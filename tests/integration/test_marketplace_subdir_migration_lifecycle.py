@@ -79,8 +79,10 @@ def _state(project: Path) -> tuple:
     )
 
 
-def _to_subdir(world: MarketplacePackWorld, repository, repo: str = _PACKED_REPO) -> None:
-    entry = {"source": "github", "repo": repo, "subdir": _SUBDIR}
+def _to_subdir(
+    world: MarketplacePackWorld, repository, repo: str = _PACKED_REPO, subdir: str | None = _SUBDIR
+) -> None:
+    entry = {"source": "github", "repo": repo, **({"subdir": subdir} if subdir else {})}
     write(repository.worktree / _CATALOG, _catalog(entry, {}) + "\n")
     world.repos.commit(repository, message="the catalog names a subdirectory")
 
@@ -215,19 +217,22 @@ def test_user_written_git_root_is_never_rewritten(tmp_path: Path, apm_binary_pat
     assert lock_dep(world.lock(project), _IN_MARKET).get("virtual_path") is None
 
 
+@pytest.mark.parametrize("subdir", [_SUBDIR, None], ids=["subdir", "root"])
 def test_catalog_moved_to_another_repository_keeps_the_root_with_one_remedy(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, subdir: str | None
 ) -> None:
-    """G2: only the same host and repository migrate; another repository names the switch."""
+    """G2: only the same host and repository migrate; another repository, at a subdirectory
+    or at its root, keeps the locked root and names the switch once (#5676 review)."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     project, repository = _stale_root(world, "moved")
     other = world.isolated.package_root / "other"
     tool = other / _SUBDIR
     write(tool / "apm.yml", "name: tool\nversion: 1.0.0\ndescription: tool\n")
     write(tool / ".apm" / "skills" / "tool-skill" / "SKILL.md", skill_md("tool-skill"))
+    write(other / "apm.yml", "name: other\nversion: 1.0.0\ndescription: other root\n")
     world.publish("other", other)
     _sealed(world)
-    _to_subdir(world, repository, repo=f"{HOST}/acme/other")
+    _to_subdir(world, repository, repo=f"{HOST}/acme/other", subdir=subdir)
     manifest_bytes = (project / "apm.yml").read_bytes()
 
     result = world.apm(project, "update", "--yes", expect=None)
