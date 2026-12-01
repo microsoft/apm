@@ -112,14 +112,14 @@ def _unanswered_public_challenge(
 
 def _no_credential_wording(
     error_msg: str,
-    settled: bool,
     presented: list[bool],
     error: BaseException | None,
     host: Any,
     target: tuple[str, Any, str | None],
 ) -> str:
-    """The D1 2(d) "not found or not accessible" wording when no credential was sent."""
-    if settled or not _unanswered_public_challenge(
+    """The D1 2(d) "not found or not accessible" wording when no credential was sent:
+    a masked 404 or a challenge with nothing presented cannot tell missing from private."""
+    if not _unanswered_public_challenge(
         presented, error, host.auth_resolver.is_public_github_auth_failure
     ):
         return error_msg
@@ -589,7 +589,6 @@ class CloneEngine:
                 ),
                 repository_not_found=repository_not_found,
             ),
-            repository_not_found,
             public_presented,
             last_error,
             host,

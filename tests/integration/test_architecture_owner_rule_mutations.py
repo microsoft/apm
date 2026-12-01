@@ -5761,16 +5761,16 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         rule_id="install-deployment-gate-retirement",
         path="src/apm_cli/commands/uninstall/recorded_targets.py",
         old=(
-            "        plan = uninstall_mcp_plan(\n"
-            "            deploy_root, manifest_path, lockfile, removed_keys, user_scope=user_scope\n"
-            "        )\n"
-            "        stale = plan.stale if plan is not None else frozenset()\n"
+            "            plan = uninstall_mcp_plan(\n"
+            "                deploy_root, manifest_path, lockfile, removed_keys, user_scope=user_scope\n"
+            "            )\n"
+            "            stale = plan.stale if plan is not None else frozenset()\n"
         ),
         new=(
-            "        from apm_cli.models.apm_package import APMPackage\n\n"
-            "        stale = MCPIntegrator.get_server_names(\n"
-            "            APMPackage.from_apm_yml(manifest_path).get_mcp_dependencies()\n"
-            "        )\n"
+            "            from apm_cli.models.apm_package import APMPackage\n\n"
+            "            stale = MCPIntegrator.get_server_names(\n"
+            "                APMPackage.from_apm_yml(manifest_path).get_mcp_dependencies()\n"
+            "            )\n"
         ),
         intent="The uninstall preflight derives its own MCP set beside cleanup's plan (#5602).",
     ),

@@ -7,6 +7,7 @@ is named (``APM_HOME`` may be ``$HOME``).
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -89,14 +90,12 @@ def test_config_key_collapses_spellings_of_one_file_only(tmp_path: Path) -> None
 def test_a_completed_move_stays_moved_when_the_mode_cannot_be_set(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from apm_cli.integration import write_seam
-
     config = _config(tmp_path, "mine")
 
-    def refuse(path, mode):
+    def refuse(path, mode, *args, **kwargs):
         raise PermissionError("mode")
 
-    monkeypatch.setattr(write_seam, "chmod", refuse)
+    monkeypatch.setattr(os, "chmod", refuse)  # the I/O boundary the seam calls
     moved = move_aside(tmp_path, config, _VALUE, lock_dir=tmp_path, stamp="S")
 
     assert moved.read_text(encoding="utf-8") == "mine"

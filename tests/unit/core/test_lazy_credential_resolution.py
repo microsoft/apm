@@ -306,8 +306,9 @@ def test_an_unseen_repository_is_named_not_found_or_not_accessible(
 
     if inaccessible:
         assert reason.startswith(
-            "acme/private was not found on github.com, or it is not accessible"
+            "Repository acme/private was not found on github.com, or it is not accessible"
         )
+        assert reason.count("a git credential helper") == 1
         assert "GITHUB_APM_PAT" in reason and "gh auth login" in reason
         assert "git credential helper" in reason and "default branch" not in reason
     else:
@@ -349,3 +350,63 @@ def test_a_path_sensitive_helper_answers_one_account_in_any_call_order(first: st
     assert tokens == ["repo-account"] * 3
     assert manager.resolve_credential_from_git.call_count == 1
     assert manager.resolve_credential_from_git.call_args.kwargs["path"] == "grp/rules"
+
+
+_USERNAME = "fatal: could not read Username for 'https://{h}': terminal prompts disabled\n"
+_MISSING = (
+    "remote: Repository not found.\nfatal: repository 'https://{h}/acme/private/' not found\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("reference", "env_token", "credentialed_stderr", "wording"),
+    [
+        ("acme/private/prompts/p.prompt.md", None, None, "without a credential"),
+        ("acme/private/prompts/p.prompt.md", _TOKEN, _MISSING, "with the credentials tried"),
+        (
+            "git.example.com/acme/private/prompts/p.prompt.md",
+            None,
+            None,
+            "with the credentials tried",
+        ),
+    ],
+    ids=["anonymous-no-token", "env-token-retry-failed", "generic-host"],
+)
+def test_the_listing_says_without_a_credential_only_when_none_was_presented(
+    reference: str, env_token: str | None, credentialed_stderr: str | None, wording: str
+) -> None:
+    """AUTH/QL #5679: the listing's "not found or not accessible" reason says "without
+    a credential" only when APM presented none (the handle peeked, never resolved);
+    an env token that also failed, or a generic host whose git helpers may answer,
+    keeps "with the credentials tried"."""
+    from apm_cli.deps.github_downloader import GitHubPackageDownloader
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    dep = DependencyReference.parse(reference)
+    host = dep.host or "github.com"
+    envs: list[dict] = []
+
+    def ls_remote(_url, *_patterns, env, **_kwargs):
+        envs.append(dict(env))
+        credentialed = "Authorization" in "".join(str(v) for v in env.values())
+        stderr = credentialed_stderr if credentialed else _USERNAME
+        return MagicMock(returncode=128, stdout="", stderr=stderr.format(h=host))
+
+    resolver, manager = _resolver()
+    manager.get_token_for_purpose.return_value = env_token
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("apm_cli.utils.git_env.git_remote_refs", ls_remote),
+        patch("apm_cli.deps.anonymous_ref_listing.list_refs_anonymously", return_value=None),
+        patch("apm_cli.deps.anonymous_ref_listing.list_refs_authenticated", return_value=None),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        assert downloader._refs._resolve_by_listing(dep, "HEAD", "stale") is None
+        (reason,) = downloader.unresolved_commit_repositories().values()
+
+    assert reason.startswith(f"Repository acme/private was not found on {host}, or it is not")
+    assert wording in reason
+    assert reason.count("a git credential helper") == 1
+    if env_token is None and dep.host is None:
+        assert manager.resolve_credential_from_git.call_count == 1
+        assert not any("Authorization" in "".join(map(str, e.values())) for e in envs)

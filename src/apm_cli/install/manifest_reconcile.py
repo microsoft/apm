@@ -236,8 +236,7 @@ def union_preserving(
         prior_record_values.add(path)
     sweep = intent.generic_governed_values
     if sweep and prior_ledger is not None:
-        # Imperative bundle output is never re-produced by an install, so its
-        # absence from this run is not evidence that a generic row is stale.
+        # An install never re-produces imperative bundle output: absence is no staleness.
         sweep -= DeploymentLedgerCodec.local_bundle_scope(
             sweep, DeploymentLedgerCodec.local_bundle_values(prior_ledger)
         )
