@@ -18,7 +18,15 @@ pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-host-credential-resol
 
 _TOKEN = "fixture-" + "ListingRouteToken".ljust(32, "0")
 _PATH = "acme/widgets"
-_PROBE = "apm_cli.core.listing_route.probe_listing"
+_PROBE = "apm_cli.core.listing_route.probe_listing_url"
+_REWRITE = "apm_cli.utils.git_env.effective_git_url"
+
+
+@pytest.fixture(autouse=True)
+def _no_url_rewrite():
+    """By default git applies no url.insteadOf rewrite."""
+    with patch(_REWRITE, side_effect=lambda url, _env: url) as rewrite:
+        yield rewrite
 
 
 def _resolver() -> tuple[AuthResolver, MagicMock]:
@@ -136,7 +144,7 @@ def test_an_auth_challenge_resolves_one_credential_for_the_same_host() -> None:
         result, manager = _run("github.com", listing)
 
     assert result == "refs"
-    assert probe_listing.call_args.args[0] == "github.com"
+    assert probe_listing.call_args.args[0] == f"https://github.com/{_PATH}.git"
     assert manager.get_token_for_purpose.call_count == 1
     assert listing.tokens == [None, _TOKEN]
 
@@ -174,3 +182,110 @@ def test_github_host_forms_classify_as_github_com(host) -> None:
 
 def test_a_lookalike_host_stays_generic() -> None:
     assert AuthResolver.classify_host("github.com.example.test").kind == "generic"
+
+
+# -- R160: the probe asks the origin git contacts after url.insteadOf --
+
+_MIRROR = "https://mirror.example.test/github"
+
+
+def _mirrored(url: str, _env) -> str:
+    return url.replace("https://github.com", _MIRROR, 1)
+
+
+def test_the_probe_asks_the_mirror_a_rewrite_sends_git_to() -> None:
+    listing = _Listing(_git_failure(403))
+    with (
+        patch(_REWRITE, side_effect=_mirrored),
+        patch(_PROBE, return_value=ListingProbe.THROTTLED) as probe_listing,
+        pytest.raises(GitHubThrottleError),
+    ):
+        _run("github.com", listing)
+
+    assert probe_listing.call_args.args[0] == f"{_MIRROR}/{_PATH}.git"
+    assert listing.tokens == [None]
+
+
+def test_a_mirror_challenge_never_unlocks_the_rewritten_hosts_credential() -> None:
+    from apm_cli.core.listing_route import MirrorChallengeError
+
+    listing = _Listing(_git_failure(403))
+    resolver, manager = _resolver()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch(_REWRITE, side_effect=_mirrored),
+        patch(_PROBE, return_value=ListingProbe.CHALLENGE),
+        pytest.raises(MirrorChallengeError) as error,
+    ):
+        resolver.try_with_fallback("github.com", listing, path=_PATH, unauth_first=True)
+
+    assert str(error.value).startswith(f"{_PATH}: mirror.example.test, which git uses for ")
+    assert _resolutions(manager) == 0
+    assert listing.tokens == [None]
+
+
+def test_a_same_origin_rewrite_challenge_still_escalates_once() -> None:
+    listing = _Listing(_git_failure(403))
+    moved = "https://github.com/acme-mirror/widgets.git"
+    with (
+        patch(_REWRITE, side_effect=lambda _url, _env: moved),
+        patch(_PROBE, return_value=ListingProbe.CHALLENGE) as probe_listing,
+    ):
+        result, manager = _run("github.com", listing)
+
+    assert result == "refs"
+    assert probe_listing.call_args.args[0] == moved
+    assert manager.get_token_for_purpose.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "rewritten",
+    ["ssh://git@mirror.example.test/acme/widgets.git", "git@mirror.example.test:acme/widgets.git"],
+)
+def test_a_rewrite_off_https_sends_no_probe_and_no_credential(rewritten) -> None:
+    listing = _Listing(_git_failure(403))
+    resolver, manager = _resolver()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch(_REWRITE, side_effect=lambda _url, _env: rewritten),
+        patch("requests.Session.send") as request,
+        pytest.raises(GitHubThrottleError),
+    ):
+        resolver.try_with_fallback("github.com", listing, path=_PATH, unauth_first=True)
+
+    assert request.call_count == 0
+    assert _resolutions(manager) == 0
+    assert listing.tokens == [None]
+
+
+def test_an_unreadable_rewrite_config_sends_no_credential() -> None:
+    listing = _Listing(_git_failure(403))
+    resolver, manager = _resolver()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch(_REWRITE, side_effect=ValueError("unreadable")),
+        patch("requests.Session.send") as request,
+        pytest.raises(GitHubThrottleError),
+    ):
+        resolver.try_with_fallback("github.com", listing, path=_PATH, unauth_first=True)
+
+    assert request.call_count == 0
+    assert _resolutions(manager) == 0
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="#5672: GHES resolves its credential before the anonymous attempt; lazy "
+    "resolution makes this 0",
+)
+def test_a_throttled_ghes_listing_resolves_no_credential() -> None:
+    listing = _Listing(_git_failure(403))
+    resolver, manager = _resolver()
+    with (
+        patch.dict(os.environ, {"GITHUB_HOST": "ghes.example.test"}, clear=True),
+        patch(_PROBE, return_value=ListingProbe.THROTTLED),
+        pytest.raises(GitHubThrottleError),
+    ):
+        resolver.try_with_fallback("ghes.example.test", listing, path=_PATH, unauth_first=True)
+
+    assert _resolutions(manager) == 0

@@ -130,18 +130,48 @@ def probe_listing(host: str, port: int | None, repo_path: str) -> ListingProbe:
     the command.
     """
     from apm_cli.core.host_providers import bare_host
-    from apm_cli.core.invocation_memo import invocation_memo
 
     parts = [part for part in repo_path.strip("/").split("/") if part]
     if len(parts) < 2:
         return ListingProbe.UNKNOWN
     owner, repo = parts[0], parts[1].removesuffix(".git")
     authority = bare_host(host) + (f":{port}" if port else "")
-    key = (authority, owner.lower(), repo.lower())
+    return probe_listing_url(f"https://{authority}/{owner}/{repo}.git")
+
+
+def probe_listing_url(repo_url: str) -> ListingProbe:
+    """:func:`probe_listing` for the repository URL git contacts (after ``insteadOf``).
+
+    Anything but a plain ``https`` URL (ssh, file, userinfo, query) is
+    ``UNKNOWN`` with no request: it never unlocks a credential. THROTTLED is
+    memoised per origin, OPEN per repository URL.
+    """
+    import urllib.parse
+
+    from apm_cli.core.host_providers import bare_host
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    try:
+        parts = urllib.parse.urlsplit(repo_url)
+        port = parts.port
+    except ValueError:
+        return ListingProbe.UNKNOWN
+    if (
+        parts.scheme.lower() != "https"
+        or not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+        or parts.query
+        or parts.fragment
+    ):
+        return ListingProbe.UNKNOWN
+    authority = bare_host(parts.hostname) + (f":{port}" if port else "")
+    path = parts.path.rstrip("/")
+    key = (authority, path.lower())
     memo = invocation_memo(_PROBE_MEMO)
     if memo is not None and (authority in memo or key in memo):
         return memo.get(authority) or memo[key]
-    probe = _probe(f"https://{authority}/{owner}/{repo}.git/info/refs?service=git-upload-pack")
+    probe = _probe(f"https://{authority}{path}/info/refs?service=git-upload-pack")
     if memo is not None and probe is ListingProbe.THROTTLED:
         memo[authority] = probe  # a rate limit covers the whole origin
     elif memo is not None and probe is ListingProbe.OPEN:

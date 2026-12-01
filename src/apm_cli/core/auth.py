@@ -984,7 +984,7 @@ class AuthResolver:
                 )
                 # A 403 git hid the body of: probe before any credential lookup (#5643).
                 routed = route_hidden_forbidden(
-                    host_info, path, exc, lambda: operation(None, unauth_env)
+                    host_info, path, exc, lambda: operation(None, unauth_env), unauth_env
                 )
                 if routed is not ESCALATE:
                     return routed
