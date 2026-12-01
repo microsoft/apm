@@ -1483,27 +1483,15 @@ def uninstall_evidence_remedies(
 def _keep_without_evidence(
     result: CleanupResult, diagnostics, stale_path: str, verdict: str, dep_key: str
 ) -> None:
-    """Keep a file whose deployment evidence does not authorize deletion."""
-    from apm_cli.core.remediation import KEPT_DELETE_MANUALLY, KEPT_UNPROVEN_REASON, kept_note
+    """Keep a file whose deployment evidence does not authorize deletion, named once."""
+    from apm_cli.integration.cleanup_verdict import kept_file_line
 
     if verdict == UNPROVEN:
         result.skipped_unmanaged.append(stale_path)
         result.unproven.append(stale_path)
-        message = kept_note(stale_path, KEPT_UNPROVEN_REASON, KEPT_DELETE_MANUALLY)
-    elif verdict == UNREADABLE:
-        result.skipped_user_edit.append(stale_path)
-        message = (
-            f"Skipped removing {stale_path}: could not verify file content. "
-            "Inspect the file and delete it manually if no longer needed."
-        )
     else:
         result.skipped_user_edit.append(stale_path)
-        message = kept_note(  # the one kept-class line for an edit (R132c, R137b)
-            stale_path,
-            "it has been edited since APM deployed it",
-            "Delete it manually if you no longer need it, or ignore this warning to keep it.",
-        )
-    diagnostics.warn(message, package=dep_key)
+    diagnostics.warn(kept_file_line(stale_path, verdict), package=dep_key)
 
 
 def remove_stale_deployed_files(
@@ -1567,9 +1555,8 @@ def remove_stale_deployed_files(
         responsible for any post-deletion bookkeeping (extending the
         new ``deployed_files`` list with ``failed`` so they are retried,
         invoking :meth:`BaseIntegrator.cleanup_empty_parents` on
-        ``deleted_targets``, calling
-        naming each ``skipped_user_edit`` entry again (this function names
-        it once, with its remedy; R137b), and naming ``announced_paths`` to the user via
+        ``deleted_targets`` (each kept file is already named once,
+        R143), and naming ``announced_paths`` to the user via
         :meth:`CommandLogger.stale_cleanup` /
         :meth:`InstallLogger.orphan_cleanup`).
     """

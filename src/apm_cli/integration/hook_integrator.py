@@ -56,8 +56,10 @@ from apm_cli.integration.hook_command_paths import (
     wrapping_quote,
 )
 from apm_cli.integration.hook_command_warnings import warn_unresolved_plugin_root
+from apm_cli.integration.hook_config_io import read_per_file_hook
 from apm_cli.integration.hook_cursor_preflight import preflight_cursor_hooks
 from apm_cli.integration.hook_file_routing import hook_package_label
+from apm_cli.integration.hook_merge_keeps import merge_edited_keeps, name_merge_kept_entries
 from apm_cli.integration.hook_native_formats import (
     _legacy_hook_entries,
     _to_antigravity_hook_entries,
@@ -321,7 +323,7 @@ def _emit_hook_event_diagnostics(
             f"Target expects {expected_casing} (e.g. {example}). "
             f"Rename events to match the {expected_casing} convention, then reinstall."
         )
-        _log.warning(
+        _log.debug(  # named above by _rich_warning (#5642)
             "target %s: hook event casing mismatch (no mapping): %s",
             target_key,
             ", ".join(safe_mismatched),
@@ -1076,6 +1078,8 @@ class HookIntegrator(BaseIntegrator):
 
             target_path = copilot_hook_target(hooks_dir, package_name, hook_file)
             rel_path = portable_relpath(target_path, project_root)
+            # A FIFO or other special file is refused by name, never read (#5561).
+            read_per_file_hook(target_path, project_root, user_scope=user_scope)
 
             if self.check_collision(
                 target_path, rel_path, managed_files, force, diagnostics=diagnostics
@@ -1304,6 +1308,7 @@ class HookIntegrator(BaseIntegrator):
 
         # Safe legacy leaf aliases retire with the canonical marker (#3665).
         owned_markers = frozenset({source_marker, *legacy_source_markers})
+        edits = merge_edited_keeps(json_config[container], sidecar_data, owned_markers)
         if config.target_key == "cursor":
             drop_source_entries(json_config[container], owned_markers, keep=keeps)
 
@@ -1392,7 +1397,7 @@ class HookIntegrator(BaseIntegrator):
                     kept_entries = [
                         e
                         for e in prior_entries
-                        if keeps(e)
+                        if keeps(e, event_name)
                         or not self._should_remove_prior_merged_entry(
                             e,
                             source_marker=source_marker,
@@ -1431,7 +1436,7 @@ class HookIntegrator(BaseIntegrator):
                             json_config[container][alias] = [
                                 e
                                 for e in json_config[container][alias]
-                                if keeps(e)
+                                if keeps(e, alias)
                                 or not self._should_remove_prior_merged_entry(
                                     e,
                                     source_marker=source_marker,
@@ -1487,7 +1492,7 @@ class HookIntegrator(BaseIntegrator):
                     f"Hook file {rel_hook} contributed no entries to "
                     f"{config.target_key} settings; skipped."
                 )
-                _log.warning(
+                _log.debug(  # named above by _rich_warning (#5642)
                     "Hook file %s contributed no entries to %s settings "
                     "(all events empty or non-list); skipping.",
                     hook_file,
@@ -1513,19 +1518,17 @@ class HookIntegrator(BaseIntegrator):
             scripts_adopted += copy_result.files_adopted
 
         drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)
+        name_merge_kept_entries(  # adopt an exact twin, name the rest once (#5642)
+            json_config[container], source_marker, owned_markers, package_name, config,
+            target, project_root, managed_files, target_paths, user_scope, diagnostics,
+        )  # fmt: skip
         canonical_hook_order(json_config[container])
         # Shared configs are cleaned by ownership, never file-level deletion.
         write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)
 
-        if config.schema_strict:
-            sidecar_out = _extract_apm_source_sidecar(json_config.get(container, {}))
-
-            # Write sidecar
-            sidecar_path = target_dir / _APM_HOOKS_SIDECAR
-            if sidecar_out:
-                write_hook_sidecar(sidecar_path, sidecar_out, project_root, user_scope)
-            elif sidecar_path.exists():
-                remove_hook_sidecar(sidecar_path)
+        if config.schema_strict:  # An edited entry keeps its claim (R134).
+            edits.write_sidecar(json_config[container], sidecar_path, project_root, user_scope)
+        edits.warn(diagnostics, self, package_info, project_root, target, json_path)
 
         # Display only finalized, schema-clean native entries.
         for _label, _path, _hook_file, _file_event_entries in pending_display:
@@ -2045,4 +2048,4 @@ class HookIntegrator(BaseIntegrator):
             elif had_sidecar:
                 remove_hook_sidecar(sidecar_path)
         except (ValueError, OSError, TypeError) as exc:
-            user_config.note_cleanup_failure(stats, exc, json_path)
+            user_config.note_cleanup_failure(stats, exc, getattr(exc, "sidecar", json_path))

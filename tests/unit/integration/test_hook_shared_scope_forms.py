@@ -31,10 +31,11 @@ def _deployed_scripts(tmp_path_factory, monkeypatch):
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
-    scripts = home / ".claude" / "hooks" / "pkga" / "scripts"
-    scripts.mkdir(parents=True)
-    for name in ("a.py", "a.ps1"):
-        (scripts / name).write_text("", encoding="utf-8")
+    for script in ("scripts/a.py", "scripts/a.ps1", "a.py", "a.sh"):
+        for root in (".claude", ".gemini"):
+            path = home / root / "hooks" / "pkga" / script
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("", encoding="utf-8")
 
 
 def _entry(command: str, marker: str = "pkga") -> dict:
@@ -107,10 +108,6 @@ def _scan_covered(path: str, claims) -> bool:
     return path in claims or any(c.endswith("/") and path.startswith(c) for c in claims)
 
 
-def _claim_index(claims):
-    return frozenset(claims), frozenset(c for c in claims if c.endswith("/"))
-
-
 def test_covered_matches_a_full_scan_on_mixed_exact_and_directory_claims():
     claims = [
         ".claude/hooks/pkga/scripts/a.py",
@@ -135,9 +132,8 @@ def test_covered_matches_a_full_scan_on_mixed_exact_and_directory_claims():
     ]
     for drop_root in (False, True):
         kept = [c for c in claims if not (drop_root and c == "/")]
-        exact, directories = _claim_index(kept)
         for path in paths:
-            assert _covered(path, exact, directories) == _scan_covered(path, kept), path
+            assert _covered(path, frozenset(kept)) == _scan_covered(path, kept), path
 
 
 class _CountingSet(frozenset):
@@ -155,9 +151,8 @@ def test_covered_costs_depth_lookups_per_path_not_claims():
     claims += [f"f{i}/a/b.py" for i in range(25)]
     stale = [f"x{i}/" + "/".join(f"s{j}" for j in range(depth)) + "/run.sh" for i in range(50)]
     _CountingSet.lookups = 0
-    exact = _CountingSet(claims)
-    directories = _CountingSet(c for c in claims if c.endswith("/"))
-    assert not any(_covered(path, exact, directories) for path in stale)
+    indexed = _CountingSet(claims)
+    assert not any(_covered(path, indexed) for path in stale)
     assert _CountingSet.lookups <= len(stale) * (depth + 2)
 
 
@@ -287,3 +282,160 @@ def test_a_fifo_other_scope_lockfile_is_unreadable_without_blocking(tmp_path) ->
         signal.signal(signal.SIGALRM, previous)
     assert owner.unreadable == tmp_path / "apm.lock.yaml"
     assert owner.claims_file is True
+
+
+def test_a_cleanup_that_cannot_read_the_sidecar_names_the_sidecar(tmp_path) -> None:
+    """I7: an unreadable apm-hooks.json fails cleanup naming that file, not its config."""
+    from apm_cli.integration.hook_integrator import HookIntegrator
+
+    config = tmp_path / ".claude" / "settings.json"
+    config.parent.mkdir(parents=True)
+    entry = {"hooks": [{"type": "command", "command": "echo a"}], "_apm_source": "pkga"}
+    config.write_text(json.dumps({"hooks": {"PreToolUse": [entry]}}), encoding="utf-8")
+    sidecar = config.parent / "apm-hooks.json"
+    sidecar.write_text("{not json", encoding="utf-8")
+    stats = {"errors": 0, "files_removed": 0}
+
+    HookIntegrator._clean_apm_entries_from_json(
+        config, stats, sidecar_path=sidecar, root=tmp_path, user_scope=False
+    )
+
+    assert stats["errors"] == 1
+    assert stats["failed_paths"] == [sidecar.as_posix()]
+    assert sidecar.read_text(encoding="utf-8") == "{not json"
+
+
+@pytest.mark.parametrize(
+    ("event", "matcher", "kept"),
+    [
+        ("PreToolUse", "Bash", True),
+        ("preToolUse", "Bash", True),  # an alias of the same event
+        ("PreToolUse", "Read", False),  # the other scope moved the matcher
+        ("PostToolUse", "Bash", False),  # the other scope moved the event
+    ],
+    ids=["same-binding", "event-alias", "changed-matcher", "changed-event"],
+)
+def test_an_inline_copy_stays_only_for_the_exact_binding_the_other_scope_ships(
+    tmp_path, event: str, matcher: str, kept: bool
+) -> None:
+    """#5659: an inline entry is the other scope's only while it ships that event,
+    matcher and command, rendered for the shared config's target."""
+    other = tmp_path / "other" / "pkga"
+    _source(other, "echo x")
+    owner = SharedScopeOwner(
+        markers=frozenset({"pkga"}),
+        root_dir=".claude",
+        target_name="claude",
+        sources=(("pkga", other),),
+    )
+    entry = {**_entry("echo x"), "matcher": matcher}
+    assert owner.keeps(entry, event) is kept
+
+
+@pytest.mark.parametrize(
+    "command",
+    ['echo "$CLAUDE_PROJECT_DIR"', "cat .claude/settings.json", "echo ${CLAUDE_PROJECT_DIR}/x"],
+)
+def test_author_text_naming_the_project_or_root_is_scope_neutral(command: str) -> None:
+    """S115 r4746947368: only a rewritten script reference (<root>/hooks/) marks a
+    rendering's scope; author text naming CLAUDE_PROJECT_DIR or the root does not."""
+    assert entry_scope_form(_entry(command), ".claude") is None
+
+
+def test_a_programmatic_install_without_a_logger_still_refuses(tmp_path, monkeypatch) -> None:
+    """T1 (class 2): run_install_pipeline's logger=None default must not skip the refusal."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.integration.hook_shared_scope import refuse_install_on_unreadable_lockfile
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / "settings.json").write_text("{}\n", encoding="utf-8")
+    (home / ".apm").mkdir()
+    lock = home / ".apm" / "apm.lock.yaml"
+    lock.write_text("lockfile_version: [unterminated\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    ctx = SimpleNamespace(
+        logger=None,
+        dry_run=False,
+        lockfile_only=False,
+        targets=[KNOWN_TARGETS["claude"]],
+        existing_lockfile=None,
+        project_root=home,
+        scope=InstallScope.PROJECT,
+    )
+
+    with pytest.raises(SystemExit) as refused:
+        refuse_install_on_unreadable_lockfile(ctx)
+
+    assert refused.value.code == 1
+    assert lock.read_text(encoding="utf-8") == "lockfile_version: [unterminated\n"
+
+
+@pytest.mark.parametrize(
+    ("path", "covered"),
+    [
+        (".claude/hooks/pkga/a.sh", True),  # exact claim
+        (".claude/skills/s/SKILL.md", True),  # under a directory claim
+        (".claude/skills-other/x.md", False),  # a sibling prefix is not the directory
+        (".claude/hooks/pkgb/b.sh", False),
+    ],
+)
+def test_other_scope_claims_cover_exact_paths_and_claimed_directories(
+    path: str, covered: bool
+) -> None:
+    """The indexed coverage lookup keeps the exact and directory-claim semantics (#5595)."""
+    from apm_cli.integration.hook_shared_scope import _covered
+
+    claims = frozenset({".claude/hooks/pkga/a.sh", ".claude/skills/"})
+    assert _covered(path, claims) is covered
+
+
+@pytest.mark.parametrize(
+    ("command", "root_dir", "form"),
+    [
+        ("python3 .gemini/hooks/pkga/a.py", ".gemini", "project"),  # bare non-Claude project form
+        ('python3 "$HOME"/.claude/hooks/pkga/a.py', ".claude", "user"),  # quoted home anchor
+        ("python3 /opt/claude-config/hooks/pkga/a.py", ".claude", None),  # CLAUDE_CONFIG_DIR root
+    ],
+    ids=["gemini-bare-project", "quoted-home-user", "config-dir-outside-home"],
+)
+def test_script_reference_forms_across_roots(command: str, root_dir: str, form) -> None:
+    """R159: the single owner classifies each rendering only by its script reference."""
+    assert entry_scope_form(_entry(command), root_dir) == form
+
+
+def test_an_unclassifiable_entry_is_kept_while_the_other_lock_is_unreadable(tmp_path) -> None:
+    """A script outside <root>/hooks/ has no scope form; with the other scope's lockfile
+    unreadable its entry is kept (fail closed), never retired as this scope's."""
+    from pathlib import Path
+
+    owner = SharedScopeOwner(
+        markers=frozenset({"pkga"}),
+        claims_file=True,
+        unreadable=Path(tmp_path / "apm.lock.yaml"),
+        root_dir=".claude",
+    )
+    assert owner.keeps(_entry("python3 /opt/claude-config/hooks/pkga/a.py"), "PreToolUse")
+
+
+def test_one_owner_defines_a_renderings_scope_form() -> None:
+    """R159a boundary: entry_scope_form is defined once, in integration/hook_shared_scope.py;
+    no module re-derives a rendering's scope from its own copy."""
+    import ast
+    from pathlib import Path as _Path
+
+    import apm_cli
+
+    src = _Path(apm_cli.__file__).parent
+    owners = [
+        path.relative_to(src).as_posix()
+        for path in sorted(src.rglob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.FunctionDef) and node.name == "entry_scope_form"
+    ]
+    assert owners == ["integration/hook_shared_scope.py"]

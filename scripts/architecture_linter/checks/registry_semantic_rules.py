@@ -203,7 +203,7 @@ _USER_ROOT_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         (
             "if path.is_symlink():\n    return 'skipped-symlink'",
             "ensure_path_within(path, deploy_root)",
-            "existing = path.read_text(encoding='utf-8')",
+            "existing = read_compiled_root(path)",
             "protected = protected_user_root_status(path, existing)",
             "if protected is not None:\n    return protected",
             "if existing != expected:\n    return 'skipped-modified'",
@@ -324,6 +324,7 @@ _USER_CONFIG_RAW_PARSE_ALLOWED = frozenset(
         ("src/apm_cli/integration/hook_bundle.py", "is_deployed_hook_module_metadata"),
         ("src/apm_cli/integration/hook_bundle.py", "_hook_module_type"),
         ("src/apm_cli/integration/hook_source_selection.py", "_parse_hook_json"),
+        ("src/apm_cli/integration/hook_shared_scope.py", "_read_hook_source"),
     }
 )
 

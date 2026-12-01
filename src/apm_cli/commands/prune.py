@@ -83,26 +83,32 @@ def _orphan_decision(
     )
 
 
+def _retire_on_dropped_targets(hook_stats: dict, apm_package, project_root: Path, logger) -> dict:
+    """Retire the pruned packages' proven entries on targets dropped from targets: (R149).
+
+    An unproven entry left there is named once (R161a).
+    """
+    from ..core.invocation_memo import invocation_memo
+    from ..integration._hook_dropped_targets import retire_removed_on_dropped_targets
+    from ..integration.targets import resolve_targets
+
+    explicit = list(apm_package.canonical_targets) or None
+    targets = resolve_targets(project_root, user_scope=False, explicit_target=explicit)
+    markers = frozenset(invocation_memo("hook_retiring_markers") or ())
+    return retire_removed_on_dropped_targets(
+        hook_stats, project_root, None, targets, user_scope=False, markers=markers, logger=logger
+    )
+
+
 def _kept_hook_files(hook_stats: dict, project_root: Path, hook_errors: int) -> str:
     """One kept line naming each hook config or sidecar prune could not reconcile (R133)."""
     from ..core.remediation import kept_file_message
-    from ..integration.hook_config_ownership import read_hook_sidecar
-
-    def failed_file(config: Path) -> str:
-        """The sidecar when it is the unreadable file beside *config*, else *config*."""
-        sidecar = config.parent / "apm-hooks.json"
-        try:
-            if sidecar.exists():
-                read_hook_sidecar(sidecar)
-        except (OSError, ValueError, TypeError):
-            return sidecar.resolve().as_posix()
-        return config.resolve().as_posix()
 
     root = project_root.resolve().as_posix().rstrip("/") + "/"
     shown = sorted(
         {
             path[len(root) :] if path.startswith(root) else path
-            for path in (failed_file(Path(p)) for p in hook_stats.get("failed_paths", []))
+            for path in (Path(p).resolve().as_posix() for p in hook_stats.get("failed_paths", []))
         }
     )
     subject = ", ".join(shown) or f"hook entries of {hook_errors} pruned dependency(ies)"
@@ -661,6 +667,9 @@ def prune(ctx, dry_run):
 
                 hook_stats = HookIntegrator().reconcile_after_removal(
                     apm_package, project_root, lockfile=lockfile
+                )
+                hook_stats = _retire_on_dropped_targets(
+                    hook_stats, apm_package, project_root, logger
                 )
                 hook_errors = hook_stats.get("errors", 0)
                 if hook_errors:

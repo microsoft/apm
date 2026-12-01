@@ -1629,7 +1629,7 @@ def _sync_integrations_after_uninstall(
         evidence=evidence,
     )
     result = retire_removed_on_dropped_targets(  # a target dropped from targets: (R149)
-        result, project_root, lockfile, _resolved_targets, user_scope=user_scope
+        result, project_root, lockfile, _resolved_targets, user_scope=user_scope, logger=logger
     )
     counts["hooks"] = result.get("files_removed", 0)
     for refusal in result.get("refusals", []):

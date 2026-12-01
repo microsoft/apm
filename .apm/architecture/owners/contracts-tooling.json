@@ -6,7 +6,11 @@
       "decision": "User-facing remediation advice: the command to run and the reported state it clears",
       "owner": "core/remediation.py (Remediation catalog and renderers); policy/allowlist_remedy.py proves when the dependency-allowlist uninstall advice applies",
       "selectors": ["src/apm_cli/core/remediation.py", "src/apm_cli/policy/allowlist_remedy.py"],
-      "guards": ["contracts-tooling-remediation-advice", "contracts-tooling-remediation-drift-kinds"]
+      "guards": [
+        "contracts-tooling-kept-note-owner",
+        "contracts-tooling-remediation-advice",
+        "contracts-tooling-remediation-drift-kinds"
+      ]
     },
     {
       "id": "human-scope-evidence",
@@ -187,10 +191,17 @@
     {
       "id": "read-only-lockfile-path",
       "decision": "Lockfile read path, timestamp emission, reproducible fallback, and marketplace declaration association",
-      "owner": "deps/lockfile.py (resolve_lockfile_path_for_read, LockFile.write, resolve_reproducible_timestamp, LockedDependency alias projection, LockFile.get_dependency; deps/lockfile_lookup.py locked_row_for reads the row from_dependency_ref wrote)",
-      "selectors": ["src/apm_cli/deps/lockfile.py", "src/apm_cli/deps/lockfile_lookup.py"],
+      "owner": "deps/lockfile.py (resolve_lockfile_path_for_read, LockFile.write, resolve_reproducible_timestamp, LockedDependency alias projection, LockFile.get_dependency; deps/lockfile_lookup.py locked_row_for reads the row from_dependency_ref wrote; deps/lockfile_regular.py read_lockfile_text reads a lockfile only as a regular file, never blocking on a FIFO)",
+      "selectors": [
+        "src/apm_cli/deps/lockfile.py",
+        "src/apm_cli/deps/lockfile_lookup.py",
+        "src/apm_cli/deps/lockfile_regular.py"
+      ],
       "guards": [
         "contracts-tooling-lockfile-read",
+        "contracts-tooling-lockfile-regular-read",
+        "contracts-tooling-lockfile-regular-routes",
+        "contracts-tooling-lockfile-regular-write",
         "contracts-tooling-lockfile-symlink-write-guard",
         "contracts-tooling-lockfile-timestamp",
         "contracts-tooling-lockfile-timestamp-constructor",

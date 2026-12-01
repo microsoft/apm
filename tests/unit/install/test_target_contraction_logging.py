@@ -17,6 +17,7 @@ from apm_cli.install.manifest_reconcile import (
     SelectedCleanupOutcome,
     reconcile_target_deployed_files,
 )
+from apm_cli.integration.cleanup_verdict import KEPT_FILE_NEXT_STEP
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.content_hash import compute_file_hash
 from apm_cli.utils.diagnostics import DiagnosticCollector
@@ -89,8 +90,7 @@ def test_contraction_deletion_is_surfaced_at_default_verbosity(tmp_path):
 
 
 def test_contraction_user_edit_skip_is_surfaced(tmp_path):
-    """A user-edited dropped-target file MUST be kept AND named exactly once, by the
-    cleanup owner's diagnostic with its remedy; the logger never repeats it (R137b)."""
+    """A user-edited dropped-target file MUST be kept AND named exactly once (R143)."""
     lockfile, _claude_rel, cursor_rel, _claude_abs, cursor_abs = _seed_lockfile(tmp_path)
     evidence = receipted_evidence(tmp_path)
     cursor_abs.write_text("# cursor rule\nUSER EDIT\n", encoding="utf-8")
@@ -108,11 +108,9 @@ def test_contraction_user_edit_skip_is_surfaced(tmp_path):
     )
 
     assert cursor_abs.exists(), "a user-edited file MUST be preserved, not deleted"
-    named = [
-        d.message for d in diagnostics.by_category().get("warning", []) if cursor_rel in d.message
-    ]
-    assert len(named) == 1 and "Delete it manually" in named[0], named
-    assert logger.user_edit_calls == [], "the logger must not name it a second time"
+    named = [d.message for d in diagnostics._diagnostics if cursor_rel in d.message]
+    assert named == [f"Kept {cursor_rel}: edited since APM deployed it. {KEPT_FILE_NEXT_STEP}"]
+    assert logger.user_edit_calls == [], "the cleanup owner names it; the logger never again"
     assert sum(count for _key, count in logger.stale_cleanup_calls) == 0, (
         "nothing was deleted, so no stale_cleanup count should be reported"
     )
