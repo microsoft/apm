@@ -218,9 +218,49 @@ def test_installed_direct_global_mcp_bootstrap_retarget_and_prune(
     assert _workspace(scenario) == before
 
 
+def _link_config(config: Path, *, directory: bool) -> tuple[Path, Path]:
+    """Move the config (or its directory) aside and link it back; return (link, real config)."""
+    if directory:
+        parent = config.parent
+        destination = parent.with_name(parent.name + "-personal")
+        parent.rename(destination)
+        parent.symlink_to(destination, target_is_directory=True)
+        return parent, destination / config.name
+    observed = config.with_name("personal.json")
+    config.rename(observed)
+    config.symlink_to(observed)
+    return config, observed
+
+
+@pytest.mark.parametrize("target", list(_TARGETS))
+@pytest.mark.parametrize("kind", ["file", "directory"])
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_installed_global_mcp_writes_through_a_link_the_user_owns(
+    tmp_path: Path, apm_binary_path: Path, target: str, kind: str
+) -> None:
+    """R104b (#5578): at -g a config the user links to their own file is updated in
+    place; the link stays a link and the server lands in the real file."""
+    scenario = _scenario(tmp_path, apm_binary_path)
+    _seed(scenario, target, {})
+    _write_root(scenario, [_server("probe")])
+    command = ("install", "-g", "--target", target, "--no-policy")
+    assert scenario.run(*command).returncode == 0
+    config = scenario.config(target)
+    link, observed = _link_config(config, directory=kind == "directory")
+    pointer = os.readlink(link)
+    _write_root(scenario, [_server("probe"), _server("second")])
+
+    result = scenario.run(*command)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert "second" in observed.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("target", list(_TARGETS))
 @pytest.mark.parametrize(
-    "unsafe", ["jsonc", "file-symlink", "directory-symlink", "unreadable", "invalid-map"]
+    "unsafe",
+    ["jsonc", "file-symlink-foreign", "directory-symlink-foreign", "unreadable", "invalid-map"],
 )
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink and permission refusal contract")
 def test_installed_global_mcp_refusal_preserves_owned_state(
@@ -242,16 +282,13 @@ def test_installed_global_mcp_refusal_preserves_owned_state(
         config.write_bytes(b"// personal comment\n" + original)
     elif unsafe == "invalid-map":
         config.write_text(json.dumps({_TARGETS[target][1]: ["personal"]}), encoding="utf-8")
-    elif unsafe == "file-symlink":
-        observed = config.with_name("personal.json")
-        config.rename(observed)
-        config.symlink_to(observed)
-    elif unsafe == "directory-symlink":
-        parent = config.parent
-        destination = parent.with_name(parent.name + "-personal")
-        parent.rename(destination)
-        parent.symlink_to(destination, target_is_directory=True)
-        observed = destination / config.name
+    elif unsafe.endswith("-symlink-foreign"):
+        # R104b (#5578): -g writes through a link only when the user owns it end to
+        # end; a link another user owns (the test seam) keeps the refusal.
+        link, observed = _link_config(config, directory=unsafe.startswith("directory"))
+        scenario.env["APM_TEST_FOREIGN_OWNED"] = os.pathsep.join(
+            str(path) for path in (link, observed.parent if link != config else observed)
+        )
     before = observed.read_bytes()
     if unsafe == "unreadable":
         config.chmod(0)
