@@ -39,6 +39,7 @@ class UnparseableUserConfigError(ValueError):
 
         self.shown = printable_ascii_text(shown)
         self.position = position
+        self.decode_error: Exception | None = None
         super().__init__(
             f"Refusing to change {self.shown}: it is not {expected or 'valid ' + kind} ({position}: "
             f"{printable_ascii_text(detail)}). APM left the file unchanged. "
@@ -85,12 +86,11 @@ def parse_user_json(
     try:
         data = json.loads(text[len(bom) :], **json_options)
     except json.JSONDecodeError as exc:
-        raise UnparseableUserConfigError(
-            shown or str(path),
-            "JSON",
-            f"line {exc.lineno} column {exc.colno}",
-            exc.msg,
-        ) from None
+        error = UnparseableUserConfigError(
+            shown or str(path), "JSON", f"line {exc.lineno} column {exc.colno}", exc.msg
+        )
+        error.decode_error = exc  # a caller with its own wording can quote the parser
+        raise error from None
     if isinstance(data, dict):
         document = UserJsonDocument(data)
         document.bom = bom

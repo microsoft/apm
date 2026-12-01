@@ -28,6 +28,15 @@ from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, tree_digest, write
+from tests.integration.test_intellij_mcp_config_lifecycle import (
+    _SERVER_URL,
+    _create_environment,
+    _intellij_paths,
+    _json_bytes,
+    _runner,
+    _write_consumer,
+    _write_mcp_package,
+)
 from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
@@ -613,3 +622,47 @@ def test_merge_refusal_changes_no_other_target(tmp_path: Path, apm_binary_path: 
 
     _assert_refused(result, ".claude/settings.json", "line 4 column 1", before, world)
     assert "echo h2" not in (world.project / _HOOK_CONFIGS["codex"]).read_text(encoding="utf-8")
+
+
+def test_intellij_bom_config_merges_and_keeps_bom_and_user_server(
+    tmp_path: Path,
+    apm_binary_path: Path,
+) -> None:
+    """#5664: a BOM-prefixed JetBrains MCP config is valid input (#5596 owner parser):
+    the package's server merges, the BOM and the user's server stay; a malformed
+    config is still refused by name with the file unchanged."""
+    isolated = _create_environment(tmp_path, "bom")
+    package = isolated.package_root / "agent-config"
+    package.mkdir()
+    _write_mcp_package(package)
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    _write_consumer(project, "../../packages/agent-config", "intellij-bom-consumer")
+    environment = isolated.subprocess_env(overrides={"APM_NON_INTERACTIVE": "1"})
+    canonical, _legacy, _data_path = _intellij_paths(isolated)
+    canonical.parent.mkdir(parents=True)
+    user = {"command": "user-owned"}
+    bom = b"\xef\xbb\xbf"
+    canonical.write_bytes(bom + _json_bytes({"servers": {"user-server": user}}))
+    install = ("install", "--target", "intellij", "--trust-transitive-mcp", "--no-policy")
+
+    result = _runner(apm_binary_path).run(
+        install, scenario_id="intellij-bom-merge", cwd=project, env=environment
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    written = canonical.read_bytes()
+    assert written.startswith(bom), written[:16]
+    servers = json.loads(written[len(bom) :].decode("utf-8"))["servers"]
+    assert servers["user-server"] == user
+    assert servers["managed-server"]["url"] == _SERVER_URL
+
+    malformed = bom + b'{"servers": {"user-server": {"command": "user-owned"},}\n'
+    canonical.write_bytes(malformed)
+    refused = _runner(apm_binary_path).run(
+        install, scenario_id="intellij-bom-malformed", cwd=project, env=environment
+    )
+
+    assert refused.returncode == 1, refused.stdout + refused.stderr
+    assert "is malformed JSON" in refused.stdout + refused.stderr
+    assert canonical.read_bytes() == malformed
