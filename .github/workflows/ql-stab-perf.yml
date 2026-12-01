@@ -34,22 +34,51 @@ jobs:
         with:
           enable-cache: false
       - run: uv sync --frozen --extra dev
-      - name: Measure + callers
+      - name: Caller-keyed counter (probe only)
+        run: |
+          python3 - <<'PY'
+          p = "tests/benchmarks/spawn_counter/sitecustomize.py"
+          s = open(p).read()
+          old = """            def wrapper(*a, **k):
+                _bump(_fs, key)
+                return real(*a, **k)"""
+          new = """            def wrapper(*a, **k):
+                _bump(_fs, key)
+                import traceback as _tb
+                where = "<non-apm>"
+                for fr in reversed(_tb.extract_stack(limit=14)[:-1]):
+                    if "apm_cli" in fr.filename:
+                        where = fr.filename.split("apm_cli/", 1)[-1] + ":" + fr.name + ":" + str(fr.lineno)
+                        break
+                _bump(_callers, key + " " + where)
+                return real(*a, **k)"""
+          assert old in s
+          s = s.replace(old, new)
+          s = s.replace("    _fs = {}\n", "    _fs = {}\n    _callers = {}\n", 1)
+          s = s.replace('        if _fs:\n            record["fs"] = _fs\n',
+                        '        if _fs:\n            record["fs"] = _fs\n        if _callers:\n            with open("/tmp/qlcallers/" + os.path.basename(_LOG), "a") as cf:\n                cf.write(json.dumps(_callers) + "\\n")\n', 1)
+          open(p, "w").write(s)
+          PY
+          grep -n "_callers" tests/benchmarks/spawn_counter/sitecustomize.py | head
+          mkdir -p /tmp/qlcallers
+      - name: Measure
         env:
           APM_E2E_TESTS: "1"
           APM_PERF_COUNT_BUDGETS_MEASURE: "1"
         run: |
           set +e
           uv run --frozen --no-sync --extra dev python -m pytest -p no:cacheprovider -q -n 0 \
-            tests/integration/test_perf_count_budgets.py -k "test_journey_stays" 2>&1 | grep -o 'MEASURED {.*}' > measured.txt
-          uv run --frozen --no-sync --extra dev python .github/ql/journey_callers.py > callers.txt 2>callers.err
-          tail -3 callers.err
-          wc -c measured.txt callers.txt
+            tests/integration/test_perf_count_budgets.py -k "test_journey_stays" > pytest.log 2>&1
+          grep -o 'MEASURED {.*}' pytest.log > measured.txt
+          tail -60 pytest.log > pytest-tail.txt
+          cp -r /tmp/qlcallers callers
+          ls callers
           exit 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stab-perf-${{ matrix.side }}
           path: |
             measured.txt
-            callers.txt
+            pytest-tail.txt
+            callers/
           retention-days: 3
