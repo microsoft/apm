@@ -619,6 +619,7 @@ contracts-tooling-linter-cache-content-key
 contracts-tooling-linter-cache-parse-once
 contracts-tooling-local-identity
 contracts-tooling-local-path-anchor
+contracts-tooling-lock-commit-backstop
 contracts-tooling-lockfile-generator-gate
 contracts-tooling-lockfile-generator-stamp
 contracts-tooling-lockfile-read
@@ -802,6 +803,7 @@ mutation_writes.mcp_package_launcher
 mutation_writes.mcp_passthrough_denylist
 mutation_writes.mcp_remote_shape_table
 mutation_writes.mcp_remote_transport_normalization
+mutation_writes.mcp_server_table_shape
 mutation_writes.mcp_target_selection
 mutation_writes.neutral_hook_contract
 mutation_writes.opencode_enabled_intent

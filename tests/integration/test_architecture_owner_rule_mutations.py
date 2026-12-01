@@ -2327,6 +2327,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Local sources re-decide the user-scope anchor instead of calling the owner.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-lock-commit-backstop",
+        rule_id="contracts-tooling-lock-commit-backstop",
+        path="src/apm_cli/install/phases/lockfile.py",
+        old="            commit_guard.refuse_throttle_unresolved_rows(self.ctx)\n",
+        new="",
+        intent="The lockfile is built without refusing a row a throttle left without its commit.",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-lockfile-generator-gate",
         rule_id="contracts-tooling-lockfile-generator-gate",
         path="src/apm_cli/commands/pack.py",
@@ -2607,6 +2615,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old='remote, runtime_label="Kiro", server_name=server_name',
         new='{"transport": remote.get("transport_type")}, runtime_label="Kiro"',
         intent="Kiro re-derives the remote transport from the raw legacy key.",
+    ),
+    MutationCase(
+        guard_id="hooks-integrations-mcp-server-table-shape",
+        rule_id="mutation_writes.mcp_server_table_shape",
+        path="src/apm_cli/adapters/client/copilot.py",
+        old="servers = object_server_table(current, self.mcp_servers_key) or {}",
+        new="servers = current.get(self.mcp_servers_key) or {}",
+        intent="An adapter reads a list MCP server table as entries again (#5653).",
     ),
     MutationCase(
         guard_id="hooks-integrations-mcp-target-selection",
@@ -2944,8 +2960,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-local-bundle-hook-retirement",
         rule_id="install-deployment-local-bundle-hook-retirement",
         path="src/apm_cli/install/local_bundle_hooks.py",
-        old="        retire_merged_bundle_entries(project_root, targets, slug)\n",
-        new="        HookIntegrator().retire_local_bundle_hooks(slug, project_root, targets)\n",
+        old="        retire_merged_bundle_entries(project_root, targets, slug, current)\n",
+        new="        HookIntegrator().retire_local_bundle_hooks(slug, project_root, targets, current)\n",
         intent="A bundle reinstall retires merged hook entries outside the hook trust owner.",
     ),
     MutationCase(

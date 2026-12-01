@@ -225,6 +225,38 @@ class TestHandleGlobalFlag:
             symbol="info",
         )
 
+    @pytest.mark.parametrize(
+        ("status", "reason"),
+        [
+            ("skipped-modified", "edited or unverifiable generated file"),
+            ("skipped-symlink", "symlink"),
+        ],
+    )
+    def test_protected_root_warning_says_what_happens_and_how_to_remove_it(
+        self, tmp_path, capsys, status, reason
+    ):
+        """A kept root is never regenerated, so the warning must not promise it (#5558)."""
+        from apm_cli.commands.compile.cli import _handle_global_flag
+
+        source_root = tmp_path / "source"
+        (source_root / "apm_modules").mkdir(parents=True)
+        path = tmp_path / ".copilot/AGENTS.md"
+
+        with (
+            patch("apm_cli.core.scope.get_apm_dir", return_value=source_root),
+            patch(
+                "apm_cli.compilation.compile_user_root_contexts",
+                return_value=[_make_result("copilot", str(path), status)],
+            ),
+        ):
+            rc = _handle_global_flag(dry_run=False, logger=CommandLogger("compile"))
+
+        assert rc == 0
+        out = " ".join("".join(capsys.readouterr()).split())
+        assert f"copilot: kept {path} ({reason}); APM never overwrites or deletes it." in out
+        assert "Rename or remove it yourself if you no longer need it." in out
+        assert "regenerat" not in out
+
     def test_error_status_returns_1(self, tmp_path, capsys):
         """Result with 'error:...' status -> prints [x] and returns 1."""
         from apm_cli.commands.compile.cli import _handle_global_flag
