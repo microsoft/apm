@@ -334,3 +334,30 @@ def test_a_corrupt_sidecar_names_the_entry(tmp_path: Path, apm_binary_path: Path
 
     assert cell.config.read_bytes() == before
     _assert_named_once(result, _file_line(cell, "is unreadable"), _FILE_REMEDY)
+
+
+def test_a_retained_edited_entry_never_blocks_an_unrelated_uninstall(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5602 review: the uninstall preflight judges only this run's removals.
+
+    p's edited entry outlived p's removal (kept and named, R134); uninstalling k
+    later removes k and keeps p's entry as it is, with no refusal.
+    """
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    cell = _Scoped(world, "claude", False, world.project / "vendor" / "p", "./vendor/p")
+    _hook_package(cell.package)
+    _hook_package(world.project / "vendor" / "k", "k")
+    cell.config.parent.mkdir(parents=True, exist_ok=True)
+    cell.manifest(["./vendor/p", "./vendor/k"])
+    cell.apm("install")
+    cell.edit_entry()
+    cell.manifest(["./vendor/k"])
+    cell.apm("install")
+    assert "p.sh --strict" in cell.config.read_text(encoding="utf-8")
+
+    result = cell.apm("uninstall", "./vendor/k")
+
+    assert result.returncode == 0, _text(result)
+    config = cell.config.read_text(encoding="utf-8")
+    assert "k.sh" not in config and "p.sh --strict" in config, config

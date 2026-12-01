@@ -217,3 +217,31 @@ def test_an_update_with_a_kept_edited_hook_records_only_what_it_wrote(lifecycle_
         encoding="utf-8"
     )
     assert (world.project / "apm.yml").read_bytes() == manifest_bytes
+
+
+def test_a_refused_add_restores_a_linked_manifest_through_its_link(lifecycle_world) -> None:
+    """#5579 + R105 (as amended): the rollback restores apm.yml THROUGH the user's link.
+
+    The link stays a link, its target holds the bytes it had before the run, and no
+    regular file replaces it.
+    """
+    import os
+
+    world = lifecycle_world
+    _remote(world)
+    _project(world, "./pkgs/good")
+    manifest = world.project / "apm.yml"
+    real = world.root / "dotfiles" / "apm.yml"
+    real.parent.mkdir(parents=True)
+    real.write_bytes(manifest.read_bytes())
+    manifest.unlink()
+    manifest.symlink_to(real)
+    pointer, before = os.readlink(manifest), real.read_bytes()
+    _fail_commit_resolution(world)
+
+    result = driver.run(world, f"install {DEP} --target copilot")
+
+    assert result.returncode == 1, _out(result)
+    assert manifest.is_symlink() and os.readlink(manifest) == pointer, _out(result)
+    assert real.read_bytes() == before, _out(result)
+    assert not (world.project / DEPLOYED).exists()
