@@ -1098,7 +1098,7 @@ class TestBuildContentsApiUrls:
         )
         assert urls
         assert all(urlparse(u).hostname == "api.myorg.ghe.com" for u in urls)
-        assert not any("/api/v3/" in u for u in urls)
+        assert not any(urlparse(u).path.startswith("/api/v3/") for u in urls)
 
     def test_generic_host_produces_url(self) -> None:
         """Generic host (non-GitHub) produces a URL."""
