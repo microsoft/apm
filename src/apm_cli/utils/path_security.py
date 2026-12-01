@@ -117,7 +117,32 @@ def user_owned_link(link: Path) -> bool:
     link hop, the final target and, for a regular file replaced atomically,
     the directory holding it must belong to ``getuid()``. The target must be
     a directory or a regular file; anything foreign or special is refused.
+
+    The verdict is memoized per command, keyed by the link's identity
+    (``st_dev``, ``st_ino``, ``st_mode``, ``st_ctime_ns``) and its readlink
+    target: a repeat costs one ``lstat`` and one ``readlink`` instead of the
+    full walk, and a link replaced or retargeted mid-command is judged afresh.
     """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    text = os.path.abspath(link)
+    memo = invocation_memo("user-owned-link-verdicts")
+    if memo is None:
+        return _user_owned_link(text)
+    try:
+        info = os.lstat(text)
+        target = os.readlink(text) if S_ISLNK(info.st_mode) else None
+    except OSError:
+        return False
+    key = (text, info.st_dev, info.st_ino, info.st_mode, info.st_ctime_ns, target)
+    verdict = memo.get(key)
+    if verdict is None:
+        verdict = memo[key] = _user_owned_link(text)
+    return verdict
+
+
+def _user_owned_link(link: str) -> bool:
+    """:func:`user_owned_link` without the memo."""
     getuid = getattr(os, "getuid", None)
     uid = getuid() if getuid else None
     current = os.path.abspath(link)
@@ -148,6 +173,11 @@ def user_owned_link(link: Path) -> bool:
         return uid is None or _owner_uid(parent, follow=True) == uid
     except OSError:
         return False
+
+
+def _under_link_root(text: str, roots: Iterable[str]) -> bool:
+    """Whether the absolute path *text* is a user-scope link root or lies below one."""
+    return any(text == r or text.startswith(r.rstrip(os.sep) + os.sep) for r in roots)
 
 
 def followed_user_link(link: Path) -> bool:
@@ -181,8 +211,8 @@ def foreign_user_link(path: Path) -> Path | None:
     again, so every ``-g`` write asks here with the path as configured, at
     write time: one ``lstat`` per component under HOME, so a component
     flipped into a link after planning is still met. Only the verdict on a
-    link is memoized per command, keyed by the link's identity and target
-    (:func:`_link_verdict`), so a retargeted link is judged afresh.
+    link is memoized per command, keyed by its identity and target
+    (:func:`user_owned_link`), so a retargeted link is judged afresh.
     """
     roots = _USER_LINK_ROOTS.get()
     if not roots:
@@ -198,26 +228,11 @@ def foreign_user_link(path: Path) -> Path | None:
             info = os.lstat(text)
         except OSError:
             return None  # the walk stops at the first missing component
-        if S_ISLNK(info.st_mode) and not _link_verdict(candidate, info, under_root):
+        if S_ISLNK(info.st_mode) and not (
+            followed_user_link(candidate) if under_root else user_owned_link(candidate)
+        ):
             return candidate
     return None
-
-
-def _link_verdict(link: Path, info: os.stat_result, under_root: bool) -> bool:
-    """Whether ``-g`` may follow *link*; memoized per command by link identity and target."""
-    from apm_cli.core.invocation_memo import invocation_memo
-
-    try:
-        key = (str(link), info.st_ino, info.st_ctime_ns, os.readlink(link), under_root)
-    except OSError:
-        return False
-    memo = invocation_memo("foreign-link-verdicts")
-    if memo is not None and key in memo:
-        return memo[key]
-    verdict = followed_user_link(link) if under_root else user_owned_link(link)
-    if memo is not None:
-        memo[key] = verdict
-    return verdict
 
 
 def refuse_foreign_user_link(path: Path) -> None:
@@ -244,13 +259,35 @@ def user_link_logical_path(path: Path) -> Path | None:
     (``~/.claude/...``), not the link's target, so they stay valid when the
     dotfiles move. ``None`` when no followed link lies on *path*.
     """
-    if not _USER_LINK_ROOTS.get():
+    roots = _USER_LINK_ROOTS.get()
+    if not roots:
         return None
     current = Path(os.path.abspath(path))
     if ".." in current.parts:
         return None
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    # A name, never a write decision (every write re-walks at write time), so
+    # one walk per path per command is enough.
+    memo = invocation_memo("user-link-logical-paths")
+    key = (str(current), roots)
+    if memo is not None and key in memo:
+        return memo[key]
+    logical = _logical_path(current, roots)
+    if memo is not None:
+        memo[key] = logical
+    return logical
+
+
+def _logical_path(current: Path, roots: tuple[str, ...]) -> Path | None:
+    """:func:`user_link_logical_path` without the memo."""
     for candidate in reversed((current, *current.parents)):
-        if candidate.is_symlink() and followed_user_link(candidate):
+        # Only a link at or below a root is ever followed: skip the rest unstatted.
+        if (
+            _under_link_root(str(candidate), roots)
+            and candidate.is_symlink()
+            and followed_user_link(candidate)
+        ):
             parent = _strip_extended_prefix(resolve_path(candidate.parent))
             return parent / current.relative_to(candidate.parent)
     return None
@@ -265,11 +302,16 @@ def escapes_through_user_link(path: Path, resolved: Path, resolved_base: Path) -
     reference climbing into ``~/.claude``) is never admitted. Consulted only
     after a containment check fails, so the common path pays nothing.
     """
-    if not _USER_LINK_ROOTS.get():
+    roots = _USER_LINK_ROOTS.get()
+    if not roots:
         return False
     current = Path(os.path.abspath(path))
     for candidate in (current, *current.parents):
-        if candidate.is_symlink() and followed_user_link(candidate):
+        if (
+            _under_link_root(str(candidate), roots)
+            and candidate.is_symlink()
+            and followed_user_link(candidate)
+        ):
             parent = _strip_extended_prefix(resolve_path(candidate.parent))
             if not is_within(parent, _strip_extended_prefix(resolved_base)):
                 return False

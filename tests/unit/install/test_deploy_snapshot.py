@@ -3024,3 +3024,57 @@ def test_rollback_restores_a_user_link_target_written_through(
 
     assert (claude / "settings.json").is_symlink()
     assert real.read_bytes() == b'{"user": 1}\n'
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_a_journaled_write_through_a_link_is_kept_named_and_never_partly_restored(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """#5598 (#5685 review, deferred restore): an install killed after writing through
+    a config link whose target lies outside the deploy root fails closed on the next
+    install. The journal is kept and named, nothing is restored (not even a sibling
+    the journal could prove), and the error names the remedy."""
+    from apm_cli.install.deploy_snapshot import DeployJournal
+    from apm_cli.install.errors import InstallFailureAlreadyRendered
+    from apm_cli.install.transaction import replay_abandoned_deploys
+
+    project = tmp_path / "project"
+    (project / "apm_modules").mkdir(parents=True)
+    outside = tmp_path / "dotfiles" / "settings.json"
+    outside.parent.mkdir()
+    outside.write_bytes(b"mine\n")
+    link = project / ".claude" / "settings.json"
+    link.parent.mkdir()
+    link.symlink_to(outside)
+    sibling = project / ".claude" / "rules.md"
+    journal = DeployJournal(apm_home / "install-snapshots", root=project)
+    journal.record(link)
+    outside.write_bytes(b"killed\n")
+    journal.record(sibling)
+    sibling.write_bytes(b"killed\n")
+    assert journal.store is not None
+    store = journal.store
+    before = (_tree(project), outside.read_bytes())
+
+    class _Lines:
+        def __init__(self) -> None:
+            self.errors: list[str] = []
+
+        def error(self, line: str) -> None:
+            self.errors.append(line)
+
+        warning = progress = error
+
+    logger = _Lines()
+    with pytest.raises(InstallFailureAlreadyRendered):
+        replay_abandoned_deploys(project / "apm_modules", logger, project / "apm.yml")
+
+    assert (_tree(project), outside.read_bytes()) == before  # no partial restore
+    text = "\n".join(logger.errors)
+    assert "cannot be replayed safely; nothing was restored" in text, text
+    assert "the deployment ledger cannot vouch for a symbolic link" in text, text
+    kept = [line for line in logger.errors if line.startswith("The journal is kept at ")]
+    assert len(kept) == 1, text
+    kept_store = Path(kept[0].removeprefix("The journal is kept at ").split(". ")[0])
+    assert kept_store.is_dir() and kept_store.name.endswith(store.name.split("-", 1)[1]), text
+    assert "Restore or remove the listed paths by hand, then run the command again." in text
