@@ -710,6 +710,42 @@ def test_home_rooted_project_noop_prune_ignores_an_unrelated_linked_config(
     assert _home_state(home) == before, f"state changed after a no-op prune: {text}"
 
 
+def test_an_orphan_prune_ignores_a_linked_config_no_record_names(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5602 review: pruning an instruction-only orphan leaves alone a linked
+    .claude/settings.json whose apm-hooks.json records nothing (cleanup never reads
+    it): exit 0, the orphan goes, the link and its target are byte-identical."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    project = world.project
+    orphan = project / "vendor" / "o"
+    write(orphan / "apm.yml", "name: o\nversion: 1.0.0\n")
+    write(orphan / ".apm" / "instructions" / "o.instructions.md", "---\n---\nKeep.\n")
+    (project / ".claude").mkdir(exist_ok=True)
+    manifest = {"name": "proj", "version": "1.0.0", "targets": ["claude"]}
+    dump_yaml({**manifest, "dependencies": {"apm": ["./vendor/o"]}}, project / "apm.yml")
+    world.apm("install")
+    real = world.isolated.work_root / "my-settings.json"
+    real.write_text('{"hooks": {}}\n', encoding="utf-8")
+    link = project / ".claude" / "settings.json"
+    os.symlink(real, link)
+    pointer, kept = os.readlink(link), real.read_bytes()
+    dump_yaml({**manifest, "dependencies": {"apm": []}}, project / "apm.yml")
+
+    result = world.apm("prune", expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
+    assert "Refusing to rewrite a linked hook config" not in text, text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert real.read_bytes() == kept
+    lock = project / "apm.lock.yaml"  # prune drops an emptied lockfile
+    assert not lock.exists() or "./vendor/o" not in lock.read_text(encoding="utf-8"), text
+    assert not (project / ".claude" / "rules").exists() or not list(
+        (project / ".claude" / "rules").glob("o*")
+    ), text
+
+
 @pytest.mark.parametrize("inner", ["owned", "foreign"])
 def test_user_scope_follows_a_nested_dotfiles_chain(
     tmp_path: Path, apm_binary_path: Path, inner: str

@@ -12,6 +12,10 @@ STATE={edited (S2), record missing (S4), unmarked twin}
 from __future__ import annotations
 
 import json
+import os
+import re
+import shlex
+import shutil
 from pathlib import Path
 
 import pytest
@@ -197,6 +201,64 @@ def test_a_users_own_entry_in_a_proven_slot_still_refuses(
     cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
 
     _assert_uninstall_refused(cell, f"Cannot remove a hook entry in {cell.shown} that matches ")
+
+
+def test_a_trust_lockfile_refusal_prints_a_retry_that_keeps_the_flag(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5677 review (R94b): an `uninstall --trust-lockfile` refused over p's edited entry,
+    with no receipt, source or checkout left, prints a retry that keeps the flag; run
+    unchanged after the fix, it completes (without the flag the evidence checks refuse)."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    cell.edit_entry()
+    for receipts in cell.world.isolated.config_root.glob("deployment-receipts*"):
+        shutil.rmtree(receipts)
+    shutil.rmtree(cell.package)
+    shutil.rmtree(cell.world.project / "apm_modules", ignore_errors=True)
+    before = _uninstall_state(cell)
+
+    refused = _uninstall(cell, "--trust-lockfile")
+
+    text = _text(refused)
+    assert refused.returncode == 1, text
+    printed = re.findall(r"then run '([^']+)'", text)
+    assert printed == [f"apm uninstall {cell.spec} --trust-lockfile"], text
+    assert _uninstall_state(cell) == before
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    doc[_MERGE_HOOK_TARGETS[cell.target].event_container_key] = {}  # the named fix
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+    retried = cell.world.apm(*shlex.split(printed[0])[1:], expect=None)
+
+    assert retried.returncode == 0, _text(retried)
+    manifest = load_yaml(cell.world.project / "apm.yml")
+    assert cell.spec not in ((manifest.get("dependencies") or {}).get("apm") or []), manifest
+
+
+def test_uninstall_refuses_a_survivors_linked_hook_config_first(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5602 review: uninstalling an instruction-only package while the surviving hook
+    package's .claude/settings.json is a link refuses before any change, because the hook
+    sync reads every config a record names: exit 1, named once, nothing changed."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    other = cell.world.project / "vendor" / "a"
+    (other / ".apm" / "instructions").mkdir(parents=True)
+    (other / "apm.yml").write_text("name: a\nversion: 1.0.0\n", encoding="utf-8")
+    (other / ".apm" / "instructions" / "a.instructions.md").write_text("---\n---\nA.\n")
+    cell.manifest([cell.spec, "./vendor/a"])
+    cell.apm("install")
+    real = cell.world.isolated.work_root / "settings-real.json"
+    os.replace(cell.config, real)
+    os.symlink(real, cell.config)
+    before, real_before = _uninstall_state(cell), real.read_bytes()
+
+    result = cell.world.apm("uninstall", "./vendor/a", expect=None)
+
+    text = _text(result)
+    assert result.returncode == 1, text
+    assert text.count("Preserved managed hook path: .claude/settings.json") == 1, text
+    assert _uninstall_state(cell) == before and real.read_bytes() == real_before, text
 
 
 def _legacy_leaf_markers(cell: _Scoped) -> None:

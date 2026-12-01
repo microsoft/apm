@@ -126,11 +126,18 @@ def stop_refused_uninstall(
     sys.exit(1)
 
 
-def scoped_uninstall_remedy(entry: Any, packages: str, *, user_scope: bool) -> str:
-    """*entry*'s sentence for retrying this uninstall in its own scope (``-g`` kept)."""
+def scoped_uninstall_remedy(
+    entry: Any, packages: str, *, user_scope: bool, trust_lockfile: bool = False
+) -> str:
+    """*entry*'s sentence for retrying this uninstall as given (``-g``, ``--trust-lockfile`` kept).
+
+    Without the flag the retry of an uninstall whose deployment evidence is gone
+    fails the evidence checks, so the printed command carries it (#5677 review).
+    """
     bound = entry.bind(packages=packages)
-    if user_scope:
-        bound = bound.with_command(f"apm uninstall -g {packages}")
+    if user_scope or trust_lockfile:
+        flag = " --trust-lockfile" if trust_lockfile else ""
+        bound = bound.with_command(f"apm uninstall{' -g' if user_scope else ''} {packages}{flag}")
     return bound.sentence()
 
 
@@ -144,7 +151,7 @@ def refuse_refused_hook_cleanup(
     cannot prove it wrote (R94b: edited, or unrecorded). Asked first, either
     refusal changes nothing, so the package keeps its declaration and lock row
     and a rerun retries; ``--dry-run`` reports the same refusal. *scope*
-    carries ``user_scope`` and ``packages``.
+    carries ``user_scope``, ``packages`` and ``trust_lockfile``.
     """
     from apm_cli.core.remediation import (
         UNINSTALL_HOOK_CONFIG_REFUSED,
@@ -162,13 +169,12 @@ def refuse_refused_hook_cleanup(
     kept = frozenset(scope.get("kept_paths") or ())
 
     def remedy(entry: Any) -> str:
-        return scoped_uninstall_remedy(entry, packages, user_scope=user_scope)
+        trust = bool(scope.get("trust_lockfile"))
+        return scoped_uninstall_remedy(entry, packages, user_scope=user_scope, trust_lockfile=trust)
 
     targets = uninstall_hook_targets(deploy_root, manifest_path, lockfile, user_scope=user_scope)
     unparseable: list[str] = []
-    refused = refused_uninstall_hook_configs(
-        deploy_root, targets, lock_hook_markers(lockfile, removed_keys), unparseable
-    )
+    refused = refused_uninstall_hook_configs(deploy_root, targets, unparseable)
     if unparseable or refused:  # one block: each config named once, one remedy (#5609)
         stop_refused_uninstall(
             logger,
