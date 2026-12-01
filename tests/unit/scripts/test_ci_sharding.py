@@ -400,3 +400,27 @@ def test_files_mode_writes_one_shard_argfile(
         )
         == 2
     )
+
+
+def test_estimated_wall_is_the_pole_plus_the_rest_over_the_workers() -> None:
+    assert ci_sharding.estimated_wall(1600.0, 0.0, 4) == 400.0
+    assert ci_sharding.estimated_wall(1819.0, 389.0, 4) == 389.0 + 1430.0 / 4
+    assert ci_sharding.estimated_wall(300.0, 400.0, 4) == 300.0  # a pole is part of the work
+
+
+def test_a_long_serial_node_forces_its_shard_light(tmp_path: Path) -> None:
+    """A 400 s node holds one worker: its shard takes no other work while the rest
+    balances on the other shard, so no shard projects past the pole (#5670 R-G2)."""
+    files = {"tests/test_pole.py": "def test_spine(): pass\n"}
+    durations = {"tests/test_pole.py::test_spine": 400.0}
+    for index in range(12):
+        files[f"tests/test_m{index:02}.py"] = "def test_x(): pass\n"
+        durations[f"tests/test_m{index:02}.py::test_x"] = 100.0
+    _tree(tmp_path, files)
+
+    plan = ci_sharding.shard_test_files(["tests"], None, 2, durations, tmp_path)
+
+    pole_shard = next(shard for shard in plan.shards if "tests/test_pole.py" in shard)
+    assert pole_shard == ("tests/test_pole.py",)
+    assert max(plan.walls) == 400.0
+    assert sorted(plan.poles) == [100.0, 400.0]
