@@ -16,6 +16,7 @@ import pytest
 from apm_cli.core.invocation_memo import invocation_scope
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.integration import hook_shared_scope
+from apm_cli.utils.console import EMITTED
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-ownership.preserve_unowned")]
 
@@ -129,3 +130,25 @@ def test_an_unreadable_other_lock_keeps_every_package_file(shared_home: Path) ->
         ]
 
     assert left == [set(), set(), set()]
+
+
+def test_an_unreadable_other_lock_keeps_only_files_it_could_own_and_names_them_once(
+    shared_home: Path,
+) -> None:
+    """Fail closed only where the other scope deploys (I7): a project-only root is cleaned,
+    a shared root is kept and named in ONE line per command."""
+    (shared_home / ".apm" / "apm.lock.yaml").write_text("version: [broken\n", encoding="utf-8")
+    shared_file = ".claude/hooks/p/scripts/run.sh"  # user scope deploys below .claude/
+    project_only = ".github/hooks/p.json"  # user-scope Copilot deploys below .copilot/
+
+    emitted_from = len(EMITTED)
+    with invocation_scope():
+        for _ in range(3):
+            left = hook_shared_scope.drop_other_scope_files(
+                {shared_file, project_only}, shared_home, user_scope=False
+            )
+
+    assert left == {project_only}
+    printed = " ".join("\n".join(EMITTED[emitted_from:]).split())
+    assert printed.count("Kept 1 deployed file(s) the other install scope may still use") == 1
+    assert shared_file in printed and "apm install -g" in printed

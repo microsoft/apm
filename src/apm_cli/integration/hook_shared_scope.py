@@ -230,7 +230,9 @@ def drop_other_scope_files(managed_files, project_root: Path, *, user_scope: boo
     A project rooted at HOME and user scope deploy to the same tree, so a
     package installed in both records the same hook scripts; deleting them for
     one scope would leave the other scope's kept entries running a missing
-    script. An unreadable other lockfile keeps every file (fail closed).
+    script. An unreadable other lockfile keeps every file below a root the
+    other scope deploys to (fail closed) and names them once; a file no other
+    scope could have deployed is removed as usual (I7, #5622).
     *user_scope* is the caller's declared scope; ``None`` (unknown) changes nothing.
     """
     managed_files = set(managed_files)
@@ -242,12 +244,60 @@ def drop_other_scope_files(managed_files, project_root: Path, *, user_scope: boo
         shared = False
     if not shared:
         return managed_files
-    claims = _other_scope_claims(_other_scope_root(user_scope=user_scope))
+    lock_root = _other_scope_root(user_scope=user_scope)
+    claims = _other_scope_claims(lock_root)
     if claims is _UNREADABLE:
-        return set()
+        roots = _other_scope_roots(user_scope=user_scope)
+        kept = {path for path in managed_files if any(_below(path, root) for root in roots)}
+        _name_kept_for_unreadable(kept, lock_root, user_scope=user_scope)
+        return managed_files - kept
     if claims is None:
         return managed_files
     return {path for path in managed_files if not _covered(path, claims)}
+
+
+def _below(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+def _other_scope_roots(*, user_scope: bool) -> frozenset[str]:
+    """The HOME-relative roots the other scope deploys to (the caller's scope inverted)."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    roots = set()
+    for profile in KNOWN_TARGETS.values():
+        try:
+            other = profile.for_scope(user_scope=not user_scope)
+        except Exception:
+            other = None
+        if other is not None and other.root_dir:
+            roots.add(str(other.root_dir).replace("\\", "/"))
+    return frozenset(roots)
+
+
+def _name_kept_for_unreadable(kept: set, lock_root: Path, *, user_scope: bool) -> None:
+    """One [!] line per command naming files kept for an unreadable other-scope lock."""
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.utils.console import _rich_warning
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    if not kept:
+        return
+    memo = invocation_memo("hook-shared-scope-kept")
+    key = os.fspath(lock_root)
+    if memo is not None:
+        if key in memo:
+            return
+        memo[key] = True
+    shown = ", ".join(printable_ascii_text(path) for path in sorted(kept)[:3])
+    more = f" and {len(kept) - 3} more" if len(kept) > 3 else ""
+    repair = "apm install" if user_scope else "apm install -g"
+    _rich_warning(
+        f"Kept {len(kept)} deployed file(s) the other install scope may still use: "
+        f"{shown}{more}. Its lockfile in {printable_ascii_text(key)} is unreadable; "
+        f"repair it with '{repair}', then rerun to clean them.",
+        symbol="warning",
+    )
 
 
 def other_scope_owner(target, json_path: Path, *, user_scope: bool) -> SharedScopeOwner:
