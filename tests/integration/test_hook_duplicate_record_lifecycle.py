@@ -10,7 +10,8 @@ record still proves one entry only: audit agrees, and the next merge writes it
 once (source: #5681 apm-scope:v1 record).
 CELL: OP={install(same version), uninstall, audit --ci} PRIM=hook(merged)
 SCOPE={project,user} TGT=_MERGE_HOOK_TARGETS PROV={user-edited + user twin,
-legacy duplicate record, partial record (a twin no record covers is kept and named)}.
+legacy duplicate record (2 or 3 copies), partial record (a twin no record covers is kept
+and named), a package declaring one entry twice (deployed once, one record)}.
 """
 
 from __future__ import annotations
@@ -117,14 +118,17 @@ def test_a_user_twin_survives_reinstall_and_uninstall(
     assert [j for _, j in left if "--strict" in j] == edited, left
 
 
-def test_a_legacy_duplicate_record_proves_one_entry(tmp_path: Path, apm_binary_path: Path) -> None:
+@pytest.mark.parametrize("copies", [2, 3])
+def test_a_legacy_duplicate_record_proves_one_entry(
+    tmp_path: Path, apm_binary_path: Path, copies: int
+) -> None:
     """A sidecar repeating a record still audits clean, and the next merge writes it once."""
     cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
     sidecar = json.loads(cell.sidecar.read_text(encoding="utf-8"))
     for event, records in sidecar.items():
-        sidecar[event] = records + records
+        sidecar[event] = records * copies
     cell.sidecar.write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
-    assert _records(cell) == 2
+    assert _records(cell) == copies
     config = cell.config.read_bytes()
 
     audit = cell.apm("audit", "--ci", "--no-policy")
@@ -238,3 +242,50 @@ def test_a_repeated_record_collapses_beside_a_user_twin(
     assert (_records(cell), _records(cell, kept=True)) == (1, 0), cell.sidecar.read_text(
         encoding="utf-8"
     )
+
+
+def _declare_twice(cell: _Scoped) -> None:
+    """The package's own hooks.json lists its PreToolUse entry twice, byte-identical."""
+    path = cell.package / ".apm" / "hooks" / "p.json"
+    hooks = json.loads(path.read_text(encoding="utf-8"))
+    hooks["hooks"]["PreToolUse"] = hooks["hooks"]["PreToolUse"] * 2
+    write(path, json.dumps(hooks))
+
+
+@pytest.mark.parametrize(("target", "scope"), _CELLS)
+def test_a_package_declaring_identical_entries_stays_proven(
+    tmp_path: Path, apm_binary_path: Path, target: str, scope: str
+) -> None:
+    """R163 x legit duplicates: a package that declares one entry twice deploys it once,
+    with one record, so every entry it deploys is proven; reinstall and uninstall stay
+    clean, and a user's identical third copy is the user's (QL, #5684 thread)."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
+    _declare_twice(cell)
+
+    first = cell.apm("install")
+
+    assert first.returncode == 0, _text(first)
+    event, entry = _deployed(cell)  # the merge keeps one entry per (package, content)
+    assert _records(cell) == 1, cell.sidecar.read_text(encoding="utf-8")
+    settled = cell.config.read_bytes()
+
+    again = cell.apm("install")
+
+    assert again.returncode == 0, _text(again)
+    assert "Kept " not in _text(again), _text(again)
+    assert cell.config.read_bytes() == settled
+    assert (_records(cell), _records(cell, kept=True)) == (1, 0)
+
+    _add_twin(cell, event, entry)  # the user's own identical copy
+    twin = cell.apm("install")
+
+    assert twin.returncode == 0, _text(twin)
+    assert "Kept " not in _text(twin), _text(twin)  # R172 (a): the twin is silent
+    assert _entries(cell).count((event, entry)) == 2, _entries(cell)
+    assert (_records(cell), _records(cell, kept=True)) == (1, 0)
+
+    removed = cell.apm("uninstall", cell.spec)
+
+    assert removed.returncode == 0, _text(removed)
+    assert "[x]" not in _text(removed), _text(removed)
+    assert _entries(cell).count((event, entry)) == 1, _entries(cell)  # only the user's copy
