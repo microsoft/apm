@@ -166,7 +166,41 @@ def followed_user_link(link: Path) -> bool:
         return False
     if os.path.basename(text) in APM_OWN_STATE_NAMES:
         return False
-    return user_owned_link(Path(text))
+    return user_owned_link(Path(text)) and not _reaches_apm_or_package_source(text)
+
+
+def _reaches_apm_or_package_source(link: str) -> bool:
+    """Whether *link* resolves into APM's home or cache, an ``apm_modules`` tree or a package.
+
+    v0.39.2 refused every such link; ``-g`` write-through must never put
+    deployed files into a package's source or APM's own trees (#5648). A
+    package is any directory below HOME (HOME itself excluded: a project may
+    be rooted there) that holds an ``apm.yml``.
+    """
+    from apm_cli.core.scope import get_apm_home
+
+    real = os.path.realpath(link)
+    guarded = [os.path.realpath(get_apm_home())]
+    try:
+        from apm_cli.cache.paths import get_cache_root
+
+        guarded.append(os.path.realpath(get_cache_root(ensure=False)))
+    except Exception:
+        pass
+    if any(real == root or real.startswith(root.rstrip(os.sep) + os.sep) for root in guarded):
+        return True
+    home = os.path.realpath(os.path.expanduser("~"))
+    current = real if os.path.isdir(real) else os.path.dirname(real)
+    while current and current != home:
+        if os.path.basename(current) == "apm_modules" or os.path.isfile(
+            os.path.join(current, "apm.yml")
+        ):
+            return True
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    return False
 
 
 def foreign_user_link(path: Path) -> Path | None:

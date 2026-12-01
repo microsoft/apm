@@ -21,6 +21,7 @@
     "tests/integration/test_user_scope_links_lifecycle.py::test_user_scope_install_refuses_a_target_chowned_to_nobody",
     "tests/integration/test_user_scope_links_lifecycle.py::test_user_scope_never_replaces_an_unusable_config_link",
     "tests/integration/test_user_scope_links_lifecycle.py::test_user_scope_never_writes_the_hook_sidecar_through_a_link",
+    "tests/integration/test_user_scope_links_lifecycle.py::test_user_scope_refuses_an_inner_link_into_a_package_or_apm_tree",
     "tests/integration/test_user_scope_links_lifecycle.py::test_user_scope_uninstall_refuses_a_link_another_user_owns",
     "tests/integration/test_user_scope_links_lifecycle.py::test_user_scope_writes_through_a_linked_harness_root",
     "tests/integration/test_user_scope_links_lifecycle.py::test_user_scope_writes_through_a_linked_hook_config",
