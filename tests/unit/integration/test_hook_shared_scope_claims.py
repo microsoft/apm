@@ -72,6 +72,23 @@ def test_many_packages_read_the_other_lock_once(
     assert len(reads) == 1, reads
 
 
+def test_a_retiring_directory_holding_a_claimed_file_is_kept(shared_home: Path) -> None:
+    """#5678 review (R184e): the other scope claims only a FILE inside a directory this
+    scope retires; the directory stays out of cleanup, so its deferred directory pass
+    never removes the claimed file with it. A directory holding no claim is cleaned."""
+    retiring = {
+        ".claude/hooks/shared/",  # holds the claimed scripts/run.sh
+        ".claude/hooks/shared/scripts/",  # its parent directory
+        ".claude/hooks/",  # an ancestor of the claim
+        ".claude/hooks/mine/",  # holds no claim
+    }
+
+    with invocation_scope():
+        left = hook_shared_scope.drop_other_scope_files(retiring, shared_home, user_scope=False)
+
+    assert left == {".claude/hooks/mine/"}
+
+
 def _counting_reads(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     """Count lockfile opens at the reader's I/O boundary (the non-blocking opener)."""
     from apm_cli.utils.path_security import open_regular_file

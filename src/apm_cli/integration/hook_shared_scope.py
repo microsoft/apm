@@ -170,10 +170,15 @@ def _markers(lockfile, lock_root: Path) -> SharedScopeOwner:
 _UNREADABLE = object()
 
 
-def _covered(path: str, claims: tuple[frozenset[str], frozenset[str]]) -> bool:
-    """Whether *path* is an exact file claim or lies below a directory claim (O(depth))."""
-    files, dirs = claims
-    if path in files:
+def _covered(path: str, claims: tuple[frozenset[str], ...]) -> bool:
+    """Whether *path* is claimed, lies below a directory claim, or is a directory holding one.
+
+    O(path depth). A retiring directory that still holds a claimed path is the
+    other scope's too: cleanup's deferred directory pass would otherwise rmtree
+    the claimed file with it (#5678 review).
+    """
+    files, dirs, holders = claims
+    if path in files or path in holders:
         return True
     parts = path.split("/")
     return any("/".join(parts[:depth]) + "/" in dirs for depth in range(1, len(parts)))
@@ -218,7 +223,12 @@ def _other_scope_claims(lock_root: Path):
                 path for locked in lockfile.get_all_dependencies() for path in locked.deployed_files
             } | set(lockfile.local_deployed_files)
             dirs = frozenset(path for path in paths if path.endswith("/"))
-            index = (frozenset(paths) - dirs, dirs)
+            holders = frozenset(
+                "/".join(parts[:depth]) + "/"
+                for parts in (path.rstrip("/").split("/") for path in paths)
+                for depth in range(1, len(parts))
+            )
+            index = (frozenset(paths) - dirs, dirs, holders)
     if memo is not None:
         memo[key] = (signature, index)
     return index
