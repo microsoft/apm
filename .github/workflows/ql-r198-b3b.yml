@@ -1,0 +1,67 @@
+name: QL R198 B3 45b2f9f2
+# Probe only (never merged): #5704 budget cells and the linked ~/.claude ratio at #5598 45b2f9f2.
+# Verdicts are job conclusions, so the OPS feed alone carries PASS/FAIL.
+on:
+  push:
+    branches: ['ql-fb/r198-b3b']
+permissions:
+  contents: read
+jobs:
+  budgets:
+    name: R198 budgets (v0.39.2 x1.05) at 45b2f9f2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@45b2f9f2f9dea7c2d13664c122835a4bf3ccf437 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          git fetch --no-tags origin 45b2f9f2f9dea7c2d13664c122835a4bf3ccf437
+          git checkout 45b2f9f2f9dea7c2d13664c122835a4bf3ccf437 -- src
+          echo "SRC-FROM 45b2f9f2f9dea7c2d13664c122835a4bf3ccf437"
+      - uses: actions/setup-python@45b2f9f2f9dea7c2d13664c122835a4bf3ccf437 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@45b2f9f2f9dea7c2d13664c122835a4bf3ccf437 # v10.3.3
+        with:
+          enable-cache: false
+      - run: uv sync --frozen --extra dev
+      - name: Budget cells
+        env:
+          APM_E2E_TESTS: "1"
+        run: uv run --frozen --no-sync --extra dev python -m pytest -p no:cacheprovider -q -rfE -n 0 tests/integration/test_perf_count_budgets.py -k skill_journey
+  linked:
+    name: R198 linked -g lstat <= 3944 and stat <= 9122 at 45b2f9f2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@45b2f9f2f9dea7c2d13664c122835a4bf3ccf437 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          git fetch --no-tags origin 45b2f9f2f9dea7c2d13664c122835a4bf3ccf437
+          git checkout 45b2f9f2f9dea7c2d13664c122835a4bf3ccf437 -- src
+          echo "SRC-FROM 45b2f9f2f9dea7c2d13664c122835a4bf3ccf437"
+      - uses: actions/setup-python@45b2f9f2f9dea7c2d13664c122835a4bf3ccf437 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@45b2f9f2f9dea7c2d13664c122835a4bf3ccf437 # v10.3.3
+        with:
+          enable-cache: false
+      - run: uv sync --frozen --extra dev
+      - name: Linked vs plain
+        run: |
+          uv run --frozen --no-sync --extra dev python .github/ql/linked_g50.py | tee out.txt
+          python3 - <<'PY'
+          import json, sys
+          rows = {}
+          for line in open("out.txt"):
+              if line.startswith("VARIANT "):
+                  d = json.loads(line[8:]); rows[d["variant"]] = d
+          plain, linked = rows["plain"], rows["linked"]
+          c = linked["counts"]
+          print("VERDICT linked exit %s lstat %s stat %s; plain lstat %s stat %s" % (linked["exit"], c["fs.lstat_calls"], c["fs.stat_calls"], plain["counts"]["fs.lstat_calls"], plain["counts"]["fs.stat_calls"]))
+          sys.exit(0 if linked["exit"] == 0 and linked["deployed"] == 50 and c["fs.lstat_calls"] <= 3944 and c["fs.stat_calls"] <= 9122 else 1)
+          PY
