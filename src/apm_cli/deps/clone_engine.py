@@ -100,13 +100,14 @@ def _unanswered_public_challenge(presented: list[bool], error: BaseException | N
     Anonymously a missing and a private repository look the same (git asks for a
     username, REST answers 404); the one resolution found nothing to send, so the
     failure is "not found, or not accessible without a credential" (AUTH D1 2(d)).
+    Message-only: it picks the wording after the chain ran and never escalates.
     """
     return (
         error is not None
         and bool(presented)
         and not any(presented)
         and classify_auth_outcome(
-            host_kind="github", error=error, public_github_anonymous=True
+            host_kind="github", error=error, anonymous_leg=True
         ).is_auth_failure
     )
 

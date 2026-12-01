@@ -49,7 +49,7 @@ def test_gitlab_sparse_plan_is_registered_and_compliant() -> None:
             "selector plan execution",
         ),
         (
-            "has_token=False,",
+            "has_token=env_token_first,",
             "has_token=bool(resolver.resolve_for_remote(host, candidate_url).token),",
             "selector plan execution",
         ),
@@ -139,6 +139,16 @@ def test_gitlab_sparse_plan_is_registered_and_compliant() -> None:
             "REST attempt credential",
         ),
         (
+            "rest_token = attempt_ctx.token",
+            "rest_token = None",
+            "REST attempt credential",
+        ),
+        (
+            "env_token_first = resolver.has_env_credential(",
+            "env_token_first = not not resolver.resolve(",
+            "selector plan execution",
+        ),
+        (
             "headers = AuthResolver.gitlab_rest_headers(token)",
             "headers = AuthResolver.gitlab_rest_headers("
             "token or self._host.auth_resolver.resolve(host, org).token)",
@@ -166,6 +176,8 @@ def test_gitlab_sparse_plan_is_registered_and_compliant() -> None:
         "repeat-escalation",
         "detached-token-plan",
         "rest-drops-credential",
+        "rest-drops-attempt-credential",
+        "eager-env-probe",
         "rest-resolves",
     ],
 )

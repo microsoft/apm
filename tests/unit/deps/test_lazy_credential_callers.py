@@ -64,9 +64,19 @@ def _resolver_reads(method: MagicMock) -> int:
     return sum(1 for c in method.call_args_list if len(c.args) < 2 and "env" not in c.kwargs)
 
 
+def _helper_only(manager: MagicMock) -> MagicMock:
+    """No env token for any host: only the credential helper (fill) yields one."""
+    manager.get_token_env_var_for_purpose.return_value = None
+    manager.get_token_for_purpose.return_value = None
+    manager.resolve_credential_from_git.return_value = _TOKEN
+    return manager
+
+
 def _resolutions(manager: MagicMock) -> int:
+    """Sources that yield a token or run a process; an absent env var is not one (AUTH)."""
+    env_present = manager.get_token_for_purpose.return_value is not None
     return (
-        _resolver_reads(manager.get_token_for_purpose)
+        (_resolver_reads(manager.get_token_for_purpose) if env_present else 0)
         + manager.resolve_credential_from_gh_cli.call_count
         + manager.resolve_credential_from_git.call_count
         + manager.resolve_git_helper_credential.call_count
@@ -264,7 +274,7 @@ def test_an_auth_only_origin_resolves_its_credential_once(host: str) -> None:
 
 
 def test_an_anonymous_gitlab_file_download_resolves_no_credential() -> None:
-    """GitLab is anonymous-first: a public file fetched anonymously resolves nothing."""
+    """Helper-only GitLab is anonymous-first: a public file resolves nothing (R152)."""
     dep = DependencyReference(
         repo_url="acme/widgets",
         host="gitlab.com",
@@ -272,6 +282,7 @@ def test_an_anonymous_gitlab_file_download_resolves_no_credential() -> None:
         is_virtual=True,
     )
     resolver, manager = _resolver()
+    _helper_only(manager)
     with (
         patch.dict(os.environ, {}, clear=True),
         patch(
@@ -342,6 +353,12 @@ def _gitlab_download(anonymous_error: str, managed: bytes | str):
         return response
 
     resolver, manager = _resolver()
+    _helper_only(manager)
+    # One credential-chain walk is one resolution: the mocked gh lookup is
+    # called for gitlab.com too, but the real one runs no process there.
+    chain = patch.object(
+        AuthResolver, "_resolve_token", autospec=True, side_effect=AuthResolver._resolve_token
+    )
     with (
         patch.dict(os.environ, {}, clear=True),
         patch(
@@ -351,6 +368,7 @@ def _gitlab_download(anonymous_error: str, managed: bytes | str):
         patch("requests.get", side_effect=rest),
         patch("requests.Session.get", side_effect=rest),
         patch("apm_cli.deps.download_strategies._backoff_sleep"),
+        chain as walks,
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
         try:
@@ -359,7 +377,8 @@ def _gitlab_download(anonymous_error: str, managed: bytes | str):
             )
         except RuntimeError as exc:
             outcome = exc
-    return outcome, modes, _resolutions(manager)
+    assert manager.resolve_credential_from_git.call_count == walks.call_count
+    return outcome, modes, walks.call_count
 
 
 @pytest.mark.parametrize("failure", _NOT_A_CHALLENGE, ids=list(_NOT_A_CHALLENGE))
@@ -388,6 +407,51 @@ def test_a_masked_404_on_a_private_gitlab_project_resolves_once_then_succeeds() 
     assert outcome == b"# private\n"
     assert modes == ["native", "managed"]
     assert resolutions == 1
+
+
+def test_v1b_a_helper_only_private_gitlab_project_fills_once_then_installs() -> None:
+    """V1b: anonymous 401, then exactly 1 credential fill (no env read), then success."""
+    outcome, modes, resolutions = _gitlab_download(_CHALLENGE["http-401"], b"# private\n")
+
+    assert outcome == b"# private\n"
+    assert modes == ["native", "managed"]
+    assert resolutions == 1
+
+
+def test_v9_an_env_pat_makes_gitlab_token_first_with_one_shared_context() -> None:
+    """V9/V1a: GITLAB_APM_PAT is an auth-first opt-in: attempt 0 is managed, the first
+    REST read carries PRIVATE-TOKEN, and git and REST share one env resolution."""
+    from apm_cli.deps.git_file_transport import GitFileTransportError
+
+    modes: list[str] = []
+
+    def fetch(_self, _dep, _path, _ref, *, auth_mode: str, **_kwargs) -> bytes:
+        modes.append(auth_mode)
+        raise GitFileTransportError("unavailable")
+
+    resolver, manager = _resolver()
+    manager.get_token_env_var_for_purpose.return_value = "GITLAB_APM_PAT"
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch(
+            "apm_cli.deps.download_strategies.DownloadDelegate._download_gitlab_file_via_git",
+            fetch,
+        ),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        with patch.object(
+            downloader, "_resilient_get", return_value=_response(b"# private\n")
+        ) as get:
+            content = downloader._strategies.download_gitlab_file(
+                _gitlab_private_file(), "prompts/p.prompt.md", "main"
+            )
+
+    assert content == b"# private\n"
+    assert modes[0] == "managed"
+    assert get.call_args_list[0].kwargs["headers"]["PRIVATE-TOKEN"] == _TOKEN
+    assert _resolutions(manager) == 1
+    assert manager.resolve_credential_from_gh_cli.call_count == 0
+    assert manager.resolve_credential_from_git.call_count == 0
 
 
 def test_a_truly_missing_gitlab_project_resolves_once_then_fails_by_name() -> None:
@@ -542,6 +606,58 @@ def test_a_missing_github_package_with_a_credential_resolves_once_then_fails_not
     assert walks == 1
     assert manager.resolve_credential_from_gh_cli.call_count == 0
     assert manager.resolve_credential_from_git.call_count == 0
+
+
+_ANON_NOT_FOUND = (
+    "remote: Repository not found.\n"
+    "fatal: repository 'https://github.com/acme/private.git/' not found"
+)
+
+
+@pytest.mark.parametrize(
+    ("anonymous_error", "remedy"),
+    [
+        (_ANON_CHALLENGE, "Set GITHUB_APM_PAT or GITHUB_TOKEN, or run 'gh auth login'."),
+        (_ANON_NOT_FOUND, "Check the name, and for a private repository"),
+    ],
+    ids=["could-not-read-username", "masked-404"],
+)
+def test_an_unanswered_github_clone_names_one_failure_after_one_resolution(
+    anonymous_error: str, remedy: str
+) -> None:
+    """AUTH 2(d) regression: with nothing presented, the anonymous leg classifies through
+    anonymous_leg (the retired kwarg raised TypeError), prints one [x] with the owner's
+    remedy, and the single resolution is the only gh/fill walk."""
+    import subprocess
+
+    presented: list[bool] = []
+
+    def clone(url: str, env: dict[str, str], _target: Path) -> None:
+        presented.append(any(str(v).startswith("Authorization: ") for v in env.values()))
+        raise subprocess.CalledProcessError(128, ["git", "clone"], stderr=anonymous_error)
+
+    resolver, manager = _resolver()
+    manager.get_token_for_purpose.return_value = None
+    chain = patch.object(
+        AuthResolver, "_resolve_token", autospec=True, side_effect=AuthResolver._resolve_token
+    )
+    with patch.dict(os.environ, {}, clear=True), chain as walks, invocation_scope():
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        with pytest.raises(RuntimeError) as failure:
+            downloader._execute_transport_plan(
+                "acme/private",
+                Path("unused-target"),
+                dep_ref=DependencyReference(repo_url="acme/private", reference="main"),
+                clone_action=clone,
+            )
+
+    message = str(failure.value)
+    assert "acme/private" in message and "github.com" in message
+    assert message.count(remedy) == 1
+    assert presented == [False]
+    assert walks.call_count == 1
+    assert manager.resolve_credential_from_gh_cli.call_count <= 1
+    assert manager.resolve_credential_from_git.call_count <= 1
 
 
 def test_a_github_package_with_no_credential_sends_none_and_says_not_accessible() -> None:

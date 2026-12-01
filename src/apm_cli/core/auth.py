@@ -1536,6 +1536,14 @@ class AuthResolver:
             return token, self._identify_env_source(purpose), "basic"
         return None
 
+    def has_env_credential(self, host_info: HostInfo) -> bool:
+        """Whether an env token is configured for this host class (names only: no value
+        read, gh or fill). Per-org GitHub variables are not consulted (GitLab sparse)."""
+        if self._strict_scope_withholds(host_info):
+            return False
+        purpose = self._purpose_for_host(host_info)
+        return self._token_manager.get_token_env_var_for_purpose(purpose) is not None
+
     def _credential_lookup_env(self, host_info: HostInfo) -> dict[str, str] | None:
         """Environment for a ``git credential fill`` child, or None to inherit."""
         if host_info.kind == "generic":
