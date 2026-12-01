@@ -97,6 +97,7 @@ def test_AL_alias_markers_never_adopt_user_twin(tmp_path, kind, form, op):
     settings = project / ".claude" / "settings.json"
     canon, leaf, twin_key, sidecar0 = _forge(project, form)
     before = _guard_entries(settings)
+    scripts0: dict = {}
     if op == "reinstall":
         res = world.apm(project, "install", "--no-policy", expect=None)
         expected = 2
@@ -114,6 +115,7 @@ def test_AL_alias_markers_never_adopt_user_twin(tmp_path, kind, form, op):
             if op == "drop_then_install":
                 res = world.apm(project, "install", "--no-policy", expect=None)
             elif op == "drop_then_uninstall":
+                scripts0.update({str(x): x.read_bytes() for x in (project / ".claude").rglob("*.py") if x.is_file()})
                 res = world.apm(project, "uninstall", dep["git"] if isinstance(dep, dict) else dep, expect=None)
             else:
                 doc = yaml.safe_load((project / "apm.yml").read_text())
@@ -148,6 +150,16 @@ def test_AL_alias_markers_never_adopt_user_twin(tmp_path, kind, form, op):
         # QL ruling: a sidecar APM deleted itself is not lost evidence: keep the twin, name it once, rc 0.
         named = [ln for ln in text.splitlines() if ln.lstrip().startswith("[!]") and "guard.py" in ln]
         assert len(named) == 1, f"expected the kept twin named once, got {len(named)}: {named}"
+        # N4 residual pin: the kept entry's script still exists, byte-identical (no dangling script).
+        for e in after:
+            for h in e.get("hooks", []):
+                cmd = h.get("command", "")
+                path = cmd.split('"')[1] if '"' in cmd else cmd.split()[-1]
+                path = Path(path.replace("${CLAUDE_PROJECT_DIR}", str(project)))
+                print("EVIDENCE " + json.dumps({"cell": f"AL-{kind}-{form}-residual", "script": str(path.relative_to(project)) if project in path.parents else str(path),
+                                                "exists": path.exists(), "identical": path.exists() and path.read_bytes() == scripts0.get(str(path))}))
+                assert path.exists(), f"kept entry runs a missing script: {path}"
+                assert path.read_bytes() == scripts0.get(str(path)), "kept entry's script changed"
     if op.startswith("drop") or op in ("uninstall", "prune"):
         assert not side_after, f"stale ownership record(s) left after the hooks were retired: {[r.get('_apm_source') for r in side_after]}"
 

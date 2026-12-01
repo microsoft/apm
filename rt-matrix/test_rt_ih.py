@@ -143,3 +143,104 @@ def test_IH_independent_same_slot_hook(tmp_path, target, scope, cmd):
     assert not owned_hits, f"audit classified the user's hook as APM-owned: {owned_hits}"
     if cmd == "audit_json":
         assert json_ok, "audit --format json emitted invalid JSON:\n" + res.stdout[:400]
+
+
+# ---------------- QL 12:4x push 3: N1 (interpreter words dropped from provenance) and N4 (narrowed hook-config claims)
+
+BASH_HOOK = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+    {"type": "command", "command": "/bin/bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/a.sh"}]}]}}
+
+
+@pytest.mark.parametrize("variant", ["user_own_bash", "edited_pkg_script"])
+@pytest.mark.parametrize("scope", ["project", "global"])
+def test_IH_N1_interpreter_word_not_provenance(tmp_path, scope, variant):
+    """p's entry runs `/bin/bash <deployed a.sh>`. user_own_bash: the user's `/bin/bash ~/my-hook.sh` in p's slot shares
+    only the interpreter word: kept, named once, uninstall rc 0. edited_pkg_script: `/bin/bash <deployed a.sh> --flag`
+    still runs p's script: claimed, uninstall refuses rc 1, named once."""
+    p = P(tmp_path)
+    d = p.pkg("pkga", None, raw=BASH_HOOK, filename="hooks-claude.json")
+    (d / "hooks" / "scripts").mkdir(parents=True, exist_ok=True)
+    (d / "hooks" / "scripts" / "a.sh").write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+    g = ("-g",) if scope == "global" else ()
+    base = p.iso.home if g else p.proj
+    mroot = p.iso.config_root if g else p.proj
+    dep = str(p.pk / "pkga") if g else "../../packages/pkga"
+    p.manifest([dep], targets=("claude",), root=mroot)
+    (base / ".claude").mkdir(parents=True, exist_ok=True)
+    first = p.install(*g, cwd=base)
+    cfg = base / ".claude" / "settings.json"
+    doc = json.loads(cfg.read_text()) if cfg.exists() else {}
+    hits = [h for h in _find_cmd(doc, "a.sh")]
+    if first.returncode != 0 or not hits:
+        pytest.skip("LIMITATION: the bash hook was not deployed: " + out(first)[-300:])
+    hook = hits[0]
+    deployed = hook["command"]
+    hook["command"] = "/bin/bash ~/my-hook.sh" if variant == "user_own_bash" else f"{deployed} --flag"
+    mark = "my-hook.sh" if variant == "user_own_bash" else "--flag"
+    cfg.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    before = _user_entries(cfg, mark)
+    res = p.apm("uninstall", *g, dep, cwd=base)
+    text = res.stdout + res.stderr
+    after = _user_entries(cfg, mark)
+    named = [ln for ln in text.splitlines() if ln.lstrip().startswith(("[!]", "[x]")) and mark in ln]
+    print("EVIDENCE " + json.dumps({"cell": f"IH-N1-{scope}-{variant}", "deployed": deployed, "exit": res.returncode,
+                                    "identical": after == before, "named": len(named), "lines": [n.strip()[:220] for n in named][:2]}))
+    assert "Traceback" not in text, text[-800:]
+    assert before and after == before, f"user entry changed: {before} -> {after}"
+    assert len(named) == 1, f"expected named once, got {len(named)}"
+    if variant == "user_own_bash":
+        assert res.returncode == 0, "an interpreter word alone claimed the user's hook\n" + text[-500:]
+    else:
+        assert res.returncode == 1, "an entry running the package's script was not claimed\n" + text[-500:]
+
+
+def _find_cmd(o, needle):
+    found = []
+    if isinstance(o, dict):
+        if isinstance(o.get("command"), str) and needle in o["command"]:
+            found.append(o)
+        for v in o.values():
+            found += _find_cmd(v, needle)
+    elif isinstance(o, list):
+        for v in o:
+            found += _find_cmd(v, needle)
+    return found
+
+
+@pytest.mark.parametrize("user_hook", [False, True])
+def test_IH_N4_mcp_only_package_not_claimed(tmp_path, user_hook):
+    """An MCP-only package (no hooks) deployed to claude, no sidecar: uninstall rc 0; a user hook in settings.json
+    (when present) byte-identical and never refused."""
+    p = P(tmp_path)
+    d = p.pkg("mcponly", None)
+    (d / "apm.yml").write_text("name: mcponly\nversion: 1.0.0\ndependencies:\n  mcp:\n"
+                               "    - name: rt-local-server\n      registry: false\n      transport: stdio\n"
+                               "      command: /bin/echo\n      args: [\"hi\"]\n", encoding="utf-8")
+    p.manifest(["../../packages/mcponly"], targets=("claude",))
+    (p.proj / ".claude").mkdir(parents=True, exist_ok=True)
+    first = p.install("--trust-transitive-mcp")
+    deployed = sorted(str(x.relative_to(p.proj)) for x in p.proj.rglob("*") if x.is_file() and "rt-local-server" in x.read_text(errors="ignore"))
+    st = p.proj / ".claude" / "settings.json"
+    if user_hook:
+        doc = json.loads(st.read_text()) if st.exists() else {}
+        doc.setdefault("hooks", {}).setdefault("PreToolUse", []).append(
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": USER_CMD}]})
+        st.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    sidecar = p.proj / ".claude" / "apm-hooks.json"
+    if sidecar.exists():
+        sidecar.unlink()
+    before = st.read_bytes() if st.exists() else None
+    res = p.apm("uninstall", "../../packages/mcponly")
+    text = res.stdout + res.stderr
+    after_hook = _user_entries(st, USER_CMD) if user_hook else None
+    print("EVIDENCE " + json.dumps({"cell": f"IH-N4-mcp-{'userhook' if user_hook else 'plain'}", "install_exit": first.returncode,
+                                    "mcp_deployed_to": deployed, "exit": res.returncode,
+                                    "user_hook_after": after_hook if after_hook is None else len(after_hook),
+                                    "lines": [ln.strip()[:200] for ln in text.splitlines() if ln.lstrip().startswith(("[x]", "[!]")) and "Policy" not in ln][:3]}))
+    assert first.returncode == 0, out(first)
+    if not deployed:
+        pytest.skip("LIMITATION: the MCP server was not deployed for claude")
+    assert "Traceback" not in text, text[-800:]
+    assert res.returncode == 0, "MCP-only package uninstall refused (hook config claimed)\n" + text[-600:]
+    if user_hook:
+        assert after_hook and len(after_hook) == 1, "user hook changed by an MCP-only uninstall"
