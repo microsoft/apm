@@ -236,7 +236,11 @@ def _report_uninstall_outcome(
     _report_consented_deletions(logger, consented_deletions)
     # Cleanup evidence warnings (#3701) name kept files before the outcome.
     logger.render_summary()
-    integration_incomplete = not integration_cleanup.complete
+    from ...integration.cleanup import refused_link_names
+
+    # A deployed path refused as a link left APM files behind it (B-LS2).
+    links_refused = bool(refused_link_names())
+    integration_incomplete = not integration_cleanup.complete or links_refused
     diagnostics = getattr(logger, "diagnostics", None)
     package_failures = (
         diagnostics.failed_package_count if diagnostics is not None else 0
@@ -249,6 +253,8 @@ def _report_uninstall_outcome(
             logger.success(f"Uninstall complete: {summary}")
         else:
             logger.warning("Package removal finished, but integration cleanup is incomplete.")
+    elif links_refused:
+        logger.error("Uninstall cleanup is incomplete: resolve the link named above and retry.")
     elif integration_incomplete:
         logger.warning("Package removal finished, but managed hook cleanup is incomplete.")
     return (
