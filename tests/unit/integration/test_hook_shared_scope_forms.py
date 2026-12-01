@@ -553,3 +553,38 @@ def test_a_malformed_marker_is_never_filtered_as_the_other_scopes(marker) -> Non
     entry = {"_apm_source": marker, "hooks": [{"type": "command", "command": "echo x"}]}
 
     assert _other_scope_only(owner, entry, "PreToolUse", owner) is False
+
+
+_RECORD = {
+    "_apm_source": "pkga",
+    "hooks": [{"type": "command", "command": "bash .claude/hooks/pkga/a.sh"}],
+}
+
+
+@pytest.mark.parametrize(
+    ("command", "claimed"),
+    [
+        ("bash .claude/hooks/pkga/a.sh --edited", True),  # an argument added: still APM's
+        ("echo user-own", False),  # the user's own Stop entry beside a deleted APM one
+        ("bash ~/my-hooks/stop.sh", False),  # the user's own script, same event and matcher
+    ],
+    ids=["edited", "user-inline", "user-script"],
+)
+def test_an_edited_entry_is_claimed_only_with_provenance(
+    tmp_path, command: str, claimed: bool
+) -> None:
+    """S13b (#5714 review): a sidecar row whose APM entry was deleted never claims a user's
+    entry that only shares its event and (absent) matcher; an edited entry that still runs
+    the row's script is APM's (R151). Audit's inventory reads this owner."""
+    from apm_cli.integration.hook_shared_scope import edited_owned_entry_pointers
+
+    config = tmp_path / ".claude" / "settings.json"
+    config.parent.mkdir(parents=True)
+    entry = {"hooks": [{"type": "command", "command": command}]}
+    config.write_text(json.dumps({"hooks": {"Stop": [entry]}}), encoding="utf-8")
+    sidecar = config.parent / "apm-hooks.json"
+    sidecar.write_text(json.dumps({"Stop": [_RECORD]}), encoding="utf-8")
+
+    pointers = edited_owned_entry_pointers(config, "hooks")
+
+    assert pointers == ({"/hooks/Stop/0"} if claimed else frozenset())
