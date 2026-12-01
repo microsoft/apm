@@ -1083,30 +1083,30 @@ def _safe_remove_skill_directory(
         # Consent decides per file (#4295): proven members go, the rest stay named.
         _remove_proven_members(skill_dir, proven, evidence, result, diagnostics, dep_key, path_gate)
     if blocking:
-        # Show up to 5 blocking paths so the user knows which files
-        # prevented cleanup (reviewer feedback on PR #1767).
-        # Under consent every kept member is named: it decides per file (#4815).
-        cap = len(blocking) if evidence.lockfile_consent else 5
-        preview = blocking[:cap]
-        suffix = f" (and {len(blocking) - cap} more)" if len(blocking) > cap else ""
+        # Name 5 blockers (PR #1767; all under consent, #4815), none a kept line named (I9).
+        unnamed = [path for path in blocking if path not in result.skipped_user_edit]
+        cap = len(unnamed) if evidence.lockfile_consent else 5
+        preview = unnamed[:cap]
+        suffix = f" (and {len(unnamed) - cap} more)" if len(unnamed) > cap else ""
         file_list = ", ".join(preview) + suffix
         release = user_content_only and not failed_path_retained
         if release:
             from apm_cli.core.remediation import kept_note
 
             message = kept_note(
-                f"skill directory {rel_path} for {len(blocking)} file(s) not owned by APM",
+                f"skill directory {rel_path} for {len(unnamed)} file(s) not owned by APM",
                 file_list,
                 "APM no longer manages it; remove it manually if no longer needed.",
             )
         else:
             message = (
                 f"Skipped removing skill directory {rel_path}: "
-                f"{len(blocking)} file(s) not owned by APM or "
+                f"{len(unnamed)} file(s) not owned by APM or "
                 f"modified since deployment: {file_list}. "
                 "Remove manually if no longer needed."
             )
-        diagnostics.warn(message, package=dep_key)
+        if unnamed:
+            diagnostics.warn(message, package=dep_key)
         (result.released if release else result.skipped_unmanaged).append(rel_path)
         return
 

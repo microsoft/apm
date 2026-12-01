@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Collection
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -166,8 +167,71 @@ def _markers(lockfile, lock_root: Path) -> SharedScopeOwner:
     return SharedScopeOwner(frozenset(markers), claims)
 
 
-def _covered(path: str, claims: frozenset[str]) -> bool:
-    return path in claims or any(claim.endswith("/") and path.startswith(claim) for claim in claims)
+_UNREADABLE = object()
+
+
+def _covered(path: str, claims: tuple[frozenset[str], ...]) -> bool:
+    """Whether *path* is claimed, lies below a directory claim, or is a directory holding one.
+
+    O(path depth). A retiring directory that still holds a claimed path is the
+    other scope's too: cleanup's deferred directory pass would otherwise rmtree
+    the claimed file with it (#5678 review).
+    """
+    files, dirs, holders = claims
+    if path in files or path in holders:
+        return True
+    parts = path.split("/")
+    return any("/".join(parts[:depth]) + "/" in dirs for depth in range(1, len(parts)))
+
+
+def _lock_identity(lock_root: Path):
+    """``(resolved lock path, stat signature)``; the signature is ``None`` when absent."""
+    from apm_cli.deps.lockfile import resolve_lockfile_path_for_read
+
+    path = os.path.realpath(resolve_lockfile_path_for_read(lock_root, read_only=True))
+    try:
+        info = os.stat(path)
+    except OSError:
+        return path, None
+    return path, (info.st_ino, info.st_size, info.st_mtime_ns)
+
+
+def _other_scope_claims(lock_root: Path):
+    """The other scope's claim index (files, directory prefixes); ``None`` when no lockfile.
+
+    Built once per invocation (#5622 perf): every package's stale cleanup in a
+    bulk install asks it. Keyed by the resolved lock path and revalidated by
+    one ``stat``, so a symlinked HOME never aliases and a lock rewritten during
+    the command is read again. ``_UNREADABLE`` when it cannot be read (callers
+    fail closed).
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("hook-shared-scope-claims")
+    key, signature = _lock_identity(lock_root)
+    cached = memo.get(key) if memo is not None else None
+    if cached is not None and cached[0] == signature:
+        return cached[1]
+    try:
+        _path, lockfile = _read_other_lockfile(lock_root)
+    except Exception:
+        index = _UNREADABLE
+    else:
+        index = None
+        if lockfile is not None:
+            paths = {
+                path for locked in lockfile.get_all_dependencies() for path in locked.deployed_files
+            } | set(lockfile.local_deployed_files)
+            dirs = frozenset(path for path in paths if path.endswith("/"))
+            holders = frozenset(
+                "/".join(parts[:depth]) + "/"
+                for parts in (path.rstrip("/").split("/") for path in paths)
+                for depth in range(1, len(parts))
+            )
+            index = (frozenset(paths) - dirs, dirs, holders)
+    if memo is not None:
+        memo[key] = (signature, index)
+    return index
 
 
 def drop_other_scope_files(managed_files, project_root: Path, *, user_scope: bool | None) -> set:
@@ -176,7 +240,9 @@ def drop_other_scope_files(managed_files, project_root: Path, *, user_scope: boo
     A project rooted at HOME and user scope deploy to the same tree, so a
     package installed in both records the same hook scripts; deleting them for
     one scope would leave the other scope's kept entries running a missing
-    script. An unreadable other lockfile keeps every file (fail closed).
+    script. An unreadable other lockfile keeps every file below a root the
+    other scope deploys to (fail closed) and names them once; a file no other
+    scope could have deployed is removed as usual (I7, #5622).
     *user_scope* is the caller's declared scope; ``None`` (unknown) changes nothing.
     """
     managed_files = set(managed_files)
@@ -189,16 +255,73 @@ def drop_other_scope_files(managed_files, project_root: Path, *, user_scope: boo
     if not shared:
         return managed_files
     lock_root = _other_scope_root(user_scope=user_scope)
-    try:
-        _path, lockfile = _read_other_lockfile(lock_root)
-    except Exception:
-        return set()
-    if lockfile is None:
+    claims = _other_scope_claims(lock_root)
+    if claims is _UNREADABLE:
+        roots = other_scope_roots(user_scope=user_scope)
+        kept = {path for path in managed_files if any(_below(path, root) for root in roots)}
+        _name_kept_for_unreadable(kept, lock_root, user_scope=user_scope)
+        return managed_files - kept
+    if claims is None:
         return managed_files
-    claims = frozenset(
-        path for locked in lockfile.get_all_dependencies() for path in locked.deployed_files
-    ) | frozenset(lockfile.local_deployed_files)
     return {path for path in managed_files if not _covered(path, claims)}
+
+
+def _below(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+def other_scope_roots(*, user_scope: bool) -> frozenset[str]:
+    """The HOME-relative roots the other install scope may deploy to (the caller's inverted).
+
+    From the KNOWN_TARGETS owner table: each target's root for the other scope
+    as this environment resolves it AND, at user scope, its default root, so a
+    file deployed before a root variable (CODEX_HOME, COPILOT_HOME, ...) moved is
+    still the other scope's (fail closed).
+    """
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    roots = set()
+    for profile in KNOWN_TARGETS.values():
+        try:
+            other = profile.for_scope(user_scope=not user_scope)
+        except Exception:
+            other = None
+        candidates = [getattr(other, "root_dir", None)]
+        if not user_scope and getattr(profile, "user_supported", True):
+            candidates.append(profile.user_root_dir or profile.root_dir)  # default user root
+        roots.update(str(root).replace("\\", "/") for root in candidates if root)
+    return frozenset(roots)
+
+
+def _name_kept_for_unreadable(kept: set, lock_root: Path, *, user_scope: bool) -> None:
+    """One [!] line per command naming files kept for an unreadable other-scope lock."""
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.core.remediation import SHARED_SCOPE_LOCKFILE_UNREADABLE, kept_note
+    from apm_cli.utils.console import _rich_warning
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    if not kept:
+        return
+    memo = invocation_memo("hook-shared-scope-kept")
+    key = os.fspath(lock_root)
+    if memo is not None:
+        if key in memo:
+            return
+        memo[key] = True
+    # Every file is named: this command drops its record, so only the user can retire them.
+    shown = ", ".join(printable_ascii_text(path) for path in sorted(kept))
+    lockfile = printable_ascii_text(os.path.join(key, "apm.lock.yaml"))
+    remedy = SHARED_SCOPE_LOCKFILE_UNREADABLE.bind(lockfile=lockfile)
+    # The other scope repairs its own lockfile: -g for user scope, plain for HOME.
+    remedy = remedy if user_scope else remedy.with_command("apm install -g")
+    _rich_warning(
+        kept_note(
+            f"{len(kept)} deployed file(s) the other install scope may still use ({shown})",
+            f"its lockfile {lockfile} is unreadable",
+            remedy.sentence() + " Then delete any of these files no install scope uses.",
+        ),
+        symbol="warning",
+    )
 
 
 def other_scope_owner(target, json_path: Path, *, user_scope: bool) -> SharedScopeOwner:
@@ -251,17 +374,23 @@ def retirement_keep(target, json_path: Path, markers: frozenset[str]):
     return None if shared.unreadable is not None else shared.keeps
 
 
-def unreadable_shared_lockfiles(project_root: Path, *, user_scope: bool) -> list[tuple[Path, Path]]:
+def unreadable_shared_lockfiles(
+    project_root: Path, *, user_scope: bool, targets: Collection[str] | None = None
+) -> list[tuple[Path, Path]]:
     """Each shared merged hook config whose other scope's lockfile is unreadable, and that lock.
 
     A command that would clean such a config refuses before any change: the
-    other scope's entries cannot be told from its own (#5595).
+    other scope's entries cannot be told from its own (#5595). *targets* (the
+    target names the command cleans; ``None`` for all) keeps a config the
+    command never touches from blocking it.
     """
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
     from apm_cli.integration.targets import KNOWN_TARGETS, scoped_profile_or_none
 
     named = []
     for name, config in _MERGE_HOOK_TARGETS.items():
+        if targets is not None and name not in targets:
+            continue
         profile = KNOWN_TARGETS.get(name)
         # A target whose user root cannot resolve (a relative CODEX_HOME) is
         # skipped, so it never blocks another target's cleanup.
@@ -279,9 +408,11 @@ def unreadable_shared_lockfiles(project_root: Path, *, user_scope: bool) -> list
     return named
 
 
-def refuse_unreadable_shared_lockfile(project_root: Path, logger, *, user_scope: bool) -> bool:
+def refuse_unreadable_shared_lockfile(
+    project_root: Path, logger, *, user_scope: bool, targets: Collection[str] | None = None
+) -> bool:
     """Name every shared config :func:`unreadable_shared_lockfiles` finds; return whether any."""
-    named = unreadable_shared_lockfiles(project_root, user_scope=user_scope)
+    named = unreadable_shared_lockfiles(project_root, user_scope=user_scope, targets=targets)
     for config, lockfile in named:
         logger.warning(
             f"Refusing to clean a hook config another scope shares: {config} "
@@ -299,3 +430,61 @@ def refuse_unreadable_shared_lockfile(project_root: Path, logger, *, user_scope:
             f"cannot be told apart; nothing was changed. {remedy.sentence()}"
         )
     return bool(named)
+
+
+def special_merged_hook_configs(
+    project_root: Path, *, user_scope: bool, targets: Collection[str] | None = None
+) -> list[Path]:
+    """Each existing merged hook config that is not a regular file (a FIFO, socket, device).
+
+    Read through the one non-blocking owner, ``path_security.open_regular_file``,
+    so the probe itself never waits on a FIFO (#5561, R122). A link is followed,
+    as merge and cleanup do; a missing or dangling path is left to them.
+    """
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.integration.targets import KNOWN_TARGETS, scoped_profile_or_none
+    from apm_cli.utils.path_security import NotRegularFileError, open_regular_file
+
+    special = []
+    for name, config in _MERGE_HOOK_TARGETS.items():
+        if targets is not None and name not in targets:
+            continue  # cleanup never touches a target outside its selection
+        profile = KNOWN_TARGETS.get(name)
+        target = (
+            scoped_profile_or_none(profile, user_scope=user_scope) if profile is not None else None
+        )
+        if target is None:
+            continue
+        json_path = project_root / target.root_dir / config.config_filename
+        if not os.path.lexists(json_path):
+            continue
+        try:
+            with open_regular_file(json_path, follow_links=True):
+                pass
+        except NotRegularFileError:
+            special.append(json_path)
+        except OSError:
+            continue
+    return special
+
+
+def refuse_special_merged_hook_configs(
+    project_root: Path, logger, *, user_scope: bool, targets: Collection[str] | None = None
+) -> bool:
+    """Name each non-regular merged hook config before any change; return whether any.
+
+    Uninstall would otherwise remove packages, the manifest and lock rows and
+    only then fail to clean that config (R81/R101, R93).
+    """
+    from apm_cli.integration.hook_ownership import special_hook_config_refusal
+
+    special = special_merged_hook_configs(project_root, user_scope=user_scope, targets=targets)
+    for path in special:
+        logger.error(
+            special_hook_config_refusal(
+                path, project_root, user_scope=user_scope, subject="clean hooks from a config"
+            )
+        )
+    if special:
+        logger.progress("Nothing was changed.")
+    return bool(special)

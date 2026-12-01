@@ -57,6 +57,7 @@ from apm_cli.integration.hook_command_paths import (
 )
 from apm_cli.integration.hook_command_warnings import warn_empty_hook_source as _warn_empty
 from apm_cli.integration.hook_command_warnings import warn_unresolved_plugin_root
+from apm_cli.integration.hook_config_io import read_per_file_hook
 from apm_cli.integration.hook_cursor_preflight import preflight_cursor_hooks
 from apm_cli.integration.hook_file_routing import hook_package_label
 from apm_cli.integration.hook_merge_keeps import merge_edited_keeps, name_merge_kept_entries
@@ -1062,6 +1063,8 @@ class HookIntegrator(BaseIntegrator):
 
             target_path = copilot_hook_target(hooks_dir, package_name, hook_file)
             rel_path = portable_relpath(target_path, project_root)
+            # A FIFO or other special file is refused by name, never read (#5561).
+            read_per_file_hook(target_path, project_root, user_scope=user_scope)
 
             if self.check_collision(
                 target_path, rel_path, managed_files, force, diagnostics=diagnostics

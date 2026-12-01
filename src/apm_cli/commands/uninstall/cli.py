@@ -595,27 +595,29 @@ def _preflight_uninstall_writes(
     command while apm.yml, the lockfile and deployed files are untouched.
     """
     from ...core.scope import InstallScope
+    from ...integration.hook_shared_scope import (
+        refuse_special_merged_hook_configs,
+        refuse_unreadable_shared_lockfile,
+    )
     from ...security.executables import resolve_project_exec_allow_map
+    from .recorded_targets import cleanup_target_names, refuse_refused_hook_cleanup
 
-    refusal_scope = {
-        "user_scope": scope is InstallScope.USER,
-        "packages": packages,
-        "dry_run": dry_run,
-        "kept_paths": kept_paths,
-    }
-    from .recorded_targets import refuse_refused_hook_cleanup
-
+    user_scope = scope is InstallScope.USER
+    names = cleanup_target_names(deploy_root, manifest_path, lockfile, user_scope=user_scope)
+    # A non-regular config is named for what it is before any other refusal (#5622).
+    if not dry_run and refuse_special_merged_hook_configs(
+        deploy_root, logger, user_scope=user_scope, targets=names
+    ):
+        sys.exit(1)
+    refusal_scope = {"user_scope": user_scope, "packages": packages, "dry_run": dry_run}
+    refusal_scope["kept_paths"] = kept_paths
     refuse_refused_hook_cleanup(  # dry run included (#5593)
         deploy_root, manifest_path, lockfile, removed_keys, logger, **refusal_scope
     )
     if dry_run:
         return (None, False)
     _refuse_unvalidated_paths(lockfile, removed_keys, deploy_root, scope, logger, kept_paths)
-    from ...integration.hook_shared_scope import refuse_unreadable_shared_lockfile
-
-    if refuse_unreadable_shared_lockfile(
-        deploy_root, logger, user_scope=scope is InstallScope.USER
-    ):
+    if refuse_unreadable_shared_lockfile(deploy_root, logger, user_scope=user_scope, targets=names):
         sys.exit(1)
     if not surviving_deps:
         return (None, False)
@@ -2016,10 +2018,11 @@ class _NativeBefore:
 def _native_ownership_before(lockfile, lockfile_path) -> _NativeBefore:
     """Snapshot what a failed native reconcile must restore (req-na-004)."""
     from ...claude_plugins.registrar import native_ownership
+    from ...deps.lockfile_regular import read_lockfile_bytes
 
     if lockfile is None:
         return _NativeBefore({}, None)
-    return _NativeBefore(native_ownership(lockfile), lockfile_path.read_bytes())
+    return _NativeBefore(native_ownership(lockfile), read_lockfile_bytes(lockfile_path))
 
 
 def _resync_native_registration_after_uninstall(

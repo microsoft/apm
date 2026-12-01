@@ -60,9 +60,17 @@ class InvalidUninstallManifest(ValueError):
 
 
 def uninstall_hook_targets(
-    deploy_root: Path, manifest_path: Path, lockfile: Any, *, user_scope: bool
+    deploy_root: Path,
+    manifest_path: Path,
+    lockfile: Any,
+    *,
+    user_scope: bool,
+    create_config: bool = True,
 ) -> list[Any]:
-    """The targets whose merged hook configs uninstall cleans, as the engine resolves them."""
+    """The targets whose merged hook configs uninstall cleans, as the engine resolves them.
+
+    A read-only preflight passes ``create_config=False`` (#5622, AUD R113).
+    """
     from apm_cli.integration.skill_layout import resolve_reintegration_targets
     from apm_cli.models.apm_package import APMPackage
 
@@ -71,9 +79,30 @@ def uninstall_hook_targets(
     except Exception as exc:
         raise InvalidUninstallManifest(str(exc)) from exc  # refused before any change
     targets = resolve_reintegration_targets(
-        deploy_root, user_scope=user_scope, explicit_target=declared or None
+        deploy_root,
+        user_scope=user_scope,
+        explicit_target=declared or None,
+        create_config=create_config,
     )
     return lock_recorded_targets(targets, lockfile)[0]
+
+
+def cleanup_target_names(
+    deploy_root: Any, manifest_path: Any, lockfile: Any, *, user_scope: bool
+) -> set[str] | None:
+    """Names of :func:`uninstall_hook_targets` for the non-regular-config preflight (#5622).
+
+    ``None`` whenever the selection is unknown (an unparseable manifest raises
+    :class:`InvalidUninstallManifest`, or any error resolving the targets), so
+    that preflight checks every target (fail closed).
+    """
+    try:
+        targets = uninstall_hook_targets(
+            deploy_root, manifest_path, lockfile, user_scope=user_scope, create_config=False
+        )
+    except Exception:
+        return None
+    return {target.name for target in targets}
 
 
 class _SurvivingRows:
@@ -179,7 +208,7 @@ def refuse_refused_hook_cleanup(
 
     try:
         targets = uninstall_hook_targets(
-            deploy_root, manifest_path, lockfile, user_scope=user_scope
+            deploy_root, manifest_path, lockfile, user_scope=user_scope, create_config=False
         )
     except InvalidUninstallManifest as exc:
         if not (lockfile and removed_keys):

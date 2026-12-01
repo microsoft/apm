@@ -16,14 +16,11 @@ fixed askpass, and no ``ext``/``fd`` transports.
 
 from __future__ import annotations
 
-import logging
 import os
 import re
 import stat
 from collections.abc import Callable, Iterator
 from pathlib import Path
-
-_log = logging.getLogger(__name__)
 
 _BOOL = frozenset({"true", "false", "yes", "no", "on", "off", "1", "0", ""})
 _REFSPEC = re.compile(r"\+?refs/[A-Za-z0-9_./*-]+:refs/[A-Za-z0-9_./*-]+")
@@ -297,6 +294,10 @@ def require_trusted_cached_repo(
         raise UntrustedCachedRepoError(f"unreadable git state: {error}") from error
 
 
+# Cache paths already announced as discarded in this process: one line each (#5639).
+_DISCARD_ANNOUNCED: set[str] = set()
+
+
 def cached_repo_is_trusted(
     repo: Path,
     *,
@@ -304,18 +305,38 @@ def cached_repo_is_trusted(
     origin_ok: OriginCheck,
     alternates_root: Path | None = None,
 ) -> bool:
-    """Whether :func:`require_trusted_cached_repo` accepts *repo*."""
+    """Whether :func:`require_trusted_cached_repo` accepts *repo*.
+
+    A refused repository is never used: every caller discards it and fetches
+    again (a read-only reader falls back to a fresh clone). It is announced
+    once per path through the console helpers, as one ``[!]`` line naming the
+    cache path; never as a raw logging line (#5639).
+    """
     try:
         require_trusted_cached_repo(
             repo, bare=bare, origin_ok=origin_ok, alternates_root=alternates_root
         )
     except UntrustedCachedRepoError as error:
-        from ..utils.git_env import redact_git_diagnostic
-
-        reason = redact_git_diagnostic(str(error))
-        _log.warning("[!] Discarding cached git repository %s: %s", repo.name, reason)
+        _announce_discard(repo, str(error))
         return False
     return True
+
+
+def _announce_discard(repo: Path, reason: str) -> None:
+    from ..utils.console import _rich_warning
+    from ..utils.diagnostics import printable_ascii_text
+    from ..utils.git_env import redact_git_diagnostic
+
+    key = os.path.abspath(repo)
+    if key in _DISCARD_ANNOUNCED:
+        return
+    _DISCARD_ANNOUNCED.add(key)
+    shown = printable_ascii_text(key)
+    detail = printable_ascii_text(redact_git_diagnostic(reason))
+    _rich_warning(
+        f"Discarding cached git repository {shown} ({detail}); fetching it again.",
+        symbol="warning",
+    )
 
 
 def validate_cached_links(repo: Path, paths: list[str] | None, env: dict[str, str]) -> None:
