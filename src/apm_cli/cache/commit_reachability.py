@@ -239,15 +239,18 @@ class _Unverified(CommitNotReachableError):
 def _throttled_listing(
     sha: str, where: str, url: str, failure: subprocess.CalledProcessError
 ) -> str | None:
-    """The D1(b) message when a GitHub listing's hidden 403 is not an auth challenge (#5643).
+    """The D1(b) message when a GitHub listing failed on a rate limit (#5643).
 
-    Git hides the 403 body, so one anonymous probe types it; nothing here ever
-    sends a credential. ``None`` keeps the generic unverifiable message.
+    A throttle git printed (``remote: ...``) is classified by the throttle
+    owner; a 403 whose body git hid is typed by one anonymous probe. Nothing
+    here ever sends a credential. ``None`` keeps the generic unverifiable
+    message.
     """
     from ..core.auth_outcome import hides_forbidden_body
     from ..core.host_providers import classify_host_provider
     from ..deps.github_rate_limit import (
         ListingProbe,
+        is_rate_limited,
         listing_throttle_error,
         non_auth_failure_advice,
         probe_listing,
@@ -258,15 +261,21 @@ def _throttled_listing(
         host, port = parts.hostname or "", parts.port
     except ValueError:
         return None
-    if parts.scheme != "https" or not hides_forbidden_body(failure):
+    if parts.scheme != "https" or classify_host_provider(host).kind not in {
+        "github",
+        "ghe_cloud",
+        "ghes",
+    }:
         return None
-    if classify_host_provider(host).kind not in {"github", "ghe_cloud", "ghes"}:
+    subject = f" while verifying that commit {sha} of {where} is reachable"
+    if is_rate_limited(failure):  # git printed the throttle text
+        return non_auth_failure_advice(failure, host, subject=subject)
+    if not hides_forbidden_body(failure):
         return None
     probe = probe_listing(host, port, parts.path)
     if probe is ListingProbe.CHALLENGE:
         return None
-    advice = non_auth_failure_advice(listing_throttle_error(probe, host), host)
-    return f"Cannot verify that commit {sha} of {where} is reachable from a branch or tag. {advice}"
+    return non_auth_failure_advice(listing_throttle_error(probe, host), host, subject=subject)
 
 
 def _git_failure(listing, url: str) -> subprocess.CalledProcessError:

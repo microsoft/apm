@@ -4,22 +4,28 @@ Git prints ``returned error: 403`` without the response body, so a throttled
 anonymous listing looks like an access refusal. Before any credential lookup,
 one anonymous probe of the same repository decides: only an auth challenge
 lets the caller resolve a credential; a throttle, an open repository, or an
-unknown answer never does. The probe takes proxy and CA settings from the
-standard environment, not git config; when it cannot get an answer it reports
-UNKNOWN, which never unlocks a credential.
+unknown answer never does. The probe asks the origin git contacted: the
+dependency's URL after git's ``url.insteadOf`` rewrites, under the same
+config the anonymous attempt used (R160). A rewrite to anything but plain
+https is UNKNOWN with no request. The probe takes proxy and CA settings from
+the standard environment, not git config; when it cannot get an answer it
+reports UNKNOWN, which never unlocks a credential. A challenge from a mirror on
+another origin never unlocks this host's credential (it could only be sent to
+this host).
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TypeVar
+from urllib.parse import urlsplit
 
 from apm_cli.core.auth_outcome import hides_forbidden_body
 from apm_cli.deps.github_rate_limit import (
     GitHubThrottleError,
     ListingProbe,
     listing_throttle_error,
-    probe_listing,
+    probe_listing_url,
 )
 
 T = TypeVar("T")
@@ -46,24 +52,74 @@ class ListingThrottledError(GitHubThrottleError):
         )
 
 
+class MirrorChallengeError(RuntimeError):
+    """A ``url.insteadOf`` mirror on another origin asked for credentials."""
+
+    def __init__(self, path: str, host: str, mirror: str) -> None:
+        super().__init__(
+            f"{path}: {mirror}, which git uses for {host} through a url.insteadOf rewrite, "
+            f"asks for credentials. APM sends {host} credentials only to {host}. Allow "
+            "anonymous reads on the mirror, or remove the rewrite."
+        )
+        self.path, self.mirror = path, mirror
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    from apm_cli.core.host_providers import bare_host
+
+    parts = urlsplit(url)
+    return parts.scheme.lower(), bare_host(parts.hostname or ""), parts.port or 443
+
+
+def _effective_repository_url(host_info, path: str, env) -> tuple[str, str | None]:
+    """``(logical URL, the URL git contacts after url.insteadOf or None)``."""
+    from apm_cli.core.host_providers import bare_host
+    from apm_cli.utils.git_env import effective_git_url
+
+    port = f":{host_info.port}" if host_info.port else ""
+    repo = path.strip("/").removesuffix(".git")
+    logical = f"https://{bare_host(host_info.host)}{port}/{repo}.git"
+    try:
+        return logical, effective_git_url(logical, dict(env) if env is not None else None)
+    except Exception:  # an unreadable config never unlocks a credential
+        return logical, None
+
+
 def route_hidden_forbidden(
-    host_info, path: str | None, exc: BaseException, retry: Callable[[], T]
+    host_info,
+    path: str | None,
+    exc: BaseException,
+    retry: Callable[[], T],
+    env: Mapping[str, str] | None = None,
 ) -> T | object:
     """``ESCALATE``, or the anonymous retry's result; raises a typed throttle error.
 
     *retry* repeats the anonymous attempt once, used only when the repository
-    answers anonymously (the 403 was transient).
+    answers anonymously (the 403 was transient). *env* is the anonymous
+    attempt's git env: its ``insteadOf`` rewrites pick the origin probed.
     """
     if host_info.kind not in _GITHUB_CLASS_KINDS or not path or not hides_forbidden_body(exc):
         return ESCALATE
-    probe = probe_listing(host_info.host, host_info.port, path)
+    logical, effective = _effective_repository_url(host_info, path, env)
+    probe = probe_listing_url(effective) if effective else ListingProbe.UNKNOWN
     if probe is ListingProbe.CHALLENGE:
+        if _origin(effective) != _origin(logical):
+            raise MirrorChallengeError(path, host_info.host, urlsplit(effective).netloc) from exc
         return ESCALATE
     if probe is ListingProbe.OPEN:
         try:
             return retry()
         except Exception as retry_exc:
-            if not hides_forbidden_body(retry_exc):
+            if not _retry_hides_forbidden_body(retry_exc):
                 raise  # e.g. a missing ref: reported as is, never as a rate limit
             raise ListingThrottledError(probe, host_info.host, path) from retry_exc
     raise ListingThrottledError(probe, host_info.host, path) from exc
+
+
+def _retry_hides_forbidden_body(retry_exc: BaseException) -> bool:
+    """Whether the retry itself (not the 403 it was raised while handling) hid a 403 body."""
+    context, retry_exc.__context__ = retry_exc.__context__, None
+    try:
+        return hides_forbidden_body(retry_exc)
+    finally:
+        retry_exc.__context__ = context
