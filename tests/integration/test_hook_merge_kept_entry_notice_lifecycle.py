@@ -482,18 +482,19 @@ def test_twin_running_a_lookalike_path_is_not_adopted(
     cell.sidecar.write_text("{not json", encoding="utf-8")
 
     result = cell.apm("install")
-    _assert_kept_named_once(result, cell)
 
     rendered = cell.config.read_text(encoding="utf-8")
     path = command.split(" ", 1)[1]
     if command in _ESCAPING_TWINS:
         # R126 (QL, regent R188): #5565 refuses the escaping twin before the kept-entry
         # pin; both outcomes refuse it. One escape line per run, and it is never
-        # deployed, recorded or adopted.
+        # deployed, recorded or adopted, so no look-alike is left to keep or name.
         for run in (first, result):
             assert _text(run).count(_ESCAPE_LINE) == 1, _text(run)
+        assert "Kept " not in _text(result), _text(result)
         assert path not in rendered, rendered
         assert path not in cell.sidecar.read_text(encoding="utf-8")
     else:
+        _assert_kept_named_once(result, cell)
         assert rendered.count(path) == 2, rendered  # kept beside the fresh one
     _assert_silent_rerun(cell.apm("install"), cell, rendered)
