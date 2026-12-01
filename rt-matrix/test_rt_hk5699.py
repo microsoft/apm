@@ -246,9 +246,12 @@ def test_HK99B_empty_allow_kept(tmp_path, scope, row):
     same = now == before
     complete = valid and kp not in ((parsed.get("executables") or {}).get("allow") or {}) and \
         kp not in ((parsed.get("dependencies") or {}).get("apm") or [])
-    rec.update(rc=r.rc, same=same, valid=valid, complete=complete, warns=r.warns()[:3], tail=r.text[-300:])
+    kq_ok = valid and kq in ((parsed.get("dependencies") or {}).get("apm") or []) and \
+        kq in ((parsed.get("executables") or {}).get("allow") or {})
+    rec.update(rc=r.rc, same=same, valid=valid, complete=complete, q_kept=kq_ok, size=[len(before), len(now)],
+               head=now[:400].decode("utf-8", "replace"), warns=r.warns()[:3], tail=r.text[-300:])
     evidence(f"5699b/{scope}/{row}", P, "gate", **rec)
-    assert valid, "apm.yml is no longer valid YAML (torn write)"
+    assert valid and (same or kq_ok), f"apm.yml torn: q's dependency/approval lost (size {len(before)}->{len(now)})"
     if row == "iv_crash":
         assert same, "a crash mid-write changed apm.yml"
     else:
