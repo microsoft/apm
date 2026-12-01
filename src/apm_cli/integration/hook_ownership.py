@@ -1655,7 +1655,6 @@ def edited_entries_left_by_removal(
     from apm_cli.integration.hook_command_paths import hook_scripts_parent
     from apm_cli.integration.hook_exact_twin import never_refused
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
-    from apm_cli.integration.hook_shared_scope import NO_SHARED_OWNER, other_scope_owner
 
     keep: set[str] = set()
     for locked in lockfile.get_all_dependencies() if lockfile is not None else ():
@@ -1699,17 +1698,10 @@ def edited_entries_left_by_removal(
             reported += kept  # a twin too, so the script leg never re-names it
             if refusing:  # a twin cleanup keeps is never refused (R189, R189c)
                 kept = [pair for pair in kept if not never_refused(*pair, hooks, sidecar, owner)]
-                # Only an edited copy refuses; a user's own entry is kept, named (S27).
-                own = [pair for pair in kept if not _has_provenance(*pair, sidecar, owner)]
-                if users is not None:
-                    users += _user_entry_notice(own, owner, shown)
+                own = [pair for pair in kept if not _has_provenance(*pair, sidecar, owner)]  # S27
+                users is not None and users.extend(_user_entry_notice(own, owner, shown))
                 kept = [pair for pair in kept if pair not in own]
-            if (  # R143a: another scope deploys THIS config, not merely has a lock
-                kept
-                and refusing
-                and other_scope_owner(target, json_path, user_scope=user_scope)
-                is not NO_SHARED_OWNER
-            ):
+            if kept and refusing and _other_scope_deploys(target, json_path, user_scope):
                 continue  # R143a: cleanup keeps it and names an entry-level step, rc 0
             if kept:
                 notices += _edited_notice(kept, owner, shown, refusing=refusing)
@@ -1859,6 +1851,14 @@ def _user_entry_notice(entries: list, owner: str, shown: str) -> list[str]:
         subject = f"a hook entry in {shown} in {slot} slot" + _commands_suffix([(event, entry)])
         lines.append(kept_note(subject, f"it runs nothing {owner} deployed, so it is yours"))
     return list(dict.fromkeys(lines))
+
+
+def _other_scope_deploys(target, json_path: Path, user_scope: bool) -> bool:
+    """R143a: another scope deploys THIS config; an empty lock deploys nothing into it."""
+    from apm_cli.integration.hook_shared_scope import NO_SHARED_OWNER, other_scope_owner
+
+    o = other_scope_owner(target, json_path, user_scope=user_scope)
+    return o is not NO_SHARED_OWNER and bool(o.markers or o.claims_file or o.unreadable)
 
 
 def _has_provenance(event: str, entry: dict, sidecar: dict, owner: str) -> bool:
