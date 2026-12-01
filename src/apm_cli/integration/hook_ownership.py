@@ -1635,6 +1635,13 @@ def _unrecorded_lines(
     return lines
 
 
+def _shared_with_other_scope(project_root: Path, user_scope: bool) -> bool:
+    """Whether a HOME project and ``-g`` both deploy into *project_root* (R143a)."""
+    from apm_cli.integration.hook_shared_scope import shares_home_config
+
+    return shares_home_config(project_root, user_scope=user_scope)
+
+
 def edited_entries_left_by_removal(
     project_root: Path, targets, lockfile, removed_files=frozenset(), *, refusing=False, owners=None
 ) -> list[str]:
@@ -1691,6 +1698,8 @@ def edited_entries_left_by_removal(
             reported += kept  # a twin too, so the script leg never re-names it
             if refusing:  # a twin cleanup keeps is never refused (R189, R189c)
                 kept = [pair for pair in kept if not never_refused(*pair, hooks, sidecar, owner)]
+            if kept and refusing and _shared_with_other_scope(project_root, user_scope):
+                continue  # R143a: cleanup keeps it and names an entry-level step, rc 0
             if kept:
                 notices += _edited_notice(kept, owner, shown, refusing=refusing)
         parent = hook_scripts_parent(config.target_key, target.root_dir)
