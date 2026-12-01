@@ -1,0 +1,328 @@
+"""An unrecorded hook entry on install or update: adopted if exact, else named once (#5642).
+
+PROMISE: P-LAW-ownership.preserve_unowned + P-LAW-outcome.status_matches_state --
+when ``apm-hooks.json`` is missing or unreadable, a reinstall or update cannot
+prove an earlier merged entry is APM's. R135 (amends R94c): an unmarked entry
+byte-identical to the one the package renders, running a script the package
+claims in the lock, in the same config, is adopted, never duplicated. Anything
+weaker is kept, and the config is named once by #5599's R133 file-level line
+(``unrecorded_entry_notices``) with a remedy and no package attribution, never
+a raw logger WARNING; the exit code is unchanged (R132r). A rerun changes no
+bytes (R106-3a I2) and is silent once the record is rewritten (QL). With no
+evidence (no record, no claim) the user's entries stay silently (R133 (2)).
+CELL: OP={install,update(git, moved commit)} PRIM=hook(merged) SCOPE={project,user} TGT=_MERGE_HOOK_TARGETS
+PROV={sidecar-missing,sidecar-corrupt} x {exact twin, near match (args, one byte, unclaimed)}.
+Copilot hooks are one file per package, not merged: out of this record (PGM ruling).
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+from tests.integration._install_audit_replay_kit import ReplayWorld, write
+from tests.integration.test_hook_unproven_entry_notice_lifecycle import (
+    _USER_TARGETS,
+    _hook_package,
+    _Scoped,
+)
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.promise(
+        "P-LAW-ownership.preserve_unowned",
+        "P-LAW-outcome.status_matches_state",
+    ),
+]
+
+_PROVS = ("missing", "corrupt")
+# `apm update` of a local-path package is a no-op that never re-merges hooks; the
+# update cells publish a git package and move its commit instead.
+_OPS = ("install",)
+# Cursor refuses an unreadable apm-hooks.json before merging, shipped since v0.39.2
+# (7c7f7993 hook_cursor_preflight.py:26-37): pinned by its own cell below.
+_REFUSED = {("cursor", "corrupt")}
+_TARGET_PROVS = [
+    (target, prov)
+    for target in sorted(_MERGE_HOOK_TARGETS)
+    for prov in _PROVS
+    if (target, prov) not in _REFUSED
+]
+_CELLS = [
+    *((target, "project", prov, op) for target, prov in _TARGET_PROVS for op in _OPS),
+    *(
+        (target, "user", "corrupt", "install")
+        for target in _USER_TARGETS
+        if (target, "corrupt") not in _REFUSED
+    ),
+]
+_REMEDY = "Remove any hook entry you no longer want from it yourself."
+
+
+def _ship(root: Path, events: dict) -> None:
+    write(root / ".apm" / "hooks" / "p.json", json.dumps({"hooks": events}))
+
+
+def _bash(command: str) -> list:
+    return [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}]
+
+
+def _run(cell: _Scoped, op: str):
+    return cell.apm("update", "--yes") if op == "update" else cell.apm(op)
+
+
+def _text(result) -> str:
+    return " ".join((result.stdout + result.stderr).split())
+
+
+def _assert_kept_named_once(result, cell: _Scoped, state: str) -> str:
+    """R133 class 3: exit 0, ONE file-level [!] naming the config, no package, a remedy."""
+    text = _text(result)
+    assert result.returncode == 0, text  # R132r: a housekeeping keep never changes the exit
+    assert text.count(f"[!] Kept the hook entries in {cell.shown}: ") == 1, text
+    assert (
+        f"apm-hooks.json {state}, so APM cannot prove which hook entries APM wrote in "
+        f"{cell.shown}; all kept. {_REMEDY}"
+    ) in text, text
+    assert "p's former" not in text, text  # no per-package attribution
+    assert "WARNING" not in text and "Failed to read sidecar" not in text, text
+    return text
+
+
+def _break_record(cell: _Scoped, prov: str) -> None:
+    if prov == "missing":
+        cell.sidecar.unlink()
+    else:
+        cell.sidecar.write_text("{not json", encoding="utf-8")
+
+
+def _assert_silent_rerun(result, cell: _Scoped, rendered: str) -> None:
+    """I2: the first run rewrote the record; the rerun changes no byte and names nothing."""
+    assert result.returncode == 0, _text(result)
+    assert "Kept " not in _text(result), _text(result)
+    assert cell.config.read_text(encoding="utf-8") == rendered
+
+
+@pytest.mark.parametrize("op", _OPS)
+@pytest.mark.parametrize(("target", "prov"), _TARGET_PROVS)
+def test_same_version_reinstall_adopts_its_exact_twin(
+    tmp_path: Path, apm_binary_path: Path, target: str, prov: str, op: str
+) -> None:
+    """R135: the exact entry, its script claimed in the lock, is adopted: one entry, no notice."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, target, "project")
+    _break_record(cell, prov)  # missing: the lock still claims p's script
+
+    result = _run(cell, op)
+
+    assert result.returncode == 0, _text(result)
+    assert "Kept " not in _text(result), _text(result)
+    rendered = cell.config.read_text(encoding="utf-8")
+    assert rendered.count("p.sh") == 1, rendered  # adopted, not duplicated
+    record = cell.sidecar.read_text(encoding="utf-8")
+    assert record.count("p.sh") == 1, record  # re-recorded once
+    _assert_silent_rerun(_run(cell, op), cell, rendered)
+    assert cell.sidecar.read_text(encoding="utf-8") == record
+
+
+def test_one_byte_off_twin_is_not_adopted(tmp_path: Path, apm_binary_path: Path) -> None:
+    """R135 near match: one byte off (an edited arg) is kept separately and named once."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    cell.edit_entry()
+    cell.sidecar.write_text("{not json", encoding="utf-8")
+
+    _assert_kept_named_once(cell.apm("install"), cell, "is unreadable")
+
+    rendered = cell.config.read_text(encoding="utf-8")
+    assert rendered.count("p.sh") == 2 and rendered.count("--strict") == 1, rendered
+    _assert_silent_rerun(cell.apm("install"), cell, rendered)
+
+
+def test_exact_twin_with_unclaimed_script_is_not_adopted(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R135 near match: a byte-identical twin whose script the lock does not claim stays, named once."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    lock = cell.world.project / "apm.lock.yaml"
+    text = lock.read_text(encoding="utf-8")
+    kept = [line for line in text.splitlines(keepends=True) if ".claude/hooks/p/" not in line]
+    assert len(kept) < len(text.splitlines()), text
+    lock.write_text("".join(kept), encoding="utf-8")
+    cell.sidecar.write_text("{not json", encoding="utf-8")
+
+    _assert_kept_named_once(cell.apm("install"), cell, "is unreadable")
+
+    rendered = cell.config.read_text(encoding="utf-8")
+    assert rendered.count("p.sh") == 2, rendered  # kept beside the fresh entry, not adopted
+
+
+@pytest.mark.parametrize(("target", "scope", "prov", "op"), _CELLS)
+def test_kept_entry_without_proof_is_named_once(
+    tmp_path: Path, apm_binary_path: Path, target: str, scope: str, prov: str, op: str
+) -> None:
+    """A near match (new args): not adopted, kept and named once; a rerun is silent."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
+    _break_record(cell, prov)
+    _ship(cell.package, {"PreToolUse": _bash("bash ./scripts/p.sh --v2")})
+    state = {"missing": "is missing", "corrupt": "is unreadable"}
+
+    _assert_kept_named_once(_run(cell, op), cell, state[prov])
+
+    rendered = cell.config.read_text(encoding="utf-8")
+    assert rendered.count("--v2") == 1, rendered
+    assert rendered.count("p.sh") == 2, rendered  # the kept entry and the new one
+    record = cell.sidecar.read_text(encoding="utf-8")
+    assert record.count("p.sh") == 1 and "--v2" in record, record  # the kept entry gains no record
+
+    _assert_silent_rerun(_run(cell, op), cell, rendered)
+
+
+@pytest.mark.parametrize("op", _OPS)
+@pytest.mark.parametrize(("target", "prov"), _TARGET_PROVS)
+def test_unattributed_entries_are_named_once_per_config(
+    tmp_path: Path, apm_binary_path: Path, target: str, prov: str, op: str
+) -> None:
+    """R133 (1): with evidence APM wrote entries here but none per entry, one file-level line."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, target, "project")
+    _ship(cell.package, {"PreToolUse": _bash("echo p-v1")})
+    assert cell.apm("install").returncode == 0
+    _break_record(cell, prov)  # missing: this machine recorded APM writing the config
+    _ship(cell.package, {"PreToolUse": _bash("echo p-v2")})
+
+    state = "is missing" if prov == "missing" else "is unreadable"
+
+    _assert_kept_named_once(_run(cell, op), cell, state)
+
+    rendered = cell.config.read_text(encoding="utf-8")
+    assert rendered.count("echo p-v1") == 1 and rendered.count("echo p-v2") == 1, rendered
+    record = cell.sidecar.read_text(encoding="utf-8")
+    assert "echo p-v2" in record and "echo p-v1" not in record, record  # no claim gained
+
+    _assert_silent_rerun(_run(cell, op), cell, rendered)
+
+
+@pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))
+def test_recorded_reinstall_names_nothing(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """Control: with a readable record the old entry is proven, replaced, and nothing is kept."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, target, "project")
+    _ship(cell.package, {"PreToolUse": _bash("bash ./scripts/p.sh --v2")})
+
+    result = cell.apm("install")
+
+    assert result.returncode == 0, _text(result)
+    assert "Kept " not in _text(result), _text(result)
+    rendered = cell.config.read_text(encoding="utf-8")
+    assert rendered.count("p.sh") == 1 and "--v2" in rendered, rendered
+
+
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_first_install_over_user_entries_names_nothing(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """R133 (2): no record and no claim; the user's same-slot entries (matcherless too) stay silently."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    package = world.project / "vendor" / "p"
+    cell = _Scoped(world, target, False, package, "./vendor/p")
+    _hook_package(package)
+    _ship(
+        package,
+        {
+            "PreToolUse": _bash("bash ./scripts/p.sh"),
+            "Stop": [{"hooks": [{"type": "command", "command": "bash ./scripts/p.sh stop"}]}],
+        },
+    )
+    mine = {
+        "PreToolUse": _bash("echo mine"),
+        "Stop": [{"hooks": [{"type": "command", "command": "echo stop-mine"}]}],
+    }
+    cell.config.parent.mkdir(parents=True, exist_ok=True)
+    cell.config.write_text(json.dumps({"hooks": mine}, indent=2) + "\n", encoding="utf-8")
+    cell.manifest([cell.spec])
+
+    result = cell.apm("install")
+
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert "Kept " not in text and "WARNING" not in text, text
+    rendered = cell.config.read_text(encoding="utf-8")
+    assert "echo mine" in rendered and "echo stop-mine" in rendered, rendered
+    rerun = cell.apm("install")
+    assert rerun.returncode == 0 and "Kept " not in _text(rerun), _text(rerun)
+    assert cell.config.read_text(encoding="utf-8") == rendered
+
+
+def test_two_packages_kept_in_one_config_share_one_line(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I9: two packages' unprovable entries in one config give ONE file-level [!], to neither."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    sibling = cell.world.project / "vendor" / "q"
+    _hook_package(sibling, "q")
+    cell.manifest([cell.spec, "./vendor/q"])
+    assert cell.apm("install").returncode == 0
+    cell.sidecar.write_text("{not json", encoding="utf-8")
+    _ship(cell.package, {"PreToolUse": _bash("bash ./scripts/p.sh --v2")})
+    write(
+        sibling / ".apm" / "hooks" / "q.json",
+        json.dumps({"hooks": {"PreToolUse": _bash("bash ./scripts/q.sh --v2")}}),
+    )
+
+    text = _assert_kept_named_once(cell.apm("install"), cell, "is unreadable")
+
+    assert "q's former" not in text, text
+    rendered = cell.config.read_text(encoding="utf-8")
+    assert rendered.count("p.sh") == 2 and rendered.count("q.sh") == 2, rendered
+
+
+@pytest.mark.parametrize(("target", "prov"), _TARGET_PROVS)
+def test_update_to_a_new_commit_names_the_kept_entry_once(
+    tmp_path: Path, apm_binary_path: Path, target: str, prov: str
+) -> None:
+    """A real update (the package's commit moves) keeps the unproven entry and names it once."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    spec = world.publish("p", lambda root, _name: _hook_package(root))
+    repository = world.repos["p"]
+    cell = _Scoped(world, target, False, repository.worktree, spec)
+    cell.config.parent.mkdir(parents=True, exist_ok=True)
+    cell.manifest([spec])
+    cell.apm("install")
+    assert "p.sh" in cell.config.read_text(encoding="utf-8"), "the hook did not deploy"
+    lock = world.project / "apm.lock.yaml"
+    before = lock.read_text(encoding="utf-8")
+    _break_record(cell, prov)
+    _ship(repository.worktree, {"PreToolUse": _bash("bash ./scripts/p.sh --v2")})
+    head = world.factory.commit(repository, message="v2").sha
+
+    result = cell.apm("update", "--yes")
+
+    after = lock.read_text(encoding="utf-8")
+    assert head in after and head not in before, after  # the update moved the commit
+    state = {"missing": "is missing", "corrupt": "is unreadable"}
+    _assert_kept_named_once(result, cell, state[prov])
+    rendered = cell.config.read_text(encoding="utf-8")
+    assert rendered.count("--v2") == 1 and rendered.count("p.sh") == 2, rendered
+    record = cell.sidecar.read_text(encoding="utf-8")
+    assert record.count("p.sh") == 1 and "--v2" in record, record  # the kept entry gains no record
+    _assert_silent_rerun(cell.apm("update", "--yes"), cell, rendered)
+
+
+def test_cursor_refuses_an_unreadable_record(tmp_path: Path, apm_binary_path: Path) -> None:
+    """Shipped since v0.39.2: cursor refuses an unreadable apm-hooks.json; nothing changes."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "cursor", "project")
+    cell.sidecar.write_text("{not json", encoding="utf-8")
+    _ship(cell.package, {"PreToolUse": _bash("bash ./scripts/p.sh --v2")})
+    lock = cell.world.project / "apm.lock.yaml"
+    config, lock_text = cell.config.read_bytes(), lock.read_bytes()
+
+    result = cell.world.apm("install", expect=1)
+
+    assert "cannot read hook configuration apm-hooks.json" in _text(result), _text(result)
+    assert cell.config.read_bytes() == config and lock.read_bytes() == lock_text
+    assert cell.sidecar.read_text(encoding="utf-8") == "{not json"
