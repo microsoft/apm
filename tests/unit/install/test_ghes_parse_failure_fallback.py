@@ -124,11 +124,6 @@ def test_a_ghes_parse_failure_fallback_rate_limit_resolves_no_credential(throttl
     assert _credentialed(api) == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="R185a (feee97db): GHES masks a private repository as 404 "
-    "(masks_private_as_not_found); until then a GHES 404 does not escalate",
-)
 @pytest.mark.parametrize(("credentialed", "expected"), [(200, True), (404, False)])
 def test_a_ghes_parse_failure_fallback_masked_404_resolves_one_credential(
     credentialed: int, expected: bool
