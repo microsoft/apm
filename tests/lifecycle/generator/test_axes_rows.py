@@ -16,6 +16,7 @@ reported N/A (skipped with an ``N/A:`` reason), never PASS. Outcomes go to
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import re
 from pathlib import Path
@@ -54,7 +55,22 @@ def _selected() -> tuple[axes.AxRow, ...]:
     return chosen[: int(limit)] if limit else chosen
 
 
+def _record_selection(rows: tuple[axes.AxRow, ...]) -> None:
+    """Write the ids this shard selected next to ``$AX_RESULTS`` for ``axes_summary``."""
+    spec, results = os.environ.get("AX_SHARD"), os.environ.get("AX_RESULTS")
+    if not (spec and results):
+        return
+    narrowed = any(os.environ.get(name) for name in ("AX_KEYS", "AX_FILTER", "AX_MAX_ROWS"))
+    path = Path(results).parent / f"selected-{spec.replace('/', '-of-')}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"shard": spec, "narrowed": narrowed, "ids": [row.id for row in rows]}),
+        encoding="utf-8",
+    )
+
+
 ROWS = _selected()
+_record_selection(ROWS)
 # A row command takes ~2 s; a hang (e.g. a read blocked on a FIFO) is a red, so
 # fail it fast instead of burning the shard on the runner's 120 s default.
 COMMAND_TIMEOUT = float(os.environ.get("AX_COMMAND_TIMEOUT", "45"))

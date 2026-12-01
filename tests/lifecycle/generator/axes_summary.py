@@ -27,6 +27,23 @@ def load(directory: Path) -> list[dict]:
     return records
 
 
+def load_selection(directory: Path) -> tuple[set[str], bool, int] | None:
+    """The row ids the shards selected, whether any was narrowed, and the shard count.
+
+    ``None`` when no shard recorded a selection (the whole array is expected).
+    """
+    files = sorted(directory.rglob("selected-*.json"))
+    if not files:
+        return None
+    ids: set[str] = set()
+    narrowed = False
+    for path in files:
+        selection = json.loads(path.read_text(encoding="utf-8"))
+        ids.update(selection["ids"])
+        narrowed = narrowed or bool(selection["narrowed"])
+    return ids, narrowed, len(files)
+
+
 def _triple_status(records: list[dict], names: tuple[str, ...]) -> Counter:
     """Per triple combination: FAIL if any row failed, PASS if one passed, else N/A."""
     combos: dict[tuple[str, ...], set[str]] = {}
@@ -38,16 +55,37 @@ def _triple_status(records: list[dict], names: tuple[str, ...]) -> Counter:
     )
 
 
-def render(records: list[dict], shards: int | None) -> str:
+def render(
+    records: list[dict],
+    shards: int | None,
+    selection: tuple[set[str], bool, int] | None = None,
+) -> str:
     report = axes.report()
     lines = [
         "## AX lifecycle axes",
         "",
         f"- array digest `{report['digest']}`, {report['rows']} rows, {len(records)} ran",
     ]
-    missing = report["rows"] - len({record["id"] for record in records})
+    array_ids = {row.id for row in axes.rows()}
+    narrowed = selection is not None and selection[1]
+    # A whole-array run expects every array row, so a shard lost before it
+    # recorded its selection still shows up as missing rows.
+    expected = selection[0] if narrowed else array_ids | (selection[0] if selection else set())
+    reported = {record["id"] for record in records}
+    missing = sorted(expected - reported)
     if missing:
-        lines.append(f"- [x] {missing} rows did not report (a shard was lost): NOT a pass")
+        lines.append(
+            f"- [x] {len(missing)} selected rows did not report (a shard was lost): NOT a pass"
+        )
+    if selection is not None and shards and selection[2] < shards:
+        lines.append(
+            f"- [x] {shards - selection[2]} of {shards} shards recorded no selection: NOT a pass"
+        )
+    if narrowed:
+        lines.append(
+            f"- [i] narrowed run: {len(expected)} rows selected, "
+            f"{len(array_ids - expected)} array rows not selected on purpose"
+        )
     lines += [
         "",
         "### Coverage proof",
@@ -137,7 +175,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--baseline", type=Path, help="results of a baseline run to compare")
     args = parser.parse_args(argv)
     records = load(args.results)
-    print(render(records, args.shards))
+    print(render(records, args.shards, load_selection(args.results)))
     if args.baseline:
         print(compare(records, load(args.baseline)))
     return 0

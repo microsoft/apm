@@ -11,6 +11,7 @@ that name, or any other new or changed file still counts as a change.
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -27,8 +28,25 @@ def is_lifecycle_lock(path: Path) -> bool:
     )
 
 
+_SPECIAL_KINDS = (
+    (stat.S_ISFIFO, b"special:fifo"),
+    (stat.S_ISSOCK, b"special:socket"),
+    (stat.S_ISCHR, b"special:char-device"),
+    (stat.S_ISBLK, b"special:block-device"),
+)
+
+
+def _special_kind(path: Path) -> bytes | None:
+    """The kind of a special file, from ``lstat`` only (a FIFO is never opened)."""
+    mode = path.lstat().st_mode
+    return next((kind for test, kind in _SPECIAL_KINDS if test(mode)), None)
+
+
 def durable_tree(root: Path, *, exclude: Sequence[str] = (".git",)) -> dict[str, bytes]:
     """Map every file under *root* to its bytes (a link to ``symlink:<target>``).
+
+    A special file (FIFO, socket, device) maps to ``special:<kind>``, so its
+    removal or replacement is a change too.
 
     *exclude* lists root-relative path prefixes that are not durable state (git
     metadata, module caches). Empty lifecycle lock files are never listed, so a
@@ -43,6 +61,9 @@ def durable_tree(root: Path, *, exclude: Sequence[str] = (".git",)) -> dict[str,
             continue
         if path.is_symlink():
             tree[rel] = b"symlink:" + os.readlink(path).encode()
-        elif path.is_file() and not is_lifecycle_lock(path):
-            tree[rel] = path.read_bytes()
+        elif path.is_file():
+            if not is_lifecycle_lock(path):
+                tree[rel] = path.read_bytes()
+        elif (kind := _special_kind(path)) is not None:
+            tree[rel] = kind
     return tree

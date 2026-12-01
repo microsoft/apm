@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import json
+import os
+import sys
+from pathlib import Path
+
 import pytest
 
-from tests.lifecycle.generator import axes
+from tests.lifecycle.generator import axes, axes_summary
 from tests.lifecycle.generator.axes_exec import Expected, merge
 from tests.lifecycle.generator.factors import AXES_FACTORS, FACTORS, ORDER, hook_targets
+from tests.utils.durable_tree import durable_tree
 
 pytestmark = [
     pytest.mark.unit,
@@ -68,3 +74,34 @@ def test_the_earliest_failing_phase_wins() -> None:
     early = Expected("resolve", 1, "server error", ruling="P-INV-I7")
     assert merge([late, Expected(), early]) is early
     assert merge([Expected(), Expected()]) == Expected()
+
+
+def test_a_user_scope_claude_compile_is_reachable() -> None:
+    claude = next(t for t in hook_targets() if axes.KNOWN_TARGETS[t].compile_family == "claude")
+    cell = {"OP": "compile", "TGT": claude}
+    assert axes.violated({**cell, "SCOPE": "project"}) is not None
+    assert axes.violated({**cell, "SCOPE": "user"}) is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX FIFOs only")
+def test_the_durable_tree_sees_a_fifo_removed_or_replaced(tmp_path: Path) -> None:
+    fifo = tmp_path / "obstruction"
+    os.mkfifo(fifo)
+    with_fifo = durable_tree(tmp_path)
+    assert with_fifo == {"obstruction": b"special:fifo"}
+    fifo.unlink()
+    assert durable_tree(tmp_path) != with_fifo
+    fifo.write_bytes(b"")
+    assert durable_tree(tmp_path) != with_fifo
+
+
+def test_a_narrowed_rerun_is_not_reported_as_a_lost_shard(tmp_path: Path) -> None:
+    row = axes.rows()[0]
+    (tmp_path / "selected-0-of-1.json").write_text(
+        json.dumps({"shard": "0/1", "narrowed": True, "ids": [row.id]})
+    )
+    record = {"id": row.id, "cell": dict(row.cell), "status": "PASS", "asserted": ["x"]}
+    record |= {"problems": [], "reason": None, "seconds": 1.0, "command": []}
+    selection = axes_summary.load_selection(tmp_path)
+    assert "NOT a pass" not in axes_summary.render([record], 1, selection)
+    assert "NOT a pass" in axes_summary.render([], 1, selection)

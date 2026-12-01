@@ -26,6 +26,9 @@ from dataclasses import dataclass
 from functools import cache
 from itertools import combinations, product
 
+from apm_cli.compilation.user_root_context import (
+    _NATIVE_ONLY_USER_ROOT_FAMILIES as NATIVE_ONLY_USER_ROOT_FAMILIES,
+)
 from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle.generator.factors import AXES_FACTORS, AXES_ORDER, AXES_TRIPLES
 
@@ -55,6 +58,12 @@ NATIVE_COMPILE_FAMILIES = frozenset({"claude", "vscode"})
 
 def compiles_root_context(target: str) -> bool:
     return KNOWN_TARGETS[target].compile_family not in NATIVE_COMPILE_FAMILIES
+
+
+def compiles_user_root_fallback(target: str) -> bool:
+    """A native family that still writes a user-scope root file for uncovered rules."""
+    family = KNOWN_TARGETS[target].compile_family
+    return family in NATIVE_COMPILE_FAMILIES and family not in NATIVE_ONLY_USER_ROOT_FAMILIES
 
 
 def shared_hooks_config(target: str) -> bool:
@@ -111,11 +120,22 @@ CONSTRAINTS: tuple[Constraint, ...] = (
         "ENV spells the GITHUB_HOST/GITLAB_HOST variable; ado, generic and ssh have none",
     ),
     Constraint(
-        "AXC7-native-compile-family-writes-no-root",
+        "AXC7-native-only-compile-family-writes-no-root",
         ("OP", "TGT"),
-        lambda c: c["OP"] != "compile" or compiles_root_context(c["TGT"]),
-        "a target whose compile_family (KNOWN_TARGETS) is claude or vscode deploys "
+        lambda c: (
+            c["OP"] != "compile"
+            or compiles_root_context(c["TGT"])
+            or compiles_user_root_fallback(c["TGT"])
+        ),
+        "a target whose compile_family is in _NATIVE_ONLY_USER_ROOT_FAMILIES deploys "
         "instructions natively; compile writes no root context to obstruct at any scope",
+    ),
+    Constraint(
+        "AXC8-native-compile-family-root-is-user-scope-only",
+        ("OP", "TGT", "SCOPE"),
+        lambda c: c["OP"] != "compile" or compiles_root_context(c["TGT"]) or c["SCOPE"] == "user",
+        "a claude-family target writes a root context only as the user-scope fallback "
+        "for rules its native deployment does not cover",
     ),
 )
 

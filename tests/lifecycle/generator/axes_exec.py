@@ -258,23 +258,6 @@ def _tree_diff(
     return changes
 
 
-def _without_generated_at(trees: Mapping[str, Mapping[str, bytes]]) -> dict[str, dict[str, bytes]]:
-    """Drop the lock's generation timestamp, which a rerun may restamp."""
-    out: dict[str, dict[str, bytes]] = {}
-    for root, tree in trees.items():
-        out[root] = {
-            key: b"\n".join(
-                line
-                for line in value.split(b"\n")
-                if not line.lstrip().startswith(b"generated_at:")
-            )
-            if key.endswith(LOCK_NAME)
-            else value
-            for key, value in tree.items()
-        }
-    return out
-
-
 def check_lock_pins(ctx: AxContext) -> list[str]:
     """LOCK-PIN: exit 0 never leaves a remote lock entry without ``resolved_commit``."""
     if not ctx.lockfile.is_file():
@@ -429,9 +412,7 @@ def execute(
         outcome.asserted.append(f"I2 rerun no-op ({' '.join(rerun)})")
         if again.returncode != 0:
             outcome.problems.append(f"I2 rerun exited {again.returncode}: {again.stderr[-400:]}")
-        drift = _tree_diff(
-            _without_generated_at(settled), _without_generated_at(_trees(ctx, roots))
-        )
+        drift = _tree_diff(settled, _trees(ctx, roots))
         if drift:
             outcome.problems.append("I2 rerun changed state: " + ", ".join(drift[:20]))
     for name, _, check in worlds:
