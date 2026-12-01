@@ -598,7 +598,11 @@ def _retire_orphan_hooks(
         # Per target: a config that failed keeps its old sidecar, others keep theirs (R134).
         if claim and name not in failed_targets:
             restore_records(*claim)  # An edited entry stays claimed (R134).
-    failed = [*unsafe, *stats["failed_paths"]]
+    for refusal in stats.get("refusals", []):
+        # Housekeeping keeps an unparseable user config byte-for-byte: one named [!] (#5596).
+        ctx.diagnostics.warn(refusal, package=key)
+    refused = set(stats.get("refused_paths") or ())
+    failed = [*unsafe, *(path for path in stats["failed_paths"] if path not in refused)]
     for path in failed:
         _warn_kept_hook(
             ctx,
@@ -609,7 +613,12 @@ def _retire_orphan_hooks(
         )
     # An edited entry keeps its claim, and its lock row with it, so the next
     # install names it again until it is removed or restored (R134).
-    return not failed and not kept_scripts and not any(claim for _name, claim in claims)
+    return (
+        not failed
+        and not refused
+        and not kept_scripts
+        and not any(claim for _name, claim in claims)
+    )
 
 
 def _kept_orphan_scripts(

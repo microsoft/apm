@@ -13,6 +13,7 @@ from typing import Any, NoReturn
 
 from apm_cli.core.scope import manifest_file
 from apm_cli.deps.lockfile_write_authority import lockfile_exists
+from apm_cli.integration import user_config_reader as user_config
 from apm_cli.integration import write_seam
 from apm_cli.integration.hook_config_io import regular_bytes, shown_config_path
 from apm_cli.utils.path_security import (
@@ -28,15 +29,9 @@ from apm_cli.utils.path_security import (
 _log = logging.getLogger(__name__)
 
 
-class HookDocumentShapeError(ValueError, TypeError):
-    """A native hook document or ``apm-hooks.json`` that is not a JSON object.
-
-    Also a ``ValueError``, so a command refuses it by name like any unreadable
-    hook file instead of failing with a traceback (#5593).
-    """
-
-
-def read_hook_object(path: Path, *, regular_only: bool = False) -> dict[str, Any]:
+def read_hook_object(
+    path: Path, *, regular_only: bool = False, shown: str | None = None
+) -> dict[str, Any]:
     """Read an optional native hook document without changing its contents.
 
     Never blocks: the file is read only if it is a regular file, so a FIFO,
@@ -51,13 +46,10 @@ def read_hook_object(path: Path, *, regular_only: bool = False) -> dict[str, Any
             open_regular_file(path) if regular_only else open_regular_file(path, follow_links=True)
         )
         with opened as handle:
-            text = handle.read().decode("utf-8")
+            raw = handle.read()
     except FileNotFoundError:
         return {}
-    data = json.loads(text)
-    if not isinstance(data, dict):
-        raise HookDocumentShapeError(f"{path.name} must contain a JSON object")
-    return data
+    return user_config.parse_hook_document(raw, path, shown)
 
 
 def target_user_scope(target: Any) -> bool:
@@ -332,11 +324,12 @@ def read_cleanup_hook_configs(
     project = project_hook_config(root, json_path, user_scope=user_scope)
     if project and has_symlink_component(root, json_path.parent):
         raise OSError(errno.ELOOP, "refusing a linked hook config directory", str(json_path))
-    sidecar = read_hook_object(sidecar_path, regular_only=True) if sidecar_path else {}
+    sidecar = user_config.apm_record(read_hook_object, sidecar_path) if sidecar_path else {}
     # A user-scope link was resolved by user_link_target: the file read is never
     # a link, FIFO or device, so a special target raises instead of blocking.
     config = user_link_target(json_path, root, user_scope=user_scope)
-    return read_hook_object(config, regular_only=True), sidecar
+    shown = user_config.display_path(json_path, root if project else None)
+    return read_hook_object(config, regular_only=True, shown=shown), sidecar
 
 
 def require_hook_event_lists(
@@ -456,7 +449,7 @@ def read_merged_hook_config(json_path: Path, project_root: Path, *, user_scope: 
     # one) is refused by name instead of read (#5561).
     try:
         with open_regular_file(json_path, follow_links=user_scope) as handle:
-            text = handle.read().decode("utf-8")
+            raw = handle.read()
     except FileNotFoundError:
         if not (user_scope and json_path.is_symlink()):
             return {}
@@ -472,10 +465,8 @@ def read_merged_hook_config(json_path: Path, project_root: Path, *, user_scope: 
         raise PathTraversalError(
             special_hook_config_refusal(json_path, project_root, reason, user_scope=user_scope)
         )
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        return {}
+    shown = user_config.display_path(json_path, None if user_scope else project_root)
+    return user_config.parse_hook_document(raw, json_path, shown)
 
 
 def read_merge_sidecar(path: Path) -> dict:
@@ -675,7 +666,7 @@ def project_apm_owned_hook_entries(
     Local-bundle entries are excluded, as replay cannot rebuild them.
     """
 
-    config = json.loads(config_bytes, object_pairs_hook=_reject_duplicate_keys)
+    config = user_config.parse_strict_json(config_bytes, object_pairs_hook=_reject_duplicate_keys)
     sidecar = json.loads(sidecar_bytes, object_pairs_hook=_reject_duplicate_keys)
     if not isinstance(config, dict) or not isinstance(sidecar, dict):
         raise ValueError("merged hook config and ownership sidecar must be JSON objects")
@@ -926,10 +917,8 @@ def _strict_object(project_root: Path, path: Path) -> dict[str, Any]:
         raise ValueError(f"linked hook file: {path.name}")
     with open_regular_file(path) as handle:
         raw = handle.read()
-    data = json.loads(
-        raw.decode("utf-8"),
-        object_pairs_hook=_reject_duplicate_keys,
-        parse_constant=_reject_non_json_constant,
+    data = user_config.parse_strict_json(
+        raw, object_pairs_hook=_reject_duplicate_keys, parse_constant=_reject_non_json_constant
     )
     if not isinstance(data, dict):
         raise ValueError(f"not a JSON object: {path.name}")
@@ -1449,7 +1438,7 @@ def clean_source_entries(
         if native_modified:
             if not remove_emptied_hook_file(json_path, data, defaults or {}, root, stats):
                 with provenance.recorded_config_write(json_path, skeleton=defaults or {}):
-                    write_seam.atomic_write_text(json_path, json.dumps(data, indent=2) + "\n")
+                    write_seam.atomic_write_text(json_path, user_config.render_user_json(data))
             stats["files_removed"] += 1
         if native_modified or sidecar_had_source:
             if sidecar_out:
@@ -1457,8 +1446,8 @@ def clean_source_entries(
             elif sidecar_path.exists():
                 remove_hook_sidecar(sidecar_path)
             stats["files_removed"] += 1
-    except (json.JSONDecodeError, OSError, TypeError):
-        stats["errors"] += 1
+    except (ValueError, OSError, TypeError) as exc:
+        user_config.note_cleanup_failure(stats, exc)
 
 
 def retire_unshipped_hooks(
@@ -1524,6 +1513,9 @@ def retire_unshipped_hooks(
     if not stats["failed_paths"]:
         restore_records(json_path.parent / "apm-hooks.json", retained)
     if diagnostics is None:
+        return kept_script_claims(project_root, target, name, markers, managed_files)
+    if user_config.warn_refusals(stats, diagnostics, name):
+        # housekeeping: one named [!], exit unchanged (#5596)
         return kept_script_claims(project_root, target, name, markers, managed_files)
     if stats["failed_paths"]:
         diagnostics.warn(

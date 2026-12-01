@@ -843,7 +843,8 @@ def _parses(config: str | None) -> bool:
     try:
         if not path.is_file():
             return True
-        text = path.read_text(encoding="utf-8")
+        # A leading BOM is valid input; a BOM-only file is blank, as the adapters read it (#5596).
+        text = path.read_text(encoding="utf-8").removeprefix("\ufeff")
         if not text.strip():
             return True
         if path.suffix == ".toml":

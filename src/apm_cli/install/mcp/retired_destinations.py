@@ -357,7 +357,7 @@ def _read_retired(
         return None
     try:
         raw = path.read_text(encoding="utf-8")
-        data = json.loads(raw)
+        data = json.loads(raw.removeprefix("\ufeff"))  # a BOM is valid input (#5596)
     except (OSError, UnicodeError, ValueError):
         _log.debug("Skipping unreadable retired MCP file %s", path, exc_info=True)
         return None

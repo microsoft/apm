@@ -1524,6 +1524,9 @@ def _sync_integrations_after_uninstall(
         evidence=evidence,
     )
     counts["hooks"] = result.get("files_removed", 0)
+    for refusal in result.get("refusals", []):
+        # An unparseable user config is kept byte-for-byte; the uninstall fails (#5596).
+        logger.error(refusal)
     unsafe_hook_paths = result.get("unsafe_paths", [])
     if unsafe_hook_paths:
         noun = "path" if len(unsafe_hook_paths) == 1 else "paths"
