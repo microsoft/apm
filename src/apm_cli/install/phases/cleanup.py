@@ -604,9 +604,10 @@ def _retire_orphan_hooks(
         # Per target: a config that failed keeps its old sidecar, others keep theirs (R134).
         if claim and name not in failed_targets:
             restore_records(*claim)  # An edited entry stays claimed (R134).
-    for refusal in stats.get("refusals", []):
-        # Housekeeping keeps an unparseable user config byte-for-byte: one named [!] (#5596).
-        ctx.diagnostics.warn(refusal, package=key)
+    # Housekeeping keeps an unparseable user config byte-for-byte: one named [!] (#5596).
+    from apm_cli.integration.user_config_reader import warn_refusals
+
+    warn_refusals(stats, ctx.diagnostics, key)  # a hook record named once (1b)
     refused = set(stats.get("refused_paths") or ())
     failed = [*unsafe, *(path for path in stats["failed_paths"] if path not in refused)]
     for path in failed:

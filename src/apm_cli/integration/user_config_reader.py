@@ -362,11 +362,37 @@ def note_cleanup_failure(stats: dict, exc: Exception, json_path: Path | None = N
 
 
 def warn_refusals(stats: dict, diagnostics: Any, package: str) -> bool:
-    """Print each cleanup parse refusal once as a named [!]; return whether any (#5596)."""
+    """Print each cleanup parse refusal once as a named [!]; return whether any (#5596).
+
+    A hook record (``apm-hooks.json``) another line already named this command
+    is not named again (1b, I9).
+    """
     refusals = stats.get("refusals", [])
     for refusal in refusals:
-        diagnostics.warn(refusal, package=package)
+        if not named_record(_record_in(refusal), True):
+            diagnostics.warn(refusal, package=package)
     return bool(refusals)
+
+
+def _record_in(text: str) -> str | None:
+    """The ``<root>/apm-hooks.json`` a refusal line names, if any."""
+    import re
+
+    found = re.search(r"([\w.~/-]*apm-hooks\.json)", text)
+    return found.group(1).removeprefix("~/") if found else None
+
+
+def named_record(shown: str | None, naming: bool) -> bool:
+    """Whether hook record *shown* was already named this command; *naming* claims it (1b)."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    named = invocation_memo("hook-named-records")
+    if not shown or not naming or named is None:
+        return False
+    if shown in named:
+        return True
+    named[shown] = True
+    return False
 
 
 def cleanup_mark(stats: dict) -> tuple[int, int]:

@@ -347,6 +347,8 @@ def read_cleanup_hook_configs(
     if project and has_symlink_component(root, json_path.parent):
         raise OSError(errno.ELOOP, "refusing a linked hook config directory", str(json_path))
     sidecar = read_hook_sidecar(sidecar_path) if sidecar_path else {}
+    if sidecar_path:
+        _refuse_non_text_marker(sidecar, sidecar_path)  # one owner: never ignored (1b)
     # A user-scope link was resolved by user_link_target: the file read is never
     # a link, FIFO or device, so a special target raises instead of blocking.
     config = user_link_target(json_path, root, user_scope=user_scope)
@@ -354,9 +356,20 @@ def read_cleanup_hook_configs(
     data = read_hook_object(config, regular_only=True, shown=shown)
     if container:  # one shape decision for preflight, retire and uninstall (QL)
         user_config.require_object_member(data, container, shown)
-        if user_config.non_string_marker(sidecar) is not None:
-            raise ValueError(f"{sidecar_path}: an ownership marker is not text")
     return data, sidecar
+
+
+def _refuse_non_text_marker(sidecar: Any, path: Path) -> None:
+    """A sidecar record with a non-text ``_apm_source`` proves nothing: refuse it by name (1b)."""
+    if (event := user_config.non_string_marker(sidecar)) is not None:
+        shown = user_config.display_path(path, path.parent.parent, user_scope=False)
+        raise user_config.UnparseableUserConfigError(
+            shown,
+            "JSON",
+            f"'{event}'",
+            "found a non-text _apm_source",
+            expected="a valid hook record",
+        )
 
 
 def require_hook_event_lists(
@@ -1608,8 +1621,9 @@ def _unrecorded_lines(
     from apm_cli.core.invocation_memo import invocation_memo
 
     named = invocation_memo("hook-unrecorded-files")
-    if named is not None and shown in named:
-        return []  # One file-level line per config per command (R133).
+    record = user_config.named_record(f"{target.root_dir}/apm-hooks.json", unreadable)
+    if (named is not None and shown in named) or record:
+        return []  # One file-level line per config per command (R133); one per record (1b).
     state = _record_state(json_path, sidecar, unreadable)
     lines = _unrecorded_notice(kept, shown, target.root_dir, state)
     if named is not None:
@@ -2007,6 +2021,7 @@ def _sidecar_owners(path: Path) -> tuple[dict[str, Any], Counter]:
         return cached
     try:
         sidecar = read_hook_object(path, regular_only=True)
+        _refuse_non_text_marker(sidecar, path)  # never APM's record: refused, not ignored
         owners = Counter(
             entry["_apm_source"]
             for entries in sidecar.values()
