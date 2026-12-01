@@ -3039,13 +3039,16 @@ def _killed_write_through_user_link(tmp_path: Path, apm_home: Path) -> tuple[Pat
     real.write_bytes(_USER_MCP)
     link = project / ".claude" / "settings.json"
     link.symlink_to(real)
+    from apm_cli.utils.path_security import following_user_links
+
     journal = DeployJournal(apm_home / "install-snapshots", root=project)
-    journal.record(link)
-    journal.record(Path(os.path.realpath(link)))
-    with recorded_config_write(link, manifest_root=project):
-        real.write_bytes(_APM_MCP)
-    journal.after_write(link)
-    journal.after_write(Path(os.path.realpath(link)))
+    with following_user_links([project / ".claude"]):  # the -g command's link allowance
+        journal.record(link)
+        journal.record(Path(os.path.realpath(link)))
+        with recorded_config_write(link, manifest_root=project):
+            real.write_bytes(_APM_MCP)
+        journal.after_write(link)
+        journal.after_write(Path(os.path.realpath(link)))
     return project, link, real
 
 

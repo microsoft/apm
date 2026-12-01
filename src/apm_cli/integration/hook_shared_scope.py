@@ -455,27 +455,22 @@ def retire_user_scope_root_local(project_root: Path, targets, dependency_claimed
     return stats
 
 
-def _kept_by(owned, keep, retire):
-    """An entry stays when the other scope owns it, *keep* names it, or *retire* declines it."""
+def _kept_by(owned, retire):
+    """An entry stays when the other scope owns it or *retire* declines it."""
 
     def kept(entry: object) -> bool:
-        return (
-            owned(entry)
-            or (keep is not None and keep(entry))
-            or (retire is not None and not retire(entry))
-        )
+        return owned(entry) or (retire is not None and not retire(entry))
 
     return kept
 
 
 def retire_marker_entries(
-    project_root: Path, targets, markers: frozenset[str], *, dry_run=False, retire=None, keep=None
+    project_root: Path, targets, markers: frozenset[str], *, dry_run=False, retire=None
 ) -> dict:
     """Remove *markers*' entries from each merged target config; the one retire loop.
 
-    The other scope's entries stay (:func:`retirement_keep`, #5595), and so do
-    those an extra *keep* names; with *retire*, only the entries it accepts go
-    (#5646). Call it per target for per-target stats. A config the removal
+    The other scope's entries stay (:func:`retirement_keep`, #5595); with
+    *retire*, only the entries it accepts go (#5646). A config the removal
     empties is reported in ``deleted_paths``; a target that fails names its
     config and sidecar in ``failed_paths``.
     """
@@ -500,7 +495,7 @@ def retire_marker_entries(
         if owned is None:
             stats["errors"] += 1
         else:
-            kept = _kept_by(owned, keep, retire)
+            kept = _kept_by(owned, retire)
             clean_source_entries(
                 json_path, markers, stats, container=config.event_container_key,
                 sidecar_path=sidecar, dry_run=dry_run, defaults=config.top_level_defaults,
