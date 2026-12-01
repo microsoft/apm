@@ -2045,4 +2045,4 @@ class HookIntegrator(BaseIntegrator):
             elif had_sidecar:
                 remove_hook_sidecar(sidecar_path)
         except (ValueError, OSError, TypeError) as exc:
-            user_config.note_cleanup_failure(stats, exc, json_path)
+            user_config.note_cleanup_failure(stats, exc, getattr(exc, "sidecar", json_path))

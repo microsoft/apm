@@ -1096,13 +1096,16 @@ def test_a_fifo_as_the_other_scopes_lockfile_refuses_without_blocking(
 _RECORDED = ("claude", "gemini", "windsurf")
 
 
+@pytest.mark.parametrize("via", ["uninstall", "install-drop"])
 @pytest.mark.parametrize("scope", ["project", "user"])
 def test_uninstall_retires_the_package_on_a_target_dropped_without_reinstall(
-    tmp_path: Path, apm_binary_path: Path, scope: str
+    tmp_path: Path, apm_binary_path: Path, scope: str, via: str
 ) -> None:
     """R149: pkga deploys to claude, gemini and windsurf; the manifest then drops windsurf
-    without a reinstall. Uninstalling pkga retires its entries on EVERY config that holds
-    them, the dropped target included; another package's entry there stays (#2250)."""
+    without a reinstall. Removing pkga (uninstall, or dropping it from apm.yml and
+    installing) retires its entries on EVERY config that holds them, the dropped target
+    included. Uninstall keeps another package's entry there (#2250). Once installs
+    converge, a rerun changes no hook config byte (I2) and pkga never comes back."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     user = scope == "user"
     directory = world.isolated.config_root if user else world.isolated.home
@@ -1136,10 +1139,30 @@ def test_uninstall_retires_the_package_on_a_target_dropped_without_reinstall(
     assert all(_runs(c, "pkga-marker") and _runs(c, "pkgk-marker") for c in configs.values())
     manifest(_RECORDED[:2], [str(p) for p in packages.values()])  # windsurf dropped, no reinstall
 
-    result = world.apm("uninstall", *flag, str(packages["pkga"]), cwd=world.isolated.home)
+    if via == "uninstall":
+        args = ("uninstall", *flag, str(packages["pkga"]))
+    else:
+        manifest(_RECORDED[:2], [str(packages["pkgk"])])
+        args = ("install", *flag)
+    result = world.apm(*args, cwd=world.isolated.home)
 
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     left = [name for name, config in configs.items() if _runs(config, "pkga-marker")]
-    assert left == [], f"pkga's entries outlived its uninstall on {left}\n{output}"
-    assert _runs(configs["windsurf"], "pkgk-marker"), "the dropped target lost another package"
+    assert left == [], f"pkga's entries outlived its removal on {left}\n{output}"
+    if via == "uninstall":
+        assert _runs(configs["windsurf"], "pkgk-marker"), "the dropped target lost another package"
+
+    def hook_bytes() -> dict:
+        return {
+            path: path.read_bytes() if path.exists() else None
+            for config in configs.values()
+            for path in (config, config.parent / _APM_HOOKS_SIDECAR)
+        }
+
+    for _ in range(2):  # converge, then a rerun of the converged install (I2)
+        converged = hook_bytes()
+        rerun = world.apm("install", *flag, cwd=world.isolated.home)
+        assert rerun.returncode == 0, rerun.stdout + rerun.stderr
+        assert not any(_runs(config, "pkga-marker") for config in configs.values())
+    assert hook_bytes() == converged, "a converged rerun rewrote a hook config (I2)"
