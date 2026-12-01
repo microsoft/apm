@@ -667,7 +667,8 @@ class TestTryWithFallbackUnauthFirst:
             def _op(token, env):
                 call_count[0] += 1
                 if token is None:
-                    raise RuntimeError("unauth_fail")
+                    # Only an authentication challenge escalates (#5672, AUTH G2).
+                    raise RuntimeError("HTTP 401 Unauthorized")
                 return "auth_result"
 
             result = resolver.try_with_fallback("github.com", _op, unauth_first=True)
