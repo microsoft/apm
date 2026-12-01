@@ -450,6 +450,14 @@ def test_twin_whose_own_script_is_unclaimed_is_not_adopted(
     assert rendered.count("p.sh") == 2, rendered  # not adopted: its own script is unclaimed
 
 
+# Look-alikes whose script leaves the package root: #5565 drops them for every
+# target with one [!] line, so they never reach the R135 adoption check.
+_ESCAPING_TWINS = frozenset(
+    {"bash ../.claude/hooks/p/scripts/p.sh", "bash ~/.claude/hooks/p/scripts/p.sh"}
+)
+_ESCAPE_LINE = "Hook path escapes package 'p'"
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -470,11 +478,22 @@ def test_twin_running_a_lookalike_path_is_not_adopted(
         cell.package,
         {"PreToolUse": _bash("bash ./scripts/p.sh"), "PostToolUse": _bash(command)},
     )
-    cell.apm("install")
+    first = cell.apm("install")
     cell.sidecar.write_text("{not json", encoding="utf-8")
 
-    _assert_kept_named_once(cell.apm("install"), cell)
+    result = cell.apm("install")
+    _assert_kept_named_once(result, cell)
 
     rendered = cell.config.read_text(encoding="utf-8")
-    assert rendered.count(command.split(" ", 1)[1]) == 2, rendered  # kept beside the fresh one
+    path = command.split(" ", 1)[1]
+    if command in _ESCAPING_TWINS:
+        # R126 (QL, regent R188): #5565 refuses the escaping twin before the kept-entry
+        # pin; both outcomes refuse it. One escape line per run, and it is never
+        # deployed, recorded or adopted.
+        for run in (first, result):
+            assert _text(run).count(_ESCAPE_LINE) == 1, _text(run)
+        assert path not in rendered, rendered
+        assert path not in cell.sidecar.read_text(encoding="utf-8")
+    else:
+        assert rendered.count(path) == 2, rendered  # kept beside the fresh one
     _assert_silent_rerun(cell.apm("install"), cell, rendered)
