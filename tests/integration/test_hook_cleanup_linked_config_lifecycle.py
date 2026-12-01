@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
@@ -237,12 +238,12 @@ def test_uninstall_of_a_merged_hook_package_completes_and_restores_the_config(
         assert stream.isascii(), _describe(removed)
 
 
-def _hooked_consumer(tmp_path: Path, apm_binary_path: Path):
-    """A consumer with one hooked package installed for claude: (runner, env, consumer, package)."""
+def _hooked_consumer(tmp_path: Path, apm_binary_path: Path, target: str = "claude"):
+    """A consumer with one hooked package installed for *target*: (runner, env, consumer, package)."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "shape", base_env=dict(os.environ))
     environment = isolated.subprocess_env()
     sources = LocalPackageFactory(isolated.package_root)
-    package = sources.create("hooked", targets=("claude",))
+    package = sources.create("hooked", targets=(target,))
     sources.add_hook(
         package,
         "gate",
@@ -255,12 +256,53 @@ def _hooked_consumer(tmp_path: Path, apm_binary_path: Path):
         },
     )
     consumer = LocalPackageFactory(isolated.work_root).create(
-        "consumer", dependencies=({"path": str(package.root)},), targets=("claude",)
+        "consumer", dependencies=({"path": str(package.root)},), targets=(target,)
     )
+    (consumer.root / KNOWN_TARGETS[target].root_dir).mkdir(parents=True, exist_ok=True)
     runner = ApmLifecycleRunner((str(apm_binary_path),))
     installed = runner.run(_INSTALL, scenario_id="install", cwd=consumer.root, env=environment)
     assert installed.returncode == 0, _describe(installed)
     return runner, environment, consumer, package
+
+
+@pytest.mark.parametrize("target", ["antigravity", "claude"])
+def test_an_unreadable_hook_config_refuses_uninstall_before_any_change(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """#5663 (R93): a merged hook config that does not parse stops uninstall first.
+
+    It used to remove the package's other files, its apm_modules copy, apm.yml's
+    declaration and lock row, then exit 1 with incomplete hook cleanup. Now the
+    preflight names the config once with a remedy, exits 1 (as shipped) and
+    changes nothing, the dry run included; the printed next step completes it.
+    """
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+
+    runner, environment, consumer, package = _hooked_consumer(tmp_path, apm_binary_path, target)
+    rel = f"{KNOWN_TARGETS[target].root_dir}/{_MERGE_HOOK_TARGETS[target].config_filename}"
+    config = consumer.root / rel
+    deployed = config.read_bytes()
+    assert b"echo pkg" in deployed, deployed
+    config.write_text('{"hooks": {', encoding="utf-8")  # truncated: not JSON
+    tree = _tree(consumer.root)
+
+    for argv in (("uninstall", str(package.root), "--dry-run"), ("uninstall", str(package.root))):
+        result = runner.run(argv, scenario_id="uninstall", cwd=consumer.root, env=environment)
+        text = " ".join((result.stdout + result.stderr).split())
+        assert result.returncode == 1, _describe(result)
+        assert "Traceback" not in text and text.count(rel) == 1, text
+        assert f"Preserved managed hook path: {rel}" in text, text
+        assert "Repair the hook config, or replace a linked one with a regular file" in text, text
+        assert "Uninstall refused before any change." in text, text
+        assert _tree(consumer.root) == tree, _describe(result)  # apm_modules, apm.yml, lock
+
+    config.write_bytes(deployed)  # the printed next step: repair it, then rerun
+    removed = runner.run(
+        ("uninstall", str(package.root)), scenario_id="retry", cwd=consumer.root, env=environment
+    )
+    assert removed.returncode == 0, _describe(removed)
+    assert str(package.root) not in (consumer.root / "apm.yml").read_text(encoding="utf-8")
+    assert b"echo pkg" not in config.read_bytes()
 
 
 @pytest.mark.parametrize("broken", ["apm-hooks.json", "settings.json"])
