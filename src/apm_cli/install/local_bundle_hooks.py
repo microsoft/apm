@@ -500,9 +500,9 @@ def recheck_scope_bundle_hooks(
     the bundle is validated and admitted, so a refused install changes nothing.
     A scope with no manifest (local bundles create none) is still re-checked
     against its user-level grants; one whose lock records no local bundle has
-    nothing to re-check. *package* is :func:`preflight_scope_manifest`'s result.
+    nothing to re-check. Grants are read at the source root, as the handler reads them. *package* is :func:`preflight_scope_manifest`'s result.
     """
-    from ..core.scope import InstallScope, get_apm_dir
+    from ..core.scope import InstallScope, get_apm_dir, get_source_root
     from .local_bundle_hook_trust import local_bundle_paths, reconcile_scope_bundle_hooks
 
     scope = InstallScope.USER if user_scope else InstallScope.PROJECT
@@ -514,6 +514,7 @@ def recheck_scope_bundle_hooks(
         no_policy=no_policy,
         logger=logger,
         dry_run=dry_run,
+        trust_root=get_source_root(scope),  # the grants the bundle handler reads (--root)
     )
 
 

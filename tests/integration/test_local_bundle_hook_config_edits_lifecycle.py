@@ -597,11 +597,13 @@ def test_a_scope_without_a_manifest_is_rechecked(
     assert _named(text, f"Moved hook config {config.relative_to(root).as_posix()} ") == 1, text
 
 
+@pytest.mark.parametrize("destination", ["empty", "unrelated-manifest"])
 def test_an_install_into_another_root_rechecks_the_source_grants(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, destination: str
 ) -> None:
-    """With --root, the grants come from the source manifest; an empty destination
-    still has its withdrawn bundle's edited config moved aside."""
+    """With --root, the re-check reads the grants the bundle handler reads (the source
+    manifest): an empty destination, or one whose own unrelated manifest still grants
+    the bundle, has the withdrawn bundle's edited config moved aside."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     producer = _producer(world)
     bundle, key = _pack(world, producer, tmp_path, "1.0.0")
@@ -609,6 +611,9 @@ def test_an_install_into_another_root_rechecks_the_source_grants(
     _allow(source, key)
     dest = world.isolated.work_root / "rooted-dest"
     (dest / ".github").mkdir(parents=True)
+    if destination == "unrelated-manifest":
+        write(dest / "apm.yml", "name: dest\nversion: 0.1.0\ntargets: [copilot]\n")
+        _allow(dest, key)
     world.apm(source, "install", "--root", str(dest), str(bundle))
     (config,) = (dest / ".github" / "hooks").glob("*.json")
     config.write_bytes(config.read_bytes() + _EDIT.encode())
