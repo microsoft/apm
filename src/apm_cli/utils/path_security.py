@@ -345,12 +345,17 @@ def _walk_foreign_link(current: Path, roots: tuple[str, ...], home: str) -> Path
 
 
 _DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
-# Posix only: Windows has no dir_fd, so its deletes keep the per-delete walk.
-PINNED_DELETES_SUPPORTED = (
-    hasattr(os, "O_NOFOLLOW")
-    and hasattr(os, "O_DIRECTORY")
-    and {os.open, os.stat, os.unlink, os.rmdir} <= os.supports_dir_fd
-)
+
+
+def pinned_deletes_supported() -> bool:
+    """Posix only: Windows has no dir_fd, so its deletes keep the per-delete walk."""
+    return (
+        hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "O_DIRECTORY")
+        and {"open", "stat", "unlink", "rmdir"} <= {fn.__name__ for fn in os.supports_dir_fd}
+    )
+
+
 _PINNED_DIR_CAP = 32
 
 
@@ -367,8 +372,11 @@ class PinnedDirs:
     every descriptor with :meth:`close`.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, root: Path | None = None) -> None:
         self._fds: dict[str, int] = {}
+        # Project scope: the deploy root, at and above which links are followed
+        # as configured; below it no link is (A2).
+        self._root = os.path.abspath(root) if root is not None else None
 
     def close(self) -> None:
         fds, self._fds = self._fds, {}
@@ -387,14 +395,22 @@ class PinnedDirs:
         roots = _USER_LINK_ROOTS.get()
         absolute = os.path.abspath(path)
         directory, name = os.path.dirname(absolute), os.path.basename(absolute)
-        if not roots or not name:
+        if not name or not (roots or self._below_root(directory)):
             return None
         fd = self._descend(directory, roots)
         if fd is None:
             return None
-        if not self._final_present(fd, os.path.join(directory, name), name, roots):
+        if os.fstat(fd).st_nlink == 0:
+            # The verified directory is gone: the path walk judges what is there now.
+            self._trim(os.path.dirname(directory))
+            return None
+        if roots and not self._final_present(fd, os.path.join(directory, name), name, roots):
             return None
         return fd, name
+
+    def _below_root(self, text: str) -> bool:
+        root = self._root
+        return root is not None and _is_ancestor_or_self(root, text)
 
     def _descend(self, directory: str, roots: tuple[str, ...]) -> int | None:
         if len(self._fds) > _PINNED_DIR_CAP:
@@ -412,11 +428,37 @@ class PinnedDirs:
             chain.append(current)
             current = parent
         for candidate in reversed(chain):
-            fd = self._open_child(self._fds[os.path.dirname(candidate)], candidate, roots)
+            parent = self._fds[os.path.dirname(candidate)]
+            if roots:
+                fd = self._open_child(parent, candidate, roots)
+            else:
+                fd = self._open_project_child(parent, candidate)
             if fd is None:
                 return None
             self._fds[candidate] = fd
         return self._fds[directory]
+
+    def _open_project_child(self, parent: int, candidate: str) -> int | None:
+        """Below the project deploy root no link is followed (A2): it is refused by name."""
+        name = os.path.basename(candidate)
+        root = self._root or ""
+        if not (candidate != root and _is_ancestor_or_self(root, candidate)):
+            try:
+                return os.open(name, _DIR_FLAGS, dir_fd=parent)
+            except OSError:
+                return None
+        try:
+            return os.open(name, _DIR_FLAGS | os.O_NOFOLLOW, dir_fd=parent)
+        except OSError:
+            pass
+        try:
+            info = os.lstat(name, dir_fd=parent)
+        except OSError:
+            return None
+        if S_ISLNK(info.st_mode):
+            rel = os.path.relpath(candidate, root).replace(os.sep, "/")
+            raise PathTraversalError(symlinked_deploy_refusal(rel))
+        return None
 
     def _open_child(self, parent: int, candidate: str, roots: tuple[str, ...]) -> int | None:
         name = os.path.basename(candidate)
@@ -425,21 +467,28 @@ class PinnedDirs:
         except OSError:
             pass
         try:
-            info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            info = os.lstat(name, dir_fd=parent)
+            judged = os.stat(name, dir_fd=parent) if S_ISLNK(info.st_mode) else None
         except OSError:
-            return None  # missing: the path operation reports it
-        if not S_ISLNK(info.st_mode):
+            return None  # missing or dangling: the path operation reports it
+        if judged is None:
             return None  # not a directory: the path operation reports it
         _refuse_unjudged_link(candidate, roots)
         try:
-            return os.open(name, _DIR_FLAGS, dir_fd=parent)
+            fd = os.open(name, _DIR_FLAGS, dir_fd=parent)
         except OSError:
             return None
+        opened = os.fstat(fd)
+        if (opened.st_dev, opened.st_ino) != (judged.st_dev, judged.st_ino):
+            # The link no longer names the directory its verdict judged.
+            os.close(fd)
+            raise PathTraversalError(_foreign_link_refusal(Path(candidate)))
+        return fd
 
     def _final_present(self, fd: int, text: str, name: str, roots: tuple[str, ...]) -> bool:
         """Whether the final component is there, after the walk's verdict on a link."""
         try:
-            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            info = os.lstat(name, dir_fd=fd)
         except OSError:
             return False  # missing: the path operation reports it, as after the walk
         if S_ISLNK(info.st_mode):
@@ -447,6 +496,7 @@ class PinnedDirs:
         return True
 
     def _trim(self, keep_below: str) -> None:
+        """Close every descriptor that is not *keep_below* or one of its ancestors."""
         for key in [k for k in self._fds if not _is_ancestor_or_self(k, keep_below)]:
             with contextlib.suppress(OSError):
                 os.close(self._fds.pop(key))

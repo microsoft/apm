@@ -421,9 +421,9 @@ def test_a_g_batch_deletes_relative_to_one_verified_directory(
     dir_fd), or walks each delete (no dir_fd); either way only that directory changes."""
     from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.integration import write_seam
-    from apm_cli.utils import path_security
 
-    monkeypatch.setattr(path_security, "PINNED_DELETES_SUPPORTED", pinned)
+    if not pinned:
+        monkeypatch.setattr(os, "supports_dir_fd", set())
     monkeypatch.setenv("HOME", str(home))
     skills = _skills(home / ".claude", "s1", "s2")
     other = tmp_path / "other"
@@ -453,9 +453,9 @@ def test_a_g_batch_judges_each_parent_link_as_the_walk_does(
     """R-198u: the batch's descent gives the walk's verdict on a link it meets."""
     from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.integration import write_seam
-    from apm_cli.utils import path_security
 
-    monkeypatch.setattr(path_security, "PINNED_DELETES_SUPPORTED", pinned)
+    if not pinned:
+        monkeypatch.setattr(os, "supports_dir_fd", set())
     monkeypatch.setenv("HOME", str(home))
     other = tmp_path / "other"
     _skills(other, "s1")
@@ -475,9 +475,9 @@ def test_a_g_batch_judges_the_final_component_as_the_walk_does(
     """R-198u: the final component gets the walk's verdict at delete time."""
     from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.integration import write_seam
-    from apm_cli.utils import path_security
 
-    monkeypatch.setattr(path_security, "PINNED_DELETES_SUPPORTED", pinned)
+    if not pinned:
+        monkeypatch.setattr(os, "supports_dir_fd", set())
     monkeypatch.setenv("HOME", str(home))
     skills = _skills(home / ".claude", "s1")
     target = tmp_path / "other.md"

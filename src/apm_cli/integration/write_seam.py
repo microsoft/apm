@@ -305,25 +305,26 @@ _PINNED: contextvars.ContextVar[Any] = contextvars.ContextVar("write_seam_pinned
 
 
 @contextmanager
-def pinned_deletes() -> Iterator[None]:
+def pinned_deletes(root: Path | None = None) -> Iterator[None]:
     """Deletes in this block run relative to directories pinned once (R-198u).
 
-    Under ``-g`` on posix, :func:`unlink` and :func:`rmdir` reach each parent by
-    one no-follow descent (:class:`~apm_cli.utils.path_security.PinnedDirs`)
-    and delete relative to its held descriptor, instead of re-walking HOME to
-    the path per delete. Elsewhere (project scope, Windows) a no-op. Every
-    descriptor closes on exit, exceptions included.
+    On posix, :func:`unlink` and :func:`rmdir` reach each parent by one
+    no-follow descent (:class:`~apm_cli.utils.path_security.PinnedDirs`) and
+    delete relative to its held descriptor: under ``-g`` instead of re-walking
+    HOME to the path per delete, at project scope below *root* (the deploy
+    root). Windows (no dir_fd) keeps the path operations. Every descriptor
+    closes on exit, exceptions included.
     """
     from apm_cli.utils.path_security import (
-        _USER_LINK_ROOTS,
-        PINNED_DELETES_SUPPORTED,
         PinnedDirs,
+        pinned_deletes_supported,
     )
 
-    if _PINNED.get() is not None or not PINNED_DELETES_SUPPORTED or not _USER_LINK_ROOTS.get():
+    if _PINNED.get() is not None or not pinned_deletes_supported():
         yield
         return
-    pins = PinnedDirs()
+    # Decided per delete, not here: the -g link roots may be entered later.
+    pins = PinnedDirs(root)
     token = _PINNED.set(pins)
     try:
         yield
@@ -333,7 +334,7 @@ def pinned_deletes() -> Iterator[None]:
 
 
 def pinning_deletes(fn: Callable[..., Any]) -> Callable[..., Any]:
-    """Run *fn* inside :func:`pinned_deletes`."""
+    """Run *fn* (second argument or ``project_root``: the deploy root) inside :func:`pinned_deletes`."""
     import functools
 
     @functools.wraps(fn)
