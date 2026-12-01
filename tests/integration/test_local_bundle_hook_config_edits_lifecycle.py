@@ -182,7 +182,12 @@ def test_reinstall_without_hooks_keeps_an_edited_config(
         if sys.platform != "win32":
             assert aside.stat().st_mode & 0o111 == 0, "the moved-aside copy is executable"
         assert _named(text, f"Moved hook config {rel} ") == 1, text
-        assert f"Copy it back to {rel} if you still need it" in text, text
+        # R156a: the line says why (no recorded hash), never that the user edited it.
+        assert "no recorded hash proves it unedited" in text, text
+        assert "you edited it" not in text, text
+        shown = _rel(consumer, aside)
+        assert f"Copy {shown} back to {rel} if you still need it" in text, text
+        assert f"Delete {shown} once you have reviewed it" in text, text
         assert rel not in _claims(world, consumer)
         assert not _scripts(consumer), "the dropped bundle's script stayed"
     else:
@@ -202,6 +207,7 @@ def test_reinstall_without_hooks_keeps_an_edited_config(
 def test_uninstall_refuses_an_edited_config(
     tmp_path: Path, apm_binary_path: Path, change: str
 ) -> None:
+    """Regression guard, not red-first: #5602's preflight already refuses (R94b)."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     consumer, _producer, bundle, _key = _installed(world, tmp_path, "uninstall")
     config = _config(consumer)
@@ -210,10 +216,14 @@ def test_uninstall_refuses_an_edited_config(
         config.write_bytes(config.read_bytes() + _EDIT.encode())
     else:
         _strip_hash(world, consumer, rel)
+    edited = config.read_bytes()
     before = tree_bytes(consumer)
 
-    text = _squeezed(world.apm(consumer, "uninstall", str(bundle), expect=1))
+    refused = world.apm(consumer, "uninstall", str(bundle), expect=None)
 
+    text = _squeezed(refused)
+    assert refused.returncode == 1, text
+    assert config.read_bytes() == edited, "the refused uninstall changed the config"
     assert tree_bytes(consumer) == before, "the refused uninstall changed files"
     assert text.count(rel) == 1, text
     # R94b: the owner's refusal line, and its remedy once.
@@ -255,6 +265,8 @@ def test_revocation_moves_an_edited_config_aside(
         assert text.count(f"Moved hook config {rel} ") == 1, text
         assert _rel(consumer, aside) in text, text
         assert "approve the bundle again" in text, text
+        assert f"Delete {_rel(consumer, aside)} once you have reviewed it" in text, text
+        assert "you edited it" not in text, text
     else:
         assert asides == [], "an unedited config was moved aside instead of retired"
         assert "Moved hook config" not in text, text
@@ -262,6 +274,34 @@ def test_revocation_moves_an_edited_config_aside(
 
     # Re-approve and reinstall: the bundle's config deploys again, as shipped.
     _allow(consumer, key)
-    world.apm(consumer, "install", str(bundle))
+    reinstalled = world.apm(consumer, "install", str(bundle))
+    assert reinstalled.returncode == 0, output(reinstalled)
     assert _config(consumer).read_bytes() == shipped
     assert rel in _claims(world, consumer)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged directory symlink")
+def test_move_aside_refuses_a_linked_apm_directory(tmp_path: Path, apm_binary_path: Path) -> None:
+    """The move-aside destination never crosses a link (#5174): a linked .apm refuses."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    consumer, producer, _bundle, _key = _installed(world, tmp_path, "linked-state")
+    config = _config(consumer)
+    rel = _rel(consumer, config)
+    _strip_hash(world, consumer, rel)
+    shipped = config.read_bytes()
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    shutil.rmtree(consumer / ".apm", ignore_errors=True)
+    (consumer / ".apm").symlink_to(outside, target_is_directory=True)
+
+    shutil.rmtree(producer / ".apm" / "hooks")
+    hookless, _ = _pack(world, producer, tmp_path, "1.0.1")
+    result = world.apm(consumer, "install", str(hookless), expect=None)
+
+    text = _squeezed(result)
+    assert result.returncode == 1, text
+    assert text.count(f"Cannot move hook config {rel} aside") == 1, text
+    assert "symlinked path component: .apm" in text, text
+    assert config.read_bytes() == shipped, "the config moved or changed"
+    assert list(outside.iterdir()) == [], "a file was written through the link"
+    assert rel in _claims(world, consumer), "the unmoved config lost its claim"

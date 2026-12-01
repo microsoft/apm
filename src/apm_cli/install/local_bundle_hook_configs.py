@@ -13,6 +13,7 @@ to re-render), so it is moved aside on every path, never kept active (R156).
 from __future__ import annotations
 
 import contextlib
+import os
 import time
 from collections.abc import Collection
 from pathlib import Path
@@ -70,9 +71,14 @@ def kept_config_notice(project_root: Path, value: str, slug: str) -> str:
     )
 
 
+def _user_scope(project_root: Path, lock_dir: Path | None) -> bool:
+    """User scope keeps its lockfile in the APM home, not in the deploy root."""
+    return lock_dir is not None and Path(lock_dir).resolve() != Path(project_root).resolve()
+
+
 def disabled_hooks_root(project_root: Path, lock_dir: Path | None) -> Path:
     """APM's state directory for set-aside hook configs: project or user ``.apm``."""
-    if lock_dir is not None and Path(lock_dir).resolve() != Path(project_root).resolve():
+    if _user_scope(project_root, lock_dir):
         return Path(lock_dir) / DISABLED_HOOKS_DIR  # the user scope's APM home is its .apm
     return Path(project_root) / ".apm" / DISABLED_HOOKS_DIR
 
@@ -80,21 +86,48 @@ def disabled_hooks_root(project_root: Path, lock_dir: Path | None) -> Path:
 def move_aside(
     project_root: Path, path: Path, value: str, *, lock_dir: Path | None, stamp: str | None = None
 ) -> Path:
-    """Move an edited config out of its active path, byte-identical and not executable."""
+    """Move a config out of its active path, byte-identical and not executable.
+
+    The destination is under APM's state directory and must not cross a link
+    (#5174): a linked ``.apm`` or component raises ``SymlinkedDeployError`` and
+    nothing moves. A rename keeps the move atomic; a cross-device move copies
+    and then unlinks. A same-second stamp never overwrites an earlier move.
+    """
+    from apm_cli.install.deployed_paths import refuse_symlinked_deploy
     from apm_cli.integration import write_seam
 
     rel = _relative(value, project_root).lstrip("/")
+    root = disabled_hooks_root(project_root, lock_dir)
+    # Project scope checks every component below the project (.apm included);
+    # user scope, every component below the APM home (itself may be a dotfiles link).
+    base = Path(lock_dir) if _user_scope(project_root, lock_dir) else Path(project_root)
     stamp = stamp or time.strftime("%Y%m%dT%H%M%S")
-    aside = disabled_hooks_root(project_root, lock_dir) / stamp / f"{rel}{DISABLED_SUFFIX}"
+    aside = root / stamp / f"{rel}{DISABLED_SUFFIX}"
+    for n in range(1, 100):
+        if not os.path.lexists(aside):
+            break
+        aside = root / f"{stamp}-{n}" / f"{rel}{DISABLED_SUFFIX}"
+    refuse_symlinked_deploy(aside, base)
     write_seam.mkdir(aside.parent, parents=True, exist_ok=True)
-    write_seam.copyfile(path, aside)
+    refuse_symlinked_deploy(aside, base)
+    try:
+        write_seam.rename(path, aside)
+    except OSError:
+        write_seam.copyfile(path, aside)
+        write_seam.unlink(path)
     write_seam.chmod(aside, 0o600)
-    write_seam.unlink(path)
     return aside
 
 
 def moved_aside_notice(
-    project_root: Path, value: str, aside: Path, slug: str, why: str, *, revoked: bool
+    project_root: Path,
+    value: str,
+    aside: Path,
+    slug: str,
+    why: str,
+    *,
+    revoked: bool,
+    user_scope: bool = False,
 ) -> str:
     """The one line naming a config moved aside: *why* it can no longer run."""
     shown = aside.as_posix()
@@ -103,11 +136,14 @@ def moved_aside_notice(
     from apm_cli.core.remediation import BUNDLE_HOOK_CONFIG_RESTORE
 
     rel = _relative(value, project_root)
+    remedy = BUNDLE_HOOK_CONFIG_RESTORE
+    if user_scope:  # a -g bundle is restored at user scope
+        remedy = remedy.with_command("apm install -g <bundle>")
     restore = (
-        f"To restore it, {BUNDLE_HOOK_CONFIG_RESTORE.bind(aside=shown).clause()}."
+        f"To restore it, {remedy.bind(aside=shown).clause()}."
         if revoked
-        else f"Copy it back to {rel} if you still need it."
-    )
+        else f"Copy {shown} back to {rel} if you still need it."
+    ) + f" Delete {shown} once you have reviewed it."
 
     return (
         f"Moved hook config {rel} of local bundle '{slug}' "
@@ -145,6 +181,7 @@ def settle_edited_configs(
         _per_file_targets,
         contained_bundle_path,
     )
+    from apm_cli.utils.path_security import SymlinkedDeployError
 
     configs = tuple(sorted(state.hook_files)) if state else ()
     prefixes = tuple(_hooks_dir_prefix(target.root_dir) for target in _per_file_targets(targets))
@@ -155,6 +192,7 @@ def settle_edited_configs(
         recorded,
         lambda value: contained_bundle_path(project_root, value, prefixes),
     )
+    user_scope = _user_scope(project_root, lock_dir)
     retained: set[str] = set()
     unmoved: set[str] = set()
     notices: list[str] = []
@@ -164,14 +202,22 @@ def settle_edited_configs(
             retained.add(value)
             notices.append(kept_config_notice(project_root, value, slug))
             continue
-        why = admitted if revoked else "APM has no record of its content"
+        why = admitted if revoked else "no recorded hash proves it unedited"
         path = contained_bundle_path(project_root, value, prefixes)
         try:
             aside = move_aside(project_root, path, value, lock_dir=lock_dir)
+        except SymlinkedDeployError as exc:
+            unmoved.add(value)
+            notices.append(f"Cannot move hook config {_relative(value, project_root)} aside: {exc}")
+            continue
         except OSError:
             unmoved.add(value)
             continue
-        notices.append(moved_aside_notice(project_root, value, aside, slug, why, revoked=revoked))
+        notices.append(
+            moved_aside_notice(
+                project_root, value, aside, slug, why, revoked=revoked, user_scope=user_scope
+            )
+        )
     diagnostics, logger = report
     for notice in notices:
         if diagnostics is not None:
