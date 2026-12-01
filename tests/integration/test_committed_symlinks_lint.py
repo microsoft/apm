@@ -83,7 +83,7 @@ def test_a_link_leaving_the_repository_fails_the_step(
 
     assert result.returncode == 1, result.stdout + result.stderr
     offenders = [line for line in result.stdout.splitlines() if line.startswith(f"[x] {path} ")]
-    assert offenders == [f"[x] {path} -> {target}: {reason}. Remove it with: git rm {path}"]
+    assert offenders == [f"[x] {path} -> {target}: {reason}. Remove it with: git rm -- {path}"]
     assert "docs/ok" not in result.stdout
 
 
@@ -111,17 +111,31 @@ def test_links_inside_the_repository_pass_the_step(tmp_path: Path, links: dict[s
     assert "[x]" not in result.stdout
 
 
-def test_a_link_at_several_merge_stages_is_named_once(tmp_path: Path) -> None:
+def test_a_bad_target_at_a_later_merge_stage_is_named_once(tmp_path: Path) -> None:
     repo = _repo(tmp_path, {})
-    sha = _git(repo, "hash-object", "-w", "--stdin", stdin="/abs")
+    ours = _git(repo, "hash-object", "-w", "--stdin", stdin="README.md")
+    theirs = _git(repo, "hash-object", "-w", "--stdin", stdin="/abs")
     _git(
         repo,
         "update-index",
         "--index-info",
-        stdin=f"120000 {sha} 2\tconflicted\n120000 {sha} 3\tconflicted\n",
+        stdin=(
+            f"120000 {ours} 2\tconflicted\n"
+            f"120000 {theirs} 3\tconflicted\n"
+            f"120000 {theirs} 1\tconflicted\n"
+        ),
     )
 
     result = _run(repo)
 
     assert result.returncode == 1
     assert result.stdout.count("[x] conflicted -> /abs") == 1
+
+
+def test_the_removal_command_names_only_the_offending_link(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, {"docs/*": "/abs", "docs/keep.md": "../README.md"})
+
+    result = _run(repo)
+
+    assert result.returncode == 1
+    assert "Remove it with: git --literal-pathspecs rm -- 'docs/*'" in result.stdout

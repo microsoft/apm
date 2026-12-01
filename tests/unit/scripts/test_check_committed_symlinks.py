@@ -21,7 +21,8 @@ def _module():
     return module
 
 
-offence = _module().offence
+_SCRIPT = _module()
+offence = _SCRIPT.offence
 
 
 @pytest.mark.parametrize(
@@ -47,3 +48,17 @@ def test_absolute_and_escaping_targets_are_refused(
     path: str, target: str, expected: str | None
 ) -> None:
     assert offence(path, target) == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "command"),
+    [
+        (".venv-link", "git rm -- .venv-link"),
+        ("a b/link", "git rm -- 'a b/link'"),
+        ("docs/*", "git --literal-pathspecs rm -- 'docs/*'"),
+        ("x[1]", "git --literal-pathspecs rm -- 'x[1]'"),
+        (":(glob)z", "git --literal-pathspecs rm -- ':(glob)z'"),
+    ],
+)
+def test_the_removal_command_is_quoted_and_never_a_glob(path: str, command: str) -> None:
+    assert _SCRIPT.removal_command(path) == command

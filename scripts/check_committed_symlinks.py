@@ -19,6 +19,7 @@ import argparse
 import ntpath
 import posixpath
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -26,6 +27,8 @@ from pathlib import Path
 _LINK_MODE = "120000"
 # A Windows drive path ("C:/x", "C:\\x", "C:x") or a UNC/rooted path ("\\\\host").
 _WINDOWS_ABSOLUTE = re.compile(r"^(?:[A-Za-z]:|[\\/])")
+# Characters git reads as pathspec wildcards or magic in a "git rm" argument.
+_PATHSPEC_MAGIC = re.compile(r"[*?\[\\]|^:")
 
 
 def _git(root: Path, *args: str, stdin: bytes | None = None) -> bytes:
@@ -40,17 +43,18 @@ def _git(root: Path, *args: str, stdin: bytes | None = None) -> bytes:
 def committed_links(root: Path) -> list[tuple[str, str]]:
     """Return ``(path, blob sha)`` for every index entry with mode ``120000``.
 
-    A path listed at several merge stages is named once (its first entry).
+    Every merge stage of a conflicted path is listed (each may hold another
+    target); :func:`check` names such a path once.
     """
-    links: dict[str, str] = {}
+    links = []
     for record in _git(root, "ls-files", "-s", "-z").split(b"\0"):
         if not record:
             continue
         meta, _tab, path = record.partition(b"\t")
         mode, sha, _stage = meta.decode("ascii").split(" ")
         if mode == _LINK_MODE:
-            links.setdefault(path.decode("utf-8", "surrogateescape"), sha)
-    return list(links.items())
+            links.append((path.decode("utf-8", "surrogateescape"), sha))
+    return links
 
 
 def _targets(root: Path, links: list[tuple[str, str]]) -> list[str]:
@@ -89,16 +93,25 @@ def _shown(text: str) -> str:
     return text.encode("ascii", "backslashreplace").decode("ascii")
 
 
+def removal_command(path: str) -> str:
+    """A ``git rm`` that removes exactly *path*: shell-quoted, never a pathspec glob."""
+    shown = _shown(path)
+    literal = " --literal-pathspecs" if _PATHSPEC_MAGIC.search(shown) else ""
+    return f"git{literal} rm -- {shlex.quote(shown)}"
+
+
 def check(root: Path) -> list[str]:
-    """Return one line per committed link that is refused."""
+    """Return one line per refused committed link (a conflicted path once)."""
     links = committed_links(root)
     lines = []
+    named: set[str] = set()
     for (path, _sha), target in zip(links, _targets(root, links), strict=True):
         reason = offence(path, target)
-        if reason is not None:
+        if reason is not None and path not in named:
+            named.add(path)
             lines.append(
                 f"[x] {_shown(path)} -> {_shown(target)}: {reason}. "
-                f"Remove it with: git rm {_shown(path)}"
+                f"Remove it with: {removal_command(path)}"
             )
     return lines
 
