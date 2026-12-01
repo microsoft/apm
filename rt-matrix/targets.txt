@@ -1,3 +1,1 @@
 # label  commit-sha  suites
-al-76f1 76f1ad03ca5eb6bc9f825f5c3dc84f575cf1e611 al
-al-2c99 2c99caa2c88a5ae24419a2d5fc822f2f02471a03 al
