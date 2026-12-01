@@ -192,6 +192,10 @@ def mirror_check(world: NetWorld, result: Any, output: str) -> list[str]:
             problems.append(
                 f"R160b: {len(credentialed)} credentialed requests, expected 1: {shown}"
             )
+        # R160/E3: the credential is the github.com origin's own (GITHUB_APM_PAT).
+        wrong = sorted({request_auth(o) for o in credentialed} - {"sentinel:GITHUB_APM_PAT"})
+        if wrong:
+            problems.append(f"R160/E3: the mirror credential is not GITHUB_APM_PAT: {wrong}")
     return problems
 
 
