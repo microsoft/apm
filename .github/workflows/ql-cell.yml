@@ -1,0 +1,59 @@
+name: QL cell
+
+# QL verifier (neutral branch, never merged): this commit = 4126a4717710965e4633883e8d4ee3ff37d622a2 + cost cell v2 + QL probe cells.
+
+on:
+  push:
+    branches: ['ql-fb/**']
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: '3.12'
+
+jobs:
+  run:
+    name: QL cell main (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: Install
+        run: |
+          uv sync --frozen --extra dev
+          uv pip install --python .venv/bin/python pytest-timeout
+      - name: Record checkout
+        run: git rev-parse HEAD | tee checkout-sha.txt
+      - name: Run QL cells
+        env:
+          APM_E2E_TESTS: "1"
+        run: |
+          export APM_BINARY_PATH="$GITHUB_WORKSPACE/.venv/bin/apm"
+          set +e
+          uv run --frozen --no-sync --extra dev python -m pytest -p no:cacheprovider -q -rA -s \
+            -p no:xdist --timeout 300 --junitxml=junit.xml tests/integration/test_ql_g_link_lstat_cost.py 2>&1 | tee probe.log
+          echo "${PIPESTATUS[0]}" > pytest-exit.txt
+          exit 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ql-cell
+          path: |
+            junit.xml
+            probe.log
+            pytest-exit.txt
+            checkout-sha.txt
+          retention-days: 14
