@@ -140,19 +140,26 @@ _AUTH_FIRST = {
         ),
         {},
     ),
+    "ado": (
+        DependencyReference.parse("dev.azure.com/org/project/_git/rules/rules/a.instructions.md"),
+        {},
+    ),
 }
 
 
 @pytest.mark.parametrize("host", _AUTH_FIRST, ids=list(_AUTH_FIRST))
 def test_an_auth_first_origin_resolves_its_credential_once(host: str) -> None:
-    """GHES / GHE Cloud (#5573): the commits API, the listing and the memo key share ONE
-    resolution, made before the first request, and no anonymous attempt precedes it."""
+    """GHES / GHE Cloud (#5573) / Azure DevOps: the commits API (where there is one), the
+    listing and the memo key share ONE resolution, made before the first request."""
     dep, env = _AUTH_FIRST[host]
     resolver, manager = _resolver()
+    no_bearer = MagicMock()
+    no_bearer.is_available.return_value = False
     with (
         patch.dict(os.environ, env, clear=True),
         _http(_SHA.encode()) as get,
         patch("apm_cli.utils.git_env.git_remote_refs", side_effect=_ls_remote),
+        patch("apm_cli.core.azure_cli.get_bearer_provider", return_value=no_bearer),
         invocation_scope(),
     ):
         for _ in range(2):
@@ -161,8 +168,9 @@ def test_an_auth_first_origin_resolves_its_credential_once(host: str) -> None:
             assert downloader._refs.memoized_remote_refs(dep)
 
     assert _resolutions(manager) == 1
-    first = get.call_args_list[0].kwargs.get("headers") or {}
-    assert "Authorization" in first, "an auth-first host never makes an anonymous attempt first"
+    if get.call_args_list:  # Azure DevOps has no commits API: the listing answers
+        first = get.call_args_list[0].kwargs.get("headers") or {}
+        assert "Authorization" in first, "an auth-first host never sends an anonymous request first"
 
 
 def test_an_anonymous_gitlab_file_download_resolves_no_credential() -> None:

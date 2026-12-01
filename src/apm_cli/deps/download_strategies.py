@@ -1027,11 +1027,13 @@ class DownloadDelegate:
 
         Same escalation trigger as ``AuthResolver.try_with_fallback`` for a Git
         operation: any failure except a rate limit (#3185, D1). Returns
-        ``(escalated, token)``; a throttle or SSH failure resolves nothing.
+        ``(escalated, token)``; a throttle, or an HTTP or SSH failure, resolves
+        nothing.
         """
         from ..core.auth_outcome import AuthOutcomeKind, classify_auth_outcome
 
-        if attempt.scheme not in ("https", "http"):
+        if attempt.scheme != "https":
+            # Only an HTTPS attempt can be retried with a token (never over HTTP or SSH).
             return False, None
         outcome = classify_auth_outcome(host_info=host_info, error=exc)
         if outcome.kind is AuthOutcomeKind.THROTTLED:
