@@ -9,6 +9,8 @@ import json
 
 import pytest
 
+from pathlib import Path
+
 from hk_harness import World, evidence, tree_bytes_home
 
 P = "P-LAW-refusal.changes_nothing"
@@ -60,14 +62,19 @@ def test_HK62_frozen_refuses_edited_managed_entry(tmp_path, target, scope, edit)
     rel = str(cfg.relative_to(w.base))
     named = [ln.strip() for ln in r.text.splitlines() if rel in ln]
     remedy = [ln.strip() for ln in r.text.splitlines() if "apm install" in ln or "export-patch" in ln]
-    au = w.apm("audit", *w.flag)
+    import re as _re
+    acwd = Path(w.env.get("APM_HOME") or w.mroot) if scope == "user" else w.base
+    au = w.apm("audit", "--ci", cwd=acwd)
     au_named = [ln.strip() for ln in au.text.splitlines() if rel in ln or cfg.name in ln]
+    cmds = lambda t: sorted(set(_re.findall(r"apm (?:install(?: -g)?|export-patch)", t)))
     evidence(f"5662/{target}/{scope}/{edit}", P, "gate", rc=r.rc, hang=r.hang, changed=changed[:5],
-             named=named[:3], remedy=remedy[:3], full=r.text[-1500:], audit_full=au.text[-1200:], warns=r.warns()[:4], audit_rc=au.rc, audit_named=au_named[:3])
+             named=named[:3], remedy=remedy[:3], full=r.text[-1500:], audit_full=au.text[-1200:], warns=r.warns()[:4], audit_rc=au.rc, audit_named=au_named[:3],
+             fz_cmds=cmds(r.text), au_cmds=cmds(au.text))
     assert not r.hang and "Traceback" not in r.text, r.tail()
     if edit == "none":
         assert r.rc == 0, "control: an unedited entry under --frozen must pass\n" + r.tail()
         assert not changed, f"control: --frozen changed files: {changed}\n" + r.tail()
+        assert au.rc == 0, f"control: audit --ci fails on an unedited entry ({au.rc})\n" + au.tail()
         return
     assert r.rc == 1, f"--frozen with an edited managed entry must refuse (exit 1), got {r.rc}\n" + r.tail()
     assert not changed, f"the refusal wrote: {changed}\n" + r.tail()
@@ -77,4 +84,7 @@ def test_HK62_frozen_refuses_edited_managed_entry(tmp_path, target, scope, edit)
         assert not any("export-patch" in ln for ln in remedy), f"-g remedy offers a project-only command: {remedy}"
     else:
         assert remedy and not any("apm install -g" in ln for ln in remedy), f"project remedy wrong: {remedy}\n" + r.tail()
-    assert au_named, "apm audit does not name the same drift\n" + au.tail()
+    assert au.rc == 1, f"apm audit --ci must fail on the drift, got {au.rc}\n" + au.tail()
+    assert au_named and not any("untracked" in ln.lower() for ln in au_named), \
+        f"audit --ci does not report the edited managed entry as drift: {au_named}\n" + au.tail()
+    assert cmds(au.text) == cmds(r.text), f"remedy sets differ: audit {cmds(au.text)} vs frozen {cmds(r.text)}"
