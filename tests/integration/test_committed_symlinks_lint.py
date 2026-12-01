@@ -162,6 +162,6 @@ def test_the_removal_command_for_a_non_ascii_link_removes_exactly_that_link(
         if "Remove it with: " in line
     ]
     subprocess.run(["bash", "-c", remedy], cwd=repo, capture_output=True, check=True)
-    tracked = _git(repo, "-c", "core.quotepath=false", "ls-files").splitlines()
+    tracked = _git(repo, "ls-files", "-z").split("\0")
     assert name not in tracked
     assert decoy in tracked
