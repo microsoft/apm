@@ -160,6 +160,9 @@ def _run_leaking_session(
         text=True,
         timeout=120,
         check=False,
+        # Its own process group: the guard must neither count nor stop a helper
+        # another xdist worker's test started in the workers' shared group.
+        start_new_session=True,
     )
     return result, int(pid_file.read_text())
 
