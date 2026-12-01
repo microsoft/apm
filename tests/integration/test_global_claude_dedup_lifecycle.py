@@ -805,9 +805,11 @@ def test_a_rules_directory_link_delivers_each_rule_exactly_once(
     text = " ".join((installed.stdout + installed.stderr).split())
     assert lifecycle.rules.is_symlink() and Path(os.readlink(lifecycle.rules)) == pointer
     if owner == "foreign":
-        assert installed.returncode != 0, text
+        assert installed.returncode == 1, text
         assert {path.name: path.read_bytes() for path in destination.iterdir()} == before
-        assert text.count(f"-> {destination}") + text.count(f"-> {pointer}") >= 1, text
+        assert sorted(p.name for p in destination.rglob("*")) == sorted(before), text
+        named = {f"-> {destination}", f"-> {pointer}"}
+        assert sum(text.count(name) for name in named) == 1, text  # named once (I9)
         lifecycle.run("compile", "-g")
         fallback = lifecycle.memory.read_text(encoding="utf-8")
         assert fallback.count(_STYLE) == 1 and fallback.count(_WORKFLOW) == 1, fallback

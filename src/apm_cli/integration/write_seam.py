@@ -112,23 +112,13 @@ def _refuse_foreign_link(path: str | os.PathLike[str]) -> None:
 
     The one owner for all writers (copies, text, directories), not only atomic
     publishes: a write never lands behind a link the user does not own. Free
-    outside ``-g``; under it each directory chain is walked once per command
-    (invocation memo) and the leaf itself is checked on every write.
+    outside ``-g``; under it the HOME-to-path walk runs at write time, right
+    before each byte or directory, so a link flipped after planning is still
+    refused (no memo: a few lstat calls per write, components under HOME only).
     """
-    from apm_cli.core.invocation_memo import invocation_memo
-    from apm_cli.utils.path_security import refuse_foreign_user_link, user_link_policy_active
+    from apm_cli.utils.path_security import refuse_foreign_user_link
 
-    if not user_link_policy_active():
-        return
-    target = Path(path)
-    memo = invocation_memo("seam-foreign-link-dirs")
-    parent = str(target.parent)
-    if memo is None or parent not in memo:
-        refuse_foreign_user_link(target.parent)
-        if memo is not None:
-            memo[parent] = True
-    if target.is_symlink():
-        refuse_foreign_user_link(target)
+    refuse_foreign_user_link(Path(path))
 
 
 def record_before_write(
