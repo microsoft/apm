@@ -1,5 +1,6 @@
 """MCP server conflict detection and resolution."""
 
+from collections.abc import Mapping
 from typing import Any
 
 from ..adapters.client.base import MCPClientAdapter
@@ -106,25 +107,24 @@ class MCPConflictDetector:
         # Fallback: return the reference as-is if not found in registry
         return server_ref
 
-    def get_existing_server_configs(self) -> dict[str, Any]:
-        """Extract all existing server configurations.
+    def server_table(self) -> dict[str, Any] | None:
+        """The config's MCP server entries; None when its server table is not an object.
 
-        Reads the adapter's MCP servers using ``adapter.mcp_servers_key`` so
-        every adapter class is handled uniformly.  Codex carries an extra
-        TOML-flat-key fallback because its config can spell entries as
-        ``mcp_servers.<name>`` at the top level instead of nested under a
-        ``mcp_servers`` table.
-
-        Returns:
-            Dictionary of existing server configurations keyed by server name.
+        The one "object server table" rule (#5653): a list (for example
+        ``[[name, entry]]``) would coerce into entries APM never wrote, so it
+        proves nothing and names nothing. Codex carries an extra TOML-flat-key
+        fallback because its config can spell entries as ``mcp_servers.<name>``
+        at the top level instead of nested under a ``mcp_servers`` table.
         """
         # None: the adapter refused an unparseable config and already named it (#5596).
         existing_config = self.adapter.get_current_config() or {}
         key = self.adapter.mcp_servers_key
         if not key:
             return {}
-
-        servers: dict[str, Any] = dict(existing_config.get(key, {}) or {})
+        table = existing_config.get(key, {}) or {}
+        if not isinstance(table, Mapping):
+            return None
+        servers: dict[str, Any] = dict(table)
 
         if key == "mcp_servers":
             # Codex TOML quirk: handle ``mcp_servers."name"`` flat keys in
@@ -141,6 +141,15 @@ class MCPConflictDetector:
                     servers[server_name] = value
 
         return servers
+
+    def get_existing_server_configs(self) -> dict[str, Any]:
+        """Extract all existing server configurations, keyed by server name.
+
+        Reads the adapter's MCP servers using ``adapter.mcp_servers_key`` so
+        every adapter class is handled uniformly; a server table that is not
+        an object holds no servers (:meth:`server_table`).
+        """
+        return self.server_table() or {}
 
     def get_conflict_summary(self, server_reference: str) -> dict[str, Any]:
         """Get detailed information about a conflict.

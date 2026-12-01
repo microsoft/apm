@@ -277,11 +277,8 @@ class McpWriteReceipts:
 
             client = self._client(runtime)
             try:
-                entries = (
-                    dict(MCPConflictDetector(client).get_existing_server_configs())
-                    if client is not None
-                    else None
-                )
+                # A server table that is not an object proves nothing (#5653).
+                entries = MCPConflictDetector(client).server_table() if client is not None else None
             except Exception:
                 _log.debug("Unreadable MCP config for %s", runtime, exc_info=True)
                 entries = None

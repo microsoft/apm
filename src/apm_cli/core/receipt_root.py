@@ -157,8 +157,8 @@ def profile_mcp_entries(client: Any, config: Path) -> dict[str, Any] | None:
     linked regular file, then parsed and extracted by the harness's own adapter
     (#5649): its ``config_from_text`` for a non-JSON format or layout, else the
     user-config JSON owner its own read uses (BOM-aware, object required).
-    Any read, parse or shape failure (including a non-object server table the
-    detector would coerce) fails the proof closed.
+    Any read, parse or shape failure (a server table that is not an object,
+    by the detector's ``server_table`` rule) fails the proof closed.
     """
     from apm_cli.core.conflict_detector import MCPConflictDetector
     from apm_cli.integration.user_config_reader import parse_user_json
@@ -178,9 +178,10 @@ def profile_mcp_entries(client: Any, config: Path) -> dict[str, Any] | None:
     parse = getattr(client, "config_from_text", None)
     try:
         data = parse(text, config) if parse else parse_user_json(text, config, require_object=True)
-        if not isinstance(data, dict) or not isinstance(data.get(key, {}), Mapping):
+        if not isinstance(data, dict):
             return None
-        return dict(MCPConflictDetector(_ProfileConfig(data, key)).get_existing_server_configs())
+        # The detector's one "object server table" rule, shared with the cleanup proof.
+        return MCPConflictDetector(_ProfileConfig(data, key)).server_table()
     except Exception as exc:  # any adapter parse failure is an unproven profile (#5649)
         # Type and position only: a config's content may hold a secret.
         position = getattr(exc, "position", "")
