@@ -72,6 +72,11 @@ def test_HKZ_z(tmp_path, sc, ed, op):
     ra = w.apm("approve", *ap) if ap else None
     r2 = w.install(str(bundle))
     rec["dep"] = any("pkga.py" in c for c in _cmds(w))
+    rec["hits"] = sorted(str(p.relative_to(w.base)) for p in w.base.rglob("*.json")
+                         if p.is_file() and "ZMARK" not in str(p) and b"pkga.py" in (read_bytes(p) or b"")
+                         and "apm_modules" not in str(p))[:8]
+    rec["o1"] = r1.text[-700:]
+    rec["o2"] = r2.text[-500:]
     rec["rcs"] = [r1.rc, ra.rc if ra else None, r2.rc]
     if ed == "b" and rec["dep"]:
         cfg = w.cfg()

@@ -43,7 +43,7 @@ def _cmds(cfg: Path) -> list[str]:
         doc = json.loads((read_bytes(cfg) or b"{}").decode("utf-8-sig") or "{}")
     except ValueError:
         return []
-    return _walk_cmds(doc.get("hooks") if isinstance(doc, dict) else doc, [])
+    return _walk_cmds(doc, [])
 
 
 def _dangling(w: World, cfg: Path) -> list[str]:
@@ -52,6 +52,10 @@ def _dangling(w: World, cfg: Path) -> list[str]:
         for m in SCRIPT_RE.findall(c):
             rel = m.replace("$HOME/", "")
             p = (w.home if m.startswith("$HOME") else w.base) / rel
+            if not (p.exists() or p.is_symlink()):
+                bad.append(c)
+        for m in re.findall(r"\./hooks/[^\s\"']+", c):
+            p = cfg.parent / m
             if not (p.exists() or p.is_symlink()):
                 bad.append(c)
     return bad

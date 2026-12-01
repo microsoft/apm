@@ -359,3 +359,46 @@ def _commands_at(cfg):
         return []
     return [h.get("command", "") for rows in (doc.get("hooks") or {}).values() for row in rows
             for h in row.get("hooks", [])]
+
+
+@pytest.mark.parametrize("link", ["root", "file"])
+@pytest.mark.parametrize("target", ["claude", "cursor"])
+def test_HK48_R158c_last_hook_in_linked_root_keeps_config(tmp_path, target, link):
+    """R158(c): removing the last hook inside a linked ~/.claude (or a linked settings.json) rewrites the config,
+    never unlinks or deletes it; the link and its target stay."""
+    from hk_harness import CFG, ROOT
+
+    w = World(tmp_path, "user", targets=(target,))
+    root = w.base / ROOT[target]
+    if link == "root":
+        real_root = w.dot / ROOT[target].lstrip(".")
+        shutil.rmtree(root, ignore_errors=True)
+        real_root.mkdir()
+        os.symlink(real_root, root)
+    w.hooked()
+    w.manifest()
+    cfg = w.base / CFG[target]
+    if link == "file":
+        real = w.dot / "cfg.json"
+        real.write_text("{}\n")
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        if os.path.lexists(cfg):
+            cfg.unlink()
+        os.symlink(real, cfg)
+    r0 = w.install()
+    if r0.rc != 0 or b"pkga" not in (read_bytes(cfg) or b""):
+        pytest.skip(f"N/A: -g did not deploy through the {link} link (rc {r0.rc})")
+    real_cfg = Path(os.path.realpath(cfg))
+    r = w.uninstall()
+    evidence(f"5648/R158c/{target}/{link}", "P-LAW-links.preserve_user_links", "gate", rc=r.rc, hang=r.hang,
+             cfg_exists=os.path.lexists(cfg), real_exists=real_cfg.is_file(),
+             root_link=root.is_symlink(), file_link=cfg.is_symlink(), has_pkga=b"pkga" in (read_bytes(real_cfg) or b""),
+             warns=r.warns()[:3])
+    assert not r.hang and r.rc == 0, r.tail()
+    assert real_cfg.is_file(), "R158(c): the config (link target) was deleted\n" + r.tail()
+    assert os.path.lexists(cfg), "R158(c): the config path was unlinked\n" + r.tail()
+    if link == "root":
+        assert root.is_symlink(), "the linked root was replaced\n" + r.tail()
+    else:
+        assert cfg.is_symlink(), "the config link was replaced\n" + r.tail()
+    assert b"pkga.py" not in real_cfg.read_bytes(), "the last hook was not removed\n" + r.tail()

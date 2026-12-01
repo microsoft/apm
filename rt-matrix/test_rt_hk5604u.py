@@ -106,8 +106,12 @@ def test_HK04U_unreadable_config_refused_then_repaired(tmp_path, scope, target, 
         pytest.skip(f"N/A: setup did not deploy a {target} hook at {scope} (rc {r0.rc})")
     original = cfg.read_bytes()
     _break(cfg, kind, w.dot)
+    if action == "prune":
+        w.manifest(deps=[])
+    elif action == "drop":
+        w.pkg(None, version="1.1.0")
     before = _tree(w, target)
-    r = _act(w, action)
+    r = w.uninstall() if action == "uninstall" else (w.apm("prune") if action == "prune" else w.install())
     after = _tree(w, target)
     changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
     rel = CFG[target]
