@@ -32,7 +32,8 @@ KINDS = {  # kind: (target, link rel to HOME, is_dir, seed {rel-in-dest: bytes})
     "mcp_dir_opencode": ("opencode", ".config/opencode", True, {"opencode.json": json.dumps(SEED_OC).encode(),
                                                                "mine.txt": b"u\n"}),
 }
-STRICT = {"hooks_dir", "mcp_file_cursor", "mcp_dir_cursor", "mcp_file_opencode", "mcp_dir_opencode"}
+STRICT = {"hooks_dir", "rules_dir", "mcp_file_cursor", "mcp_dir_cursor", "mcp_file_opencode", "mcp_dir_opencode"}
+STRICT_COMPILE = {"mcp_dir_opencode"}
 
 
 def _tree(dest: Path) -> dict:
@@ -130,13 +131,25 @@ def test_HK98R_writes_through_only_user_owned_links(tmp_path, kind, owner, op):
     assert _seed_ok(dest, seed), "the user's own content at the destination changed\n" + r.tail()
     if owner == "user":
         assert r.rc == 0, f"user-owned {op} failed\n" + r.tail()
+        if kind == "rules_dir" and op == "install":
+            hits = sorted(str(p) for p in w.home.rglob("*") if p.is_file() and ".apm" not in p.parts
+                          and b"rt rule" in p.read_bytes())
+            hits += sorted(str(p) for p in dest.rglob("*") if p.is_file() and b"rt rule" in p.read_bytes())
+            real_hits = hits
+            evidence(f"5598r/{kind}/positive", P, "gate", hits=[h.replace(str(w.home), "~") for h in real_hits][:5],
+                     claude_md="rt rule" in ((w.home / ".claude/CLAUDE.md").read_text(errors="replace")
+                                             if (w.home / ".claude/CLAUDE.md").is_file() else ""))
+            assert len(hits) == 1, f"rules delivered {len(hits)} times: {hits}"
+            assert not (w.home / ".claude/CLAUDE.md").is_file() or b"rt rule" not in (w.home / ".claude/CLAUDE.md").read_bytes(), \
+                "CLAUDE.md got a fallback rules block although the linked rules dir was written"
         if op == "uninstall" and mid != pre:
             ok = post == pre or (_seed_ok(dest, seed) and not any(b"rtsrv" in v or b"rt rule" in v for v in post.values())
                                  and set(post) <= set(pre))
             assert ok, f"uninstall left APM content at the destination: {sorted(set(post) - set(pre))}\n" + r.tail()
         return
     assert not wrote, f"wrote through a {owner} link: {sorted(set(post) - set(mid))}\n" + r.tail()
-    if op in ("install", "uninstall") and kind in STRICT:
+    assert "could not be restored" not in r.text, "a refused write left a rollback failure\n" + r.tail()
+    if (op in ("install", "uninstall") and kind in STRICT) or (op == "compile" and kind in STRICT_COMPILE):
         assert r.rc == 1, f"a {owner} link must be refused (exit 1), got {r.rc}\n" + r.tail()
         assert named, f"the refusal does not name the link\n" + r.tail()
 

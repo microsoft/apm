@@ -83,7 +83,9 @@ def _twin(cfg):
 CELLS = ([(v, op, t, "project") for v in ("dup2", "dup3", "other_pkg", "diff_hash", "single_control")
           for op in ("install", "update", "uninstall", "prune") for t in ("claude", "cursor")]
          + [("dup2", op, t, "project") for op in ("install", "uninstall", "prune") for t in ("codex", "gemini")]
-         + [("dup2", op, t, "user") for op in ("install", "uninstall") for t in ("claude", "cursor", "codex", "gemini")])
+         + [("dup2", op, t, "user") for op in ("install", "uninstall") for t in ("claude", "cursor", "codex", "gemini")]
+         + [("other_pkg", "uninstall", t, "user") for t in ("claude", "cursor")]
+         + [(v, "seq", t, "project") for v in ("dup2", "other_pkg", "single_control") for t in ("claude", "cursor")])
 
 
 @pytest.mark.parametrize("variant,op,target,scope", CELLS, ids=["-".join(c) for c in CELLS])
@@ -108,12 +110,26 @@ def test_HK84_duplicate_records_never_touch_user_twin(tmp_path, variant, op, tar
         r = w.apm("update", *w.flag)
     elif op == "uninstall":
         r = w.uninstall()
+    elif op == "seq":
+        w.pkg([CMD + " --v2"], version="1.1.0")
+        r_re = w.install()
+        assert r_re.rc == 0 and _count(cfg, "pkga.py") >= 2, "reinstall dropped the twin\n" + r_re.tail()
+        w.pkg([CMD + " --v2"], version="1.1.0")
+        r = w.uninstall()
     else:
         w.manifest(deps=[])
         r = w.apm("prune")
     in_cfg, in_side = _count(cfg, "pkga.py"), _count(side, "pkga")
+    au = None
+    if op == "install" and variant in ("dup2", "dup3"):
+        from pathlib import Path as _P
+        au = w.apm("audit", "--ci", cwd=_P(w.env.get("APM_HOME") or w.mroot) if scope == "user" else w.base)
+    named = [ln.strip() for ln in r.text.splitlines() if ("[!]" in ln or "[i]" in ln or "[x]" in ln)
+             and (cfg.name in ln or "twin" in ln.lower() or "kept" in ln.lower())]
     evidence(f"5684/{variant}/{op}/{target}/{scope}", P, "gate" if variant != "single_control" else "info",
-             rc=r.rc, hang=r.hang, rec_before=rec_before, rec_single=rec_single, in_cfg=in_cfg, in_side=in_side, warns=r.warns()[:3])
+             rc=r.rc, hang=r.hang, rec_before=rec_before, rec_single=rec_single, in_cfg=in_cfg, in_side=in_side, warns=r.warns()[:3],
+             audit_rc=au.rc if au else None, audit_x=[x.strip() for x in (au.text if au else "").splitlines() if "[x]" in x][:3],
+             named=named[:3])
     assert not r.hang and "Traceback" not in r.text, r.tail()
     if variant == "single_control":
         return
@@ -121,5 +137,27 @@ def test_HK84_duplicate_records_never_touch_user_twin(tmp_path, variant, op, tar
         assert in_cfg >= 2, f"the user twin was retired on a duplicate ({in_cfg} left)\n" + r.tail()
     if op == "install":
         assert in_side <= rec_single, f"duplicate records did not collapse ({rec_before} -> {in_side}, single {rec_single})\n" + r.tail()
-    if op in ("uninstall", "prune"):
+    if au is not None:
+        assert au.rc == 0, f"audit --ci is not clean after the duplicates collapsed (rc {au.rc})\n" + au.tail()
+    if op in ("uninstall", "prune", "seq"):
+        assert r.rc == 0 or op == "prune", f"{op} failed (rc {r.rc})\n" + r.tail()
         assert in_cfg == 1, f"expected exactly the user twin to remain, got {in_cfg}\n" + r.tail()
+    if op == "seq":
+        assert named, "the surviving user twin is not named on uninstall\n" + r.tail()
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+@pytest.mark.parametrize("target", ["claude", "cursor", "codex", "gemini"])
+def test_HK84_declared_twice_deploys_once(tmp_path, target, scope):
+    w = World(tmp_path, scope, targets=(target,))
+    w.pkg([CMD, CMD])
+    w.manifest()
+    r0 = w.install()
+    cfg = w.cfg(target)
+    n = _count(cfg, "pkga.py")
+    r = w.uninstall()
+    left = _count(cfg, "pkga.py")
+    evidence(f"5684/twice/{target}/{scope}", P, "gate", rc0=r0.rc, deployed=n, rc=r.rc, left=left, warns=r.warns()[:3])
+    assert not r.hang and "Traceback" not in r.text + r0.text, r.tail()
+    assert r0.rc == 0 and n == 1, f"a declared-twice entry deployed {n} times (rc {r0.rc})\n" + r0.tail()
+    assert r.rc == 0 and left == 0, f"uninstall rc {r.rc}, {left} left\n" + r.tail()

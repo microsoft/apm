@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import os
 import json
 import subprocess
 import zlib
@@ -187,7 +188,10 @@ def _path_of(w, cmd):
     return __import__("pathlib").Path(c.split('"')[0].split()[0])
 
 
-@pytest.mark.parametrize("kind", ["user_entry", "lookalike", "link_script"])
+MATCHER = ("u_subst", "u_backtick", "u_hardlink", "u_copy", "u_bashc", "u_env")
+
+
+@pytest.mark.parametrize("kind", ["user_entry", "lookalike", "link_script", *MATCHER])
 @pytest.mark.parametrize("sc", ["project", "user"])
 @pytest.mark.parametrize("op", ["x", "i", "u", "p"])
 def test_HKZ_probe(tmp_path, kind, sc, op):
@@ -224,6 +228,26 @@ def test_HKZ_probe(tmp_path, kind, sc, op):
         watch[str(look)] = look.read_bytes()
         doc["hooks"].setdefault("PostToolUse", []).append(
             {"matcher": "Edit", "hooks": [{"type": "command", "command": str(look)}]})
+    elif kind in MATCHER:
+        S = str(script)
+        udir = w.base / ".claude/hooks/user"
+        udir.mkdir(parents=True, exist_ok=True)
+        if kind == "u_hardlink":
+            h = udir / "hl.sh"
+            os.link(script, h)
+            ucmd = str(h)
+        elif kind == "u_copy":
+            c = udir / "cp.sh"
+            c.write_bytes(script.read_bytes())
+            c.chmod(0o755)
+            ucmd = str(c)
+            watch[str(c)] = c.read_bytes()
+        else:
+            ucmd = {"u_subst": f'echo "$(printf %s {S})"', "u_backtick": f"echo `printf %s {S}`",
+                    "u_bashc": f"bash -c '{S}'", "u_env": f"FOO=1 {S}"}[kind]
+        rec["ucmd"] = ucmd.replace(str(w.base), "<B>")
+        doc["hooks"].setdefault("PostToolUse", []).append(
+            {"matcher": "Edit", "hooks": [{"type": "command", "command": ucmd}]})
     else:
         tgt = w.dot / "x.sh"
         tgt.write_bytes(script.read_bytes())
@@ -233,6 +257,7 @@ def test_HKZ_probe(tmp_path, kind, sc, op):
         script.symlink_to(tgt)
     cfg.write_text(json.dumps(doc, indent=2))
     pre_other = json.dumps(other, sort_keys=True)
+    ucmd = locals().get("ucmd")
     ran0 = "ZMARK" in _run_all(w)
     _manifest(w, {})
     r = w.install(str(b)) if op == "x" else (w.install() if op == "i" else
@@ -249,7 +274,10 @@ def test_HKZ_probe(tmp_path, kind, sc, op):
             dis_text += "".join(p.read_text(errors="replace") for p in root.rglob("*") if p.is_file())
     rec.update(rc1=r1.rc, ran0=ran0, rc=r.rc, ran="ZMARK" in ran, mykey=now.get("myKey") == {"keep": True},
                other_kept=pre_other in flat, user_entry_active=(dep[0] + " --mine") in flat,
-               user_entry_aside=(" --mine") in dis_text, watch_ok={k: (read_bytes(__import__("pathlib").Path(k)) == v)
+               user_entry_aside=(" --mine") in dis_text,
+               ucmd_active=bool(rec.get("ucmd")) and json.dumps(ucmd)[1:-1] in json.dumps(now) if kind in MATCHER else None,
+               ucmd_aside=json.dumps(ucmd)[1:-1] in dis_text if kind in MATCHER else None,
+               hl_exists=(w.base / ".claude/hooks/user/hl.sh").exists() if kind == "u_hardlink" else None, watch_ok={k: (read_bytes(__import__("pathlib").Path(k)) == v)
                                                                    for k, v in watch.items()},
                script_link=script.is_symlink(), lookalike_active=("zprod-user" in flat),
                moved=sum("Moved hook " in ln for ln in r.text.splitlines()),
