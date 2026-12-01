@@ -23,7 +23,7 @@ import pytest
 from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
-from tests.integration._install_audit_replay_kit import ReplayWorld, write
+from tests.integration._install_audit_replay_kit import ReplayWorld, tree_digest, write
 
 pytestmark = [
     pytest.mark.integration,
@@ -614,6 +614,97 @@ def test_a_no_op_prune_ignores_a_link_apm_never_wrote(
     assert result.returncode == 0, result.stdout + result.stderr
     assert config.is_symlink() and os.readlink(config) == pointer
     assert real.read_bytes() == before
+
+
+def _mark_inline(value: object, marker: str) -> None:
+    """Put a legacy inline ``_apm_source`` on every hook dict running pkga's command."""
+    if isinstance(value, dict):
+        if "pkga-marker" in str(value.get("command", "")):
+            value["_apm_source"] = marker
+        for item in value.values():
+            _mark_inline(item, marker)
+    elif isinstance(value, list):
+        for item in value:
+            _mark_inline(item, marker)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize("record", ["sidecar", "legacy-inline"])
+@pytest.mark.parametrize("target", _PRUNE_TARGETS)
+def test_prune_refuses_a_linked_config_holding_this_scopes_entry(
+    tmp_path: Path, apm_binary_path: Path, target: str, record: str
+) -> None:
+    """(3) Positive twin of the no-op cell: a linked merged config holding this scope's APM
+    entry (a sidecar row, or a legacy inline marker with no sidecar) makes prune refuse
+    before any change: exit 1, the link named, every byte unchanged."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    pkga = world.isolated.package_root / "pkga"
+    _inline_package(pkga, "pkga", "echo pkga-marker")
+    config = (
+        world.project / KNOWN_TARGETS[target].root_dir / _MERGE_HOOK_TARGETS[target].config_filename
+    )
+    sidecar = config.parent / _APM_HOOKS_SIDECAR
+
+    def manifest(deps: list[str]) -> None:
+        dump_yaml(
+            {
+                "name": "proj",
+                "version": "1.0.0",
+                "targets": [target],
+                "dependencies": {"apm": deps},
+                "executables": {"allow": {dep: {"hooks": True} for dep in deps}},
+            },
+            world.project / "apm.yml",
+        )
+
+    manifest([str(pkga)])
+    world.apm("install")
+    assert _runs(config, "pkga-marker"), f"{target}: pkga's hook was not deployed"
+    if record == "sidecar":
+        assert sidecar.is_file(), f"{target}: no ownership sidecar was written"
+    elif sidecar.is_file():
+        rows = json.loads(sidecar.read_text(encoding="utf-8"))
+        (marker,) = {row["_apm_source"] for row in _marked_rows(rows)}
+        doc = json.loads(config.read_text(encoding="utf-8"))
+        _mark_inline(doc, marker)
+        write(config, json.dumps(doc, indent=2) + "\n")
+        sidecar.unlink()
+    if record == "legacy-inline":
+        assert not sidecar.exists() and '"_apm_source"' in config.read_text(encoding="utf-8")
+    real = tmp_path / "dotfiles" / config.name
+    real.parent.mkdir(parents=True)
+    shutil.move(config, real)
+    os.symlink(real, config)
+    manifest([])
+    before, real_before, pointer = (
+        tree_digest(world.project),
+        real.read_bytes(),
+        os.readlink(config),
+    )
+    modules = sorted(p.name for p in (world.project / "apm_modules").rglob("*"))
+
+    result = world.apm("prune", expect=None)
+    text = " ".join((result.stdout + result.stderr).split())
+
+    assert result.returncode == 1, text
+    shown = f"{KNOWN_TARGETS[target].root_dir}/{config.name}"
+    assert text.count(f"Refusing to rewrite a linked hook config: {shown}") == 1, text
+    assert "nothing was changed" in text, text
+    assert config.is_symlink() and os.readlink(config) == pointer
+    assert real.read_bytes() == real_before
+    assert tree_digest(world.project) == before
+    assert sorted(p.name for p in (world.project / "apm_modules").rglob("*")) == modules
+
+
+def _marked_rows(value: object):
+    if isinstance(value, dict):
+        if "_apm_source" in value:
+            yield value
+        for item in value.values():
+            yield from _marked_rows(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _marked_rows(item)
 
 
 def test_prune_of_an_orphan_with_a_corrupt_sidecar_keeps_it_and_names_it_once(
