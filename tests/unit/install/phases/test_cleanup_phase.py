@@ -1142,11 +1142,12 @@ def test_declared_hook_markers_are_indexed_once_per_orphan_pass(tmp_path: Path, 
     """#5674 review: three orphans build the declared dependencies' markers once,
     not once per orphan (O(orphans x declared) before: 3 + 3 marker renders, now 3 + 1)."""
     from apm_cli.install.local_bundle_hook_trust import bundle_hook_cleanup_targets
+    from apm_cli.models.dependency.reference import DependencyReference
 
     lf = _make_lockfile({f"gone-{index}": _make_orphan_dep([]) for index in range(3)})
     ctx = _make_ctx(existing_lockfile=lf, intended_dep_keys=set(), project_root=tmp_path)
     ctx.apm_modules_dir = tmp_path
-    ctx.deps_to_install = [object()]
+    ctx.deps_to_install = [DependencyReference.parse("acme/kept")]
     # Every hook target was written this run, so each orphan's retirement stops early.
     ctx.targets = bundle_hook_cleanup_targets([], user_scope=False)
 

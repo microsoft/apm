@@ -302,6 +302,7 @@ def _challenged_listing(
     """
     from ..core.auth_outcome import AuthOutcomeKind, classify_auth_outcome
     from ..core.host_providers import classify_host_provider
+    from ..core.token_manager import credential_sources_hint
     from ..utils.git_env import effective_git_url
 
     try:
@@ -321,22 +322,9 @@ def _challenged_listing(
     return (
         f"Cannot verify that commit {sha} of {where} is reachable from a branch or tag: "
         f"{answered} requires authentication and no credential was accepted. "
-        f"Provide a token for {answered} ({_token_sources(provider.credential_purpose)}), "
+        f"Provide a token for {answered} ({credential_sources_hint(provider.credential_purpose)}), "
         "then re-run."
     )
-
-
-def _token_sources(purpose: str) -> str:
-    """The host's token variables, from the precedence owner, then a credential helper.
-
-    Pure: names only, nothing is read or resolved.
-    """
-    from ..core.token_manager import GitHubTokenManager
-
-    names = [*GitHubTokenManager.TOKEN_PRECEDENCE.get(purpose, ()), "a git credential helper"]
-    if len(names) < 3:
-        return " or ".join(names)
-    return f"{', '.join(names[:-1])}, or {names[-1]}"
 
 
 def _unreachable_cause(
