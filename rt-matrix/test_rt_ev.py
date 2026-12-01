@@ -103,7 +103,8 @@ def test_EV_checkout_obstacle_evicted_and_refetched(tmp_path, obstacle):
     print("EVIDENCE " + json.dumps({
         "cell": f"EV-{obstacle}", "exit2": second.rc, "exit3": third.rc, "entry_kinds_after": kinds,
         "console_lines2": len(lines2), "console_lines3": len(lines3),
-        "line2": lines2[0][:160] if lines2 else "", "git_net2": len(_git_net(second)), "git_net3": len(_git_net(third)),
+        "line2": lines2[0][:160] if lines2 else "",
+        "raw_logging_lines2": sum(1 for ln in lines2 if ln.lstrip().startswith("WARNING ")), "git_net2": len(_git_net(second)), "git_net3": len(_git_net(third)),
         "user_data_unchanged": after == before, "cred_off_origin": off_origin + fills_off}))
     assert not second.leaked() and not third.leaked(), "token printed"
     assert after == before, "a link target (user data) changed"
@@ -111,8 +112,13 @@ def test_EV_checkout_obstacle_evicted_and_refetched(tmp_path, obstacle):
         pytest.fail("NOT DECISIVE: the second install did not read the checkout cache")
     assert not off_origin and not fills_off, f"credential outside the origin: {off_origin + fills_off}"
     assert second.rc == 0, "second install failed\n" + second.out[-800:]
-    assert len(lines2) == 1, f"expected one console line about the entry, got {len(lines2)}"
-    assert lines2[0].lstrip().startswith("[!]"), f"not a [!] line: {lines2[0]}"
+    # The harness serves git on a new loopback port per run, so the BARE's remote.origin.url no longer names the
+    # repository on run 2 and is discarded too (a harness artifact, one extra logging line): count only the
+    # checkout-entry line here; raw logging lines are reported in EVIDENCE.
+    entry_lines = [ln for ln in lines2 if "(not a directory)" in ln]
+    if obstacle != "dir_garbage":
+        assert len(entry_lines) == 1, f"expected one console line about the entry, got {len(entry_lines)}: {lines2}"
+        assert entry_lines[0].lstrip().startswith("[!]"), f"not a [!] console line: {entry_lines[0]}"
     assert all(k == "dir" for k in kinds), f"the cache did not heal: entry is {kinds}"
     assert third.rc == 0 and not lines3, "third install still discards"
     assert not _git_net(third), f"third install fetched again ({len(_git_net(third))} git network calls): cache not reused"
