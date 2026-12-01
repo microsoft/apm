@@ -288,6 +288,15 @@ See the
 for supported mappings and limitations. Test execution in each harness;
 configuration compatibility does not guarantee equivalent behavior.
 
+For Antigravity, APM translates `PreToolUse`/`PostToolUse` matchers to the
+[documented tool names](https://antigravity.google/docs/hooks) (`Bash` ->
+`run_command`, `Write` -> `write_to_file`, `Edit` ->
+`replace_file_content|multi_replace_file_content`; full map in the targets
+matrix). Antigravity tool names, `*`, `.*` and an empty matcher pass through;
+any other matcher fails the install before any write. Project-scope commands
+are written relative to `.agents/` (`./hooks/<pkg>/...`), the folder holding
+`.agents/hooks.json`.
+
 <!-- Keep this table synchronized with docs/src/content/docs/producer/author-primitives/hooks-and-commands.md. -->
 
 ### Session lifecycle event aliases
@@ -342,8 +351,9 @@ extension for ES module scripts targeting Copilot or VS Code.
 
 `apm install` (project-scope, no `-g`) keeps hook `command` paths
 **repo-relative** in checked-in configs (`<repo>/.claude/settings.json`,
-`<repo>/.codex/hooks.json`, and equivalents for Cursor / Gemini / Antigravity /
-Windsurf / Kiro). Native hook files contain only upstream schema fields; each
+`<repo>/.codex/hooks.json`, and equivalents for Cursor / Gemini /
+Windsurf / Kiro; Antigravity commands are relative to `.agents/`, where
+Antigravity runs them). Native hook files contain only upstream schema fields; each
 merged target keeps APM reconciliation ownership in a sibling `apm-hooks.json`
 sidecar, so clones, contributors, and CI runners do not see the installer's
 machine-local absolute prefix. `apm install -g` (user-scope, e.g.
@@ -505,8 +515,8 @@ mixed `**` plus scoped patterns keep `globs:`, and an absent, empty, or null
 `applyTo` emits neither key. Descriptions keep printable non-ASCII text readable
 and are quoted when needed to preserve their value. For Antigravity, APM
 emits `trigger: glob` plus one double-quoted comma-joined string
-(`globs: "**/src/**, **/api/**"`); an instruction without `applyTo` gets
-`trigger: always_on`.
+(`globs: "**/src/**, **/api/**"`); an instruction without `applyTo`, or whose
+`applyTo` is exactly one universal `**` or `**/*`, gets `trigger: always_on`.
 
 With `--global`, Cursor rules deploy to `~/.cursor/rules/<name>.mdc`, which
 local Cursor 2.1+ clients include in context. `apm uninstall -g` removes only

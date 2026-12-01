@@ -248,6 +248,30 @@ def test_uninstall_lsp_target_selection_cannot_bypass_owner(
 
 
 @pytest.mark.parametrize(
+    "replacement",
+    [
+        pytest.param("    write_text_lf(target, text)\n", id="non-atomic-write"),
+        pytest.param(
+            "    atomic_write_text(target, text)\n    atomic_write_text(target, text)\n",
+            id="second-publish",
+        ),
+    ],
+)
+def test_manifest_rewrite_cannot_drop_the_atomic_publish(replacement: str) -> None:
+    """dump_yaml_roundtrip publishes apm.yml through exactly one atomic write (#5699)."""
+    rule = "contracts-tooling-project-yaml-write-delegation"
+    path = "src/apm_cli/utils/yaml_io.py"
+    original = "    atomic_write_text(target, text, new_file_mode=umask_file_mode(target))\n"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule for item in report.violations)
+
+
+@pytest.mark.parametrize(
     ("path", "original", "replacement"),
     [
         pytest.param(
@@ -2292,6 +2316,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Advisory evidence starts claiming implementation authority.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-kept-note-owner",
+        rule_id="contracts-tooling-kept-note-owner",
+        path="src/apm_cli/install/phases/cleanup.py",
+        old='ctx.diagnostics.warn(kept_note(f"{subject} of {key}", reason, step), package=key)',
+        new='ctx.diagnostics.warn(f"Kept {subject} of {key}: {reason}.", package=key)',
+        intent="A kept-item notice is spelled by hand and drops its next step.",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-lifecycle-policy-errors",
         rule_id="contracts-tooling-lifecycle-policy-errors",
         path="src/apm_cli/core/lifecycle_scripts.py",
@@ -2680,6 +2712,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="An adapter reads raw stdio directly, writing ${CLAUDE_PLUGIN_ROOT} unrendered.",
     ),
     MutationCase(
+        guard_id="hooks-integrations-sidecar-rebuild-owner",
+        rule_id="mutation_writes.sidecar_rebuild_owner",
+        path="src/apm_cli/integration/hook_ownership.py",
+        old="sidecar_out = rebuilt(hooks, retained_records(hooks, sidecar_data, source_markers))",
+        new="sidecar_out = extract_apm_source_sidecar(hooks)",
+        intent="Cleanup rebuilds the sidecar itself and drops another owner's kept record (R179).",
+    ),
+    MutationCase(
         guard_id="hooks-integrations-user-hook-home-reference",
         rule_id="mutation_writes.user_hook_home_reference",
         path="src/apm_cli/integration/hook_integrator.py",
@@ -2902,8 +2942,12 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="install-deployment-gate-retirement",
         rule_id="install-deployment-gate-retirement",
-        path="src/apm_cli/commands/uninstall/engine.py",
-        old="        admission=McpAdmission.for_project(deploy_root, user_scope=user_scope),\n",
+        path="src/apm_cli/commands/uninstall/mcp_plan.py",
+        old=(
+            "        admission=McpAdmission.for_project(\n"
+            "            deploy_root, user_scope=user_scope, migrate_user_legacy=not preview\n"
+            "        ),\n"
+        ),
         new="        admission=McpAdmission.admit_all(),\n",
         intent="Uninstall keeps servers the gates no longer allow by admitting every recorded one.",
     ),
@@ -2956,6 +3000,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Direct MCP target resolution stops consuming the command's scope decision.",
     ),
     MutationCase(
+        guard_id="install-deployment-install-transactional-pipeline",
+        rule_id="install-deployment-install-transactional-pipeline",
+        path="src/apm_cli/install/pipeline.py",
+        old="@transactional_pipeline\ndef run_install_pipeline(",
+        new="def run_install_pipeline(",
+        intent="The install pipeline loses its rollback wrapper (#5645).",
+    ),
+    MutationCase(
         guard_id="install-deployment-lifecycle-serialization",
         rule_id="install-deployment-lifecycle-serialization",
         path="src/apm_cli/commands/config.py",
@@ -2975,8 +3027,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-local-bundle-hook-retirement",
         rule_id="install-deployment-local-bundle-hook-retirement",
         path="src/apm_cli/install/local_bundle_hooks.py",
-        old="        retire_merged_bundle_entries(project_root, targets, slug)\n",
-        new="        HookIntegrator().retire_local_bundle_hooks(slug, project_root, targets)\n",
+        old="        retire_merged_bundle_entries(project_root, targets, slug, current)\n",
+        new="        HookIntegrator().retire_local_bundle_hooks(slug, project_root, targets, current)\n",
         intent="A bundle reinstall retires merged hook entries outside the hook trust owner.",
     ),
     MutationCase(
@@ -3464,11 +3516,11 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-uninstall-absence-proof-binding",
         rule_id="install-deployment-uninstall-absence-proof",
         path="src/apm_cli/commands/uninstall/cli.py",
-        old="from .hook_absence import absence_proven, root_identity\n",
+        old="from .hook_absence import absence_proven, held_hook_scripts, root_identity\n",
         new=(
             "from os.path import exists as absence_proven\n"
             "\n"
-            "from .hook_absence import root_identity\n"
+            "from .hook_absence import held_hook_scripts, root_identity\n"
         ),
         intent="absence_proven is rebound to a plain path probe under the same spelling.",
     ),
@@ -5491,6 +5543,24 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         intent="Retired kinds skip the deployment-evidence filter and name undeployed canvas.",
     ),
     MutationCase(
+        guard_id="install-deployment-gate-retirement",
+        rule_id="install-deployment-gate-retirement",
+        path="src/apm_cli/commands/uninstall/recorded_targets.py",
+        old=(
+            "        plan = uninstall_mcp_plan(\n"
+            "            deploy_root, manifest_path, lockfile, removed_keys, user_scope=False\n"
+            "        )\n"
+            "        stale = plan.stale if plan is not None else frozenset()\n"
+        ),
+        new=(
+            "        from apm_cli.models.apm_package import APMPackage\n\n"
+            "        stale = MCPIntegrator.get_server_names(\n"
+            "            APMPackage.from_apm_yml(manifest_path).get_mcp_dependencies()\n"
+            "        )\n"
+        ),
+        intent="The uninstall preflight derives its own MCP set beside cleanup's plan (#5602).",
+    ),
+    MutationCase(
         guard_id="install-deployment-deploy-write-seam",
         rule_id="install-deployment-deploy-write-seam",
         path="src/apm_cli/install/transaction.py",
@@ -5513,6 +5583,22 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         old="def filesystem_containment(path: Path, root: Path) -> bool | None:",
         new="def _filesystem_containment(path: Path, root: Path) -> bool | None:",
         intent="The path_security owner stops defining filesystem-aware containment.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-url-path-security",
+        rule_id="transport-platform-url-path-security",
+        path="src/apm_cli/utils/path_security.py",
+        old="    return user_owned_link(Path(text))",
+        new="    return True",
+        intent="A -g command follows any link under a harness root without the owner check (R117).",
+    ),
+    MutationCase(
+        guard_id="transport-platform-url-path-security",
+        rule_id="transport-platform-url-path-security",
+        path="src/apm_cli/integration/hook_ownership.py",
+        old="    if not user_owned_link(json_path):\n        # Another user's",
+        new="    if False:\n        # Another user's",
+        intent="Hook cleanup resolves a config link another user owns (R117).",
     ),
     MutationCase(
         guard_id="install-deployment-local-bundle-hook-trust",
@@ -5649,15 +5735,15 @@ def test_owner_rules_report_nothing_before_mutation(
         pytest.param(
             "mutation_writes.neutral_hook_contract",
             "src/apm_cli/integration/hook_integrator.py",
-            "drop_source_entries(json_config[container], owned_markers, keep_events=cleared_events)",
+            "drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)",
             "json_config.setdefault(container, {})",
             id="merged-hooks-stop-retiring-undeclared-events-3665",
         ),
         pytest.param(
             "mutation_writes.neutral_hook_contract",
             "src/apm_cli/integration/hook_integrator.py",
-            "drop_source_entries(json_config[container], owned_markers, keep_events=cleared_events)",
-            "drop_source_entries(json_config[container], {source_marker}, keep_events=cleared_events)",
+            "drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)",
+            "drop_source_entries(json_config[container], {source_marker}, cleared_events, keeps)",
             id="merged-hooks-retire-without-legacy-leaf-markers",
         ),
         pytest.param(

@@ -20,9 +20,12 @@ from __future__ import annotations
 
 import posixpath
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
 
 from click import ClickException
 
@@ -159,6 +162,23 @@ def configured_user_root(target: str) -> Path | None:
             f"an absolute path; set one or unset it to use ~/{variable.default_dir}."
         )
     return expanded
+
+
+def _resolve_configured_root(configured: Path) -> Path:
+    """*configured* resolved; a link cycle there is refused, named once (#5648)."""
+    import errno
+
+    try:
+        return configured.resolve(strict=False)
+    except (RuntimeError, OSError) as exc:  # only a loop is named as one; EACCES & co surface
+        if isinstance(exc, OSError) and exc.errno != errno.ELOOP:
+            raise
+        from apm_cli.utils.path_security import SymlinkedDeployError
+
+        home = Path.home()
+        if configured.is_relative_to(home):
+            raise SymlinkedDeployError(configured.relative_to(home).as_posix(), home) from None
+        raise SymlinkedDeployError(configured.as_posix(), Path(configured.anchor)) from None
 
 
 def resolve_user_root(target: str) -> Path:
@@ -433,6 +453,14 @@ class TargetProfile:
     sense at user scope; project-scope cowork is intentionally rejected.
     """
 
+    user_scope: bool = field(default=False, compare=False)
+    """Whether ``for_scope(user_scope=True)`` produced this profile.
+
+    The declared install scope travels with the scoped target, so an owner
+    that receives the target applies that scope's policy (#5587); it is never
+    inferred from whether the deploy root is HOME. Excluded from equality.
+    """
+
     generated_files: tuple[str, ...] = ()
     """Additional generated files associated with this target.
 
@@ -674,6 +702,7 @@ class TargetProfile:
                 self,
                 primitives=filtered,
                 resolved_deploy_root=resolved_root,
+                user_scope=True,
             )
 
         if not self.user_supported:
@@ -698,7 +727,7 @@ class TargetProfile:
             if configured is not None:
                 # ``resolve`` collapses ``..`` so traversal segments cannot
                 # leak into ``root_dir`` and escape ``project_root / root_dir``.
-                abs_path = configured.resolve(strict=False)
+                abs_path = _resolve_configured_root(configured)
                 home = Path.home().resolve(strict=False)
                 try:
                     # Keep ``root_dir`` home-relative so cleanup prefix matching holds.
@@ -726,7 +755,11 @@ class TargetProfile:
             filtered = merged
 
         return replace(
-            self, root_dir=new_root, primitives=filtered, generated_files=generated_files
+            self,
+            root_dir=new_root,
+            primitives=filtered,
+            generated_files=generated_files,
+            user_scope=True,
         )
 
 
@@ -1540,6 +1573,73 @@ def selected_user_profiles() -> dict[str, TargetProfile]:
     return profiles
 
 
+def user_scope_link_policy(user_scope: bool) -> AbstractContextManager[None]:
+    """Enter the declared scope's link policy for one command (#5578, #5587).
+
+    At user scope (``-g``) the links a user owns at or below each harness root
+    (a dotfiles-managed ``~/.claude``, ``~/.cursor``, or a link inside one)
+    are written through and kept. A harness root that is HOME itself
+    (``CLAUDE_CONFIG_DIR=$HOME``) contributes only its deployment
+    destinations, never HOME as a whole, so package sources under HOME keep
+    their link refusal. Project scope, including a project rooted at HOME,
+    keeps refusing every link.
+    """
+    import os
+    from contextlib import nullcontext, suppress
+
+    from apm_cli.utils.path_security import following_user_links
+
+    if not user_scope:
+        return nullcontext()
+    home = Path.home()
+    roots = []
+    for profile in KNOWN_TARGETS.values():
+        scoped = None
+        if profile.user_supported and profile.user_root_resolver is None:
+            try:
+                scoped = scoped_profile_or_none(profile, user_scope=True)
+            except PathTraversalError:
+                scoped = None
+        if scoped is not None:
+            roots.extend(_user_link_roots(home, scoped))
+            # A linked CODEX_HOME/COPILOT_HOME is followed as configured, by
+            # install and cleanup alike, under the same owner check (#5578).
+            with suppress(PathTraversalError):
+                configured = configured_user_root(profile.name)
+                configured = Path(os.path.normpath(configured)) if configured else None
+                if configured is not None and not home.is_relative_to(configured):
+                    roots.append(configured)
+    roots.extend(_user_files_outside_roots())
+    return following_user_links(roots)
+
+
+def _user_files_outside_roots() -> list[Path]:
+    """Harness configs no harness root holds (``~/.claude.json``); APM's own state never (R105)."""
+    from contextlib import suppress
+
+    from apm_cli.adapters.client.claude import ClaudeClientAdapter
+
+    files: list[Path] = []
+    with suppress(PathTraversalError):
+        files.append(ClaudeClientAdapter.resolve_user_claude_unresolved_path())
+    return files
+
+
+def _user_link_roots(home: Path, scoped: TargetProfile) -> list[Path]:
+    """The deployment destinations of *scoped* whose user links ``-g`` writes through."""
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+
+    root = home / scoped.root_dir
+    if Path(posixpath.normpath(root.as_posix())) != home:
+        return [root]
+    names = {mapping.subdir.split("/")[0] for mapping in scoped.primitives.values()}
+    names |= {"hooks"}
+    merged = _MERGE_HOOK_TARGETS.get(scoped.name)
+    if merged is not None:
+        names.add(merged.config_filename)
+    return [home / name for name in sorted(names) if name and name != "."]
+
+
 def scoped_profile_or_none(profile: TargetProfile, *, user_scope: bool) -> TargetProfile | None:
     """Return ``profile.for_scope()`` for a scan that may include inactive targets.
 
@@ -1770,7 +1870,7 @@ def _validate_project_target_root(project_root: Path, profile: TargetProfile) ->
     if profile.resolved_deploy_root is not None:
         return deploy_path
     if has_symlink_component(project_root, deploy_path):
-        raise SymlinkedDeployError(Path(profile.root_dir).as_posix())
+        raise SymlinkedDeployError(Path(profile.root_dir).as_posix(), project_root)
     for mapping in profile.primitives.values():
         primitive_rel = Path(mapping.deploy_root or profile.root_dir, mapping.subdir)
         try:
@@ -1782,7 +1882,7 @@ def _validate_project_target_root(project_root: Path, profile: TargetProfile) ->
             # root) is reported by the obstructed-path diagnostics instead.
             continue
         if linked:
-            raise SymlinkedDeployError(primitive_rel.as_posix())
+            raise SymlinkedDeployError(primitive_rel.as_posix(), project_root)
     return ensure_path_within(deploy_path, project_root)
 
 

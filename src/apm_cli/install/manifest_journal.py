@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 import shlex
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -331,7 +332,6 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     """
     from apm_cli.core.remediation import INTERRUPTED_ADD_KEPT, INTERRUPTED_ADD_RETRY
     from apm_cli.install.errors import InstallFailureAlreadyRendered
-    from apm_cli.install.transaction import _restore_manifest_from_snapshot
 
     workspace = Path(os.path.abspath(workspace))
     path = _record_path(workspace)
@@ -383,7 +383,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     if prior is None:
         restore_to.unlink()  # the file the install created, never a link to it
     else:
-        _restore_manifest_from_snapshot(restore_to, prior)  # a link stays a link
+        restore_manifest_from_snapshot(restore_to, prior)  # a link stays a link
     _remove(path)
     if logger is not None:
         logger.warning(
@@ -391,3 +391,31 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
             f"{target.name} was restored to its state before that install. "
             f"{INTERRUPTED_ADD_RETRY.bind(packages=retry).sentence()}"
         )
+
+
+def restore_manifest_from_snapshot(manifest_path: Path, snapshot: bytes) -> None:
+    """Atomically replace *manifest_path* (a link's referent) with byte-exact *snapshot*.
+
+    apm.yml is user-authored: a link the user made stays a link and its target
+    gets the restored bytes, as :meth:`ManifestJournal.publish` writes it (R105
+    as amended); renaming onto the link would replace it.
+    """
+    destination = _resolved(manifest_path)
+    fd, temporary_name = tempfile.mkstemp(
+        prefix="apm-restore-",
+        dir=str(destination.parent),
+    )
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(snapshot)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary_name)
+        raise
+    try:
+        os.replace(temporary_name, destination)
+    except OSError as exc:
+        raise OSError(
+            f"Could not restore {manifest_path}: {exc}. "
+            f"Prior manifest snapshot retained at {temporary_name} for recovery."
+        ) from exc

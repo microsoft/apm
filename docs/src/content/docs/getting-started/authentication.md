@@ -86,7 +86,9 @@ export GITHUB_APM_PAT_CONTOSO_LABS=github_pat_...
 
 **GitHub Enterprise Cloud with data residency** (`*.ghe.com`) has no public
 repositories, so APM goes straight to credentials. Write the host in the
-reference: `apm install contoso.ghe.com/platform/review-skills`.
+reference: `apm install contoso.ghe.com/platform/review-skills`. APM calls the
+REST API at `https://api.contoso.ghe.com` (and Git at `contoso.ghe.com`), so
+allow both hosts through your proxy or firewall.
 
 **GitHub Enterprise Server**: make shorthand resolve to your server with
 `default_host:` in `apm.yml` (committed) or `GITHUB_HOST` (per machine), and

@@ -289,8 +289,15 @@ def warn_unreadable_config_once(logger, config_path: Path, exc: Exception) -> No
     logger.warning("Could not read %s: %s", config_path, exc)
 
 
+def symlinked_mcp_config_refusal(config_path: Path) -> str:
+    """The MCP link refusal, naming ``link -> target`` when the config itself is a link."""
+    from ...integration.hook_ownership import named_link
+
+    return _SYMLINKED_MCP_CONFIG.format(path=named_link(config_path, str(config_path)))
+
+
 def _warn_symlinked_mcp_config(config_path: Path) -> None:
-    library_logger().warning(_SYMLINKED_MCP_CONFIG.format(path=config_path), symbol="warning")
+    library_logger().warning(symlinked_mcp_config_refusal(config_path), symbol="warning")
 
 
 class MCPClientAdapter(ABC):
@@ -703,7 +710,7 @@ class MCPClientAdapter(ABC):
         through, a symbolic link is refused with ``OSError``.
         """
         if self._is_linked_project_config(config_path):
-            raise OSError(_SYMLINKED_MCP_CONFIG.format(path=config_path))
+            raise OSError(symlinked_mcp_config_refusal(config_path))
         trailing_newline = self.json_config_trailing_newline
         journal_config_write(
             config_path,

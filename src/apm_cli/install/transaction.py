@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import tempfile
 import threading
 import weakref
 from collections.abc import Callable, Iterator, Sequence
@@ -15,6 +14,9 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from apm_cli.cache.commit_reachability import open_verdict_stage
 from apm_cli.core.scope import manifest_file
 from apm_cli.install.locking import acquire_lifecycle_lock
+from apm_cli.install.manifest_journal import (
+    restore_manifest_from_snapshot as _restore_manifest_from_snapshot,
+)
 from apm_cli.install.resolution_staging import ResolutionStagingSession
 from apm_cli.marketplace.version_pins import open_ref_pin_stage
 from apm_cli.models.results import InstallDisposition, InstallResult
@@ -141,28 +143,6 @@ def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
         before_lockfile_commit(mark)
         unless_lockfile_commits(journal.discard)
         after_lockfile_commit(settle, first=True)
-
-
-def _restore_manifest_from_snapshot(manifest_path: Path, snapshot: bytes) -> None:
-    """Atomically replace *manifest_path* with byte-exact *snapshot*."""
-    fd, temporary_name = tempfile.mkstemp(
-        prefix="apm-restore-",
-        dir=str(manifest_path.parent),
-    )
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(snapshot)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(temporary_name)
-        raise
-    try:
-        os.replace(temporary_name, manifest_path)
-    except OSError as exc:
-        raise OSError(
-            f"Could not restore {manifest_path}: {exc}. "
-            f"Prior manifest snapshot retained at {temporary_name} for recovery."
-        ) from exc
 
 
 def _maybe_rollback_manifest(
@@ -328,9 +308,21 @@ def _report_kept_journal(exc: Any, logger: Any) -> None:
         )
     for path, reason in exc.issues:
         logger.error(f"  {path}: {reason}")
-    logger.error(
-        f"The journal is kept at {exc.store}. Restore or remove the listed paths "
-        "by hand, then run the command again."
+    logger.error(kept_journal_remedy(exc.store))
+
+
+def kept_journal_remedy(store: Path, *, windows: bool = os.name == "nt") -> str:
+    """The one next step after a kept journal: review, remove the journal, rerun (#5648)."""
+    import shlex
+
+    if windows:  # PowerShell: a literal path, single quotes doubled
+        quoted = "'" + str(store).replace("'", "''") + "'"
+        remove = f"Remove-Item -Recurse -LiteralPath {quoted}"
+    else:
+        remove = f"rm -r {shlex.quote(str(store))}"
+    return (
+        f"Review the listed paths against their pre-install copies in {store}, then run "
+        f'"{remove}" and run the command again.'
     )
 
 

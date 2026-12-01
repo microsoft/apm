@@ -109,7 +109,41 @@ def test_install_retires_the_hooks_of_an_undeclared_dependency(
     ) == settled
 
 
-def test_install_keeps_an_edited_entry_of_an_undeclared_dependency(
+def _would_remove(stdout: str) -> set[str]:
+    """The paths a dry run lists under "Files that would be removed"."""
+    listed: set[str] = set()
+    lines = iter(stdout.splitlines())
+    for line in lines:
+        if "Files that would be removed" in line:
+            for item in lines:
+                if not item.strip().startswith("- "):
+                    break
+                listed.add(item.strip()[2:])
+    return listed
+
+
+def _locked(world: ReplayWorld, repo_url: str) -> bool:
+    """Whether apm.lock.yaml holds a dependency row for *repo_url* (parsed, not grepped)."""
+    from apm_cli.deps.lockfile import LockFile
+
+    lock = LockFile.read(world.project / "apm.lock.yaml")
+    return lock is not None and any(dep.repo_url == repo_url for dep in lock.dependencies.values())
+
+
+def _assert_kept_once(text: str, command: str) -> None:
+    """Exactly one [!] line naming the kept entry and its current command, with the remedy."""
+    subject = "Kept a hook entry in .claude/settings.json that matches "
+    assert text.count(subject) == 1, text
+    start = text.index(subject)
+    assert "[!]" in text[max(0, start - 40) : start], text
+    assert (
+        f"(command: {command}): it differs from what APM deployed, so APM did not remove it. "
+        "Remove it yourself if it is no longer wanted, or restore the deployed entry so the "
+        "next install retires it."
+    ) in text, text
+
+
+def test_install_names_a_command_edited_entry_of_an_undeclared_dependency(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """An entry the user edited is no longer APM's, so it stays."""
@@ -120,16 +154,49 @@ def test_install_keeps_an_edited_entry_of_an_undeclared_dependency(
     world.apm("install")
     settings = world.project / ".claude" / "settings.json"
     data = json.loads(settings.read_text(encoding="utf-8"))
+    data["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = "echo h --strict"
+    settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    before = settings.read_bytes()
+
+    _manifest(world, [])
+    result = world.apm("install")
+
+    assert _entries(world) == {"PreToolUse": ["Bash"]}
+    assert settings.read_bytes() == before
+    text = " ".join((result.stdout + result.stderr).split())
+    _assert_kept_once(text, "echo h --strict")
+    # R134: the edited entry stays claimed, so the next install names it again.
+    assert "echo h" in (world.project / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
+    # ... and the orphan keeps its lock row while the claim stands.
+    assert _locked(world, "_local/h")
+
+
+def test_install_keeps_an_edited_entry_of_an_undeclared_dependency(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A re-matched entry still runs the recorded command: kept, and named once."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _hook_package(world.project / "vendor" / "h", "h", "Bash")
+    (world.project / ".claude").mkdir()
+    _manifest(world, ["h"])
+    world.apm("install")
+    settings = world.project / ".claude" / "settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
     data["hooks"]["PreToolUse"][0]["matcher"] = "Edit"
     settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    before = settings.read_bytes()
 
     _manifest(world, [])
     result = world.apm("install")
 
     assert _entries(world) == {"PreToolUse": ["Edit"]}
-    assert '"echo h"' in settings.read_text(encoding="utf-8")
+    assert settings.read_bytes() == before
     text = " ".join((result.stdout + result.stderr).split())
-    assert "Kept an edited hook entry in .claude/settings.json" in text, text
+    _assert_kept_once(text, "echo h")
+    # R134: the edited entry stays claimed, so the next install names it again.
+    assert "echo h" in (world.project / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
+    # ... and the orphan keeps its lock row while the claim stands.
+    assert _locked(world, "_local/h")
 
 
 def test_install_retires_the_hooks_in_a_declared_target_it_skips(
@@ -192,6 +259,44 @@ def test_install_never_rewrites_a_linked_hook_config(tmp_path: Path, apm_binary_
     assert "_local/h" in (outside / "apm-hooks.json").read_text(encoding="utf-8")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_a_linked_hook_config_keeps_the_scripts_its_entries_run(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5685 review (R171b): undeclaring a package whose settings.json is now a link keeps
+    its entry in the linked file, so the script that entry runs stays on disk and claimed."""
+    from apm_cli.deps.lockfile import LockFile
+
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _script_hook_package(world.project / "vendor" / "h", "h")
+    (world.project / ".claude").mkdir()
+    _manifest(world, ["h"])
+    world.apm("install")
+    settings = world.project / ".claude" / "settings.json"
+    outside = tmp_path / "outside-settings.json"
+    settings.rename(outside)
+    os.symlink(outside, settings)
+    external = outside.read_bytes()
+    scripts = _residue(world, ".claude/hooks", "h.sh")
+    assert scripts, "no deployed script"
+
+    _manifest(world, [])
+    preview = world.apm("install", "--dry-run", expect=None)
+    before = {p.relative_to(world.project).as_posix() for p in world.project.rglob("*")}
+    world.apm("install", expect=None)
+    after = {p.relative_to(world.project).as_posix() for p in world.project.rglob("*")}
+
+    # The preview names exactly what the real run removes: the same keep decision.
+    assert _would_remove(preview.stdout) == {
+        path for path in before - after if path.startswith(".claude/")
+    }, preview.stdout
+    assert outside.read_bytes() == external
+    assert _residue(world, ".claude/hooks", "h.sh") == scripts
+    lock = LockFile.read(world.project / "apm.lock.yaml")
+    claimed = {p for dep in lock.dependencies.values() for p in dep.deployed_files}
+    assert set(scripts) <= claimed, claimed
+
+
 @pytest.mark.skipif(
     sys.platform == "win32" or os.geteuid() == 0, reason="needs an unwritable directory"
 )
@@ -219,3 +324,68 @@ def test_install_retries_a_hook_config_it_could_not_rewrite(
 
     assert _entries(world).get("PreToolUse", []) == []
     assert "_local/h" not in (world.project / "apm.lock.yaml").read_text(encoding="utf-8")
+
+
+def test_a_failed_target_does_not_drop_another_targets_claim(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R134 per target: a malformed Gemini config fails alone; Claude's edit stays claimed."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _hook_package(world.project / "vendor" / "h", "h", "Bash")
+    (world.project / ".claude").mkdir()
+    (world.project / ".gemini").mkdir()
+    _manifest(world, ["h"], targets=("claude", "gemini"))
+    world.apm("install")
+    settings = world.project / ".claude" / "settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    data["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = "echo h --strict"
+    settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    gemini = world.project / ".gemini" / "settings.json"
+    assert "echo h" in gemini.read_text(encoding="utf-8"), "the hook did not deploy to gemini"
+    gemini.write_text("{not json", encoding="utf-8")
+    claude_before = settings.read_bytes()
+
+    _manifest(world, [], targets=("claude", "gemini"))
+    result = world.apm("install", expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert gemini.read_text(encoding="utf-8") == "{not json"
+    assert "hook entries in .gemini/settings.json" in text, text  # the failed target is named
+    assert settings.read_bytes() == claude_before
+    _assert_kept_once(text, "echo h --strict")
+    # The Claude claim survives the Gemini failure, and the lock row stays.
+    sidecar = (world.project / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
+    assert "echo h" in sidecar, sidecar
+    assert _locked(world, "_local/h")
+
+
+@pytest.mark.parametrize("sidecar", ["missing", "corrupt"])
+def test_an_unreadable_hook_config_keeps_the_scripts_and_names_them_once(
+    tmp_path: Path, apm_binary_path: Path, sidecar: str
+) -> None:
+    """#5685 review (I7): a package that stops shipping hooks, under an unreadable
+    settings.json with no readable record, keeps its scripts, and install says so once
+    with the repair step: never a silent keep."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    package = world.project / "vendor" / "h"
+    _script_hook_package(package, "h")
+    write(package / ".apm" / "instructions" / "h.instructions.md", "---\n---\nKeep me.\n")
+    (world.project / ".claude").mkdir()
+    _manifest(world, ["h"])
+    world.apm("install")
+    scripts = [p for p in _residue(world, ".claude/hooks", "h.sh") if p.endswith(".sh")]
+    assert scripts, "no deployed script"
+
+    (package / ".apm" / "hooks" / "h.json").unlink()
+    (world.project / ".claude" / "settings.json").write_text("{ not json", encoding="utf-8")
+    record = world.project / ".claude" / "apm-hooks.json"
+    if sidecar == "missing":
+        record.unlink()
+    else:
+        record.write_text("{ not json", encoding="utf-8")
+    result = world.apm("install", expect=None)
+    out = " ".join((result.stdout + result.stderr).split())  # console wrapping aside
+
+    assert [p for p in _residue(world, ".claude/hooks", "h.sh") if p.endswith(".sh")] == scripts
+    assert out.count("hook scripts its entries may run in .claude/settings.json") == 1, out
+    assert "Make it a readable, valid regular file" in out, out

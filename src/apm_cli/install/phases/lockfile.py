@@ -21,12 +21,12 @@ from typing import TYPE_CHECKING
 
 from apm_cli.core.scope import is_user_scope
 from apm_cli.install.package_resolution import effective_dependency_selection, is_implicit_local
+from apm_cli.install.phases import lockfile_commit_guard as commit_guard
 from apm_cli.install.phases.lockfile_cache_pins import (
     sync_cache_pin_markers,
     sync_cache_pin_markers_from_disk,
     sync_cache_pin_markers_from_existing,
 )
-from apm_cli.install.phases.lockfile_commit_guard import refuse_throttle_unresolved_rows
 from apm_cli.install.phases.lockfile_deploy_records import (
     stage_deployed_file,
     stage_package_records,
@@ -170,7 +170,7 @@ class LockfileBuilder:
                 promote_content_hashes,
             )
 
-            refuse_throttle_unresolved_rows(self.ctx)
+            commit_guard.refuse_throttle_unresolved_rows(self.ctx)
             lockfile = _LF.from_installed_packages(
                 self.ctx.installed_packages, self.ctx.dependency_graph
             )
@@ -252,6 +252,7 @@ class LockfileBuilder:
             sync_cache_pin_markers(self.ctx, lockfile)
         except Exception as e:
             self._handle_failure(e)
+            commit_guard.fail_install_on_refusal(e)
 
     # -- private helpers (verbatim from original inline block) ----------
 
@@ -312,16 +313,15 @@ class LockfileBuilder:
     def _attach_deployed_files(self, lockfile: LockFile) -> None:
         """Attach per-dependency deployed-file manifests, unioning targets.
 
-        Reconciliation is **target-scoped**, mirroring the symmetry that
-        on-disk stale cleanup already has (``phases/cleanup.py``). Entries a
-        prior install recorded for OTHER targets are preserved rather than
-        clobbered, so a multi-target deploy keeps every target's files in the
-        committed lockfile and they stay covered by the audit gates (issue
-        #1716). See :mod:`apm_cli.install.manifest_reconcile`.
+        Reconciliation is **target-scoped**, like on-disk stale cleanup: entries
+        recorded for OTHER targets are preserved, so a multi-target deploy keeps
+        every target's files in the committed lockfile, covered by the audit
+        gates (#1716). See :mod:`apm_cli.install.manifest_reconcile`.
         """
         from apm_cli.install.manifest_reconcile import reconcile_deployed_block
         from apm_cli.install.phases.cleanup import deployment_evidence, kept_prior_values
         from apm_cli.install.phases.targets import declared_target_profiles
+        from apm_cli.install.target_governance import hook_script_dir
 
         existing = self.ctx.existing_lockfile
         prior_ledger = None
@@ -426,6 +426,7 @@ class LockfileBuilder:
                 owner=dep_key,
                 include_ledger=True,
                 apply_disk_deletion=not lockfile_only,
+                script_dir=hook_script_dir(lockfile.dependencies[dep_key]),
                 user_scope=is_user_scope(getattr(self.ctx, "scope", None)),
                 completed_reintegration=completed,
                 retained_values=frozenset(kept_prior_values(self.ctx, prior_files)),

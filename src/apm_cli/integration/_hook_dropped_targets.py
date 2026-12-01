@@ -54,6 +54,8 @@ def reconcile_dropped_targets(
     user_scope: bool = False,
 ) -> dict[str, int]:
     """Clean merge-hook JSON entries/sidecars for targets no longer declared."""
+    from .hook_ownership import target_user_scope
+    from .hook_shared_scope import other_scope_owner
     from .targets import KNOWN_TARGETS, scoped_profile_or_none
 
     stats: dict[str, int] = {"files_removed": 0, "errors": 0}
@@ -84,6 +86,8 @@ def reconcile_dropped_targets(
             sidecar_path=sidecar_path,
             defaults=config.top_level_defaults,
             root=project_root,
+            user_scope=target_user_scope(scoped),
+            shared=other_scope_owner(scoped, json_path, user_scope=target_user_scope(scoped)),
         )
         if stats["errors"] > errors_before:
             _rich_warning(

@@ -271,3 +271,262 @@ def test_the_guard_never_writes_a_read_only_home(pytester, tmp_path) -> None:
     finally:
         for path in reversed(paths):
             path.chmod(stat.S_IMODE(path.stat().st_mode) | stat.S_IWUSR)
+
+
+_POSIX_LINKS = pytest.mark.skipif(sys.platform == "win32", reason="needs unprivileged symlinks")
+
+
+def _dotfiles_home(tmp_path: Path) -> Path:
+    """A home whose ~/.claude/skills is a link into a dotfiles checkout outside it."""
+    home = _fake_home(tmp_path)
+    dotfiles = tmp_path / "dotfiles"
+    (dotfiles / "skills" / "mine").mkdir(parents=True)
+    (dotfiles / "skills" / "mine" / "SKILL.md").write_text("mine-v1\n", encoding="ascii")
+    (dotfiles / "agent.md").write_text("agent-v1\n", encoding="ascii")
+    skills = home / ".claude" / "skills"
+    (skills / "mine" / "SKILL.md").unlink()
+    (skills / "mine").rmdir()
+    skills.rmdir()
+    skills.symlink_to(dotfiles / "skills", target_is_directory=True)
+    (home / ".claude" / "agents").mkdir()
+    (home / ".claude" / "agents" / "mine.md").symlink_to(dotfiles / "agent.md")
+    return home
+
+
+@_POSIX_LINKS
+@pytest.mark.parametrize(
+    ("body", "named"),
+    [
+        (
+            """
+            def test_leaks():
+                (HOME / ".claude" / "skills" / "leaked").mkdir()
+            """,
+            "~/.claude/skills/leaked (created)",
+        ),
+        (
+            """
+            def test_leaks():
+                skill = HOME / ".claude" / "skills" / "mine" / "SKILL.md"
+                skill.write_text("mine-v2\\n", encoding="ascii")
+            """,
+            "~/.claude/skills/mine/SKILL.md (changed)",
+        ),
+        (
+            """
+            def test_leaks():
+                agent = HOME / ".claude" / "agents" / "mine.md"
+                agent.write_text("agent-v2-longer\\n", encoding="ascii")
+            """,
+            "~/.claude/agents/mine.md (changed)",
+        ),
+    ],
+    ids=["linked-deploy-dir-created", "linked-deploy-dir-rewritten", "linked-file-rewritten"],
+)
+def test_a_write_through_a_linked_deploy_path_fails_the_session(
+    pytester, tmp_path, body, named
+) -> None:
+    """A dotfiles-managed deploy dir or entry is watched at its resolved real path."""
+    home = _dotfiles_home(tmp_path)
+
+    result = _run_inner(pytester, home, body)
+
+    result.assert_outcomes(passed=1)
+    assert result.ret == 1, _output(result)
+    assert named in result.stdout.str(), _output(result)
+
+
+def test_a_linked_deploy_dir_left_alone_does_not_trip_the_guard(pytester, tmp_path) -> None:
+    if sys.platform == "win32":
+        pytest.skip("needs unprivileged symlinks")
+    home = _dotfiles_home(tmp_path)
+
+    result = _run_inner(pytester, home, "def test_nothing():\n    pass\n")
+
+    result.assert_outcomes(passed=1)
+    assert result.ret == 0, _output(result)
+    assert "changed the real home" not in result.stdout.str()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "outside-home",
+        "inside-the-real-home",
+        pytest.param(
+            "relative-xdg-data-home",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32",
+                reason="JetBrains reads no XDG_DATA_HOME on Windows (LOCALAPPDATA only)",
+            ),
+        ),
+    ],
+)
+def test_an_adapter_config_outside_home_is_watched(pytester, tmp_path, monkeypatch, case) -> None:
+    """$XDG_CONFIG_HOME (%LOCALAPPDATA% on Windows) stays real wherever HOME points.
+
+    A root inside the real home is still outside the scratch HOME discovery uses,
+    so it is watched by its absolute path. A relative ``XDG_DATA_HOME`` breaks
+    only JetBrains' legacy lookup; the current config path stays watched.
+    """
+    home = _fake_home(tmp_path)
+    root = home / "custom-config" if case == "inside-the-real-home" else tmp_path / "outside"
+    monkeypatch.setenv("LOCALAPPDATA" if sys.platform == "win32" else "XDG_CONFIG_HOME", str(root))
+    if case == "relative-xdg-data-home":
+        monkeypatch.setenv("XDG_DATA_HOME", "relative/data")
+    config = root / "github-copilot" / "intellij" / "mcp.json"
+    config.parent.mkdir(parents=True)
+    config.write_text('{"servers": {}}\n', encoding="ascii")
+
+    result = _run_inner(
+        pytester,
+        home,
+        f"""
+        def test_leaks():
+            Path({str(config)!r}).write_text('{{"servers": {{"x": {{}}}}}}', encoding="ascii")
+        """,
+    )
+
+    result.assert_outcomes(passed=1)
+    assert result.ret == 1, _output(result)
+    assert f"{config} (changed)" in result.stdout.str(), _output(result)
+
+
+@pytest.mark.parametrize(
+    ("deploy_dir", "body", "named"),
+    [
+        (
+            ".kiro/steering",
+            """
+            def test_leaks():
+                (HOME / ".kiro" / "steering" / "leaked.md").write_text("x", encoding="ascii")
+            """,
+            "~/.kiro/steering/leaked.md (created)",
+        ),
+        (
+            ".codeium/windsurf/workflows",
+            """
+            def test_leaks():
+                flow = HOME / ".codeium" / "windsurf" / "workflows" / "mine.md"
+                flow.write_text("mine-v2-longer\\n", encoding="ascii")
+            """,
+            "~/.codeium/windsurf/workflows/mine.md (changed)",
+        ),
+    ],
+    ids=["kiro-steering-created", "windsurf-workflow-rewritten"],
+)
+def test_a_target_deploy_dir_from_known_targets_is_watched(
+    pytester, tmp_path, deploy_dir, body, named
+) -> None:
+    """Deploy dirs come from every target's primitive subdirs, not a hand list."""
+    home = _fake_home(tmp_path)
+    (home / deploy_dir).mkdir(parents=True)
+    (home / deploy_dir / "mine.md").write_text("mine-v1\n", encoding="ascii")
+
+    result = _run_inner(pytester, home, body)
+
+    result.assert_outcomes(passed=1)
+    assert result.ret == 1, _output(result)
+    assert named in result.stdout.str(), _output(result)
+
+
+def test_a_bad_registry_url_does_not_drop_adapter_configs(pytester, tmp_path, monkeypatch) -> None:
+    """MCP_REGISTRY_URL=not-a-url must not stop the guard watching ~/.kiro/settings/mcp.json."""
+    home = _fake_home(tmp_path)
+    monkeypatch.setenv("MCP_REGISTRY_URL", "not-a-url")
+
+    result = _run_inner(
+        pytester,
+        home,
+        """
+        def test_leaks():
+            path = HOME / ".kiro" / "settings" / "mcp.json"
+            path.write_text('{"mcpServers": {"x": {}}}', encoding="ascii")
+        """,
+    )
+
+    result.assert_outcomes(passed=1)
+    assert result.ret == 1, _output(result)
+    assert "~/.kiro/settings/mcp.json (changed)" in result.stdout.str(), _output(result)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="JetBrains has no legacy path on Windows")
+def test_the_jetbrains_legacy_config_is_watched(pytester, tmp_path, monkeypatch) -> None:
+    """Migration still rewrites the legacy JetBrains mcp.json, so it is watched too."""
+    home = _fake_home(tmp_path)
+    if sys.platform == "darwin":
+        legacy = home / "Library" / "Application Support"
+        shown = "~/Library/Application Support/github-copilot/intellij/mcp.json"
+    else:
+        legacy = tmp_path / "outside-home-data"
+        monkeypatch.setenv("XDG_DATA_HOME", str(legacy))
+        shown = str(legacy / "github-copilot" / "intellij" / "mcp.json")
+    config = legacy / "github-copilot" / "intellij" / "mcp.json"
+    config.parent.mkdir(parents=True)
+    config.write_text('{"servers": {}}\n', encoding="ascii")
+
+    result = _run_inner(
+        pytester,
+        home,
+        f"""
+        def test_leaks():
+            Path({str(config)!r}).write_text('{{"servers": {{"x": {{}}}}}}', encoding="ascii")
+        """,
+    )
+
+    result.assert_outcomes(passed=1)
+    assert result.ret == 1, _output(result)
+    assert f"{shown} (changed)" in result.stdout.str(), _output(result)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs mkfifo")
+def test_a_fifo_at_a_watched_config_never_blocks_the_guard(tmp_path) -> None:
+    """A FIFO at ~/.claude.json is recorded as unreadable, never opened blocking."""
+    import threading
+
+    home = _fake_home(tmp_path)
+    fifo = home / ".claude.json"
+    fifo.unlink()
+    os.mkfifo(fifo)
+    taken: list = []
+    worker = threading.Thread(
+        target=lambda: taken.append(take_snapshot(home, (".claude",), (".claude.json",))),
+        daemon=True,
+    )
+    worker.start()
+    worker.join(10)
+    if worker.is_alive():  # release a blocked reader so the suite can go on
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(10)
+        pytest.fail("the guard blocked opening a FIFO at ~/.claude.json")
+    assert taken[0][".claude.json"][0] == "unreadable", taken[0][".claude.json"]
+    assert stat.S_ISFIFO(fifo.lstat().st_mode), "the guard must leave the FIFO as it was"
+
+
+@_POSIX_LINKS
+@pytest.mark.parametrize("kind", ["regular-file", "link-to-file"])
+def test_a_write_through_a_file_at_a_deploy_dir_name_fails_the_session(
+    pytester, tmp_path, kind
+) -> None:
+    """~/.claude/rules as a regular file, or a link to one, is recorded and watched."""
+    home = _fake_home(tmp_path)
+    rules = home / ".claude" / "rules"
+    if kind == "regular-file":
+        rules.write_text("rules-v1\n", encoding="ascii")
+    else:
+        target = tmp_path / "dotfiles-rules.md"
+        target.write_text("rules-v1\n", encoding="ascii")
+        rules.symlink_to(target)
+
+    result = _run_inner(
+        pytester,
+        home,
+        """
+        def test_leaks():
+            (HOME / ".claude" / "rules").write_text("rules-v2-longer\\n", encoding="ascii")
+        """,
+    )
+
+    result.assert_outcomes(passed=1)
+    assert result.ret == 1, _output(result)
+    assert "~/.claude/rules (changed)" in result.stdout.str(), _output(result)
