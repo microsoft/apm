@@ -1,0 +1,273 @@
+"""#5706 (B2a) review threads, one behavioural row each (QL 08:3x). Head-only; offline local git origins."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+import yaml
+from test_rt_sm import (
+    APM,
+    CATALOG,
+    HOST,
+    PACKED,
+    SUBDIR,
+    _catalog,
+    _deps,
+    _files,
+    _lock_rows,
+    _seed,
+    _set_entry,
+    _text,
+    _world,
+)
+from tests.integration._marketplace_pack_kit import (
+    MarketplacePackWorld,
+    remote_url,
+    skill_md,
+    write,
+)
+
+REPLACE_SCHEMA = "https://microsoft.github.io/apm/specs/schemas/manifest-source-replacements-v1.schema.json"
+
+
+def _ev(cell, **kw):
+    print("EVIDENCE " + json.dumps({"cell": cell, **kw}, default=str))
+
+
+def _add_rewrite(world, repo_name: str, remote: str):
+    repository = next(r for r, url in world.rewrites if url == remote_url(repo_name))
+    n = int(world.env.get("GIT_CONFIG_COUNT", "0"))
+    world.env[f"GIT_CONFIG_KEY_{n}"] = f"url.{repository.file_url}/.insteadOf"
+    world.env[f"GIT_CONFIG_VALUE_{n}"] = remote
+    world.env["GIT_CONFIG_COUNT"] = str(n + 1)
+
+
+def _inject(world, tmp_path: Path, mode: str):
+    """sitecustomize: LockFile.write raises once apm.yml names the migrated subdirectory (after consent)."""
+    d = tmp_path / "inject"
+    d.mkdir(exist_ok=True)
+    prior = [p for p in world.env.get("PYTHONPATH", "").split(os.pathsep) if p]
+    chain = "".join(
+        f"_p = {str(Path(p) / 'sitecustomize.py')!r}\n"
+        "import os as _o\n"
+        "if _o.path.isfile(_p):\n"
+        "    exec(compile(open(_p).read(), _p, 'exec'), {'__name__': 'sitecustomize_chain'})\n"
+        for p in prior)
+    (d / "sitecustomize.py").write_text(chain + f'''
+import os, pathlib
+import apm_cli.deps.lockfile as _lf
+_orig = _lf.LockFile.write
+def _w(self, *a, **k):
+    try:
+        txt = pathlib.Path("apm.yml").read_text(encoding="utf-8")
+    except OSError:
+        txt = ""
+    if {SUBDIR!r} in txt:
+        if {mode!r} == "systemexit":
+            raise SystemExit(1)
+        raise OSError(28, "No space left on device (injected)")
+    return _orig(self, *a, **k)
+_lf.LockFile.write = _w
+''', encoding="utf-8")
+    world.env["PYTHONPATH"] = os.pathsep.join([str(d), *prior])
+
+
+# ---------------------------------------------------------------- 1. retired root vs replacement-bound descendant
+
+def test_CP1_retired_root_replacement_bound_descendant(tmp_path):
+    world = MarketplacePackWorld.create(tmp_path, APM)
+    dep = world.isolated.package_root / "dep"
+    write(dep / "apm.yml", "name: dep\nversion: 1.0.0\ndescription: d\n")
+    write(dep / ".apm" / "skills" / "dep-skill" / "SKILL.md", skill_md("dep-skill"))
+    world.publish("dep", dep)
+    tree = world.isolated.package_root / "market"
+    write(tree / "apm.yml", f"name: market\nversion: 1.0.0\ndescription: root\ndependencies:\n  apm:\n    - git: {remote_url('dep')}\n")
+    write(tree / ".apm" / "skills" / "root-skill" / "SKILL.md", skill_md("root-skill"))
+    write(tree / SUBDIR / "apm.yml", "name: tool\nversion: 1.0.0\ndescription: d\n")
+    write(tree / SUBDIR / ".apm" / "skills" / "tool-skill" / "SKILL.md", skill_md("tool-skill"))
+    write(tree / CATALOG, _catalog({"source": "github", "repo": PACKED}))
+    repository, _ = world.publish("market", tree)
+    local = world.isolated.package_root / "dep-local"
+    write(local / "apm.yml", "name: dep\nversion: 1.0.0\ndescription: local\n")
+    write(local / ".apm" / "skills" / "dep-local-skill" / "SKILL.md", skill_md("dep-local-skill"))
+    for n in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY"):
+        world.env[n] = "http://127.0.0.1:9"
+    project = world.consumer("p", targets=("copilot",))
+    doc = yaml.safe_load((project / "apm.yml").read_text())
+    doc = {"$schema": REPLACE_SCHEMA, **doc,
+           "replace": [{"for": {"git": remote_url("dep")}, "with": {"path": str(local)}}]}
+    (project / "apm.yml").write_text(yaml.safe_dump(doc, sort_keys=False))
+    world.apm(project, "marketplace", "add", remote_url("market"), "--name", "mk", "--path", CATALOG)
+    seed = world.apm(project, "install", "tool@mk", expect=None)
+    lock0 = yaml.safe_load((project / "apm.lock.yaml").read_text()) if (project / "apm.lock.yaml").exists() else {}
+    rows0 = {d.get("repo_url"): d for d in (lock0 or {}).get("dependencies", [])}
+    has_repl = any(d.get("replacement") for d in rows0.values())
+    _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": SUBDIR})
+    res = world.apm(project, "update", "--yes", expect=None)
+    lock1 = yaml.safe_load((project / "apm.lock.yaml").read_text()) or {}
+    rows = lock1.get("dependencies", [])
+    keys = {(d.get("repo_url"), d.get("virtual_path")) for d in rows}
+    idents = [str(d.get("repo_url")) + (f"/{d['virtual_path']}" if d.get("virtual_path") else "") for d in rows]
+    dangling = [(d.get("repo_url"), d.get("resolved_by")) for d in rows
+                if d.get("resolved_by") and not any(str(d["resolved_by"]).rstrip("/").removesuffix(".git").endswith(i)
+                                                    for i in idents)]
+    _ev("CP1-replacement-descendant", seed_exit=seed.returncode, seed_has_replacement=has_repl, exit=res.returncode,
+        lock_keys=sorted(map(str, keys)),
+        rows=[{k: d.get(k) for k in ("repo_url", "virtual_path", "resolved_by", "depth")} for d in rows],
+        dangling=dangling, migrating="Migrating tool@mk" in _text(res), tail=_text(res).strip().splitlines()[-2:])
+    if seed.returncode != 0 or not has_repl:
+        pytest.skip("LIMITATION: could not seed a replacement-bound descendant: " + _text(seed)[-300:])
+    assert not dangling, f"REAL: child row(s) left pointing at a removed parent: {dangling}"
+
+
+# ---------------------------------------------------------------- 2. scalar ssh entry migrated to https
+
+def test_CP2_scalar_ssh_entry_keeps_transport(tmp_path):
+    world, repository = _world(tmp_path)
+    project, base = _seed(world)
+    ssh = f"ssh://alice@{HOST}/acme/market"
+    for form in (ssh, ssh + ".git"):
+        _add_rewrite(world, "market", form)
+    text = (base / "apm.yml").read_text()
+    new = []
+    for line in text.splitlines(keepends=True):
+        if "git:" in line and "acme/market" in line:
+            new.append(line[: line.index("-")] + f"- {ssh}#main\n")
+        else:
+            new.append(line)
+    (base / "apm.yml").write_text("".join(new))
+    pre = world.apm(project, "install", expect=None)
+    before = (base / "apm.yml").read_bytes()
+    _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": SUBDIR})
+    res = world.apm(project, "update", "--yes", expect=None)
+    after = (base / "apm.yml").read_bytes()
+    nxt = world.apm(project, "install", "--verbose", expect=None)
+    urls = sorted({w for w in _text(nxt).split() if "://" in w and HOST in w})[:6]
+    entry = [ln for ln in after.decode().splitlines() if "acme/market" in ln or "path:" in ln or "ref:" in ln]
+    _ev("CP2-ssh-scalar", pre_exit=pre.returncode, exit=res.returncode, before=before.decode(), entry_after=entry,
+        next_exit=nxt.returncode, next_urls=urls, migrating="Migrating tool@mk" in _text(res),
+        tail=_text(res).strip().splitlines()[-2:])
+    if b"ssh://alice@" not in before:
+        pytest.skip("LIMITATION: the scalar ssh entry did not survive the pre-install")
+    if res.returncode != 0 or after == before:
+        pytest.skip("LIMITATION: no migration written: " + _text(res)[-300:])
+    assert b"ssh://alice@" in after, f"REAL: the migrated entry dropped the ssh transport and user: {entry}"
+
+
+# ---------------------------------------------------------------- 3. path '.' accepted as root?
+
+@pytest.mark.parametrize("key,source", [
+    ("path_dot", {"path": "."}), ("subdir_dot", {"subdir": "."}),
+    ("path_pct2e", {"path": "%2e"}), ("path_inner_dot", {"path": "packages/./tool"}),
+])
+def test_CP3_dot_path(tmp_path, key, source):
+    world, repository = _world(tmp_path)
+    project = world.consumer("p", targets=("copilot",))
+    _set_entry(world, repository, {"source": "github", "repo": PACKED, **source})
+    world.apm(project, "marketplace", "add", remote_url("market"), "--name", "mk", "--path", CATALOG)
+    res = world.apm(project, "install", "tool@mk", expect=None)
+    skills = sorted({p.parent.name for p in project.rglob("SKILL.md") if "apm_modules" not in p.parts})
+    lines = [ln.strip()[:220] for ln in _text(res).splitlines() if ln.lstrip().startswith(("[x]", "[!]", "+-"))
+             and ("tool" in ln or "path" in ln.lower())]
+    _ev(f"CP3-{key}", exit=res.returncode, skills=skills, lock_rows=_lock_rows(project), lines=lines[:3])
+    if key in ("path_pct2e", "path_inner_dot"):
+        assert res.returncode != 0, f"control: {source} was accepted"
+    else:
+        assert res.returncode != 0, f"REAL: {source} accepted as the repository root (skills {skills})"
+
+
+# ---------------------------------------------------------------- 4. crash after consent, before lock commit
+
+@pytest.mark.parametrize("mode", ["systemexit", "oserror", "sigkill"])
+def test_CP4_crash_after_consent_before_lock(tmp_path, mode):
+    world, repository = _world(tmp_path)
+    project, base = _seed(world)
+    before = _files(base)
+    _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": SUBDIR})
+    if mode == "sigkill":
+        p = subprocess.Popen([str(APM), "update", "--yes"], cwd=project, env=world.env,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        sent = False
+        t0 = time.time()
+        while p.poll() is None and time.time() - t0 < 180:
+            if (base / "apm.yml").read_bytes() != before["apm.yml"]:
+                p.send_signal(signal.SIGKILL)
+                sent = True
+                break
+            time.sleep(0.002)
+        out, _ = p.communicate(timeout=60)
+        rc = p.returncode
+    else:
+        _inject(world, tmp_path, mode)
+        res = world.apm(project, "update", "--yes", expect=None)
+        rc, out, sent = res.returncode, _text(res), True
+    after = _files(base)
+    yml_migrated = SUBDIR.encode() in after["apm.yml"]
+    rows = _lock_rows(base)
+    lock_root = any(tuple(r) == ("acme/market", None) for r in rows or [])
+    _ev(f"CP4-{mode}", exit=rc, sent=sent, apm_yml_migrated=yml_migrated, lock_rows=rows,
+        lock_unchanged=after["apm.lock.yaml"] == before["apm.lock.yaml"], tail=out.strip().splitlines()[-2:])
+    if not sent:
+        pytest.skip("LIMITATION: apm.yml never changed")
+    assert rc != 0
+    assert not (yml_migrated and lock_root), "REAL: apm.yml names the subdirectory while the lock names the root"
+
+
+# ---------------------------------------------------------------- 5. symlinked apm.yml + failure after consent
+
+@pytest.mark.parametrize("mode", ["oserror", "systemexit"])
+def test_CP5_symlinked_manifest_restore(tmp_path, mode):
+    world, repository = _world(tmp_path)
+    project, base = _seed(world)
+    real = tmp_path / "real-manifest"
+    real.mkdir()
+    target = real / "apm.yml"
+    target.write_bytes((project / "apm.yml").read_bytes())
+    (project / "apm.yml").unlink()
+    (project / "apm.yml").symlink_to(target)
+    original = target.read_bytes()
+    _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": SUBDIR})
+    _inject(world, tmp_path, mode)
+    res = world.apm(project, "update", "--yes", expect=None)
+    link = project / "apm.yml"
+    _ev(f"CP5-{mode}", exit=res.returncode, still_link=link.is_symlink(),
+        referent_identical=target.read_bytes() == original, referent_migrated=SUBDIR.encode() in target.read_bytes(),
+        project_file_migrated=(not link.is_symlink()) and SUBDIR.encode() in link.read_bytes(),
+        tail=_text(res).strip().splitlines()[-2:])
+    assert res.returncode != 0
+    assert link.is_symlink(), "REAL: the symlinked apm.yml was replaced by a regular file"
+    assert target.read_bytes() == original, "REAL: the referent was left migrated"
+
+
+# ---------------------------------------------------------------- 6. scalar https entry with a port
+
+def test_CP6_scalar_with_port(tmp_path):
+    world, repository = _world(tmp_path)
+    ported = f"https://{HOST}:8443/acme/market"
+    for form in (ported, ported + ".git"):
+        _add_rewrite(world, "market", form)
+    _set_entry(world, repository, {"source": "url", "url": ported + ".git"})
+    project = world.consumer("p", targets=("copilot",))
+    world.apm(project, "marketplace", "add", remote_url("market"), "--name", "mk", "--path", CATALOG)
+    seed = world.apm(project, "install", "tool@mk", expect=None)
+    text = (project / "apm.yml").read_text()
+    new = [(ln[: ln.index("-")] + f"- {ported}\n") if ("git:" in ln and "acme/market" in ln) else ln
+           for ln in text.splitlines(keepends=True)]
+    (project / "apm.yml").write_text("".join(new))
+    before = _files(project)
+    _set_entry(world, repository, {"source": "url", "url": ported + ".git", "subdir": SUBDIR})
+    res = world.apm(project, "update", "--yes", expect=None)
+    after = _files(project)
+    out = _text(res)
+    _ev("CP6-port-scalar", seed_exit=seed.returncode, seed_rows=_lock_rows(project), exit=res.returncode,
+        found0="found 0" in out, migrating="Migrating tool@mk" in out, apm_yml_changed=after["apm.yml"] != before["apm.yml"],
+        deps_after=_deps(project), tail=out.strip().splitlines()[-3:])
+    if seed.returncode != 0:
+        pytest.skip("LIMITATION: could not seed a ported root: " + _text(seed)[-300:])
+    assert "found 0" not in out, "REAL: the ported scalar root aborted the update with 0 matching entries"
