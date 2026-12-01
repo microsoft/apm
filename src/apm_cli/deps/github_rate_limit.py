@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -224,13 +225,20 @@ def non_auth_failure_advice(error: object, host: str, *, subject: str = "") -> s
     Anything else is a connectivity problem.
     """
     if is_rate_limited(error):
+        if credential_was_presented(error):
+            # An authenticated request was throttled: authenticating up front cannot help.
+            return (
+                f"The GitHub API rate limit for {host} is exhausted for the authenticated "
+                f"request{subject}; retry after it resets."
+            )
         unconfirmed = _unconfirmed_listing_refusal(error)
+        status = "HTTP 429" if _is_http_429(error) else "HTTP 403 rate limit"
         cause = (
             f"GitHub refused the anonymous request to {host}{subject} (HTTP 403) without "
             "an auth challenge, so APM sent no credential"
             if unconfirmed
-            else f"GitHub rate-limited the anonymous request to {host}{subject} (HTTP 403 "
-            "rate limit), and APM sends no credential on a rate limit"
+            else f"GitHub rate-limited the anonymous request to {host}{subject} ({status}), "
+            "and APM sends no credential on a rate limit"
         )
         return (
             f"{cause}. Set APM_GITHUB_AUTH_FIRST=1 to authenticate GitHub requests up "
@@ -241,6 +249,33 @@ def non_auth_failure_advice(error: object, host: str, *, subject: str = "") -> s
         "Check your internet connection and proxy settings. "
         "Run with --verbose for details."
     )
+
+
+_CREDENTIAL_PRESENTED = "apm_credential_presented"
+
+
+def mark_credential_presented(error: BaseException) -> None:
+    """Record that the request *error* answered carried a credential (throttle wording)."""
+    with contextlib.suppress(AttributeError, TypeError):
+        setattr(error, _CREDENTIAL_PRESENTED, True)
+
+
+def credential_was_presented(error: object) -> bool:
+    """Whether :func:`mark_credential_presented` marked *error*."""
+    return getattr(error, _CREDENTIAL_PRESENTED, False) is True
+
+
+def _is_http_429(error: object) -> bool:
+    from apm_cli.core.auth_outcome import reports_http_429
+
+    seen: set[int] = set()
+    current = error
+    while isinstance(current, BaseException) and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, GitHubThrottleError):
+            return current.throttle.signal == "http-429"
+        current = current.__cause__ or current.__context__
+    return reports_http_429(error)
 
 
 def is_rate_limited(error: object) -> bool:
