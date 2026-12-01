@@ -829,7 +829,10 @@ def test_user_scope_updates_a_kiro_hook_through_a_linked_root(
         hooks_real.mkdir(parents=True)
         root.mkdir(parents=True)
         os.symlink(hooks_real, root / "hooks", target_is_directory=True)
+    link = root if linked == "harness-dir" else root / "hooks"
+    pointer = os.readlink(link)
     world.apm("install", "-g", cwd=home)
+    assert link.is_symlink() and os.readlink(link) == pointer, "install replaced the link"
     deployed = sorted(hooks_real.glob("*.json"))
     assert deployed and "kiro-v1" in deployed[0].read_text(encoding="utf-8"), deployed
 
@@ -838,6 +841,7 @@ def test_user_scope_updates_a_kiro_hook_through_a_linked_root(
 
     output = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 0, output
+    assert link.is_symlink() and os.readlink(link) == pointer, "reinstall replaced the link"
     assert sorted(hooks_real.glob("*.json")) == deployed
     text = deployed[0].read_text(encoding="utf-8")
     assert "kiro-v2" in text and "kiro-v1" not in text, output

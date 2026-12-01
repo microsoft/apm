@@ -158,19 +158,14 @@ class DeployJournal:
         _modes.append_held(self, self.store / _MANIFEST, json.dumps(line, sort_keys=True) + "\n")
 
     def _relative(self, path: Path) -> tuple[str, str]:
-        """``(base, path)``: *path* as POSIX under APM home or the deploy root.
+        """``(base, path)``: under APM home or the deploy root, else via a journaled link (#5578)."""
+        return _links.journal_relative(path, *self._bases(), self._units)
 
-        Another is kept relative to the -g link it is reached by (#5578), else absolute.
-        """
-        root = self.root if self.root is not None else self.store_parent.parent
-        for base, directory in (("apm_home", self.store_parent.parent), ("root", root)):
-            for candidate, anchor in (
-                (path, directory),
-                (Path(os.path.realpath(path)), Path(os.path.realpath(directory))),
-            ):
-                with contextlib.suppress(ValueError):
-                    return base, candidate.relative_to(anchor).as_posix()
-        return _links.via_or_absolute(self._units, path, self._relative)
+    def _bases(self) -> tuple[Path, Path]:
+        return (
+            self.store_parent.parent,
+            self.root if self.root is not None else self.store_parent.parent,
+        )
 
     def _persist(self, unit: _Unit, expected: str | None = None, size: int | None = None) -> None:
         """Write *unit* to the manifest before the install changes its path."""
@@ -183,7 +178,7 @@ class DeployJournal:
             "path": rel,
             "kind": unit.kind,
             "copy": unit.copy.name if unit.copy is not None else None,
-            "link": _links.unit_link(self._units, unit, base, self._relative),
+            "link": _links.unit_link(self._units, unit, base, *self._bases()),
             # Only directories strictly inside the base; never the base itself.
             "ancestors": [
                 a for b, a in map(self._relative, unit.absent_ancestors) if b == base and a != "."

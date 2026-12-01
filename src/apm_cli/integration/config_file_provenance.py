@@ -858,7 +858,7 @@ def recorded_config_write(
     plus empty containers) after (#5038, #5067). A link or other non-regular
     path is never recorded. Recording failures never fail the write.
     """
-    path = Path(path)
+    path = _write_target(Path(path))
     if _replaying.get():
         # A replay render into private scratch is not a deployment: nothing to record.
         yield
@@ -880,6 +880,24 @@ def recorded_config_write(
             _note(path, before, after, origin, skeleton or {})
     except (OSError, ValueError):
         _log.debug("Could not record the creation of %s", path, exc_info=True)
+
+
+def _write_target(path: Path) -> Path:
+    """The file a write to *path* changes: a followed -g user link's target (#5578).
+
+    Recording it there lets crash recovery vouch for undoing a write through the
+    user's link; any other link stays unrecorded, as before.
+    """
+    from apm_cli.utils.path_security import user_link_policy_active
+
+    if not (user_link_policy_active() and path.is_symlink()):
+        return path
+    from apm_cli.utils.atomic_io import publish_target
+
+    try:
+        return publish_target(path)
+    except (OSError, ValueError):
+        return path
 
 
 def recorded_install_write(

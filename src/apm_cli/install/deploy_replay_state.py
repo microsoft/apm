@@ -93,18 +93,52 @@ class LinkSettled(Exception):
     """A journaled link still reads as recorded: replay has nothing to restore there."""
 
 
-def followed_link_base(
-    units: Iterable[Any], path: Path, relative: Callable[[Path], tuple[str, str]]
-) -> tuple[str, str, str] | None:
-    """``("link", <link path under the root>, <link text>)`` when *path* is a journaled link's target."""
+def _direct_relative(path: Path, apm_home: Path, root: Path) -> tuple[str, str] | None:
+    for base, directory in (("apm_home", apm_home), ("root", root)):
+        for candidate, anchor in (
+            (Path(path), Path(directory)),
+            (Path(os.path.realpath(path)), Path(os.path.realpath(directory))),
+        ):
+            try:
+                return base, candidate.relative_to(anchor).as_posix()
+            except ValueError:
+                continue
+    return None
+
+
+def _reaching_link(units: Iterable[Any], path: Path, apm_home: Path, root: Path):
+    """``(link rel under the root, link unit)`` of a journaled link whose target is *path*."""
     real = os.path.realpath(path)
     for unit in units:
         if unit.kind != "symlink" or os.path.realpath(unit.path) != real:
             continue
-        base, rel = relative(unit.path)
-        if base == "root" and not os.path.isabs(rel):
-            return "link", rel, unit.link
+        direct = _direct_relative(unit.path, apm_home, root)  # never recursive (#5648 CI)
+        if direct is not None and direct[0] == "root":
+            return direct[1], unit
     return None
+
+
+def journal_relative(
+    path: Path, apm_home: Path, root: Path, units: Iterable[Any]
+) -> tuple[str, str]:
+    """``(base, path)``: *path* under APM home or the root, else relative to the link reaching it.
+
+    A path under neither, not the target of a journaled link under the root, is
+    kept absolute, and replay refuses it.
+    """
+    direct = _direct_relative(path, apm_home, root)
+    if direct is not None:
+        return direct
+    via = _reaching_link(units, path, apm_home, root)
+    return ("link", via[0]) if via else ("root", str(path))
+
+
+def unit_link(units: Iterable[Any], unit: Any, base: str, apm_home: Path, root: Path):
+    """The ``link`` field of a unit's line: its own link text, or the link it is reached by."""
+    if base != "link":
+        return unit.link
+    via = _reaching_link(units, unit.path, apm_home, root)
+    return via[1].link if via else None
 
 
 def link_unit_target(line: Mapping[str, Any], root: Path, inside: Callable[[Any, Path], Path]):
@@ -140,20 +174,6 @@ def link_unchanged(path: Path, line: Mapping[str, Any]) -> bool:
     """Whether the journaled link *path* still reads exactly as recorded."""
     recorded = line.get("link")
     return isinstance(recorded, str) and path.is_symlink() and os.readlink(path) == recorded
-
-
-def via_or_absolute(units: Iterable[Any], path: Path, relative) -> tuple[str, str]:
-    """A path under neither journal base: relative to the journaled link it is the target of."""
-    via = followed_link_base(units, path, relative)
-    return via[:2] if via else ("root", str(path))
-
-
-def unit_link(units: Iterable[Any], unit: Any, base: str, relative) -> str | None:
-    """The ``link`` field of a unit's line: its own link text, or the link it is reached by."""
-    if base != "link":
-        return unit.link
-    via = followed_link_base(units, unit.path, relative)
-    return via[2] if via else None
 
 
 def settle_link(path: Path, line: Mapping[str, Any], metadata: bool) -> None:
