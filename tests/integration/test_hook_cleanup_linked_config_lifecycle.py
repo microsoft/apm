@@ -634,11 +634,21 @@ def test_a_schema_invalid_manifest_is_refused_before_any_change(
     assert not config.exists(), config.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(
+    "link",
+    [
+        "readable",
+        pytest.param("unreadable", marks=_POSIX_ONLY),
+        pytest.param("dangling", marks=_POSIX_ONLY),
+    ],
+)
 def test_an_unrelated_linked_config_does_not_block_a_skill_only_prune(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, link: str
 ) -> None:
     """#5653 review: pruning an orphan that deployed no hook never stops on a linked
-    .claude/settings.json APM recorded nothing in; the link and its target stay as is."""
+    .claude/settings.json APM recorded nothing in; the link and its target stay as is.
+    QL: a link prune cannot read (no permission, dangling) may hold APM's entries, so
+    it fails closed: exit 1, the link named once, nothing changed."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "prune", base_env=dict(os.environ))
     environment = isolated.subprocess_env()
     sources = LocalPackageFactory(isolated.package_root)
@@ -666,10 +676,29 @@ def test_an_unrelated_linked_config_does_not_block_a_skill_only_prune(
     data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
     data["dependencies"] = {"apm": []}
     manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    if link == "dangling":
+        outside.unlink()
+    elif link == "unreadable":
+        outside.chmod(0)
+    tree = _tree(consumer.root)
 
-    pruned = runner.run(("prune",), scenario_id="prune", cwd=consumer.root, env=environment)
+    try:
+        pruned = runner.run(("prune",), scenario_id="prune", cwd=consumer.root, env=environment)
+    finally:
+        if link == "unreadable":
+            outside.chmod(0o644)
 
     text = " ".join((pruned.stdout + pruned.stderr).split())
+    if link != "readable":
+        assert pruned.returncode == 1, _describe(pruned)
+        line = f"Refusing to rewrite a linked hook config: .claude/settings.json -> {pointer}"
+        assert text.count(line) == 1, text
+        assert "nothing was changed" in text, text
+        assert config.is_symlink() and os.readlink(config) == pointer
+        assert _tree(consumer.root) == tree, _describe(pruned)
+        if link == "unreadable":
+            assert outside.read_bytes() == kept
+        return
     assert pruned.returncode == 0, _describe(pruned)
     assert "Refusing to rewrite a linked hook config" not in text, text
     assert config.is_symlink() and os.readlink(config) == pointer

@@ -164,7 +164,9 @@ def _holds_apm_hook_entries(project_root: Path, target) -> bool:
 
     The cleanup's own rule (``sidecar_records_nothing``): a config whose
     ``apm-hooks.json`` records nothing, and whose readable bytes carry no inline
-    ``_apm_source`` marker, is never touched, so a link there never blocks.
+    ``_apm_source`` marker, is never touched, so a link there never blocks. A
+    config that cannot be read (no permission, a dangling link) may hold APM's
+    entries, so it counts as held: the refusal stays (fail closed).
     """
     from ..integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
     from ..integration.hook_ownership import sidecar_records_nothing
@@ -180,7 +182,7 @@ def _holds_apm_hook_entries(project_root: Path, target) -> bool:
         with open_regular_file(root / config.config_filename, follow_links=True) as handle:
             return b'"_apm_source"' in handle.read()
     except OSError:
-        return False
+        return True  # unreadable: it may hold APM's entries (fail closed)
 
 
 def _refuse_unreadable_pruned_hooks(project_root: Path, targets, pruned_keys, logger) -> None:
