@@ -44,17 +44,29 @@ def _root_local_markers(lock_path: Path | None) -> set[str]:
     return markers
 
 
-def owner_identities(reads: Sequence[tuple[Any, Sequence[tuple[str, Any]]]]) -> dict[str, Identity]:
-    """Map every marker the read lockfiles' rows answer to to ONE owner identity."""
+def owner_identities(
+    reads: Mapping[Any, tuple[Mapping[str, Any], frozenset[str]]],
+) -> dict[str, Identity]:
+    """Map every marker the read lockfiles' rows answer to to ONE owner identity.
+
+    *reads* maps each lock path to (every row read this command, the keys the
+    latest read holds). A legacy leaf two installed packages share stays an
+    ambiguous candidate set and proves at most one copy; a copy left when both
+    packages leave runs their former script and is named by the uninstall
+    twin notice, with the script kept (R189c).
+    """
     from apm_cli.integration.hook_ownership import dependency_hook_source_marker
 
     identities: dict[str, Identity] = {}
     leaves: dict[str, set[Identity]] = {}
-    for lock_path, rows in reads:
+    for lock_path, read in reads.items():
+        if not isinstance(lock_path, Path):
+            continue  # the memo's generation counter
+        rows, _latest = read
         self_identity = ("self", str(lock_path))
         for marker in _root_local_markers(lock_path):
             identities.setdefault(marker, self_identity)
-        for key, row in rows:
+        for key, row in rows.items():
             if key == _SELF_KEY:
                 continue
             identity = ("dep", key)
@@ -67,8 +79,9 @@ def owner_identities(reads: Sequence[tuple[Any, Sequence[tuple[str, Any]]]]) -> 
                 continue
             leaves.setdefault(leaf, set()).add(identity)
     for leaf, found in leaves.items():  # entries older than collision-resistant markers
-        if leaf not in identities:
-            identities[leaf] = next(iter(found)) if len(found) == 1 else frozenset(found)
+        if leaf in identities:
+            continue
+        identities[leaf] = next(iter(found)) if len(found) == 1 else frozenset(found)
     return identities
 
 
@@ -76,16 +89,17 @@ def live_hook_owners() -> Mapping[str, Identity] | None:
     """Each live marker's owner identity, or ``None`` before any lockfile read.
 
     ``None`` outside a command or before a read: the caller then keeps one
-    record per content. Cost: each read row's markers, once per read.
+    record per content. Cost: O(locks x rows), recomputed only after a new
+    read, with one manifest parse per lock.
     """
     from apm_cli.core.invocation_memo import invocation_memo
 
     read, cache = invocation_memo(LOCK_ROWS_READ), invocation_memo(_LIVE)
     if not read or cache is None:
         return None
-    if cache.get("done") != len(read):
-        cache["live"] = owner_identities(list(read.values()))
-        cache["done"] = len(read)
+    if cache.get("done") != read.get("generation"):
+        cache["live"] = owner_identities(read)
+        cache["done"] = read.get("generation")
     return cache["live"]
 
 
@@ -98,14 +112,14 @@ def proving_owners(owners: Sequence[str], live: Mapping[str, Identity] | None) -
     """
     if live is None:
         return list(owners[:1])
-    from apm_cli.integration.hook_ownership import is_local_bundle_hook_source
+    from apm_cli.integration.hook_ownership import parse_local_bundle_hook_source
 
     taken: set[Identity] = set()
     proving: list[str] = []
     for owner in owners:
         identity = live.get(owner)
-        if identity is None and is_local_bundle_hook_source(owner):
-            identity = ("bundle", owner)
+        if identity is None and (bundle := parse_local_bundle_hook_source(owner)) is not None:
+            identity = ("bundle", bundle[0])  # one bundle, whichever approval key it recorded
         if identity is None:
             continue
         candidates = identity if isinstance(identity, frozenset) else {identity}

@@ -240,6 +240,7 @@ def refuse_refused_hook_cleanup(
         for path in row.deployed_files
         if path not in kept
     }
+    removed_files |= _claimed_hook_configs(lockfile, removed_keys, targets)
     left = (deploy_root, targets, _SurvivingRows(lockfile, removed_keys), removed_files)
     owners = lock_hook_markers(lockfile, removed_keys)
     unproven = edited_entries_left_by_removal(*left, refusing=True, owners=owners)
@@ -425,3 +426,22 @@ def _cleanup_mcp_ownership(
         project_root=deploy_root,
         user_scope=user_scope,
     )
+
+
+def _claimed_hook_configs(lockfile: Any, removed_keys: Any, targets: Any) -> set[str]:
+    """The merged hook configs a removed package still deploys hooks to (R133).
+
+    A missing ``apm-hooks.json`` is lost evidence only for these; after a package
+    dropped its hooks, APM removed the record itself and the entry is the user's.
+    """
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.security.executables import TRUST_DEPLOYED
+
+    rows = [lockfile.get_dependency(key) for key in removed_keys] if lockfile is not None else []
+    if not any(row is not None and row.exec_status == TRUST_DEPLOYED for row in rows):
+        return set()
+    return {
+        f"{target.root_dir}/{config.config_filename}"
+        for target in targets or ()
+        if (config := _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))) is not None
+    }

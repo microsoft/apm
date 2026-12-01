@@ -20,6 +20,9 @@
     "tests/integration/test_hook_shared_entry_owners_lifecycle.py::test_a_record_of_a_package_no_lockfile_records_never_takes_the_user_twin",
     "tests/integration/test_hook_owner_multiplicity_lifecycle.py::test_a_root_local_hook_and_an_identical_dependency_hook_each_retire_with_their_owner",
     "tests/integration/test_hook_owner_multiplicity_lifecycle.py::test_one_package_recorded_under_two_spellings_proves_one_entry",
-    "tests/integration/test_hook_owner_multiplicity_lifecycle.py::test_a_package_that_drops_its_hooks_never_keeps_a_record_for_the_user_twin"
+    "tests/integration/test_hook_owner_multiplicity_lifecycle.py::test_a_package_that_drops_its_hooks_never_keeps_a_record_for_the_user_twin",
+    "tests/integration/test_hook_owner_multiplicity_lifecycle.py::test_a_copy_two_packages_sharing_a_leaf_name_leave_behind_is_named_once",
+    "tests/integration/test_hook_owner_multiplicity_lifecycle.py::test_uninstall_after_a_package_dropped_its_hooks_keeps_the_user_twin_named",
+    "tests/integration/test_hook_owner_multiplicity_lifecycle.py::test_uninstall_refuses_when_the_lock_claims_hooks_and_the_record_is_gone"
   ]
 }
