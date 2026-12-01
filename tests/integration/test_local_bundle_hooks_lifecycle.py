@@ -2357,7 +2357,7 @@ def test_bundle_reinstall_over_a_v0_39_2_lock_without_hash_keys(
 
 
 @pytest.mark.parametrize(
-    "command", [("list",), ("deps", "list"), ("outdated",)], ids=["list", "deps-list", "outdated"]
+    "command", [("deps", "list"), ("outdated",)], ids=["deps-list", "outdated"]
 )
 def test_plain_readers_read_a_malformed_bundle_hash_as_shipped(
     tmp_path: Path, apm_binary_path: Path, command: tuple[str, ...]

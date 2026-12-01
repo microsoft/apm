@@ -598,3 +598,36 @@ def home_relative_claims(
     return [_relative(path) for path in deployed], {
         _relative(path): digest for path, digest in hashes.items()
     }
+
+
+def skipped_bundle_file_message(record: str, project_root: Path, scope: Any) -> str:
+    """The one line for a differing file a bundle install leaves in place (R140).
+
+    A claim whose hash the lock never recorded (an older lock) is unprovable:
+    it is kept and named with a non-destructive remedy first. Any other
+    differing file keeps the shipped wording.
+    """
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.core.scope import InstallScope, get_apm_dir
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+
+    claim = Path(record)
+    if claim.is_absolute() and claim.is_relative_to(project_root):
+        claim = claim.relative_to(project_root)
+    try:
+        lock_dir = get_apm_dir(scope if scope is not None else InstallScope.PROJECT)
+        lockfile = LockFile.read(get_lockfile_path(lock_dir))
+    except (OSError, ValueError):
+        lockfile = None
+    value = claim.as_posix()
+    if lockfile is not None and value in lockfile.local_deployed_files:
+        if value not in lockfile.local_deployed_file_hashes:
+            return kept_note(
+                record,
+                "APM has no record of the bytes it deployed there, so it was not overwritten",
+                "Move it aside and reinstall the bundle to restore it, or rerun with "
+                "--force to overwrite it.",
+            )
+    return (
+        f"Skipped {record}: file exists with different content. Re-run with --force to overwrite."
+    )
