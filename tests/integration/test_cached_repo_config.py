@@ -13,9 +13,11 @@ from __future__ import annotations
 import http.server
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
+import urllib.parse
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import patch
@@ -34,6 +36,13 @@ pytestmark = [
 
 _POSIX_ONLY = pytest.mark.skipif(
     sys.platform == "win32", reason="payload commands use a POSIX shell"
+)
+
+
+_REACH_AUTH = re.compile(
+    r"Cannot verify that commit (?P<sha>[0-9a-f]{40}) of (?P<url>\S+) is reachable from a "
+    r"branch or tag: (?P<host>\S+) requires authentication and no credential was "
+    r"accepted\. Provide a token for (?P<named>\S+) \((?P<sources>[^)]*)\), then re-run\."
 )
 
 
@@ -238,7 +247,11 @@ def test_an_unmodified_cached_bare_is_used_as_is(tmp_path: Path, server_url: str
 def test_an_upgraded_cache_without_a_verdict_fails_closed_offline(
     tmp_path: Path, server_url: str
 ) -> None:
-    """A cache from an older APM holds no verdict: the one verification needs the origin."""
+    """A cache from an older APM holds no verdict: the one verification needs the origin.
+
+    This origin answers 401 and no credential is configured: an auth condition, named
+    as one with its remedy, never as a network one (#5643 F-LF1).
+    """
     origin, first, _second = _origin(tmp_path)
     url = f"{server_url}/o/r.git"
     _cached_bare(tmp_path / "cache", origin, first, url, verified=False)
@@ -247,8 +260,20 @@ def test_an_upgraded_cache_without_a_verdict_fails_closed_offline(
         GitCache(tmp_path / "cache").get_checkout(url, None, locked_sha=first)
 
     message = " ".join(str(excinfo.value).split())
-    assert "needs network access once" in message
-    assert "pin a branch or tag" in message
+    parsed = _REACH_AUTH.search(message)
+    assert parsed is not None, message
+    expected, reported = urllib.parse.urlsplit(url), urllib.parse.urlsplit(parsed["url"])
+    assert (reported.scheme, reported.hostname, reported.port, reported.path) == (
+        expected.scheme,
+        expected.hostname,
+        expected.port,
+        expected.path,
+    )
+    assert parsed["sha"] == first
+    assert parsed["host"] == parsed["named"] == expected.hostname
+    assert parsed["sources"] == "a git credential helper"
+    assert len(_REACH_AUTH.findall(message)) == 1
+    assert "network access" not in message
     assert not (tmp_path / "cache" / "reachability" / "verified-v2").exists()
     assert not list((tmp_path / "cache").rglob("verified-v2/*"))
 

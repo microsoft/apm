@@ -124,7 +124,17 @@ def _watch_key(path: Path, scratch: Path) -> str | None:
     return str(path)
 
 
-def adapter_config_paths() -> tuple[str, ...]:
+# Roots some adapters resolve outside HOME; the session repoints them to the
+# temporary home, so the guard resolves its watch with the values taken first.
+REAL_ROOT_VARIABLES = ("LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME")
+
+
+def real_root_env() -> dict[str, str | None]:
+    """The account's own adapter roots, read before the session repoints them."""
+    return {key: os.environ.get(key) for key in REAL_ROOT_VARIABLES}
+
+
+def adapter_config_paths(root_env: dict[str, str | None] | None = None) -> tuple[str, ...]:
     """User-scope MCP config paths of every client adapter (one owner).
 
     Resolved against a throwaway HOME, so nothing real is touched and the paths
@@ -141,10 +151,17 @@ def adapter_config_paths() -> tuple[str, ...]:
     from apm_cli.factory import ClientFactory
 
     scratch = Path(tempfile.mkdtemp(prefix="apm-guard-home-"))
-    keys = ("HOME", "USERPROFILE", *(k for k in os.environ if k.startswith("MCP_REGISTRY")))
+    roots = dict(root_env or {})
+    keys = (
+        "HOME",
+        "USERPROFILE",
+        *roots,
+        *(k for k in os.environ if k.startswith("MCP_REGISTRY")),
+    )
     saved = {key: os.environ.get(key) for key in keys}
     for key in keys:
         os.environ.pop(key, None)
+    os.environ.update({key: value for key, value in roots.items() if value})
     os.environ["HOME"] = str(scratch)
     if os.name == "nt":
         os.environ["USERPROFILE"] = str(scratch)
@@ -407,8 +424,10 @@ class RealHomeGuard:
         home: Path | None,
         dirs: Iterable[str] | None = None,
         config_paths: Iterable[str] | None = None,
+        root_env: dict[str, str | None] | None = None,
     ) -> None:
         self.home = home
+        self.root_env = root_env
         self.dirs = tuple(dirs) if dirs is not None else None
         self.config_paths = tuple(config_paths) if config_paths is not None else None
         self.before: Snapshot | None = None
@@ -425,7 +444,7 @@ class RealHomeGuard:
 
     def _config_paths(self) -> tuple[str, ...]:
         if self.config_paths is None:
-            self.config_paths = adapter_config_paths()
+            self.config_paths = adapter_config_paths(self.root_env)
         return self.config_paths
 
     def _snapshot(self) -> Snapshot:

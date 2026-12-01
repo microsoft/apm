@@ -1,0 +1,51 @@
+{
+  "issue": 5669,
+  "fixed_in": "Unreleased",
+  "summary": "apm update kept the v0.39.2 root lock row of a legacy marketplace subdir entry, because apm install had declared the resolved root coordinate and update never re-read the catalog; update now migrates that provenance row to the catalog's subdirectory (one key, root retired) and rewrites only that apm.yml entry.",
+  "failure_modes": [
+    "reference"
+  ],
+  "properties": [
+    "idempotency.byte_stable",
+    "source.ref_cache_coherent"
+  ],
+  "regression_tests": [
+    "tests/integration/test_marketplace_source_path_validation_lifecycle.py::test_a_v0392_root_lock_for_a_legacy_subdir_entry_migrates_on_update",
+    "tests/integration/test_marketplace_subdir_migration_lifecycle.py::test_a_catalog_ref_other_than_the_declared_ref_keeps_the_root_once",
+    "tests/integration/test_marketplace_subdir_migration_lifecycle.py::test_a_failed_migrating_update_restores_apm_yml_and_the_lock",
+    "tests/integration/test_marketplace_subdir_migration_lifecycle.py::test_a_leading_slash_subdir_migrates_to_the_repository_relative_path",
+    "tests/integration/test_marketplace_subdir_migration_lifecycle.py::test_an_invalid_catalog_entry_fails_a_named_update_of_another_package_by_name",
+    "tests/integration/test_marketplace_subdir_migration_lifecycle.py::test_a_refused_catalog_subdir_is_one_x_line_and_writes_nothing",
+    "tests/integration/test_marketplace_subdir_migration_lifecycle.py::test_a_subdir_that_fails_to_install_is_named_once_and_writes_nothing",
+    "tests/integration/test_marketplace_subdir_migration_lifecycle.py::test_a_url_source_naming_another_repository_keeps_the_root_with_one_remedy",
+    "tests/integration/test_marketplace_subdir_migration_lifecycle.py::test_a_yaml_hostile_subdir_migrates_to_exactly_that_subdir",
+    "tests/integration/test_marketplace_subdir_migration_lifecycle.py::test_a_named_update_migrates_the_named_package",
+    "tests/integration/test_marketplace_subdir_migration_lifecycle.py::test_a_named_update_of_another_package_names_the_stale_root_once",
+    "tests/integration/test_marketplace_subdir_migration_lifecycle.py::test_an_edited_root_file_is_kept_when_the_update_migrates",
+    "tests/integration/test_marketplace_subdir_migration_lifecycle.py::test_plain_install_names_a_stale_root_once",
+    "tests/integration/test_marketplace_subdir_migration_lifecycle.py::test_update_dry_run_writes_nothing",
+    "tests/unit/marketplace/test_subdir_migration.py::test_a_catalog_entry_refused_by_the_admission_gate_never_migrates",
+    "tests/unit/marketplace/test_subdir_migration.py::test_a_catalog_whose_origin_moved_is_never_read_for_a_migration",
+    "tests/unit/marketplace/test_subdir_migration.py::test_a_final_git_line_without_a_newline_gets_its_own_path_line",
+    "tests/unit/marketplace/test_subdir_migration.py::test_a_kept_root_is_named_once_with_the_switch",
+    "tests/unit/marketplace/test_subdir_migration.py::test_an_invalid_catalog_subdir_is_refused_before_any_write",
+    "tests/unit/marketplace/test_subdir_migration.py::test_a_null_path_is_replaced_in_place",
+    "tests/unit/marketplace/test_subdir_migration.py::test_a_same_url_entry_naming_another_subdir_is_not_a_second_root",
+    "tests/unit/marketplace/test_subdir_migration.py::test_a_failed_update_restores_the_migrated_manifest",
+    "tests/unit/install/test_package_selection.py::test_a_retired_root_another_package_still_needs_is_rescued",
+    "tests/unit/install/test_package_selection.py::test_a_retired_root_is_dropped_with_its_unreached_descendants",
+    "tests/unit/marketplace/test_subdir_migration.py::test_a_crlf_manifest_keeps_its_bytes_through_the_migration_and_its_restore",
+    "tests/unit/marketplace/test_subdir_migration.py::test_a_failure_after_the_lock_commit_keeps_the_migrated_manifest",
+    "tests/unit/marketplace/test_subdir_migration.py::test_a_new_key_already_locked_beside_the_root_does_not_disarm_the_restore",
+    "tests/unit/marketplace/test_subdir_migration.py::test_a_subdir_on_another_port_is_another_server_and_keeps_the_root",
+    "tests/unit/marketplace/test_subdir_migration.py::test_a_linked_manifest_stays_a_link_through_the_migration_and_its_restore",
+    "tests/unit/marketplace/test_subdir_migration.py::test_an_invalid_catalog_subdir_on_another_row_keeps_its_root_with_one_line",
+    "tests/unit/marketplace/test_subdir_migration.py::test_an_unadmitted_catalog_entry_on_an_updated_row_refuses_the_update",
+    "tests/unit/marketplace/test_subdir_migration.py::test_a_hostile_subdir_is_quoted_and_reparses_exactly",
+    "tests/unit/marketplace/test_subdir_migration.py::test_a_git_entry_gains_a_path_line_and_every_other_byte_is_kept",
+    "tests/unit/marketplace/test_subdir_migration.py::test_a_provenance_root_row_whose_catalog_names_a_subdir_of_the_same_repo_migrates",
+    "tests/unit/marketplace/test_subdir_migration.py::test_another_repository_is_kept_and_named_once_with_the_switch",
+    "tests/unit/marketplace/test_subdir_migration.py::test_no_migration_outside_the_v0392_shape",
+    "tests/unit/marketplace/test_subdir_migration.py::test_the_writer_refuses_unless_the_entry_matches_exactly_once"
+  ]
+}

@@ -381,6 +381,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     allow_insecure: bool = False,
     allow_insecure_hosts=(),
     marketplace_provenance: dict = None,
+    retired_dep_keys: frozenset = frozenset(),
     protocol_pref=None,
     allow_protocol_fallback: bool | None = None,
     no_policy: bool = False,
@@ -430,6 +431,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         allow_insecure: Whether direct HTTP dependencies are approved
         allow_insecure_hosts: Extra approved hosts for transitive HTTP dependencies
         marketplace_provenance: Marketplace provenance data for packages
+        retired_dep_keys: Locked roots `apm update` migrated; a partial install retires them
     """
     # Late import: the ``APM_DEPS_AVAILABLE`` guard in commands/install.py
     # already prevents callers from reaching here when deps are missing, but
@@ -456,9 +458,6 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     from .phases.targets import reject_undeployable_manifest_targets
 
     reject_undeployable_manifest_targets(apm_package, logger)  # before any write
-    from apm_cli.integration.hook_shared_scope import refuse_install_on_unreadable_lockfile
-
-    refuse_install_on_unreadable_lockfile(scope, logger, dry_run=dry_run)  # before any write
 
     apm_deps = apm_package.get_apm_dependencies()
     dev_apm_deps = apm_package.get_dev_apm_dependencies()
@@ -591,6 +590,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         allow_insecure=allow_insecure,
         allow_insecure_hosts=allow_insecure_hosts,
         marketplace_provenance=marketplace_provenance,
+        retired_dep_keys=frozenset(retired_dep_keys),
         protocol_pref=protocol_pref,
         allow_protocol_fallback=allow_protocol_fallback,
         all_apm_deps=all_apm_deps,
@@ -727,6 +727,9 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
             from .phases import targets as _targets_phase
 
             _run_phase("targets", _targets_phase, ctx)
+            from apm_cli.integration.hook_shared_scope import refuse_install_on_unreadable_lockfile
+
+            refuse_install_on_unreadable_lockfile(ctx)  # before any deployed-file write
             _run_phase("copilot_activate", copilot_plugins.ActivatePhase, ctx)
 
         # --------------------------------------------------------------

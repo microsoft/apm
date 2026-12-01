@@ -134,6 +134,50 @@ def test_archive_member_reads_cannot_bypass_the_limits_owner(
     ("path", "original", "replacement"),
     [
         pytest.param(
+            "src/apm_cli/deps/download_strategies.py",
+            "        configured = configured_github_host()\n",
+            '        configured = os.getenv("GITHUB_HOST", "").lower()\n',
+            id="github-host-getenv",
+        ),
+        pytest.param(
+            "src/apm_cli/deps/clone_engine.py",
+            "            configured_github_host=configured_github_host(),\n",
+            '            configured_github_host=os.environ["GITHUB_HOST"],\n',
+            id="github-host-environ-index",
+        ),
+        pytest.param(
+            "src/apm_cli/core/auth.py",
+            '            and (host_info.host or "").lower() != strict_credential_host()\n',
+            '            and (host_info.host or "").lower()\n'
+            '            != (strict_credential_host() if "GITHUB_HOST" in os.environ else "")\n',
+            id="github-host-membership",
+        ),
+        pytest.param(
+            "src/apm_cli/commands/self_update.py",
+            '        return configured_github_url(default="")\n',
+            '        return os.environ.get("GITHUB_URL", "").rstrip("/")\n',
+            id="github-url-raw-read",
+        ),
+    ],
+)
+def test_github_host_env_reads_cannot_bypass_the_owner(
+    path: str, original: str, replacement: str
+) -> None:
+    """Every read form of GITHUB_HOST / GITHUB_URL outside its owner is refused (#5585)."""
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "transport-platform-github-host-env-owner"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule for item in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("path", "original", "replacement"),
+    [
+        pytest.param(
             "src/apm_cli/install/drift.py",
             "deployment_modules_dir, deployment_frame = replay_deployment_frame(",
             "deployment_modules_dir, deployment_frame = private_deployment_frame(",
@@ -398,7 +442,7 @@ def test_dependency_unique_key_cannot_drop_the_port(
 def test_lock_commit_backstop_catches_a_lockfile_build_without_the_backstop() -> None:
     """R63: the deletion mutant the single MutationCase no longer targets stays caught."""
     path = "src/apm_cli/install/phases/lockfile.py"
-    original = "            refuse_throttle_unresolved_rows(self.ctx)\n"
+    original = "            refuse_throttle_unresolved_rows(self.ctx)\n"  # the merged spelling (main e94e3d43)
     source = (ROOT / path).read_text(encoding="utf-8")
     assert source.count(original) == 1
     rule = "contracts-tooling-lock-commit-backstop"
@@ -977,7 +1021,7 @@ def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: st
     ("path", "old", "new"),
     [
         pytest.param(
-            "src/apm_cli/integration/cleanup.py",
+            "src/apm_cli/integration/cleanup_support.py",
             "        write_seam.unlink(target)\n",
             "        target.unlink()\n",
             id="raw-path-unlink",
@@ -991,13 +1035,13 @@ def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: st
         pytest.param(
             "src/apm_cli/integration/hook_integrator.py",
             "                with provenance.recorded_config_write(json_path, skeleton=defaults or {}):\n"
-            '                    write_seam.atomic_write_text(json_path, json.dumps(data, indent=2) + "\\n")\n',
+            "                    write_seam.atomic_write_text(json_path, user_config.render_user_json(data))\n",
             "                with provenance.recorded_config_write(json_path, skeleton=defaults or {}):\n"
-            '                    json_path.write_text(json.dumps(data, indent=2) + "\\n")\n',
+            "                    json_path.write_text(user_config.render_user_json(data))\n",
             id="raw-write-text",
         ),
         pytest.param(
-            "src/apm_cli/integration/cleanup.py",
+            "src/apm_cli/integration/cleanup_support.py",
             "        write_seam.unlink(target)\n",
             '        target.open("w").close()\n',
             id="raw-path-open-for-write",
@@ -1059,7 +1103,7 @@ def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: st
             id="transaction-not-listening",
         ),
         pytest.param(
-            "src/apm_cli/integration/cleanup.py",
+            "src/apm_cli/integration/cleanup_support.py",
             "        write_seam.unlink(target)\n",
             "        with write_seam.private_scratch():\n            write_seam.unlink(target)\n",
             id="scratch-outside-the-locked-render",
@@ -1500,7 +1544,7 @@ def test_trust_owner_reads_the_scope_manifest_closed_world(path: str, old: str, 
         (
             "install-deployment-local-bundle-hook-trust",
             "src/apm_cli/install/local_bundle_hook_trust.py",
-            "    kept, unwritten = _retire_per_file(project_root, targets, item)\n",
+            "    kept, unwritten = _retire_per_file(project_root, targets, item, retained | unmoved)\n",
             "    kept, unwritten = set(), set()\n",
         ),
         (
@@ -1551,8 +1595,8 @@ def test_trust_owner_reads_the_scope_manifest_closed_world(path: str, old: str, 
         (
             "install-deployment-bundle-user-scope-root",
             "src/apm_cli/commands/install.py",
-            "                    user_scope=global_,\n",
-            "                    user_scope=False,\n",
+            "                    _bundle_project_root,\n                    user_scope=global_,\n",
+            "                    _bundle_project_root,\n                    user_scope=False,\n",
         ),
         (
             "install-deployment-update-content-integrity",
@@ -2316,6 +2360,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Advisory evidence starts claiming implementation authority.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-hook-target-regular-read",
+        rule_id="contracts-tooling-lockfile-regular-read",
+        path="src/apm_cli/integration/kiro_hook_integrator.py",
+        old="existing = read_per_file_hook(target_path, project_root, user_scope=user_scope)",
+        new="existing = target_path.read_bytes() if target_path.exists() else None",
+        intent="A per-file hook target is read with a blocking open again (#5626).",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-kept-note-owner",
         rule_id="contracts-tooling-kept-note-owner",
         path="src/apm_cli/install/phases/cleanup.py",
@@ -2412,6 +2464,30 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="    if read_only:\n",
         new="    if False and read_only:\n",
         intent="Read-only lockfile resolution stops guarding the mutating migration path.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-regular-read",
+        rule_id="contracts-tooling-lockfile-regular-read",
+        path="src/apm_cli/deps/lockfile_regular.py",
+        old="open_regular_file(path, follow_links=True)",
+        new="open_regular_file(path, follow_links=False)",
+        intent="The lockfile reader starts refusing links, changing lockfile link policy.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-regular-routes",
+        rule_id="contracts-tooling-lockfile-regular-read",
+        path="src/apm_cli/deps/lockfile_generator.py",
+        old="        return read_lockfile_text(path)\n",
+        new='        return path.read_text(encoding="utf-8")\n',
+        intent="The entry gate reads the lockfile with a blocking open again (#5619).",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-regular-write",
+        rule_id="contracts-tooling-lockfile-regular-read",
+        path="src/apm_cli/deps/lockfile.py",
+        old="    refuse_non_regular(path)\n",
+        new="    pass\n",
+        intent="The writer replaces a FIFO at apm.lock.yaml with a regular file.",
     ),
     MutationCase(
         guard_id="contracts-tooling-lockfile-symlink-write-guard",
@@ -2518,6 +2594,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old='        "unrecorded": RESYNC_UNRECORDED,\n',
         new="",
         intent="An emitted drift kind loses its remediation row.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-root-context-regular-read",
+        rule_id="contracts-tooling-lockfile-regular-read",
+        path="src/apm_cli/compilation/user_root_context.py",
+        old="existing = read_compiled_root(output_path)",
+        new='existing = output_path.read_text(encoding="utf-8")',
+        intent="Compile reads a user-root context file with a blocking open again (#5627).",
     ),
     MutationCase(
         guard_id="contracts-tooling-root-context-write-eligibility",
@@ -2670,6 +2754,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old='remote, runtime_label="Kiro", server_name=server_name',
         new='{"transport": remote.get("transport_type")}, runtime_label="Kiro"',
         intent="Kiro re-derives the remote transport from the raw legacy key.",
+    ),
+    MutationCase(
+        guard_id="hooks-integrations-mcp-server-table-shape",
+        rule_id="mutation_writes.mcp_server_table_shape",
+        path="src/apm_cli/adapters/client/copilot.py",
+        old="servers = object_server_table(current, self.mcp_servers_key) or {}",
+        new="servers = current.get(self.mcp_servers_key) or {}",
+        intent="An adapter reads a list MCP server table as entries again (#5653).",
     ),
     MutationCase(
         guard_id="hooks-integrations-mcp-target-selection",
@@ -3644,6 +3736,44 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A registry update download skips the locked-hash check for an unchanged version.",
     ),
     MutationCase(
+        guard_id="install-deployment-user-config-parse-aliases",
+        rule_id="install-deployment-user-config-parse-routing",
+        path="src/apm_cli/adapters/client/kiro.py",
+        old="        from ...integration.user_config_reader import read_user_json_view\n",
+        new=(
+            "        from json import loads as _peek\n\n"
+            "        return _peek(config_path.read_text()) if config_path.exists() else {}\n"
+        ),
+        intent="An aliased json.loads in a new MCP reader bypasses the refusal owner.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-user-config-parse-audit",
+        rule_id="install-deployment-user-config-parse-routing",
+        path="src/apm_cli/security/file_scanner.py",
+        old=(
+            "        document = parse_strict_json(raw, path, "
+            "object_pairs_hook=_reject_duplicate_keys)\n"
+        ),
+        new="        document = json.loads(text, object_pairs_hook=_reject_duplicate_keys)\n",
+        intent="The audit reads a BOM-prefixed user hook config with json.loads and cannot "
+        "interpret it.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-user-config-parse-routing",
+        rule_id="install-deployment-user-config-parse-routing",
+        path="src/apm_cli/adapters/client/intellij.py",
+        old=(
+            "            config = parse_user_json("
+            "_strip_jsonc_trailing_commas(_strip_jsonc_comments(raw)), path)\n"
+        ),
+        new=(
+            "            config = json.loads("
+            "_strip_jsonc_trailing_commas(_strip_jsonc_comments(raw)))\n"
+        ),
+        intent="An MCP adapter parses a user config with json.loads, bypassing the BOM-aware "
+        "refusal owner (#5664).",
+    ),
+    MutationCase(
         guard_id="marketplace-catalog-origin-fetch-pin",
         rule_id="marketplace-integrations-catalog-origin",
         path="src/apm_cli/marketplace/client.py",
@@ -4209,6 +4339,19 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="ADO policy fetch regrows a local 401/403 auth classification.",
     ),
     MutationCase(
+        guard_id="transport-platform-auth-phrase-owner",
+        rule_id="transport-platform-auth-phrase-owner",
+        path="src/apm_cli/deps/github_rate_limit.py",
+        old="        if any(signal in normalized for signal in GITHUB_THROTTLE_BODY_SIGNALS):",
+        new=(
+            "        if any(\n"
+            "            signal in normalized\n"
+            '            for signal in ("api rate limit exceeded", "secondary rate limit")\n'
+            "        ):"
+        ),
+        intent="The deps throttle classifier regrows its own phrase table beside auth_outcome.",
+    ),
+    MutationCase(
         guard_id="transport-platform-authenticated-egress",
         rule_id="transport-platform-authenticated-egress",
         path="src/apm_cli/marketplace/builder.py",
@@ -4565,6 +4708,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The GitHub token chain widens beyond github.com, *.ghe.com and GITHUB_HOST.",
     ),
     MutationCase(
+        guard_id="transport-platform-github-host-env-owner",
+        rule_id="transport-platform-github-host-env-owner",
+        path="src/apm_cli/policy/_github_family.py",
+        old="    gh_host = predicate_github_host()\n",
+        new='    gh_host = os.environ.get("GITHUB_HOST", "").lower()\n',
+        intent="A policy host check reads GITHUB_HOST raw via os.environ.get, bypassing the owner.",
+    ),
+    MutationCase(
         guard_id="transport-platform-github-throttle",
         rule_id="transport-platform-github-throttle",
         path="src/apm_cli/deps/download_strategies.py",
@@ -4599,6 +4750,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="from ...utils.realpath_win import release_held\n",
         new="from ...utils.realpath_win import register_held_root, release_held\n",
         intent="A module other than package activation can register a held directory.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-hidden-forbidden-routing",
+        rule_id="transport-platform-hidden-forbidden-routing",
+        path="src/apm_cli/core/host_providers.py",
+        old="    normalized_host = bare_host(host)\n",
+        new="    normalized_host = host.lower()\n",
+        intent="Host classification keeps a trailing dot, so a throttled 'github.com.' escalates.",
     ),
     MutationCase(
         guard_id="transport-platform-host-credential-resolution",
@@ -4667,6 +4826,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="            return origin_bounded_request(\n                self._session,\n",
         new="            return self._session.request(\n",
         intent="Registry requests bypass the origin-bounded redirect owner.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-private-not-found-owner",
+        rule_id="transport-platform-private-not-found-owner",
+        path="src/apm_cli/core/host_providers.py",
+        old="        allow_credential_helper=False,\n        masks_private_as_not_found=False,\n",
+        new="        allow_credential_helper=False,\n",
+        intent="An Azure DevOps 404 reads as a masked private repository and unlocks a fill.",
     ),
     MutationCase(
         guard_id="transport-platform-proxy-http-token",
@@ -5547,16 +5714,16 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         rule_id="install-deployment-gate-retirement",
         path="src/apm_cli/commands/uninstall/recorded_targets.py",
         old=(
-            "        plan = uninstall_mcp_plan(\n"
-            "            deploy_root, manifest_path, lockfile, removed_keys, user_scope=False\n"
-            "        )\n"
-            "        stale = plan.stale if plan is not None else frozenset()\n"
+            "            plan = uninstall_mcp_plan(\n"
+            "                deploy_root, manifest_path, lockfile, removed_keys, user_scope=user_scope\n"
+            "            )\n"
+            "            stale = plan.stale if plan is not None else frozenset()\n"
         ),
         new=(
-            "        from apm_cli.models.apm_package import APMPackage\n\n"
-            "        stale = MCPIntegrator.get_server_names(\n"
-            "            APMPackage.from_apm_yml(manifest_path).get_mcp_dependencies()\n"
-            "        )\n"
+            "            from apm_cli.models.apm_package import APMPackage\n\n"
+            "            stale = MCPIntegrator.get_server_names(\n"
+            "                APMPackage.from_apm_yml(manifest_path).get_mcp_dependencies()\n"
+            "            )\n"
         ),
         intent="The uninstall preflight derives its own MCP set beside cleanup's plan (#5602).",
     ),
@@ -5985,8 +6152,8 @@ _ORPHAN_RULE = "install-deployment-orphan-selection"
         ),
         pytest.param(
             "src/apm_cli/install/orphans.py",
-            "    deployment_claims: DeploymentClaims | None,\n) -> OrphanRemovalDecision:",
-            "    deployment_claims: DeploymentClaims | None = None,\n) -> OrphanRemovalDecision:",
+            "    retired_roots: Collection[str],\n) -> OrphanRemovalDecision:",
+            "    retired_roots: Collection[str] = (),\n) -> OrphanRemovalDecision:",
             "must take keyword-only inputs with no defaults",
             id="defaulted-owner-input",
         ),
@@ -7567,15 +7734,15 @@ _CRED_REPORT_RULE = "transport-platform-credential-report-owner"
     [
         pytest.param(
             "src/apm_cli/core/auth.py",
-            "            if cred:\n",
-            "            if cred:\n                subprocess.run(['git', 'credential', 'approve'])\n",
+            "        if cred:\n",
+            "        if cred:\n            subprocess.run(['git', 'credential', 'approve'])\n",
             id="raw-argv-outside-runner",
         ),
         pytest.param(
             "src/apm_cli/core/auth.py",
-            "            if cred:\n",
-            "            if cred:\n"
-            "                self._token_manager.report_git_helper_credential(cred, accepted=True)\n",
+            "        if cred:\n",
+            "        if cred:\n"
+            "            self._token_manager.report_git_helper_credential(cred, accepted=True)\n",
             id="runner-called-outside-chain",
         ),
         pytest.param(

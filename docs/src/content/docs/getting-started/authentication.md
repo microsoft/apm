@@ -84,15 +84,28 @@ export GITHUB_APM_PAT_CONTOSO=github_pat_...
 export GITHUB_APM_PAT_CONTOSO_LABS=github_pat_...
 ```
 
+Where APM tries a request anonymously first (`github.com`, and GitLab
+operations that start anonymously), it looks up no token, `gh` account or
+credential helper until that same host challenges the anonymous request: an
+HTTP 401, a 403 that is not a rate limit, git's "Authentication failed" or
+"could not read Username", or a 404 that may hide a private
+repository (not on Azure DevOps). Network, TLS, timeout, proxy and server
+errors never look up a credential, a rate limit (a 403 throttle or 429) never
+looks up or sends one, and an anonymous success reads none.
+
 **GitHub Enterprise Cloud with data residency** (`*.ghe.com`) has no public
 repositories, so APM goes straight to credentials. Write the host in the
 reference: `apm install contoso.ghe.com/platform/review-skills`. APM calls the
 REST API at `https://api.contoso.ghe.com` (and Git at `contoso.ghe.com`), so
 allow both hosts through your proxy or firewall.
 
-**GitHub Enterprise Server**: make shorthand resolve to your server with
-`default_host:` in `apm.yml` (committed) or `GITHUB_HOST` (per machine), and
-write `github.com/owner/repo` for packages on GitHub:
+**GitHub Enterprise Server**: APM goes straight to credentials, resolving
+them once per repository before the first request. The one exception is the
+raw `owner/repo` check used when a package string does not parse, which tries
+anonymously first and sends a credential only on an auth challenge: a 401, or
+a 404 that GHES returns for a private repository. Make shorthand resolve to
+your server with `default_host:` in `apm.yml` (committed) or `GITHUB_HOST`
+(per machine), and write `github.com/owner/repo` for packages on GitHub:
 
 ```diff title="apm.yml"
 +default_host: github.contoso.com
@@ -104,7 +117,10 @@ write `github.com/owner/repo` for packages on GitHub:
 
 The same works from one command, for example for user scope. Keep
 `GITHUB_HOST` set whenever you reinstall: APM writes the server's entries as
-shorthand and keeps the `github.com/` prefix on the others:
+shorthand and keeps the `github.com/` prefix on the others. `GITHUB_HOST`
+takes a host name, optionally with `:port`. Case, a leading `https://` and a
+trailing slash or dot are ignored; a path, query or credentials make APM stop
+with an error before it contacts any host:
 
 ```bash frame="terminal"
 export GITHUB_HOST=github.contoso.com

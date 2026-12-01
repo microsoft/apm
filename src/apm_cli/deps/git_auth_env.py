@@ -44,12 +44,11 @@ class GitAuthEnvBuilder:
         but does not write to the downloader's token-state attributes;
         the caller is responsible for those assignments.
         """
-        from ..utils.git_env import git_subprocess_env
+        from ..utils.git_env import git_subprocess_env, set_non_answering_prompts
 
         env = git_subprocess_env(self._token_manager.setup_environment())
 
-        env["GIT_TERMINAL_PROMPT"] = "0"
-        env["GIT_ASKPASS"] = "echo"
+        set_non_answering_prompts(env)
         env["GIT_CONFIG_NOSYSTEM"] = "1"
 
         # Ensure SSH connections fail fast instead of hanging indefinitely.
@@ -101,13 +100,15 @@ class GitAuthEnvBuilder:
     @staticmethod
     def _apply_credential_suppression_fence(env: dict[str, str]) -> None:
         """Remove inherited Git auth overrides and install an empty helper."""
+        from ..utils.git_env import set_non_answering_prompts
+
         env.pop("GIT_CONFIG_PARAMETERS", None)
         env.pop("GIT_HTTP_EXTRAHEADER", None)
         env.pop("GIT_CONFIG_COUNT", None)
         for key in tuple(env):
             if key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")):
                 env.pop(key, None)
-        env["GIT_ASKPASS"] = "echo"
+        set_non_answering_prompts(env)
         env["GIT_CONFIG_COUNT"] = "1"
         env["GIT_CONFIG_KEY_0"] = "credential.helper"
         env["GIT_CONFIG_VALUE_0"] = ""

@@ -14,6 +14,7 @@
       "owner": "drift.py (marketplace_ref_mismatch, revision_pin_mismatch, locked_marketplace_row, locked_marketplace_replay, local_catalog_refusal; a local catalog row is locked by its content and re-read from disk, #4639); consumes deps/lockfile.py declaration association and marketplace/resolver.py selected-version evidence; deps/apm_resolver.py (_resolve_marketplace_dep) asks locked_marketplace_replay before any catalog I/O",
       "selectors": [
         "src/apm_cli/policy/ci_checks.py",
+        "src/apm_cli/policy/ci_checks_support.py",
         "src/apm_cli/install/phases/lockfile.py"
       ],
       "guards": [
@@ -46,10 +47,11 @@
     {
       "id": "marketplace-source-admission",
       "decision": "Marketplace source admission, transport identity, and repository-relative catalog path",
-      "owner": "marketplace/source_identity.py (parse_marketplace_source, admit_marketplace_catalog_path); marketplace/registration.py (parse_registration_source) owns the registration SOURCE grammar (#ref fragment, ref precedence, direct-URL classification) for marketplace add and the user-manifest marketplaces reconcile",
+      "owner": "marketplace/source_identity.py (parse_marketplace_source, admit_marketplace_catalog_path); marketplace/registration.py (parse_registration_source) owns the registration SOURCE grammar (#ref fragment, ref precedence, direct-URL classification) for marketplace add and the user-manifest marketplaces reconcile; whether a locked marketplace root migrates to the catalog's subdirectory (same host and repository, provenance rows only, apm update only) is marketplace/subdir_migration.py (plan_subdir_migrations, #5669)",
       "selectors": [
         "src/apm_cli/marketplace/source_identity.py",
-        "src/apm_cli/marketplace/registration.py"
+        "src/apm_cli/marketplace/registration.py",
+        "src/apm_cli/marketplace/subdir_migration.py"
       ],
       "guards": ["marketplace-integrations-source-admission"]
     },

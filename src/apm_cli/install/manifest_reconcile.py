@@ -236,8 +236,7 @@ def union_preserving(
         prior_record_values.add(path)
     sweep = intent.generic_governed_values
     if sweep and prior_ledger is not None:
-        # Imperative bundle output is never re-produced by an install, so its
-        # absence from this run is not evidence that a generic row is stale.
+        # An install never re-produces imperative bundle output: absence is no staleness.
         sweep -= DeploymentLedgerCodec.local_bundle_scope(
             sweep, DeploymentLedgerCodec.local_bundle_values(prior_ledger)
         )
@@ -417,10 +416,8 @@ def reconcile_dropped_merge_hook_targets(
     set is a candidate drop; this function only computes WHICH names
     dropped -- exactly as :func:`reconcile_deployed_state` already does for
     file-based state -- and delegates ALL merge-hook JSON/sidecar mutation
-    to ``HookIntegrator.reconcile_dropped_targets``, the sole owner of that
-    state. Names that are not merge-hook targets at all (e.g. ``copilot``,
-    already correctly cleaned via the generic ``deployed_files``
-    reconciliation) are silently skipped by that owner.
+    to ``HookIntegrator.reconcile_dropped_targets``, its sole owner, which
+    skips names that are not merge-hook targets (e.g. ``copilot``).
     """
     if declared_targets is None:
         return {"files_removed": 0, "errors": 0}
@@ -940,12 +937,14 @@ def reconcile_deployed_state(
         evidence=evidence,
         user_scope=user_scope,
     )
-    reconcile_dropped_merge_hook_targets(
+    stats = reconcile_dropped_merge_hook_targets(
         project_root,
         active_targets=active_targets,
         declared_targets=declared_targets,
         user_scope=user_scope,
     )
+    for refusal in stats.get("refusals", []):  # kept, named once (#5596)
+        diagnostics.warn(refusal)
     return changed
 
 
@@ -1007,4 +1006,5 @@ def reconcile_project_deployed_state(
     )
     if changed:
         lockfile.save(lock_path)
+    diagnostics.render_summary()
     return changed

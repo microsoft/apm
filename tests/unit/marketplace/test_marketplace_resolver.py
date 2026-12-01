@@ -1664,7 +1664,7 @@ class TestResolveMarketplacePluginGHECloud:
     def test_dict_github_source_mixed_case_host_qualified_not_double_prefixed(
         self, mock_get, mock_fetch, ghe_marketplace_source
     ):
-        """Case-insensitive idempotent check: manifests may write host in any case."""
+        """Case-insensitive idempotent check: manifests may write host in any case (#5608)."""
         plugin = MarketplacePlugin(
             name="dict-mixed",
             source={
@@ -1677,8 +1677,11 @@ class TestResolveMarketplacePluginGHECloud:
         mock_fetch.return_value = self._manifest_with_plugin(plugin)
 
         result = resolve_marketplace_plugin("dict-mixed", "my-marketplace")
-        # Manifest-supplied case is preserved; no second prefix is added
-        assert result.canonical == "Corp.GHE.com/myorg/my-marketplace/plugins/my-plugin"
+        # #5608: the dependency host is lowercased once, at parse, so every
+        # consumer sees one host; the manifest's spelling is not preserved.
+        assert result.canonical == "corp.ghe.com/myorg/my-marketplace/plugins/my-plugin"
+        # No second host prefix is added to an already host-qualified repo.
+        assert result.canonical.lower().count("corp.ghe.com/") == 1
 
     @patch("apm_cli.marketplace.resolver.fetch_or_cache")
     @patch("apm_cli.marketplace.resolver.get_marketplace_by_name")
@@ -2658,6 +2661,24 @@ class TestOneRemoteSourcePathValidator:
         )
         assert (reference.repo_url, reference.virtual_path) == (expected.repo_url, None)
 
+    @pytest.mark.parametrize(
+        ("subdir", "path", "selected"),
+        [("packages/tool", "", "packages/tool"), (" ", "packages/tool", "packages/tool")],
+        ids=["blank-path", "blank-subdir"],
+    )
+    def test_a_blank_field_names_the_subdirectory_actually_installed(self, subdir, path, selected):
+        """#5676 review: the warning names the effective subdirectory, not the root."""
+        from apm_cli.marketplace import resolver
+
+        source = {"source": "gitlab", "repo": "acme/mono", "subdir": subdir, "path": path}
+        plugin = MarketplacePlugin(name="demo", source=source)
+        warnings: list[str] = []
+        resolver._warn_blank_source_fields(plugin, warnings.append)
+        assert len(warnings) == 1, warnings
+        assert f"ignored and subdirectory '{selected}' is installed." in warnings[0]
+        assert "repository root" not in warnings[0]
+        assert resolve_plugin_source(plugin) == f"acme/mono/{selected}"
+
     def test_a_blank_field_is_named_once(self):
         from apm_cli.marketplace import resolver
 
@@ -2672,9 +2693,13 @@ class TestOneRemoteSourcePathValidator:
             "subdirectory."
         ]
 
-    @pytest.mark.parametrize("path", ["packages/%2e%2e/x", "packages/./tool", "packages/../../x"])
+    @pytest.mark.parametrize(
+        "path", ["packages/%2e%2e/x", "packages/./tool", "packages/../../x", ".", "./", "/./"]
+    )
     @pytest.mark.parametrize("kind", LEGACY.keys())
     def test_legacy_ambiguous_segment_is_refused(self, kind, path):
+        """A dot-only path is refused like any dot segment, as v0.39.2's legacy routes did
+        (#5676 review: it silently selected the repository root)."""
         source = {**self.LEGACY[kind], self._key(self.LEGACY[kind]): path}
         plugin = MarketplacePlugin(name="demo", source=source)
         with pytest.raises(ValueError, match="Plugin 'demo' has an invalid"):
@@ -2716,3 +2741,56 @@ class TestOneRemoteSourcePathValidator:
         plugin = MarketplacePlugin(name="demo", source=source)
         assert resolve_plugin_source(plugin) == "acme/mono"
         assert _extract_in_repo_path_and_ref(plugin) == (None, None)
+
+
+_PORTED = "https://git.example.invalid:8443/acme/market"
+_PLAIN = "https://git.example.invalid/acme/market"
+
+
+@pytest.mark.parametrize(
+    ("entry", "url"),
+    [
+        (f"- {_PORTED}", _PORTED),
+        (f"- git: {_PORTED}", _PORTED),
+        (f"- {_PLAIN}", _PLAIN),
+        (f"- git: {_PLAIN}", _PLAIN),
+    ],
+    ids=["scalar-port", "mapping-port", "scalar-no-port", "mapping-no-port"],
+)
+def test_a_url_catalog_path_migrates_its_root_with_or_without_a_port(entry, url):
+    """#5676 (QL row 6, red at d9081442: a ported scalar matched no entry and the update
+    aborted): a `url` catalog source whose `path:` names a subdirectory of the locked
+    root plans one migration, and the writer migrates the scalar or mapping entry with
+    its port kept (no-port controls alongside)."""
+    from apm_cli.deps.lockfile import LockedDependency
+    from apm_cli.marketplace.subdir_migration import (
+        plan_subdir_migrations,
+        rewrite_manifest_text,
+    )
+    from apm_cli.utils.yaml_io import load_yaml_str
+
+    text = f"dependencies:\n  apm:\n    {entry}\n"
+    declared = DependencyReference.parse(url)
+    row = LockedDependency.from_dependency_ref(
+        dep_ref=declared, resolved_commit="a" * 40, depth=1, resolved_by=None
+    )
+    row.discovered_via, row.marketplace_plugin_name = "mk", "tool"
+    plugin = MarketplacePlugin(
+        name="tool",
+        source={"source": "url", "url": f"{url}.git", "path": "packages/tool"},
+    )
+    catalog = _dependency_reference_from_packed_source(plugin)
+    lock = SimpleNamespace(dependencies={row.get_unique_key(): row})
+    warnings: list[str] = []
+
+    planned = plan_subdir_migrations(
+        lock, [declared], warn=warnings.append, catalog_reference=lambda *_: catalog
+    )
+    rewritten = rewrite_manifest_text(text, planned)
+
+    assert [(m.old_key, m.subdir) for m in planned] == [
+        (declared.get_unique_key(), "packages/tool")
+    ], warnings
+    (migrated,) = load_yaml_str(rewritten)["dependencies"]["apm"]
+    assert migrated == {"git": url, "path": "packages/tool"}
+    assert DependencyReference.parse_from_dict(migrated).port == declared.port

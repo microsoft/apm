@@ -20,8 +20,14 @@
     "tests/integration/test_hook_cleanup_linked_config_lifecycle.py::test_uninstall_of_a_merged_hook_package_completes_and_restores_the_config",
     "tests/integration/test_uninstall_hook_file_refusal_lifecycle.py::test_uninstall_refuses_an_edited_hook_script",
     "tests/integration/test_uninstall_trust_lockfile_lifecycle.py::test_trust_lockfile_refuses_an_edited_hook_before_any_change",
+    "tests/integration/test_uninstall_unproven_hook_refusal_lifecycle.py::test_a_trust_lockfile_refusal_prints_a_retry_that_keeps_the_flag",
+    "tests/integration/test_uninstall_unproven_hook_refusal_lifecycle.py::test_a_users_own_entry_in_a_proven_slot_still_refuses",
+    "tests/integration/test_uninstall_unproven_hook_refusal_lifecycle.py::test_a_users_twin_of_a_former_version_never_refuses_uninstall",
     "tests/integration/test_uninstall_unproven_hook_refusal_lifecycle.py::test_a_users_twin_survives_uninstall",
+    "tests/integration/test_uninstall_unproven_hook_refusal_lifecycle.py::test_uninstall_refuses_a_survivors_linked_hook_config_first",
     "tests/integration/test_uninstall_unproven_hook_refusal_lifecycle.py::test_uninstall_refuses_an_edited_entry",
-    "tests/integration/test_uninstall_unproven_hook_refusal_lifecycle.py::test_uninstall_refuses_an_entry_whose_ownership_record_is_deleted"
+    "tests/integration/test_uninstall_unproven_hook_refusal_lifecycle.py::test_uninstall_refuses_an_entry_whose_ownership_record_is_deleted",
+    "tests/integration/test_user_scope_links_lifecycle.py::test_an_orphan_prune_ignores_a_linked_config_no_record_names",
+    "tests/unit/integration/test_hook_exact_twin.py::test_a_former_version_twin_is_unclaimed_and_a_users_own_entry_is_not"
   ]
 }

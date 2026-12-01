@@ -1,0 +1,276 @@
+"""Helpers of :mod:`apm_cli.policy.discovery`, kept here so that module stays under the length cap.
+
+Re-exported by :mod:`apm_cli.policy.discovery`; behaviour is unchanged.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
+
+import yaml
+
+from ..utils.yaml_io import load_yaml_str
+from .schema import ApmPolicy
+
+
+@dataclass
+class PolicyFetchResult:
+    """Result of a policy fetch attempt.
+
+    The ``outcome`` field takes one of the 11 discovery outcomes in the
+    closed set ``policy.outcome_routing.POLICY_DISCOVERY_OUTCOMES``; the
+    routing owner (``policy/outcome_routing.py``) decides how each is
+    handled, and an outcome outside the set fails closed:
+
+    * ``found``               -- valid policy, enforce per ``enforcement``
+    * ``absent``              -- no policy published (404 / empty repo)
+    * ``cached_stale``        -- served from cache past TTL on refresh failure
+    * ``cache_miss_fetch_fail`` -- no cache, fetch failed
+    * ``malformed``           -- YAML valid but schema invalid
+    * ``disabled``            -- ``--no-policy`` / ``APM_POLICY_DISABLE=1``
+    * ``garbage_response``    -- 200 OK but body is not valid YAML
+    * ``no_git_remote``       -- cannot determine org from git remote
+    * ``empty``               -- valid policy with no actionable rules
+    * ``hash_mismatch``       -- ``policy.hash`` pin in apm.yml does not match
+                                 the fetched policy bytes (always blocks)
+    * ``incomplete_chain``    -- an ancestor or ``extends:`` parent policy
+                                 could not be resolved (always blocks)
+
+    ``absent``, ``no_git_remote``, ``empty``, ``malformed``,
+    ``cache_miss_fetch_fail`` and ``garbage_response`` block only when the
+    project sets ``policy.fetch_failure_default: block``.
+    """
+
+    policy: ApmPolicy | None = None
+    source: str = ""  # "org:contoso/.github", "file:/path", "url:https://..."
+    cache_ref: str | None = field(default=None, repr=False)
+    cached: bool = False  # True if served from cache
+    error: str | None = None  # Error message if fetch failed
+
+    # -- Outcome-matrix fields (W1-cache-redesign) --
+    cache_age_seconds: int | None = None  # Age of cache entry in seconds
+    cache_stale: bool = False  # True if cache was served past TTL
+    fetch_error: str | None = None  # Network/parse error on refresh attempt
+    outcome: str = ""  # See docstring for valid values
+    warnings: list[str] = field(default_factory=list)
+    not_found: bool = field(default=False, repr=False)
+    # Diagnostic for an ``absent`` auto-discovery whose cause may be a
+    # masked private-repo 404 (#3754). Data only: CommandLogger renders it
+    # in verbose output, ``apm policy status`` and fail-closed errors.
+    discovery_hint: str | None = None
+
+    # -- Hash-pin fields (#827 supply-chain hardening) --
+    # raw_bytes_hash is the digest of the leaf policy bytes off the wire,
+    # in canonical "<algo>:<hex>" form. Persisted to the cache so subsequent
+    # cached reads can verify against the project's pin without re-fetching.
+    raw_bytes_hash: str | None = None
+    expected_hash: str | None = None  # The pin that was checked, if any
+
+    # -- GitLab ancestry composition fields (#2753) --
+    # ancestry_parents: discovered ancestor-namespace policies (nearest first)
+    # that the chain owner composes under this leaf; None outside a nested
+    # GitLab discovery walk. chain_sources: ordered (root first), redacted
+    # sources of the composed effective policy. subgroup_scoped: a policy
+    # below the top-level group participates, so the resolved chain is
+    # surfaced at default verbosity.
+    ancestry_parents: list[PolicyFetchResult] | None = field(default=None, repr=False)
+    chain_sources: list[str] = field(default_factory=list)
+    subgroup_scoped: bool = False
+    # Explicit --policy composition (#1925): see policy/explicit_source.py.
+    unavailable_sources: list[PolicyFetchResult] = field(default_factory=list)
+    explicit: bool = False
+
+    @property
+    def found(self) -> bool:
+        return self.policy is not None
+
+
+def _strip_source_prefix(src: str) -> str:
+    """Strip 'org:' / 'url:' / 'file:' prefix from a PolicyFetchResult.source."""
+    return src.removeprefix("org:").removeprefix("url:").removeprefix("file:")
+
+
+def _redact_policy_ref(ref: str) -> str:
+    """Return a credential-free policy reference for persistence and output."""
+    prefix = "url:" if ref.startswith("url:") else ""
+    bare_ref = ref.removeprefix(prefix)
+    if not bare_ref.startswith(("http://", "https://")):
+        return ref
+
+    try:
+        parts = urlsplit(bare_ref)
+        host = parts.hostname or ""
+        port = parts.port
+    except (TypeError, ValueError):
+        return f"{prefix}<redacted-url>"
+
+    if not host:
+        return f"{prefix}<redacted-url>"
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{port}" if port is not None else host
+    safe_url = urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+    return f"{prefix}{safe_url}"
+
+
+def _expand_policy_path(ref: str) -> Path:
+    """Expand ``~`` in a policy ref; an unknown ``~user`` stays literal."""
+    try:
+        return Path(ref).expanduser()
+    except RuntimeError:
+        return Path(ref)
+
+
+def _masked_private_policy_hint(org: str, repo: str) -> str:
+    """Explain a possibly masked 404 on a private policy repo (#3754).
+
+    Worded without credential keywords followed by a value, so the secret
+    redaction filter leaves it readable.
+    """
+    return (
+        f"{org}/{repo} returned 404. GitHub also returns 404 when the credential "
+        "cannot read a private repository; if your org publishes policy there, "
+        f"grant Contents: read on {org}/{repo}."
+    )
+
+
+@dataclass
+class _CacheEntry:
+    """Internal representation of a cached policy read."""
+
+    policy: ApmPolicy
+    source: str
+    age_seconds: int
+    stale: bool  # True if past TTL (but within MAX_STALE_TTL)
+    chain_refs: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    fingerprint: str = ""
+    raw_bytes_hash: str = ""  # "<algo>:<hex>" of leaf bytes off wire (#827)
+
+
+def _github_candidate_refs(
+    org: str, host: str, candidates: tuple[str, ...], other_host: bool
+) -> tuple[str, ...]:
+    """Cache refs of the GitHub org policy candidates (none for other hosts)."""
+    if other_host:
+        return ()
+    prefix = f"{host}/" if host and host != "github.com" else ""
+    return tuple(f"{prefix}{org}/{candidate}" for candidate in candidates)
+
+
+def _cache_key(repo_ref: str) -> str:
+    """Generate a deterministic cache filename from repo ref."""
+    return hashlib.sha256(repo_ref.encode()).hexdigest()[:16]
+
+
+def _policy_fingerprint(serialized: str) -> str:
+    """Compute a fingerprint of a serialized policy."""
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()[:32]
+
+
+def _is_policy_empty(policy: ApmPolicy) -> bool:
+    """Return True only when the policy has no actionable restrictions."""
+    return not any(
+        (
+            policy.fetch_failure != "warn",
+            policy.dependencies.effective_deny,
+            policy.dependencies.allow is not None,
+            policy.dependencies.effective_require,
+            policy.dependencies.require_resolution != "project-wins",
+            policy.dependencies.max_depth != 50,
+            policy.dependencies.require_pinned_constraint,
+            policy.mcp.deny,
+            policy.mcp.allow is not None,
+            policy.mcp.transport.allow is not None,
+            policy.mcp.self_defined != "warn",
+            policy.mcp.trust_transitive is not None,
+            policy.compilation.target.allow is not None,
+            policy.compilation.target.enforce is not None,
+            policy.compilation.strategy.enforce is not None,
+            policy.compilation.source_attribution,
+            policy.manifest.required_fields,
+            policy.manifest.scripts != "allow",
+            policy.manifest.content_types is not None,
+            policy.manifest.require_explicit_includes,
+            policy.unmanaged_files.effective_action != "ignore",
+            policy.unmanaged_files.directories is not None,
+            policy.unmanaged_files.exclude is not None,
+            policy.registry_source.require,
+            not policy.registry_source.allow_non_registry,
+            policy.marketplace.allow is not None,
+            policy.security.audit.on_install is not None,
+            policy.security.audit.external is not None,
+            policy.security.audit.scanners is not None,
+            policy.security.audit.fail_on_drift,
+            policy.security.integrity.require_hashes,
+            policy.bin_deploy.deny_all,
+            policy.bin_deploy.deny,
+            policy.executables.deny_all,
+            policy.executables.deny,
+            policy.executables.require,
+            policy.executables.recommend,
+            policy.executables.enforce,
+        )
+    )
+
+
+def _detect_garbage(
+    content: str | None,
+    identifier: str,
+    source_label: str,
+    cache_entry: _CacheEntry | None,
+) -> PolicyFetchResult | None:
+    """Detect garbage responses (200 OK with non-YAML body).
+
+    Returns a PolicyFetchResult if the content is garbage (stale fallback
+    or garbage_response outcome), or None if the content looks parseable.
+    """
+    if content is None:
+        return None
+
+    try:
+        raw_data = load_yaml_str(content)
+    except yaml.YAMLError:
+        msg = f"Response from {identifier} is not valid YAML"
+        if cache_entry is not None:
+            return PolicyFetchResult(
+                policy=cache_entry.policy,
+                source=cache_entry.source,
+                cached=True,
+                cache_stale=True,
+                cache_age_seconds=cache_entry.age_seconds,
+                fetch_error=msg,
+                outcome="cached_stale",
+                warnings=cache_entry.warnings,
+            )
+        return PolicyFetchResult(
+            error=msg + " (possible captive portal or redirect)",
+            source=source_label,
+            fetch_error=msg,
+            outcome="garbage_response",
+        )
+
+    if raw_data is not None and not isinstance(raw_data, dict):
+        msg = f"Response from {identifier} is not a YAML mapping"
+        if cache_entry is not None:
+            return PolicyFetchResult(
+                policy=cache_entry.policy,
+                source=cache_entry.source,
+                cached=True,
+                cache_stale=True,
+                cache_age_seconds=cache_entry.age_seconds,
+                fetch_error=msg,
+                outcome="cached_stale",
+                warnings=cache_entry.warnings,
+            )
+        return PolicyFetchResult(
+            error=msg,
+            source=source_label,
+            fetch_error=msg,
+            outcome="garbage_response",
+        )
+
+    return None  # Not garbage -- proceed with normal parsing

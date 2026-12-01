@@ -134,24 +134,55 @@ def pin_native_claude_source(root: Path) -> str:
         ) from exc
 
 
-_MANIFEST_FIELDS = frozenset(
-    {
-        "$schema",  # an inert JSON Schema annotation Claude ignores
-        "name",
-        "version",
-        "description",
-        "author",
-        "homepage",
-        "repository",
-        "license",
-        "keywords",
-        "commands",
-        "agents",
-        "skills",
-        "hooks",
-        "mcpServers",
-        "lspServers",
-    }
+INERT, COMPONENT, CAPABILITY = "inert", "component", "capability"
+# Every Claude plugin.json field this route knows, by what it can do (#5701).
+# inert: descriptive data Claude loads no code from. component: a path inside
+# the plugin root, vetted for containment. capability: an effect this route
+# does not model, so the plugin parks. A key outside the registry parks too.
+MANIFEST_FIELD_CLASSES: dict[str, str] = {
+    "$schema": INERT,  # a JSON Schema annotation Claude ignores
+    "name": INERT,
+    "version": INERT,
+    "description": INERT,
+    "author": INERT,
+    "homepage": INERT,
+    "repository": INERT,
+    "license": INERT,
+    "keywords": INERT,
+    "displayName": INERT,
+    "documentationUrl": INERT,
+    "supportUrl": INERT,
+    "privacyPolicyUrl": INERT,
+    "termsOfServiceUrl": INERT,
+    "commands": COMPONENT,
+    "agents": COMPONENT,
+    "skills": COMPONENT,
+    "hooks": COMPONENT,
+    "mcpServers": COMPONENT,
+    "lspServers": COMPONENT,
+    "icon": COMPONENT,
+    "dependencies": CAPABILITY,
+    "outputStyles": CAPABILITY,
+    "settings": CAPABILITY,
+    "monitors": CAPABILITY,
+    "workflows": CAPABILITY,
+    "userConfig": CAPABILITY,
+    "channels": CAPABILITY,
+    # Documented fields this route does not vet yet: fail closed, as before.
+    "metadata": CAPABILITY,
+    "defaultEnabled": CAPABILITY,
+    "engines": CAPABILITY,
+    "network": CAPABILITY,
+    "types": CAPABILITY,
+    "experimental": CAPABILITY,
+}
+# Inert fields Claude reads only as text: any other JSON type parks.
+_STRING_ONLY_FIELDS = (
+    "displayName",
+    "documentationUrl",
+    "supportUrl",
+    "privacyPolicyUrl",
+    "termsOfServiceUrl",
 )
 _COMPONENT_PATH_FIELDS = ("commands", "agents", "skills", "hooks", "mcpServers", "lspServers")
 # Plugin-root entries Claude loads as a capability that this route does not
@@ -182,6 +213,41 @@ def _escaping_component_path(root: Path, manifest: dict[str, Any]) -> str | None
         for entry in value if isinstance(value, list) else [value]:
             if isinstance(entry, str) and not (root / entry).resolve().is_relative_to(resolved):
                 return f"manifest field '{field}' points outside the plugin ({entry})"
+    return None
+
+
+def _rooted(value: str) -> bool:
+    """A leading '/' or '\\', a drive or a UNC share on any OS, never a plugin path."""
+    from pathlib import PurePosixPath, PureWindowsPath
+
+    return bool(PurePosixPath(value).anchor or PureWindowsPath(value).anchor)
+
+
+def _icon_refusal(root: Path, manifest: dict[str, Any]) -> str | None:
+    """Name why ``icon`` is not a regular file inside the plugin root, else ``None``.
+
+    Claude reads the icon file and nothing else, so only a contained regular
+    file is inert: an absolute or escaping path, a link or a directory parks.
+    """
+    import stat
+
+    if "icon" not in manifest:
+        return None
+    icon = manifest["icon"]
+    field = f"manifest field 'icon' ({icon!r})"
+    if not isinstance(icon, str) or not icon or _rooted(icon):
+        return f"{field} must be a relative path to a file in the plugin"
+    path = root / icon
+    try:  # ValueError: an embedded NUL names no file
+        if not path.resolve().is_relative_to(root.resolve()):
+            return f"{field} points outside the plugin"
+        mode = path.lstat().st_mode
+    except (OSError, ValueError):
+        return f"{field} does not name a regular file in the plugin"
+    if stat.S_ISLNK(mode) or has_symlink_component(root, path):
+        return f"{field} is a symlink"
+    if not stat.S_ISREG(mode):
+        return f"{field} does not name a regular file in the plugin"
     return None
 
 
@@ -442,6 +508,9 @@ def _intact_source(
             f"its plugin name {name!r} is missing or unsafe (letters, digits, '-', '_' and inner '.')",
             f"Ask the publisher to fix 'name' in .claude-plugin/plugin.json, {_EXCLUDE_CLAUDE}",
         )
+    icon = _icon_refusal(root, manifest)
+    if icon is not None:  # before the pin, which refuses any link without naming the field
+        return _Ineligible(icon, f"Ask the publisher to fix the manifest, {_EXCLUDE_CLAUDE}", name)
     try:
         fingerprint = fingerprint_native_claude_source(root, portable=portable)
     except ClaudeNativePluginError:
@@ -460,7 +529,11 @@ def _unsupported_capability(root: Path, manifest: dict[str, Any]) -> _Ineligible
             "it declares plugin dependencies, which APM cannot resolve yet",
             f"Install each required plugin as its own dependency, {_EXCLUDE_CLAUDE}",
         )
-    unknown = set(manifest) - _MANIFEST_FIELDS - {"dependencies"}
+    unknown = [
+        key
+        for key in manifest
+        if key != "dependencies" and MANIFEST_FIELD_CLASSES.get(key) not in (INERT, COMPONENT)
+    ]
     unsupported = [entry for entry in _UNSUPPORTED_ROOTS if (root / entry).exists()]
     if unknown or unsupported:
         return _Ineligible(
@@ -468,7 +541,14 @@ def _unsupported_capability(root: Path, manifest: dict[str, Any]) -> _Ineligible
             "for Claude (supported: commands, skills, agents, hooks, bin/, MCP and LSP servers)",
             f"Ask the publisher to drop them, {_EXCLUDE_CLAUDE}",
         )
-    escaping = _escaping_component_path(root, manifest)
+    malformed = next(
+        (f for f in _STRING_ONLY_FIELDS if not isinstance(manifest.get(f, ""), str)), None
+    )
+    escaping = (
+        f"manifest field '{malformed}' must be a string"
+        if malformed is not None
+        else _escaping_component_path(root, manifest) or _icon_refusal(root, manifest)
+    )
     if escaping is not None:
         return _Ineligible(escaping, f"Ask the publisher to fix the manifest, {_EXCLUDE_CLAUDE}")
     reserved = _reserved_server_name(root, manifest)

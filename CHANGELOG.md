@@ -13,42 +13,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An unresolvable dependency commit now fails the install by name instead of writing a lock entry without a commit, on every host (#5566, #5591).
 - Hook configs shared by a home-rooted project and `-g` keep each scope's entries and follow dotfiles links you own (#5598, #5645, #5648).
-- Git credentials stay on the host they were configured for (#5631).
+- Git credentials stay on the host they were configured for, and a GitHub rate limit never sends one (#5631, #5643).
 
 ### Breaking changes and upgrade notes
 
-- **BREAKING:** `apm install` exits non-zero naming a dependency whose commit cannot be resolved (API and `git ls-remote` both fail) instead of locking it without a commit; Artifactory routes are unchanged (#5566, #5591)
+- **BREAKING:** `apm install` exits non-zero naming a dependency whose commit neither the API nor `git ls-remote` resolves, instead of locking it without one; Artifactory is unchanged (#5566, #5591)
 - **BREAKING:** `apm uninstall` exits 1, changing nothing, on a linked hook config or an edited or unrecorded hook; replace the link or restore it, then rerun (#5569, #5602)
 - **BREAKING:** A project rooted at your home directory refuses a linked hook config at install, uninstall and prune (exit 1); use `-g` for dotfiles-managed configs (#5598)
 - **BREAKING:** In a home-rooted project or `-g`, install and uninstall exit 1 when the other scope's lock or hook copy is unreadable; fix it, then rerun (#5645)
 - **BREAKING:** Antigravity installs fail before writing on a hook matcher that is not an Antigravity or mapped Claude tool name; use names like `run_command|view_file` (#5563)
+- **BREAKING:** An unpinned virtual-file install exits 1, naming the dependency, when its commit cannot be resolved or its fetch lands on another commit (#5603)
+- **BREAKING:** `apm install` exits 1 when a merged hook config such as `.claude/settings.json` is not valid JSON, instead of overwriting it; fix or remove it (#5609)
 - **BREAKING:** Under `unmanaged_files: deny`, an install that creates an ungoverned MCP or hook config is refused; add its path to `unmanaged_files.exclude` or use `warn` (#5453)
 - `apm uninstall <package>` also removes its `executables.allow` approval; run `apm approve <package>` again after reinstalling it (#5699)
 - Rewrites of `apm.yml` are atomic: a hard-linked `apm.yml` becomes a separate file, and a killed write may leave a deletable `apm-atomic-*` file (#5699)
 - A local package outside the project in its repository is locked by relative path; MCP servers approved under the absolute key need `apm approve` once (closes #5418, #5485)
 - `apm compile -g` no longer writes `~/.copilot/AGENTS.md`; `--clean` removes an unchanged generated copy unless `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` lists it (#5558)
 - In a home-rooted project, the next `apm install -g` removes its earlier copy of `~/.apm/` hooks; run `apm install` in `~` to restore them (#5648)
-- Marketplace `github` sources honour `subdir`; an existing root lock stays until `apm uninstall` and `apm install --refresh`; prefer `path` (#5638)
+- Marketplace `github` sources honour `subdir`: `apm update` migrates a v0.39.2 root lock and rewrites only that `apm.yml` entry; `apm install` only warns; prefer `path` (#5638, #5676)
+- `apm update` exits 1, naming the entry, when any locked marketplace entry's catalog names an invalid subdirectory (#5676)
+- A `GITHUB_URL` without a scheme is refused; set a full `https://` URL. Lockfiles with mixed-case hosts keep working (#5606)
+- A local-bundle hook config with no recorded hash moves once to `.apm/disabled-hooks/` (`$APM_HOME/disabled-hooks/` with `-g`); a symlinked `.apm` refuses with exit 1 (#5677)
+- An explicit `apm install <bundle>` first retires the hooks of every local bundle whose approval was withdrawn, as `apm install` does (#5686)
 - On GHE.com, allow `https://api.<subdomain>.ghe.com` through your proxy or firewall: API requests now go there instead of `/api/v3` (#5581)
 
 ### Changed
 
 - Outside CI, the first `apm install --frozen` after `apm install` takes the verified fast path instead of re-proving an unchanged project (#5423)
 - Marketplace `github`, `git-subdir`, `gitlab` and `url` source paths refuse traversal, `%2e` and control characters by name; `a//b` collapses to `a/b` (#5615)
+- `apm install` lists a repository's refs at most once per run, never reusing a listing across transports or credentials (#5605)
 - Helper tools such as az and npm name the skipped project path and its fix, with the real file spelling (#5481)
 - Four upgrade failures name their exact fix: a full commit SHA, `mcp.trust_transitive: true`, regenerating a bad lockfile, and policy refusals first under `--frozen` (#5484)
 
 ### Fixed
 
 - A throttled or failing GitHub, GHE.com or GHES API resolves the commit with `git ls-remote` on the same host instead of locking without it (#5566, #5573)
+- Unpinned virtual files resolve the default branch, not `main`, and install the exact commit the lockfile records on every host (#5603)
+- Dependency hosts, `GITHUB_HOST` and `GITHUB_URL` ignore case, a trailing dot and a scheme, so `GitHub.com/owner/repo` is one dependency (#5606)
 - `-g` writes through dotfiles-linked `~/.claude` and `~/.cursor`, keeping the links; a home-rooted project and `-g` each retire only their own entries in a shared config (#5598)
 - An inline hook copy that a home-rooted project and `-g` both rendered is removed once no scope ships it (#5645)
+- In a home-rooted project and `-g`, a moved hook matcher or event, a `targets:` edit or project-naming text no longer strands the other scope's entries (#5674)
 - In a project rooted at your home directory, `apm install -g` no longer deploys the project's `~/.apm/` content a second time (#5648)
 - A failed `apm install` restores the files it deployed, and a refused `apm uninstall` changes nothing, so rerunning completes (#5602)
 - `apm install` removes a package's merged hook entries from shared configs once it stops shipping those hooks (#5569)
 - `apm install` keeps the scripts that kept hook entries still run, including entries in an unreadable or malformed hook config, and `--dry-run` previews the keeps (closes #5570, #5660, #5685)
-- `apm install` refuses a FIFO hook config by name instead of hanging, and names kept hook entries it cannot prove it wrote (#5599)
+- Install, update, uninstall and compile refuse a FIFO lockfile, hook config or context file by name instead of hanging; a broken git cache entry heals (closes #5619, #5626, #5627, #5652, #5599, #5622)
+- `apm install` keeps a leading BOM in hook and MCP configs, and refuses an MCP config it cannot parse, naming the file and position (#5609)
 - A reinstall or update with a missing `apm-hooks.json` adopts its own unchanged hook entry instead of duplicating it (#5647)
+- Uninstalling one of two packages that ship the same merged hook entry removes only its copy; the last uninstall retires the entry (#5712)
+- Retiring or withdrawing a local bundle's hooks keeps an edited hook config or entry, moving it to `.apm/disabled-hooks/` instead of deleting it (#5677, #5695)
 - Reinstalling or uninstalling a hook package keeps a hook entry you wrote that is byte-identical to the package's (#5684)
 - `apm uninstall` no longer refuses on, or names, another package's edited hook entry sharing the removed package's matcher (#5690)
 - `apm uninstall` removes an Antigravity package's `.agents/hooks.json` entries and their scripts, including for older locks (#5580, #5665)
@@ -63,12 +76,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A local diamond whose parents spell the shared directory differently only by case or Unicode records one parent and installs (closes #5457, #5492)
 - On Windows, `apm uninstall` retries a briefly held deployed file and keeps links or changed files instead of deleting them (#5495)
 - An agent's link to a sibling skill points at the deployed copy when another target sharing the skills root selected it (#5535)
+- `apm install -g` keeps receipts of a recreated home whose recorded files and MCP profiles are unchanged; otherwise it names the receipt to remove (#5616, #5634, #5653)
+- Native Claude plugins with displayName, documentation, support, privacy or terms URLs, or a contained icon, install instead of parking (#5715)
 - A warm partial git cache is reused instead of refetched; a foreign promisor remote still discards it with one console line (closes #5687, #5689)
 - `apm uninstall` also removes the package's `executables.allow` approval from `apm.yml` (#5699)
 
 ### Security
 
 - Git credentials are scoped to the configured host; a redirect to a different host stops with a named error (#5631)
+- Git commands APM starts never answer a credential prompt; a GitHub rate limit sends no credential, and anonymous-first requests read none until challenged (#5643, #5679)
 
 ## [0.39.2] - 2026-11-30
 

@@ -33,6 +33,7 @@ import json
 import logging
 import os
 import re
+import stat
 import subprocess
 import time
 from collections.abc import Callable
@@ -473,7 +474,8 @@ class GitCache:
             if inprocess_verified(checkout, sha, use="verify"):
                 # The fresh landing: every byte was hashed to its object id as written.
                 return checkout
-            verify_env = git_subprocess_env(env)
+            # A promisor checkout may fetch blobs on demand: no prompt is answered.
+            verify_env = cached_repo_env(git_subprocess_env(env), checkout)
             cone = bool(sparse_paths)
             if verify_checkout(checkout, sha, paths=sparse_paths, cone=cone, env=verify_env):
                 return checkout
@@ -530,6 +532,12 @@ class GitCache:
         variant = _variant_key(sparse_paths)
 
         checkout_dir = self._checkouts_root / shard_key / sha / variant
+        if os.path.lexists(checkout_dir) and (
+            checkout_dir.is_symlink() or not checkout_dir.is_dir()
+        ):
+            # Before any trust check reads it: a FIFO, file or link is discarded (#5652).
+            with shard_lock(checkout_dir):
+                self._evict_obstruction(checkout_dir)
 
         # Cache hit path (skip if refresh requested)
         if (
@@ -636,6 +644,7 @@ class GitCache:
         final_dir = sha_parent / _variant_key(sparse_paths)
         lock = shard_lock(final_dir)
         with lock:
+            self._evict_obstruction(final_dir)
             if final_dir.exists():
                 return None
             staged = stage_path(final_dir)
@@ -667,7 +676,9 @@ class GitCache:
             raise LookupError("read-only git cache needs a pinned commit")
         checkout_dir = self._checkouts_root / shard_key / sha.lower() / _variant_key(sparse_paths)
         if not (
+            # A linked entry is a miss, never followed into a trust check (#5652).
             checkout_dir.is_dir()
+            and not checkout_dir.is_symlink()
             and self._checkout_trusted(checkout_dir)
             and verify_checkout_sha(checkout_dir, sha.lower())
             and _checkout_has_materialization_pins(checkout_dir)
@@ -1067,6 +1078,7 @@ class GitCache:
         # The lock winner clones; every other process re-probes after
         # the lock and short-circuits.
         with lock:
+            self._evict_obstruction(final_dir)
             # Write-dedup re-probe: another process may have populated
             # this shard while we were waiting. Verify integrity to
             # rule out a poisoned half-write (atomic_land guards
@@ -1582,13 +1594,40 @@ class GitCache:
         return False
 
     def _evict_checkout(self, checkout_dir: Path) -> None:
-        """Safely remove a corrupt checkout shard."""
+        """Safely remove a corrupt checkout shard, never through a link.
+
+        An entry that is not a directory (a FIFO, socket, device or file) is
+        unlinked itself, never opened (#5652); a link root is removed as a
+        link by ``robust_rmtree``, so its target is never touched.
+        """
         from ..utils.file_ops import robust_rmtree
 
         try:
+            info = os.lstat(checkout_dir)
+            if not (stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+                os.unlink(checkout_dir)
+                return
             robust_rmtree(checkout_dir, ignore_errors=True)
         except Exception as exc:
             _log.debug("Failed to evict checkout %s: %s", checkout_dir, exc)
+
+    def _evict_obstruction(self, final_dir: Path) -> None:
+        """Under the shard lock, discard a checkout entry that is not a real directory.
+
+        A FIFO, socket, device, file or link where a checkout belongs would
+        otherwise block every landing, so the cache never heals (#5652).
+        """
+        if os.path.lexists(final_dir) and (final_dir.is_symlink() or not final_dir.is_dir()):
+            from ..utils.console import _rich_warning
+            from ..utils.diagnostics import printable_ascii_text
+
+            # One console [!] line in #5640's wording, never a raw logging line.
+            shown = printable_ascii_text(os.path.abspath(final_dir))
+            _rich_warning(
+                f"Discarding cached git repository {shown} (not a directory); fetching it again.",
+                symbol="warning",
+            )
+            self._evict_checkout(final_dir)
 
     def get_cache_stats(self) -> dict[str, int]:
         """Return cache statistics for ``apm cache info``.

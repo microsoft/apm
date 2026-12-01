@@ -642,3 +642,58 @@ def test_the_audit_reads_each_hook_config_and_record_once(
     assert read[".claude/apm-hooks.json"] == 1, read
     assert read[".github/apm-hooks.json"] == 1, read
     assert max(read.values()) == 1, read
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged directory symlink")
+def test_resolves_to_script_follows_links_and_ignores_lookalikes(tmp_path: Path) -> None:
+    """#5667: a revoked entry moves only when its command certainly resolves to a bundle script."""
+    from apm_cli.install.hook_script_refs import resolves_to_script
+
+    script = tmp_path / ".claude" / "hooks" / "zprod" / "scripts" / "x.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
+    sibling = tmp_path / ".claude" / "hooks" / "zprod2" / "scripts" / "x.sh"
+    sibling.parent.mkdir(parents=True)
+    sibling.write_text("#!/bin/sh\n", encoding="utf-8")
+    (tmp_path / "linked").symlink_to(script.parent, target_is_directory=True)
+    bases = (tmp_path, tmp_path / ".claude")
+
+    def resolves(command: str) -> bool:
+        return resolves_to_script(command, [script], bases)
+
+    assert resolves('"${CLAUDE_PROJECT_DIR}/.claude/hooks/zprod/scripts/x.sh"')
+    assert resolves("bash ./linked/x.sh")
+    assert resolves(f"echo hi && sh {script}")
+    assert not resolves("bash ../x.sh")
+    assert not resolves("bash ~/x.sh")
+    assert not resolves('"${CLAUDE_PROJECT_DIR}/.claude/hooks/zprod2/scripts/x.sh"')
+    assert not resolves("bash ./x.sh")
+    assert not resolves("echo x.sh")
+    assert not resolves(f"echo {script}")  # a data argument is not executed
+    assert resolves(f'sh {script} "$(date)"')  # a literal invocation beside a substitution
+    assert resolves(f"FOO=1 bash -e {script}")
+    # The rule: an executed word, or any word inside a command substitution (QL R182).
+    assert resolves(f"echo $(cat {script})")
+    assert resolves(f"$(printf %s {script})")
+    assert resolves(f"`{script}`")
+    assert resolves(f"bash -c '{script}'")
+    hard = tmp_path / "hard.sh"
+    hard.hardlink_to(script)
+    assert resolves(f"bash {hard}")  # the same file
+    copy = tmp_path / "copy.sh"
+    copy.write_bytes(script.read_bytes())
+    assert not resolves(f"bash {copy}")  # identical bytes, another file: the user's
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a case-sensitive filesystem")
+def test_resolves_to_script_tells_case_distinct_files_apart(tmp_path: Path) -> None:
+    """#5667: a case-distinct file at the same spelling is another file, never moved."""
+    from apm_cli.install.hook_script_refs import resolves_to_script
+
+    script = tmp_path / ".claude" / "hooks" / "zprod" / "scripts" / "x.sh"
+    other = tmp_path / ".claude" / "hooks" / "Zprod" / "scripts" / "x.sh"
+    for path in (script, other):
+        path.parent.mkdir(parents=True)
+        path.write_text("#!/bin/sh\n", encoding="utf-8")
+    assert resolves_to_script(f"bash {script}", [script], (tmp_path,))
+    assert not resolves_to_script(f"bash {other}", [script], (tmp_path,))

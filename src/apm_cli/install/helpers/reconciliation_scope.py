@@ -60,6 +60,14 @@ def _record_inactive_resolver_skip(
         for diagnostic in diagnostics.by_category().get(CATEGORY_INFO, ())
     ):
         return
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    # Once per command (I9): a post-command reconcile uses its own collector.
+    named = invocation_memo("reconciliation-inactive-resolver-skips")
+    if named is not None:
+        if profile.name in named:
+            return
+        named[profile.name] = True
     flag = profile.requires_flag or profile.name
     diagnostics.info(
         message,

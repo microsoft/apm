@@ -427,9 +427,12 @@ class RefResolver:
 
             clear_git_auth_env(env)
             env.pop("GIT_ASKPASS", None)
-        env["GIT_TERMINAL_PROMPT"] = "0"
+        from ..utils.git_env import set_non_answering_prompts
+
         if not use_ssh:
-            env["GIT_ASKPASS"] = "echo"
+            set_non_answering_prompts(env)
+        else:
+            env["GIT_TERMINAL_PROMPT"] = "0"
         return url, env
 
     def list_remote_refs(
@@ -711,6 +714,7 @@ class RefResolver:
             git_network_env,
             git_no_templates_args,
             git_subprocess_env,
+            offline_git_env,
         )
         from ..utils.path_security import safe_rmtree
 
@@ -768,7 +772,7 @@ class RefResolver:
                     sha + "^{commit}",
                 ],
                 capture_output=True,
-                env=git_subprocess_env(env),
+                env=offline_git_env(env),  # reads the probe bare only, never a lazy fetch
                 stdin=subprocess.DEVNULL,
                 timeout=timeout,
             )

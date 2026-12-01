@@ -28,6 +28,12 @@ from apm_cli.utils.paths import portable_relpaths
 _KEPT = "_apm_kept"
 
 
+def owned_by(entry: object, markers) -> bool:
+    """Whether *entry* carries one of *markers*; a non-text marker is never APM's (QL)."""
+    source = entry.get("_apm_source") if isinstance(entry, dict) else None
+    return isinstance(source, str) and source in markers
+
+
 @dataclass(frozen=True)
 class MergeKeeps:
     """The edited entries one merge keeps (*kept*) and the records that stay (*retained*)."""
@@ -67,12 +73,7 @@ class MergeKeeps:
         entries = self.hooks.get(event) if isinstance(self.hooks, dict) else None
         if not isinstance(entries, list):
             return False
-        return any(
-            isinstance(e, dict)
-            and e.get("_apm_source") in self.markers
-            and _same_slot(e, entry, event)
-            for e in entries
-        )
+        return any(owned_by(e, self.markers) and _same_slot(e, entry, event) for e in entries)
 
     def warn(self, diagnostics, integrator, package_info, project_root: Path, target, json_path):
         """Name each kept edited entry once on the merge path (R137); exit stays 0."""
@@ -173,14 +174,14 @@ def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:
         for records in sidecar.values()
         if isinstance(records, list)
         for record in records
-        if isinstance(record, dict) and record.get("_apm_source") in markers and _KEPT not in record
+        if owned_by(record, markers) and _KEPT not in record
     }
     kept = [
         (event, entry)
         for event, entry in candidates
         if _content_key(entry) not in proving
         and any(
-            record["_apm_source"] in markers and _same_slot(record, entry, event)
+            owned_by(record, markers) and _same_slot(record, entry, event)
             for record in retained.get(event, ())
         )
     ]
@@ -327,11 +328,9 @@ def kept_script_claims(project_root: Path, target, name, markers, managed, *, pr
         # left, still marked as this package's) keeps the script.
         mine = {
             event: [
-                {k: v for k, v in e.items() if k != "_apm_source"}
-                if isinstance(e, dict) and e.get("_apm_source") in markers
-                else e
+                {k: v for k, v in e.items() if k != "_apm_source"} if owned_by(e, markers) else e
                 for e in entries
-                if not (preview and isinstance(e, dict) and e.get("_apm_source") in markers)
+                if not (preview and owned_by(e, markers))
             ]
             for event, entries in view.items()
             if isinstance(entries, list)
@@ -414,12 +413,13 @@ def name_merge_kept_entries(
             if path.startswith(scripts)
         }
     )
+    adopted: list = []
     if claimed:
         claimed |= _rendered_claims(claimed, target, user_scope)
         pattern = _claimed_script_pattern(
             claimed, _root_forms(target, project_root, user_scope), bare=not user_scope
         )
-        _adopt_identical_twins(hooks, marker, pattern)
+        adopted = _adopt_identical_twins(hooks, marker, pattern)
     if diagnostics is None or not _holds_unmarked(hooks):
         return  # a full adoption keeps nothing: silent
     _name_unrecorded_twins(hooks, marker, markers, json_path, target, config, diagnostics)
@@ -432,6 +432,7 @@ def name_merge_kept_entries(
         markers=set(markers),
         managed_files=managed_files,
         user_scope=user_scope,
+        adopted=adopted,  # an adopted twin is APM's entry, not a kept one (R135, R151)
     )
     if lines and _writes_record(hooks):
         # R151: the line describes the state when the command ends. This merge rewrites
@@ -540,7 +541,7 @@ def _name_unrecorded_twins(hooks, marker, markers, json_path, target, config, di
         for records in sidecar.values()
         if isinstance(records, list)
         for record in records
-        if isinstance(record, dict) and record.get("_apm_source") in markers
+        if owned_by(record, markers)
     }
     twins = []
     for event, entries in hooks.items():
@@ -595,12 +596,13 @@ def _has_twin(hooks: dict, marker: str) -> bool:
     return False
 
 
-def _adopt_identical_twins(hooks: dict, marker: str, pattern: re.Pattern[str]) -> int:
+def _adopt_identical_twins(hooks: dict, marker: str, pattern: re.Pattern[str]) -> list:
+    """Drop each unmarked exact twin of *marker*'s fresh entries; return the adopted pairs."""
 
     def runs_claimed(event: str, entry: dict) -> bool:
         return any(pattern.search(command) for command in _ho._entry_commands(event, entry))
 
-    adopted = 0
+    adopted = []
     for event, entries in hooks.items():
         if not isinstance(entries, list):
             continue
@@ -620,7 +622,7 @@ def _adopt_identical_twins(hooks: dict, marker: str, pattern: re.Pattern[str]) -
                 # Adopt by keeping the fresh entry where every merge puts it, so the
                 # first run already has the order a rerun reproduces (I2).
                 del entries[next(i for i, e in enumerate(entries) if e is twin)]
-                adopted += 1
+                adopted.append((event, twin))
     return adopted
 
 
@@ -700,7 +702,8 @@ def name_former_twins(project_root: Path, targets, removed_scripts, warn) -> set
 
 def _runs_any(event: str, entry: dict, scripts) -> bool:
     """Whether a command of *entry* names one of *scripts*, from its root or below it."""
-    commands = _ho._entry_commands(event, entry)
+    # A Windows command spells the script with backslashes (#5708 review).
+    commands = [command.replace("\\", "/") for command in _ho._entry_commands(event, entry)]
     spellings = set()
     for script in scripts:
         path = str(script).replace("\\", "/")

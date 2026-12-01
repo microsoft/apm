@@ -299,7 +299,9 @@ def test_trust_lockfile_refuses_an_edited_hook_before_any_change(
     text = " ".join(_text(refused).split())
     assert refused.returncode == 1, text
     assert text.count(f"Cannot remove hook file {hooks[0]}: it changed since APM deployed it") == 1
-    assert f"then run 'apm uninstall {slug}'" in text, text
+    # The printed retry keeps the consent the evidence checks need (#5677 review).
+    printed = f"apm uninstall {slug} --trust-lockfile"
+    assert f"then run '{printed}'" in text, text
     after = _tree(
         scope.apm_root / "apm.yml", scope.apm_root / "apm.lock.yaml", edited, scope.skills
     )
@@ -307,7 +309,7 @@ def test_trust_lockfile_refuses_an_edited_hook_before_any_change(
 
     edited.unlink()  # the printed remedy: restore or delete the named file
     retried = world.run(
-        ("uninstall", slug, "--trust-lockfile"),
+        tuple(shlex.split(printed)[1:]),  # run unchanged
         cwd=scope.cwd,
         env=env,
         expect=None,

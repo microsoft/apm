@@ -35,6 +35,7 @@ from apm_cli.core.scope import InstallScope, manifest_file
 from apm_cli.hook_contract import HOOK_COMMAND_KEYS as _HOOK_COMMAND_KEYS
 from apm_cli.hook_contract import summarize_hook_command, walk_hook_commands
 from apm_cli.integration import config_file_provenance as provenance
+from apm_cli.integration import user_config_reader as user_config
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator, IntegrationResult
 from apm_cli.integration.copilot_hook_paths import copilot_hook_target
@@ -55,6 +56,7 @@ from apm_cli.integration.hook_command_paths import (
     wrapping_quote,
 )
 from apm_cli.integration.hook_command_warnings import warn_unresolved_plugin_root
+from apm_cli.integration.hook_config_io import read_per_file_hook
 from apm_cli.integration.hook_cursor_preflight import preflight_cursor_hooks
 from apm_cli.integration.hook_file_routing import hook_package_label
 from apm_cli.integration.hook_merge_keeps import merge_edited_keeps, name_merge_kept_entries
@@ -1078,6 +1080,8 @@ class HookIntegrator(BaseIntegrator):
 
             target_path = copilot_hook_target(hooks_dir, package_name, hook_file)
             rel_path = portable_relpath(target_path, project_root)
+            # A FIFO or other special file is refused by name, never read (#5561).
+            read_per_file_hook(target_path, project_root, user_scope=user_scope)
 
             if self.check_collision(
                 target_path, rel_path, managed_files, force, diagnostics=diagnostics
@@ -1282,7 +1286,6 @@ class HookIntegrator(BaseIntegrator):
         # Clear once so later files do not erase earlier contributions.
         cleared_events: set = set()
 
-        # Read existing JSON config
         json_path = target_dir / config.config_filename
         # The other scope sharing this config keeps its own renderings (#5595).
         shared = other_scope_owner(target, json_path, user_scope=user_scope) if target else None
@@ -1396,7 +1399,7 @@ class HookIntegrator(BaseIntegrator):
                     kept_entries = [
                         e
                         for e in prior_entries
-                        if keeps(e)
+                        if keeps(e, event_name)
                         or not self._should_remove_prior_merged_entry(
                             e,
                             source_marker=source_marker,
@@ -1435,7 +1438,7 @@ class HookIntegrator(BaseIntegrator):
                             json_config[container][alias] = [
                                 e
                                 for e in json_config[container][alias]
-                                if keeps(e)
+                                if keeps(e, alias)
                                 or not self._should_remove_prior_merged_entry(
                                     e,
                                     source_marker=source_marker,
@@ -1541,7 +1544,7 @@ class HookIntegrator(BaseIntegrator):
             )
 
         # Cursor's strict config must not be observable half-written by its watcher.
-        rendered = json.dumps(json_config, indent=2) + "\n"
+        rendered = user_config.render_user_json(json_config)
         with provenance.recorded_install_write(json_path, project_root, user_scope):
             changed = self.write_text_if_changed(
                 config_file, rendered, write_seam.atomic_write_text
@@ -1984,7 +1987,7 @@ class HookIntegrator(BaseIntegrator):
         json_path, root = cleanup_config_target(json_path, root, user_scope=user_scope)
         try:
             data, sidecar_data = read_cleanup_hook_configs(
-                json_path, sidecar_path, root, user_scope=user_scope
+                json_path, sidecar_path, root, user_scope=user_scope, container=container
             )
 
             if container not in data:
@@ -2010,14 +2013,13 @@ class HookIntegrator(BaseIntegrator):
                 stats["files_removed"] += 1
             elif modified:
                 with provenance.recorded_config_write(json_path, skeleton=defaults or {}):
-                    write_seam.atomic_write_text(json_path, json.dumps(data, indent=2) + "\n")
+                    write_seam.atomic_write_text(json_path, user_config.render_user_json(data))
                 stats["files_removed"] += 1
             if kept:
                 write_hook_sidecar(sidecar_path, kept)
             elif had_sidecar:
                 remove_hook_sidecar(sidecar_path)
-        except (ValueError, OSError, TypeError):
+        except (ValueError, OSError, TypeError) as exc:
             if sidecar_path is not None and sidecar_records_nothing(sidecar_path):
                 return  # nothing APM-owned to clean: an unrelated config never blocks
-            stats["errors"] += 1
-            stats.setdefault("failed_paths", []).append(json_path.as_posix())
+            user_config.note_cleanup_failure(stats, exc, json_path)

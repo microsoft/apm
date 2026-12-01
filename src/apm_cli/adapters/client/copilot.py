@@ -5,7 +5,6 @@ At project scope it targets .github/mcp.json (read by Copilot CLI); at user scop
 it targets the global ~/.copilot/mcp-config.json file.
 """
 
-import json
 import os
 from pathlib import Path
 from typing import ClassVar
@@ -154,14 +153,11 @@ class CopilotClientAdapter(MCPClientAdapter):
         """
         config_path = self.get_config_path()
 
-        if not os.path.exists(config_path):
-            return {}
+        from ...integration.user_config_reader import read_user_json_view
 
-        try:
-            with open(config_path) as f:
-                return json.load(f)
-        except (OSError, json.JSONDecodeError):
-            return {}
+        return read_user_json_view(
+            Path(config_path), None if self.user_scope else self.project_root
+        )
 
     def configure_mcp_server(
         self,
@@ -275,7 +271,9 @@ class CopilotClientAdapter(MCPClientAdapter):
             current = self.get_current_config()
         except Exception:
             return set(), False
-        servers = current.get(self.mcp_servers_key) or {}
+        from ...core.conflict_detector import object_server_table
+
+        servers = object_server_table(current, self.mcp_servers_key) or {}
         # Match the same key resolution rule used below.
         if server_name:
             key = server_name

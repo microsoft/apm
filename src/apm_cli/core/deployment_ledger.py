@@ -28,7 +28,8 @@ from apm_cli.core.deployment_state import (
     validate_deployment_rows,
 )
 from apm_cli.core.legacy_lock_evidence import RowProjection, legacy_bytes_owned, legacy_lock_hashes
-from apm_cli.core.receipt_history import ReceiptHistory
+from apm_cli.core.receipt_history import ReceiptHistory, canonical_bindings, owner_key
+from apm_cli.core.receipt_root import rebinds, receipt_remedy, unbound_receipt_error
 from apm_cli.core.remediation import DEPLOYMENT_OWNERS_INVALID
 from apm_cli.utils.path_security import (
     PathTraversalError,
@@ -314,14 +315,14 @@ class DeploymentMaterializationSession:
                 return
             data = json.loads(self.state_path.read_text(encoding="utf-8"))
             if not self.binds(data):
-                raise ValueError("installation binding does not match")
-            # A device-only change is rebound by the next writing session's flush.
+                raise unbound_receipt_error(self, data)
+            # A device-only change or a file-proven recreated root (#5611) rebinds on flush.
             rebind = self._root_identity() != data["root_identity"]
             ledger = DeploymentLedgerCodec.from_rows(data["records"])
             if len(ledger.records) != len(data["records"]):
                 raise ValueError("duplicate rendered-write records")
             destinations = data["destinations"]
-            bindings = data["bindings"]
+            bindings = canonical_bindings(data["bindings"])
             if not isinstance(destinations, dict) or set(destinations) != set(ledger.records):
                 raise ValueError("destination bindings do not match")
             if not isinstance(bindings, dict) or set(bindings) != set(ledger.records):
@@ -348,19 +349,18 @@ class DeploymentMaterializationSession:
         except (ValueError, KeyError, TypeError, UnicodeError) as exc:
             raise ValueError(
                 f"Invalid local materialization evidence at {self.state_path}: {exc}. "
-                "Preserve local skill edits, then remove the invalid receipt file and retry. "
+                f"{receipt_remedy(exc)} "
                 "Existing files without trustworthy evidence will not be overwritten."
             ) from exc
 
     def binds(self, data: Mapping[str, Any]) -> bool:
         """Whether receipt *data* is bound to this root, scope and installation identity."""
-        installation, moved = self._installation, self._root_device_changed_only
-        recorded = [data["version"], data["root"], data["scope"]]
+        installation, recorded = self._installation, [data["version"], data["root"], data["scope"]]
         return not (
             installation is None
             or recorded != [1, self.root.as_posix(), self.scope.value]
             or data["installation"] != installation
-            or (data["root_identity"] != self._root_identity() and not moved(data))
+            or (data["root_identity"] != self._root_identity() and not rebinds(self, data))
         )
 
     def another_installation(self, data: Mapping[str, Any]) -> bool:
@@ -1782,8 +1782,8 @@ class DeploymentLedgerCodec(RowProjection):
         DeploymentLedgerCodec.validate_rows(rows)
         records: dict[str, DeploymentRecord] = {}
         for row in rows:
-            owners = tuple(str(owner) for owner in row.get("owners", ()) if owner)
-            active_owner = str(row.get("active_owner") or "")
+            owners = tuple(owner_key(str(owner)) for owner in row.get("owners", ()) if owner)
+            active_owner = owner_key(str(row.get("active_owner") or ""))
             locator = DeploymentLocator(
                 kind=LocatorKind(str(row["kind"])),
                 target=str(row["target"]),  # architecture-authority-exempt: ledger-row

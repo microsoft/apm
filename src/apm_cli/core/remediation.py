@@ -196,6 +196,8 @@ ORPHANED_PACKAGES = _entry(
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
 # The next install restored the apm.yml a killed ``apm install <package>`` left (#5454).
 INTERRUPTED_ADD_RETRY = _entry("interrupted-add-retry", "apm install {packages}", "add it again")
+# ... and the apm.yml a killed migrating ``apm update`` left (#5676).
+INTERRUPTED_UPDATE_RETRY = _entry("interrupted-update-retry", "apm update", "apply it again")
 # ... or kept it because it changed after the kill.
 INTERRUPTED_ADD_KEPT = _entry("interrupted-add-kept", "apm install", "lock what apm.yml declares")
 # ... or could not be restored because its source directory is gone.
@@ -571,6 +573,21 @@ MARKETPLACE_CREDENTIAL_REBIND = _entry(
     "marketplace-credential-rebind",
     "apm marketplace remove {name}",
     "free the name for a new binding",
+)
+# #5669: a v0.39.2 marketplace root the catalog now names at a subdirectory.
+MARKETPLACE_STALE_ROOT = _entry(
+    "marketplace-stale-root", "apm update", "migrate it to the catalog's subdirectory"
+)
+MARKETPLACE_ROOT_SWITCH = _entry(
+    "marketplace-root-switch",
+    "apm install --refresh {plugin}",
+    "switch to the source the catalog now names",
+    before="run 'apm uninstall {plugin}'",
+)
+MARKETPLACE_INVALID_SUBDIR = _entry(
+    "marketplace-invalid-subdir",
+    "apm uninstall {plugin}",
+    "drop it until its catalog entry is fixed",
 )
 # -- end W2 marketplace --
 # -- W2 bundle --
@@ -995,7 +1012,7 @@ UNINSTALL_HOOK_CONFIG_REFUSED = _entry(
     "uninstall-hook-config-refused",
     "apm uninstall {packages}",
     "remove the packages and their hook entries",
-    before="replace the linked hook config with a regular file or repair it",
+    before="repair each hook config named above (replace a linked one with a regular file)",
 )
 
 UNINSTALL_MCP_CONFIG_REFUSED = _entry(
@@ -1003,6 +1020,13 @@ UNINSTALL_MCP_CONFIG_REFUSED = _entry(
     "apm uninstall {packages}",
     "remove the packages and their MCP servers",
     before="replace the linked MCP config with a regular file",
+)
+
+UNINSTALL_MCP_CONFIG_UNREADABLE = _entry(
+    "uninstall-mcp-config-unreadable",
+    "apm uninstall {packages}",
+    "remove the packages and their MCP servers",
+    before="fix the named MCP config so APM can read its servers",
 )
 
 UNINSTALL_HOOK_ENTRY_UNPROVEN = _entry(
@@ -1200,6 +1224,14 @@ CLAUDE_PLUGIN_LAYOUT = _entry(
 )
 LOCKED_REFS_SATISFIED = _entry("locked-refs-satisfied", "apm update", "resolve the latest refs")
 DRY_RUN_INCOMPLETE = _entry("dry-run-incomplete", "apm install", "resolve the full dependency plan")
+# A deployment receipt whose root was recreated (same path, scope and
+# installation identity, another inode: for example a rebuilt container; #5611).
+RECEIPT_ROOT_RECREATED = _entry(
+    "receipt-root-recreated",
+    "apm install",
+    "write new receipts for this root",
+    before="move locally edited files aside and remove {receipt}",
+)
 DEPLOYMENT_OWNERS_INVALID = _entry(
     "deployment-owners-invalid",
     "apm prune",
@@ -1575,6 +1607,15 @@ BUNDLE_INSTRUCTIONS_STAGED = _entry(
     "bundle-instructions-staged",
     "apm compile",
     "merge the staged instructions into AGENTS.md / GEMINI.md / equivalent",
+)
+# An edited bundle hook config a trust revocation moved aside (#5667): restore,
+# never auto-restore and never delete.
+BUNDLE_HOOK_CONFIG_RESTORE = _entry(
+    "bundle-hook-config-restore",
+    "apm install <bundle>",
+    "redeploy its hooks",
+    before="approve the bundle again",
+    then="copy your edits back from {aside}",
 )
 BUNDLE_HOOKS_RETIRED = _entry(
     "bundle-hooks-retired",
