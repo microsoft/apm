@@ -173,6 +173,45 @@ def _assert_named_once(result, subject: str, remedy: str = _REMEDY) -> str:
     return tail
 
 
+def _assert_rerun_settled(cell: _Scoped, before: bytes, subject: str, named: int) -> None:
+    """I2: a rerun exits 0, changes no config byte and names *subject* exactly *named* times.
+
+    R134d: while the evidence persists (a kept entry still claimed, or no
+    readable record while its scripts stay claimed) every run names it once;
+    an entry APM never claimed is not named again.
+    """
+    again = cell.apm("install")
+    assert again.returncode == 0, _text(again)
+    assert cell.config.read_bytes() == before
+    assert _text(again).count(subject) == named, _text(again)
+
+
+def _claimed_scripts(cell: _Scoped) -> list[str]:
+    """p's hook scripts apm.lock.yaml claims (parsed), relative to the deploy root."""
+    from apm_cli.deps.lockfile import LockFile
+
+    root = cell.world.isolated.config_root if cell.user else cell.world.project
+    lock = LockFile.read(root / "apm.lock.yaml")
+    assert lock is not None
+    return sorted(
+        path
+        for dep in lock.dependencies.values()
+        for path in dep.deployed_files
+        if path.endswith("/p.sh")
+    )
+
+
+def _assert_scripts_kept(cell: _Scoped, scripts: list[str]) -> None:
+    """R94d: a kept entry still runs p's script, so it stays on disk and claimed."""
+    assert scripts, "p's script was never claimed"
+    assert _claimed_scripts(cell) == scripts
+    assert all((cell.base / path).is_file() for path in scripts), scripts
+
+
+def _sidecar_text(cell: _Scoped) -> str:
+    return cell.sidecar.read_text(encoding="utf-8") if cell.sidecar.exists() else ""
+
+
 def _file_line(cell: _Scoped, state: str) -> str:
     return (
         f"Kept the hook entries in {cell.shown}: {cell.root_dir}/apm-hooks.json {state}, so APM "
@@ -210,12 +249,38 @@ def test_install_names_an_entry_whose_ownership_record_is_deleted(
     cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
     cell.sidecar.unlink()
     before = cell.config.read_bytes()
+    scripts = _claimed_scripts(cell)
 
     _drop_hooks(cell.package)
     result = cell.apm("install")
 
     assert cell.config.read_bytes() == before
     _assert_named_once(result, _file_line(cell, "is missing"), _FILE_REMEDY)
+    _assert_scripts_kept(cell, scripts)
+    # Nothing is fabricated: no record of p appears where none was readable.
+    assert "p.sh" not in _sidecar_text(cell)
+    _assert_rerun_settled(cell, before, _file_line(cell, "is missing"), named=1)
+
+
+def test_an_unrecorded_script_nothing_runs_is_not_kept(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R94d control: no record and no entry runs p's script, so it goes and nothing is named."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    scripts = _claimed_scripts(cell)
+    assert scripts
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    doc["hooks"].pop("PreToolUse")
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    cell.sidecar.unlink()
+
+    _drop_hooks(cell.package)
+    result = cell.apm("install")
+
+    assert result.returncode == 0, _text(result)
+    assert "Kept " not in _text(result), _text(result)
+    assert _claimed_scripts(cell) == []
+    assert not any((cell.base / path).exists() for path in scripts), scripts
 
 
 def test_unedited_entry_is_retired_without_a_notice(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -255,9 +320,12 @@ def test_a_users_twin_of_a_retired_entry_survives_and_is_named(
     result = cell.apm("install")
 
     assert json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"] == [twin]
-    _assert_named_once(
-        result, "Kept a hook entry in .claude/settings.json that matches p's former PreToolUse/Bash"
-    )
+    subject = "Kept a hook entry in .claude/settings.json that matches p's former PreToolUse/Bash"
+    _assert_named_once(result, subject)
+    # The twin was never APM's: claiming it would make it a later deletion target.
+    assert "p.sh" not in _sidecar_text(cell)
+    _assert_rerun_settled(cell, cell.config.read_bytes(), subject, named=0)
+    assert json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"] == [twin]
 
 
 @pytest.mark.parametrize("op", ["install", "uninstall"])
@@ -321,6 +389,10 @@ def test_a_sidecar_recreated_by_a_sibling_still_names_the_entry(
     assert "k.sh" in cell.sidecar.read_text(encoding="utf-8")
     assert "p.sh" in cell.config.read_text(encoding="utf-8")
     _assert_named_once(result, _file_line(cell, "has no record of it"), _FILE_REMEDY)
+    _assert_rerun_settled(
+        cell, cell.config.read_bytes(), _file_line(cell, "has no record of it"), named=1
+    )
+    assert "k.sh" in cell.sidecar.read_text(encoding="utf-8")
 
 
 def test_a_corrupt_sidecar_names_the_entry(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -328,9 +400,114 @@ def test_a_corrupt_sidecar_names_the_entry(tmp_path: Path, apm_binary_path: Path
     cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
     cell.sidecar.write_text("{not json", encoding="utf-8")
     before = cell.config.read_bytes()
+    scripts = _claimed_scripts(cell)
 
     _drop_hooks(cell.package)
     result = cell.apm("install")
 
     assert cell.config.read_bytes() == before
     _assert_named_once(result, _file_line(cell, "is unreadable"), _FILE_REMEDY)
+    _assert_scripts_kept(cell, scripts)
+    # The unreadable record is evidence, not garbage: APM leaves its bytes alone.
+    assert cell.sidecar.read_text(encoding="utf-8") == "{not json"
+    _assert_rerun_settled(cell, before, _file_line(cell, "is unreadable"), named=1)
+
+
+# -- R137(a): an edited entry on the install/update MERGE path, record readable ----
+
+_MERGE_REMEDY = "Remove the edited entry yourself if it is no longer wanted."
+
+
+def _edited_entry(cell: _Scoped) -> str:
+    """The edited entry's exact JSON, so a byte-identical keep is provable."""
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    container = _MERGE_HOOK_TARGETS[cell.target].event_container_key
+    found = [
+        json.dumps(entry, sort_keys=True)
+        for entries in doc[container].values()
+        for entry in entries
+        if "--strict" in json.dumps(entry)
+    ]
+    assert len(found) == 1, doc
+    return found[0]
+
+
+def _assert_merge_keep(cell: _Scoped, result, edited: str, fresh: str = "") -> None:
+    """Exit 0; edited kept as is and the fresh entry once; one [!]; both records held."""
+    subject = f"Kept an edited hook entry in {cell.shown} that matches p's "
+    tail = _assert_named_once(result, subject, _MERGE_REMEDY)
+    assert "--strict)" in tail.split(": it differs", 1)[0], _text(result)
+    assert _edited_entry(cell) == edited
+    rendered = cell.config.read_text(encoding="utf-8")
+    assert rendered.count("p.sh") == 2 and rendered.count("--strict") == 1, rendered
+    assert not fresh or rendered.count(fresh) == 1, rendered
+    # R134: the edited entry's record stays beside the fresh entry's.
+    record = cell.sidecar.read_text(encoding="utf-8")
+    assert record.count("p.sh") == 2 and "--strict" not in record, record
+
+
+_MERGE_CELLS = [
+    *((target, "project") for target in sorted(_MERGE_HOOK_TARGETS)),
+    ("claude", "user"),
+]
+
+
+@pytest.mark.parametrize(("target", "scope"), _MERGE_CELLS)
+def test_reinstall_keeps_an_edited_entry_and_writes_the_deployed_one(
+    tmp_path: Path, apm_binary_path: Path, target: str, scope: str
+) -> None:
+    """R137(a) same-version re-merge: the edit stays, the deployed entry is added once."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
+    cell.edit_entry()
+    edited = _edited_entry(cell)
+
+    result = cell.apm("install")
+
+    _assert_merge_keep(cell, result, edited)
+    settled = cell.config.read_bytes()
+    again = cell.apm("install")  # I2: no third entry; still claimed, so named again
+    _assert_named_once(
+        again, f"Kept an edited hook entry in {cell.shown} that matches p's ", _MERGE_REMEDY
+    )
+    assert cell.config.read_bytes() == settled
+
+
+@pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))
+def test_update_keeps_an_edited_entry_and_writes_the_new_one(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """R137(a) update (the commit moves): the edit stays, the new entry is added once."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    spec = world.publish("p", lambda root, _name: _hook_package(root))
+    repository = world.repos["p"]
+    cell = _Scoped(world, target, False, repository.worktree, spec)
+    cell.config.parent.mkdir(parents=True, exist_ok=True)
+    cell.manifest([spec])
+    cell.apm("install")
+    cell.edit_entry()
+    edited = _edited_entry(cell)
+    lock = world.project / "apm.lock.yaml"
+    before = lock.read_text(encoding="utf-8")
+    hooks = {
+        "PreToolUse": [
+            {
+                "matcher": "Bash",
+                "hooks": [{"type": "command", "command": "bash ./scripts/p.sh --v2"}],
+            }
+        ]
+    }
+    write(repository.worktree / ".apm" / "hooks" / "p.json", json.dumps({"hooks": hooks}))
+    head = world.factory.commit(repository, message="v2").sha
+
+    result = cell.apm("update", "--yes")
+
+    after = lock.read_text(encoding="utf-8")
+    assert head in after and head not in before, after  # the update moved the commit
+    _assert_merge_keep(cell, result, edited, "--v2")
+    assert "--v2" in cell.sidecar.read_text(encoding="utf-8")
+    settled = cell.config.read_bytes()
+    again = cell.apm("install")  # I2: install always re-merges; still claimed, named again
+    _assert_named_once(
+        again, f"Kept an edited hook entry in {cell.shown} that matches p's ", _MERGE_REMEDY
+    )
+    assert cell.config.read_bytes() == settled

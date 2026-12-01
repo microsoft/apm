@@ -226,7 +226,7 @@ def test_update_on_receipt_less_clone_removes_only_locked_render_bytes(
     assert (clone / _FORGED).read_bytes() == user_bytes
     assert f"Kept {_FORGED}: {_NO_EVIDENCE}" in output, output
     assert output.count(f"Kept {_FORGED}:") == 1, output
-    assert f"Kept {_EDITED}: it was edited since APM deployed it" in output, output
+    assert f"Kept {_EDITED}: edited since APM deployed it." in output, output
 
 
 def test_install_orphan_cleanup_on_receipt_less_clone(

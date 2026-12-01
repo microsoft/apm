@@ -111,7 +111,8 @@ def test_contraction_user_edit_skip_is_surfaced(tmp_path):
     named = [
         d.message for d in diagnostics.by_category().get("warning", []) if cursor_rel in d.message
     ]
-    assert len(named) == 1 and "so APM did not remove it" in named[0], named
+    assert len(named) == 1 and "edited since APM deployed it." in named[0], named
+    assert named[0].endswith("Delete it manually if you no longer need it."), named
     assert logger.user_edit_calls == [], "the logger never echoes the owner line"
     assert sum(count for _key, count in logger.stale_cleanup_calls) == 0, (
         "nothing was deleted, so no stale_cleanup count should be reported"

@@ -199,7 +199,10 @@ def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
     assert rel in _claimed(project), _describe(second)
     assert len(named) == 1, _describe(second)
     assert "so APM did not remove it" in named[0] and "no longer managed" not in named[0], named
-    assert "rerun install to finish cleanup" in named[0], named
+    # R143: the remedy is non-destructive first, pinned on the named line.
+    assert named[0].endswith(
+        "Move it aside or restore it, then rerun `apm install` to finish cleanup."
+    ), named
     reason = "edited since APM deployed it" if state == "edited" else "no record of the bytes"
     assert reason in named[0], named
     assert _tree(project) == tree  # full state: script, configs, sidecar, skills

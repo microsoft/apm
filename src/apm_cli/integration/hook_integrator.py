@@ -59,6 +59,11 @@ from apm_cli.integration.hook_command_warnings import warn_empty_hook_source as 
 from apm_cli.integration.hook_command_warnings import warn_unresolved_plugin_root
 from apm_cli.integration.hook_cursor_preflight import preflight_cursor_hooks
 from apm_cli.integration.hook_file_routing import hook_package_label
+from apm_cli.integration.hook_merge_keeps import (
+    keep_merge_claims,
+    merge_edited_keeps,
+    warn_merge_keeps,
+)
 from apm_cli.integration.hook_native_formats import (
     _legacy_hook_entries,
     _to_antigravity_hook_entries,
@@ -1290,6 +1295,8 @@ class HookIntegrator(BaseIntegrator):
 
         # Safe legacy leaf aliases retire with the canonical marker (#3665).
         owned_markers = frozenset({source_marker, *legacy_source_markers})
+        # An entry the user edited stays, named once and still claimed (R137, R134).
+        edited, retained = merge_edited_keeps(json_config[container], sidecar_data, owned_markers)
         if config.target_key == "cursor":
             drop_source_entries(json_config[container], owned_markers, keep=keeps)
 
@@ -1503,8 +1510,10 @@ class HookIntegrator(BaseIntegrator):
             sidecar_path = target_dir / _APM_HOOKS_SIDECAR
             if sidecar_out:
                 write_hook_sidecar(sidecar_path, sidecar_out, project_root, user_scope)
+                keep_merge_claims(sidecar_path, retained, project_root, user_scope)
             elif sidecar_path.exists():
                 remove_hook_sidecar(sidecar_path)
+        warn_merge_keeps(diagnostics, edited, self, package_info, project_root, target, json_path)
 
         # Display only finalized, schema-clean native entries.
         for _label, _path, _hook_file, _file_event_entries in pending_display:

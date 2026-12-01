@@ -669,7 +669,9 @@ def test_bundle_kept_script_note_names_path_owner_and_remedy(
     assert out.count("[!]") == 1 and ".claude/hooks/agy/x.sh" in out, out
     assert "local bundle 'agy'" in out and "so APM did not remove it" in out, out
     assert "no longer managed" not in out, out  # R94b: the claim is retained
-    assert "Delete or restore it, then rerun install to finish cleanup." in out, out
+    assert out.endswith(
+        "Move it aside or restore it, then rerun `apm install` to finish cleanup."
+    ), out  # R143: non-destructive first
 
 
 def _with_legacy_unknown_event(tmp_path: Path, project: Path) -> PackageInfo:

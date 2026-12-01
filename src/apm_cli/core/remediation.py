@@ -119,22 +119,26 @@ def kept_note(subject: str, reason: str, next_step: str | None = None) -> str:
 
 
 def kept_edited_file_note(path: str, owner: str, reason: str = "edited") -> str:
-    """Render the one line for a deployed file APM kept, and still claims, on cleanup.
+    """Render the bundle-path line for a hook script APM kept and still claims (R134).
 
-    *reason* is ``"edited"`` (its bytes changed since APM deployed it) or
-    ``"unprovable"`` (APM has no record of its bytes). Truthful for a retained
-    claim: the next install finishes the cleanup once the file is resolved.
+    Reuses the stale-cleanup reason strings; the remedy is non-destructive first
+    (R143) and the next install finishes the cleanup once the file is resolved.
     """
     why = (
-        "it was edited since APM deployed it"
+        "edited since APM deployed it"
         if reason == "edited"
         else "APM has no record of the bytes it deployed there"
     )
     return kept_note(
         path,
         f"{why} ({owner}), so APM did not remove it",
-        "Delete or restore it, then rerun install to finish cleanup.",
+        "Move it aside or restore it, then rerun `apm install` to finish cleanup.",
     )
+
+
+def would_keep_note(subject: str, reason: str, next_step: str) -> str:
+    """Render a dry run's predicted keep: ``Would keep <subject>: <reason>. <next step>``."""
+    return f"Would keep {subject}: {reason}. {next_step}"
 
 
 def kept_file_message(
