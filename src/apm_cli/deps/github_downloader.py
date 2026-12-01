@@ -1198,6 +1198,7 @@ class GitHubPackageDownloader:
                 )
 
                 def _fetch(token: str | None, git_env: dict[str, str]) -> None:
+                    from ..utils.git_credential_origin import run_origin_moved_once
                     from ..utils.git_env import git_network_env
 
                     winning_url = anonymous_url
@@ -1234,11 +1235,11 @@ class GitHubPackageDownloader:
                                 output=remote_result.stdout,
                                 stderr=remote_result.stderr,
                             )
-                    fetch_result = run_git_text(
+                    fetch_result = run_origin_moved_once(
                         [get_git_executable(), "fetch", "origin", ref or "HEAD", "--depth=1"],
                         cwd=str(temp_clone_path),
                         env=git_env,
-                        capture_output=True,
+                        remote_url=winning_url,
                         timeout=120,
                     )
                     if fetch_result.returncode != 0:
@@ -1294,6 +1295,7 @@ class GitHubPackageDownloader:
                 )
                 env = self.auth_resolver.git_env_for_remote(generic_ctx, auth_url)
 
+            from ..utils.git_credential_origin import run_origin_moved_once
             from ..utils.git_env import init_git_remote_worktree
 
             env = init_git_remote_worktree(
@@ -1321,11 +1323,11 @@ class GitHubPackageDownloader:
             ]
 
             for step_name, cmd in checkout_steps:
-                result = run_git_text(
+                result = run_origin_moved_once(
                     cmd,
                     cwd=str(temp_clone_path),
                     env=env,
-                    capture_output=True,
+                    remote_url=auth_url,
                     timeout=120,
                 )
                 if result.returncode != 0:

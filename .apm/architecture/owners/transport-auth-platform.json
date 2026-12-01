@@ -265,6 +265,13 @@
       "guards": ["transport-platform-artifactory-netrc-isolation"]
     },
     {
+      "id": "git-credential-origin",
+      "decision": "A git command that carries an APM-managed credential talks only to the dependency's host: git never follows a redirect with it (http.followRedirects=false), a move on the same scheme, host and port is retried once with the same credential, and a move to another host fails naming both hosts",
+      "owner": "utils/git_credential_origin.py (moved_on_credential_origin, run_moved_once, run_origin_moved_once, git_remote_refs); utils/git_env.py (_materialize_git_config_snapshot, _NO_REDIRECTS); consumers: deps/clone_engine.py, deps/git_file_transport.py, deps/github_downloader.py, deps/github_downloader_validation.py, cache/git_cache.py, cache/commit_reachability.py, marketplace/ref_resolver.py",
+      "selectors": ["src/apm_cli/utils/git_credential_origin.py"],
+      "guards": ["transport-platform-git-credential-origin", "transport-platform-git-credential-origin-routing"]
+    },
+    {
       "id": "credential-origin-scope",
       "decision": "Credentials attach only to their configured origin: registry token per PROXY_REGISTRY_URL origin, and over http:// only to a loopback or RFC 1918 host or with PROXY_REGISTRY_ALLOW_HTTP=1 (#4314), credential headers dropped on cross-origin redirects, GitHub MCP tokens only for parser-agreed hosts, and the redirect follow decision (same scheme, host and effective port under the base path, at most 3 hops, credentials re-sent only on in-bound hops); HTTP sessions are CredentialScopedSession unless frozen-exempt, and no URL builder takes a credential",
       "owner": "utils/http_credentials.py (CREDENTIAL_HEADER_NAMES, strip_cross_origin_credential_headers, CredentialScopedSession, origin_bounded_request, unfollowed_redirect_request); deps/registry_proxy.py (RegistryConfig.headers_for, http_token_allowed); utils/net.py (is_local_network_host); deps/registry/auth.py (RegistryAuthContext.auth_header, RegistryAuthContext.headers); utils/github_host.py (unambiguous_https_hostname); consumers: deps/download_strategies.py, deps/registry/client.py, registry/client.py, marketplace/client.py, marketplace/builder.py, policy/_policy_http.py, install/artifactory_resolver.py, install/validation.py, adapters/client/copilot.py",

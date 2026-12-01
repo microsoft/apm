@@ -21,8 +21,8 @@ from collections.abc import Mapping
 from pathlib import Path
 
 BUDGETS_PATH = Path(__file__).resolve().parents[2] / "perf" / "count_budgets.json"
-# The budgeted journeys, all at tree-10, offline mirror, rtt 0.
-JOURNEYS = (
+# The budgeted journeys at tree-10, offline mirror, rtt 0.
+TREE_JOURNEYS = (
     "install-cold",
     "install-warm",
     "install-noop",
@@ -31,6 +31,10 @@ JOURNEYS = (
     "install-cold-auth",
     "install-warm-auth",
 )
+# One local package of 50 skills, installed at project scope and at user scope
+# (-g): the path-call cost per deployed skill (QL R198, v0.39.2 parity bar).
+SKILL_JOURNEYS = ("install-50-skills", "install-g-50-skills")
+JOURNEYS = TREE_JOURNEYS + SKILL_JOURNEYS
 _FS_COUNTERS = (
     "files_written",
     "lockfile_reads",

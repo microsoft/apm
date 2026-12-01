@@ -30,6 +30,7 @@ from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 from apm_cli.utils import executable_exclusion as _exclusion
 from apm_cli.utils import git_config_once as _config_once
+from apm_cli.utils.git_credential_origin import git_remote_refs as git_remote_refs
 from apm_cli.utils.path_security import filesystem_containment
 from apm_cli.utils.subprocess_env import external_process_env
 
@@ -105,6 +106,7 @@ _GIT_CHILD_TOKEN_ENV_PREFIXES = (
     "GITHUB_APM_PAT_",
 )
 _MANAGED_GIT_AUTH_INTENT_ENV = "APM_GIT_MANAGED_AUTH_INTENT"
+_NO_REDIRECTS = ("http.followRedirects", "false")  # a managed credential stays on its origin
 _AUTH_HEADER_RE = re.compile(r"(?im)(authorization:\s*)[^\r\n]+")
 _DIAGNOSTIC_GIT_URL_RE = re.compile(r"(?i)\b(?:https?|ssh|git)://[^\s'\"<>]+")
 _URL_USERINFO_RE = re.compile(r"(https?://)[^/@\s]+@")
@@ -1350,20 +1352,15 @@ def _materialize_git_config_snapshot(
         if key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")):
             env.pop(key, None)
 
-    header_key = (
-        f"http.{_http_config_scope(auth_fence.remote_url)}.extraheader"
-        if auth_fence is not None
-        else None
-    )
+    scope = _http_config_scope(auth_fence.remote_url) if auth_fence is not None else None
+    header_key = f"http.{scope}.extraheader" if scope is not None else None
     pinned = (git_symlink_pin_entry(), *git_line_ending_pin_entries())
     pinned_keys = {key for key, _value in pinned}
     retained: list[tuple[str, str]] = []
     for entry in snapshot.entries:
         normalized = entry.key.lower()
         if normalized in pinned_keys:
-            # Replaced by the pins below: every host writes link text that
-            # the Git-object link resolver can replace (#3457), and inherited
-            # host line-ending values must not change package bytes (#3270).
+            # Replaced by the pins below: link text (#3457) and line endings (#3270).
             continue
         if entry.scope in {"local", "worktree"} and not _is_scope_sensitive_network_config(entry):
             continue
@@ -1371,11 +1368,9 @@ def _materialize_git_config_snapshot(
             normalized.startswith("includeif.") and normalized.endswith(".path")
         ):
             continue
-        if _is_http_extraheader_key(normalized) and not _is_valid_http_extraheader_value(
-            entry.value
+        if _is_http_extraheader_key(normalized) and (
+            not retain_auth or not _is_valid_http_extraheader_value(entry.value)
         ):
-            continue
-        if not retain_auth and _is_http_extraheader_key(normalized):
             continue
         if auth_fence is not None:
             if header_key is not None and normalized == header_key.lower():
@@ -1384,7 +1379,11 @@ def _materialize_git_config_snapshot(
                 not entry.value.strip() or _is_credential_bearing_http_header(entry.value)
             ):
                 continue
-            if auth_fence.suppress_helpers and _is_credential_helper_key(normalized):
+            if (auth_fence.suppress_helpers and _is_credential_helper_key(normalized)) or (
+                auth_fence.managed_header is not None  # no inherited followRedirects survives
+                and normalized.startswith("http.")
+                and normalized.endswith(".followredirects")
+            ):
                 continue
         retained.append((entry.key, entry.value))
 
@@ -1399,8 +1398,8 @@ def _materialize_git_config_snapshot(
             retained.append((header_key, ""))
         retained.extend((header_key, value) for value in auth_fence.safe_headers)
         if auth_fence.managed_header is not None:
-            retained.append((header_key, auth_fence.managed_header))
-
+            scoped = (header_key.removesuffix("extraheader") + "followRedirects", "false")
+            retained.extend(((header_key, auth_fence.managed_header), _NO_REDIRECTS, scoped))
     retained = list(dict.fromkeys(retained))
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_SYSTEM"] = os.devnull
@@ -1714,7 +1713,7 @@ def run_git_text(command: Sequence[str], **kwargs: Any) -> subprocess.CompletedP
     return result
 
 
-def git_remote_refs(
+def _git_remote_refs_once(
     remote_url: str,
     *patterns: str,
     env: dict[str, object] | None = None,

@@ -45,6 +45,8 @@ If the anonymous attempt still fails at TLS, `--auth-first` / `APM_GITHUB_AUTH_F
 
 Only HTTP 401, 403, 404, or an equivalent Git authentication failure unlocks the fallback chain below. DNS, TLS, timeout, and GitHub throttle failures do not prompt for credentials. Ordinary credentials are cached per `(host, port, org)` for the process. A private `github.com` helper fallback adds the repository path to that scope, so later phases reuse it without applying that credential to another repository. APM never writes the credential into persistent cache keys or stored remote URLs.
 
+A Git request that carries an APM-managed credential never follows a redirect to another host (`http.followRedirects=false`). A move on the same scheme, host and port (a renamed repository) is retried once at the new URL with the same credential; a move to another host fails with an `[x]` naming both hosts. A `followRedirects` setting in your own Git config (any URL scope) does not change this. Requests without a credential keep Git's default.
+
 Individual-file API throttling can select the existing sparse-Git fallback.
 A separate Git authentication challenge then unlocks the same credential chain,
 including an existing `gh` login, without requiring a new PAT. The API throttle
