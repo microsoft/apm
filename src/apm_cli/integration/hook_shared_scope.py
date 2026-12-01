@@ -468,7 +468,11 @@ def report_unverified_entries(hooks: dict, shared: SharedScopeOwner, config: Pat
             stats["kept_unverified"] = stats.get("kept_unverified", 0) + 1
 
 
-_SCRIPT_TOKEN = re.compile(r"[\w.-]+\.(?:sh|bash|js|mjs|cjs|ts|py|ps1|cmd|bat)\b")
+_SCRIPT_PATH = re.compile(
+    r"(?:\$\{?[A-Za-z_]\w*\}?|~)?[^\s\"'`]*\.(?:sh|bash|js|mjs|cjs|ts|py|ps1|cmd|bat)\b"
+)
+_COMMAND_KEYS = frozenset({"command", "bash", "powershell"})
+_UNREADABLE_ROOT_WARNED: set[str] = set()
 
 
 def root_local_markers(project_root: Path) -> frozenset[str]:
@@ -487,32 +491,113 @@ def root_local_markers(project_root: Path) -> frozenset[str]:
     return frozenset({marker, *_root_local_markers(Path(project_root))})
 
 
-def root_local_keep(project_root: Path):
+def _entry_commands(value: object):
+    """Every command string inside a merged entry, whatever its command key."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in _COMMAND_KEYS and isinstance(item, str):
+                yield item
+            else:
+                yield from _entry_commands(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _entry_commands(item)
+
+
+def _script_paths(command: str, project_root: Path) -> list[str] | None:
+    """The resolved script paths *command* runs; ``None`` when one cannot be resolved."""
+    home = str(Path.home())
+    resolved = []
+    for token in _SCRIPT_PATH.findall(command.replace("\\", "/")):
+        for variable in ("${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR"):
+            token = token.replace(variable, str(project_root))
+        for variable in ("${HOME}", "$HOME"):
+            token = token.replace(variable, home)
+        if token.startswith("~/"):
+            token = home + token[1:]
+        if "$" in token:
+            return None  # a variable this owner cannot resolve: never keep by guess
+        path = Path(token) if os.path.isabs(token) else Path(project_root) / token
+        resolved.append(os.path.realpath(path))
+    return resolved
+
+
+def _root_deployed_scripts(project_root: Path, *, user_scope: bool) -> frozenset[str] | None:
+    """Resolved paths of the files the root's own lock rows claim (``local_deployed_files``)."""
+    from apm_cli.core.scope import manifest_root
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+
+    try:
+        lock = LockFile.read(get_lockfile_path(manifest_root(project_root, user_scope=user_scope)))
+    except Exception:
+        return None
+    rows = lock.local_deployed_files if lock is not None else []
+    return frozenset(os.path.realpath(Path(project_root) / row) for row in rows)
+
+
+def _warn_unreadable_root(project_root: Path) -> None:
+    """Name the root hook file a dependency wipe could not read, once (R138, class 3)."""
+    from apm_cli.integration.hook_integrator import HookIntegrator
+    from apm_cli.utils.console import _rich_warning
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    unreadable = []
+    try:
+        for path in HookIntegrator().find_hook_files(Path(project_root)):
+            try:
+                _read_hook_source(path)
+            except (OSError, UnicodeError, ValueError):
+                unreadable.append(path)
+    except OSError:
+        return
+    for path in unreadable:
+        if str(path) in _UNREADABLE_ROOT_WARNED:
+            continue
+        _UNREADABLE_ROOT_WARNED.add(str(path))
+        _rich_warning(
+            printable_ascii_text(
+                f"Could not read the project hook file {path}, so its merged entries were "
+                "removed with the dependency's. Fix it, then run `apm install`."
+            ),
+            symbol="warning",
+        )
+
+
+def root_local_keep(project_root: Path, *, user_scope: bool = False):
     """The predicate a dependency wipe keeps the project's own root-local entries by (#5655).
 
     A marker alone never keeps an entry: a local-path dependency's
     ``_local/<slug>`` can spell the project's own marker. An entry stays only
-    when every command it runs is one the project's own hook files ship (an
-    inline command verbatim, a script by its file name). An unreadable root,
-    or a command the root does not ship, falls back to the wipe, which the
-    next install repairs (fail safe: no entry outlives a deleted script).
+    when EVERY command it runs is the root's own (R138): an inline command the
+    root's hook files ship verbatim, or a script whose resolved path is a file
+    the root's lock rows (``local_deployed_files``) claim, never a file name.
+    An unreadable root falls back to the wipe and is named once; the next
+    install restores its entries (no entry outlives a deleted script).
     """
     markers = root_local_markers(project_root)
     shipped = _shipped_commands(Path(project_root))
-    if not shipped:
-        return lambda _entry: False
-    scripts = {token for command in shipped for token in _SCRIPT_TOKEN.findall(command)}
+    if shipped is None:
+
+        def wipe(entry: object) -> bool:
+            if isinstance(entry, dict) and entry.get("_apm_source") in markers:
+                _warn_unreadable_root(project_root)  # named once, only when it matters
+            return False
+
+        return wipe
+    deployed = _root_deployed_scripts(project_root, user_scope=user_scope)
 
     def ships(command: str) -> bool:
-        if command in shipped:
-            return True
-        named = _SCRIPT_TOKEN.findall(command)
-        return bool(named) and all(token in scripts for token in named)
+        paths = _script_paths(command, Path(project_root))
+        if paths is None:
+            return False
+        if not paths:
+            return command in shipped
+        return deployed is not None and all(path in deployed for path in paths)
 
     def keep(entry: object) -> bool:
         if not isinstance(entry, dict) or entry.get("_apm_source") not in markers:
             return False
-        commands = list(_commands(entry))
+        commands = list(_entry_commands(entry))
         return bool(commands) and all(ships(command) for command in commands)
 
     return keep

@@ -480,14 +480,6 @@ def _tree(root: Path) -> dict[str, bytes]:
     }
 
 
-def _dangling_scripts(root: Path, config: Path) -> list[str]:
-    """Script names the merged config runs that no longer exist under *root*."""
-    text = config.read_text(encoding="utf-8") if config.exists() else ""
-    names = set(re.findall(r"[\w.-]+\.sh\b", text))
-    present = {path.name for path in root.rglob("*.sh")}
-    return sorted(names - present)
-
-
 @pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))
 def test_uninstall_keeps_the_projects_root_local_hooks(
     tmp_path: Path, apm_binary_path: Path, target: str
@@ -524,7 +516,7 @@ def test_uninstall_keeps_the_projects_root_local_hooks(
     assert "p.sh" not in config.read_text(encoding="utf-8"), "the dependency's entry stayed"
     assert _entries(json.loads(sidecar.read_text(encoding="utf-8")), '_local/p"') == []
     assert state() == own_before, "the project's own hook entry or row changed"
-    assert _dangling_scripts(world.project, config) == []
+    assert _missing_scripts(world.project, config) == []
     tree_after = _tree(world.project)
     expected = {
         "apm.yml",
@@ -549,39 +541,101 @@ def test_uninstall_keeps_the_projects_root_local_hooks(
     assert (config.read_bytes(), sidecar.read_bytes()) == before, "the next install changed it"
 
 
-def test_uninstall_retires_a_dependency_whose_marker_spells_the_projects(
-    tmp_path: Path, apm_binary_path: Path
+def _missing_scripts(project: Path, config: Path) -> list[str]:
+    """Script paths the merged config runs that do not exist (resolved, not by name)."""
+    text = config.read_text(encoding="utf-8").replace("\\\\", "/") if config.exists() else ""
+    tokens = re.findall(r"(?:\$\{CLAUDE_PROJECT_DIR\}/)?[\w./-]+\.sh\b", text)
+    paths = {token.replace("${CLAUDE_PROJECT_DIR}/", "") for token in tokens}
+    return sorted(path for path in paths if not (project / path).is_file())
+
+
+@pytest.mark.parametrize("op", ["uninstall", "prune"])
+def test_a_dependency_whose_marker_and_script_name_spell_the_projects_is_retired(
+    tmp_path: Path, apm_binary_path: Path, op: str
 ) -> None:
-    """#5655: a local dependency at ./vendor/p in a project named "p" shares the marker
-    _local/p. Uninstalling it retires its entry (no command runs its deleted script);
-    the project's own entry, under the same marker, stays byte-identical."""
+    """#5655 / R138: in a project named "p", ./vendor/p shares the marker _local/p and
+    ships lib/own.sh, the same file name as the project's scripts/own.sh. Uninstall
+    or prune retires the dependency's entry (matched by resolved path, never by
+    name); the project's own entry stays byte-identical; no command runs a
+    missing script."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     root = world.project / ".claude"
     root.mkdir()
     p = world.project / "vendor" / "p"
-    _hook_package(p, "p", matcher="Bash")
+    write(p / "apm.yml", "name: p\nversion: 1.0.0\n")
+    dependency_hook = {
+        "matcher": "Dep",
+        "hooks": [{"type": "command", "command": "bash ./lib/own.sh"}],
+    }
+    write(p / ".apm" / "hooks" / "p.json", json.dumps({"hooks": {"PreToolUse": [dependency_hook]}}))
+    write(p / ".apm" / "hooks" / "lib" / "own.sh", "#!/bin/bash\nexit 0\n")
     _hook_package(world.project, "own", matcher="Own")
-    dump_yaml(
-        {
-            "name": "p",
-            "version": "1.0.0",
-            "targets": ["claude"],
-            "dependencies": {"apm": ["./vendor/p"]},
-            "executables": {"allow": {"./vendor/p": {"hooks": True}}},
-        },
-        world.project / "apm.yml",
-    )
+
+    def manifest(deps: list[str]) -> None:
+        dump_yaml(
+            {
+                "name": "p",
+                "version": "1.0.0",
+                "targets": ["claude"],
+                "dependencies": {"apm": deps},
+                "executables": {"allow": {"./vendor/p": {"hooks": True}}},
+            },
+            world.project / "apm.yml",
+        )
+
+    manifest(["./vendor/p"])
     world.apm("install")
     config, sidecar = root / "settings.json", root / "apm-hooks.json"
+    text = config.read_text(encoding="utf-8")
+    assert "lib/own.sh" in text and "scripts/own.sh" in text, text
+    own_before = _entries(json.loads(text), "scripts/own.sh")
+
+    if op == "uninstall":
+        result = world.apm("uninstall", "./vendor/p", expect=None)
+    else:
+        manifest([])
+        result = world.apm("prune", expect=None)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    after = config.read_text(encoding="utf-8")
+    assert "lib/own.sh" not in after, "the dependency's entry stayed"
+    assert "lib/own.sh" not in sidecar.read_text(encoding="utf-8")
+    assert _entries(json.loads(after), "scripts/own.sh") == own_before
+    assert _missing_scripts(world.project, config) == []
+
+
+def test_an_unreadable_root_hook_file_falls_back_to_the_wipe_and_says_so(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5655 / R138: when the project's own hook file cannot be read, uninstall still
+    retires the dependency, removes the project's entries with it rather than guess,
+    names the file once, exits 0; fixing it and running `apm install` restores them."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    (world.project / ".claude").mkdir()
+    p = world.project / "vendor" / "p"
+    _hook_package(p, "p", matcher="Bash")
+    _hook_package(world.project, "own", matcher="Own")
+    _manifest(world, ["./vendor/p"], ["./vendor/p"])
+    world.apm("install")
+    config = world.project / ".claude" / "settings.json"
     own_before = _entries(json.loads(config.read_text(encoding="utf-8")), "own.sh")
-    assert own_before and "p.sh" in config.read_text(encoding="utf-8")
+    hook_file = world.project / ".apm" / "hooks" / "own.json"
+    good = hook_file.read_text(encoding="utf-8")
+    hook_file.write_text("{not json", encoding="utf-8")
 
     result = world.apm("uninstall", "./vendor/p", expect=None)
 
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "p.sh" not in config.read_text(encoding="utf-8"), "the dependency's entry stayed"
-    assert "p.sh" not in sidecar.read_text(encoding="utf-8")
-    assert _dangling_scripts(world.project, config) == []
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, output
+    assert output.count("Could not read the project hook file") == 1, output
+    assert "own.json" in output and "then run `apm install`" in output, output
+    assert "p.sh" not in config.read_text(encoding="utf-8")
+    assert _missing_scripts(world.project, config) == []
+
+    hook_file.write_text(good, encoding="utf-8")
+    restored = world.apm("install", expect=None)  # the printed hint
+
+    assert restored.returncode == 0, restored.stdout + restored.stderr
     assert _entries(json.loads(config.read_text(encoding="utf-8")), "own.sh") == own_before
 
 

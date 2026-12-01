@@ -1870,7 +1870,9 @@ class HookIntegrator(BaseIntegrator):
         # `targets` when supplied -- matches the rebuild phase (#2250).
         merge_source = targets if targets is not None else list(KNOWN_TARGETS.values())
         # The project's own .apm/hooks entries are no dependency's: uninstall keeps them (#5655).
-        root_keep = root_local_keep(project_root)
+        root_keep = root_local_keep(
+            project_root, user_scope=any(map(target_user_scope, merge_source))
+        )
         for t in merge_source:
             config = _MERGE_HOOK_TARGETS.get(t.name)
             if config is not None:
