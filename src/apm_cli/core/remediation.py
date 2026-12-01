@@ -278,7 +278,7 @@ PROJECT_HOOK_FILE_UNREADABLE = _entry(
     "project-hook-file-unreadable",
     "apm install",
     "restore the project's own hook entries",
-    before="fix the file",
+    before="fix it",
 )
 HOOK_SIDECAR_UNREADABLE = _entry(
     "hook-sidecar-unreadable",
