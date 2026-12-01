@@ -373,3 +373,38 @@ def test_an_unreadable_other_lock_names_its_kept_files_once(shared_home: Path) -
     printed = " ".join("\n".join(EMITTED[emitted_from:]).split())
     assert printed.count("Kept 1 deployed file(s) the other install scope may still use") == 1
     assert shared_file in printed and "apm install -g" in printed
+
+
+@pytest.mark.parametrize("user_scope", [False, True], ids=["home-project", "user"])
+def test_the_cleanup_predicate_claims_exactly_what_the_namer_keeps(
+    shared_home: Path, monkeypatch: pytest.MonkeyPatch, user_scope: bool
+) -> None:
+    """B2b-3 (#5678 x #5674): with the other lock unreadable, ``other_scope_claim`` (the
+    deferred-directory pass's predicate) claims exactly the paths ``drop_other_scope_files``
+    keeps and names: every path below the other scope's roots, the default ~/.codex
+    included after CODEX_HOME moved, and nothing below a root that scope never deploys
+    to (.github/ at the HOME project; a path below no target root)."""
+    from apm_cli.integration.targets import USER_ROOT_ENV_VARS
+
+    for variable in USER_ROOT_ENV_VARS.values():
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv(USER_ROOT_ENV_VARS["codex"], str(shared_home / ".codex-moved"))
+    _broken_other_lock(shared_home, user_scope=user_scope)
+    moved_default = ".codex/hooks/p/scripts/run.sh"
+    project_only = ".github/hooks/p.json"
+    candidates = {p for paths in _inverted_scope_paths(user_scope).values() for p in paths}
+    candidates |= {_NEVER_DEPLOYED} | ({moved_default, project_only} if not user_scope else set())
+
+    with invocation_scope():
+        claimed = hook_shared_scope.other_scope_claim(shared_home, user_scope=user_scope)
+        held = {path for path in candidates if claimed(path)}
+        kept = candidates - hook_shared_scope.drop_other_scope_files(
+            candidates, shared_home, user_scope=user_scope
+        )
+
+    assert held == kept
+    assert _wrongly_cleaned(candidates - held, user_scope) == []
+    assert _NEVER_DEPLOYED not in held
+    if not user_scope:
+        assert moved_default in held
+        assert project_only not in held
