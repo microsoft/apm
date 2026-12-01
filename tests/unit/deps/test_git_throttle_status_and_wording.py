@@ -95,7 +95,11 @@ def _presented(env: dict[str, str]) -> bool:
 
 
 def _clone(anonymous: str, credentialed: str):
-    """Clone github.com ``acme/private``; returns ``(error, attempts, chain walks, manager)``."""
+    """Clone github.com ``acme/private``; returns ``(error, attempts, env reads, manager)``.
+
+    Env reads are counted at the token-manager boundary: the resolver asks for one
+    purpose; the downloader's construction-time snapshot passes ``env`` and is skipped.
+    """
     attempts: list[bool] = []
 
     def clone(url: str, env: dict[str, str], _target: Path) -> None:
@@ -103,10 +107,7 @@ def _clone(anonymous: str, credentialed: str):
         raise _git_error(credentialed if attempts[-1] else anonymous)
 
     resolver, manager = _resolver()
-    chain = patch.object(
-        AuthResolver, "_resolve_token", autospec=True, side_effect=AuthResolver._resolve_token
-    )
-    with patch.dict(os.environ, {}, clear=True), chain as walks, invocation_scope():
+    with patch.dict(os.environ, {}, clear=True), invocation_scope():
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
         with pytest.raises(RuntimeError) as failure:
             downloader._execute_transport_plan(
@@ -115,7 +116,12 @@ def _clone(anonymous: str, credentialed: str):
                 dep_ref=DependencyReference(repo_url="acme/private", reference="main"),
                 clone_action=clone,
             )
-    return str(failure.value), attempts, walks.call_count, manager
+    reads = sum(
+        1
+        for call in manager.get_token_for_purpose.call_args_list
+        if len(call.args) < 2 and "env" not in call.kwargs
+    )
+    return str(failure.value), attempts, reads, manager
 
 
 def test_an_anonymous_git_429_resolves_nothing_and_names_the_throttle() -> None:
