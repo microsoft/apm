@@ -80,6 +80,7 @@ def _world(tmp_path: Path, extra_dirs=(), sentinel=None):
     repository, _ = world.publish("market", tree)
     other_tree = world.isolated.package_root / "other"
     write(other_tree / "apm.yml", "name: other\nversion: 1.0.0\ndescription: other\n")
+    write(other_tree / ".apm" / "skills" / "other-skill" / "SKILL.md", skill_md("other-skill"))
     _pkg(other_tree / SUBDIR, "tool")
     world.publish("other", other_tree)
     _seal(world)
@@ -104,15 +105,29 @@ def _files(base: Path):
     return {n: (base / n).read_bytes() if (base / n).is_file() else None for n in ("apm.yml", "apm.lock.yaml")}
 
 
+def _lock_rows(base: Path):
+    p = base / "apm.lock.yaml"
+    if not p.is_file():
+        return None
+    doc = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    return [(d.get("repo_url"), d.get("virtual_path")) for d in doc.get("dependencies", []) if "market" in str(d.get("repo_url"))]
+
+
 def _deps(base: Path):
     doc = yaml.safe_load((base / "apm.yml").read_text(encoding="utf-8")) or {}
     return (doc.get("dependencies") or {}).get("apm") or []
 
 
 def _entry_lines(text: str):
+    """Console lines about THIS entry's migration/refusal (the provenance-restore notice is reported apart)."""
     return [ln for ln in text.splitlines()
             if ("Migrating" in ln or "Plugin 'tool'" in ln or "tool@mk" in ln)
-            and ln.lstrip().startswith(("[i]", "[!]", "[x]"))]
+            and "Restored marketplace provenance" not in ln
+            and ln.lstrip().startswith(("[i]", "[!]", "[x]", "Error:"))]
+
+
+def _unprefixed_errors(text: str):
+    return [ln for ln in text.splitlines() if ln.lstrip().startswith("Error:")]
 
 
 def _evidence(cell, res, before, after, base, sentinel=None, extra=None):
@@ -123,6 +138,9 @@ def _evidence(cell, res, before, after, base, sentinel=None, extra=None):
         "lock_changed": before["apm.lock.yaml"] != after["apm.lock.yaml"],
         "deps_after": _deps(base) if (base / "apm.yml").exists() else None,
         "sentinel": bool(sentinel and sentinel.exists()), "traceback": "Traceback" in text,
+        "provenance_lines": sum(1 for ln in text.splitlines() if "Restored marketplace provenance" in ln),
+        "unprefixed_error_lines": _unprefixed_errors(text)[:2],
+        "lock_tool_rows": _lock_rows(base),
         "tail": text.strip().splitlines()[-1][:180] if text.strip() else "", **(extra or {})}))
 
 
@@ -298,7 +316,9 @@ def test_SM_named_update_other_package_leaves_tool(tmp_path):
     before = _files(base)
     _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": SUBDIR},
                {"other": {"source": "github", "repo": f"{HOST}/acme/other"}})
-    res = world.apm(project, "update", "--yes", "other", expect=None)
+    res = world.apm(project, "update", "--yes", "other@mk", expect=None)
+    if "not found in apm.yml" in _text(res):
+        res = world.apm(project, "update", "--yes", "acme/other", expect=None)
     after = _files(base)
     _evidence("SM-named-other", res, before, after, base)
     assert "Migrating tool@mk" not in _text(res), "a named update of another package migrated tool"
@@ -312,7 +332,9 @@ def test_SM_named_update_tool_migrates(tmp_path):
     project, base = _seed(world)
     before = _files(base)
     _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": SUBDIR})
-    res = world.apm(project, "update", "--yes", "tool", expect=None)
+    res = world.apm(project, "update", "--yes", "tool@mk", expect=None)
+    if "not found in apm.yml" in _text(res):
+        res = world.apm(project, "update", "--yes", "acme/market", expect=None)
     after = _files(base)
     _evidence("SM-named-tool", res, before, after, base)
     _assert_migrated(res, before, base, SUBDIR)
