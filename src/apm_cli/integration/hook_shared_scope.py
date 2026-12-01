@@ -208,13 +208,9 @@ def _source_bindings(document: object, target_name: str):
 
 
 def _read_hook_source(path: Path) -> object:
-    """Parse one hook source file; a special file (FIFO, device) raises, never blocks."""
-    import stat
-
+    """Parse one package-shipped hook source; a link or special file raises, never blocks."""
     from apm_cli.utils.path_security import open_regular_file
 
-    if not stat.S_ISREG(os.lstat(path).st_mode):
-        raise OSError(f"{path} is not a regular file")
     with open_regular_file(path) as handle:
         return json.loads(handle.read().decode("utf-8"))
 
@@ -376,7 +372,15 @@ def _recorded_targets(lockfile) -> frozenset[str] | None:
 
 
 def _covered(path: str, claims: frozenset[str]) -> bool:
-    return path in claims or any(claim.endswith("/") and path.startswith(claim) for claim in claims)
+    """Exact or directory-claim (``dir/``) coverage, in O(path depth) set lookups."""
+    if path in claims:
+        return True
+    cut = path.find("/")
+    while cut != -1:
+        if path[: cut + 1] in claims:
+            return True
+        cut = path.find("/", cut + 1)
+    return False
 
 
 def drop_other_scope_files(managed_files, project_root: Path, *, user_scope: bool | None) -> set:
@@ -397,17 +401,39 @@ def drop_other_scope_files(managed_files, project_root: Path, *, user_scope: boo
         shared = False
     if not shared:
         return managed_files
-    lock_root = _other_scope_root(user_scope=user_scope)
+    claims = _other_scope_claims(_other_scope_root(user_scope=user_scope))
+    if claims is None:
+        return set()
+    return {path for path in managed_files if not _covered(path, claims)}
+
+
+def _other_scope_claims(lock_root: Path) -> frozenset[str] | None:
+    """The deployed paths the other scope's lockfile records (``None``: unreadable).
+
+    Read once per command invocation, however many cleanups ask.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("hook-shared-scope-other-claims")
+    key = str(lock_root)
+    if memo is not None and key in memo:
+        return memo[key]
+    claims: frozenset[str] | None
     try:
         _path, lockfile = _read_other_lockfile(lock_root)
+        claims = (
+            frozenset()
+            if lockfile is None
+            else frozenset(
+                path for locked in lockfile.get_all_dependencies() for path in locked.deployed_files
+            )
+            | frozenset(lockfile.local_deployed_files)
+        )
     except Exception:
-        return set()
-    if lockfile is None:
-        return managed_files
-    claims = frozenset(
-        path for locked in lockfile.get_all_dependencies() for path in locked.deployed_files
-    ) | frozenset(lockfile.local_deployed_files)
-    return {path for path in managed_files if not _covered(path, claims)}
+        claims = None
+    if memo is not None:
+        memo[key] = claims
+    return claims
 
 
 def other_scope_owner(target, json_path: Path, *, user_scope: bool) -> SharedScopeOwner:
@@ -534,15 +560,22 @@ def refuse_install_on_unreadable_lockfile(ctx) -> None:
     from apm_cli.core.scope import InstallScope
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 
-    if ctx.logger is None or ctx.dry_run or ctx.lockfile_only:
+    if ctx.dry_run or ctx.lockfile_only:
         return
+    # A programmatic caller without a logger still refuses (fail closed).
+    if ctx.logger is None:
+        from apm_cli.core.command_logger import InstallLogger
+
+        logger = InstallLogger()
+    else:
+        logger = ctx.logger
     targets = {target.name for target in ctx.targets or ()}
     if ctx.existing_lockfile is not None:
         recorded = _recorded_targets(ctx.existing_lockfile)
         targets |= set(_MERGE_HOOK_TARGETS) if recorded is None else recorded
     if refuse_unreadable_shared_lockfile(
         ctx.project_root,
-        ctx.logger,
+        logger,
         user_scope=ctx.scope is InstallScope.USER,
         targets=frozenset(targets),
     ):

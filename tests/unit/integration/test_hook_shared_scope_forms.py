@@ -212,3 +212,56 @@ def test_author_text_naming_the_project_or_root_is_scope_neutral(command: str) -
     """S115 r4746947368: only a rewritten script reference (<root>/hooks/) marks a
     rendering's scope; author text naming CLAUDE_PROJECT_DIR or the root does not."""
     assert entry_scope_form(_entry(command), ".claude") is None
+
+
+def test_a_programmatic_install_without_a_logger_still_refuses(tmp_path, monkeypatch) -> None:
+    """T1 (class 2): run_install_pipeline's logger=None default must not skip the refusal."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.integration.hook_shared_scope import refuse_install_on_unreadable_lockfile
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / "settings.json").write_text("{}\n", encoding="utf-8")
+    (home / ".apm").mkdir()
+    lock = home / ".apm" / "apm.lock.yaml"
+    lock.write_text("lockfile_version: [unterminated\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    ctx = SimpleNamespace(
+        logger=None,
+        dry_run=False,
+        lockfile_only=False,
+        targets=[KNOWN_TARGETS["claude"]],
+        existing_lockfile=None,
+        project_root=home,
+        scope=InstallScope.PROJECT,
+    )
+
+    with pytest.raises(SystemExit) as refused:
+        refuse_install_on_unreadable_lockfile(ctx)
+
+    assert refused.value.code == 1
+    assert lock.read_text(encoding="utf-8") == "lockfile_version: [unterminated\n"
+
+
+@pytest.mark.parametrize(
+    ("path", "covered"),
+    [
+        (".claude/hooks/pkga/a.sh", True),  # exact claim
+        (".claude/skills/s/SKILL.md", True),  # under a directory claim
+        (".claude/skills-other/x.md", False),  # a sibling prefix is not the directory
+        (".claude/hooks/pkgb/b.sh", False),
+    ],
+)
+def test_other_scope_claims_cover_exact_paths_and_claimed_directories(
+    path: str, covered: bool
+) -> None:
+    """The indexed coverage lookup keeps the exact and directory-claim semantics (#5595)."""
+    from apm_cli.integration.hook_shared_scope import _covered
+
+    claims = frozenset({".claude/hooks/pkga/a.sh", ".claude/skills/"})
+    assert _covered(path, claims) is covered

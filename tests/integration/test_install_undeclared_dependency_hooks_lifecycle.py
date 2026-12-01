@@ -261,3 +261,31 @@ def test_install_retries_a_hook_config_it_could_not_rewrite(
 
     assert _entries(world).get("PreToolUse", []) == []
     assert "_local/h" not in (world.project / "apm.lock.yaml").read_text(encoding="utf-8")
+
+
+def test_an_edited_entry_stays_claimed_when_a_sibling_target_fails(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R134 per target: Cursor's config cannot be rewritten, yet Claude's retirement ran,
+    so the edited Claude entry keeps its ownership record for the next install."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _script_hook_package(world.project / "vendor" / "h", "h")
+    _manifest(world, ["h"], targets=("claude", "cursor"))
+    world.apm("install")
+    settings = world.project / ".claude" / "settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    handler = data["hooks"]["PreToolUse"][0]["hooks"][0]
+    handler["command"] = handler["command"] + " --strict"
+    settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    cursor = world.project / ".cursor" / "hooks.json"
+    cursor.write_text("{not json\n", encoding="utf-8")
+
+    _manifest(world, [], targets=("claude", "cursor"))
+    result = world.apm("install", expect=None)
+
+    output = result.stdout + result.stderr
+    assert "--strict" in settings.read_text(encoding="utf-8"), output
+    sidecar = (world.project / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
+    assert "h.sh" in sidecar, "the edited entry lost its claim"
+    assert cursor.read_text(encoding="utf-8") == "{not json\n"
+    assert "_local/h" in (world.project / "apm.lock.yaml").read_text(encoding="utf-8")

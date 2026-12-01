@@ -126,6 +126,25 @@ class SharedWorld:
         return [row for row in rows if f"{name}.sh" in json.dumps(row)]
 
 
+def _home_state(shared: SharedWorld) -> dict[str, object]:
+    """Every entry under HOME (both scopes, apm_modules, hook scripts, every target root),
+    by lstat: file bytes, link targets, other kinds by type. A FIFO is never opened.
+    ``.apm-local`` holds only the host lifecycle lock, which every command takes."""
+    state: dict[str, object] = {}
+    for path in sorted(shared.home.rglob("*")):
+        relative = path.relative_to(shared.home).as_posix()
+        if relative.split("/")[0] == ".apm-local":
+            continue
+        mode = os.lstat(path).st_mode
+        if stat.S_ISLNK(mode):
+            state[relative] = ("link", os.readlink(path))
+        elif stat.S_ISREG(mode):
+            state[relative] = path.read_bytes()
+        elif not stat.S_ISDIR(mode):
+            state[relative] = ("special", stat.S_IFMT(mode))
+    return state
+
+
 def _user_form(entries: list) -> list:
     """The -g renderings among *entries*: a project rendering names ${CLAUDE_PROJECT_DIR}."""
     return [entry for entry in entries if "CLAUDE_PROJECT_DIR" not in json.dumps(entry)]
@@ -280,6 +299,7 @@ def test_unreadable_other_scope_lockfile_refuses_and_changes_nothing(
         }
 
     before = state()
+    home_before = _home_state(shared)
 
     args = ("uninstall", "-g", str(shared.pkgb)) if user else ("uninstall", str(shared.pkga))
     result = shared.world.apm(*args, cwd=shared.home, expect=None)
@@ -287,6 +307,7 @@ def test_unreadable_other_scope_lockfile_refuses_and_changes_nothing(
     output = " ".join((result.stdout + result.stderr).split())
     assert result.returncode != 0, output
     assert state() == before
+    assert _home_state(shared) == home_before, "a refused command left a change"
     assert str(other_lock) in output and "nothing was changed" in output, output
 
 
@@ -664,6 +685,7 @@ def test_install_refuses_while_the_other_scopes_lockfile_is_unreadable(
         }
 
     before = state()
+    home_before = _home_state(shared)
 
     args = ("install", "-g") if installing_user else ("install",)
     result = shared.world.apm(*args, cwd=shared.home, expect=None)
@@ -671,6 +693,7 @@ def test_install_refuses_while_the_other_scopes_lockfile_is_unreadable(
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
     assert state() == before, "a refused install changed state"
+    assert _home_state(shared) == home_before, "a refused command left a change"
     assert output.count(str(other_lock)) == 1, output
     assert "nothing was changed" in output and "aside" in output, output  # remedy
 
@@ -744,6 +767,7 @@ def test_a_fifo_as_the_other_scopes_lockfile_refuses_without_blocking(
         }
 
     before = state()
+    home_before = _home_state(shared)
     package = shared.pkgb if acting_user else shared.pkga
     args = [
         command,
@@ -764,6 +788,7 @@ def test_a_fifo_as_the_other_scopes_lockfile_refuses_without_blocking(
     output = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 1, output
     assert state() == before, "a refused command changed state"
+    assert _home_state(shared) == home_before, "a refused command left a change"
     assert stat.S_ISFIFO(os.lstat(other_lock).st_mode)
     assert output.count(str(other_lock)) == 1, output
     assert "nothing was changed" in output and "aside" in output, output
@@ -871,7 +896,7 @@ def _set_targets(directory: Path, targets: list[str]) -> None:
     dump_yaml(manifest, directory / "apm.yml")
 
 
-def test_a_targets_edit_without_reinstall_keeps_the_other_scopes_entries(
+def test_s115_recorded_targets_keep_the_other_scopes_entries_after_a_targets_edit(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """S115 r4746947390: user scope installed Claude hooks, then its apm.yml moves to
@@ -922,24 +947,20 @@ def test_a_home_install_dropping_a_recorded_target_refuses_on_the_other_lock(
 ) -> None:
     """R139a (b): Claude is recorded in the HOME project's lock but dropped from its targets;
     cleaning it would write the shared config, so with the user lockfile corrupt the
-    install refuses (class 2): exit 1, the lockfile named once with a remedy, nothing written."""
+    install refuses (class 2): exit 1, the lockfile named once with a remedy, nothing written
+    anywhere under HOME (the refusal runs after resolve, so the rollback must hold)."""
     shared = SharedWorld(tmp_path, apm_binary_path)
     shared.install("project-first")
     _set_targets(shared.home, ["codex"])
     other_lock = shared.user_dir / "apm.lock.yaml"
     _corrupt(other_lock)
-    watched = [
-        shared.config,
-        shared.sidecar,
-        *(d / n for d in (shared.home, shared.user_dir) for n in ("apm.yml", "apm.lock.yaml")),
-    ]
-    before = {p: p.read_bytes() if p.exists() else None for p in watched}
+    before = _home_state(shared)
 
     result = shared.world.apm("install", cwd=shared.home, expect=None)
 
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
-    assert {p: p.read_bytes() if p.exists() else None for p in watched} == before
+    assert _home_state(shared) == before, "the rolled-back install left a change"
     assert output.count(str(other_lock)) == 1, output
     assert "nothing was changed" in output and "aside" in output, output
 
@@ -965,3 +986,90 @@ def test_a_project_away_from_home_ignores_a_corrupt_user_lock(
     assert (project / "apm.lock.yaml").exists()
     assert shared.config.read_bytes() == config_before
     assert (shared.user_dir / "apm.lock.yaml").read_bytes() == corrupt
+
+
+def test_apm_lock_never_refuses_on_the_other_scopes_lock(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R139a: `apm lock` writes no deployed file, so a corrupt user lockfile never stops a
+    HOME project's lock (Claude recorded): exit 0, the project lock written, the user
+    lockfile bytes and ~/.claude unchanged."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.install("project-first")
+    corrupt = _corrupt(shared.user_dir / "apm.lock.yaml")
+    project_lock = shared.home / "apm.lock.yaml"
+    lock_before = project_lock.read_bytes()
+    manifest = load_yaml(shared.home / "apm.yml")
+    manifest["dependencies"]["apm"].append(str(shared.pkgb))
+    manifest["executables"]["allow"][str(shared.pkgb)] = {"hooks": True}
+    dump_yaml(manifest, shared.home / "apm.yml")
+    claude_root = shared.config.parent
+    claude_before = {
+        path.relative_to(claude_root).as_posix(): path.read_bytes()
+        for path in sorted(claude_root.rglob("*"))
+        if path.is_file()
+    }
+
+    result = shared.world.apm("lock", cwd=shared.home, expect=None)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert project_lock.read_bytes() != lock_before, "apm lock did not write the lockfile"
+    assert "pkgb" in project_lock.read_text(encoding="utf-8")
+    assert (shared.user_dir / "apm.lock.yaml").read_bytes() == corrupt
+    claude_after = {
+        path.relative_to(claude_root).as_posix(): path.read_bytes()
+        for path in sorted(claude_root.rglob("*"))
+        if path.is_file()
+    }
+    assert claude_after == claude_before
+
+
+def _stop_hook_package(root: Path, command: str) -> None:
+    write(root / "apm.yml", "name: pkgr\nversion: 1.0.0\n")
+    hooks = {"Stop": [{"type": "command", "command": command}]}
+    write(root / ".apm" / "hooks" / "pkgr.json", json.dumps({"hooks": hooks}))
+
+
+def test_a_replacement_installed_for_one_target_retires_the_old_entries_elsewhere(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R158 (b): old/pkgr is replaced by new/pkgr (the same _local/pkgr marker) with
+    `install --target cursor`. Cursor gets the new entry and Claude's old entry is retired,
+    though the replacement wrote only Cursor this run (#5057: a narrowed run still retires)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    old = world.isolated.package_root / "old" / "pkgr"
+    new = world.isolated.package_root / "new" / "pkgr"
+    _stop_hook_package(old, "echo pkgr-old")
+    _stop_hook_package(new, "echo pkgr-new")
+
+    def declare(package: Path) -> None:
+        dump_yaml(
+            {
+                "name": "proj",
+                "version": "1.0.0",
+                "targets": ["claude", "cursor"],
+                "dependencies": {"apm": [str(package)]},
+                "executables": {"allow": {str(package): {"hooks": True}}},
+            },
+            world.project / "apm.yml",
+        )
+
+    declare(old)
+    world.apm("install")
+    claude = world.project / KNOWN_TARGETS["claude"].root_dir
+    claude = claude / _MERGE_HOOK_TARGETS["claude"].config_filename
+    cursor = world.project / KNOWN_TARGETS["cursor"].root_dir
+    cursor = cursor / _MERGE_HOOK_TARGETS["cursor"].config_filename
+    assert "pkgr-old" in claude.read_text(encoding="utf-8")
+    assert "pkgr-old" in cursor.read_text(encoding="utf-8")
+
+    declare(new)
+    result = world.apm("install", "--target", "cursor", expect=None)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    cursor_text = cursor.read_text(encoding="utf-8")
+    assert "pkgr-new" in cursor_text and "pkgr-old" not in cursor_text, cursor_text
+    claude_text = claude.read_text(encoding="utf-8") if claude.exists() else ""
+    assert "pkgr-old" not in claude_text, "the old Claude entry outlived its package"
+    lock = (world.project / "apm.lock.yaml").read_text(encoding="utf-8").replace("\\", "/")
+    assert "old/pkgr" not in lock and "new/pkgr" in lock, lock
