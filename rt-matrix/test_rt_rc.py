@@ -63,7 +63,7 @@ def _bares(s):
     return [p for p in s.iso.root.rglob("db_v1/*") if p.is_dir()]
 
 
-@pytest.mark.parametrize("record", ["none", "forged_cross_host", "forged_legacy", "promisor_origin_3xx"])
+@pytest.mark.parametrize("record", ["none", "forged_cross_host", "forged_legacy", "promisor_origin_3xx", "promisor_other_host"])
 @pytest.mark.parametrize("resolve", ["rest", "listing"])
 @pytest.mark.parametrize("kind", list(PC_DEPS))
 def test_RC_partial_cache_missing_commit_cross_host(tmp_path, kind, resolve, record):
@@ -81,7 +81,15 @@ def test_RC_partial_cache_missing_commit_cross_host(tmp_path, kind, resolve, rec
     if first.rc != 0 or not rows0 or not bares:
         pytest.skip(f"LIMITATION: no seeded cache (exit {first.rc}, bares {len(bares)}): " + first.out[-300:].replace("\n", " "))
     rewire = None
-    if record == "promisor_origin_3xx":
+    if record == "promisor_other_host":
+        # The partial bare's promisor URL names ANOTHER host directly: a lazy fetch for the absent commit
+        # (cat-file/rev-parse in a partial clone) would contact it; the fenced fetch never does.
+        def rewire(scn, srv):
+            for b in bares:
+                subprocess.run([scn.git, "--git-dir", str(b), "config", "remote.origin.url",
+                                srv.redirect_map[scn.objs[repo].origin.name]],
+                               env=scn.base_env, check=True, capture_output=True)
+    elif record == "promisor_origin_3xx":
         # The partial bare's own origin (its promisor) answers the cross-host 3xx: a lazy fetch would go there.
         def rewire(scn, srv):
             for b in bares:
