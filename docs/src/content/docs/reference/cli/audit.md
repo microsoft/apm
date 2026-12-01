@@ -405,7 +405,7 @@ as metadata repair; see [`apm prune`](../prune/#canonical-deployment-ownership).
 | Code | Meaning |
 |---|---|
 | `0` | Clean, info-only findings, advisory drift without `security.audit.fail_on_drift`, an advisory cache-miss skip, or successful `--strip`. |
-| `1` | Critical findings, `PACKAGE` not installed, incomplete primitive coverage (including unreadable parents), refused `--strip` remediation, invalid canonical deployment-owner references, drift-check failures promoted by `security.audit.fail_on_drift` or by a required org policy that cannot be resolved, or (except with `--file`) an `apm.lock.yaml` in an unsupported lockfile format. A lockfile written by a newer APM in a supported format only warns. |
+| `1` | Critical findings, `PACKAGE` not installed, incomplete primitive coverage (including unreadable parents), refused `--strip` remediation, invalid canonical deployment-owner references, drift-check failures promoted by `security.audit.fail_on_drift` or by a required org policy that cannot be resolved, or (except with `--file`) an `apm.lock.yaml` in an unsupported lockfile format. A lockfile written by a newer APM in a supported format only warns. Also an unexpected error; with `--format json` it prints the JSON error document below. |
 | `2` | Warning-only findings, or usage error (mutually exclusive flags). |
 | `3` | Configuration or infrastructure error (feature not enabled, scanner not found, malformed SARIF). |
 
@@ -414,7 +414,7 @@ as metadata repair; see [`apm prune`](../prune/#canonical-deployment-ownership).
 | Code | Meaning |
 |---|---|
 | `0` | All checks passed. |
-| `1` | One or more checks failed (including deployment-owner integrity, drift, hash drift, or policy violations), an explicit `--policy` source could not be loaded, a required org policy (`policy.fetch_failure_default: block`) could not be resolved, `apm.lock.yaml` is in an unsupported lockfile format, or a newer APM wrote fields to `apm.lock.yaml` that this APM does not know (the message names them). |
+| `1` | One or more checks failed (including deployment-owner integrity, drift, hash drift, or policy violations), an explicit `--policy` source could not be loaded, a required org policy (`policy.fetch_failure_default: block`) could not be resolved, `apm.lock.yaml` is in an unsupported lockfile format, or a newer APM wrote fields to `apm.lock.yaml` that this APM does not know (the message names them). Also an unexpected error; with `--format json` it prints the JSON error document below. |
 
 **Lockfile written by a newer APM.** Plain `apm audit` warns once and evaluates. `apm audit --ci` exits 1 when the newer APM wrote fields this APM does not know, and names them: an older APM cannot certify data it does not understand. Upgrade APM in CI; see [Compatibility](../../compatibility/).
 

@@ -1728,7 +1728,8 @@ def audit(  # noqa: PLR0913 -- Click handler
         0  Clean, info-only findings, or drift-only (advisory) in bare
            audit, or successful strip
         1  Critical findings detected, or --ci with violations
-           (including drift in --ci mode)
+           (including drift in --ci mode), or an unexpected error
+           (with --format json: a JSON error document on stdout)
         2  Warning-only findings (suspicious but not critical), or
            usage error (mutually exclusive flags)
         3  Configuration or infrastructure error (experimental feature
