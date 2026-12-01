@@ -173,7 +173,7 @@ def _rendered_keys(
                 native = formats._to_antigravity_hook_entries(entries, event)
             else:
                 native = plain.get(key, list)(entries)
-            for entry in (*native, *formats._legacy_hook_entries(entries, key)):
+            for entry in (*native, *formats._legacy_hook_entries(entries, key, event)):
                 if isinstance(entry, dict):
                     keys.setdefault(event, set()).add(integrator._hook_entry_content_key(entry))
     return keys

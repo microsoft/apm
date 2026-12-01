@@ -10,6 +10,7 @@ from apm_cli.hook_contract import HookContractError, hook_handlers
 from apm_cli.integration.hook_native_formats import (
     CURSOR_NATIVE_EVENTS,
     _to_cursor_hook_entries,
+    representable_hooks,
     validate_cursor_config,
 )
 from apm_cli.integration.hook_ownership import (
@@ -208,6 +209,12 @@ def preflight_cursor_hooks(
                 "cursor",
                 hook_file_dir=path.parent,
                 deploy_root=integrator._deploy_root_for_hook_rewrite(project_root, user_scope),
+            )
+            # Entries the target cannot represent are skipped at merge, never refused (#5577).
+            rewritten["hooks"], _ = representable_hooks(
+                rewritten,
+                "cursor" if cursor else "claude",
+                cursor_map if cursor else event_maps["claude"],
             )
             if cursor:
                 if document.keys() - {"version", "hooks", "description"}:

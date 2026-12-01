@@ -523,16 +523,29 @@ def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
     if state == "linked":
         assert script.is_symlink() and os.path.samefile(os.readlink(script), outside)
         assert outside.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
+        # R132r class 3 (QL gate): one [!] names the link and its target, with a
+        # remedy; exit 0 (expect=0 above) and the claim is retained (R134).
+        text = " ".join((result.stdout + result.stderr).split())
+        # R143 shape "Kept <path>: <reason>. <next step>", past the logger's package tag.
+        linked = r"\[!\] (?:\[[^\]]+\] )?Kept " + re.escape(rel) + r": it is a link to "
+        assert len(re.findall(linked, text)) == 1 and text.count(f"Kept {rel}:") == 1, text
+        remedy = "that APM did not create. Remove the link yourself if it is no longer needed."
+        assert text.count(remedy) == 1, text
+        assert _lock_paths(world).get(rel) == "antigravity"
     else:
         assert script.read_text(encoding="utf-8") == "#!/bin/sh\necho edited by me\n"
         # An edit APM cannot prove its own is kept and named.
         text = " ".join((result.stdout + result.stderr).split())
         assert rel in text, text
         # R94b: the stale-cleanup owner names it exactly once (I9). #5604 folds the
-        # logger's second line into this one and rebinds the text pin.
-        owner_line = r"\[!\] (?:\[[^\]]+\] )?(?:Skipped removing|Kept) " + re.escape(rel) + ":"
+        # logger's second line into this one: one owner wording, the path printed once.
+        owner_line = r"\[!\] (?:\[[^\]]+\] )?Kept " + re.escape(rel) + ":"
         assert len(re.findall(owner_line, text)) == 1, text  # R132r: one [!] line
-        assert KEPT_FILE_NEXT_STEP in text, text  # the line carries the R143 remedy
+        assert text.count(rel) == 1 and "Skipped removing" not in text, text
+        named = re.search(owner_line + r"(.*?)(?= \[[!xi+*>]\] |$)", text)
+        # R143: the cleanup owner's kept_file_line owns this stale-cleanup line.
+        remedy = f"edited since APM deployed it. {KEPT_FILE_NEXT_STEP}"
+        assert named is not None and remedy in named.group(1), text  # on the named line
     # The kept script's claim is unchanged, for retry or review (I1).
     assert _lock_paths(world).get(rel) == "antigravity"
 

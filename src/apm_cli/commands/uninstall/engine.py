@@ -1552,9 +1552,16 @@ def _sync_integrations_after_uninstall(
                 display_path = path.as_posix()
         else:
             display_path = path.as_posix()
+        from apm_cli.core.remediation import KEPT_HOOK_PATH_NEXT_STEP, kept_note
         from apm_cli.integration.hook_ownership import named_link
 
-        logger.warning(f"Preserved managed hook path: {named_link(path, display_path)}")
+        logger.warning(  # one kept-note owner, with its next step (R143, class 3)
+            kept_note(
+                f"managed hook path {named_link(path, display_path)}",
+                "APM could not clean its hook entries, so it left the file as it was",
+                KEPT_HOOK_PATH_NEXT_STEP,
+            )
+        )
 
     # Phase 2: Re-integrate from remaining installed packages.
     #

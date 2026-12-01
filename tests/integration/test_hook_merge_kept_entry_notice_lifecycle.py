@@ -465,15 +465,23 @@ def test_twin_running_a_lookalike_path_is_not_adopted(
 ) -> None:
     """R135: only the claimed script as APM renders it adopts; a look-alike path never does."""
     cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    # #5600 refuses a package entry whose script path escapes the package (../, ~/),
+    # so that look-alike reaches the config only as an entry written beside APM's.
+    escapes = command.startswith(("bash ../", "bash ~/"))
+    shipped = {"PreToolUse": _bash("bash ./scripts/p.sh")}
     _ship(  # p.sh stays claimed through the real entry; the look-alike runs beside it
-        cell.package,
-        {"PreToolUse": _bash("bash ./scripts/p.sh"), "PostToolUse": _bash(command)},
+        cell.package, shipped if escapes else {**shipped, "PostToolUse": _bash(command)}
     )
     cell.apm("install")
+    if escapes:
+        config = json.loads(cell.config.read_text(encoding="utf-8"))
+        config["hooks"]["PostToolUse"] = _bash(command)
+        cell.config.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     cell.sidecar.write_text("{not json", encoding="utf-8")
 
     _assert_kept_named_once(cell.apm("install"), cell)
 
     rendered = cell.config.read_text(encoding="utf-8")
-    assert rendered.count(command.split(" ", 1)[1]) == 2, rendered  # kept beside the fresh one
+    copies = 1 if escapes else 2  # kept, beside the fresh one when the package ships it
+    assert rendered.count(command.split(" ", 1)[1]) == copies, rendered
     _assert_silent_rerun(cell.apm("install"), cell, rendered)

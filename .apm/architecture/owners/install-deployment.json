@@ -283,6 +283,7 @@
         "src/apm_cli/integration/base_integrator.py",
         "src/apm_cli/integration/cleanup.py",
         "src/apm_cli/integration/cleanup_support.py",
+        "src/apm_cli/integration/cleanup_kept_links.py",
         "src/apm_cli/integration/cleanup_verdict.py",
         "src/apm_cli/integration/command_integrator.py",
         "src/apm_cli/install/services.py",
@@ -523,6 +524,7 @@
       "selectors": [
         "src/apm_cli/install/local_bundle_hook_trust.py",
         "src/apm_cli/install/local_bundle_hook_configs.py",
+        "src/apm_cli/install/local_bundle_hook_scripts.py",
         "src/apm_cli/install/local_bundle_hook_cwd.py",
         "src/apm_cli/install/local_bundle_hook_entries.py",
         "src/apm_cli/install/local_bundle_hook_states.py",

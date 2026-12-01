@@ -157,6 +157,13 @@ KEPT_UNPROVEN_REASON = (
     "no local deployment receipt or render of the locked package version proves APM deployed it"
 )
 KEPT_DELETE_MANUALLY = "Delete it manually if you no longer need it."
+# A hook config cleanup could not rewrite; its entries stay until it is repaired.
+KEPT_HOOK_PATH_NEXT_STEP = (
+    "Repair it, or replace a linked one with a regular file, then rerun the command "
+    "to finish cleanup."
+)
+# A kept file whose claim stays (R134): the next install finishes its cleanup.
+KEPT_CLAIM_NEXT_STEP = "Move it aside or restore it, then rerun `apm install` to finish cleanup."
 
 
 _CATALOG: dict[str, Remediation] = {}
@@ -309,6 +316,18 @@ HOOK_PATH_ESCAPES_PACKAGE = _entry(
     "apm install",
     "redeploy the hook",
     before="keep the path inside the package",
+)
+HOOK_SCRIPT_UNVERIFIABLE = _entry(
+    "hook-script-unverifiable",
+    "apm install",
+    "redeploy the hook",
+    before="write the script path plainly",
+)
+HOOK_SCRIPT_SHELL_EXPANSION = _entry(
+    "hook-script-shell-expansion",
+    "apm install",
+    "redeploy the hook",
+    before="rename the script without '$' or backticks",
 )
 CODEX_AGENT_CLAUDE_MODEL = _entry(
     "codex-agent-claude-model",
@@ -995,7 +1014,19 @@ UNINSTALL_HOOK_CONFIG_REFUSED = _entry(
     "uninstall-hook-config-refused",
     "apm uninstall {packages}",
     "remove the packages and their hook entries",
-    before="repair each hook config named above (replace a linked one with a regular file)",
+    before="repair the hook config, or replace a linked one with a regular file",
+)
+PRUNE_HOOK_CONFIG_REFUSED = _entry(
+    "prune-hook-config-refused",
+    "apm prune",
+    "remove the orphaned packages and their hook entries",
+    before="repair the hook config, or replace a linked one with a regular file",
+)
+UNINSTALL_MANIFEST_INVALID = _entry(
+    "uninstall-manifest-invalid",
+    "apm uninstall {packages}",
+    "remove the packages and their hook entries",
+    before="fix {manifest}",
 )
 
 UNINSTALL_MCP_CONFIG_REFUSED = _entry(

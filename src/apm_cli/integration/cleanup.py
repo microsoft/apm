@@ -61,6 +61,7 @@ from apm_cli.security.gate import is_python_bytecode_cache_path
 from apm_cli.utils.paths import SpellingAliasIndex
 
 from .base_integrator import BaseIntegrator
+from .cleanup_kept_links import keep_rejected_path
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
@@ -1739,7 +1740,8 @@ def _stale_path_outcome(
         stale_path, project_root, evidence, targets=targets, user_scope=user_scope
     ):
         return lambda: _keep_noncanonical(result, diagnostics, stale_path, dep_key)
-    return lambda: result.reject(stale_path, REJECTED_UNSAFE_PATH)
+    keep = (result, diagnostics, stale_path, dep_key, project_root, user_scope)
+    return lambda: keep_rejected_path(*keep)
 
 
 def _stale_content_outcome(

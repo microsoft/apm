@@ -8,6 +8,8 @@ Design
 ------
 * ``validate_path_segments`` rejects traversal sequences (``.`` / ``..``)
   at parse time -- before any path is constructed or written.
+* ``is_anchored_path`` flags a root-, drive- or UNC-anchored path string the
+  same way on every OS, before it is joined onto a base.
 * ``ensure_path_within`` is the single predicate for filesystem
   containment -- resolves both paths and asserts via
   ``Path.is_relative_to``.
@@ -27,7 +29,7 @@ import errno
 import os
 import urllib.parse as _up
 from collections.abc import Iterable, Iterator
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from stat import S_ISDIR, S_ISLNK, S_ISREG
 from typing import BinaryIO
 
@@ -602,6 +604,18 @@ def validate_path_segments(
             raise PathTraversalError(
                 f"Invalid {context} '{path_str}': path segments must not be empty"
             )
+
+
+def is_anchored_path(path_str: str) -> bool:
+    """Return whether *path_str* is anchored at a root, drive or UNC share on any OS.
+
+    POSIX joins ``C:/x`` onto a base as a plain directory while Windows
+    replaces the base with it, so a containment check alone gives different
+    verdicts per platform. Callers treat an anchored string as an escape.
+    """
+    return PurePosixPath(path_str.replace("\\", "/")).is_absolute() or bool(
+        PureWindowsPath(path_str).anchor
+    )
 
 
 def _strip_extended_prefix(p: Path) -> Path:

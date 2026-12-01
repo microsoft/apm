@@ -57,6 +57,8 @@
         "src/apm_cli/integration/hook_config_io.py",
         "src/apm_cli/integration/hook_exact_twin.py",
         "src/apm_cli/integration/hook_merge_keeps.py",
+        "src/apm_cli/integration/hook_reserved_container.py",
+        "src/apm_cli/integration/hook_source_cleanup.py",
         "src/apm_cli/integration/hook_shared_scope.py",
         "src/apm_cli/integration/hook_candidate_scope.py",
         "src/apm_cli/install/local_bundle_hooks.py"
@@ -69,10 +71,11 @@
     },
     {
       "id": "plugin-root-hook-command-vocabulary",
-      "decision": "Plugin-root hook command vocabulary, parsing and contained source resolution",
+      "decision": "Plugin-root hook command vocabulary, parsing and contained source resolution, and which script a hook command runs (hook_script_operands.py)",
       "owner": "integration/hook_command_paths.py; integration/hook_source_selection.py (resolve_plugin_root_hook_script)",
       "selectors": [
         "src/apm_cli/integration/hook_command_paths.py",
+        "src/apm_cli/integration/hook_script_operands.py",
         "src/apm_cli/integration/hook_source_selection.py",
         "src/apm_cli/bundle/plugin_hooks.py"
       ],

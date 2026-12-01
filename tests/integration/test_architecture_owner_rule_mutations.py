@@ -443,6 +443,7 @@ def test_dependency_unique_key_cannot_drop_the_port(
 def test_lock_commit_backstop_catches_a_lockfile_build_without_the_backstop() -> None:
     """R63: the deletion mutant the single MutationCase no longer targets stays caught."""
     path = "src/apm_cli/install/phases/lockfile.py"
+    # The train qualifies the call through its guard module (#5552 0ed4ec02).
     original = "            commit_guard.refuse_throttle_unresolved_rows(self.ctx)\n"
     source = (ROOT / path).read_text(encoding="utf-8")
     assert source.count(original) == 1
@@ -1162,7 +1163,7 @@ def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: st
             id="bundle-hook-retire-raw-unlink",
         ),
         pytest.param(
-            "src/apm_cli/install/local_bundle_hook_trust.py",
+            "src/apm_cli/install/local_bundle_hook_scripts.py",
             "                write_seam.unlink(path)\n                removed.setdefault(",
             "                path.unlink()\n                removed.setdefault(",
             id="bundle-script-retire-raw-unlink",
@@ -3166,8 +3167,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-local-bundle-hook-retirement",
         rule_id="install-deployment-local-bundle-hook-retirement",
         path="src/apm_cli/install/local_bundle_hooks.py",
-        old="        retire_merged_bundle_entries(project_root, targets, slug, current)\n",
-        new="        HookIntegrator().retire_local_bundle_hooks(slug, project_root, targets, current)\n",
+        old="            retire_merged_bundle_entries(project_root, targets, slug, current, keep=keep)\n",
+        new="            HookIntegrator().retire_local_bundle_hooks(slug, project_root, targets, current)\n",
         intent="A bundle reinstall retires merged hook entries outside the hook trust owner.",
     ),
     MutationCase(
