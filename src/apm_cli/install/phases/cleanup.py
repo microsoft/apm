@@ -572,11 +572,10 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency, kept_scripts: set[str]
     stats = integrator.reconcile_package_target_restriction(package, project_root, safe)
     script_root = integrator._get_package_name(package, project_root)
     kept_scripts.update(
-        _held_scripts(project_root, safe, script_root, marker, dependency.deployed_files)
+        _kept_orphan_scripts(
+            project_root, safe, linked, script_root, marker, dependency.deployed_files
+        )
     )
-    # A config APM will not read or rewrite keeps its entries, so it keeps every
-    # script of this package they may run, as an unreadable one does (R171b).
-    kept_scripts.update(_linked_config_scripts(linked, script_root, dependency.deployed_files))
     for name, claim in claims:
         # Per target: a config that failed keeps its old sidecar, others keep theirs (R134).
         if claim and name not in stats["failed_targets"]:
@@ -593,6 +592,20 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency, kept_scripts: set[str]
     # An edited entry keeps its claim, and its lock row with it, so the next
     # install names it again until it is removed or restored (R134).
     return not failed and not kept_scripts and not any(claim for _name, claim in claims)
+
+
+def _kept_orphan_scripts(
+    project_root: Path, safe, linked, script_root, marker, deployed, preview=False
+) -> set[str]:
+    """The undeclared package's scripts install keeps: the one decision run and preview share.
+
+    A kept entry in a config APM reads still runs its scripts (R94d); a config
+    APM will not read or rewrite (a link or an escape) keeps its entries, so it
+    keeps every script of this package they may run, as an unreadable one does (R171b).
+    """
+    return _held_scripts(
+        project_root, safe, script_root, marker, deployed, preview
+    ) | _linked_config_scripts(linked, script_root, deployed)
 
 
 def _linked_config_scripts(targets, script_root, deployed) -> set[str]:
@@ -632,11 +645,9 @@ def preview_held_scripts(lockfile, removed_files, project_root: Path, user_scope
     from apm_cli.install.local_bundle_hook_trust import bundle_hook_cleanup_targets
     from apm_cli.integration.hook_ownership import dependency_hook_source_marker
 
-    targets = [
-        target
-        for target in bundle_hook_cleanup_targets((), user_scope=user_scope)
-        if not _unsafe_hook_config(target, project_root)
-    ]
+    safe, linked = [], []
+    for target in bundle_hook_cleanup_targets((), user_scope=user_scope):
+        (linked if _unsafe_hook_config(target, project_root) else safe).append(target)
     held: set[str] = set()
     for key in removed_files:
         dependency = lockfile.dependencies.get(key)
@@ -646,8 +657,8 @@ def preview_held_scripts(lockfile, removed_files, project_root: Path, user_scope
             script_root = ref.get_install_path(Path("apm_modules")).name
         except (AttributeError, ValueError, TypeError):
             continue  # the real run keeps such a row and names it
-        held |= _held_scripts(
-            project_root, targets, script_root, marker, dependency.deployed_files, True
+        held |= _kept_orphan_scripts(
+            project_root, safe, linked, script_root, marker, dependency.deployed_files, True
         )
     return held
 
