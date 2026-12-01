@@ -443,3 +443,44 @@ def test_a_long_serial_node_forces_its_shard_light(tmp_path: Path) -> None:
     assert pole_shard == ("tests/test_pole.py",)
     assert max(plan.walls) == 400.0
     assert sorted(plan.poles) == [100.0, 400.0]
+
+
+def test_a_folded_module_total_is_not_a_serial_pole(tmp_path: Path) -> None:
+    """A module-only key folds many short tests (compact_durations): 400 x 0.3 s plus
+    one 0.8 s test projects a 0.8 s pole, not a 120.8 s one (#5670 review)."""
+    _tree(
+        tmp_path,
+        {
+            "tests/test_agg.py": "def test_slow(): pass\n",
+            "tests/test_other.py": "def test_x(): pass\n",
+        },
+    )
+    durations = {
+        "tests/test_agg.py": 120.0,
+        "tests/test_agg.py::test_slow": 0.8,
+        "tests/test_other.py::test_x": 10.0,
+    }
+
+    plan = ci_sharding.shard_test_files(["tests"], None, 2, durations, tmp_path)
+
+    agg = next(index for index, shard in enumerate(plan.shards) if "tests/test_agg.py" in shard)
+    assert plan.poles[agg] == 0.8
+
+
+def test_an_unmeasured_split_test_keeps_its_whole_weight_as_its_pole(tmp_path: Path) -> None:
+    """A 1000 s unmeasured module split into its two functions gives each a 500 s
+    indivisible pole, not 250 s (the test count is divided once) (#5670 review)."""
+    files = {"tests/test_new.py": "def test_a(): pass\n\ndef test_b(): pass\n"}
+    durations: dict[str, float] = {}
+    for module in ("k1", "k2"):
+        files[f"tests/test_{module}.py"] = "".join(
+            f"def test_{index}(): pass\n\n" for index in range(10)
+        )
+        for index in range(10):
+            durations[f"tests/test_{module}.py::test_{index}"] = 100.0
+    _tree(tmp_path, files)
+
+    plan = ci_sharding.shard_test_files(["tests"], None, 2, durations, tmp_path)
+
+    assert "tests/test_new.py::test_a" in plan.shards[0] + plan.shards[1]
+    assert max(plan.poles) == 500.0

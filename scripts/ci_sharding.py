@@ -498,16 +498,19 @@ def _unit_poles(
 ) -> dict[tuple[str, ...], float]:
     """The longest serial work in each unit: one measured test, or a whole xdist group.
 
-    A unit that names an xdist group runs serially on one worker. An
-    unmeasured unit is split evenly across its top-level tests.
+    A unit that names an xdist group runs serially on one worker. A module
+    with no measured test is split evenly across its top-level tests; a
+    module-only key is a folded total of short tests (compact_durations), not
+    a serial pole.
     """
     longest: dict[str, float] = defaultdict(float)
     for node, seconds in durations.items():
         module, test = _entry_of(node)
+        if test is None:
+            continue
         longest[module] = max(longest[module], seconds)
-        if test is not None:
-            entry = f"{module}::{test}"
-            longest[entry] = max(longest[entry], seconds)
+        entry = f"{module}::{test}"
+        longest[entry] = max(longest[entry], seconds)
     poles: dict[tuple[str, ...], float] = {}
     for unit in units:
         total = sum(weights[entry] for entry in unit)
@@ -517,6 +520,8 @@ def _unit_poles(
         measured = max((longest.get(entry, 0.0) for entry in unit), default=0.0)
         if measured:
             poles[unit] = min(measured, total)
+        elif "::" in unit[0]:
+            poles[unit] = total  # an already-split unit is one indivisible test
         else:
             tests = top_level_tests(sources.get(unit[0].partition("::")[0], ""))
             poles[unit] = total / max(len(tests), 1)
