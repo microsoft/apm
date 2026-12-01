@@ -134,6 +134,8 @@ class InstallContext:
     # (rescued). See package_selection.previous_selected_subtree_keys (#3502).
     partial_dropped_dep_keys: frozenset[str] = frozenset()  # resolve
     partial_rescued_dep_keys: frozenset[str] = frozenset()  # resolve
+    # Roots `apm update` migrated to a subdirectory (#5669): dropped like those.
+    retired_dep_keys: frozenset[str] = frozenset()  # update
     # Dropped entries kept for retry: undeleted files or their dropped ancestors.
     partial_pinned_dep_keys: frozenset[str] = frozenset()  # cleanup
     dependency_graph: Any = None  # resolve

@@ -193,6 +193,7 @@ def previous_selected_subtree_keys(
     declarations: Sequence[DependencyReference],
     lockfile: LockFile,
     complete_dep_keys: Collection[str] | None,
+    retired: Collection[str] = (),
 ) -> tuple[frozenset[str], frozenset[str]]:
     """Split the selected packages' previously locked descendants for a partial install.
 
@@ -200,21 +201,37 @@ def previous_selected_subtree_keys(
     descendants the complete graph resolved this run no longer contains, and
     those it still reaches through another retained package.
     ``complete_dep_keys`` is ``None`` when resolution was incomplete.
+
+    *retired* are locked roots this run replaced (``apm update`` migrated a
+    marketplace root to its subdirectory, #5669). Each is a removal root too:
+    dropped with its unreached descendants unless the complete graph still
+    reaches it through another package, then rescued.
     """
     from apm_cli.install.orphans import OrphanOperation, decide_orphan_removal
 
+    unreached = frozenset(
+        key
+        for key in retired
+        if complete_dep_keys is not None
+        and key not in complete_dep_keys
+        and key in lockfile.dependencies
+    )
+    resolved = None if complete_dep_keys is None else {*complete_dep_keys, *unreached}
     decision = decide_orphan_removal(
         operation=OrphanOperation.TARGETED_INSTALL,
-        roots=selected_removal_roots(packages, declarations, lockfile),
+        roots=[
+            *selected_removal_roots(packages, declarations, lockfile),
+            *(lockfile.dependencies[key].to_dependency_ref() for key in unreached),
+        ],
         candidate_universe=lockfile,
         installed_paths=None,
-        resolved_keys=complete_dep_keys,
+        resolved_keys=resolved,
         intended=None,
         materialized=None,
         reachability=None,
         deployment_claims=None,
     )
-    return decision.candidate_keys, decision.rescued_keys
+    return decision.candidate_keys | unreached, decision.rescued_keys - unreached
 
 
 def selected_dependency_keys(
