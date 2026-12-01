@@ -88,3 +88,21 @@ def test_a_rewrite_keeps_another_owners_retained_record_only_while_its_entry_sta
     assert [row for row in out["PreToolUse"] if row["_apm_source"] == "_local/k"] == [
         _entry(_K, "_local/k")
     ]
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        'bash "/home/me/proj/.claude/hooks/p/scripts/p.sh" --strict',
+        'bash "${CLAUDE_PROJECT_DIR}/.claude/hooks/p/scripts/p.sh" --strict',
+        'bash "$FOO/.claude/hooks/p/scripts/p.sh" --strict',
+    ],
+    ids=["absolute", "braced-variable", "unknown-variable"],
+)
+def test_only_the_recorded_word_verbatim_is_evidence(spelling: str) -> None:
+    """QL: words are compared as recorded, never expanded or normalized. An entry whose
+    script word differs from p's record only by its expansion is not p's: it stays k's
+    candidate (refused / kept), never narrowed away."""
+    assert (
+        runs_another_owners_script("PreToolUse", _entry(spelling), _SIDECAR, {"_local/k"}) is False
+    )
