@@ -117,17 +117,21 @@ def net_prepare(row: Any, ctx: Any) -> Contribution:
     if variant is not None:
         if variant not in MIRROR_VARIANTS:
             raise ValueError(f"AX_NET_VARIANT={variant!r}; known: {MIRROR_VARIANTS}")
+        # mirror-401 needs the throttled REST resolve of an install; mirror-throttle
+        # needs a git listing, which update always makes (G1 run 46561854967:
+        # a throttled install resolve never reached git).
+        ops = ("install",) if variant == "mirror-401" else ("install", "update")
         eligible = (
             spec.name == "github"
-            and op == "install"
+            and op in ops
             and cell["RESP"] in THROTTLES
             and cell["ENV"] == "bare"
-            and channel_for(cell["RESP"], cell["PHASE"], op) == "resolve"
+            and (op == "update" or channel_for(cell["RESP"], cell["PHASE"], op) == "resolve")
         )
         if not eligible:
             return Contribution(
-                na=f"AX_NET_VARIANT={variant} needs HOST=github, OP=install, a throttle "
-                "RESP on the resolve channel and ENV=bare"
+                na=f"AX_NET_VARIANT={variant} needs HOST=github, OP in {ops}, a throttle "
+                "RESP (resolve channel for install) and ENV=bare"
             )
         # No ruling fixes the exit code; the variant oracles in oracles.py decide
         # (R160b: non-zero, dependency named, credential placement).

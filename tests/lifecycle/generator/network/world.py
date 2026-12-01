@@ -11,6 +11,7 @@ its built state between rows (refs, fault, egress log).
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shutil
@@ -67,16 +68,37 @@ _INERT_CLIS = {
 }
 
 
+_CREDENTIAL_HEADERS = ("authorization", "private-token", "job-token", "deploy-token")
+
+
+def _shape(name: str, value: str) -> str:
+    """A non-sentinel credential, described without its secret: scheme, user, length."""
+    scheme, _, credential = value.partition(" ")
+    if name.lower() != "authorization":
+        return f"{name.lower()} len={len(value)}"
+    if scheme.lower() == "basic":
+        try:
+            user, _, secret = base64.b64decode(credential).decode("utf-8").partition(":")
+        except (ValueError, UnicodeDecodeError):
+            return "basic undecodable"
+        return f"basic user={user or '-'} len={len(secret)}"
+    return f"{scheme.lower() or '-'} len={len(credential)}"
+
+
 def request_auth(observation: ScriptedRequest) -> str:
-    """``sentinel:<VAR>`` per sentinel the request carried, ``other`` for any other
-    credential header, else ``anon``."""
+    """``sentinel:<VAR>`` per sentinel the request carried; else ``other(<shape>)`` for
+    any other credential header (never its value); else ``anon``."""
     values = observation.header_values()
     names = [name for name, secret in SENTINELS.items() if any(secret in v for v in values)]
     if names:
         return "|".join(f"sentinel:{name}" for name in names)
-    credential_headers = ("authorization", "private-token", "job-token", "deploy-token")
-    if any(key.lower() in credential_headers for key, _ in observation.headers):
-        return "other"
+    shapes = [
+        _shape(key, value)
+        for key, value in observation.headers
+        if key.lower() in _CREDENTIAL_HEADERS
+    ]
+    if shapes:
+        return f"other({'; '.join(shapes)})"
     return "anon"
 
 
