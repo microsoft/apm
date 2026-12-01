@@ -208,32 +208,56 @@ def _project_mcp_config(deploy_root: Path, runtime: str) -> Path | None:
 
 
 def _cleaned_mcp_runtimes(
-    deploy_root: Path, lockfile: Any, removed_keys: Any, manifest_path: Path, *, user_scope: bool
+    deploy_root: Path,
+    lockfile: Any,
+    removed_keys: Any,
+    manifest_path: Path,
+    *,
+    user_scope: bool,
+    unprovable: bool = False,
 ) -> list[str]:
     """Runtimes whose MCP config this uninstall's stale cleanup rewrites.
 
     Those whose ownership (``_cleanup_mcp_ownership``: recorded, or a legacy
     lock's adopted baseline) includes one of the single plan's stale servers
     (``uninstall_mcp_plan``, the derivation cleanup itself uses); every owning
-    runtime when the plan cannot be derived (fail closed).
+    runtime when the plan cannot be derived (fail closed). With *unprovable*
+    (the readability leg), a legacy lock with stale servers judges every
+    runtime: adoption reads only a config it can parse, so an unreadable one
+    may hold a stale server and cannot be proven not to (#5653).
     """
-    ownership = _cleanup_mcp_ownership(deploy_root, lockfile, user_scope=user_scope)
-    if not ownership:
-        return []
-    from .mcp_plan import uninstall_mcp_plan
+    from apm_cli.integration.user_config_reader import unnamed_view_reads
 
-    try:  # the plan cleanup reads; unreadable state judges every runtime (fail closed)
-        plan = uninstall_mcp_plan(
-            deploy_root, manifest_path, lockfile, removed_keys, user_scope=user_scope
-        )
-        stale = plan.stale if plan is not None else frozenset()
-    except Exception:
-        stale = None
-    return [
+    with unnamed_view_reads():
+        ownership = _cleanup_mcp_ownership(deploy_root, lockfile, user_scope=user_scope)
+        legacy = unprovable and not _records_mcp_ownership(lockfile)
+        if not ownership and not legacy:
+            return []
+        from .mcp_plan import uninstall_mcp_plan
+
+        try:  # the plan cleanup reads; unreadable state judges every runtime (fail closed)
+            plan = uninstall_mcp_plan(
+                deploy_root, manifest_path, lockfile, removed_keys, user_scope=user_scope
+            )
+            stale = plan.stale if plan is not None else frozenset()
+        except Exception:
+            stale = None
+    runtimes = [
         runtime
         for runtime, servers in sorted(ownership.items())
         if stale is None or stale & set(servers or ())
     ]
+    if legacy and (stale is None or stale):
+        from apm_cli.factory import ClientFactory
+
+        runtimes += [r for r in sorted(ClientFactory.supported_clients()) if r not in runtimes]
+    return runtimes
+
+
+def _records_mcp_ownership(lockfile: Any) -> bool:
+    """Whether *lockfile* records per-runtime MCP ownership (an older APM did not)."""
+    recorded = getattr(lockfile, "mcp_target_servers", None)
+    return bool(recorded) or bool(getattr(lockfile, "_mcp_target_servers_present", False))
 
 
 def unreadable_uninstall_mcp_configs(
@@ -250,7 +274,7 @@ def unreadable_uninstall_mcp_configs(
 
     lines: list[str] = []
     for runtime in _cleaned_mcp_runtimes(
-        deploy_root, lockfile, removed_keys, manifest_path, user_scope=user_scope
+        deploy_root, lockfile, removed_keys, manifest_path, user_scope=user_scope, unprovable=True
     ):
         try:
             client = ClientFactory.create_client(
@@ -261,8 +285,8 @@ def unreadable_uninstall_mcp_configs(
                 if runtime == "vscode"
                 else Path(client.peek_config_path())
             )
-        except (ValueError, OSError):
-            continue
+        except (ValueError, OSError, NotImplementedError, KeyError):
+            continue  # a runtime with no config at this scope has nothing to judge
         shown = display_path(path, None if user_scope else deploy_root)
         if (refusal := mcp_cleanup_refusal(client, path, shown)) is not None:
             lines.append(refusal)

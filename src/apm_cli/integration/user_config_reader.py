@@ -15,6 +15,7 @@ writes it back, so the file keeps its encoding signature.
 
 from __future__ import annotations
 
+import contextlib
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -109,12 +110,28 @@ def parse_user_json(
 
 REFUSED = object()
 _NAMED: set[str] = set()
+_QUIET = [0]
+
+
+@contextlib.contextmanager
+def unnamed_view_reads():
+    """Read-only views inside a refusing preflight do not name a config themselves.
+
+    The preflight names an unparseable config once in its own refusal (#5653);
+    a view read on the way (legacy ownership adoption) would name it twice (I9).
+    A config the preflight does not refuse is still named by the next view read.
+    """
+    _QUIET[0] += 1
+    try:
+        yield
+    finally:
+        _QUIET[0] -= 1
 
 
 def warn_unparseable_once(exc: UnparseableUserConfigError, path: Path, next_step: str) -> None:
     """Print one ``[!]`` naming an unparseable config, once per file per run."""
     key = str(path)
-    if key in _NAMED:
+    if key in _NAMED or _QUIET[0]:
         return
     _NAMED.add(key)
     from apm_cli.core.command_logger import library_logger
