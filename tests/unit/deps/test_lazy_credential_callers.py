@@ -472,3 +472,89 @@ def test_a_verbose_github_virtual_validation_defers_its_credential() -> None:
     probe.assert_called_once()
     assert any(line.startswith("Auth deferred: host=github.com") for line in lines)
     assert _resolutions(manager) == 0
+
+
+# AUTH D1 2(d): anonymously a missing and a private github.com repository look the
+# same (git asks for a username), so both get exactly 1 resolution.
+_ANON_CHALLENGE = (
+    "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+)
+_NOT_FOUND = (
+    "remote: Repository not found.\n"
+    "fatal: repository 'https://github.com/acme/private.git/' not found"
+)
+
+
+def _github_clone(credentialed_answer: str | None, token: str | None):
+    """Clone ``acme/private`` from github.com; anonymous attempts are challenged.
+
+    *credentialed_answer* is the stderr a credentialed clone fails with (None:
+    it succeeds). Returns ``(outcome, presented, chain walks, manager)``.
+    """
+    import subprocess
+
+    presented: list[bool] = []
+
+    def clone(url: str, env: dict[str, str], _target: Path) -> None:
+        credentialed = any(str(v).startswith("Authorization: ") for v in env.values())
+        presented.append(credentialed)
+        if not credentialed:
+            raise subprocess.CalledProcessError(128, ["git", "clone"], stderr=_ANON_CHALLENGE)
+        if credentialed_answer is not None:
+            raise subprocess.CalledProcessError(128, ["git", "clone"], stderr=credentialed_answer)
+
+    resolver, manager = _resolver()
+    manager.get_token_for_purpose.return_value = token
+    chain = patch.object(
+        AuthResolver, "_resolve_token", autospec=True, side_effect=AuthResolver._resolve_token
+    )
+    with patch.dict(os.environ, {}, clear=True), chain as walks, invocation_scope():
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        try:
+            outcome: Exception | None = downloader._execute_transport_plan(
+                "acme/private",
+                Path("unused-target"),
+                dep_ref=DependencyReference(repo_url="acme/private", reference="main"),
+                clone_action=clone,
+            )
+        except RuntimeError as exc:
+            outcome = exc
+    return outcome, presented, walks.call_count, manager
+
+
+def test_a_private_github_package_resolves_once_then_installs() -> None:
+    outcome, presented, walks, manager = _github_clone(None, _TOKEN)
+
+    assert outcome is None
+    assert presented == [False, True]
+    assert walks == 1 and _resolutions(manager) == 1
+
+
+def test_a_missing_github_package_with_a_credential_resolves_once_then_fails_not_found() -> None:
+    """A 404 with the credential is the not-found [x], with no second resolve."""
+    from apm_cli.core.auth_outcome import RepositoryNotFoundError
+
+    outcome, presented, walks, manager = _github_clone(_NOT_FOUND, _TOKEN)
+
+    assert isinstance(outcome, RepositoryNotFoundError)
+    assert "acme/private not found" in str(outcome)
+    assert presented == [False, True]
+    assert walks == 1
+    assert manager.resolve_credential_from_gh_cli.call_count == 0
+    assert manager.resolve_credential_from_git.call_count == 0
+
+
+def test_a_github_package_with_no_credential_sends_none_and_says_not_accessible() -> None:
+    """Nothing resolves: 0 sends, and the [x] names both causes plus the owner's remedy."""
+    outcome, presented, walks, _manager = _github_clone(None, None)
+
+    assert isinstance(outcome, RuntimeError)
+    message = str(outcome)
+    assert message.startswith(
+        "Repository acme/private was not found on github.com, or it is not accessible "
+        "without a credential. Authentication failed for clone on github.com."
+    )
+    assert "No token available." in message
+    assert "via plain HTTPS" not in message
+    assert not any(presented)
+    assert walks == 1
