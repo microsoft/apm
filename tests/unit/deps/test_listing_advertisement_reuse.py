@@ -52,12 +52,20 @@ class _Raw:
         self._body.close()
 
 
+_EMPTY = {
+    # Service header and flush only (RT's probe shape): no ref section at all.
+    "empty-truncated": _pkt("# service=git-upload-pack\n") + b"0000",
+    # Service header, flush, and an empty ref section.
+    "empty-flushed": _pkt("# service=git-upload-pack\n") + b"0000" + b"0000",
+}
+
+
 def _response(kind: str) -> requests.Response:
     response = requests.Response()
-    if kind == "advertisement":
+    if kind == "advertisement" or kind in _EMPTY:
         response.status_code = 200
         response.headers["Content-Type"] = _ADVERTISEMENT_TYPE
-        response.raw = _Raw(_ADVERTISED)
+        response.raw = _Raw(_ADVERTISED if kind == "advertisement" else _EMPTY[kind])
     elif kind == "challenge":
         response.status_code = 401
         response.headers["WWW-Authenticate"] = 'Basic realm="GitHub"'
@@ -164,3 +172,22 @@ def test_repositories_that_differ_only_in_case_share_a_memo_only_on_github(
 
     assert (first, second) == (ListingProbe.OPEN, ListingProbe.OPEN)
     assert len(wire.sent) == probes
+
+
+@pytest.mark.parametrize("kind", sorted(_EMPTY))
+def test_an_open_probe_with_no_refs_is_never_served_as_an_empty_listing(
+    wire: SimpleNamespace, tmp_path, kind: str
+) -> None:
+    """AUTH ruling (A): an OPEN probe whose advertisement carries no ref falls back to
+    git's own listing; it is never answered as "no branches or tags"."""
+    wire.kind = kind
+    url = "https://github.com/o/r.git"
+
+    with invocation_scope():
+        assert probe_listing_url(url) is ListingProbe.OPEN
+        listed = git_remote_refs(url, env=_plain_env(tmp_path), options=("--tags", "--heads"))
+
+    (request,) = wire.sent
+    assert "Authorization" not in request.headers
+    assert len(wire.listed) == 1
+    assert listed.stdout == "from-git\n"
