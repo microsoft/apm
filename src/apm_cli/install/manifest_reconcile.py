@@ -955,19 +955,20 @@ def reconcile_project_deployed_state(
     deploy_root: Path | None = None,
     lock_root: Path | None = None,
     user_scope: bool = False,
-    verbose: bool = False,
+    diagnostics: DiagnosticCollector,
 ) -> bool:
-    """Reconcile and persist a project's deployed state after a command."""
+    """Reconcile and persist a project's deployed state after a command.
+
+    It only records into *diagnostics*; the command renders them once (R3).
+    """
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
     from apm_cli.integration.targets import active_targets, active_targets_user_scope
-    from apm_cli.utils.diagnostics import DiagnosticCollector
 
     deploy_root = deploy_root or manifest_root
     lock_path = get_lockfile_path(lock_root or manifest_root)
     lockfile = LockFile.read(lock_path)
     if lockfile is None:
         return False
-    diagnostics = DiagnosticCollector(verbose=verbose)
     declared = declared_target_profiles(
         manifest_root,
         user_scope=user_scope,
@@ -1006,5 +1007,4 @@ def reconcile_project_deployed_state(
     )
     if changed:
         lockfile.save(lock_path)
-    diagnostics.render_summary()
     return changed
