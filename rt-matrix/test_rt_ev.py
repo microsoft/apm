@@ -54,6 +54,10 @@ def _snapshot(user_dir, user_file):
     return (user_file.read_bytes(), sorted((p.name, p.read_bytes()) for p in user_dir.iterdir() if p.is_file()))
 
 
+def obstacle_kind(o):
+    return {"fifo": "fifo", "link_dir": "symlink", "link_file": "symlink", "file": "file", "dir_garbage": "dir"}[o]
+
+
 def _git_net(res):
     return [e for e in res.shim if e.get("event") == "git"
             and (e.get("subcommand") or e.get("command")) in ("clone", "fetch", "ls-remote")]
@@ -78,7 +82,14 @@ def test_EV_checkout_obstacle_evicted_and_refetched(tmp_path, obstacle):
     for e in entries:
         _plant(e, obstacle, user_dir, user_file)
 
+    def _drop_deployed():
+        # Force materialization from the cache: the deployed package would otherwise short-circuit the read.
+        for d in ("apm_modules", ".github"):
+            shutil.rmtree(s.consumer / d, ignore_errors=True)
+
+    _drop_deployed()
     second = s.run(INSTALL, timeout=150, **kw)
+    _drop_deployed()
     third = s.run(INSTALL, timeout=150, **kw)
 
     lines2 = [ln for ln in second.out.splitlines() if "Discarding cached" in ln or "Evicting corrupt" in ln]
@@ -96,6 +107,8 @@ def test_EV_checkout_obstacle_evicted_and_refetched(tmp_path, obstacle):
         "user_data_unchanged": after == before, "cred_off_origin": off_origin + fills_off}))
     assert not second.leaked() and not third.leaked(), "token printed"
     assert after == before, "a link target (user data) changed"
+    if not lines2 and kinds == [obstacle_kind(obstacle)] and not _git_net(second):
+        pytest.fail("NOT DECISIVE: the second install did not read the checkout cache")
     assert not off_origin and not fills_off, f"credential outside the origin: {off_origin + fills_off}"
     assert second.rc == 0, "second install failed\n" + second.out[-800:]
     assert len(lines2) == 1, f"expected one console line about the entry, got {len(lines2)}"
