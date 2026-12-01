@@ -227,8 +227,14 @@ def executed_paths(command: str) -> frozenset[str]:
 
 
 def executed_script_words(command: str) -> tuple[str, ...]:
-    """:func:`executed_paths` as spelled (``/`` separators, case kept), for a resolver."""
-    words = _words(command) or ()
+    """:func:`executed_paths` as spelled (``/`` separators, case kept), for a resolver.
+
+    On Windows a backslash is a path separator, never a shell escape: it becomes
+    ``/`` before splitting, so ``C:\\Users\\...`` stays one absolute path.
+    """
+    import os
+
+    words = _words(command.replace("\\", "/") if os.name == "nt" else command) or ()
     return tuple(
         word.replace("\\", "/")
         for word in _executed_words(list(words))
