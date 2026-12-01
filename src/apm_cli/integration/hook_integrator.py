@@ -2053,6 +2053,7 @@ class HookIntegrator(BaseIntegrator):
                 write_hook_sidecar(sidecar_path, kept)
             elif had_sidecar:
                 remove_hook_sidecar(sidecar_path)
-        except (ValueError, OSError, TypeError):
+        except (ValueError, OSError, TypeError) as exc:
             stats["errors"] += 1
-            stats.setdefault("failed_paths", []).append(json_path.as_posix())
+            failed = getattr(exc, "filename", None) or json_path  # the sidecar when it failed
+            stats.setdefault("failed_paths", []).append(Path(failed).as_posix())

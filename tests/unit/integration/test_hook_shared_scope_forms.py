@@ -58,6 +58,15 @@ def test_an_inline_command_is_scope_neutral() -> None:
     assert entry_scope_form(_entry("echo hi"), ".claude") is None
 
 
+@pytest.mark.parametrize(
+    "command",
+    ['echo "$CLAUDE_PROJECT_DIR"', "echo ${CLAUDE_PROJECT_DIR}", "cat .claude/settings.json"],
+)
+def test_command_text_without_a_script_reference_never_decides_a_scope(command: str) -> None:
+    """#5650: only APM's rewritten <root>/hooks/ reference tells two renderings apart."""
+    assert entry_scope_form(_entry(command), ".claude") is None
+
+
 @pytest.mark.parametrize("form", ["posix", "windows"])
 @pytest.mark.parametrize("retiring_user", [False, True], ids=["project-retires", "user-retires"])
 def test_each_scope_retires_only_its_own_rendering(form: str, retiring_user: bool) -> None:
@@ -220,3 +229,27 @@ def test_a_fifo_hook_file_is_unknown_without_blocking(tmp_path) -> None:
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, previous)
+
+
+def test_a_scope_lockfile_is_read_once_per_invocation(tmp_path, monkeypatch) -> None:
+    """T3 cost budget: P=50 packages x (other-scope owner + retiring markers) read the
+    lockfile ONCE (base: 100 reads); a rewrite within the command is read again."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.integration.hook_shared_scope import _lockfile_owner, _retiring_markers
+
+    lock = tmp_path / "apm.lock.yaml"
+    lock.write_text('lockfile_version: "1"\ndependencies: []\n', encoding="utf-8")
+    reads: list = []
+    original = LockFile.read.__func__
+    monkeypatch.setattr(
+        LockFile, "read", classmethod(lambda cls, path: reads.append(path) or original(cls, path))
+    )
+    with invocation_scope():
+        for _ in range(50):
+            _lockfile_owner(tmp_path)
+            _retiring_markers(tmp_path)
+        assert len(reads) == 1
+        lock.write_text('lockfile_version: "1"\ndependencies: []\n\n', encoding="utf-8")
+        _lockfile_owner(tmp_path)
+        assert len(reads) == 2

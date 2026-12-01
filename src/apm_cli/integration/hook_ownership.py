@@ -282,7 +282,10 @@ def read_cleanup_hook_configs(
     project = project_hook_config(root, json_path, user_scope=user_scope)
     if project and has_symlink_component(root, json_path.parent):
         raise OSError(errno.ELOOP, "refusing a linked hook config directory", str(json_path))
-    sidecar = read_hook_object(sidecar_path, regular_only=True) if sidecar_path else {}
+    try:
+        sidecar = read_hook_object(sidecar_path, regular_only=True) if sidecar_path else {}
+    except (OSError, ValueError) as exc:  # name the sidecar, not the config (R133)
+        raise OSError(errno.EINVAL, f"unreadable hook sidecar: {exc}", str(sidecar_path)) from exc
     # A user-scope link was resolved by user_link_target: the file read is never
     # a link, FIFO or device, so a special target raises instead of blocking.
     config = user_link_target(json_path, root, user_scope=user_scope)

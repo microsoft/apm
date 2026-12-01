@@ -557,11 +557,19 @@ def test_prune_keeps_the_other_scopes_entries_on_every_merged_target(
     manifest(user_dir, "user", packages["pkgb"])
     world.apm("install", cwd=home)
     world.apm("install", "-g", cwd=home)
-    assert _runs(project_config, "pkga-marker") and _runs(user_config, "pkgb-marker")
+    # A target that offers no hooks at user scope (antigravity) deploys pkgb nowhere.
+    user_hooks = "hooks" not in profile.unsupported_user_primitives
+    assert _runs(project_config, "pkga-marker")
+    if user_hooks:
+        assert _runs(user_config, "pkgb-marker"), f"{target}: -g did not deploy pkgb's hook"
+    else:
+        # This target offers no hooks at user scope: -g deploys pkgb's hook NOWHERE.
+        deployed = [p for p in home.rglob("*.json") if _runs(p, "pkgb-marker")]
+        assert deployed == [], f"{target}: -g deployed a hook it does not offer: {deployed}"
     gone, kept, kept_config = (
         ("pkgb", "pkga", project_config) if user else ("pkga", "pkgb", user_config)
     )
-    kept_bytes = kept_config.read_bytes()
+    kept_bytes = kept_config.read_bytes() if kept_config.exists() else None
 
     if user:
         manifest(user_dir, "user", None)
@@ -570,12 +578,16 @@ def test_prune_keeps_the_other_scopes_entries_on_every_merged_target(
         manifest(home, "home", None)
         world.apm("prune", cwd=home)
 
-    assert _runs(kept_config, f"{kept}-marker"), f"{target}: the other scope's entry was removed"
+    if user_hooks or kept == "pkga":
+        assert _runs(kept_config, f"{kept}-marker"), (
+            f"{target}: the other scope's entry was removed"
+        )
     assert not _runs(project_config, f"{gone}-marker") and not _runs(
         user_config, f"{gone}-marker"
     ), f"{target}: the pruned scope left its entry"
     if project_config != user_config:
-        assert kept_config.read_bytes() == kept_bytes, f"{target}: the other scope's file changed"
+        after = kept_config.read_bytes() if kept_config.exists() else None
+        assert after == kept_bytes, f"{target}: the other scope's file changed"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")

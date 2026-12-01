@@ -94,19 +94,25 @@ NO_SHARED_OWNER = SharedScopeOwner()
 
 
 def entry_scope_form(entry: dict, root_dir: str) -> str | None:
-    """``"project"``, ``"user"`` or ``None`` (scope-neutral) for one merged hook entry."""
+    """``"project"``, ``"user"`` or ``None`` (scope-neutral) for one merged hook entry.
+
+    Only the script reference APM rewrote (``<root>/hooks/...``) differs between
+    the two scopes' renderings of one package. Any other text, even one naming
+    ``$CLAUDE_PROJECT_DIR`` or ``.claude/``, is the package's own command and
+    never decides a scope (#5650); a neutral entry is judged by the lockfiles.
+    """
     from apm_cli.integration.hook_integrator import CLAUDE_PROJECT_DIR
 
     text = json.dumps({key: value for key, value in entry.items() if key != "_apm_source"})
     # Windows renders backslashes (JSON-escaped as two); classify one separator (#5637).
     text = text.replace("\\\\", "/")
-    if CLAUDE_PROJECT_DIR in text:
-        return "project"
-    root = root_dir.strip("/") + "/"
-    if not root_dir or root not in text:
+    script = root_dir.strip("/") + "/hooks/"
+    if not root_dir or script not in text:
         return None
-    # A project rendering references the target root relatively; a user one under a path.
-    relative = re.search(r"(?<![\w/.~$}-])" + re.escape(root), text)
+    if re.search(re.escape(CLAUDE_PROJECT_DIR) + r'\}?(?:\\")?/' + re.escape(script), text):
+        return "project"
+    # A project rendering references the scripts relatively; a user one under a path.
+    relative = re.search(r"(?<![\w/.~$}-])" + re.escape(script), text)
     return "project" if relative else "user"
 
 
@@ -213,20 +219,67 @@ def _read_other_lockfile(lock_root: Path):
     lockfile_path = resolve_lockfile_path_for_read(lock_root, read_only=True)
     if not lockfile_exists(lockfile_path) and not lockfile_path.is_symlink():
         return lockfile_path, None
+    if not lockfile_path.is_file():  # a FIFO or device would block the read: unreadable
+        raise ValueError(f"not a regular file {lockfile_path}")
     lockfile = LockFile.read(lockfile_path)
     if lockfile is None:
         raise ValueError(f"unreadable lockfile {lockfile_path}")
     return lockfile_path, lockfile
 
 
-def _lockfile_owner(lock_root: Path, root_dir: str = "") -> SharedScopeOwner:
+_SCOPE_MEMO = "hook-shared-scope-projections"
+
+
+def _scope_signature(lock_root: Path) -> tuple:
+    """Stat of one scope's lockfile and manifest: a rewrite in the command changes it."""
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.deps.lockfile import resolve_lockfile_path_for_read
+
+    signature = []
+    for path in (
+        resolve_lockfile_path_for_read(lock_root, read_only=True),
+        manifest_file(lock_root),
+    ):
+        try:
+            st = os.stat(path)
+            signature.append((str(path), st.st_mtime_ns, st.st_size, st.st_ino))
+        except (OSError, ValueError):
+            signature.append((str(path), None))
+    return tuple(signature)
+
+
+def _scope_projection(lock_root: Path):
+    """``(path, lockfile, owner)`` of one scope; ``lockfile`` ``None`` when absent.
+
+    Raises when the lockfile is unreadable. Read and projected once per command
+    invocation and scope (not per package and target), keyed by the lockfile's
+    and manifest's stat so a rewrite within the command is read again.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_SCOPE_MEMO)
+    key = _scope_signature(lock_root)
+    if memo is not None and key in memo:
+        cached = memo[key]
+    else:
+        try:
+            path, lockfile = _read_other_lockfile(lock_root)
+            cached = (path, lockfile, None if lockfile is None else _markers(lockfile, lock_root))
+        except Exception as exc:
+            cached = exc
+        if memo is not None:
+            memo[key] = cached
+    if isinstance(cached, Exception):
+        raise cached
+    return cached
+
+
+def _lockfile_owner(lock_root: Path) -> SharedScopeOwner:
     """Hook markers of every dependency and root-local source the lockfile records."""
     lockfile_path = None
     try:
-        lockfile_path, lockfile = _read_other_lockfile(lock_root)
-        if lockfile is None:
-            return NO_SHARED_OWNER
-        return _markers(lockfile, lock_root, root_dir)
+        lockfile_path, lockfile, owner = _scope_projection(lock_root)
+        return NO_SHARED_OWNER if lockfile is None else owner
     except Exception:
         from apm_cli.deps.lockfile import get_lockfile_path
 
@@ -309,13 +362,11 @@ def _retiring_markers(lock_root: Path) -> frozenset[str] | None:
     from apm_cli.core.invocation_memo import invocation_memo
 
     try:
-        _path, lockfile = _read_other_lockfile(lock_root)
+        _path, lockfile, owner = _scope_projection(lock_root)
     except Exception:
         return None
     noted = frozenset(invocation_memo("hook_retiring_markers") or ())
-    if lockfile is None:
-        return noted
-    return _markers(lockfile, lock_root).markers | noted
+    return noted if lockfile is None else owner.markers | noted
 
 
 def _covered(path: str, claims, directories) -> bool:
@@ -354,7 +405,7 @@ def drop_other_scope_files(managed_files, project_root: Path, *, user_scope: boo
         return managed_files
     lock_root = _other_scope_root(user_scope=user_scope)
     try:
-        _path, lockfile = _read_other_lockfile(lock_root)
+        _path, lockfile, _owner = _scope_projection(lock_root)
     except Exception:
         return set()
     if lockfile is None:
@@ -377,7 +428,7 @@ def other_scope_owner(target, json_path: Path, *, user_scope: bool) -> SharedSco
     if other_config is None or not _same_file(json_path, other_config):
         return NO_SHARED_OWNER
     root_dir = getattr(target, "root_dir", "")
-    owner = _lockfile_owner(_other_scope_root(user_scope=user_scope), root_dir)
+    owner = _lockfile_owner(_other_scope_root(user_scope=user_scope))
     retiring = _retiring_markers(_other_scope_root(user_scope=not user_scope))
     return replace(
         owner, retiring_user_scope=user_scope, root_dir=root_dir, retiring_markers=retiring

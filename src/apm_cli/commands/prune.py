@@ -83,6 +83,22 @@ def _orphan_decision(
     )
 
 
+def _kept_hook_files(hook_stats: dict, project_root: Path, hook_errors: int) -> str:
+    """One kept line naming each hook config or sidecar prune could not reconcile (R133)."""
+    from ..core.remediation import kept_file_message
+
+    root = project_root.resolve().as_posix().rstrip("/") + "/"
+    shown = sorted(
+        {
+            path[len(root) :] if path.startswith(root) else path
+            for path in (Path(p).resolve().as_posix() for p in hook_stats.get("failed_paths", []))
+        }
+    )
+    subject = ", ".join(shown) or f"hook entries of {hook_errors} pruned dependency(ies)"
+    reason = "it could not be read or rewritten safely, so its hook entries stay"
+    return kept_file_message(subject, reason, HOOK_CONFIG_STALE)
+
+
 def _drop_pruned_rows(lockfile: LockFile, pruned_keys, project_root: Path) -> None:
     """Drop the pruned rows, noting their hook markers first (#5595).
 
@@ -637,11 +653,7 @@ def prune(ctx, dry_run):
                 )
                 hook_errors = hook_stats.get("errors", 0)
                 if hook_errors:
-                    logger.warning(
-                        f"Hook reconciliation incomplete for {hook_errors} "
-                        "dependency(ies) -- some hook entries may be stale. "
-                        f"{HOOK_CONFIG_STALE.sentence()}"
-                    )
+                    logger.warning(_kept_hook_files(hook_stats, project_root, hook_errors))
                 elif hook_stats.get("merged_hooks_changed"):
                     logger.progress("Reconciled merged hook ownership for pruned package(s)")
             except Exception as e:

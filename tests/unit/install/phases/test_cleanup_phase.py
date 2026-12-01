@@ -558,8 +558,8 @@ class TestOrphanCleanupFullRun:
 
         mock_cep.assert_called_once_with([fake_target], tmp_path)
 
-    def test_orphan_cleanup_logs_skipped_user_edit(self, tmp_path):
-        """skipped_user_edit entries trigger logger.cleanup_skipped_user_edit."""
+    def test_orphan_cleanup_does_not_rename_a_skipped_user_edit(self, tmp_path):
+        """The cleanup owner names a skipped user edit once; the phase never repeats it (R137b)."""
         orphan_dep = _make_orphan_dep(["docs/edited.md"])
         lf = _make_lockfile({"old-doc": orphan_dep})
         ctx = _make_ctx(
@@ -583,7 +583,7 @@ class TestOrphanCleanupFullRun:
         ):
             cleanup.run(ctx)
 
-        ctx.logger.cleanup_skipped_user_edit.assert_called_once_with("docs/edited.md", "old-doc")
+        ctx.logger.cleanup_skipped_user_edit.assert_not_called()
 
     def test_orphan_cleanup_refusal_retains_existing_hash_and_owner_key(self, tmp_path):
         """A failed orphan cleanup remains attributable without a new owner."""
@@ -943,7 +943,7 @@ class TestStaleCleanupFullRun:
         ):
             cleanup.run(ctx)
 
-        ctx.logger.cleanup_skipped_user_edit.assert_called_once_with(edited, "pkg")
+        ctx.logger.cleanup_skipped_user_edit.assert_not_called()  # the owner names it (R137b)
 
     def test_stale_cleanup_no_logger_no_crash(self, tmp_path):
         old = ".github/agents/old.md"
