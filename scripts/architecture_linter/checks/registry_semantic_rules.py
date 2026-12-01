@@ -614,9 +614,7 @@ def _check_auth_phrase_owner(provider: FactsProvider) -> Iterable[Violation]:
     """
     rule_id = "transport-platform-auth-phrase-owner"
     findings: list[Violation] = []
-    for path in _python_paths(provider, _SRC):
-        if path == _AUTH_PHRASE_OWNER:
-            continue
+    for path in _python_paths(provider, under=_SRC, exclude=(_AUTH_PHRASE_OWNER,)):
         index = provider.tree_index(path)
         if index is None or index.root is None:
             continue

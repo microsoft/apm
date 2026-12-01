@@ -1623,12 +1623,10 @@ class AuthResolver:
         env = dict(base_env) if base_env is not None else os.environ.copy()
         AuthResolver._clear_platform_token_env(env)
         AuthResolver._clear_git_auth_env(env)
-        env["GIT_TERMINAL_PROMPT"] = "0"
-        # ADO credentials arrive only as an APM-managed header. An echo
-        # askpass would make Git answer a 401 with its own prompt text as
-        # Basic credentials, so ADO children get no askpass (POSIX) and fail
-        # with "terminal prompts disabled", which the auth chain classifies.
-        env["GIT_ASKPASS"] = "" if host_kind == "ado" and sys.platform != "win32" else "echo"
+        from ..utils.git_env import set_non_answering_prompts
+
+        # A 401 fails with "could not read Username": never prompt text as Basic.
+        set_non_answering_prompts(env)
         env.update(_GIT_MESSAGE_LOCALE_ENV)
         if host_kind == "ado" and not token:
             from ..deps.git_auth_env import GitAuthEnvBuilder

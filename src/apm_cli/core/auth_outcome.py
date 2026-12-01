@@ -319,8 +319,9 @@ def _cause_chain(error: object) -> Iterator[BaseException]:
 
     An explicit ``__cause__`` is always followed. The implicit ``__context__``
     (the exception being handled when this one was raised) is not followed past
-    a failure that carries its own credential challenge: a later attempt's 401
-    is never read as the earlier rate limit it was raised while handling.
+    a failure that carries its own answer (an HTTP response or status, or a
+    credential challenge): a later attempt's 401 or 403 is never read as the
+    earlier rate limit it was raised while handling.
     """
     current = error if isinstance(error, BaseException) else None
     seen: set[int] = set()
@@ -328,7 +329,7 @@ def _cause_chain(error: object) -> Iterator[BaseException]:
         seen.add(id(current))
         yield current
         nxt = getattr(current, "__cause__", None)
-        if nxt is None and not _own_challenge(current):
+        if nxt is None and not _own_answer(current):
             nxt = getattr(current, "__context__", None)
         current = nxt if isinstance(nxt, BaseException) else None
 
@@ -336,11 +337,15 @@ def _cause_chain(error: object) -> Iterator[BaseException]:
 _OWN_CHALLENGE_RE = re.compile(r"(?:returned error:|\bhttp(?: error)?)\s*401\b", re.IGNORECASE)
 
 
-def _own_challenge(error: BaseException) -> bool:
-    """Whether *error* itself (not its context) reports a credential challenge (401)."""
+def _own_answer(error: BaseException) -> bool:
+    """Whether *error* itself (not its context) carries a server answer to classify.
+
+    An HTTP response or status of its own (a REST 403 SAML refusal, a 401), or
+    git's own report of a credential challenge.
+    """
     response = getattr(error, "response", None)
     status = getattr(error, "status_code", None) or getattr(response, "status_code", None)
-    if status == 401:
+    if isinstance(status, int) or response is not None:
         return True
     texts = [str(error)]
     for name in ("stderr", "stdout"):

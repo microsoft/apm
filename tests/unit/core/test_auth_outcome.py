@@ -473,3 +473,57 @@ def test_a_failure_without_its_own_challenge_keeps_the_throttle_it_followed() ->
 
     outcome = classify_auth_outcome(host_kind="github", public_github_anonymous=True, error=error)
     assert outcome.kind is AuthOutcomeKind.THROTTLED
+
+
+def test_a_rest_refusal_raised_while_handling_a_throttle_is_its_own_answer() -> None:
+    """W3: a REST 403 (SAML) raised in a throttle handler is classified by its own body."""
+    from apm_cli.core.auth_outcome import AuthOutcomeKind, classify_auth_outcome
+
+    response = requests.Response()
+    response.status_code = 403
+    response._content = (
+        b'{"message": "Resource protected by organization SAML enforcement. You must '
+        b'grant your Personal Access token access to this organization."}'
+    )
+    error = _raised_while_handling_a_throttle(requests.HTTPError(response=response))
+
+    outcome = classify_auth_outcome(host_kind="github", public_github_anonymous=True, error=error)
+    assert outcome.kind is AuthOutcomeKind.AUTH_REQUIRED
+
+
+def test_a_throttle_git_printed_is_still_a_throttle() -> None:
+    """The URL and quoted-span rule never hides git's own ``remote:`` throttle line."""
+    import subprocess
+
+    from apm_cli.core.auth_outcome import AuthOutcomeKind, classify_auth_outcome
+
+    error = subprocess.CalledProcessError(
+        128,
+        ["git", "ls-remote", "https://github.com/acme/rules.git"],
+        output="",
+        stderr="remote: API rate limit exceeded for 203.0.113.7.\n"
+        "fatal: unable to access 'https://github.com/acme/rules.git/': "
+        "The requested URL returned error: 403\n",
+    )
+
+    outcome = classify_auth_outcome(host_kind="github", public_github_anonymous=True, error=error)
+    assert outcome.kind is AuthOutcomeKind.THROTTLED
+
+
+@pytest.mark.parametrize("public", (True, False), ids=("public-github", "managed"))
+def test_a_prompt_git_could_not_answer_is_an_auth_challenge(public: bool) -> None:
+    """K4: with no askpass answer, git's 401 reads "could not read Username"."""
+    import subprocess
+
+    from apm_cli.core.auth_outcome import AuthOutcomeKind, classify_auth_outcome
+
+    error = subprocess.CalledProcessError(
+        128,
+        ["git", "ls-remote"],
+        output="",
+        stderr="fatal: could not read Username for 'https://github.com': "
+        "terminal prompts disabled\n",
+    )
+
+    outcome = classify_auth_outcome(host_kind="github", public_github_anonymous=public, error=error)
+    assert outcome.kind is AuthOutcomeKind.AUTH_REQUIRED
