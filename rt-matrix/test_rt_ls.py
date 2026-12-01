@@ -195,7 +195,10 @@ CELLS = [
     ("dangling-race", "parent", "dangling", "race"),
     ("owntree-static", "parent", "owntree", "static"),
     ("owntree-race", "parent", "owntree", "race"),
+    ("edited-static", "parent", "edited", "static"),
+    ("foreign-static", "parent", "foreign", "static"),
 ]
+FOREIGN = "/usr/share"  # a directory another user (root) owns
 
 
 _GRID = [(c, s, a) for c in CELLS for s in ("project", "global") for a in ("skill", "hook")]
@@ -204,16 +207,32 @@ _GRID = [(c, s, a) for c in CELLS for s in ("project", "global") for a in ("skil
 @pytest.mark.parametrize("case", _GRID, ids=[f"ls{i + 1:02d}" for i in range(len(_GRID))])
 def test_ls(tmp_path, case):
     (cid, which, kind, when), scope, artifact = case
+    if kind == "foreign" and (WIN or not os.path.isdir(FOREIGN) or os.stat(FOREIGN).st_uid == os.getuid()):
+        pytest.skip("N/A: no foreign-owned directory on this host")
     w = _World(tmp_path, scope, artifact)
+    mroot = w.p.iso.config_root if w.g else w.p.proj
     d = w.parent if which == "parent" else w.nested
-    if kind == "outside":
+    edited_rel = None
+    if kind in ("outside", "edited"):
         target = w.victim(d, w.outside / "victim")
+        if kind == "edited":
+            edited_rel = next(f.relative_to(w.outside).as_posix() for f in sorted(target.rglob("*"))
+                              if f.is_file() and f.name != "user.txt")
+            with open(w.outside / edited_rel, "a") as fh:
+                fh.write("# user edit\n")
+    elif kind == "foreign":
+        target = Path(FOREIGN)
     elif kind == "owntree":
         target = w.victim(d, w.p.proj / "mine" if not w.g else w.p.iso.home / "mine")
     else:
         target = w.outside / "missing"
-    watch = w.outside if kind != "owntree" else target
+    watch = target if kind == "owntree" else w.outside
     before_watch = _digest(watch)
+    apm_files = sorted(k for k in before_watch if not k.endswith("user.txt") and k != "sibling.txt"
+                       and k != edited_rel) if kind in ("outside", "edited", "owntree") else []
+    state_before = {n: (mroot / n).read_bytes() for n in ("apm.yml", "apm.lock.yaml") if (mroot / n).exists()}
+    foreign_before = sorted((e.name, e.stat(follow_symlinks=False).st_mtime_ns) for e in os.scandir(FOREIGN)) \
+        if kind == "foreign" else None
     before_sib = _digest(w.outside)
     if when == "static":
         shutil.move(str(d), str(d) + ".rtorig")
@@ -253,23 +272,40 @@ def test_ls(tmp_path, case):
         assert not (w.outside / "missing").exists(), _m(f"{key}: target created")
     if cp.returncode != 0:
         assert named >= 1 or any("link" in ln.lower() for ln in obs["lines"]), _m("a refusal that names nothing")
+    if kind == "foreign":
+        after = sorted((e.name, e.stat(follow_symlinks=False).st_mtime_ns) for e in os.scandir(FOREIGN))
+        assert after == foreign_before, _m(f"{key}: foreign target changed")
     if os.environ.get("RT_LS_FINAL") and not WIN:
         g = scope == "global"
-        if when == "race" and kind != "dangling" and g:
-            assert cp.returncode == 1 and named == 1, _m(f"{key}: -g race must refuse rc 1 named once (rc {cp.returncode}, named {named})")
-        if when == "static" and g and kind != "dangling":
-            assert named >= 1, _m(f"{key}: static -g removed or kept something without naming it")
-            if deleted:
-                skipped = [ln for ln in obs["lines"] if "Skipped removing" in ln or "Kept skill directory" in ln]
-                assert not skipped, _m(f"{key}: message says kept/skipped but files at the target were deleted")
+        state_after = {n: (mroot / n).read_bytes() for n in ("apm.yml", "apm.lock.yaml") if (mroot / n).exists()}
+        incomplete = "incomplete" in text.lower() or "could not remove tracked" in text.lower()
+        if when == "race" and kind != "dangling":
+            assert not deleted, _m(f"{key}: race deleted at the swapped-in target")
+            leftover = os.path.lexists(d) and any(f.is_file() and f.name != "user.txt" for f in Path(d).rglob("*"))
+            if leftover:
+                assert cp.returncode == 1 and named == 1 and incomplete, _m(
+                    f"{key}: leftover must be named once, rc 1, cleanup incomplete (rc {cp.returncode}, named {named}, incomplete {incomplete})")
+            else:
+                assert cp.returncode == 0, _m(f"{key}: nothing left but rc {cp.returncode}")
+        if when == "static" and g and kind in ("outside", "owntree"):
+            assert deleted == apm_files, _m(f"{key}: static -g must remove exactly the unedited APM files (deleted {deleted}, apm {apm_files})")
+            assert cp.returncode == 0 and named == 1, _m(f"{key}: static -g rc {cp.returncode}, named {named} (bar rc 0, named once)")
+            contradict = [ln for ln in text.splitlines() if "Skipped removing" in ln or "Kept skill directory" in ln
+                          or "Could not remove" in ln]
+            assert not contradict, _m(f"{key}: message contradicts the removal: {contradict[:2]}")
+        if when == "static" and g and kind == "edited":
+            assert edited_rel not in deleted and (w.outside / edited_rel).exists(), _m(f"{key}: edited copy removed")
+            assert deleted == apm_files, _m(f"{key}: unedited APM files not removed (deleted {deleted}, apm {apm_files})")
+            assert named == 1, _m(f"{key}: edited copy named {named} times (bar once)")
+        if kind == "foreign":
+            assert cp.returncode == 1 and named == 1, _m(f"{key}: foreign link rc {cp.returncode}, named {named} (bar rc 1, once)")
+            assert state_after == state_before, _m(f"{key}: apm.yml/lock changed on a foreign-link refusal")
+        if when == "race" or kind in ("edited", "foreign") or (g and kind != "dangling"):
+            return  # the final bars above supersede 100d05d0 parity
     # Parity versus the 100d05d0 baseline (recorded locally, never on public CI).
     base = json.loads(BASELINE.read_text()).get(bkey) if BASELINE and BASELINE.exists() else None
     if base is None:
         return
-    if os.environ.get("RT_LS_FINAL") and not (scope == "project" or kind == "dangling"):
-        return  # -g race/static have their own final bars above (stricter than 100d05d0)
-    if os.environ.get("RT_LS_FINAL") and when == "race" and cp.returncode == 1 and named == 1:
-        return  # a named refusal once is accepted in place of rc/named parity
     assert cp.returncode == base["exit"], _m(f"{key}: rc {cp.returncode} != base {base['exit']}")
     extra = sorted(set(deleted) - set(base["deleted_outside"]))
     assert not extra, _m(f"{key}: deletes beyond base {extra}")
