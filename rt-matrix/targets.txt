@@ -1,2 +1,5 @@
 # label  commit-sha  suites
-s18q b38cff2965fbf7fbc62ba628af9a9c6c22b893f8 hkzp hk5684o
+f1e 28559791886a0a9ed9ad004af2bf5bea90fdf97e hkze
+f1b 28559791886a0a9ed9ad004af2bf5bea90fdf97e hkzb3o
+f1k 28559791886a0a9ed9ad004af2bf5bea90fdf97e hk5684o
+s18r b38cff2965fbf7fbc62ba628af9a9c6c22b893f8 hk5684o
