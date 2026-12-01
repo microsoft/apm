@@ -199,3 +199,80 @@ def test_LZ_update_lock(tmp_path, op, host_key, mode):
         pytest.skip("LIMITATION: no 401 challenge observed on this path")
     _pinned, _scoped, msgs = scope_verdict(host_key, mode, resolves, challenged)
     assert not msgs, "; ".join(msgs)
+
+
+# ---------------- QL 04:4x R185: private-404 escalation, truly-missing 404, challenge-only rows
+
+def _r185(tmp_path, host_key, form, *, private, rest_mode, auth_ok, git_fault_mode=None, exists=True):
+    key = host_key
+    repo, _https, _ssh, api, env, alias = HOSTS[key]
+    s = Scenario(tmp_path, [Repo(repo, FILES, private=private)])
+    dep = _dep(host_key, form)
+    if not exists:
+        dep = (dep.replace("/rules", "/missing") if isinstance(dep, str)
+               else {**dep, "git": dep["git"].replace("/rules", "/missing")})
+    s.manifest([dep])
+    kw = dict(tokens=True, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, env_extra={**env, **ALL_PATS},
+              server_password=ENV_TOKEN, auth_ok=auth_ok, remote_aliases={alias: repo} if alias else None,
+              server_username="oauth2" if key == "gitlab" else "x-access-token")
+    if api == "gitlab":
+        kw.update(gitlab_hosts=("gitlab.com",), gitlab_mode=rest_mode)
+    elif api == "github":
+        kw["default_mode"] = rest_mode
+    git_fault = {repo: git_fault_mode} if git_fault_mode else None
+    res = s.run(INSTALL, git_fault=git_fault, spy=True, **kw)
+    resolves, _sources, _purposes, shim = _count(res, DEP_HOST[host_key])
+    return res, resolves, shim
+
+
+@pytest.mark.parametrize("form", ["package", "shorthand"])
+@pytest.mark.parametrize("host_key", ["github", "gitlab", "generic"])
+def test_LZ_r185_private_404_escalates_once(tmp_path, host_key, form):
+    """An anonymous 404 on a PRIVATE resource escalates exactly one credential (same origin) and the install succeeds.
+    An under-send (fails where v0.39.2 installed) is a gate fail like an over-send."""
+    res, resolves, shim = _r185(tmp_path, host_key, form, private=True, rest_mode="404", auth_ok=True)
+    print("EVIDENCE " + json.dumps({"cell": f"R185-private404-{host_key}-{form}", "exit": res.rc,
+                                    "resolves": len(resolves), "callers": sorted({e.get("callers", "") for e in resolves})[:3],
+                                    "rest": [(e["host"], e["status"], bool(e["auth"])) for e in res.http][:6],
+                                    "errors": [ln.strip()[:220] for ln in res.out.splitlines() if "+-" in ln or "[x]" in ln][:3]}))
+    assert not res.leaked()
+    assert res.rc == 0, "under-send: a private dependency failed to install\n" + res.out[-800:]
+    assert len(resolves) == 1, f"expected exactly 1 credential on a private 404, got {len(resolves)}"
+
+
+@pytest.mark.parametrize("host_key", ["github", "gitlab", "generic"])
+def test_LZ_r185_truly_missing_404(tmp_path, host_key):
+    res, resolves, shim = _r185(tmp_path, host_key, "package", private=True, rest_mode="404", auth_ok=False,
+                                exists=False)
+    named = [ln for ln in res.out.splitlines() if "[x]" in ln or "+-" in ln]
+    print("EVIDENCE " + json.dumps({"cell": f"R185-missing404-{host_key}", "exit": res.rc, "resolves": len(resolves),
+                                    "named": [n.strip()[:200] for n in named][:3]}))
+    assert res.rc != 0, "a missing repository installed"
+    assert len(resolves) == 1, f"expected exactly 1 credential before naming a missing repository, got {len(resolves)}"
+    assert any("missing" in n for n in named), "no [x] line naming the missing dependency"
+
+
+CHALLENGE_ONLY = {  # name: (rest mode, git fault, expected resolutions)
+    "dns": ("unreachable", "unreachable", 0),
+    "timeout": ("timeout", None, 0),
+    "http500": ("500", "503", 0),
+    "http429": ("429", "429", 0),
+    "http401": ("ok", None, 1),  # private repo: git answers 401 to the anonymous attempt
+}
+
+
+@pytest.mark.parametrize("form", ["package", "shorthand"])
+@pytest.mark.parametrize("row", list(CHALLENGE_ONLY))
+def test_LZ_r185_challenge_only(tmp_path, row, form):
+    rest_mode, git_mode, expected = CHALLENGE_ONLY[row]
+    res, resolves, shim = _r185(tmp_path, "github", form, private=(row == "http401"), rest_mode=rest_mode,
+                                auth_ok=False, git_fault_mode=git_mode)
+    username = "could not read Username" in res.out
+    print("EVIDENCE " + json.dumps({"cell": f"R185-challenge-{row}-{form}", "exit": res.rc, "resolves": len(resolves),
+                                    "username_prompt": username,
+                                    "callers": sorted({e.get("callers", "") for e in resolves})[:3]}))
+    assert not res.leaked()
+    if row == "http401" and form == "shorthand" and not any(isinstance(o, tuple) or not o.authorization_present
+                                                            for o in res.server):
+        pytest.skip("LIMITATION: the file path did not reach git (REST served it)")
+    assert len(resolves) == expected, f"{row}: expected {expected} resolutions, got {len(resolves)}"
