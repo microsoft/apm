@@ -3339,7 +3339,7 @@ def test_a_kept_journal_names_one_executable_next_step(tmp_path: Path, apm_home:
 
     remedy = errors[-1]
     assert str(outside) in "\n".join(errors), errors
-    argv = shlex.split(remedy.split("'")[1])  # the one quoted step: rm -r <kept journal>
+    argv = shlex.split(remedy.split('"')[1])  # the one quoted step: rm -r <kept journal>
     assert argv[:2] == ["rm", "-r"] and len(argv) == 3, remedy
     assert remedy.endswith("run the command again."), remedy
     shutil.rmtree(argv[2])  # what `rm -r` does, in process (tests/unit spawns nothing)
