@@ -624,3 +624,36 @@ def test_install_g_refuses_a_nested_root_behind_a_foreign_parent_link(
     )
     assert refusals == 1, output
     assert link.is_symlink() and os.readlink(link) == str(destination)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_uninstall_g_names_a_foreign_parent_link_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5598 (RT-HK): a skill installed under ~/.config/opencode, then ~/.config becomes a
+    link another user owns. uninstall -g fails before any change and names the link once
+    with the link remedy, never as an unmanaged lockfile path (I9)."""
+    scenario = _scenario(tmp_path, apm_binary_path)
+    _write_root(scenario, [])
+    factory = LocalPackageFactory(scenario.isolated.package_root)
+    package = factory.create("opencode-skill", targets=("opencode",))
+    factory.add_skill(package, "demo", "---\nname: demo\ndescription: Demo\n---\n# Demo\n")
+    installed = scenario.run(
+        "install", "-g", str(package.root), "--target", "opencode", "--no-policy"
+    )
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    link, destination, before = _foreign_config_link(scenario)
+    manifest = (scenario.isolated.config_root / "apm.yml").read_bytes()
+
+    result = scenario.run("uninstall", "-g", str(package.root))
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert _tree_state(destination) == before, output
+    assert (scenario.isolated.config_root / "apm.yml").read_bytes() == manifest, output
+    assert result.returncode == 1, output
+    assert "records paths APM does not manage" not in output, output
+    refusals = output.count("Refusing to write through the link") + output.count(
+        "symlinked path component: .config."
+    )
+    assert refusals == 1, output
+    assert link.is_symlink() and os.readlink(link) == str(destination)

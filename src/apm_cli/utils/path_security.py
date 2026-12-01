@@ -25,6 +25,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+import threading
 import urllib.parse as _up
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -199,6 +200,9 @@ def followed_user_link(link: Path) -> bool:
     return user_owned_link(Path(text))
 
 
+_JUST_VERIFIED = threading.local()
+
+
 def foreign_user_link(path: Path) -> Path | None:
     """The first link on *path* that a ``-g`` write must not follow, or ``None``.
 
@@ -219,6 +223,25 @@ def foreign_user_link(path: Path) -> Path | None:
         return None
     home = os.path.abspath(Path.home()).rstrip(os.sep) + os.sep
     current = Path(os.path.abspath(path))
+    text = str(current)
+    # One walk per write: the seam walks the full path just before the write; the
+    # publish step's asks for it or an ancestor reuse that walk until the seam
+    # ends the write (forget_verified_write); every new write walks again.
+    verified = getattr(_JUST_VERIFIED, "path", None)
+    if verified is not None and (verified == text or verified.startswith(text + os.sep)):
+        return None
+    found = _walk_foreign_link(current, roots, home)
+    _JUST_VERIFIED.path = text if found is None else None
+    return found
+
+
+def forget_verified_write() -> None:
+    """End the current write: the next ask walks again (the seam calls it after each write)."""
+    _JUST_VERIFIED.path = None
+
+
+def _walk_foreign_link(current: Path, roots: tuple[str, ...], home: str) -> Path | None:
+    """:func:`foreign_user_link`'s walk: one ``lstat`` per component under HOME."""
     for candidate in reversed((current, *current.parents)):
         text = str(candidate)
         under_root = any(text == r or text.startswith(r.rstrip(os.sep) + os.sep) for r in roots)
@@ -238,15 +261,31 @@ def foreign_user_link(path: Path) -> Path | None:
 def refuse_foreign_user_link(path: Path) -> None:
     """Raise :class:`PathTraversalError` naming ``link -> target`` for :func:`foreign_user_link`."""
     link = foreign_user_link(path)
-    if link is None:
-        return
+    if link is not None:
+        raise PathTraversalError(_foreign_link_refusal(link))
+
+
+def foreign_link_refusal(paths: Iterable[Path]) -> str | None:
+    """The one refusal naming the first ``-g`` foreign link on any of *paths*, or ``None``.
+
+    For a command that judges recorded paths before it changes anything
+    (uninstall -g): the link is named once, as install names it.
+    """
+    for path in paths:
+        link = foreign_user_link(path)
+        if link is not None:
+            return _foreign_link_refusal(link)
+    return None
+
+
+def _foreign_link_refusal(link: Path) -> str:
     from apm_cli.utils.diagnostics import printable_ascii_text
 
     try:
         shown = printable_ascii_text(f"{link} -> {os.readlink(link)}")
     except OSError:
         shown = printable_ascii_text(str(link))
-    raise PathTraversalError(
+    return (
         f"Refusing to write through the link {shown}: -g writes through only links "
         "you own whose target and directory are yours. Replace the link, then retry."
     )
@@ -553,18 +592,41 @@ def ensure_path_within_resolved(path: Path, resolved_base: Path) -> Path:
     resolved = _strip_extended_prefix(resolve_path(path))
     resolved_base = _strip_extended_prefix(resolved_base)
     try:
-        if not is_within(resolved, resolved_base) and not escapes_through_user_link(
+        outside = not is_within(resolved, resolved_base) and not escapes_through_user_link(
             path, resolved, resolved_base
-        ):
-            raise PathTraversalError(
-                f"Path '{path}' resolves to '{resolved}' which is outside "
-                f"the allowed base directory '{resolved_base}'"
-            )
+        )
     except (TypeError, ValueError) as exc:
         raise PathTraversalError(
             f"Cannot verify containment of '{path}' within '{resolved_base}': {exc}"
         ) from exc
+    if outside:
+        # At -g a link under HOME is the usual cause: name it, as a write does.
+        raise PathTraversalError(
+            _home_link_refusal(path)
+            or (
+                f"Path '{path}' resolves to '{resolved}' which is outside "
+                f"the allowed base directory '{resolved_base}'"
+            )
+        )
     return resolved
+
+
+def _home_link_refusal(path: Path) -> str | None:
+    """The named refusal for the first link between HOME and *path* at ``-g``, or ``None``."""
+    if not _USER_LINK_ROOTS.get():
+        return None
+    home = Path(os.path.abspath(Path.home()))
+    current = Path(os.path.abspath(path))
+    if not current.is_relative_to(home):
+        return None
+    for candidate in reversed(current.parents):
+        if candidate == home or not candidate.is_relative_to(home):
+            continue
+        if candidate.is_symlink():
+            if not user_owned_link(candidate):
+                return _foreign_link_refusal(candidate)
+            return symlinked_deploy_refusal(candidate.relative_to(home).as_posix())
+    return None
 
 
 def _caseless(path: Path) -> str:

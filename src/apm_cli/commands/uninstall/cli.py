@@ -38,7 +38,7 @@ from ...install.locking import serialized_lifecycle
 from ...install.phases.finalize import hint_compile_after_removal, snapshot_compile_inputs
 from ...models.apm_package import APMPackage
 from ...models.dependency.selection import manifest_declarations_of
-from ...utils.path_security import PathTraversalError
+from ...utils.path_security import PathTraversalError, foreign_link_refusal
 from .engine import (
     IntegrationCleanupOutcome,
     LocalSurvivorRefreshError,
@@ -641,6 +641,9 @@ def _refuse_unvalidated_paths(
     )
     if not rejected:
         return
+    if refusal := foreign_link_refusal(Path(deploy_root) / path for path in rejected):
+        logger.error(f"Uninstall stopped: {refusal} No APM writes were made.")  # named once
+        sys.exit(1)
     logger.error("Uninstall stopped: apm.lock.yaml records paths APM does not manage:")
     for path in rejected:
         logger.error(f"  - {path}")

@@ -151,6 +151,9 @@ def record_after_write(path: str | os.PathLike[str], *, follow: bool = False) ->
 
     *follow* reports a symlink's destination too, as :func:`record_before_write` does.
     """
+    from apm_cli.utils.path_security import forget_verified_write
+
+    forget_verified_write()
     after = _after
     if after is not None:
         after(Path(path))
@@ -200,6 +203,7 @@ def write_text_lf(path: Path, data: str) -> None:
 def atomic_write_text(path: Path, data: str, **kwargs: Any) -> None:
     """:func:`apm_cli.utils.atomic_io.atomic_write_text` through the seam."""
     lf = kwargs.get("normalize_line_endings", True)
+    _refuse_foreign_link(path)  # the write's one walk; publish_target reuses it
     # A -g write through a user's link changes the target's bytes: journal them too.
     follow = atomic_io.publish_target(Path(path)) != Path(path)
     record_before_write(
@@ -227,6 +231,7 @@ def write_json_config(path: Path, data: Any, **kwargs: Any) -> bool:
     text = json_config_text(
         path, data, default_trailing_newline=kwargs.get("default_trailing_newline", True)
     )
+    _refuse_foreign_link(path)  # the write's one walk; publish_target reuses it
     follow = atomic_io.publish_target(Path(path)) != Path(path)
     record_before_write(
         path, follow=follow, expected=_text_hash(text), size=_text_size(text, lf=False)

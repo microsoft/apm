@@ -220,3 +220,21 @@ def test_a_g_write_refuses_a_directory_flipped_into_a_foreign_link_after_plannin
         with pytest.raises(PathTraversalError, match="rules"):
             write_seam.record_before_write(rules / "b.md")
     assert sorted(foreign.iterdir()) == []
+
+
+def test_a_containment_failure_through_a_home_link_names_the_link(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5598 (RT-HK): at -g a path that leaves its base through a link under HOME is
+    refused by name, never with the raw containment error."""
+    monkeypatch.setenv("HOME", str(home))
+    outside = tmp_path / "elsewhere"
+    (outside / "windsurf").mkdir(parents=True)
+    (home / ".codeium").symlink_to(outside, target_is_directory=True)
+    root = home / ".codeium" / "windsurf"
+    with following_user_links([root]), pytest.raises(PathTraversalError) as refused:
+        ensure_path_within(root / "skills" / "x.md", home)
+    message = str(refused.value)
+    assert "Cannot verify containment" not in message
+    assert "outside the allowed base directory" not in message
+    assert ".codeium" in message
