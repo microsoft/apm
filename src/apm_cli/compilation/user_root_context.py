@@ -309,7 +309,8 @@ def compile_user_root_contexts(
         try:
             resolved_output_path = _contained_output_path(output_path, deploy_root)
         except PathTraversalError as exc:
-            log.warning("user_root_context: unsafe output path for %s: %s", scoped.name, exc)
+            # The error result names it to the user once (I9); this is a debug trace.
+            log.debug("user_root_context: unsafe output path for %s: %s", scoped.name, exc)
             results.append(
                 UserRootCompileResult(scoped.name, deploy_root / root_filename, f"error:{exc}")
             )
