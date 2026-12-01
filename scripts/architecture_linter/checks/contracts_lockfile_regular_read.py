@@ -5,8 +5,10 @@ The one owner of "never block on a non-regular file" is
 descriptor). Closed world, one guard per seam:
 
 * lockfile reader -- ``read_lockfile_text`` opens only through it, following links;
-* lockfile routes -- ``LockFile.read``, the entry gate and the write authority's
-  disk read go through ``read_lockfile_text`` and never read the path themselves;
+* lockfile routes -- every function that reads a lockfile from disk (``LockFile.read``,
+  the entry gate, the write authority, install transactions, uninstall and prune
+  snapshots, bundle readers) goes through ``read_lockfile_text`` or
+  ``read_lockfile_bytes`` and never reads the path itself (#5666);
 * lockfile writer -- ``ensure_lockfile_writable`` refuses a non-regular lockfile;
 * per-file hook targets -- ``read_per_file_hook`` opens only through it, and the
   Kiro, Copilot and hook-bundle writers read targets only through it; the
@@ -39,11 +41,28 @@ _HOOK_OWNER = "src/apm_cli/integration/hook_ownership.py"
 _HOOK_IO = "src/apm_cli/integration/hook_config_io.py"
 _BASE_INTEGRATOR = "src/apm_cli/integration/base_integrator.py"
 _ROOT_CONTEXT = "src/apm_cli/compilation/root_context_protection.py"
-# (file, function) pairs that read a lockfile's bytes from disk.
+_TEXT = "read_lockfile_text"
+_BYTES = "read_lockfile_bytes"
+# (file, function, reader): every function that reads a lockfile from disk (#5666).
 _READ_ROUTES = (
-    (_LOCKFILE, "LockFile.read"),
-    ("src/apm_cli/deps/lockfile_generator.py", "_read"),
-    ("src/apm_cli/deps/lockfile_write_authority.py", "_disk_text"),
+    (_LOCKFILE, "LockFile.read", _TEXT),
+    ("src/apm_cli/deps/lockfile_generator.py", "_read", _TEXT),
+    ("src/apm_cli/deps/lockfile_write_authority.py", "_disk_text", _TEXT),
+    ("src/apm_cli/install/transaction.py", "_committed_lockfile", _TEXT),
+    (
+        "src/apm_cli/install/transaction.py",
+        "InstallTransaction.undo_lockfile_migration_on_rollback",
+        _BYTES,
+    ),
+    ("src/apm_cli/install/transaction.py", "InstallTransaction._lock_keeps_legacy_keys", _BYTES),
+    ("src/apm_cli/install/bundle_admission.py", "locked_package_refs", _TEXT),
+    ("src/apm_cli/install/phases/claude_plugins.py", "run", _BYTES),
+    ("src/apm_cli/commands/uninstall/cli.py", "_native_ownership_before", _BYTES),
+    ("src/apm_cli/commands/prune.py", "_decide_before_any_change", _BYTES),
+    ("src/apm_cli/commands/prune.py", "prune", _BYTES),
+    ("src/apm_cli/commands/prune.py", "_native_ownership", _BYTES),
+    ("src/apm_cli/bundle/local_bundle.py", "_read_bundle_lockfile", _TEXT),
+    ("src/apm_cli/bundle/unpacker.py", "unpack_bundle", _TEXT),
 )
 # Per-file hook targets (#5626): every reader of a target APM writes one per
 # package and event goes through read_per_file_hook. (file, function, raw reads
@@ -148,19 +167,20 @@ def _routes(
 def check_lockfile_regular_read(provider: FactsProvider) -> tuple[Violation, ...]:
     """Every lockfile, per-file hook target and compiled root-context read never blocks."""
     findings: list[Violation] = []
-    # READER_GUARD: the lockfile reader is the shared non-blocking opener.
-    _single_opener(provider, _READER, "read_lockfile_text", findings, follow_links=True)
+    # READER_GUARD: the lockfile readers are the shared non-blocking opener.
+    for reader in (_TEXT, _BYTES):
+        _single_opener(provider, _READER, reader, findings, follow_links=True)
     # ROUTES_GUARD: each lockfile disk read goes through that reader, exactly once.
-    for path, function in _READ_ROUTES:
+    for path, function, reader in _READ_ROUTES:
         scope = _scope(provider, path, function, findings)
         if scope is None:
             continue
-        if len(_calls(scope, "read_lockfile_text")) != 1 or _reads_directly(scope):
+        if len(_calls(scope, reader)) != 1 or _reads_directly(scope):
             findings.append(
                 violation(
                     RULE_ID,
                     path,
-                    f"{function} must read the lockfile through read_lockfile_text only",
+                    f"{function} must read the lockfile through {reader} only",
                 )
             )
     # WRITER_GUARD: the writer refuses a non-regular lockfile.

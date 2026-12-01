@@ -1,4 +1,4 @@
-"""A non-regular apm.lock.yaml is refused by name, never waited on (#5619).
+"""A non-regular apm.lock.yaml is refused by name, never waited on (#5619, #5666).
 
 PROMISE: P-LAW-filesystem.regular_files_only -- APM never blocks on, reads
 through or writes a non-regular lockfile; it refuses within bounded time.
@@ -14,8 +14,12 @@ cell below hung until the runner's bounded timeout. Commands run through the
 CLI driver with that short timeout, not the scenario kit: the kit parses the
 lockfile itself, which would hang the test at the parent.
 
-CELL: OP={install,update,uninstall,install <bundle>} SRC={local-path,local-bundle}
-      PRIM=skill SCOPE={project,user} LOCK=fifo
+Every lockfile reader goes through that owner (#5666): the read-only and
+maintenance commands (prune, audit, deps list, outdated) refuse too, within
+10 seconds, naming the path once with the remedy.
+
+CELL: OP={install,update,uninstall,install <bundle>,prune,audit,deps list,outdated}
+      SRC={local-path,local-bundle} PRIM=skill SCOPE={project,user} LOCK=fifo
 """
 
 from __future__ import annotations
@@ -43,7 +47,10 @@ pytestmark = [
 ]
 
 _TIMEOUT = 45.0
+# The record's bound for a refusal (#5666): a FIFO is judged, never waited on.
+_REFUSAL_TIMEOUT = 10.0
 _SAYS = "apm.lock.yaml is not a regular file"
+_REMEDY = "Remove it or replace it with a regular lockfile"
 # Files a command may touch before its entry gate (version check, receipts).
 _BOOKKEEPING = ("last_version_check", ".apm-lifecycle.lock", "device-id")
 # Deployment receipts are durable state: a refused command must not write them.
@@ -80,10 +87,10 @@ def _evidence(result: CommandResult) -> str:
     return f"exit={result.returncode}\nstdout={result.stdout}\nstderr={result.stderr}"
 
 
-def _run_bounded(world, argv: str, scope: str) -> CommandResult:
+def _run_bounded(world, argv: str, scope: str, timeout: float = _TIMEOUT) -> CommandResult:
     """Run *argv* once; a hang raises the runner's timeout (the pre-fix failure)."""
     args = driver.command_args(argv, scope=scope)
-    runner = ApmLifecycleRunner(driver.driver_command(), timeout_seconds=_TIMEOUT)
+    runner = ApmLifecycleRunner(driver.driver_command(), timeout_seconds=timeout)
     return runner.run(
         args,
         cwd=driver.command_cwd(world, scope),
@@ -105,6 +112,12 @@ _CELLS = [
     ("uninstall", "user"),
     ("bundle-install", "project"),
     ("bundle-install", "user"),
+    ("prune", "project"),
+    ("audit", "project"),
+    ("deps-list", "project"),
+    ("deps-list", "user"),
+    ("outdated", "project"),
+    ("outdated", "user"),
 ]
 
 
@@ -126,11 +139,18 @@ def test_a_fifo_lockfile_is_refused_without_hanging(lifecycle_world, op, scope) 
         "update": "update",
         "uninstall": f"uninstall {skill}",
         "bundle-install": f"install {world.packages['p-pack:bundle'].spec}",
+        "prune": "prune",
+        "audit": "audit",
+        "deps-list": "deps list",
+        "outdated": "outdated",
     }[op]
-    result = _run_bounded(world, line, scope)
+    result = _run_bounded(world, line, scope, timeout=_REFUSAL_TIMEOUT)
+    output = result.stdout + result.stderr
 
     assert result.returncode == 1, _evidence(result)
-    assert _SAYS in result.stdout + result.stderr, _evidence(result)
+    assert output.count(_SAYS) == 1, _evidence(result)
+    assert output.count(lock.name) == 1, _evidence(result)  # the path, named once
+    assert output.count(_REMEDY) == 1, _evidence(result)
     assert stat.S_ISFIFO(lock.lstat().st_mode), "the lockfile path was replaced"
     assert _state(roots) == before, "a refused command changed durable state"
 

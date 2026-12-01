@@ -2,7 +2,8 @@
 
 A FIFO at ``apm.lock.yaml`` would block every reader until some writer
 appeared; a socket or device is never a lockfile. Every disk read of a
-lockfile goes through :func:`read_lockfile_text`, which never blocks, and
+lockfile goes through :func:`read_lockfile_text` (or its byte twin
+:func:`read_lockfile_bytes`), which never blocks, and
 the writer refuses through :func:`refuse_non_regular`.
 """
 
@@ -64,3 +65,17 @@ def read_lockfile_text(path: Path) -> str:
     # Universal newlines, like Path.read_text: a CRLF lockfile reads as LF.
     with io.TextIOWrapper(handle, encoding="utf-8") as text:
         return text.read()
+
+
+def read_lockfile_bytes(path: Path) -> bytes:
+    """Return the lockfile's exact bytes without ever blocking on it (#5666).
+
+    The byte twin of :func:`read_lockfile_text`, for snapshots that restore or
+    compare the file verbatim. Same link and refusal policy.
+    """
+    try:
+        handle = open_regular_file(path, follow_links=True)
+    except NotRegularFileError as exc:
+        raise LockfileNotRegularError(path) from exc
+    with handle:
+        return handle.read()

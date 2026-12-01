@@ -201,10 +201,11 @@ def _receipts_directory(root: Path) -> Path:
 def _committed_lockfile(apm_dir: Path) -> str | None:
     """The identity of the lockfile on disk in *apm_dir*, or ``None``."""
     from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.deps.lockfile_regular import read_lockfile_text
     from apm_cli.install.deploy_snapshot import lockfile_identity
 
     try:
-        return lockfile_identity(get_lockfile_path(apm_dir).read_text(encoding="utf-8"))
+        return lockfile_identity(read_lockfile_text(get_lockfile_path(apm_dir)))
     except (OSError, UnicodeDecodeError):
         return None
 
@@ -659,11 +660,12 @@ class InstallTransaction:
     def undo_lockfile_migration_on_rollback(self, apm_dir: Path) -> None:
         """A rollback moves the ``apm.lock.yaml`` just migrated back to ``apm.lock`` (#4826)."""
         from apm_cli.deps.lockfile import LEGACY_LOCKFILE_NAME, get_lockfile_path
+        from apm_cli.deps.lockfile_regular import read_lockfile_bytes
 
         current = get_lockfile_path(apm_dir)
         with contextlib.suppress(OSError):
             legacy = Path(apm_dir) / LEGACY_LOCKFILE_NAME
-            self._migrated_lockfile = (current, legacy, current.read_bytes())
+            self._migrated_lockfile = (current, legacy, read_lockfile_bytes(current))
 
     def _undo_lockfile_migration(self) -> None:
         """Put the legacy lockfile back when this attempt left its bytes unchanged."""
@@ -732,10 +734,11 @@ class InstallTransaction:
     def _lock_keeps_legacy_keys(self) -> bool:
         """Whether the lockfile on disk still records the re-keyed rows by legacy keys."""
         from apm_cli.deps.lockfile import get_lockfile_path
+        from apm_cli.deps.lockfile_regular import read_lockfile_bytes
         from apm_cli.install.phases.lockfile_rekey import legacy_local_keys
 
         try:
-            data = get_lockfile_path(self.apm_modules_dir.parent).read_bytes()
+            data = read_lockfile_bytes(get_lockfile_path(self.apm_modules_dir.parent))
         except OSError:
             return True
         return legacy_local_keys(data, self.manifest_path.parent) != set()
