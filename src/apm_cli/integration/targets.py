@@ -166,9 +166,13 @@ def configured_user_root(target: str) -> Path | None:
 
 def _resolve_configured_root(configured: Path) -> Path:
     """*configured* resolved; a link cycle there is refused, named once (#5648)."""
+    import errno
+
     try:
         return configured.resolve(strict=False)
-    except (RuntimeError, OSError):
+    except (RuntimeError, OSError) as exc:  # only a loop is named as one; EACCES & co surface
+        if isinstance(exc, OSError) and exc.errno != errno.ELOOP:
+            raise
         from apm_cli.utils.path_security import SymlinkedDeployError
 
         home = Path.home()
