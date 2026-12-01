@@ -26,7 +26,6 @@ creates the directory if needed.
 Ref: https://geminicli.com/docs/reference/configuration/
 """
 
-import json
 import logging
 from pathlib import Path
 
@@ -113,14 +112,13 @@ class GeminiClientAdapter(CopilotClientAdapter):
     def get_current_config(self):
         """Read the current ``settings.json`` contents for the active scope."""
         config_path = Path(self.get_config_path())
-        if not config_path.exists():
-            return {}
-        try:
-            with open(config_path, encoding="utf-8") as f:
-                return json.load(f)
-        except (OSError, json.JSONDecodeError) as exc:
-            warn_unreadable_config_once(logger, config_path, exc)
-            return {}
+        from ...integration.user_config_reader import read_user_json_view
+
+        return read_user_json_view(
+            config_path,
+            None if self.user_scope else self.project_root,
+            lambda exc: warn_unreadable_config_once(logger, config_path, exc),
+        )
 
     def _format_server_config(self, server_info, env_overrides=None, runtime_vars=None):
         """Format server info into Gemini CLI MCP configuration.

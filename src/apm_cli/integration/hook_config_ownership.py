@@ -9,7 +9,6 @@ never block on a FIFO and resolve links before reading.
 from __future__ import annotations
 
 import errno
-import json
 import os
 from pathlib import Path
 from typing import Any
@@ -30,11 +29,12 @@ def _marked_entries(value: Any):
 
 def _read_config_json(path: Path) -> Any:
     """Parse *path* (links resolved, never blocking); ``None`` when it does not exist."""
+    from apm_cli.integration.user_config_reader import parse_strict_json
     from apm_cli.utils.path_security import open_regular_file
 
     try:
         with open_regular_file(Path(os.path.realpath(path))) as handle:
-            return json.loads(handle.read().decode("utf-8"))
+            return parse_strict_json(handle.read(), path)
     except FileNotFoundError:
         return None
 
@@ -65,8 +65,9 @@ def scope_owns_hook_config(target: Any, json_path: Path) -> bool:
 def read_hook_sidecar(sidecar_path: Path) -> dict[str, Any]:
     """Read an ownership sidecar; a failure names the sidecar, not its config (R133)."""
     from apm_cli.integration.hook_ownership import read_hook_object
+    from apm_cli.integration.user_config_reader import apm_record
 
     try:
-        return read_hook_object(sidecar_path, regular_only=True)
+        return apm_record(read_hook_object, sidecar_path)  # a corrupt record is kept (#5596)
     except (OSError, ValueError) as exc:
         raise OSError(errno.EINVAL, f"unreadable hook sidecar: {exc}", str(sidecar_path)) from exc

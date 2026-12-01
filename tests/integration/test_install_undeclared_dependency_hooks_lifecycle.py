@@ -109,7 +109,20 @@ def test_install_retires_the_hooks_of_an_undeclared_dependency(
     ) == settled
 
 
-def test_install_keeps_an_edited_entry_of_an_undeclared_dependency(
+def _assert_kept_once(text: str, command: str) -> None:
+    """Exactly one [!] line naming the kept entry and its current command, with the remedy."""
+    subject = "Kept a hook entry in .claude/settings.json that matches "
+    assert text.count(subject) == 1, text
+    start = text.index(subject)
+    assert "[!]" in text[max(0, start - 40) : start], text
+    assert (
+        f"(command: {command}): it differs from what APM deployed, so APM did not remove it. "
+        "Remove it yourself if it is no longer wanted, or restore the deployed entry so the "
+        "next install retires it."
+    ) in text, text
+
+
+def test_install_names_a_command_edited_entry_of_an_undeclared_dependency(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """An entry the user edited is no longer APM's, so it stays."""
@@ -120,16 +133,45 @@ def test_install_keeps_an_edited_entry_of_an_undeclared_dependency(
     world.apm("install")
     settings = world.project / ".claude" / "settings.json"
     data = json.loads(settings.read_text(encoding="utf-8"))
+    data["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = "echo h --strict"
+    settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    before = settings.read_bytes()
+
+    _manifest(world, [])
+    result = world.apm("install")
+
+    assert _entries(world) == {"PreToolUse": ["Bash"]}
+    assert settings.read_bytes() == before
+    text = " ".join((result.stdout + result.stderr).split())
+    _assert_kept_once(text, "echo h --strict")
+    # R134: the edited entry stays claimed, so the next install names it again.
+    assert "echo h" in (world.project / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
+
+
+def test_install_keeps_an_edited_entry_of_an_undeclared_dependency(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A re-matched entry still runs the recorded command: kept, and named once."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _hook_package(world.project / "vendor" / "h", "h", "Bash")
+    (world.project / ".claude").mkdir()
+    _manifest(world, ["h"])
+    world.apm("install")
+    settings = world.project / ".claude" / "settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
     data["hooks"]["PreToolUse"][0]["matcher"] = "Edit"
     settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    before = settings.read_bytes()
 
     _manifest(world, [])
     result = world.apm("install")
 
     assert _entries(world) == {"PreToolUse": ["Edit"]}
-    assert '"echo h"' in settings.read_text(encoding="utf-8")
+    assert settings.read_bytes() == before
     text = " ".join((result.stdout + result.stderr).split())
-    assert "Kept an edited hook entry in .claude/settings.json" in text, text
+    _assert_kept_once(text, "echo h")
+    # R134: the edited entry stays claimed, so the next install names it again.
+    assert "echo h" in (world.project / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
 
 
 def test_install_retires_the_hooks_in_a_declared_target_it_skips(

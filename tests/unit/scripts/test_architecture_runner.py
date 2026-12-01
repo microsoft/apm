@@ -704,6 +704,7 @@ install-deployment-lifecycle-serialization
 install-deployment-lifecycle-serialization-closed-world
 install-deployment-mcp-admission
 install-deployment-mcp-native-comparison
+install-deployment-user-config-parse-routing
 install-deployment-mcp-ownership-migration
 install-deployment-mcp-registry-resolution
 install-deployment-orphan-selection
@@ -721,6 +722,7 @@ install-deployment-primitive-classification
 install-deployment-prospective-dry-run-plan
 install-deployment-install-entry-routing
 install-deployment-install-commit-order
+install-deployment-install-transactional-pipeline
 install-deployment-deploy-write-seam
 install-deployment-provenance-state
 install-deployment-ref-recheck-ownership

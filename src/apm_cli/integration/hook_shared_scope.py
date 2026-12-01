@@ -136,12 +136,13 @@ def _read_hook_source(path: Path) -> object:
     """Parse one hook source file; a special file (FIFO, device) raises, never blocks."""
     import stat
 
+    from apm_cli.integration.user_config_reader import parse_strict_json
     from apm_cli.utils.path_security import open_regular_file
 
     if not stat.S_ISREG(os.lstat(path).st_mode):
         raise OSError(f"{path} is not a regular file")
     with open_regular_file(path) as handle:
-        return json.loads(handle.read().decode("utf-8"))
+        return parse_strict_json(handle.read(), path)  # one parse owner (#5596)
 
 
 def _shipped_commands(root: Path) -> frozenset[str] | None:
@@ -219,8 +220,11 @@ def _read_other_lockfile(lock_root: Path):
     lockfile_path = resolve_lockfile_path_for_read(lock_root, read_only=True)
     if not lockfile_exists(lockfile_path) and not lockfile_path.is_symlink():
         return lockfile_path, None
-    if not lockfile_path.is_file():  # a FIFO or device would block the read: unreadable
-        raise ValueError(f"not a regular file {lockfile_path}")
+    import stat
+
+    # A FIFO or device is never opened (a read would block): it is unreadable.
+    if os.path.lexists(lockfile_path) and not stat.S_ISREG(os.stat(lockfile_path).st_mode):
+        raise OSError(f"{lockfile_path} is not a regular file")
     lockfile = LockFile.read(lockfile_path)
     if lockfile is None:
         raise ValueError(f"unreadable lockfile {lockfile_path}")
@@ -367,6 +371,21 @@ def _retiring_markers(lock_root: Path) -> frozenset[str] | None:
         return None
     noted = frozenset(invocation_memo("hook_retiring_markers") or ())
     return noted if lockfile is None else owner.markers | noted
+
+
+def removed_markers(lock_root: Path, survivors) -> frozenset[str]:
+    """Markers the scope's on-disk lockfile records that the post-removal *survivors* lose.
+
+    Uninstall flushes its lockfile last, so during cleanup the file on disk still
+    records the removed dependencies (R149). Empty when either side is unknown.
+    """
+    try:
+        _path, lockfile, owner = _scope_projection(lock_root)
+    except Exception:
+        return frozenset()
+    if lockfile is None or survivors is None:
+        return frozenset()
+    return owner.markers - _markers(survivors, lock_root).markers
 
 
 def _covered(path: str, claims, directories) -> bool:
@@ -534,13 +553,8 @@ def unreadable_shared_lockfiles(project_root: Path, *, user_scope: bool) -> list
 
 
 def refuse_unreadable_shared_lockfile(project_root: Path, logger, *, user_scope: bool) -> bool:
-    """Name every shared config :func:`unreadable_shared_lockfiles` finds; return whether any."""
+    """Refuse in ONE line (config, lockfile, remedy, I9) when a shared config's other lock is unreadable."""
     named = unreadable_shared_lockfiles(project_root, user_scope=user_scope)
-    for config, lockfile in named:
-        logger.warning(
-            f"Refusing to clean a hook config another scope shares: {config} "
-            f"(shared with the lockfile {lockfile})"
-        )
     if named:
         from apm_cli.core.remediation import SHARED_SCOPE_LOCKFILE_UNREADABLE
 
@@ -548,11 +562,29 @@ def refuse_unreadable_shared_lockfile(project_root: Path, logger, *, user_scope:
         remedy = SHARED_SCOPE_LOCKFILE_UNREADABLE.bind(lockfile=named[0][1])
         if not user_scope:
             remedy = remedy.with_command("apm install -g")
+        configs = ", ".join(str(config) for config, _lockfile in named)
         logger.error(
-            "Stopped: another install scope's lockfile is unreadable, so its hook entries "
-            f"cannot be told apart; nothing was changed. {remedy.sentence()}"
+            f"Stopped: another install scope shares {configs} and its lockfile is unreadable, "
+            f"so its hook entries cannot be told apart; nothing was changed. {remedy.sentence()}"
         )
     return bool(named)
+
+
+def refuse_install_on_unreadable_lockfile(scope, logger, *, dry_run: bool) -> None:
+    """Refuse install/update/lock before any write when the other scope's lockfile is unreadable.
+
+    A project rooted at HOME and ``-g`` merge hooks into one config; with the
+    other scope's lockfile unreadable its entries cannot be told apart, so
+    install, update and lock exit 1 with nothing changed (#5645, R130).
+    """
+    from apm_cli.core.scope import InstallScope, get_deploy_root
+
+    if dry_run or logger is None:
+        return
+    if refuse_unreadable_shared_lockfile(
+        get_deploy_root(scope), logger, user_scope=scope is InstallScope.USER
+    ):
+        raise SystemExit(1)
 
 
 def report_unverified_entries(hooks: dict, shared: SharedScopeOwner, config: Path, stats) -> None:

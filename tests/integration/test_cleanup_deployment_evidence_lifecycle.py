@@ -227,7 +227,7 @@ def test_update_on_receipt_less_clone_removes_only_locked_render_bytes(
     assert f"Kept {_FORGED}: {_NO_EVIDENCE}" in output, output
     assert output.count(f"Kept {_FORGED}:") == 1, output
     # Named exactly once, by the cleanup owner, with its remedy (R137b).
-    assert output.count(f"Skipped removing {_EDITED}: file has been edited") == 1, output
+    assert output.count(f"Kept {_EDITED}: it has been edited") == 1, output
     assert "Kept user-edited file" not in output, output
 
 

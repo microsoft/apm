@@ -200,9 +200,9 @@ def test_prune_keeps_an_edited_file_of_the_orphan_and_names_it(
 
     assert result.returncode == 0, pruned
     named = re.findall(
-        r"\[!\] (?:\[[^\]]*\] )?Skipped removing "
+        r"\[!\] (?:\[[^\]]*\] )?Kept "
         + re.escape(f"{_E_SKILL}/SKILL.md")
-        + r": file has been edited since APM deployed it\. Delete it manually",
+        + r": it has been edited since APM deployed it\. Delete it manually",
         pruned,
     )
     assert len(named) == 1, pruned

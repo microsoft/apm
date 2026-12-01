@@ -235,27 +235,6 @@ def test_install_retires_hooks_in_every_merged_target(
     assert scripts == [], f"stale hook scripts: {scripts}"
 
 
-def test_install_names_an_edited_entry_it_keeps(tmp_path: Path, apm_binary_path: Path) -> None:
-    """An entry the user edited is no longer APM's: it stays, and install names it."""
-    world = ReplayWorld.create(tmp_path, apm_binary_path)
-    p = world.project / "vendor" / "p"
-    _hook_package(p, "p")
-    (world.project / ".claude").mkdir()
-    _manifest(world, ["./vendor/p"], ["./vendor/p"])
-    world.apm("install")
-    settings = world.project / ".claude" / "settings.json"
-    data = json.loads(settings.read_text(encoding="utf-8"))
-    data["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 30
-    settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-
-    _drop_hooks(p)
-    result = world.apm("install")
-
-    assert _matchers(world) == {"PreToolUse": ["p-PreToolUse"]}
-    text = " ".join((result.stdout + result.stderr).split())
-    assert "Kept an edited hook entry of p in .claude/settings.json" in text, text
-
-
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
 def test_cleanup_applies_the_merge_link_policy(tmp_path: Path, apm_binary_path: Path) -> None:
     """Cleanup never rewrites a linked settings.json; it keeps the entry and names the file."""

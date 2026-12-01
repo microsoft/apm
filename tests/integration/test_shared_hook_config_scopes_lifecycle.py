@@ -15,6 +15,8 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -564,7 +566,11 @@ def test_prune_keeps_the_other_scopes_entries_on_every_merged_target(
         assert _runs(user_config, "pkgb-marker"), f"{target}: -g did not deploy pkgb's hook"
     else:
         # This target offers no hooks at user scope: -g deploys pkgb's hook NOWHERE.
-        deployed = [p for p in home.rglob("*.json") if _runs(p, "pkgb-marker")]
+        deployed = [
+            p
+            for p in home.rglob("*.json")
+            if "apm_modules" not in p.parts and _runs(p, "pkgb-marker")
+        ]
         assert deployed == [], f"{target}: -g deployed a hook it does not offer: {deployed}"
     gone, kept, kept_config = (
         ("pkgb", "pkga", project_config) if user else ("pkga", "pkgb", user_config)
@@ -781,8 +787,14 @@ def test_an_inline_copy_is_retired_only_when_no_scope_ships_it(
     changer_before = shared.scope_state(user=changer_is_user)
 
     # The other scope retires: X (only it still ships X) goes, Y (the changer's) stays.
-    shared.apm(*(("uninstall",) if changer_is_user else ("uninstall", "-g")), str(pkgc))
+    result = shared.world.apm(
+        *(("uninstall",) if changer_is_user else ("uninstall", "-g")),
+        str(pkgc),
+        cwd=shared.home,
+        expect=None,
+    )
 
+    assert result.returncode == 0, result.stdout + result.stderr
     assert commands() == ["echo pkgc-y"], "X outlived every scope that ships it, or Y was lost"
     assert owned() == ["echo pkgc-y"]
     assert shared.scope_state(user=changer_is_user) == changer_before
@@ -865,9 +877,15 @@ def test_an_inline_copy_the_other_scope_no_longer_ships_any_hook_for_is_removed(
     shared.apm(*(("install",) if retiring_user else ("install", "-g")))
     assert shared.entries_matching("pkgc-x"), "X must survive while the retiring scope ships it"
 
-    shared.apm(*(("uninstall", "-g") if retiring_user else ("uninstall",)), str(pkgc))
+    result = shared.world.apm(
+        *(("uninstall", "-g") if retiring_user else ("uninstall",)),
+        str(pkgc),
+        cwd=shared.home,
+        expect=None,
+    )
 
-    assert shared.entries_matching("pkgc-x") == [], "X outlived every scope that ships it"
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "pkgc-x" not in shared.config.read_text(encoding="utf-8"), "X outlived its scopes"
 
 
 @pytest.mark.parametrize("retiring", ["project", "user"])
@@ -1004,8 +1022,14 @@ def test_an_inline_bash_key_copy_the_other_scope_ships_is_kept(
     retiring_user = retiring == "user"
     other_before = shared.scope_state(user=not retiring_user)
 
-    shared.apm(*(("uninstall", "-g") if retiring_user else ("uninstall",)), str(pkgd))
+    result = shared.world.apm(
+        *(("uninstall", "-g") if retiring_user else ("uninstall",)),
+        str(pkgd),
+        cwd=shared.home,
+        expect=None,
+    )
 
+    assert result.returncode == 0, result.stdout + result.stderr
     assert shared.entries_matching("pkgd-b") == entries, "the other scope's entry was removed"
     assert shared.scope_state(user=not retiring_user) == other_before
 
@@ -1160,3 +1184,114 @@ def test_a_duplicated_owned_entry_fails_its_scopes_audit(
     assert result.returncode == 1, result.stdout + result.stderr
     assert "settings.json" in result.stdout + result.stderr
     assert _audit_state(shared) == before, "audit wrote to the shared config or a scope's files"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+@pytest.mark.parametrize("command", ["install", "uninstall"])
+@pytest.mark.parametrize("acting", ["project", "user"])
+def test_a_fifo_as_the_other_scopes_lockfile_refuses_without_blocking(
+    tmp_path: Path, apm_binary_path: Path, acting: str, command: str
+) -> None:
+    """R130 class 2: a FIFO at the other scope's apm.lock.yaml is never opened. The command
+    exits 1 within 10 s, names the lockfile once with its remedy and changes nothing."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.install("project-first")
+    acting_user = acting == "user"
+    other_lock = (shared.home if acting_user else shared.user_dir) / "apm.lock.yaml"
+    other_lock.unlink()
+    os.mkfifo(other_lock)
+    if command == "install":
+        # Swap the acting scope's package, so the install would rewrite the shared config.
+        directory = shared.user_dir if acting_user else shared.home
+        swapped = shared.pkga if acting_user else shared.pkgb
+        shared._manifest(directory, "user" if acting_user else "home", swapped)
+    hooks_dir = shared.config.parent / "hooks"
+    watched = [
+        shared.config,
+        shared.sidecar,
+        *(p for p in sorted(hooks_dir.rglob("*")) if p.is_file()),
+        *(d / n for d in (shared.home, shared.user_dir) for n in ("apm.yml", "apm.lock.yaml")),
+    ]
+
+    def state() -> dict:
+        return {
+            p: ("fifo",) if p == other_lock else (p.read_bytes() if p.exists() else None)
+            for p in watched
+        }
+
+    before = state()
+    package = shared.pkgb if acting_user else shared.pkga
+    args = [
+        command,
+        *(["-g"] if acting_user else []),
+        *([str(package)] if command == "uninstall" else []),
+    ]
+
+    result = subprocess.run(
+        [str(apm_binary_path), *args],
+        cwd=shared.home,
+        env=shared.world.env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    assert state() == before, "a refused command changed state"
+    assert stat.S_ISFIFO(os.lstat(other_lock).st_mode)
+    assert output.count(str(other_lock)) == 1, output
+    assert "nothing was changed" in output and "aside" in output, output
+
+
+_RECORDED = ("claude", "gemini", "windsurf")
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_uninstall_retires_the_package_on_a_target_dropped_without_reinstall(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """R149: pkga deploys to claude, gemini and windsurf; the manifest then drops windsurf
+    without a reinstall. Uninstalling pkga retires its entries on EVERY config that holds
+    them, the dropped target included; another package's entry there stays (#2250)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    user = scope == "user"
+    directory = world.isolated.config_root if user else world.isolated.home
+    packages = {name: world.isolated.package_root / name for name in ("pkga", "pkgk")}
+    for name, root in packages.items():
+        _inline_package(root, name, f"echo {name}-marker")
+
+    def manifest(targets: tuple[str, ...], deps: list[str]) -> None:
+        dump_yaml(
+            {
+                "name": scope,
+                "version": "1.0.0",
+                "targets": list(targets),
+                "dependencies": {"apm": deps},
+                "executables": {"allow": {dep: {"hooks": True} for dep in deps}},
+            },
+            directory / "apm.yml",
+        )
+
+    configs = {
+        name: world.isolated.home
+        / KNOWN_TARGETS[name].for_scope(user_scope=user).root_dir
+        / _MERGE_HOOK_TARGETS[name].config_filename
+        for name in _RECORDED
+    }
+    for config in configs.values():
+        config.parent.mkdir(parents=True, exist_ok=True)
+    flag = ("-g",) if user else ()
+    manifest(_RECORDED, [str(p) for p in packages.values()])
+    world.apm("install", *flag, cwd=world.isolated.home)
+    assert all(_runs(c, "pkga-marker") and _runs(c, "pkgk-marker") for c in configs.values())
+    manifest(_RECORDED[:2], [str(p) for p in packages.values()])  # windsurf dropped, no reinstall
+
+    result = world.apm("uninstall", *flag, str(packages["pkga"]), cwd=world.isolated.home)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    left = [name for name, config in configs.items() if _runs(config, "pkga-marker")]
+    assert left == [], f"pkga's entries outlived its uninstall on {left}\n{output}"
+    assert _runs(configs["windsurf"], "pkgk-marker"), "the dropped target lost another package"
