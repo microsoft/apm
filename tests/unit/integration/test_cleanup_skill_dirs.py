@@ -546,3 +546,9 @@ def test_skill_dir_swapped_to_outside_link_during_sharing_retry_is_not_followed(
 
     assert len(calls) == 1
     assert victim.read_text(encoding="utf-8") == "# Skill\n"
+
+
+@pytest.fixture(autouse=True)
+def _path_operation_deletes(monkeypatch):
+    """These cells patch Path.unlink/rmdir, as on Windows: no dir_fd, so no pinned deletes."""
+    monkeypatch.setattr("os.supports_dir_fd", set())

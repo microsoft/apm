@@ -1693,3 +1693,9 @@ def test_recording_many_writes_resolves_each_root_once(
     assert resolved.count(os.fspath(TARGET.skills_deploy_path(root))) == 1
     assert {os.fspath(p) for p in paths} <= set(resolved)
     assert lock.deployment_ledger.records
+
+
+@pytest.fixture(autouse=True)
+def _path_operation_deletes(monkeypatch):
+    """These cells patch Path.unlink/rmdir, as on Windows: no dir_fd, so no pinned deletes."""
+    monkeypatch.setattr("os.supports_dir_fd", set())

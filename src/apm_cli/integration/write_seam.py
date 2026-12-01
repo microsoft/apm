@@ -339,7 +339,8 @@ def pinning_deletes(fn: Callable[..., Any]) -> Callable[..., Any]:
 
     @functools.wraps(fn)
     def wrapped(*args: Any, **kwargs: Any) -> Any:
-        with pinned_deletes():
+        root = kwargs.get("project_root", args[1] if len(args) > 1 else None)
+        with pinned_deletes(root if isinstance(root, Path) else None):
             return fn(*args, **kwargs)
 
     return wrapped

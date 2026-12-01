@@ -457,7 +457,9 @@ class PinnedDirs:
             return None
         if S_ISLNK(info.st_mode):
             rel = os.path.relpath(candidate, root).replace(os.sep, "/")
-            raise PathTraversalError(symlinked_deploy_refusal(rel))
+            refusal = PathTraversalError(symlinked_deploy_refusal(rel))
+            refusal.link_rel = rel  # named once per command (cleanup.name_refused_link_once)
+            raise refusal
         return None
 
     def _open_child(self, parent: int, candidate: str, roots: tuple[str, ...]) -> int | None:

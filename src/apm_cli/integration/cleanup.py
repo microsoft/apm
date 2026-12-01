@@ -1585,6 +1585,8 @@ def remove_stale_deployed_files(
             changed.record()
         except Exception as exc:
             result.failed.append(stale_path)
+            if not name_refused_link_once(getattr(exc, "link_rel", None)):
+                continue  # this link is already named in this command (R-198u)
             if failed_path_retained:
                 diagnostics.warn(
                     (
@@ -1787,11 +1789,26 @@ def _stale_content_outcome(
     return lambda: _keep_without_evidence(result, diagnostics, stale_path, verdict, dep_key)
 
 
+def name_refused_link_once(link_rel: str | None) -> bool:
+    """Whether a refusal naming the link *link_rel* is the first in this command."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    named = invocation_memo("cleanup-refused-links") if link_rel else None
+    if named is None:
+        return True
+    key = link_rel.rstrip("/")
+    first = key not in named
+    named[key] = True
+    return first
+
+
 def _keep_replaced_by_link(
     result: CleanupResult, diagnostics, stale_path: str, dep_key: str
 ) -> None:
-    """Keep a deployed file that was replaced by a managed symlink and name it."""
+    """Keep a deployed file that was replaced by a managed symlink and name it once."""
     result.skipped_user_edit.append(stale_path)
+    if not name_refused_link_once(stale_path):
+        return
     diagnostics.warn(
         (
             f"Skipped removing {stale_path}: the deployed file was "
