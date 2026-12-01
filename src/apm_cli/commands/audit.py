@@ -1752,6 +1752,11 @@ def audit(  # noqa: PLR0913 -- Click handler
         apm audit --external sarif --external-sarif r.sarif  # Any SARIF
     """
     project_root = Path.cwd()
+    from ..core.scope import is_user_workspace
+    from ..integration.targets import user_scope_link_policy
+
+    # A user-scope audit reads through the links -g writes through, as -g does (#5578).
+    ctx.with_resource(user_scope_link_policy(is_user_workspace(project_root)))
     if not file_path:
         # Lockfile-backed audits refuse a format this APM cannot read; --ci also
         # refuses to certify fields a newer APM wrote that it does not know (#5549).

@@ -85,13 +85,19 @@ def _make_integrators():
 
 
 def _walk_managed(
-    root: Path, governed_roots: set[str], *, linked_configs: frozenset[str] = frozenset()
+    root: Path,
+    governed_roots: set[str],
+    *,
+    linked_configs: frozenset[str] = frozenset(),
+    follow: bool = False,
 ) -> dict[str, Path]:
     """Return a mapping of project-relative posix paths to absolute paths.
 
     A merged hook config in *linked_configs* (absolute paths, a ``-g`` audit's own
     ``<root>/<config>`` files) that is a link ``-g`` writes through is read through
-    it, as install wrote it (#5662 review); every other link is skipped.
+    it, as install wrote it (#5662 review); every other link is skipped. With
+    *follow* (a ``-g`` audit) a directory link ``-g`` writes through
+    (``~/.claude/skills`` into dotfiles) is descended too, under its logical path.
     """
     out: dict[str, Path] = {}
     if not root.exists():
@@ -110,7 +116,7 @@ def _walk_managed(
             if managed(base):
                 out[top] = base
             continue
-        for p in base.rglob("*"):
+        for p in _walk_files(base, follow):
             if managed(p):
                 rel = p.relative_to(root).as_posix()
                 out[rel] = p
@@ -119,6 +125,47 @@ def _walk_managed(
     if agents_md.is_file() and not agents_md.is_symlink():
         out["AGENTS.md"] = agents_md
     return out
+
+
+def _walk_files(base: Path, follow_user_dirs: bool):
+    """Every non-directory entry below *base*, spelled under *base* (logical paths).
+
+    A directory link is descended only with *follow_user_dirs* and only when
+    ``-g`` writes through it; each directory is entered once by identity, so a
+    link back to an ancestor ends the walk there instead of looping.
+    """
+    seen: set[tuple[int, int]] = set()
+    stack = [base]
+    while stack:
+        directory = stack.pop()
+        try:
+            info = os.stat(directory)
+            if (info.st_dev, info.st_ino) in seen:
+                continue
+            seen.add((info.st_dev, info.st_ino))
+            entries = sorted(os.scandir(directory), key=lambda entry: entry.name)
+        except OSError:
+            continue
+        for entry in entries:
+            path = directory / entry.name
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append(path)
+                    continue
+                if entry.is_symlink() and follow_user_dirs and _permitted_user_dir(path):
+                    stack.append(path)
+                    continue
+            except OSError:
+                continue
+            yield path
+
+
+def _permitted_user_dir(path: Path) -> bool:
+    """Whether a ``-g`` command writes through the directory link *path* (read-only check)."""
+    from apm_cli.utils.path_security import owned_link_target
+
+    target = owned_link_target(path)
+    return target is not None and target.is_dir()
 
 
 def merged_config_paths(root: Path, targets) -> frozenset[str]:

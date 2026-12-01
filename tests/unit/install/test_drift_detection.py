@@ -394,6 +394,26 @@ class TestWalkManaged:
         assert (claude / "skills" / "x" / "settings.json").is_symlink()  # walking writes nothing
         assert (dotfiles / "settings.json").read_text(encoding="utf-8") == "{}\n"
 
+    @pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+    def test_a_g_audit_descends_a_user_directory_link_under_its_logical_path(
+        self, tmp_path: Path
+    ) -> None:
+        """#5598 review: -g writes skills through ~/.claude/skills -> dotfiles/skills, so its
+        audit reads them there, spelled as deployed; a link back to an ancestor ends the walk."""
+        dotfiles = tmp_path / "dotfiles" / "skills"
+        (dotfiles / "s").mkdir(parents=True)
+        (dotfiles / "s" / "SKILL.md").write_text("s\n", encoding="utf-8")
+        (dotfiles / "s" / "loop").symlink_to(dotfiles, target_is_directory=True)
+        claude = tmp_path / ".claude"
+        claude.mkdir()
+        (claude / "skills").symlink_to(dotfiles, target_is_directory=True)
+
+        result = _walk_managed(tmp_path, {".claude"}, follow=True)
+
+        assert sorted(result) == [".claude/skills/s/SKILL.md"]
+        assert result[".claude/skills/s/SKILL.md"] == claude / "skills" / "s" / "SKILL.md"
+        assert _walk_managed(tmp_path, {".claude"}) == {}  # project scope: no link
+
 
 # ---------------------------------------------------------------------------
 # _collect_tracked_files
