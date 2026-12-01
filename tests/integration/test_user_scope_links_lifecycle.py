@@ -1301,6 +1301,8 @@ def test_user_uninstall_names_a_kept_entry_in_a_linked_dropped_target_config(
     exit code are unchanged, and q leaves the lock."""
     world, q, link, real = _dropped_linked_claude(tmp_path, apm_binary_path)
     pointer, kept = os.readlink(link), real.read_bytes()
+    (script,) = (world.isolated.home / _root("claude") / "hooks").rglob("q.sh")
+    script_bytes = script.read_bytes()
 
     result = world.apm("uninstall", "-g", str(q), cwd=world.isolated.home, expect=None)
 
@@ -1314,6 +1316,8 @@ def test_user_uninstall_names_a_kept_entry_in_a_linked_dropped_target_config(
     assert "Remove the entries of" in lines[0] and "keep the file" in lines[0], lines
     assert link.is_symlink() and os.readlink(link) == pointer
     assert real.read_bytes() == kept and "q.sh" in real.read_text(encoding="utf-8")
+    # R189c: the kept entry still runs its script, never a deleted file.
+    assert script.is_file() and script.read_bytes() == script_bytes, text
     lock = load_yaml(world.isolated.config_root / "apm.lock.yaml") or {}
     assert not [d for d in lock.get("dependencies") or [] if str(q) in json.dumps(d)], lock
 
