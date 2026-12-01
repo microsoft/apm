@@ -2087,7 +2087,11 @@ class SkillIntegrator(BaseIntegrator):
                 evidence=evidence,
                 receipt_retirements=removed_paths,
             )
-            return {"files_removed": len(cleanup.deleted), "errors": len(cleanup.failed)}
+            return {
+                "files_removed": len(cleanup.deleted),
+                "errors": len(cleanup.failed),
+                "refused_links": len(cleanup.refused_links),
+            }
 
         # Without lockfile ownership nothing proves which skill directories
         # APM deployed, so legacy cleanup removes nothing.

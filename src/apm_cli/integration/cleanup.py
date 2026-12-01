@@ -837,6 +837,9 @@ class CleanupResult:
     deleted: list[str] = field(default_factory=list)
     """Workspace-relative paths actually removed from disk."""
 
+    refused_links: list[str] = field(default_factory=list)
+    """Links (HOME- or root-relative) a delete was refused through: cleanup is incomplete."""
+
     failed: list[str] = field(default_factory=list)
     """Paths that raised during ``unlink``/``rmtree`` and should be
     retained in ``deployed_files`` for retry on the next install."""
@@ -1591,6 +1594,8 @@ def remove_stale_deployed_files(
         except Exception as exc:
             result.failed.append(stale_path)
             link_rel = refused_link(exc)
+            if link_rel and link_rel not in result.refused_links:
+                result.refused_links.append(link_rel)
             if not name_refused_link_once(link_rel):
                 continue  # this link is already named in this command (R-198u)
             if link_rel:

@@ -539,9 +539,19 @@ def _delete_link_refused(candidate: str) -> PathTraversalError:
 
     ``link_rel`` carries the link HOME-relative, so a caller names it once per command.
     """
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
     home = os.path.abspath(Path.home())
     rel = relative_posix(Path(candidate), Path(home)) or candidate
-    refusal = PathTraversalError(symlinked_deploy_refusal(rel))
+    try:
+        pointer = os.readlink(candidate)
+    except OSError:
+        pointer = "?"
+    named = printable_ascii_text(f"{rel} -> {pointer}")
+    refusal = PathTraversalError(
+        f"Refusing to remove through the link {named}: replace it with a regular "
+        "directory or remove it, then retry."
+    )
     refusal.link_rel = rel
     return refusal
 
