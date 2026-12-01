@@ -405,18 +405,107 @@ def refuse_unreadable_shared_lockfile(project_root: Path, logger, *, user_scope:
 
 
 def retire_user_scope_root_local(project_root: Path, targets):
-    """Retire ``-g``'s own renderings of the HOME project's ``~/.apm/`` hooks (#5646).
+    """Retire ``-g``'s own earlier renderings of the HOME project's ``~/.apm/`` hooks (#5646).
 
-    The markers are the HOME project's root-local ones; :func:`retirement_keep`
-    keeps every entry in the project's form, so only the user-form copy goes.
+    Only an entry proven to be ``-g``'s earlier root-local deployment goes:
+    every command runs a script whose resolved path the user lock's own
+    root-local rows (``local_deployed_files``) claim. Inline commands render
+    alike in both scopes and a marker or text never decides, so a current
+    ``-g`` dependency spelling the project's marker, or a project hook whose
+    text mentions ``$HOME``, stays. A refused config link is a per-target
+    failure the caller names, never an install failure.
     """
     from apm_cli.integration.hook_integrator import HookIntegrator
+    from apm_cli.utils.path_security import PathTraversalError
 
-    # The bare "_local" also names a nameless manifest's root content; the keep
-    # rule still spares the project's form and anything the project ships.
     markers = root_local_markers(Path.home())
-    recorded = [target for target in targets if _sidecar_names_local(project_root, target)]
-    return HookIntegrator()._retire_source_markers(project_root, recorded, markers)
+    claimed = _user_root_local_claims(Path(project_root))
+    stats = {"files_removed": 0, "errors": 0, "failed_paths": [], "failed_targets": []}
+    if not claimed:
+        return stats
+
+    def earlier_copy(entry: object) -> bool:
+        commands = list(_entry_commands(entry))
+        for command in commands:
+            paths = _script_paths(command, Path(project_root))
+            if not paths or any(path not in claimed for path in paths):
+                return False
+        return bool(commands)
+
+    integrator = HookIntegrator()
+    for target in targets:
+        if not _sidecar_names_local(project_root, target):
+            continue
+        try:
+            result = integrator._retire_source_markers(
+                project_root, [target], markers, spare=lambda entry: not earlier_copy(entry)
+            )
+        except (PathTraversalError, OSError):
+            config = _config_path_shown(target)
+            result = {"errors": 1, "failed_paths": [config], "failed_targets": [target.name]}
+        stats["errors"] += result.get("errors", 0)
+        stats["failed_paths"] += list(result.get("failed_paths", []))
+        stats["failed_targets"] += list(result.get("failed_targets", []))
+    return stats
+
+
+def _config_path_shown(target) -> str:
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+
+    config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+    name = config.config_filename if config is not None else ""
+    return f"{target.root_dir}/{name}".strip("/")
+
+
+def _user_root_local_claims(project_root: Path) -> frozenset[str]:
+    """Resolved paths the user lock's root-local rows claim (an earlier ``-g`` deployment)."""
+    from apm_cli.core.scope import get_apm_home
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+
+    try:
+        lock = LockFile.read(get_lockfile_path(get_apm_home()))
+    except Exception:
+        return frozenset()
+    rows = lock.local_deployed_files if lock is not None else []
+    return frozenset(os.path.realpath(project_root / row) for row in rows)
+
+
+_SCRIPT_PATH = re.compile(
+    r"(?:\$\{?[A-Za-z_]\w*\}?|~)?[^\s\"'`]*\.(?:sh|bash|js|mjs|cjs|ts|py|ps1|cmd|bat)\b"
+)
+_COMMAND_KEYS = frozenset({"command", "bash", "powershell"})
+_UNREADABLE_ROOT_WARNED: set[str] = set()
+
+
+def _entry_commands(value: object):
+    """Every command string inside a merged entry, whatever its command key."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in _COMMAND_KEYS and isinstance(item, str):
+                yield item
+            else:
+                yield from _entry_commands(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _entry_commands(item)
+
+
+def _script_paths(command: str, project_root: Path) -> list[str] | None:
+    """The resolved script paths *command* runs; ``None`` when one cannot be resolved."""
+    home = str(Path.home())
+    resolved = []
+    for token in _SCRIPT_PATH.findall(command.replace("\\", "/")):
+        for variable in ("${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR"):
+            token = token.replace(variable, str(project_root))
+        for variable in ("${HOME}", "$HOME"):
+            token = token.replace(variable, home)
+        if token.startswith("~/"):
+            token = home + token[1:]
+        if "$" in token:
+            return None  # a variable this owner cannot resolve: never decide by guess
+        path = Path(token) if os.path.isabs(token) else Path(project_root) / token
+        resolved.append(os.path.realpath(path))
+    return resolved
 
 
 def _sidecar_names_local(project_root: Path, target) -> bool:
@@ -468,13 +557,6 @@ def report_unverified_entries(hooks: dict, shared: SharedScopeOwner, config: Pat
             stats["kept_unverified"] = stats.get("kept_unverified", 0) + 1
 
 
-_SCRIPT_PATH = re.compile(
-    r"(?:\$\{?[A-Za-z_]\w*\}?|~)?[^\s\"'`]*\.(?:sh|bash|js|mjs|cjs|ts|py|ps1|cmd|bat)\b"
-)
-_COMMAND_KEYS = frozenset({"command", "bash", "powershell"})
-_UNREADABLE_ROOT_WARNED: set[str] = set()
-
-
 def root_local_markers(project_root: Path) -> frozenset[str]:
     """The markers merge writes for *project_root*'s own ``.apm/hooks`` entries (#5655).
 
@@ -489,37 +571,6 @@ def root_local_markers(project_root: Path) -> frozenset[str]:
     name = HookIntegrator._get_root_local_package_name(info, Path(project_root))
     marker = "_local" if name == "_local" else f"_local/{name}"
     return frozenset({marker, *_root_local_markers(Path(project_root))})
-
-
-def _entry_commands(value: object):
-    """Every command string inside a merged entry, whatever its command key."""
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if key in _COMMAND_KEYS and isinstance(item, str):
-                yield item
-            else:
-                yield from _entry_commands(item)
-    elif isinstance(value, list):
-        for item in value:
-            yield from _entry_commands(item)
-
-
-def _script_paths(command: str, project_root: Path) -> list[str] | None:
-    """The resolved script paths *command* runs; ``None`` when one cannot be resolved."""
-    home = str(Path.home())
-    resolved = []
-    for token in _SCRIPT_PATH.findall(command.replace("\\", "/")):
-        for variable in ("${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR"):
-            token = token.replace(variable, str(project_root))
-        for variable in ("${HOME}", "$HOME"):
-            token = token.replace(variable, home)
-        if token.startswith("~/"):
-            token = home + token[1:]
-        if "$" in token:
-            return None  # a variable this owner cannot resolve: never keep by guess
-        path = Path(token) if os.path.isabs(token) else Path(project_root) / token
-        resolved.append(os.path.realpath(path))
-    return resolved
 
 
 def _root_deployed_scripts(project_root: Path, *, user_scope: bool) -> frozenset[str] | None:
