@@ -1,2 +1,2 @@
 # label  commit-sha  suites
-al-d2d2 d2d2d5516781b82788f5ab2ab14ce18c535e9d9a al
+st-c292 c292d03bdbe74f14e344e32c3e943d5687b25c43 al,ih

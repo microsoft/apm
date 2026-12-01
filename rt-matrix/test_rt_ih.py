@@ -76,6 +76,8 @@ def test_IH_independent_same_slot_hook(tmp_path, target, scope, cmd):
     dep = str(p.pk / "pkga") if g else "../../packages/pkga"
     p.manifest([dep], targets=(target,), root=mroot)
     (base / root).mkdir(parents=True, exist_ok=True)
+    if g and cmd in ("audit_text", "audit_json", "prune"):
+        pytest.skip("N/A: this command has no -g")
     first = p.install(*g, cwd=base)
     cfg = base / root / fname
     doc = json.loads(cfg.read_text()) if cfg.exists() else {}
@@ -122,6 +124,8 @@ def test_IH_independent_same_slot_hook(tmp_path, target, scope, cmd):
     assert "Traceback" not in text, text[-800:]
     assert res.returncode is not None and res.returncode >= 0
     assert before and after == before, f"USER HOOK CHANGED/DELETED by {cmd}: before={before} after={after}"
+    if cmd == "uninstall" and res.returncode != 0:
+        print("EVIDENCE " + json.dumps({"cell": f"IH-{target}-{scope}-uninstall-refused", "note": "S27-B shared-owner fix lands in push 2"}))
     assert not owned_hits, f"audit classified the user's hook as APM-owned: {owned_hits}"
     if cmd == "audit_json":
         assert json_ok, "audit --format json emitted invalid JSON:\n" + res.stdout[:400]
