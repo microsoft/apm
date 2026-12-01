@@ -2738,3 +2738,56 @@ class TestOneRemoteSourcePathValidator:
         plugin = MarketplacePlugin(name="demo", source=source)
         assert resolve_plugin_source(plugin) == "acme/mono"
         assert _extract_in_repo_path_and_ref(plugin) == (None, None)
+
+
+_PORTED = "https://git.example.invalid:8443/acme/market"
+_PLAIN = "https://git.example.invalid/acme/market"
+
+
+@pytest.mark.parametrize(
+    ("entry", "url"),
+    [
+        (f"- {_PORTED}", _PORTED),
+        (f"- git: {_PORTED}", _PORTED),
+        (f"- {_PLAIN}", _PLAIN),
+        (f"- git: {_PLAIN}", _PLAIN),
+    ],
+    ids=["scalar-port", "mapping-port", "scalar-no-port", "mapping-no-port"],
+)
+def test_a_url_catalog_path_migrates_its_root_with_or_without_a_port(entry, url):
+    """#5676 (QL row 6, red at d9081442: a ported scalar matched no entry and the update
+    aborted): a `url` catalog source whose `path:` names a subdirectory of the locked
+    root plans one migration, and the writer migrates the scalar or mapping entry with
+    its port kept (no-port controls alongside)."""
+    from apm_cli.deps.lockfile import LockedDependency
+    from apm_cli.marketplace.subdir_migration import (
+        plan_subdir_migrations,
+        rewrite_manifest_text,
+    )
+    from apm_cli.utils.yaml_io import load_yaml_str
+
+    text = f"dependencies:\n  apm:\n    {entry}\n"
+    declared = DependencyReference.parse(url)
+    row = LockedDependency.from_dependency_ref(
+        dep_ref=declared, resolved_commit="a" * 40, depth=1, resolved_by=None
+    )
+    row.discovered_via, row.marketplace_plugin_name = "mk", "tool"
+    plugin = MarketplacePlugin(
+        name="tool",
+        source={"source": "url", "url": f"{url}.git", "path": "packages/tool"},
+    )
+    catalog = _dependency_reference_from_packed_source(plugin)
+    lock = SimpleNamespace(dependencies={row.get_unique_key(): row})
+    warnings: list[str] = []
+
+    planned = plan_subdir_migrations(
+        lock, [declared], warn=warnings.append, catalog_reference=lambda *_: catalog
+    )
+    rewritten = rewrite_manifest_text(text, planned)
+
+    assert [(m.old_key, m.subdir) for m in planned] == [
+        (declared.get_unique_key(), "packages/tool")
+    ], warnings
+    (migrated,) = load_yaml_str(rewritten)["dependencies"]["apm"]
+    assert migrated == {"git": url, "path": "packages/tool"}
+    assert DependencyReference.parse_from_dict(migrated).port == declared.port
