@@ -599,12 +599,8 @@ def _preflight_uninstall_writes(
     from ...core.scope import InstallScope
     from ...security.executables import resolve_project_exec_allow_map
 
-    refusal_scope = {
-        "user_scope": scope is InstallScope.USER,
-        "packages": packages,
-        "kept_paths": kept_paths,
-        "trust_lockfile": trust_lockfile,  # the printed retry keeps the flag (#5677)
-    }
+    refusal_scope = {"user_scope": scope is InstallScope.USER, "packages": packages}
+    refusal_scope |= {"kept_paths": kept_paths, "trust_lockfile": trust_lockfile}  # (#5677)
     from .recorded_targets import refuse_refused_hook_cleanup
 
     refuse_refused_hook_cleanup(  # dry run included (#5593)
