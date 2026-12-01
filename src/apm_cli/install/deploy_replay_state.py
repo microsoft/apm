@@ -167,6 +167,10 @@ def link_unit_target(line: Mapping[str, Any], root: Path, inside: Callable[[Any,
     target = owned_link_target(link)
     if target is None:
         raise PathTraversalError("a journaled link is no longer one -g writes through")
+    if str(target) != line.get("resolved"):  # a hop swapped since: never followed
+        raise PathTraversalError(
+            "a journaled link resolves elsewhere since the interrupted install"
+        )
     return target
 
 
@@ -195,6 +199,14 @@ def link_unchanged(path: Path, line: Mapping[str, Any]) -> bool:
     """Whether the journaled link *path* still reads exactly as recorded."""
     recorded = line.get("link")
     return isinstance(recorded, str) and path.is_symlink() and os.readlink(path) == recorded
+
+
+def link_fields(units: Iterable[Any], unit: Any, base: str, apm_home: Path, root: Path) -> dict:
+    """A unit line's ``link`` field; a ``base: link`` line also records where it resolved."""
+    fields: dict[str, Any] = {"link": unit_link(units, unit, base, apm_home, root)}
+    if base == "link":
+        fields["resolved"] = os.path.realpath(unit.path)
+    return fields
 
 
 def settle_link(path: Path, line: Mapping[str, Any], metadata: bool) -> None:

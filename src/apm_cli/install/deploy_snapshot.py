@@ -178,7 +178,7 @@ class DeployJournal:
             "path": rel,
             "kind": unit.kind,
             "copy": unit.copy.name if unit.copy is not None else None,
-            "link": _links.unit_link(self._units, unit, base, *self._bases()),
+            **_links.link_fields(self._units, unit, base, *self._bases()),
             # Only directories strictly inside the base; never the base itself.
             "ancestors": [
                 a for b, a in map(self._relative, unit.absent_ancestors) if b == base and a != "."

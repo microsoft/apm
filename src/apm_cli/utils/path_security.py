@@ -341,6 +341,30 @@ def escapes_through_user_link(path: Path, resolved: Path, resolved_base: Path) -
     return False
 
 
+def refuse_unusable_link(root: Path, root_dir: str, target: str) -> None:
+    """Refuse a target root link that resolves to nothing, or a looping merged hook config.
+
+    Raises :class:`SymlinkedDeployError`, naming the link once with what is
+    wrong and the way out (#5648); a link that works is left to the link policy.
+    """
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+
+    config = _MERGE_HOOK_TARGETS.get(target)
+    candidates = [root_dir] + ([f"{root_dir}/{config.config_filename}"] if config else [])
+    for index, rel in enumerate(candidates):
+        path = Path(root) / rel
+        if os.path.islink(path) and (_loops(path) or (index == 0 and not path.exists())):
+            raise SymlinkedDeployError(rel, root)
+
+
+def _loops(path: Path) -> bool:
+    try:
+        os.stat(path)
+    except OSError as exc:
+        return exc.errno == errno.ELOOP
+    return False
+
+
 def symlinked_deploy_refusal(link: str, root: Path | None = None) -> str:
     """The one refusal for a deploy reached through a linked directory (#5174, #5287).
 
@@ -357,7 +381,11 @@ def symlinked_deploy_refusal(link: str, root: Path | None = None) -> str:
         if root and _USER_LINK_ROOTS.get()
         else None
     )
-    if found is not None and found.name != "apm_modules":  # R153: an apm.yml was found
+    if root is not None and _loops(Path(root) / link):
+        remedy = (
+            "It is a symlink loop: point it at a real directory or file, or remove it, then retry."
+        )
+    elif found is not None and found.name != "apm_modules":  # R153: an apm.yml was found
         remedy = (
             f"It resolves into the APM package at {printable_ascii_text(str(found))}: point "
             f"{shown} at a directory without an apm.yml, or install at project scope (without -g)."

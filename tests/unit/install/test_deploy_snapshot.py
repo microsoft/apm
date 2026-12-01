@@ -3081,9 +3081,12 @@ def test_a_repointed_link_keeps_the_journal_and_its_new_target(
     link.unlink()
     link.symlink_to(other)
 
-    with pytest.raises(JournalReplayError):
+    with pytest.raises(JournalReplayError) as kept:
         _replay(apm_home, project)
 
+    # H8 (TOCTOU): kept and named, nothing written outside through either target.
+    assert ".claude/settings.json" in {path for path, _ in kept.value.issues}
+    assert kept.value.store.exists()
     assert other.read_bytes() == b"{}\n" and real.read_bytes() == _APM_MCP
 
 
@@ -3109,4 +3112,82 @@ def test_a_link_outside_the_root_is_journaled_without_recursion(
     journal.record(link)
     journal.record(Path(os.path.realpath(link)))
 
-    assert [unit.kind for unit in journal.units] == ["symlink", "file"]
+    assert journal.store is not None
+    manifest = (journal.store / "journal.jsonl").read_text(encoding="utf-8").splitlines()
+    units = [json.loads(line) for line in manifest[1:]]
+    assert [(unit["kind"], unit["base"]) for unit in units] == [
+        ("symlink", "root"),
+        ("file", "root"),
+    ]
+    assert units[1]["path"] == str(real.resolve())  # no link under the root reaches it
+
+
+def _killed_write_through(tmp_path: Path, apm_home: Path, link: Path, real: Path) -> Path:
+    """Journal a -g write through *link* to *real* and die before the commit."""
+    from apm_cli.install.deploy_snapshot import DeployJournal
+    from apm_cli.integration.config_file_provenance import recorded_config_write
+    from apm_cli.utils.path_security import following_user_links
+
+    project = tmp_path / "home"
+    journal = DeployJournal(apm_home / "install-snapshots", root=project)
+    with following_user_links([project / ".claude"]):
+        journal.record(link)
+        journal.record(Path(os.path.realpath(link)))
+        with recorded_config_write(link, manifest_root=project):
+            Path(os.path.realpath(link)).write_bytes(_APM_MCP)
+        journal.after_write(link)
+        journal.after_write(Path(os.path.realpath(link)))
+    return project
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+def test_a_link_into_a_package_is_never_replayed_through(tmp_path: Path, apm_home: Path) -> None:
+    """H8: a link into a package's source (it holds an apm.yml) never lets replay write
+    outside the root: the journal is kept and named, the package file untouched."""
+    from apm_cli.install.deploy_snapshot import JournalReplayError
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+    real = package / "settings.json"
+    real.write_bytes(_USER_MCP)
+    link = tmp_path / "home" / ".claude" / "settings.json"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(real)
+    project = _killed_write_through(tmp_path, apm_home, link, real)
+    written = real.read_bytes()
+
+    with pytest.raises(JournalReplayError) as kept:
+        _replay(apm_home, project)
+
+    assert ".claude/settings.json" in {path for path, _ in kept.value.issues}
+    assert real.read_bytes() == written and link.is_symlink()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+def test_a_swapped_second_hop_keeps_the_journal(tmp_path: Path, apm_home: Path) -> None:
+    """H8: the config link still reads as journaled, but a second link it chains through
+    now points elsewhere: replay never follows it; the journal is kept, nothing written."""
+    from apm_cli.install.deploy_snapshot import JournalReplayError
+
+    real = tmp_path / "dotfiles" / "settings.json"
+    real.parent.mkdir()
+    real.write_bytes(_USER_MCP)
+    hop = tmp_path / "hop"
+    hop.symlink_to(real.parent, target_is_directory=True)
+    link = tmp_path / "home" / ".claude" / "settings.json"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(hop / "settings.json")
+    project = _killed_write_through(tmp_path, apm_home, link, real)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "settings.json").write_bytes(b"{}\n")
+    hop.unlink()
+    hop.symlink_to(elsewhere, target_is_directory=True)
+
+    with pytest.raises(JournalReplayError) as kept:
+        _replay(apm_home, project)
+
+    assert ".claude/settings.json" in {path for path, _ in kept.value.issues}
+    assert (elsewhere / "settings.json").read_bytes() == b"{}\n"
+    assert real.read_bytes() == _APM_MCP
