@@ -573,6 +573,33 @@ class _StatusServer:
             def do_GET(self):
                 head = self.path.strip("/").split("/")[0]
                 outer.auth_hits.append((self.path, bool(self.headers.get("Authorization"))))
+                if head in ("403tafter1", "403tafter1t"):
+                    # Clone leg: the FIRST info/refs (the listing) is served; every later info/refs (the clone or
+                    # fetch) answers the throttle-body 403 (json for 403tafter1, text for 403tafter1t).
+                    parts = self.path.strip("/").split("/", 2)
+                    rest = parts[2] if len(parts) > 2 else ""
+                    if "info/refs" in rest:
+                        outer.info_refs_seen = getattr(outer, "info_refs_seen", 0) + 1
+                    if "info/refs" in rest and outer.info_refs_seen > 1:
+                        head = "403tjson" if head == "403tafter1" else "403tsec"
+                    else:
+                        import urllib.request
+                        hits.append((__import__("time").time(), "/served" + self.path))
+                        base = outer.redirect_map.get(parts[1] if len(parts) > 1 else "", "").replace("localhost", "127.0.0.1", 1)
+                        auth = self.headers.get("Authorization")
+                        req = urllib.request.Request(base + "/" + rest, headers={"Authorization": auth} if auth else {})
+                        try:
+                            with urllib.request.urlopen(req, timeout=30) as r:
+                                body, code, ctype = r.read(), r.status, r.headers.get("Content-Type")
+                        except urllib.error.HTTPError as e:
+                            body, code, ctype = e.read(), e.code, e.headers.get("Content-Type")
+                        self.send_response(code)
+                        if code == 401:
+                            self.send_header("WWW-Authenticate", 'Basic realm="rt"')
+                        if ctype:
+                            self.send_header("Content-Type", ctype)
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers(); self.wfile.write(body); return
                 if head in ("403tbody", "403tsec", "403tjson"):  # a throttle BODY on git info/refs, no rate headers
                     hits.append((__import__("time").time(), self.path))
                     body = (b"You have exceeded a secondary rate limit. Please wait a few minutes before you try again.\n"

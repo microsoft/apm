@@ -74,3 +74,42 @@ def test_TB_g1_shape_update_dict_git_dep(tmp_path, body):
         pytest.skip("LIMITATION: update did not reach the git listing")
     assert "auth" not in trail, f"info/refs retried WITH a credential after a throttle-body 403: {trail}"
     assert_d1(res, sha=None)
+
+
+@pytest.mark.parametrize("body", ["403tafter1", "403tafter1t"])
+@pytest.mark.parametrize("op", ["install", "update_seeded"])
+@pytest.mark.parametrize("kind", ["file", "package", "dict_git"])
+def test_TB_clone_leg_throttle(tmp_path, kind, op, body):
+    """QL 02:0x: the listing succeeds anonymously; the subsequent clone/fetch info/refs answers the throttle-body 403
+    (json or text, no rate headers). D1(a): no request after the throttle carries Authorization, no credential is
+    resolved; D1(b): a non-zero exit names the dependency and APM_GITHUB_AUTH_FIRST."""
+    files = FILES if kind != "package" else {**FILES, "apm.yml": PKG_YML, ".apm/instructions/pkg.instructions.md": RULE}
+    s = scen(tmp_path, repos=[Repo(REPO, files)])
+    dep = {"file": VDEP, "package": REPO,
+           "dict_git": {"git": f"https://github.com/{REPO}.git", "path": "instructions/csharp.instructions.md"}}[kind]
+    s.manifest([dep])
+    env = {"GITLAB_APM_PAT": ENV_TOKEN, "ADO_APM_PAT": ENV_TOKEN}
+    if op == "update_seeded":
+        first = s.run(INSTALL, tokens=True, env_extra=env)
+        if first.rc != 0:
+            pytest.skip("LIMITATION: could not seed: " + first.out[-300:].replace("\n", " "))
+        s.advance(REPO, {"instructions/csharp.instructions.md": FILES["instructions/csharp.instructions.md"] + b"v2\n"})
+        args = ["update", "--yes"]
+    else:
+        args = INSTALL
+    res = s.run(args, tokens=True, env_extra=env, default_mode="403api", git_fault={REPO: body})
+    info = [(p, a) for p, a in res.git_auth_hits if "info/refs" in p]
+    trail = [("auth" if a else "anon") for _p, a in info]
+    throttled = sum(1 for _t, p in res.status_hits if p.startswith("/403tafter1") and not p.startswith("/served"))
+    idx = [i for i, (p, _a) in enumerate(res.git_auth_hits) if "info/refs" in p]
+    after = [a for _p, a in res.git_auth_hits[idx[1]:]] if len(idx) > 1 else []
+    print("EVIDENCE " + json.dumps({"cell": f"TBclone-{kind}-{op}-{body}", "exit": res.rc, "info_refs_trail": trail,
+                                    "throttled_info_refs": max(0, len(info) - 1),
+                                    "rest": [(e["host"], e["status"], bool(e["auth"])) for e in res.http][:6],
+                                    "cred_events": [e.get("command") or e["event"] for e in res.cred_events()],
+                                    "git_auth_cmds": len(res.git_auth()), "null_rows": len(res.remote_null_rows()),
+                                    "names_auth_first": "APM_GITHUB_AUTH_FIRST" in res.out}))
+    if len(info) < 2:
+        pytest.skip(f"LIMITATION: the clone leg was not reached after the listing (info/refs trail {trail}, {throttled})")
+    assert not any(after), f"Authorization sent after the clone-leg throttle: trail {trail}"
+    assert_d1(res, sha=None)
