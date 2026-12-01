@@ -529,9 +529,7 @@ def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
         assert rel in text, text
         # R94b: the stale-cleanup owner names it exactly once (I9). #5604 folds the
         # logger's second line into this one: one owner wording, the path printed once.
-        owner_line = (
-            r"\[!\] (?:\[[^\]]+\] )?Kept " + re.escape(rel) + ":"
-        )
+        owner_line = r"\[!\] (?:\[[^\]]+\] )?Kept " + re.escape(rel) + ":"
         assert len(re.findall(owner_line, text)) == 1, text  # R132r: one [!] line
         assert text.count(rel) == 1 and "Skipped removing" not in text, text
         remedy = "Delete it manually" if state == "edited-legacy" else "Delete or restore it"
