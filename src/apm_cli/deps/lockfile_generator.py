@@ -348,7 +348,7 @@ def warn_for_project(project_root: Path) -> None:
         inspected = _inspect(lockfile)
     except LockfileGeneratorError as exc:
         if isinstance(exc.__cause__, LockfileNotRegularError):
-            raise refusal_exit(exc) from exc  # a FIFO lockfile is refused, not skipped (#5666)
+            raise  # a non-regular lockfile is refused, not skipped (#5666)
         return
     except Exception:
         return  # a warning never fails a read-only command

@@ -26,7 +26,7 @@ class LockfileNotRegularError(OSError, LockfileRefusal):
         self.path = path
         super().__init__(
             errno.EINVAL,
-            f"{path} is not a regular file (a FIFO, socket or device). APM does not "
+            f"{path} is not a regular file (it is {_kind(path)}). APM does not "
             "read or replace such a lockfile, so it was left unchanged.\n"
             "Remove it or replace it with a regular lockfile, then retry your "
             "original command.",
@@ -34,6 +34,24 @@ class LockfileNotRegularError(OSError, LockfileRefusal):
 
     def __str__(self) -> str:
         return self.strerror
+
+
+_KINDS = (
+    (stat.S_ISDIR, "a directory"),
+    (stat.S_ISFIFO, "a FIFO"),
+    (stat.S_ISSOCK, "a socket"),
+    (stat.S_ISCHR, "a device"),
+    (stat.S_ISBLK, "a device"),
+)
+
+
+def _kind(path: Path) -> str:
+    """What *path* is (following a link), named for the refusal; read only on that path."""
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:
+        return "not a file APM can read"
+    return next((name for test, name in _KINDS if test(mode)), "a special file")
 
 
 def _not_regular(path: Path) -> bool:
@@ -54,24 +72,20 @@ def read_lockfile_text(path: Path) -> str:
     """Return the lockfile's text without ever blocking on it.
 
     A link is followed (lockfile link policy belongs to the writer,
-    ``ensure_lockfile_writable``); a FIFO, socket or device raises
+    ``ensure_lockfile_writable``); a FIFO, socket, device or directory raises
     :class:`LockfileNotRegularError`. A missing file raises
     ``FileNotFoundError``.
     """
-    try:
-        handle = open_regular_file(path, follow_links=True)
-    except NotRegularFileError as exc:
-        raise LockfileNotRegularError(path) from exc
     # Universal newlines, like Path.read_text: a CRLF lockfile reads as LF.
-    with io.TextIOWrapper(handle, encoding="utf-8") as text:
+    with io.TextIOWrapper(io.BytesIO(read_lockfile_bytes(path)), encoding="utf-8") as text:
         return text.read()
 
 
 def read_lockfile_bytes(path: Path) -> bytes:
     """Return the lockfile's exact bytes without ever blocking on it (#5666).
 
-    The byte twin of :func:`read_lockfile_text`, for snapshots that restore or
-    compare the file verbatim. Same link and refusal policy.
+    The one lockfile opener: :func:`read_lockfile_text` decodes these bytes,
+    and snapshots that restore or compare the file verbatim use them as is.
     """
     try:
         handle = open_regular_file(path, follow_links=True)
