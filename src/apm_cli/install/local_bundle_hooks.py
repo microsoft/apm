@@ -459,35 +459,52 @@ def _retire_bundle_hooks(
     return False
 
 
-def recheck_scope_bundle_hooks(*, user_scope: bool, no_policy: bool, logger: Any, dry_run: bool):
-    """Re-check the scope's deployed bundle hooks before an explicit bundle install (#5667).
+def preflight_scope_manifest(*, user_scope: bool, logger: Any):
+    """Parse the scope manifest before an explicit bundle install reads it (#5667).
 
-    An explicit ``apm install <bundle>`` skips the install pipeline that runs
-    this re-check, so an edited hook config whose approval was withdrawn would
-    otherwise stay active through a hookless reinstall. The one re-check owner
-    retires (or moves aside) whatever current trust no longer admits, for every
-    local bundle of the scope, as a plain ``apm install`` does. A scope manifest
-    that cannot be parsed refuses here, before any write, as the pipeline does.
+    Runs before policy discovery, so a manifest that cannot be parsed is one named
+    refusal with its fix, before any read or write, never a raw warning. Returns the
+    parsed package, or ``None`` when the scope has no manifest yet.
     """
     import click
 
     from ..core.scope import InstallScope, get_deploy_root, scope_manifest_path
     from ..models.apm_package import APMPackage
     from .errors import InstallFailureAlreadyRendered
-    from .local_bundle_hook_trust import reconcile_scope_bundle_hooks
 
     scope = InstallScope.USER if user_scope else InstallScope.PROJECT
     manifest = scope_manifest_path(get_deploy_root(scope), user_scope=user_scope)
     if not manifest.is_file():
-        return  # no scope manifest: nothing was installed at this scope yet
+        return None  # no scope manifest: nothing was installed at this scope yet
     try:
-        package = APMPackage.from_apm_yml(manifest)
+        return APMPackage.from_apm_yml(manifest)
     except click.UsageError:
         raise
     except Exception as exc:
         if logger is not None:
-            logger.error(f"Failed to parse {manifest}: {exc}. Fix it, then rerun the install.")
+            reason = " ".join(str(exc).split())
+            logger.error(f"Failed to parse {manifest}: {reason}. Fix it, then rerun the install.")
         raise InstallFailureAlreadyRendered("Failed to parse the scope manifest") from exc
+
+
+def recheck_scope_bundle_hooks(
+    package: Any, *, user_scope: bool, no_policy: bool, logger: Any, dry_run: bool
+):
+    """Re-check the scope's deployed bundle hooks before an explicit bundle install (#5667).
+
+    An explicit ``apm install <bundle>`` skips the install pipeline that runs
+    this re-check, so an edited hook config whose approval was withdrawn would
+    otherwise stay active through a hookless reinstall. The one re-check owner
+    retires (or moves aside) whatever current trust no longer admits, for every
+    local bundle of the scope (not only the one being installed), as a plain
+    ``apm install`` does. *package* is :func:`preflight_scope_manifest`'s result.
+    """
+    from ..core.scope import InstallScope
+    from .local_bundle_hook_trust import reconcile_scope_bundle_hooks
+
+    if package is None:
+        return
+    scope = InstallScope.USER if user_scope else InstallScope.PROJECT
     reconcile_scope_bundle_hooks(
         scope,
         package,

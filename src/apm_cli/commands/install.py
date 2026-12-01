@@ -1273,8 +1273,16 @@ def install(  # noqa: PLR0913
                     effective_bundle_allow_map as _effective_bundle_allow_map,
                 )
                 from ..install.local_bundle_handler import install_local_bundle as _install_lb
+                from ..install.local_bundle_hooks import (
+                    preflight_scope_manifest,
+                    recheck_scope_bundle_hooks,
+                )
 
-                _bundle_project_root = _source_root
+                # The scope manifest is parsed (or refused) before policy discovery reads it.
+                _bundle_project_root, _scope_package = (
+                    _source_root,
+                    preflight_scope_manifest(user_scope=global_, logger=logger),
+                )
                 # One policy discovery, at the scope manifest root, serves the
                 # trust map and the bundle policy preflight.
                 _allow_execs_for_bundle = _effective_bundle_allow_map(
@@ -1292,11 +1300,13 @@ def install(  # noqa: PLR0913
                         )
                     ),
                 )
-                from ..install.local_bundle_hooks import recheck_scope_bundle_hooks
-
                 # An explicit bundle install skips the pipeline's trust re-check (#5667).
                 recheck_scope_bundle_hooks(
-                    user_scope=global_, no_policy=no_policy, logger=logger, dry_run=dry_run
+                    _scope_package,
+                    user_scope=global_,
+                    no_policy=no_policy,
+                    logger=logger,
+                    dry_run=dry_run,
                 )
                 lockfile_writer(LockfileWriter.INSTALL_BUNDLE)(journaled_local_bundle(_install_lb))(
                     bundle_info=_bundle_info,

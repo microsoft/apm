@@ -450,15 +450,23 @@ def test_hookless_reinstall_after_withdrawn_approval_moves_an_edited_config_asid
     assert again.returncode == 0, output(again)
     assert tree_bytes(consumer) == before
     assert "Moved hook config" not in _squeezed(again)
+    # Step 9: the printed remedy, executed: delete the reviewed aside, rerun, converged.
+    aside.unlink()
+    after = world.apm(consumer, "install", str(hookless))
+    assert after.returncode == 0, output(after)
+    assert _asides(consumer) == [] and not config.exists()
+    assert "Moved hook config" not in _squeezed(after)
 
 
 def test_explicit_bundle_install_refuses_an_unparsable_scope_manifest(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """The explicit-bundle re-check reads the scope manifest: an unparsable one is a
-    named refusal before any write, never a traceback."""
+    """The explicit-bundle re-check reads the scope manifest: an unparsable one is ONE
+    named refusal with its fix, before policy discovery reads it and before any write;
+    never a raw logger line or a traceback. The fix, executed, installs."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     consumer, _producer, bundle, _key = _installed(world, tmp_path, "bad-manifest")
+    good = (consumer / "apm.yml").read_bytes()
     (consumer / "apm.yml").write_text("name: [unclosed\n", encoding="utf-8")
     before = tree_bytes(consumer)
 
@@ -467,17 +475,27 @@ def test_explicit_bundle_install_refuses_an_unparsable_scope_manifest(
     text = _squeezed(result)
     assert result.returncode == 1, text
     assert text.count("Failed to parse") == 1, text
-    assert "apm.yml" in text, text
-    assert "Traceback" not in text, text
+    refusal = r"\[x\] Failed to parse \S*apm\.yml: [^\[]*Fix it, then rerun the install\."
+    assert len(re.findall(refusal, text)) == 1, text
+    assert text.count("[x]") == 1, text
+    for raw in ("WARNING", "Malformed YAML", "Error installing dependencies", "Traceback"):
+        assert raw not in text, text
     assert tree_bytes(consumer) == before, "the refused install changed files"
+
+    # Step 9: the fix, executed: a parsable manifest installs again.
+    (consumer / "apm.yml").write_bytes(good)
+    fixed = world.apm(consumer, "install", str(bundle), expect=None)
+    assert fixed.returncode == 0, output(fixed)
 
 
 _PATHS = [
     pytest.param("explicit", "project", id="explicit-with-hooks-project"),
+    pytest.param("hookless", "project", id="explicit-hookless-project"),
     pytest.param("install", "project", id="install-project"),
     pytest.param("update", "project", id="update-project"),
     pytest.param("prune", "project", id="prune-project"),
     pytest.param("explicit", "user", id="explicit-with-hooks-user"),
+    pytest.param("hookless", "user", id="explicit-hookless-user"),
     pytest.param("install", "user", id="install-user"),
     pytest.param("update", "user", id="update-user"),
 ]
@@ -515,8 +533,12 @@ def test_withdrawn_approval_moves_an_edited_config_aside_on_every_path(
     manifest["executables"] = {}  # withdraw the approval
     dump_yaml(manifest, manifest_dir / "apm.yml")
 
+    if path == "hookless":  # the next version ships no hooks
+        shutil.rmtree(producer / ".apm" / "hooks")
+        bundle, _ = _pack(world, producer, tmp_path, "1.0.1")
     argv = {
         "explicit": ("install", *flags, str(bundle)),
+        "hookless": ("install", *flags, str(bundle)),
         "install": ("install", *flags),
         "update": ("update", *flags),
         "prune": ("prune",),
@@ -534,6 +556,7 @@ def test_withdrawn_approval_moves_an_edited_config_aside_on_every_path(
     assert asides[0].read_bytes() == edited, "the moved-aside bytes differ"
     if sys.platform != "win32":
         assert asides[0].stat().st_mode & 0o111 == 0, "the moved-aside copy is executable"
-    assert text.count(f"Moved hook config {config.relative_to(deploy_root).as_posix()} ") == 1
+    assert _named(text, f"Moved hook config {config.relative_to(deploy_root).as_posix()} ") == 1
+    assert "Could not retire" not in text, text
     if user:
         assert "'apm install -g <bundle>'" in text, text
