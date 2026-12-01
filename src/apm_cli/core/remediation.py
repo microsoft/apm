@@ -995,7 +995,7 @@ UNINSTALL_HOOK_CONFIG_REFUSED = _entry(
     "uninstall-hook-config-refused",
     "apm uninstall {packages}",
     "remove the packages and their hook entries",
-    before="replace the linked hook config with a regular file or repair it",
+    before="repair each hook config named above (replace a linked one with a regular file)",
 )
 
 UNINSTALL_MCP_CONFIG_REFUSED = _entry(
@@ -1003,6 +1003,13 @@ UNINSTALL_MCP_CONFIG_REFUSED = _entry(
     "apm uninstall {packages}",
     "remove the packages and their MCP servers",
     before="replace the linked MCP config with a regular file",
+)
+
+UNINSTALL_MCP_CONFIG_UNREADABLE = _entry(
+    "uninstall-mcp-config-unreadable",
+    "apm uninstall {packages}",
+    "remove the packages and their MCP servers",
+    before="fix the named MCP config so APM can read its servers",
 )
 
 UNINSTALL_HOOK_ENTRY_UNPROVEN = _entry(
@@ -1200,6 +1207,14 @@ CLAUDE_PLUGIN_LAYOUT = _entry(
 )
 LOCKED_REFS_SATISFIED = _entry("locked-refs-satisfied", "apm update", "resolve the latest refs")
 DRY_RUN_INCOMPLETE = _entry("dry-run-incomplete", "apm install", "resolve the full dependency plan")
+# A deployment receipt whose root was recreated (same path, scope and
+# installation identity, another inode: for example a rebuilt container; #5611).
+RECEIPT_ROOT_RECREATED = _entry(
+    "receipt-root-recreated",
+    "apm install",
+    "write new receipts for this root",
+    before="move locally edited files aside and remove {receipt}",
+)
 DEPLOYMENT_OWNERS_INVALID = _entry(
     "deployment-owners-invalid",
     "apm prune",

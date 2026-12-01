@@ -1,0 +1,25 @@
+{
+  "issue": 5611,
+  "summary": "A user-scope install or update failed with 'installation binding does not match' after the home directory was recreated with the same contents (a rebuilt container); receipts now rebind when every recorded deployed file and MCP entry still matches its recorded hash, and otherwise the refusal names the recreated root, the receipt and the remedy.",
+  "failure_modes": [
+    "ownership",
+    "outcome",
+    "transaction"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_recreated_home_receipts.py::test_recreated_home_with_untouched_files_keeps_working",
+    "tests/lifecycle/scenarios/test_recreated_home_receipts.py::test_recreated_home_without_proof_is_refused_and_untouched",
+    "tests/lifecycle/scenarios/test_recreated_home_receipts.py::test_recreated_home_with_proven_mcp_entries_keeps_working",
+    "tests/lifecycle/scenarios/test_recreated_home_receipts.py::test_recreated_home_with_an_edited_mcp_entry_is_refused",
+    "tests/unit/test_deployment_materialization_receipts.py::test_recreated_root_rebinds_when_every_recorded_file_holds_its_bytes",
+    "tests/unit/test_deployment_materialization_receipts.py::test_recreated_root_without_full_file_proof_is_refused",
+    "tests/unit/test_deployment_materialization_receipts.py::test_the_recreated_root_proof_reads_files_only_on_an_inode_change",
+    "tests/unit/install/test_mcp_write_receipts.py::test_a_recreated_root_rebinds_evidence_its_entries_prove",
+    "tests/unit/install/test_mcp_write_receipts.py::test_a_recreated_root_without_entry_proof_is_refused_not_set_aside"
+  ]
+}

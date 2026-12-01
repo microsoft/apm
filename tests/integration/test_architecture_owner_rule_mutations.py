@@ -2756,6 +2756,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Kiro re-derives the remote transport from the raw legacy key.",
     ),
     MutationCase(
+        guard_id="hooks-integrations-mcp-server-table-shape",
+        rule_id="mutation_writes.mcp_server_table_shape",
+        path="src/apm_cli/adapters/client/copilot.py",
+        old="servers = object_server_table(current, self.mcp_servers_key) or {}",
+        new="servers = current.get(self.mcp_servers_key) or {}",
+        intent="An adapter reads a list MCP server table as entries again (#5653).",
+    ),
+    MutationCase(
         guard_id="hooks-integrations-mcp-target-selection",
         rule_id="mutation_writes.mcp_target_selection",
         path="src/apm_cli/integration/mcp_integrator_install.py",
@@ -5707,7 +5715,7 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         path="src/apm_cli/commands/uninstall/recorded_targets.py",
         old=(
             "        plan = uninstall_mcp_plan(\n"
-            "            deploy_root, manifest_path, lockfile, removed_keys, user_scope=False\n"
+            "            deploy_root, manifest_path, lockfile, removed_keys, user_scope=user_scope\n"
             "        )\n"
             "        stale = plan.stale if plan is not None else frozenset()\n"
         ),

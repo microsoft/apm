@@ -389,6 +389,12 @@ class CodexClientAdapter(MCPClientAdapter):
             _log.debug("Failed to read Codex config at %s", config_path, exc_info=True)
             return None
 
+    def config_from_text(self, text: str, path: Path):
+        """The native view of another profile's ``config.toml`` *text* (#5649)."""
+        from ...integration.user_config_reader import parse_user_toml
+
+        return parse_user_toml(text, path, tables=("mcp_servers",))
+
     def configure_mcp_server(
         self,
         server_url,

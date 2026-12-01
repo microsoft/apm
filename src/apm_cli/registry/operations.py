@@ -129,6 +129,7 @@ class MCPServerOperations:
 
         # Import here to avoid circular imports
         try:
+            from ..core.conflict_detector import object_server_table
             from ..factory import ClientFactory
         except ImportError:
             return installed_ids
@@ -145,7 +146,7 @@ class MCPServerOperations:
                 if isinstance(config, dict):
                     if runtime == "copilot":
                         # Copilot config stores servers in its mcpServers object.
-                        mcp_servers = config.get("mcpServers", {})
+                        mcp_servers = object_server_table(config, "mcpServers") or {}
                         for server_name, server_config in mcp_servers.items():  # noqa: B007
                             if isinstance(server_config, dict):
                                 server_id = server_config.get("id")
@@ -156,7 +157,7 @@ class MCPServerOperations:
                         from ..adapters.client.codex import CodexClientAdapter
 
                         # Codex stores servers as mcp_servers.{name} sections in config.toml
-                        mcp_servers = config.get("mcp_servers", {})
+                        mcp_servers = object_server_table(config, "mcp_servers") or {}
                         for server_name, server_config in mcp_servers.items():  # noqa: B007
                             if isinstance(server_config, dict):
                                 server_id = CodexClientAdapter.get_registry_id(server_config)
@@ -168,7 +169,7 @@ class MCPServerOperations:
                         # under the top-level "servers" key. Keep legacy fallbacks for
                         # older settings.json-style structures when present.
                         for key in ("servers", "mcpServers"):
-                            mcp_servers = config.get(key, {})
+                            mcp_servers = object_server_table(config, key) or {}
                             for server_name, server_config in mcp_servers.items():  # noqa: B007
                                 if isinstance(server_config, dict):
                                     server_id = (
@@ -183,7 +184,7 @@ class MCPServerOperations:
                         # Claude Code stores servers under top-level mcpServers in either
                         # project .mcp.json or user ~/.claude.json -- the adapter normalizes
                         # both shapes to {"mcpServers": {...}} via get_current_config.
-                        mcp_servers = config.get("mcpServers", {})
+                        mcp_servers = object_server_table(config, "mcpServers") or {}
                         for server_name, server_config in mcp_servers.items():  # noqa: B007
                             if isinstance(server_config, dict):
                                 server_id = server_config.get("id")

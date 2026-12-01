@@ -332,7 +332,14 @@ still cleans up its managed files, subject to the usual user-edit protections.
   root, or your home directory for `--global`.
   On Linux and macOS, a receipt stays valid when a reboot or remount changes
   only the root's device number; the inode, path, installation identity and
-  recorded creation time must still match, so a recreated root is rejected.
+  recorded creation time must still match. A recreated root (another inode,
+  for example a container from a rebuilt image) keeps its receipt only when
+  every file the receipt records is still a regular file under the root with
+  the recorded bytes, and every MCP entry it records still matches, in each
+  profile it spans (for example each `COPILOT_HOME`), read in that tool's own
+  config format; otherwise it is rejected, naming the receipt.
+  In containers, persist the home directory together with `~/.apm` and
+  `~/.apm-local`, or remove the receipt the error names and rerun.
   Configured external skill roots use the same ownership and receipt checks.
   Switching targets that share a skill path refreshes valid same-writer evidence
   through a guarded copy, even when the source bytes are unchanged.

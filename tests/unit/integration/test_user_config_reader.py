@@ -224,3 +224,64 @@ def test_write_receipt_check_reads_bom_files_like_the_adapters(tmp_path: Path, r
     assert _parses(str(config)) is True
     config.write_text(UTF8_BOM + "{,}", encoding="utf-8")
     assert _parses(str(config)) is False
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ('{"mcpServers": {"s": {"command": "x"}}}', None),
+        ("", None),
+        ('{"mcpServers": [["s", {"command": "x"}]]}', "its 'mcpServers' table is not an object."),
+        ('{"mcpServers": {"s": 1},}', "<json.loads position>"),
+    ],
+    ids=["object", "blank", "list-table", "trailing-comma"],
+)
+def test_mcp_cleanup_refusal_judges_the_config_before_any_change(
+    tmp_path: Path, text: str, expected: str | None
+) -> None:
+    """#5593/#5653: the uninstall preflight's one MCP config decision."""
+    from apm_cli.factory import ClientFactory
+    from apm_cli.integration.user_config_reader import mcp_cleanup_refusal
+
+    client = ClientFactory.create_client("copilot", project_root=tmp_path, user_scope=False)
+    config = tmp_path / "mcp.json"
+    config.write_text(text, encoding="utf-8")
+
+    refusal = mcp_cleanup_refusal(client, config, "mcp.json")
+    if expected == "<json.loads position>":
+        # The parser's own position, so a Python release that reports another column holds.
+        try:
+            json.loads(text)
+        except json.JSONDecodeError as exc:
+            expected = f"is not valid JSON (line {exc.lineno} column {exc.colno}"
+
+    assert (refusal is None) if expected is None else (expected in refusal)
+    assert config.read_text(encoding="utf-8") == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("mcp_servers:\n  s:\n    command: x\n", None),
+        ("", None),
+        ("mcp_servers: []\n", "its 'mcp_servers' table is not an object."),
+        ("- a\n- b\n", "it is not a YAML mapping (root"),
+        ("mcp_servers: {s: [\n", "it is not valid YAML (line "),
+    ],
+    ids=["object", "blank", "list-table", "list-root", "malformed"],
+)
+def test_mcp_cleanup_refusal_judges_a_hermes_config_strictly(
+    tmp_path: Path, text: str, expected: str | None
+) -> None:
+    """#5653 review: Hermes' YAML view never reads a broken or list table as empty."""
+    from apm_cli.factory import ClientFactory
+    from apm_cli.integration.user_config_reader import mcp_cleanup_refusal
+
+    client = ClientFactory.create_client("hermes", project_root=tmp_path, user_scope=True)
+    config = tmp_path / "config.yaml"
+    config.write_text(text, encoding="utf-8")
+
+    refusal = mcp_cleanup_refusal(client, config, "config.yaml")
+
+    assert (refusal is None) if expected is None else (expected in refusal), refusal
+    assert config.read_text(encoding="utf-8") == text

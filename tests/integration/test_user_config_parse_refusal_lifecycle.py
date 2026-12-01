@@ -26,7 +26,7 @@ import pytest
 
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
-from apm_cli.utils.yaml_io import dump_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, tree_digest, write
 from tests.integration.test_intellij_mcp_config_lifecycle import (
     _SERVER_URL,
@@ -37,7 +37,6 @@ from tests.integration.test_intellij_mcp_config_lifecycle import (
     _write_consumer,
     _write_mcp_package,
 )
-from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -61,11 +60,6 @@ _HOOK_CONFIGS = {
     name: f"{KNOWN_TARGETS[name].root_dir}/{config.config_filename}"
     for name, config in _MERGE_HOOK_TARGETS.items()
 }
-_DECLARATION_DROPPED = KnownFailure(
-    "#5593",
-    "a refused uninstall still drops the package's declaration and lock row",
-    r"state changed after a refused uninstall",
-)
 
 
 def _text(result) -> str:
@@ -257,7 +251,6 @@ def test_cleanup_refuses_an_unparseable_hook_config_by_name(
     assert {key: cleaned[key] for key in _USER_KEYS} == _USER_KEYS
 
 
-@_DECLARATION_DROPPED.mark()
 def test_uninstall_refuses_an_unparseable_hook_config_by_name(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -270,7 +263,44 @@ def test_uninstall_refuses_an_unparseable_hook_config_by_name(
 
     result = world.apm("uninstall", "./vendor/h", expect=None)
 
+    # The #5593 preflight refuses through the parse owner (#5677 fc7273cf), so the
+    # user is told WHY: never misnamed as a linked config (I9).
     _assert_refused(result, ".claude/settings.json", "line 4 column 1", before, world, "uninstall")
+    text = _text(result)
+    assert "Preserved managed hook path" not in text, text
+    assert "linked hook config" not in text, text
+
+
+def test_uninstall_names_an_unparseable_and_a_linked_hook_config_in_one_refusal(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """One preflight block names each refused config once, whatever the reason (#5609)."""
+    world = _hook_world(tmp_path, apm_binary_path, "claude")
+    (world.project / KNOWN_TARGETS["gemini"].root_dir).mkdir(exist_ok=True)
+    manifest = load_yaml(world.project / "apm.yml")
+    manifest["targets"] = ["claude", "gemini"]
+    dump_yaml(manifest, world.project / "apm.yml")
+    world.apm("install")
+    (world.project / ".claude" / "settings.json").write_text(_TRAILING_COMMA, encoding="utf-8")
+    linked = world.project / _HOOK_CONFIGS["gemini"]
+    outside = tmp_path / "outside-hooks.json"
+    outside.write_bytes(linked.read_bytes())
+    linked.unlink()
+    linked.symlink_to(outside)
+    before = tree_digest(world.project)
+    kept = outside.read_bytes()
+
+    result = world.apm("uninstall", "./vendor/h", expect=None)
+
+    text = _text(result)
+    assert result.returncode == 1, text
+    assert text.count("Refusing to change .claude/settings.json: it is not ") == 1, text
+    assert text.count("Preserved managed hook path: ") == 1, text
+    assert _HOOK_CONFIGS["gemini"] in text, text
+    assert text.count("Uninstall refused before any change.") == 1, text
+    assert text.count("Repair each hook config named above") == 1, text
+    assert tree_digest(world.project) == before
+    assert outside.read_bytes() == kept
 
 
 def _user_state(home: Path, config_root: Path) -> dict[str, bytes]:

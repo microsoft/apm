@@ -128,6 +128,13 @@
       "guards": ["hooks-integrations-mcp-json-config-writer"]
     },
     {
+      "id": "mcp-server-table-shape",
+      "decision": "Whether an MCP config's server table is an object: a missing or null table holds no servers, and a non-object table (a list) is never coerced into entries, so it proves, removes and names nothing; the receipt cleanup proof, the profile proof, the retired-destination proofs and every adapter read share the rule (#5653)",
+      "owner": "core/conflict_detector.py (object_server_table, MCPConflictDetector.server_table)",
+      "selectors": ["src/apm_cli/core/conflict_detector.py"],
+      "guards": ["hooks-integrations-mcp-server-table-shape"]
+    },
+    {
       "id": "mcp-remote-shape-table",
       "decision": "Per-harness remote MCP output shape (URL key, transport discriminator, unsupported transports and retired APM renders), one evidence-backed row per registered runtime, plus the warn-skip-unclaimed disposition for unsupported transports; an adapter whose row retires earlier shapes keeps native comparison on so those APM writes heal",
       "owner": "adapters/client/_remote_shapes.py (REMOTE_SHAPES, remote_shape_of, skip_unsupported_remote)",

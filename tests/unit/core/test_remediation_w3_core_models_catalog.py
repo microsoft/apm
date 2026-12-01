@@ -62,6 +62,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "case-insensitive filesystem",
     "plugin-mcp-ownership-unknown": "executed end to end by "
     "tests/integration/test_lock_move_aside_remedies_lifecycle.py (RA-004)",
+    "receipt-root-recreated": "executed end to end by "
+    "tests/lifecycle/scenarios/test_recreated_home_receipts.py (#5611)",
     "registry-token-in-manifest": "needs the registries experimental flag and a registry",
     "subset-pairings-inconsistent": "needs a hand-edited lockfile subset record",
 }
