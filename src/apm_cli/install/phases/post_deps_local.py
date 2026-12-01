@@ -223,6 +223,9 @@ def _keep_earlier_rows(ctx: InstallContext, claimed: frozenset[str]) -> None:
         prior = LockFile.read(get_lockfile_path(ctx.apm_dir))
     except Exception:
         return
-    for row in prior.local_deployed_files if prior is not None else []:
-        if row not in claimed and row not in ctx.local_deployed_files:
-            ctx.local_deployed_files.append(row)
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+
+    rows = prior.local_deployed_files if prior is not None else []
+    current = list(ctx.local_deployed_files)
+    kept = [row for row in rows if row not in claimed and row not in current]
+    DeploymentLedgerCodec.replace_context_local_files(ctx, [*current, *kept])

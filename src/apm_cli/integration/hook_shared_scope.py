@@ -350,13 +350,27 @@ def retire_user_scope_root_local(project_root: Path, targets, dependency_claimed
     return stats
 
 
+def _kept_by(owned, keep, retire):
+    """An entry stays when the other scope owns it, *keep* names it, or *retire* declines it."""
+
+    def kept(entry: object) -> bool:
+        return (
+            owned(entry)
+            or (keep is not None and keep(entry))
+            or (retire is not None and not retire(entry))
+        )
+
+    return kept
+
+
 def retire_marker_entries(
-    project_root: Path, targets, markers: frozenset[str], *, dry_run=False, retire=None
+    project_root: Path, targets, markers: frozenset[str], *, dry_run=False, retire=None, keep=None
 ) -> dict:
     """Remove *markers*' entries from each merged target config; the one retire loop.
 
-    The other scope's entries stay (:func:`retirement_keep`, #5595); with
-    *retire*, only the entries it accepts go (#5646). A config the removal
+    The other scope's entries stay (:func:`retirement_keep`, #5595), and so do
+    those an extra *keep* names; with *retire*, only the entries it accepts go
+    (#5646). Call it per target for per-target stats. A config the removal
     empties is reported in ``deleted_paths``; a target that fails names its
     config and sidecar in ``failed_paths``.
     """
@@ -375,25 +389,27 @@ def retire_marker_entries(
             continue
         json_path = project_root / target.root_dir / config.config_filename
         sidecar = json_path.parent / _APM_HOOKS_SIDECAR
-        errors_before, existed = stats["errors"], json_path.exists()
-        keep = retirement_keep(target, json_path, markers)
-        if keep is None:
+        # (errors, parse refusals) so far: a refusal names its own paths (#5609, I7).
+        mark, existed = (stats["errors"], len(stats.get("refusals", []))), json_path.exists()
+        owned = retirement_keep(target, json_path, markers)
+        if owned is None:
             stats["errors"] += 1
         else:
-            if retire is not None:
-                keep = (lambda owned: lambda entry: owned(entry) or not retire(entry))(keep)
+            kept = _kept_by(owned, keep, retire)
             clean_source_entries(
                 json_path, markers, stats, container=config.event_container_key,
                 sidecar_path=sidecar, dry_run=dry_run, defaults=config.top_level_defaults,
                 root=hook_cleanup_root(target, project_root),
-                user_scope=target_user_scope(target), keep=keep,
+                user_scope=target_user_scope(target), keep=kept,
             )  # fmt: skip
         if existed and not dry_run and not json_path.exists():
             stats["deleted_paths"].append(portable_relpath(json_path, project_root))
-        if stats["errors"] != errors_before:
+        if stats["errors"] != mark[0]:
             stats["failed_targets"].append(target.name)
             for path in (json_path, sidecar):
                 stats["failed_paths"].append(portable_relpath(path, project_root))
+            if len(stats.get("refusals", [])) != mark[1]:
+                stats.setdefault("refused_paths", []).extend(stats["failed_paths"][-2:])
     return stats
 
 

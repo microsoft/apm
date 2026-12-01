@@ -685,10 +685,14 @@ def test_user_scope_refuses_an_inner_link_into_a_package_or_apm_tree(
     assert _home_state(home) == before, text  # nothing written, checked first
     assert _tree_bytes(guarded) == guarded_before, "wrote into a package or APM tree"
     assert link.is_symlink() and os.readlink(link) == pointer
-    refusal = (
-        f"Refusing deployment through a symlinked path component: .claude/{kind}. "
-        "Replace the symlink with a regular directory or remove it, then retry."
-    )
+    remedy = "Replace the symlink with a regular directory or remove it, then retry."
+    if destination == "package-source":  # R153: an apm.yml found is named, with the way out
+        remedy = (
+            f"It resolves into the APM package at {package.resolve() / 'apm.yml'}: point "
+            f".claude/{kind} at a directory without an apm.yml, or install at project scope "
+            "(without -g)."
+        )
+    refusal = f"Refusing deployment through a symlinked path component: .claude/{kind}. {remedy}"
     assert text.count(refusal) == 1, text
 
 
@@ -752,6 +756,18 @@ def test_user_scope_refuses_a_dotfiles_link_into_a_directory_holding_apm_yml(
         " at a directory without an apm.yml, or install at project scope (without -g)."
     )
     assert text.count(remedy) == 1, text  # R153: the link, the apm.yml found, the way out
+
+    # Step 9: the printed way out works: point .claude at a directory without an apm.yml.
+    clean = home / "claude-dotfiles"
+    clean.mkdir()
+    link.unlink()
+    os.symlink(clean, link, target_is_directory=True)
+    retried = world.apm("install", "-g", cwd=home, expect=None)
+
+    retried_text = " ".join((retried.stdout + retried.stderr).split())
+    assert retried.returncode == 0, retried_text
+    assert link.is_symlink() and os.readlink(link) == str(clean)
+    assert "p.sh" in (clean / "settings.json").read_text(encoding="utf-8"), retried_text
 
 
 @pytest.mark.parametrize("target", _LINKED_TARGETS)
