@@ -1,0 +1,631 @@
+"""A throttled commits API never locks a dependency without its commit (#5552).
+
+PROMISE: P-LAW-outcome.status_matches_state -- an install or update never exits
+0 with a remote lock row missing ``resolved_commit``; a failure exits non-zero
+naming the dependency and ``APM_GITHUB_AUTH_FIRST``.
+PROMISE: P-LAW-source.ref_cache_coherent -- the locked commit is the commit the
+content came from (precedent bugs/5525.json).
+PROMISE: P-LAW-auth.credentials_isolated / P-OWN-host-credential-resolution --
+a throttle alone never sends the user's credential (#3185; D1 ruling).
+PROMISE: P-LAW-transaction.failed_command_preserves_state -- the failed run
+leaves the lockfile bytes as they were.
+
+CELL: OP=install|install --update (seeded lock) SRC=git(github.com, anonymous) REF=unpinned
+PRIM=virtual-file NET=commits-API-throttled(403 remaining=0 | 429)
+x LS-REMOTE=ok|fails x AUTH_FIRST=0|1. The world serves github.com git smart
+HTTP and api.github.com from one local bare repository; the commits API is
+scripted to throttle, and the ref listing (``info/refs``) to fail where a row
+needs it. A sentinel ``GITHUB_APM_PAT`` is set; the proxy records every host
+that received it.
+"""
+
+from __future__ import annotations
+
+import gzip
+import subprocess
+from types import SimpleNamespace
+from urllib.parse import unquote
+
+import pytest
+import yaml
+
+from tests.lifecycle import driver
+from tests.lifecycle.scenarios._kit import serve_repository
+from tests.lifecycle.world.scopes import use_ado_pat
+from tests.lifecycle.world.services import ADO_HOST, API_HOST, GITHUB_HOST, HOST_ALIASES
+from tests.utils.local_git_repository import LocalGitRepositoryFactory
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.promise(
+        "P-LAW-outcome.status_matches_state",
+        "P-LAW-source.ref_cache_coherent",
+        "P-LAW-auth.credentials_isolated",
+        "P-OWN-host-credential-resolution",
+        "P-LAW-transaction.failed_command_preserves_state",
+        "P-INV-I2",
+        "P-INV-I7",
+        "P-INV-I8",
+    ),
+]
+
+SLUG = "throttle5552/rules"
+FILE = "instructions/csharp.instructions.md"
+DEP = f"{SLUG}/{FILE}"
+TOKEN = "ghp_" + "Throttle5552Sentinel".ljust(36, "0")
+THROTTLES = {
+    "403-remaining-0": (403, {"X-RateLimit-Remaining": "0"}),
+    "429": (429, {}),
+}
+RULE = "---\napplyTo: '**'\ndescription: csharp\n---\n# C# rules {}\n"
+
+
+class _Repo:
+    def __init__(self, world) -> None:
+        self.factory = LocalGitRepositoryFactory(world.root / "throttle-repos", env=world.env)
+        tree = world.root / "throttle-src"
+        (tree / FILE).parent.mkdir(parents=True)
+        (tree / FILE).write_text(RULE.format("v1"), encoding="ascii")
+        self.repository = self.factory.create("throttle5552-rules", source_tree=tree)
+        self.head = self.factory.commit(self.repository, message="v1").sha
+        serve_repository(world, SLUG, self.repository.origin)
+
+    def advance(self) -> str:
+        path = self.repository.worktree / FILE
+        path.write_text(RULE.format("v2"), encoding="ascii")
+        self.head = self.factory.commit(self.repository, message="v2").sha
+        return self.head
+
+
+def _project(world, *, auth_first: bool = False) -> None:
+    manifest = {
+        "name": "throttle-consumer",
+        "version": "1.0.0",
+        "dependencies": {"apm": [DEP]},
+    }
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    world.env["GITHUB_APM_PAT"] = TOKEN
+    if auth_first:
+        world.env["APM_GITHUB_AUTH_FIRST"] = "1"
+    else:
+        world.env.pop("APM_GITHUB_AUTH_FIRST", None)
+
+
+def _throttle(world, status: int, headers: dict[str, str]) -> None:
+    world.services.script(API_HOST, f"/repos/{SLUG}/commits", status, headers)
+
+
+def _break_ls_remote(world) -> None:
+    world.services.script(
+        GITHUB_HOST, f"/{SLUG}", 503, when=lambda request: "/info/refs" in request.path
+    )
+
+
+def _row(world) -> dict | None:
+    path = world.project / "apm.lock.yaml"
+    if not path.exists():
+        return None
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    rows = [r for r in data.get("dependencies") or () if r.get("repo_url") == SLUG]
+    return rows[0] if rows else None
+
+
+def _null_rows(world) -> list[dict]:
+    path = world.project / "apm.lock.yaml"
+    if not path.exists():
+        return []
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return [
+        r
+        for r in data.get("dependencies") or ()
+        if r.get("repo_url") and not r.get("resolved_commit")
+    ]
+
+
+def _out(result) -> str:
+    return f"{result.stdout}\n{result.stderr}"
+
+
+def _install(world):
+    return driver.run(world, "install --target copilot")
+
+
+@pytest.mark.parametrize("throttle", THROTTLES.values(), ids=THROTTLES.keys())
+def test_throttled_unpinned_file_locks_the_served_commit(lifecycle_world, throttle) -> None:
+    """Row A: throttle + ls-remote ok -> exit 0, the row locks the served HEAD."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    _project(world)
+    _throttle(world, *throttle)
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    row = _row(world)
+    assert row is not None and row.get("resolved_commit") == repo.head, row
+    assert not _null_rows(world)
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+    lock = (world.project / "apm.lock.yaml").read_bytes()
+    again = _install(world)
+    assert again.returncode == 0, _out(again)
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock
+
+
+@pytest.mark.parametrize("throttle", THROTTLES.values(), ids=THROTTLES.keys())
+def test_throttle_and_failed_ls_remote_fail_without_a_null_row(lifecycle_world, throttle) -> None:
+    """Row B: throttle + ls-remote fails -> exit non-zero, dep and opt-out named, lock kept."""
+    world = lifecycle_world
+    _Repo(world)
+    _project(world)
+    before = (
+        (world.project / "apm.lock.yaml").read_bytes()
+        if (world.project / "apm.lock.yaml").exists()
+        else None
+    )
+    _throttle(world, *throttle)
+    _break_ls_remote(world)
+
+    result = _install(world)
+
+    assert result.returncode == 1, _out(result)  # I8: the documented error exit
+    assert "csharp.instructions.md" in _out(result) or SLUG in _out(result)
+    assert "APM_GITHUB_AUTH_FIRST" in _out(result)
+    after = (
+        (world.project / "apm.lock.yaml").read_bytes()
+        if (world.project / "apm.lock.yaml").exists()
+        else None
+    )
+    assert after == before, "a failed command must leave the lockfile bytes unchanged"
+    assert not _null_rows(world)
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+
+
+def test_auth_first_presents_the_credential_to_the_api_only(lifecycle_world) -> None:
+    """Row C control: APM_GITHUB_AUTH_FIRST=1 authenticates the commits API up front."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    _project(world, auth_first=True)
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    row = _row(world)
+    assert row is not None and row.get("resolved_commit") == repo.head
+    assert world.services.proxy.hosts_receiving(TOKEN) <= {API_HOST, GITHUB_HOST}
+    assert API_HOST in world.services.proxy.hosts_receiving(TOKEN)
+
+
+def test_anonymous_not_found_still_escalates_to_the_credential(lifecycle_world) -> None:
+    """Row D control: an anonymous 404 (a private repository) still escalates (unchanged)."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    _project(world)
+    world.services.script(
+        API_HOST,
+        f"/repos/{SLUG}/commits",
+        404,
+        when=lambda request: TOKEN not in "".join(request.header_values()),
+    )
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    assert (_row(world) or {}).get("resolved_commit") == repo.head
+    assert API_HOST in world.services.proxy.hosts_receiving(TOKEN)
+
+
+def _seed(world) -> tuple[_Repo, bytes]:
+    """A converged project with a good lock row, then a new upstream commit."""
+    repo = _Repo(world)
+    _project(world)
+    assert _install(world).returncode == 0
+    lock = (world.project / "apm.lock.yaml").read_bytes()
+    assert (_row(world) or {}).get("resolved_commit") == repo.head
+    repo.advance()
+    return repo, lock
+
+
+def _refresh_lock(world):
+    return driver.run(world, "install --update --target copilot")
+
+
+@pytest.mark.parametrize("throttle", THROTTLES.values(), ids=THROTTLES.keys())
+def test_update_under_throttle_moves_a_good_row_to_the_new_commit(lifecycle_world, throttle):
+    """R2: an existing good row is refreshed through ls-remote, never rewritten to null."""
+    world = lifecycle_world
+    repo, _lock = _seed(world)
+    _throttle(world, *throttle)
+
+    result = _refresh_lock(world)
+
+    assert result.returncode == 0, _out(result)
+    assert (_row(world) or {}).get("resolved_commit") == repo.head
+    assert not _null_rows(world)
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ("throttle-and-ls-remote", "server-error"),
+)
+def test_update_that_cannot_resolve_keeps_the_good_row(lifecycle_world, failure: str):
+    """R2/R22: a refresh that cannot learn the commit exits 1 and keeps the lock bytes."""
+    world = lifecycle_world
+    _repo, lock = _seed(world)
+    if failure == "throttle-and-ls-remote":
+        _throttle(world, *THROTTLES["403-remaining-0"])
+        _break_ls_remote(world)
+    else:
+        world.services.script(API_HOST, f"/repos/{SLUG}/commits", 500)
+        _break_ls_remote(world)
+
+    result = _refresh_lock(world)
+
+    assert result.returncode == 1, _out(result)
+    assert "csharp.instructions.md" in _out(result) or SLUG in _out(result)
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock
+    assert not _null_rows(world)
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+
+
+# -- R63: every host (regent 14:42) --------------------------------------------
+# alias -> (git host, commits API path prefix, or None for a host without one).
+# Scripted routes and this oracle match the URL-decoded path (routes.py unquote).
+_GITLAB_PROJECT = SLUG
+EVERY_HOST = {
+    "gitlab": (HOST_ALIASES["gitlab"][0], f"/api/v4/projects/{_GITLAB_PROJECT}/repository/commits"),
+    "generic": (HOST_ALIASES["generic"][0], None),
+}
+
+
+def _host_project(world, alias: str, *files: str) -> None:
+    git_host = EVERY_HOST[alias][0]
+    manifest = {
+        "name": "every-host-consumer",
+        "version": "1.0.0",
+        "dependencies": {"apm": [f"{git_host}/{SLUG}/{path}" for path in files or (FILE,)]},
+    }
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    world.env["GITHUB_APM_PAT"] = TOKEN
+    world.env.pop("APM_GITHUB_AUTH_FIRST", None)
+
+
+def _git_listings(world, host: str) -> int:
+    """Git processes on *host* that listed refs without fetching (``git ls-remote``).
+
+    Every git process sends one ``ls-refs`` command; a content fetch then sends
+    ``command=fetch`` ending in ``done``. Counting bodies keeps the fetch that
+    downloads a file from reading as a second listing.
+    """
+    bodies = [
+        # The proxy records the raw body; git gzips larger fetch requests.
+        gzip.decompress(r.body)
+        if (r.header("Content-Encoding") or "").lower() == "gzip"
+        else r.body
+        for r in world.services.proxy.observations
+        if r.host == host and r.method == "POST" and r.path.endswith("/git-upload-pack")
+    ]
+    ls_refs = sum(b"command=ls-refs" in body for body in bodies)
+    fetches = sum(b"command=fetch" in body and b"done\n" in body for body in bodies)
+    return ls_refs - fetches
+
+
+def _listings(world, alias: str) -> int:
+    return _git_listings(world, EVERY_HOST[alias][0])
+
+
+def _commits_hits(world, alias: str, status: int) -> int:
+    git_host, prefix = EVERY_HOST[alias]
+    return sum(
+        1
+        for e in world.services.egress_log()
+        if e["host"] == git_host and unquote(e["path"]).startswith(prefix) and e["status"] == status
+    )
+
+
+def test_gitlab_commits_api_id_locks_the_served_commit(lifecycle_world) -> None:
+    """R63 cell A: GitLab's commits API JSON ``id`` is the locked commit; no listing."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    _host_project(world, "gitlab")
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    assert _commits_hits(world, "gitlab", 200) >= 1
+    assert (_row(world) or {}).get("resolved_commit") == repo.head
+    assert not _null_rows(world)
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+
+
+@pytest.mark.parametrize("status", (429, 500, 502), ids=("429", "500", "bad-gateway"))
+def test_gitlab_degraded_api_locks_the_commit_through_one_listing(lifecycle_world, status) -> None:
+    """R63 cells B and F: a degraded GitLab API recovers through ONE listing per repository."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    second = "instructions/go.instructions.md"
+    (repo.repository.worktree / second).write_text(RULE.format("go"), encoding="ascii")
+    repo.head = repo.factory.commit(repo.repository, message="go").sha
+    _host_project(world, "gitlab", FILE, second)
+    git_host, prefix = EVERY_HOST["gitlab"]
+    world.services.script(git_host, prefix, status)
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    assert _commits_hits(world, "gitlab", status) >= 1
+    rows = [
+        r for r in yaml.safe_load((world.project / "apm.lock.yaml").read_text())["dependencies"]
+    ]
+    assert {r.get("resolved_commit") for r in rows if r.get("repo_url") == SLUG} == {repo.head}
+    assert not _null_rows(world)
+    assert _listings(world, "gitlab") == 1
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+
+
+def test_gitlab_throttle_and_failed_listing_fail_naming_the_dependency(lifecycle_world) -> None:
+    """R63 cell C: no route names the commit -> exit 1, dep named, no auth-first hint."""
+    world = lifecycle_world
+    _Repo(world)
+    _host_project(world, "gitlab")
+    git_host, prefix = EVERY_HOST["gitlab"]
+    world.services.script(git_host, prefix, 429)
+    world.services.script(
+        git_host, f"/{SLUG}", 503, when=lambda request: "/info/refs" in request.path
+    )
+
+    result = _install(world)
+
+    assert result.returncode == 1, _out(result)
+    assert _commits_hits(world, "gitlab", 429) >= 1
+    assert SLUG in _out(result) or "csharp.instructions.md" in _out(result)
+    assert "APM_GITHUB_AUTH_FIRST" not in _out(result)
+    assert not (world.project / "apm.lock.yaml").exists()
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+
+
+def test_host_without_a_commits_api_locks_the_listed_commit(lifecycle_world) -> None:
+    """R63 cell D: a generic Git host resolves the unpinned ref with its own listing."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    _host_project(world, "generic")
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    assert (_row(world) or {}).get("resolved_commit") == repo.head
+    assert not _null_rows(world)
+    assert _listings(world, "generic") == 1
+    lock = (world.project / "apm.lock.yaml").read_bytes()
+    before = _listings(world, "generic")
+    again = _install(world)
+    assert again.returncode == 0, _out(again)
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock
+    # The rerun replays the locked commit: no new listing, no API.
+    assert _listings(world, "generic") == before
+    frozen = driver.run(world, "install --frozen --target copilot")
+    assert frozen.returncode == 0, _out(frozen)
+    assert _listings(world, "generic") == before
+
+
+@pytest.mark.parametrize("throttle", THROTTLES.values(), ids=THROTTLES.keys())
+def test_auth_first_throttle_reuses_the_attempt_credential(lifecycle_world, throttle) -> None:
+    """R63 (regent 15:44): an authenticated throttle lists with the same credential, same host."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    _project(world, auth_first=True)
+    _throttle(world, *throttle)
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    hits = [
+        e
+        for e in world.services.egress_log()
+        if e["host"] == API_HOST
+        and e["path"].startswith(f"/repos/{SLUG}/commits")
+        and e["status"] == throttle[0]
+    ]
+    assert hits, "the scripted commits-API throttle was not hit"
+    assert (_row(world) or {}).get("resolved_commit") == repo.head
+    assert not _null_rows(world)
+    assert world.services.proxy.hosts_receiving(TOKEN) <= {API_HOST, GITHUB_HOST}
+
+
+# -- QL 2a: an SSH remote (any host) and Azure DevOps resolve through one listing --
+_SSH_HOST = EVERY_HOST["gitlab"][0]
+SSH_REMOTE = f"git@{_SSH_HOST}:{SLUG}.git"
+ADO_REMOTE = f"https://{ADO_HOST}/{SLUG.split('/')[0]}/lifecycle/_git/{SLUG.split('/')[1]}"
+
+
+def _declare(world, remote: str) -> None:
+    manifest = {
+        "name": "every-host-consumer",
+        "version": "1.0.0",
+        "dependencies": {"apm": [{"git": remote, "path": FILE}]},
+    }
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    world.env["GITHUB_APM_PAT"] = TOKEN
+    world.env.pop("APM_GITHUB_AUTH_FIRST", None)
+
+
+def _ssh_via_https(world) -> None:
+    """Rewrite the SSH remote to the world's HTTPS origin (git ``insteadOf``)."""
+    count = int(world.env.get("GIT_CONFIG_COUNT", "0") or "0")
+    world.env["GIT_CONFIG_COUNT"] = str(count + 1)
+    world.env[f"GIT_CONFIG_KEY_{count}"] = f"url.https://{_SSH_HOST}/{SLUG}.git.insteadOf"
+    world.env[f"GIT_CONFIG_VALUE_{count}"] = SSH_REMOTE
+
+
+def _rows(world) -> list[dict]:
+    path = world.project / "apm.lock.yaml"
+    if not path.exists():
+        return []
+    return list((yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("dependencies") or ())
+
+
+def _break_listing(world, host: str) -> None:
+    world.services.script(host, "/", 503, when=lambda request: "/info/refs" in request.path)
+
+
+def test_ssh_remote_on_an_api_host_locks_through_one_listing(lifecycle_world) -> None:
+    """R63 cell E: an SSH remote skips the commits API; its listing names the commit.
+
+    A failed listing on ``install --update`` exits 1 and keeps the good row.
+    """
+    world = lifecycle_world
+    repo = _Repo(world)
+    _declare(world, SSH_REMOTE)
+    _ssh_via_https(world)
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    assert [r.get("resolved_commit") for r in _rows(world)] == [repo.head]
+    assert _commits_hits(world, "gitlab", 200) == 0
+    assert _git_listings(world, _SSH_HOST) == 1
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+
+    lock = (world.project / "apm.lock.yaml").read_bytes()
+    repo.advance()
+    _break_listing(world, _SSH_HOST)
+    update = driver.run(world, "install --update --target copilot")
+
+    assert update.returncode == 1, _out(update)
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock
+    assert not _null_rows(world)
+
+
+def test_azure_devops_unpinned_ref_locks_the_listed_commit(lifecycle_world) -> None:
+    """R63 (D-d): an Azure DevOps branch ref resolves with one PAT-authenticated listing."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    _declare(world, ADO_REMOTE)
+    use_ado_pat(world)
+    world.services.require_ado_auth()
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    assert [r.get("resolved_commit") for r in _rows(world)] == [repo.head]
+    assert not _null_rows(world)
+    assert _git_listings(world, ADO_HOST) == 1
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+    lock = (world.project / "apm.lock.yaml").read_bytes()
+    again = _install(world)
+    assert again.returncode == 0, _out(again)
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock
+    # The rerun replays the locked commit: no new listing.
+    assert _git_listings(world, ADO_HOST) == 1
+
+
+def test_azure_devops_failed_listing_fails_naming_the_dependency(lifecycle_world) -> None:
+    """R63 (D-d): no listing for an Azure DevOps branch ref -> exit 1, no lockfile."""
+    world = lifecycle_world
+    _Repo(world)
+    _declare(world, ADO_REMOTE)
+    use_ado_pat(world)
+    _break_listing(world, ADO_HOST)
+
+    result = _install(world)
+
+    assert result.returncode == 1, _out(result)
+    assert SLUG.split("/")[1] in _out(result)
+    assert not (world.project / "apm.lock.yaml").exists()
+
+
+# -- negative controls for the listing oracle (QL R69) ---------------------------
+_LS_REFS = b"0014command=ls-refs\n0001000dpeel\n0000"
+_ROUND = b"0012command=fetch\n00010032have " + b"a" * 40 + b"\n0000"
+_DONE = b"0012command=fetch\n00010032want " + b"b" * 40 + b"\n0009done\n0000"
+
+
+class _Seen(SimpleNamespace):
+    def header(self, name: str) -> str | None:
+        return dict(self.headers).get(name)
+
+
+def _seen(body: bytes, *, gzipped: bool = False) -> _Seen:
+    return _Seen(
+        host="gitlab.com",
+        method="POST",
+        path=f"/{SLUG}.git/git-upload-pack",
+        body=gzip.compress(body) if gzipped else body,
+        headers=(("Content-Encoding", "gzip"),) if gzipped else (),
+    )
+
+
+@pytest.mark.parametrize(
+    ("bodies", "listings"),
+    (
+        ((_seen(_LS_REFS),), 1),
+        ((_seen(_LS_REFS), _seen(_LS_REFS)), 2),
+        ((_seen(_LS_REFS), _seen(_ROUND), _seen(_ROUND), _seen(_DONE)), 0),
+        ((_seen(_LS_REFS), _seen(_DONE, gzipped=True)), 0),
+        ((_seen(_LS_REFS), _seen(_LS_REFS), _seen(_DONE)), 1),
+    ),
+    ids=("one-listing", "two-listings", "fetch-rounds", "gzipped-fetch", "listing-plus-fetch"),
+)
+def test_listing_oracle_classifies_upload_pack_bodies(bodies, listings) -> None:
+    """A negotiation round without ``done`` is not a fetch; a gzipped fetch still is."""
+    world = SimpleNamespace(services=SimpleNamespace(proxy=SimpleNamespace(observations=bodies)))
+    _assert_listings_seen(world, "gitlab.com", listings)
+
+
+def _assert_listings_seen(world, host: str, expected: int) -> None:
+    """Egress oracle: *expected* ref listings reached *host*."""
+    assert _git_listings(world, host) == expected
+
+
+def test_listing_oracle_sees_a_genuine_second_listing(lifecycle_world, tmp_path) -> None:
+    """Negative control: two real ``git ls-remote`` count 2; a content fetch adds none."""
+    world = lifecycle_world
+    _Repo(world)
+    host = EVERY_HOST["gitlab"][0]
+    url = f"https://{host}/{SLUG}.git"
+
+    def git(*args: str) -> None:
+        result = subprocess.run(
+            ("git", *args), env=world.env, capture_output=True, text=True, check=False
+        )
+        assert result.returncode == 0, result.stderr
+
+    git("ls-remote", url)
+    assert _git_listings(world, host) == 1
+    git("ls-remote", url)
+    assert _git_listings(world, host) == 2
+    git("clone", "--quiet", "--depth", "1", url, str(tmp_path / "clone"))
+    assert _git_listings(world, host) == 2
+
+
+def test_a_file_and_the_package_of_one_repo_share_one_listing(lifecycle_world) -> None:
+    """R-d: under a GitLab 429, the package's commit admission reuses the file's listing.
+
+    One ``git ls-remote`` per repository per run, and both rows lock the listed commit.
+    """
+    world = lifecycle_world
+    repo = _Repo(world)
+    tree = repo.repository.worktree
+    (tree / "apm.yml").write_text("name: rules\nversion: 1.0.0\n", encoding="ascii")
+    (tree / ".apm/instructions").mkdir(parents=True)
+    (tree / ".apm/instructions/pkg.instructions.md").write_text(RULE.format("pkg"), "ascii")
+    repo.head = repo.factory.commit(repo.repository, message="package").sha
+    git_host, prefix = EVERY_HOST["gitlab"]
+    manifest = {
+        "name": "every-host-consumer",
+        "version": "1.0.0",
+        "dependencies": {"apm": [f"{git_host}/{SLUG}/{FILE}", f"{git_host}/{SLUG}"]},
+    }
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    world.env.pop("APM_GITHUB_AUTH_FIRST", None)
+    world.services.script(git_host, prefix, 429)
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    assert _commits_hits(world, "gitlab", 429) >= 1
+    assert {r.get("resolved_commit") for r in _rows(world)} == {repo.head}
+    assert len(_rows(world)) == 2
+    assert _listings(world, "gitlab") == 1

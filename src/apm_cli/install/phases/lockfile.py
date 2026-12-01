@@ -26,6 +26,7 @@ from apm_cli.install.phases.lockfile_cache_pins import (
     sync_cache_pin_markers_from_disk,
     sync_cache_pin_markers_from_existing,
 )
+from apm_cli.install.phases.lockfile_commit_guard import refuse_throttle_unresolved_rows
 from apm_cli.install.phases.lockfile_deploy_records import (
     stage_deployed_file,
     stage_package_records,
@@ -92,11 +93,7 @@ class LockfileBuilder:
     ``build_and_save()`` is the single entry point -- it creates the
     lockfile from ``ctx.installed_packages``, attaches per-dependency
     metadata, selectively merges entries from a prior lockfile, and
-    writes when the semantic content has changed.
-
-    Each ``_attach_*`` / ``_merge_*`` helper mirrors one inline block
-    that previously lived inside ``_install_apm_dependencies``; the
-    logic is verbatim to preserve behaviour.
+    writes when the semantic content has changed (no indeterminate no-commit row, #5552).
     """
 
     def __init__(self, ctx: InstallContext) -> None:
@@ -173,6 +170,7 @@ class LockfileBuilder:
                 promote_content_hashes,
             )
 
+            refuse_throttle_unresolved_rows(self.ctx)
             lockfile = _LF.from_installed_packages(
                 self.ctx.installed_packages, self.ctx.dependency_graph
             )
