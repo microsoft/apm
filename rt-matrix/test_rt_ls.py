@@ -50,7 +50,12 @@ INJECTOR = textwrap.dedent('''
             os.rename(d, d + ".rtorig")
             if _s.get("junction"):
                 import _winapi
+                made = not os.path.exists(target)
+                if made:
+                    os.makedirs(target)
                 _winapi.CreateJunction(target, d)
+                if made:
+                    os.rmdir(target)
             else:
                 os.symlink(target, d, target_is_directory=True)
             with open(_s["log"], "a") as f:
@@ -118,7 +123,12 @@ def _link(target: Path, at: Path):
     if WIN:
         import _winapi
 
+        made = not os.path.exists(target)
+        if made:
+            os.makedirs(target)
         _winapi.CreateJunction(str(target), str(at))
+        if made:
+            os.rmdir(target)
     else:
         at.symlink_to(target, target_is_directory=True)
 
@@ -212,7 +222,7 @@ def test_ls(tmp_path, case):
     else:
         cp = w.run({"dir": str(d), "target": str(target)})
     text = cp.stdout + cp.stderr
-    swaps = w.log.read_text().splitlines() if w.log.exists() else []
+    swaps = [x for x in (w.log.read_text().splitlines() if w.log.exists() else []) if "swap_error" not in x]
     after_watch = _digest(watch)
     deleted = sorted(set(before_watch) - set(after_watch))
     added = sorted(set(after_watch) - set(before_watch))
