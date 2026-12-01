@@ -9,8 +9,12 @@ after the write but before its seal leaves that journal behind; the next
 ``apm install -g`` must replay it and converge: exit 0, the link kept, the
 user's own keys kept, APM's entry present once.
 
-The kill is deterministic: ``tests/integration/_deploy_kill/sitecustomize.py``
-(``path+kill``) exits once the write to the named path finished.
+The kills are deterministic (``tests/integration/_deploy_kill/sitecustomize.py``).
+The hook write is killed after its seal, before the next path is journaled
+(``deploy+kill``); a write killed before its own seal is refused by design for
+any shared config, linked or not. ``write_json_config`` at ``-g`` is not
+journaled, so its write is killed while staged, before the rename (``stage+kill``).
+A ``no-link`` control pins that the link behaves like a regular config.
 """
 
 from __future__ import annotations
@@ -51,8 +55,13 @@ def _hook_package(root: Path) -> None:
 
 
 def _linked(world: ReplayWorld, relative: str, content: str, where: str):
-    """A stow-style link at HOME/*relative* into dotfiles inside or outside HOME."""
+    """A stow-style link at HOME/*relative* into dotfiles inside or outside HOME (or none)."""
     home = world.isolated.home
+    if where == "no-link":
+        real = home / relative
+        real.parent.mkdir(parents=True, exist_ok=True)
+        real.write_text(content, encoding="utf-8")
+        return real, real, None
     base = home if where == "in-home" else world.isolated.work_root
     real = base / "dotfiles" / Path(relative).name
     real.parent.mkdir(parents=True, exist_ok=True)
@@ -63,10 +72,9 @@ def _linked(world: ReplayWorld, relative: str, content: str, where: str):
     return link, real, os.readlink(link)
 
 
-def _killed_install(world: ReplayWorld, kill_path: str) -> None:
-    """``apm install -g`` on the engine, killed once the write to *kill_path* finished."""
-    env = {**world.env, "APM_TEST_DEPLOY_FAULT": "path+kill"}
-    env["APM_TEST_DEPLOY_KILL_PATH"] = kill_path
+def _killed_install(world: ReplayWorld, fault: str, **kill: str) -> None:
+    """``apm install -g`` on the engine, killed by the ``_deploy_kill`` *fault*."""
+    env = {**world.env, "APM_TEST_DEPLOY_FAULT": fault, **kill}
     env["PYTHONPATH"] = os.pathsep.join(
         part for part in (str(_KILL_HOOK), env.get("PYTHONPATH", "")) if part
     )
@@ -77,7 +85,7 @@ def _killed_install(world: ReplayWorld, kill_path: str) -> None:
     assert result.returncode == _KILLED_EXIT, (command, result.stdout, result.stderr)
 
 
-_WHERE = ["in-home", "outside-home"]
+_WHERE = ["no-link", "in-home", "outside-home"]
 
 
 @pytest.mark.parametrize("where", _WHERE)
@@ -101,12 +109,13 @@ def test_a_killed_hook_write_through_a_config_link_replays(
     )
     link, real, pointer = _linked(world, ".claude/settings.json", '{"theme": "dark"}\n', where)
 
-    _killed_install(world, "dotfiles/settings.json")  # the -g write lands on the destination
+    # Sealed through the link; killed before the next path is journaled.
+    _killed_install(world, "deploy+kill", APM_TEST_DEPLOY_KILL_BEFORE=".apm-local/.gitignore")
     result = world.apm("install", "-g", cwd=home, expect=None)
 
     text = _text(result)
     assert result.returncode == 0, text
-    assert link.is_symlink() and os.readlink(link) == pointer, text
+    assert pointer is None or (link.is_symlink() and os.readlink(link) == pointer), text
     doc = json.loads(real.read_text(encoding="utf-8"))
     assert doc.get("theme") == "dark", doc
     assert json.dumps(doc.get("hooks", {})).count("p.sh") == 1, doc
@@ -131,11 +140,12 @@ def test_a_killed_mcp_write_through_a_config_link_replays(
     mine = '{"mcpServers": {"mine": {"command": "true"}}}\n'
     link, real, pointer = _linked(world, ".cursor/mcp.json", mine, where)
 
-    _killed_install(world, "dotfiles/mcp.json")
+    target = ".cursor/mcp.json" if where == "no-link" else "dotfiles/mcp.json"
+    _killed_install(world, "stage+kill", APM_TEST_DEPLOY_KILL_PATH=target)
     result = world.apm("install", "-g", cwd=home, expect=None)
 
     text = _text(result)
     assert result.returncode == 0, text
-    assert link.is_symlink() and os.readlink(link) == pointer, text
+    assert pointer is None or (link.is_symlink() and os.readlink(link) == pointer), text
     servers = json.loads(real.read_text(encoding="utf-8")).get("mcpServers", {})
     assert set(servers) == {"mine", "echo-srv"}, servers
