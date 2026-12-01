@@ -26,10 +26,8 @@ from apm_cli.install.phases.lockfile_cache_pins import (
     sync_cache_pin_markers_from_disk,
     sync_cache_pin_markers_from_existing,
 )
-from apm_cli.install.phases.lockfile_commit_guard import (
-    fail_install_on_refusal,
-    refuse_throttle_unresolved_rows,
-)
+from apm_cli.install.phases.lockfile_commit_guard import fail_install_on_refusal as _refused
+from apm_cli.install.phases.lockfile_commit_guard import refuse_throttle_unresolved_rows
 from apm_cli.install.phases.lockfile_deploy_records import (
     stage_deployed_file,
     stage_package_records,
@@ -255,7 +253,7 @@ class LockfileBuilder:
             sync_cache_pin_markers(self.ctx, lockfile)
         except Exception as e:
             self._handle_failure(e)
-            fail_install_on_refusal(e)
+            _refused(e)  # a refusal fails the install transaction (#5579)
 
     # -- private helpers (verbatim from original inline block) ----------
 
