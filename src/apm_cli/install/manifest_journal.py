@@ -30,6 +30,9 @@ import json
 import os
 import shlex
 import tempfile
+import weakref
+from collections.abc import Iterator
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -137,6 +140,25 @@ def _scope_prefix(options: list[str]) -> list[str]:
 
 
 _ACTIVE: ManifestJournal | None = None
+# The command a later write-through journal repeats in its replay advice (#5676).
+_COMMAND: ContextVar[tuple[str, tuple[str, ...], tuple[str, ...]]] = ContextVar(
+    "apm_manifest_journal_command", default=("update", (), ())
+)
+
+
+@contextlib.contextmanager
+def journaled_command(command: str, packages: Any, options: Any) -> Iterator[None]:
+    """Name the command, packages and scope options a write-through journal records."""
+    token = _COMMAND.set((command, tuple(packages), tuple(options)))
+    try:
+        yield
+    finally:
+        _COMMAND.reset(token)
+
+
+def journaled_command_args() -> tuple[str, list[str], list[str]]:
+    command, packages, options = _COMMAND.get()
+    return command, list(packages), list(options)
 
 
 def publish_journaled_manifest(path: Path, data: Any) -> bool:
@@ -165,6 +187,7 @@ class ManifestJournal:
         prior: bytes | None,
         packages: list[str],
         options: tuple[list[str], list[str]] = ([], []),
+        command: str = "install",
     ) -> None:
         global _ACTIVE
 
@@ -181,6 +204,8 @@ class ManifestJournal:
             "written": [],
             "commit": None,
             "packages": list(packages),
+            # The command the replay advice repeats: ``install`` or ``update`` (#5676).
+            "command": command,
             "options": list(options[0]),
             "bootstrap_options": list(options[1]),
             # A symlinked apm.yml: the link text and the file it names (#5454).
@@ -203,13 +228,23 @@ class ManifestJournal:
             [_digest(v.encode("utf-8")) for v in dict.fromkeys((lf, lf.replace("\n", os.linesep)))]
         )
 
-    def publish(self, text: str) -> None:
-        """Name *text*, then replace the manifest (a link's referent) with it in one rename."""
+    def publish(self, text: str, *, exact: bool = False) -> None:
+        """Name *text*, then replace the manifest (a link's referent) with it in one rename.
+
+        *exact* keeps *text*'s line endings byte for byte (a CRLF apm.yml stays CRLF).
+        """
         from apm_cli.utils.atomic_io import atomic_write_text, umask_file_mode
 
         self.expect(text)
+        if exact:
+            self._add([_digest(text.encode("utf-8"))])
         target = _resolved(self.manifest_path)  # renaming onto a link would replace the link
-        atomic_write_text(target, text, new_file_mode=umask_file_mode(target))
+        atomic_write_text(
+            target,
+            text,
+            new_file_mode=umask_file_mode(target),
+            normalize_line_endings=not exact,
+        )
 
     def seal(self) -> None:
         """Record the manifest this attempt wrote, so replay may undo exactly it."""
@@ -258,18 +293,29 @@ def _load(path: Path, workspace: Path) -> dict[str, Any]:
         raise ValueError("the record is malformed")
     if not all(isinstance(record.get(k), str | None) for k in ("link", "resolved")):
         raise ValueError("the record is malformed")
+    record.setdefault("command", "install")  # records written before #5676
+    if record["command"] not in _COMMANDS:
+        raise ValueError("the record is malformed")
     prior = record.get("prior")
     record["prior"] = base64.b64decode(prior, validate=True) if prior is not None else None
     return record
+
+
+_COMMANDS = ("install", "update")
 
 
 _LISTS = ("written", "packages", "options", "bootstrap_options")
 
 
 def _retry(record: dict[str, Any]) -> str:
-    """The exact ``apm install`` that repeats the interrupted add."""
+    """The arguments of the exact ``apm install`` that repeats the interrupted add."""
     bootstrap = record["bootstrap_options"] if record["prior"] is None else []
     return shell_words([*record["options"], *bootstrap, *record["packages"]])
+
+
+def _interrupted(record: dict[str, Any]) -> str:
+    """The exact command the record interrupted: ``apm install <args>`` or ``apm update``."""
+    return " ".join(word for word in ("apm", record["command"], _retry(record)) if word)
 
 
 def _same_link(record: dict[str, Any], target: Path, path: Path, logger: Any) -> Path:
@@ -331,7 +377,11 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     naming any other file is left alone.
     Raises ``InstallFailureAlreadyRendered`` when the record cannot be read.
     """
-    from apm_cli.core.remediation import INTERRUPTED_ADD_KEPT, INTERRUPTED_ADD_RETRY
+    from apm_cli.core.remediation import (
+        INTERRUPTED_ADD_KEPT,
+        INTERRUPTED_ADD_RETRY,
+        INTERRUPTED_UPDATE_RETRY,
+    )
     from apm_cli.install.errors import InstallFailureAlreadyRendered
 
     workspace = Path(os.path.abspath(workspace))
@@ -366,7 +416,9 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     prior = record["prior"]
     current = target.read_bytes() if target.is_file() else None
     retry = _retry(record)
-    fix = f"apm install {retry}"
+    fix = _interrupted(record)
+    update = record["command"] == "update"
+    change = "changed in" if update else "added to"
     if current == prior:
         _remove(path)
         return
@@ -377,7 +429,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
             kept = kept.with_command(f"apm install {shell_words(scope)}")
         if logger is not None:
             logger.warning(
-                f"An interrupted '{fix}' never locked what it added to {target.name}, which "
+                f"An interrupted '{fix}' never locked what it {change} {target.name}, which "
                 f"changed since, so it was kept as is. {kept.sentence()}"
             )
         return
@@ -388,9 +440,13 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     _remove(path)
     if logger is not None:
         logger.warning(
-            f"An interrupted '{fix}' never locked what it added to {target.name}; "
-            f"{target.name} was restored to its state before that install. "
-            f"{INTERRUPTED_ADD_RETRY.bind(packages=retry).sentence()}"
+            f"An interrupted '{fix}' never locked what it {change} {target.name}; "
+            f"{target.name} was restored to its state before that {record['command']}. "
+            + (
+                INTERRUPTED_UPDATE_RETRY.with_command(fix).sentence()
+                if update
+                else INTERRUPTED_ADD_RETRY.bind(packages=retry).sentence()
+            )
         )
 
 
@@ -420,3 +476,67 @@ def restore_manifest_from_snapshot(manifest_path: Path, snapshot: bytes) -> None
             f"Could not restore {manifest_path}: {exc}. "
             f"Prior manifest snapshot retained at {temporary_name} for recovery."
         ) from exc
+
+
+def rollback_manifest(
+    manifest_path: Path,
+    snapshot: bytes | None,
+    logger: Any,
+    manifest_existed: bool | None = None,
+) -> None:
+    """Best-effort restore or removal of the attempt's manifest."""
+    if manifest_existed is None:
+        manifest_existed = snapshot is not None or manifest_path.exists()
+    if not manifest_existed:
+        if not manifest_path.exists():
+            return
+        try:
+            manifest_path.unlink()
+            if logger is not None:
+                logger.progress("Removed apm.yml created by the failed install.")
+        except Exception as exc:
+            if logger is not None:
+                logger.warning(
+                    f"Failed to remove {manifest_path} created by this install: {exc}. "
+                    "Inspect and remove that new manifest before retrying."
+                )
+        return
+    try:
+        if snapshot is None:
+            return
+        if manifest_path.exists() and manifest_path.read_bytes() == snapshot:
+            return
+        restore_manifest_from_snapshot(manifest_path, snapshot)  # a link stays a link
+        if logger is not None:
+            logger.progress("apm.yml restored to its previous state.")
+    except Exception as exc:
+        if logger is not None:
+            logger.warning(
+                f"Failed to restore apm.yml: {exc}. Inspect the recovery data before retrying."
+            )
+
+
+# Transactions holding the lifecycle lock in this process, innermost last; held
+# weakly, so an abandoned transaction is still collected and releases its lock.
+_OWNERS: list[weakref.ref] = []
+
+
+def register_manifest_owner(owner: Any, *, live: bool = True) -> None:
+    """Register (or drop) *owner*, an install transaction that may journal apm.yml."""
+    _OWNERS[:] = [ref for ref in _OWNERS if ref() is not None and ref() is not owner]
+    if live:
+        _OWNERS.append(weakref.ref(owner))
+
+
+def journal_manifest_write(manifest_path: Path, text: str) -> bool:
+    """Publish *text* to *manifest_path* through the live transaction that owns it.
+
+    ``False`` when no transaction holding the lifecycle lock owns that apm.yml:
+    the caller writes it itself, as before (#5676).
+    """
+    path = Path(os.path.abspath(manifest_path))
+    for ref in reversed(_OWNERS):
+        owner = ref()
+        if owner is not None and Path(os.path.abspath(owner.manifest_path)) == path:
+            return owner.journal_manifest_write(text)
+    return False

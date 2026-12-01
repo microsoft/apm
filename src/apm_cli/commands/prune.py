@@ -80,6 +80,7 @@ def _orphan_decision(
             ),
             dev_refs=tuple(dev_refs),
         ),
+        retired_roots=(),
         deployment_claims=None,
     )
 

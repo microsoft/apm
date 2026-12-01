@@ -413,12 +413,13 @@ def name_merge_kept_entries(
             if path.startswith(scripts)
         }
     )
+    adopted: list = []
     if claimed:
         claimed |= _rendered_claims(claimed, target, user_scope)
         pattern = _claimed_script_pattern(
             claimed, _root_forms(target, project_root, user_scope), bare=not user_scope
         )
-        _adopt_identical_twins(hooks, marker, pattern)
+        adopted = _adopt_identical_twins(hooks, marker, pattern)
     if diagnostics is None or not _holds_unmarked(hooks):
         return  # a full adoption keeps nothing: silent
     _name_unrecorded_twins(hooks, marker, markers, json_path, target, config, diagnostics)
@@ -431,6 +432,7 @@ def name_merge_kept_entries(
         markers=set(markers),
         managed_files=managed_files,
         user_scope=user_scope,
+        adopted=adopted,  # an adopted twin is APM's entry, not a kept one (R135, R151)
     )
     if lines and _writes_record(hooks):
         # R151: the line describes the state when the command ends. This merge rewrites
@@ -594,12 +596,13 @@ def _has_twin(hooks: dict, marker: str) -> bool:
     return False
 
 
-def _adopt_identical_twins(hooks: dict, marker: str, pattern: re.Pattern[str]) -> int:
+def _adopt_identical_twins(hooks: dict, marker: str, pattern: re.Pattern[str]) -> list:
+    """Drop each unmarked exact twin of *marker*'s fresh entries; return the adopted pairs."""
 
     def runs_claimed(event: str, entry: dict) -> bool:
         return any(pattern.search(command) for command in _ho._entry_commands(event, entry))
 
-    adopted = 0
+    adopted = []
     for event, entries in hooks.items():
         if not isinstance(entries, list):
             continue
@@ -619,7 +622,7 @@ def _adopt_identical_twins(hooks: dict, marker: str, pattern: re.Pattern[str]) -
                 # Adopt by keeping the fresh entry where every merge puts it, so the
                 # first run already has the order a rerun reproduces (I2).
                 del entries[next(i for i, e in enumerate(entries) if e is twin)]
-                adopted += 1
+                adopted.append((event, twin))
     return adopted
 
 

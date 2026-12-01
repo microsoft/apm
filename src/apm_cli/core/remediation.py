@@ -203,6 +203,8 @@ ORPHANED_PACKAGES = _entry(
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
 # The next install restored the apm.yml a killed ``apm install <package>`` left (#5454).
 INTERRUPTED_ADD_RETRY = _entry("interrupted-add-retry", "apm install {packages}", "add it again")
+# ... and the apm.yml a killed migrating ``apm update`` left (#5676).
+INTERRUPTED_UPDATE_RETRY = _entry("interrupted-update-retry", "apm update", "apply it again")
 # ... or kept it because it changed after the kill.
 INTERRUPTED_ADD_KEPT = _entry("interrupted-add-kept", "apm install", "lock what apm.yml declares")
 # ... or could not be restored because its source directory is gone.
@@ -596,6 +598,21 @@ MARKETPLACE_CREDENTIAL_REBIND = _entry(
     "marketplace-credential-rebind",
     "apm marketplace remove {name}",
     "free the name for a new binding",
+)
+# #5669: a v0.39.2 marketplace root the catalog now names at a subdirectory.
+MARKETPLACE_STALE_ROOT = _entry(
+    "marketplace-stale-root", "apm update", "migrate it to the catalog's subdirectory"
+)
+MARKETPLACE_ROOT_SWITCH = _entry(
+    "marketplace-root-switch",
+    "apm install --refresh {plugin}",
+    "switch to the source the catalog now names",
+    before="run 'apm uninstall {plugin}'",
+)
+MARKETPLACE_INVALID_SUBDIR = _entry(
+    "marketplace-invalid-subdir",
+    "apm uninstall {plugin}",
+    "drop it until its catalog entry is fixed",
 )
 # -- end W2 marketplace --
 # -- W2 bundle --

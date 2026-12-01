@@ -10,7 +10,7 @@
   ],
   "regression_tests": [
     "tests/integration/test_marketplace_source_path_validation_lifecycle.py::test_a_blank_field_warns_once_on_the_console_from_apm_yml_and_update",
-    "tests/integration/test_marketplace_source_path_validation_lifecycle.py::test_a_v0392_root_lock_for_a_legacy_subdir_entry_switches_on_reinstall",
+    "tests/integration/test_marketplace_source_path_validation_lifecycle.py::test_a_v0392_root_lock_for_a_legacy_subdir_entry_migrates_on_update",
     "tests/integration/test_marketplace_source_path_validation_lifecycle.py::test_blank_source_path_installs_the_root_with_one_warning",
     "tests/integration/test_marketplace_source_path_validation_lifecycle.py::test_empty_segment_collapses_to_one_lock_key",
     "tests/integration/test_marketplace_source_path_validation_lifecycle.py::test_malformed_source_path_is_refused_by_name",

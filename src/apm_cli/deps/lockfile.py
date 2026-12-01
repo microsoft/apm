@@ -1701,7 +1701,7 @@ class LockFile:
                 lock = cls._from_validated_data(_validate_lockfile_container(data))
             else:
                 lock = cls.from_yaml(staged_lockfile_text(path)) if staged else None
-            return DeploymentLedgerCodec.adopt_lockfile_rows(lock, path)
+            return _note_rows(DeploymentLedgerCodec.adopt_lockfile_rows(lock, path), path)
         if not path.exists() and not path.is_symlink():
             return None
         try:
@@ -1721,7 +1721,7 @@ class LockFile:
 
         recorded = "null" if lock._apm_version_null else lock.apm_version  # null is unverifiable
         warn_if_newer(path, recorded, lockfile_version=lock.lockfile_version)
-        return DeploymentLedgerCodec.adopt_lockfile_rows(lock, path)
+        return _note_rows(DeploymentLedgerCodec.adopt_lockfile_rows(lock, path), path)
 
     @classmethod
     def load_or_create(cls, path: Path) -> LockFile:
@@ -1963,3 +1963,13 @@ def migrate_lockfile_if_needed(project_root: Path) -> bool:
 def get_lockfile_installed_paths(project_root: Path) -> list[str]:
     """Deprecated: use LockFile.installed_paths_for_project() instead."""
     return LockFile.installed_paths_for_project(project_root)
+
+
+def _note_rows(lock: LockFile | None, path: Path) -> LockFile | None:
+    """Record the rows this command read, for hook-owner liveness (R163b); no I/O."""
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("lock-rows-read")
+    if memo is not None and lock is not None:
+        memo[len(memo)] = (path, tuple(lock.dependencies.items()))
+    return lock

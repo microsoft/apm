@@ -45,6 +45,8 @@ pytestmark = [
     pytest.mark.promise(
         "P-OWN-marketplace-source-admission",
         "P-LAW-transaction.failed_command_preserves_state",
+        "P-LAW-idempotency.byte_stable",
+        "P-LAW-source.ref_cache_coherent",
     ),
 ]
 
@@ -218,20 +220,19 @@ def test_empty_segment_collapses_to_one_lock_key(
     assert audit.returncode == 0, output(audit)
 
 
-def test_a_v0392_root_lock_for_a_legacy_subdir_entry_switches_on_reinstall(
+def test_a_v0392_root_lock_for_a_legacy_subdir_entry_migrates_on_update(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Upgrade note: v0.39.2 ignored a legacy github ``subdir`` and locked the root.
+    """Upgrade note (#5669, R150b): ``apm update`` migrates a v0.39.2 root lock.
 
+    v0.39.2 ignored a legacy github ``subdir`` and declared and locked the root.
     The first catalog stands in for that resolution: the repository root, named
     on the world's host (an unqualified root would be github.com). The second is
     the entry as written: the same repository with ``subdir``. A plain install
-    replays the v0.39.2 lock unchanged (lock-first replay, #3911), and so does
-    ``apm update``: the locked root identity is kept (pinned here; migrating it
-    on update is #5669, a stacked 0.39.3 release blocker per R150). Removing and
-    re-adding the plugin
-    (``apm uninstall`` then ``apm install --refresh``) deploys ``packages/tool``,
-    retires the root's files and leaves one lock key.
+    replays the v0.39.2 lock unchanged (lock-first replay, #3911). ``apm update``
+    names the migration once, adds ``path:`` to the apm.yml entry (every other
+    byte unchanged), deploys ``packages/tool``, retires the root's files and
+    leaves one lock key; a second update is a no-op.
     """
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     repository = _market(world, {"source": "github", "repo": _PACKED_REPO})
@@ -239,6 +240,8 @@ def test_a_v0392_root_lock_for_a_legacy_subdir_entry_switches_on_reinstall(
     world.apm(project, "install", "tool@mk")
     assert any(rel.endswith("/root-skill/SKILL.md") for rel in _skills(project))
     assert lock_dep(world.lock(project), _IN_MARKET).get("virtual_path") is None
+    manifest = (project / "apm.yml").read_text(encoding="utf-8")
+    git_line = next(line for line in manifest.splitlines(keepends=True) if "git:" in line)
     entry = {"source": "github", "repo": _PACKED_REPO, "subdir": _SUBDIR}
     write(repository.worktree / _CATALOG, _catalog(entry, {}) + "\n")
     world.repos.commit(repository, message="the entry as written: subdir")
@@ -247,36 +250,36 @@ def test_a_v0392_root_lock_for_a_legacy_subdir_entry_switches_on_reinstall(
     replay = world.apm(project, "install", expect=None)
 
     assert replay.returncode == 0, output(replay)
+    stale = f"{HOST}/{_IN_MARKET} is a stale repository root for tool@mk"
+    assert output(replay).count(stale) == 1, output(replay)
+    assert "Run 'apm update' to migrate it to the catalog's subdirectory." in output(replay), (
+        output(replay)
+    )
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == settled
 
     updated = world.apm(project, "update", "--yes", expect=None)
 
     assert updated.returncode == 0, output(updated)
-    kept = _skills(project)
-    assert any(rel.endswith("/root-skill/SKILL.md") for rel in kept), (kept, output(updated))
-    assert lock_dep(world.lock(project), _IN_MARKET).get("virtual_path") is None
-
-    removed = world.apm(project, "uninstall", "tool@mk", expect=None)
-    assert removed.returncode == 0, output(removed)
-    reinstalled = world.apm(project, "install", "--refresh", "tool@mk", expect=None)
-
-    assert reinstalled.returncode == 0, output(reinstalled)
+    named = [line for line in updated.stdout.splitlines() if "Migrating tool@mk" in line]
+    assert len(named) == 1 and "[i]" in named[0], output(updated)
+    indent = " " * (len(git_line) - len(git_line.lstrip()) + 2)
+    expected = manifest.replace(git_line, f'{git_line}{indent}path: "{_SUBDIR}"\n', 1)
+    assert (project / "apm.yml").read_text(encoding="utf-8") == expected
     skills = _skills(project)
-    assert any(rel.endswith("/tool-skill/SKILL.md") for rel in skills), (
-        skills,
-        output(reinstalled),
-    )
+    assert any(rel.endswith("/tool-skill/SKILL.md") for rel in skills), (skills, output(updated))
     assert not any(rel.endswith("/root-skill/SKILL.md") for rel in skills), (
         skills,
-        output(reinstalled),
+        output(updated),
     )
     rows = [row for row in world.lock(project)["dependencies"] if row["repo_url"] == _IN_MARKET]
     assert [row.get("virtual_path") for row in rows] == [_SUBDIR], rows
-    # I2: the switched state is converged; a rerun changes no bytes.
+    # I2: the migrated state is converged; a second update and an install change no bytes.
     settled = LifecycleStateSnapshot.capture(project, targets=("copilot",))
-    again = world.apm(project, "install", expect=None)
-    assert again.returncode == 0, output(again)
-    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == settled
+    for command in (("update", "--yes"), ("install",), ("install", "--frozen"), ("audit", "--ci")):
+        again = world.apm(project, *command, expect=None)
+        assert again.returncode == 0, (command, output(again))
+        assert "Migrating" not in output(again), (command, output(again))
+        assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == settled, command
 
 
 @pytest.mark.parametrize("source", BLANK.values(), ids=BLANK.keys())
