@@ -374,6 +374,8 @@ def find_unmanaged_conflicts(
                     ):
                         from apm_cli.utils.path_security import PathTraversalError
 
+                        # A refused link on the way names that link, not the leaf (R81).
+                        refuse_symlinked_deploy(path, project_root)
                         raise PathTraversalError(
                             f"Unsafe skill destination '{relative_target}'; refusing deployment."
                         )

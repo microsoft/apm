@@ -44,6 +44,8 @@ def run(ctx: InstallContext) -> None:
 
     Mutates ``ctx.local_deployed_files`` (appends failed cleanup paths).
     """
+    # ~/.apm/ is a HOME project's .apm/: retire -g's own earlier copy (#5646).
+    _retire_user_scope_root_local(ctx)
     # Skip if there is no local content (current or previous). Root hooks that
     # only merge into shared configs still need a lockfile so that
     # `apm audit --ci` replays them (#4033).
@@ -176,3 +178,52 @@ def _dependency_claimed_paths(ctx: InstallContext) -> frozenset[str]:
     from apm_cli.core.deployment_state import DeploymentReconciler
 
     return DeploymentReconciler.current_claimed_paths(ctx.package_deployed_files)
+
+
+def _retire_user_scope_root_local(ctx: InstallContext) -> None:
+    """Remove the user-form root-local hook entries an earlier ``-g`` merged (#5646).
+
+    Before #5646 ``install -g`` deployed a HOME project's ``~/.apm/`` hooks as
+    user content. They are the project's now: the shared-scope owner keeps
+    the project's rendering and retires only ``-g``'s own form.
+    """
+    from apm_cli.core.scope import home_project_owns_root_local
+    from apm_cli.integration.hook_shared_scope import retire_user_scope_root_local
+
+    if getattr(ctx, "dry_run", False) or not home_project_owns_root_local(ctx.scope):
+        return
+    claimed = _dependency_claimed_paths(ctx)
+    stats = retire_user_scope_root_local(ctx.project_root, ctx.targets or (), claimed)
+    if stats["failed_targets"]:
+        _keep_earlier_rows(ctx, claimed)
+    configs = [path for path in stats["failed_paths"] if not path.endswith("apm-hooks.json")]
+    if configs and ctx.logger:
+        from apm_cli.core.remediation import kept_note
+
+        ctx.logger.warning(
+            kept_note(
+                f"an earlier -g copy of ~/.apm/ hooks in {', '.join(configs)}",
+                "the file could not be rewritten safely",
+                "Repair the file or its linked parent; the next user-scope install retries.",
+            )
+        )
+
+
+def _keep_earlier_rows(ctx: InstallContext, claimed: frozenset[str]) -> None:
+    """Keep the earlier -g root-local rows while their retirement failed (#5648 thread).
+
+    They are the retirement's only evidence: dropped, the promised retry on the
+    next user-scope install could never prove an entry -g's own (I2).
+    """
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+
+    try:
+        prior = LockFile.read(get_lockfile_path(ctx.apm_dir))
+    except Exception:
+        return
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+
+    rows = prior.local_deployed_files if prior is not None else []
+    current = list(ctx.local_deployed_files)
+    kept = [row for row in rows if row not in claimed and row not in current]
+    DeploymentLedgerCodec.replace_context_local_files(ctx, [*current, *kept])
