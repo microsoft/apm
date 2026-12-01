@@ -69,13 +69,16 @@ _CONVERGED = ("lock", "audit", "update")
 class SourceBinState:
     declared: bool = False
     approved: bool = False
+    # approve writes apm.yml's executables block; uninstall retires the allow entry
+    # but keeps the block, so the gate stays on (#5694).
+    gated: bool = False
 
     def model(self) -> ModelState:
         return ModelState(
             declared=frozenset({PLUGIN}) if self.declared else frozenset(),
             decisions={(PLUGIN, "bin"): "allowed"} if self.approved else {},
             targets=TARGETS,
-            exec_gate=self.approved,
+            exec_gate=self.gated,
         )
 
 
@@ -131,9 +134,9 @@ class SourceBin(StepRunner):
         if op == "install":
             state.declared = True
         if op == "approve-deny":
-            state.approved = True
+            state.approved = state.gated = True
         if op == "uninstall":
-            state.declared = False
+            state.declared = state.approved = False
         return state
 
     def _check_outcome(self, op: str, requested: SourceBinState, step: Step) -> None:
