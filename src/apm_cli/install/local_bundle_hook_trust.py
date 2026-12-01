@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from apm_cli.core.remediation import BUNDLE_HOOKS_RETIRED
+from apm_cli.core.remediation import BUNDLE_HOOKS_RETIRED, kept_note
 from apm_cli.install.hook_script_refs import hook_commands, runs_script, script_refs
 from apm_cli.install.local_bundle_hook_configs import (
     config_key,
@@ -437,6 +437,7 @@ def retire_unadmitted_bundle_hooks(
     if not unadmitted:
         return []
     failed: dict[str, tuple[str, ...]] = {}
+    linked: dict[str, tuple[str, ...]] = {}
     for item in unadmitted:
         if not dry_run:
             retired = retire_bundle_hooks(
@@ -450,13 +451,14 @@ def retire_unadmitted_bundle_hooks(
             )
             if retired.failed_paths:
                 failed[item.slug] = retired.failed_paths
+                linked[item.slug] = retired.linked_paths
         elif logger is not None:
             logger.warning(
                 f"Would retire hooks from local bundle '{item.slug}' ({item.reason}). "
                 f"To keep them, {BUNDLE_HOOKS_RETIRED.clause()}."
             )
     if failed:
-        raise BundleHookRetirementIncomplete(failed)
+        raise BundleHookRetirementIncomplete(failed, linked)
     return unadmitted
 
 
@@ -474,13 +476,33 @@ def retire_merged_bundle_entries(
 class BundleHookRetirementIncomplete(RuntimeError):
     """Hooks trust no longer admits could not all be retired; the rest stays for a retry."""
 
-    def __init__(self, failed: dict[str, Collection[str]]):
+    def __init__(
+        self,
+        failed: dict[str, Collection[str]],
+        linked: dict[str, Collection[str]] | None = None,
+    ):
         self.failed = {slug: tuple(paths) for slug, paths in failed.items()}
-        detail = "; ".join(f"{slug}: {', '.join(paths)}" for slug, paths in self.failed.items())
-        super().__init__(
-            f"Could not retire local bundle hooks ({detail}). They were kept; "
-            "fix the file permissions, then re-run the command."
-        )
+        links = {slug: set(paths) for slug, paths in (linked or {}).items()}
+        other = {
+            slug: [path for path in paths if path not in links.get(slug, ())]
+            for slug, paths in self.failed.items()
+        }
+        parts = [
+            kept_note(
+                f"hook script {path} of local bundle '{slug}'",
+                "a user link replaced the hook script, so APM left the link and its target "
+                "in place",
+                "Remove the link, or reinstall the bundle to restore its script.",
+            )
+            for slug, paths in sorted(links.items())
+            for path in sorted(paths)
+        ]
+        if detail := "; ".join(f"{s}: {', '.join(ps)}" for s, ps in other.items() if ps):
+            parts.append(
+                f"Could not retire local bundle hooks ({detail}). They were kept; "
+                "fix the file permissions, then re-run the command."
+            )
+        super().__init__(" ".join(parts))
 
 
 @dataclass(frozen=True)
@@ -489,6 +511,7 @@ class BundleHookRetirement:
 
     deployed: bool
     failed_paths: tuple[str, ...] = ()
+    linked_paths: tuple[str, ...] = ()  # failed: a user link replaced the script
 
     def __bool__(self) -> bool:
         return self.deployed
@@ -644,7 +667,8 @@ def _remove_unedited(
 
     Returns the rows whose file could not be removed, including a present file
     whose path is refused; their claims must stay. A script a user link
-    replaced is left in place and added to *linked*: the link is the user's.
+    replaced is left in place, failed, and also added to *linked*, so the
+    failure names the link instead of a permissions problem.
     """
     from apm_cli.integration import write_seam
     from apm_cli.integration.base_integrator import BaseIntegrator
@@ -661,11 +685,14 @@ def _remove_unedited(
                 through_link = os.path.islink(spelled) or has_symlink_component(
                     project_root, spelled
                 )
-                (linked if through_link and linked is not None else failed).add(value)
+                failed.add(value)
+                if through_link and linked is not None:
+                    linked.add(value)
             continue
         path, root = found
         if linked is not None and os.path.islink(path):
-            linked.add(value)  # a user link in a scope that admits links (-g)
+            failed.add(value)  # a user link in a scope that admits links (-g)
+            linked.add(value)
             continue
         if not path.is_file():
             continue
@@ -777,16 +804,14 @@ def retire_bundle_hooks(
     kept = {_relative_value(value, project_root) for value in kept | unmoved}
     retained = {_relative_value(value, project_root) for value in retained}
     undeleted: set[str] = set()
+    linked: set[str] = set()
     if kept or unwritten or retained:
         # A retained hook config still points at the scripts: they and every
         # retained claim stay until the config itself can be removed.
         rows -= scripts
     else:
-        linked: set[str] = set()
         undeleted = _remove_unedited(project_root, scripts, recorded, targets, linked)
         rows -= undeleted
-        for value in sorted(linked):  # the user's link: named once, its claim dropped
-            _warn_kept(diagnostics, logger, slug, linked_script_note(project_root, value, slug))
     rows -= {value for value in rows if _relative_value(value, project_root) in kept | retained}
     if rows and lock_dir is not None:
         _drop_lock_rows(lock_dir, rows)
@@ -800,27 +825,7 @@ def retire_bundle_hooks(
             diagnostics.warn(message=message, package=slug)
         elif logger is not None:
             logger.warning(message)
-    return BundleHookRetirement(True, failed_paths)
-
-
-def linked_script_note(project_root: Path, value: str, slug: str) -> str:
-    """The one line naming a bundle hook script a user link replaced (#5667)."""
-    from apm_cli.core.remediation import kept_note
-    from apm_cli.utils.diagnostics import printable_ascii_text
-
-    shown = printable_ascii_text(_relative_value(value, project_root))
-    return kept_note(
-        f"hook script {shown} of local bundle '{printable_ascii_text(slug)}'",
-        "a user link replaced the hook script, so APM left the link and its target in place",
-        "Remove the link, or reinstall the bundle to restore its script.",
-    )
-
-
-def _warn_kept(diagnostics: Any, logger: Any, slug: str, message: str) -> None:
-    if diagnostics is not None:
-        diagnostics.warn(message=message, package=slug)
-    elif logger is not None:
-        logger.warning(message)
+    return BundleHookRetirement(True, failed_paths, tuple(sorted(linked)))
 
 
 def local_bundle_paths(lock_dir: Path | None) -> frozenset[str]:

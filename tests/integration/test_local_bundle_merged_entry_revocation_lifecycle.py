@@ -326,7 +326,8 @@ def test_a_user_link_replacing_the_hook_script_is_named_once(
     tmp_path: Path, apm_binary_path: Path, scope: str
 ) -> None:
     """A user link replaced the bundle's hook script: a withdrawal leaves the link and
-    its target, names it once with the remedy, and exits 0 (R186 class 3)."""
+    its target, keeps the claim, and fails once naming the link (R186a: exit 1 at
+    both scopes, as shipped)."""
     cell, _bundle, _key = _approved(tmp_path, apm_binary_path, scope)
     (script,) = (cell.base / ".claude" / "hooks").rglob("x.sh")
     rel = script.relative_to(cell.base).as_posix()
@@ -339,20 +340,17 @@ def test_a_user_link_replacing_the_hook_script_is_named_once(
     result = cell.apm("install", "--no-policy")
 
     text = " ".join(output(result).split())
-    assert result.returncode == 0, text
+    assert result.returncode == 1, text
     line = (
-        f"Kept hook script {rel} of local bundle 'zprod': a user link replaced the hook "
-        "script, so APM left the link and its target in place. Remove the link, or "
-        "reinstall the bundle to restore its script."
+        f"{rel} of local bundle 'zprod': a user link replaced the hook script, so APM left "
+        "the link and its target in place. Remove the link, or reinstall the bundle to "
+        "restore its script."
     )
     assert text.count(line) == 1, text
+    assert text.count("Kept hook script ") == 1, text
     assert "fix the file permissions" not in text, text
     assert "Markdown file(s) with frontmatter hooks" not in text, text
     assert script.is_symlink() and outside.read_bytes() == kept
     sentinel = tmp_path / "sentinel"
     cell.run_active_hooks(sentinel)
     assert not sentinel.exists(), "an active command runs the bundle's script"
-
-    again = cell.apm("install", "--no-policy")  # the claim is dropped: named once, not again
-    assert again.returncode == 0, output(again)
-    assert line not in " ".join(output(again).split())
