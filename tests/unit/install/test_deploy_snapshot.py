@@ -3191,3 +3191,50 @@ def test_a_swapped_second_hop_keeps_the_journal(tmp_path: Path, apm_home: Path) 
     assert ".claude/settings.json" in {path for path, _ in kept.value.issues}
     assert (elsewhere / "settings.json").read_bytes() == b"{}\n"
     assert real.read_bytes() == _APM_MCP
+
+
+def _killed_write_through_a_skills_link(tmp_path: Path, apm_home: Path) -> tuple[Path, Path]:
+    """-g wrote s/SKILL.md through ~/.claude/skills -> dotfiles/skills and died."""
+    from apm_cli.install.deploy_snapshot import DeployJournal
+    from apm_cli.utils.path_security import following_user_links
+
+    project = tmp_path / "home"
+    (project / ".claude").mkdir(parents=True)
+    dotfiles = tmp_path / "dotfiles" / "skills"
+    (dotfiles / "s").mkdir(parents=True)
+    (dotfiles / "s" / "SKILL.md").write_bytes(b"v1\n")
+    (project / ".claude" / "skills").symlink_to(dotfiles, target_is_directory=True)
+    skill = project / ".claude" / "skills" / "s" / "SKILL.md"
+    journal = DeployJournal(apm_home / "install-snapshots", root=project)
+    with following_user_links([project / ".claude"]):
+        journal.record(skill)
+        skill.write_bytes(b"v2\n")
+        journal.after_write(skill)
+    return project, dotfiles
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+def test_a_repointed_directory_link_is_never_replayed_through(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """RT-HK TOCTOU (#5648): ~/.claude/skills was re-pointed after the kill. Replay never
+    writes into the new target and never claims the old one: kept, named, nothing written."""
+    from apm_cli.install.deploy_snapshot import JournalReplayError
+    from apm_cli.utils.path_security import following_user_links
+
+    project, dotfiles = _killed_write_through_a_skills_link(tmp_path, apm_home)
+    other = tmp_path / "other"
+    (other / "s").mkdir(parents=True)
+    (other / "s" / "SKILL.md").write_bytes(b"sentinel\n")
+    link = project / ".claude" / "skills"
+    link.unlink()
+    link.symlink_to(other, target_is_directory=True)
+
+    with following_user_links([project / ".claude"]), pytest.raises(JournalReplayError) as kept:
+        _replay(apm_home, project)
+
+    reasons = dict(kept.value.issues)
+    assert "now points elsewhere" in reasons[".claude/skills/s/SKILL.md"], kept.value.issues
+    assert (other / "s" / "SKILL.md").read_bytes() == b"sentinel\n"
+    assert (dotfiles / "s" / "SKILL.md").read_bytes() == b"v2\n"
+    assert kept.value.store.exists()

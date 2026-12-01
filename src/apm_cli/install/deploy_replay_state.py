@@ -17,6 +17,7 @@ from apm_cli.install.deploy_state import ensure_listable as _ensure_listable
 from apm_cli.install.deploy_state import entry_matches_expected as _entry_matches_expected
 from apm_cli.install.deploy_state import interrupted_staging as _interrupted_staging
 from apm_cli.install.deploy_state import path_state as _state
+from apm_cli.utils.path_security import PathTraversalError
 
 if TYPE_CHECKING:
     from apm_cli.install.deploy_snapshot import _Replay
@@ -87,6 +88,16 @@ def _dir_holds_apm_state(unit: _Replay, current: Mapping[str, Any], whole: Any) 
 # "symlink") and then its target, which may lie outside HOME and APM home. The
 # target is persisted relative to that link (base "link", "link" holding the
 # link's recorded text), so replay restores it only through the same link.
+
+
+_REPOINTED = (
+    "a link on this path now points elsewhere than at the interrupted install; "
+    "point it back, or remove the kept journal"
+)
+
+
+class LinkRepointed(PathTraversalError):
+    """A journaled path now resolves through a link pointing elsewhere: never followed."""
 
 
 class LinkSettled(Exception):
@@ -168,9 +179,7 @@ def link_unit_target(line: Mapping[str, Any], root: Path, inside: Callable[[Any,
     if target is None:
         raise PathTraversalError("a journaled link is no longer one -g writes through")
     if str(target) != line.get("resolved"):  # a hop swapped since: never followed
-        raise PathTraversalError(
-            "a journaled link resolves elsewhere since the interrupted install"
-        )
+        raise LinkRepointed(_REPOINTED)
     return target
 
 
@@ -204,9 +213,32 @@ def link_unchanged(path: Path, line: Mapping[str, Any]) -> bool:
 def link_fields(units: Iterable[Any], unit: Any, base: str, apm_home: Path, root: Path) -> dict:
     """A unit line's ``link`` field; a ``base: link`` line also records where it resolved."""
     fields: dict[str, Any] = {"link": unit_link(units, unit, base, apm_home, root)}
-    if base == "link":
+    if base == "link" or (base == "root" and _through_link(unit.path, root)):
+        # Where the write landed through a link: replay restores there or nowhere.
         fields["resolved"] = os.path.realpath(unit.path)
     return fields
+
+
+def _through_link(path: Path, root: Path) -> bool:
+    direct = _direct_relative(path, root, root)
+    expected = os.path.join(os.path.realpath(root), direct[1]) if direct else None
+    return expected is not None and os.path.realpath(path) != os.path.normpath(expected)
+
+
+def require_same_resolution(line: Mapping[str, Any], path: Path, root: Path) -> None:
+    """A deploy-root unit must resolve where it did at the write (#5648, RT-HK TOCTOU).
+
+    A unit written through a -g user link recorded its resolved file; any other
+    resolves lexically under the root. A link re-pointed since is never followed.
+    """
+
+    if line.get("kind") == "symlink":
+        return
+    recorded = line.get("resolved")
+    if recorded is None:
+        recorded = os.path.normpath(os.path.join(os.path.realpath(root), str(line.get("path"))))
+    if os.path.realpath(path) != recorded:
+        raise LinkRepointed(_REPOINTED)
 
 
 def settle_link(path: Path, line: Mapping[str, Any], metadata: bool) -> None:

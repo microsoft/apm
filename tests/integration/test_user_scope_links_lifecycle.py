@@ -857,19 +857,25 @@ def test_user_scope_updates_a_kiro_hook_through_a_linked_root(
     _assert_logical_lock_rows(world)
 
 
-@pytest.mark.parametrize("cycle", ["root-self", "root-chain", "hooks-json-self"])
+@pytest.mark.parametrize(
+    "cycle", ["root-self", "root-chain", "hooks-json-self", "codex-home-self", "codex-home-chain"]
+)
 def test_user_scope_refuses_a_link_cycle(tmp_path: Path, apm_binary_path: Path, cycle: str) -> None:
     """#5648 (RT-HK): a link cycle at a -g harness root or its hook config is refused with
     one line naming the link, saying it loops, with the way out: exit 1, no Traceback,
     recursion or raw errno, no hang, nothing written, links unchanged."""
-    target = "cursor" if cycle == "hooks-json-self" else "claude"
+    target = {"hooks-json-self": "cursor", "codex-home-self": "codex"}.get(cycle, "claude")
+    target = "codex" if cycle == "codex-home-chain" else target
     world, _ = _user_world(tmp_path, apm_binary_path, target)
     home = world.isolated.home
     root = home / _root(target)
-    if cycle == "root-self":
+    if cycle.startswith("codex-home"):  # CODEX_HOME names the looping root (RT-HK)
+        root = home / ".codex"
+        world.env["CODEX_HOME"] = str(root)
+    if cycle in ("root-self", "codex-home-self"):
         links = [root]
         os.symlink(root, root, target_is_directory=True)
-    elif cycle == "root-chain":
+    elif cycle in ("root-chain", "codex-home-chain"):
         links = [root, home / "a", home / "b"]
         os.symlink(home / "a", root, target_is_directory=True)
         os.symlink(home / "b", home / "a", target_is_directory=True)
@@ -890,7 +896,12 @@ def test_user_scope_refuses_a_link_cycle(tmp_path: Path, apm_binary_path: Path, 
     assert result.returncode == 1, text
     for crash in ("Traceback", "RecursionError", "maximum recursion depth", "Errno"):
         assert crash not in text, text
-    named = _root(target) if cycle.startswith("root") else f"{_root(target)}/{_config(target)}"
+    if cycle.startswith("codex-home"):
+        named = ".codex"
+    elif cycle.startswith("root"):
+        named = _root(target)
+    else:
+        named = f"{_root(target)}/{_config(target)}"
     refusal = (
         f"Refusing deployment through a symlinked path component: {named}. It is a symlink "
         "loop: point it at a real directory or file, or remove it, then retry."
