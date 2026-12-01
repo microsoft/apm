@@ -1423,9 +1423,9 @@ def retire_unshipped_hooks(
         diagnostics.warn(
             kept_note(
                 f"hook entries of {name} in {shown}",
-                "the file could not be rewritten safely",
-                "Replace a linked or special file with a regular one; "
-                "the next install retries the removal.",
+                "the file could not be read or rewritten safely, so its scripts stay too",
+                "Make it a readable, valid regular file (not a link or special file); "
+                "the next install retires the entries and their scripts.",
             ),
             package=name,
         )

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -730,3 +731,55 @@ def test_an_emptied_hook_file_keeps_the_edited_entrys_record(
     assert again.returncode == 0, _text(again)
     assert "p.sh" not in cell.config.read_text(encoding="utf-8")
     assert "p.sh" not in _sidecar_text(cell)
+
+
+_R171B_TARGETS = ("antigravity", "claude", "cursor", "gemini")
+_R171B_CELLS = [
+    (target, scope, broken)
+    for target in _R171B_TARGETS
+    for scope in ("project", "user")
+    if scope == "project" or target in _USER_TARGETS
+    for broken in ("eacces", "malformed")
+]
+
+
+@pytest.mark.parametrize(("target", "scope", "broken"), _R171B_CELLS)
+def test_drop_with_an_unreadable_config_keeps_entries_and_scripts(
+    tmp_path: Path, apm_binary_path: Path, target: str, scope: str, broken: str
+) -> None:
+    """R171b (#5663 class): p drops its hooks while the config cannot be read (EACCES or
+    malformed). The entries stay, so their scripts stay deployed and claimed, the config is
+    named once with a next step and the exit is 0; once repaired, both retire together."""
+    if broken == "eacces" and sys.platform == "win32":
+        pytest.skip("POSIX permission bits")
+    cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
+    scripts = _claimed_scripts(cell)
+    original = cell.config.read_bytes()
+    if broken == "eacces":
+        cell.config.chmod(0)
+    else:
+        cell.config.write_text("{not json", encoding="utf-8")
+    broken_bytes = None if broken == "eacces" else cell.config.read_bytes()
+
+    _drop_hooks(cell.package)
+    try:
+        result = cell.apm("install")
+    finally:
+        cell.config.chmod(0o644)
+
+    text = _text(result)
+    assert result.returncode == 0, text
+    subject = f"Kept hook entries of p in {cell.shown}: the file could not be read or rewritten"
+    _assert_named_once(result, subject, "the next install retires the entries and their scripts.")
+    if broken_bytes is not None:
+        assert cell.config.read_bytes() == broken_bytes
+    assert _claimed_scripts(cell) == scripts
+    assert all((cell.base / path).is_file() for path in scripts), scripts
+
+    cell.config.write_bytes(original)  # the user repairs the config
+    repaired = cell.apm("install")
+
+    assert repaired.returncode == 0, _text(repaired)
+    assert "p.sh" not in cell.config.read_text(encoding="utf-8")
+    assert _claimed_scripts(cell) == []
+    assert not any((cell.base / path).exists() for path in scripts), scripts
