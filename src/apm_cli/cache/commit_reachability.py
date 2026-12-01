@@ -1271,6 +1271,7 @@ def _reached_by_refs(
     """
     from ..utils.file_ops import robust_rmtree
     from ..utils.git_config_memo import invalidate as invalidate_git_config
+    from ..utils.git_credential_origin import run_moved_once
     from ..utils.git_env import get_git_executable, git_network_env, run_git_text
     from .cached_repo import cached_repo_env, cached_repo_is_trusted, inert_git_args
     from .git_cache import _safe_git_args, _sanitize_url
@@ -1306,21 +1307,34 @@ def _reached_by_refs(
                     stdin=subprocess.DEVNULL,
                     check=True,
                 )
-            run_git_text(
-                [*git, "config", "remote.origin.url", url],
-                capture_output=True,
-                env=child_env,
-                stdin=subprocess.DEVNULL,
-                check=True,
-            )
-            invalidate_git_config(repo)
-            run_git_text(
-                [*git, "fetch", "-q", "--filter=tree:0", "--prune", "origin", *_REACH_REFSPECS],
-                capture_output=True,
-                timeout=600,
-                env=child_env,
-                stdin=subprocess.DEVNULL,
-                check=True,
+
+            def _fetch(remote_url: str) -> dict[str, str]:
+                fetch_env = (
+                    child_env
+                    if remote_url == url
+                    else cached_repo_env(git_network_env(remote_url, env, git_dir=repo), repo)
+                )
+                run_git_text(
+                    [*git, "config", "remote.origin.url", remote_url],
+                    capture_output=True,
+                    env=fetch_env,
+                    stdin=subprocess.DEVNULL,
+                    check=True,
+                )
+                invalidate_git_config(repo)
+                run_git_text(
+                    [*git, "fetch", "-q", "--filter=tree:0", "--prune", "origin", *_REACH_REFSPECS],
+                    capture_output=True,
+                    timeout=600,
+                    env=fetch_env,
+                    stdin=subprocess.DEVNULL,
+                    check=True,
+                )
+                return fetch_env
+
+            # A credentialed move on the same host is fetched once at its new URL.
+            child_env = run_moved_once(
+                _fetch, url, lambda moved: git_network_env(moved, env, git_dir=repo)
             )
             _drop_promisor(git, child_env)
             invalidate_git_config(repo)

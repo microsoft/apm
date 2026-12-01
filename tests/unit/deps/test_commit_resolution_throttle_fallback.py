@@ -9,6 +9,7 @@ never resolves or sends the user's credential. No real network calls.
 from __future__ import annotations
 
 import os
+import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -22,6 +23,7 @@ from apm_cli.core.token_manager import GitHubTokenManager
 from apm_cli.deps.github_downloader import GitHubPackageDownloader
 from apm_cli.deps.github_rate_limit import CommitResolutionThrottledError, GitHubThrottleError
 from apm_cli.models.apm_package import DependencyReference
+from apm_cli.utils.git_credential_origin import GitCredentialOriginError
 
 pytestmark = [
     pytest.mark.component,
@@ -1570,3 +1572,79 @@ def test_gitlab_refusal_with_a_failed_listing_fails_at_lock_write(status: int) -
     with pytest.raises(RuntimeError, match=rf"acme/loose-prompts.*HTTP {status}") as error:
         refuse_throttle_unresolved_rows(ctx)
     assert "APM_GITHUB_AUTH_FIRST" not in str(error.value)
+
+
+def _moving_git(location: str):
+    """Process-boundary fake: git's traced probe sees one move to *location*; other
+    processes run for real."""
+    real_run = subprocess.run
+
+    def run(command, *args, **kwargs):
+        argv = [str(part) for part in command]
+        trace = (kwargs.get("env") or {}).get("GIT_TRACE_CURL")
+        if "--version" in argv:
+            return subprocess.CompletedProcess(argv, 0, "git version 2.45.0\n", "")
+        if "fetch" in argv:
+            stderr = "fatal: unable to access: The requested URL returned error: 302"
+            return subprocess.CompletedProcess(argv, 128, "", stderr)
+        if "ls-remote" in argv and trace:
+            Path(trace).write_text(
+                "== Info: SSL connection using TLSv1.3\n"
+                "=> Send header: GET /acme/widgets/info/refs?service=git-upload-pack HTTP/1.1\n"
+                "=> Send header: Host: github.com\n"
+                f"<= Recv header: Location: {location}/info/refs\n",
+                encoding="utf-8",
+            )
+            return subprocess.CompletedProcess(argv, 128, "", "fatal: error: 302")
+        return real_run(command, *args, **kwargs)
+
+    return run
+
+
+def test_cross_host_listing_refusal_reaches_the_user_in_full() -> None:
+    """A throttle-fallback listing moved to another host: the error carries the whole
+    refusal line (both hosts and the remedy), never a truncated git error."""
+    other = "mirror-" + "x" * 40 + ".example"
+    noise = "fatal: " + "n" * 400 + " The requested URL returned error: 302"
+    resolver, _manager = _resolver()
+    with (
+        patch.dict(os.environ, {"APM_GITHUB_AUTH_FIRST": "1"}, clear=True),
+        _patch_get(return_value=_response(429)),
+        patch(
+            "apm_cli.utils.git_env._git_remote_refs_once",
+            return_value=_ls_remote(returncode=128, stderr=noise),
+        ),
+        patch("subprocess.run", side_effect=_moving_git(f"https://{other}/acme/widgets.git")),
+        pytest.raises(CommitResolutionThrottledError) as error,
+    ):
+        GitHubPackageDownloader(auth_resolver=resolver)._resolve_commit_sha_for_ref(_dep(), "main")
+
+    line = (
+        f"[x] github.com/acme/widgets: github.com redirected to {other}; "
+        "not following with credentials. Pin the final URL."
+    )
+    assert line in str(error.value)
+    assert isinstance(error.value.__cause__, GitCredentialOriginError)
+    assert _SECRET not in str(error.value)
+
+
+def test_marketplace_commit_probe_reports_a_cross_host_move_in_full() -> None:
+    """A marketplace commit probe moved to another host raises the refusal line (both
+    hosts and the remedy) instead of reporting the commit as unreachable."""
+    from apm_cli.marketplace.errors import GitLsRemoteError
+    from apm_cli.marketplace.ref_resolver import RefResolver
+
+    other = "mirror.example"
+    resolver = RefResolver(host="github.com", token=_SECRET)
+    with (
+        patch("subprocess.run", side_effect=_moving_git(f"https://{other}/acme/widgets.git")),
+        pytest.raises(GitLsRemoteError) as error,
+    ):
+        resolver.commit_exists("acme/widgets", "a" * 40)
+
+    line = (
+        f"[x] github.com/acme/widgets: github.com redirected to {other}; "
+        "not following with credentials. Pin the final URL."
+    )
+    assert line in str(error.value)
+    assert _SECRET not in str(error.value)

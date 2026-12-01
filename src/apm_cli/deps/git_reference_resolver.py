@@ -344,9 +344,12 @@ def _listed_commit(dep_ref: DependencyReference, ref: str, listed: list[RemoteRe
 
 def _diagnostic_reason(exc: BaseException) -> str:
     """One sanitized line for an error message: no token, no URL userinfo."""
+    from ..utils.git_credential_origin import GitCredentialOriginError
     from ..utils.git_env import redact_git_diagnostic
 
     text = " ".join(redact_git_diagnostic(str(exc) or type(exc).__name__).split())
+    if isinstance(exc, GitCredentialOriginError):
+        return text  # both hosts and the remedy, never cut
     return text if len(text) <= 300 else f"{text[:297]}..."
 
 
@@ -705,6 +708,12 @@ class GitReferenceResolver:
             if include_head:
                 return RefListing(host._sort_remote_refs(refs), default_branch_commit(outcome[1]))
             return host._sort_remote_refs(refs)
+        from ..utils.git_credential_origin import GitCredentialOriginError, refusal_in
+
+        refusal = refusal_in(" ".join(str(outcome[1]).split()))
+        if refusal:
+            # A move to another host: the typed refusal leads, named in full.
+            raise GitCredentialOriginError(refusal) from outcome[1]
         if reuse_attempt is not None:
             # No auth diagnostics: building them may resolve a credential.
             raise RuntimeError(host._sanitize_git_error(str(outcome[1])))
@@ -1029,7 +1038,14 @@ class GitReferenceResolver:
             listed = self._memoized_listing(dep_ref, None)
             return _listed_commit(dep_ref, ref, listed)
         except Exception as exc:
-            self._record_unresolved(dep_ref, f"{remedy} (git ls-remote: {_diagnostic_reason(exc)})")
+            from ..utils.git_credential_origin import GitCredentialOriginError
+
+            reason = _diagnostic_reason(exc)
+            # A cross-host refusal leads: both hosts and the remedy, as is.
+            if isinstance(exc, GitCredentialOriginError):
+                self._record_unresolved(dep_ref, reason)
+            else:
+                self._record_unresolved(dep_ref, f"{remedy} (git ls-remote: {reason})")
             return None
 
     def memoized_remote_refs(self, dep_ref: DependencyReference) -> list[RemoteRef]:

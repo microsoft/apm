@@ -217,16 +217,7 @@ class GitSparseFileTransport:
                 f"host={self._dep_ref.host} repo={self._dep_ref.repo_url} "
                 f"ref={self._ref} paths={len(self._sparse_paths)}"
             )
-            self._run(
-                [
-                    get_git_executable(),
-                    "fetch",
-                    "--filter=blob:none",
-                    "--depth=1",
-                    "origin",
-                    self._ref,
-                ]
-            )
+            self._fetch_origin()
             self._run([get_git_executable(), *git_no_hooks_args(), "checkout", "FETCH_HEAD"])
             self._initialized = True
             return
@@ -234,6 +225,34 @@ class GitSparseFileTransport:
         if file_path not in self._sparse_paths:
             self._set_sparse_paths(file_path)
             self._run([get_git_executable(), *git_no_hooks_args(), "checkout", "FETCH_HEAD"])
+
+    def _fetch_origin(self) -> None:
+        """Fetch the ref; a credentialed move on the same host is fetched once at its new URL."""
+        from ..utils.git_credential_origin import (
+            GitCredentialOriginError,
+            moved_on_credential_origin,
+        )
+        from ..utils.git_env import git_network_env
+
+        fetch = [get_git_executable(), "fetch", "--filter=blob:none", "--depth=1", "origin"]
+        try:
+            self._run([*fetch, self._ref])
+            return
+        except GitFileTransportError as exc:
+            if not self._auth_url.lower().startswith(("http://", "https://")):
+                raise
+            try:
+                moved = moved_on_credential_origin(
+                    self._auth_url, str(exc), lambda _url: self._git_env
+                )
+            except GitCredentialOriginError as refused:
+                raise GitFileTransportError(str(refused)) from exc
+            if moved is None:
+                raise
+        self._run([get_git_executable(), "remote", "set-url", "origin", moved])
+        self._auth_url = moved
+        self._git_env = git_network_env(moved, self._git_env, worktree=self._work_dir)
+        self._run([*fetch, self._ref])
 
     def _materialize_links(self, file_path: str) -> None:
         """Replace a tracked link at *file_path* with its Git-object content (#3457)."""

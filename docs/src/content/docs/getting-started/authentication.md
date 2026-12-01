@@ -56,7 +56,10 @@ APM does not recognise turns strict mode on and prints a warning.
 
 A token for one kind of host is never sent to another: a `GITHUB_TOKEN` set
 in CI never reaches GitLab. APM sends credentials as an HTTPS header, never
-in a URL, and does not store them. Every variable:
+in a URL, and does not store them. A git request that carries a credential
+follows a moved repository only on the same host (one retry at the new URL);
+a move to another host fails, naming both hosts, whatever `followRedirects`
+your own Git config sets. Every variable:
 [Environment variables](../../reference/environment-variables/).
 
 ## GitHub and GitHub Enterprise
