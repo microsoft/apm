@@ -850,6 +850,7 @@ transport-platform-archive-extraction-limits
 transport-platform-artifactory-full-commit-sha
 transport-platform-artifactory-netrc-isolation
 transport-platform-auth-outcome-owner
+transport-platform-auth-phrase-owner
 transport-platform-authenticated-egress
 transport-platform-cache-cleanup-outcome
 transport-platform-cached-repo-git

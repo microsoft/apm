@@ -602,6 +602,42 @@ def _check_hidden_forbidden_routing(provider: FactsProvider) -> Iterable[Violati
     return list(_function_contract_violations(provider, rule_id, _HIDDEN_FORBIDDEN_CONTRACTS))
 
 
+_AUTH_PHRASE_OWNER = "src/apm_cli/core/auth_outcome.py"
+_THROTTLE_WORDING = ("rate limit", "throttl", "too many requests", "abuse detection")
+
+
+def _check_auth_phrase_owner(provider: FactsProvider) -> Iterable[Violation]:
+    """Throttle wording is classified in one table, ``core/auth_outcome`` (R27/R146, #5643).
+
+    A second table elsewhere drifts from the classifier: a string tuple, list
+    or set that names a throttle outside the owner is a finding.
+    """
+    rule_id = "transport-platform-auth-phrase-owner"
+    findings: list[Violation] = []
+    for path in _python_paths(provider, _SRC):
+        if path == _AUTH_PHRASE_OWNER:
+            continue
+        index = provider.tree_index(path)
+        if index is None or index.root is None:
+            continue
+        for node in index.walk(index.root):
+            if not isinstance(node, (ast.Tuple, ast.List, ast.Set)) or len(node.elts) < 2:
+                continue
+            texts = [e.value for e in node.elts if isinstance(e, ast.Constant)]
+            if len(texts) != len(node.elts) or not all(isinstance(t, str) for t in texts):
+                continue
+            if any(word in text.lower() for text in texts for word in _THROTTLE_WORDING):
+                findings.append(
+                    violation(
+                        rule_id,
+                        path,
+                        f"line {node.lineno}: a throttle phrase table belongs in "
+                        f"{_AUTH_PHRASE_OWNER}; import it from there",
+                    )
+                )
+    return findings
+
+
 def _check_mcp_native_comparison(provider: FactsProvider) -> Iterable[Violation]:
     """Same-name MCP connections are compared through one adapter-driven owner (#3681)."""
     rule_id = "install-deployment-mcp-native-comparison"
@@ -967,6 +1003,13 @@ RULES: tuple[Rule, ...] = (
         guard_ids=("transport-platform-hidden-forbidden-routing",),
         description="A git-hidden GitHub 403 is typed by one anonymous probe before any credential.",
         check=_check_hidden_forbidden_routing,
+    ),
+    Rule(
+        id="transport-platform-auth-phrase-owner",
+        group=GROUP,
+        guard_ids=("transport-platform-auth-phrase-owner",),
+        description="Throttle wording is classified only in core/auth_outcome.py.",
+        check=_check_auth_phrase_owner,
     ),
     Rule(
         id="install-deployment-mcp-native-comparison",

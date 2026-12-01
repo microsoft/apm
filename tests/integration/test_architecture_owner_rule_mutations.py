@@ -4201,6 +4201,19 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="ADO policy fetch regrows a local 401/403 auth classification.",
     ),
     MutationCase(
+        guard_id="transport-platform-auth-phrase-owner",
+        rule_id="transport-platform-auth-phrase-owner",
+        path="src/apm_cli/deps/github_rate_limit.py",
+        old="        if any(signal in normalized for signal in GITHUB_THROTTLE_BODY_SIGNALS):",
+        new=(
+            "        if any(\n"
+            "            signal in normalized\n"
+            '            for signal in ("api rate limit exceeded", "secondary rate limit")\n'
+            "        ):"
+        ),
+        intent="The deps throttle classifier regrows its own phrase table beside auth_outcome.",
+    ),
+    MutationCase(
         guard_id="transport-platform-authenticated-egress",
         rule_id="transport-platform-authenticated-egress",
         path="src/apm_cli/marketplace/builder.py",

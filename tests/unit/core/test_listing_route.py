@@ -294,3 +294,24 @@ def test_a_throttled_ghes_listing_resolves_no_credential() -> None:
         resolver.try_with_fallback("ghes.example.test", listing, path=_PATH, unauth_first=True)
 
     assert _resolutions(manager) == 0
+
+
+def test_a_challenge_git_received_from_a_mirror_on_another_origin_resolves_nothing() -> None:
+    """git's own 401 from a url.insteadOf mirror on another origin: no probe, no
+    credential lookup, the mirror named with the remedy."""
+    from apm_cli.core.listing_route import MirrorChallengeError
+
+    listing = _Listing(_git_failure(401))
+    resolver, manager = _resolver()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch(_REWRITE, side_effect=_mirrored),
+        patch(_PROBE) as probe_listing,
+        pytest.raises(MirrorChallengeError) as error,
+    ):
+        resolver.try_with_fallback("github.com", listing, path=_PATH, unauth_first=True)
+
+    assert probe_listing.call_count == 0
+    assert _resolutions(manager) == 0
+    assert listing.tokens == [None]
+    assert str(error.value).count("Configure a git credential helper for mirror.example.test") == 1
