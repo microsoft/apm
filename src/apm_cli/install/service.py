@@ -932,7 +932,7 @@ class InstallService:
         from apm_cli.claude_plugins.registrar import native_deployed_drift
         from apm_cli.deps.lockfile import LockFile
         from apm_cli.install.errors import FrozenInstallError
-        from apm_cli.install.local_edits import edited_file_remediations, edited_hook_refusal
+        from apm_cli.install.local_edits import edited_hook_refusal, frozen_file_advice
         from apm_cli.policy.ci_checks import resolve_audit_scope, verify_deployed_file_hashes
         from apm_cli.policy.ci_checks import resolve_claim_targets as claims  # #5312
 
@@ -960,10 +960,8 @@ class InstallService:
                 f"{remediation.LOCAL_EDITS_EXPORT.clause()}, or move them aside."
             )
         else:
-            # Never destructive (RA-044): see install/local_edits.py.
-            from apm_cli.core.remediation import either_sentence
-
-            advice = either_sentence(*edited_file_remediations(user_scope=user_scope))
+            # Never destructive (RA-044); export-patch only for upstream edits (R191b).
+            advice = frozen_file_advice(drifted, committed, user_scope)
             tip = f"Tip: nothing was deployed. {advice}"
         raise FrozenInstallError(
             "--frozen: deployed files do not match the hashes recorded in apm.lock.yaml.",

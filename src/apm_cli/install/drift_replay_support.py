@@ -149,12 +149,26 @@ def _owned_rows(raw: bytes) -> dict[str, list[str]]:
     }
 
 
-def owned_hook_entry_drift(deploy_root: Path, targets) -> list[str]:
+def _unmatched_markers(recorded: dict, live: dict) -> list[str]:
+    """The ``_apm_source`` markers of recorded entries the live config no longer holds."""
+    from collections import Counter
+
+    markers: set[str] = set()
+    for event, rows in recorded.items():
+        for row in (Counter(rows) - Counter(live.get(event, []))).elements():
+            marker = json.loads(row).get("_apm_source")
+            if isinstance(marker, str):
+                markers.add(marker)
+    return sorted(markers)
+
+
+def owned_hook_entry_drift(deploy_root: Path, targets) -> list[tuple[str, list[str]]]:
     """Merged hook configs where an entry this scope recorded is edited or gone (#5688).
 
     The ownership sidecar records each APM-written entry; an entry the user
     edited no longer matches its row. The other sharing scope's entries are
     filtered from both sides (#5658), so each scope judges only its own.
+    Returns each such config with the markers of its unmatched recorded entries.
     """
     from apm_cli.install.manifest_reconcile import merge_hook_config_projection_specs
     from apm_cli.integration.hook_ownership import (
@@ -163,7 +177,7 @@ def owned_hook_entry_drift(deploy_root: Path, targets) -> list[str]:
     )
     from apm_cli.utils.normalization import _normalize
 
-    edited: list[str] = []
+    edited: list[tuple[str, list[str]]] = []
     for rel, (sidecar_rel, key) in sorted(merge_hook_config_projection_specs(targets).items()):
         sidecar, config = deploy_root / sidecar_rel, deploy_root / rel
         if not sidecar.is_file():
@@ -173,8 +187,9 @@ def owned_hook_entry_drift(deploy_root: Path, targets) -> list[str]:
             live = _normalize(config.read_bytes()) if config.is_file() else None
             present = project_apm_owned_hook_entries(live, rows, key) if live else b"{}"
             pair = own_scope((canonicalize_hook_sidecar(rows), present), targets, rel, deploy_root)
-            if _owned_rows(pair[0]) != _owned_rows(pair[1]):
-                edited.append(rel)
+            recorded, live_rows = _owned_rows(pair[0]), _owned_rows(pair[1])
+            if recorded != live_rows:
+                edited.append((rel, _unmatched_markers(recorded, live_rows)))
         except (OSError, ValueError):
-            edited.append(rel)
+            edited.append((rel, []))
     return edited

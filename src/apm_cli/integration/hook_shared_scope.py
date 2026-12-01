@@ -857,3 +857,14 @@ def refuse_special_merged_hook_configs(
     if special:
         logger.progress("Nothing was changed.")
     return bool(special)
+
+
+def shares_home_config(deploy_root: Path, *, user_scope: bool) -> bool:
+    """Whether a HOME-rooted project and user scope both deploy into *deploy_root*."""
+    try:
+        if os.path.realpath(deploy_root) != os.path.realpath(Path.home()):
+            return False
+        _path, lockfile = _read_other_lockfile(_other_scope_root(user_scope=user_scope))
+    except Exception:
+        return True  # the other scope's lockfile is unreadable: treat the file as shared
+    return lockfile is not None

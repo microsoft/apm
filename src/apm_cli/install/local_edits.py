@@ -300,15 +300,62 @@ def edited_hook_refusal(deploy_root: Path, targets, user_scope: bool):
     edited = owned_hook_entry_drift(deploy_root, list(targets))
     if not edited:
         return None
-    from apm_cli.core.remediation import either_sentence
     from apm_cli.install.errors import FrozenInstallError
 
-    # The one scope-aware owner of edited-file remedies, as audit renders them (R191).
-    advice = either_sentence(*edited_file_remediations(user_scope=user_scope))
+    # The one scope-aware owner of the entry-level remedy, as audit renders it (R191).
+    advice = " ".join(
+        merged_entry_remediation(rel, ", ".join(markers) or "edited", deploy_root, user_scope)
+        for rel, markers in edited
+    )
     return FrozenInstallError(
         "--frozen: an APM-managed hook entry was edited or removed.",
         reasons=[
-            f"  - {rel}: a managed hook entry differs from its recorded copy" for rel in edited
+            f"  - {rel}: a managed hook entry differs from its recorded copy" for rel, _ in edited
         ],
         tip=f"Tip: nothing was deployed. {advice}",
     )
+
+
+def is_merged_hook_config(path: str) -> bool:
+    """Whether *path* (deploy-root relative) is a hook config several owners merge into."""
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    norm = path.replace("\\", "/")
+    for name, config in _MERGE_HOOK_TARGETS.items():
+        root = str(getattr(KNOWN_TARGETS.get(name), "root_dir", "") or "").rstrip("/")
+        if root and norm == f"{root}/{config.config_filename}":
+            return True
+    return False
+
+
+def merged_entry_remediation(path: str, marker: str, deploy_root: Path, user_scope: bool) -> str:
+    """The remedy for an edited APM-managed entry in a merged hook config (#5688, R191).
+
+    The file holds the user's own keys and, shared at HOME, the other scope's
+    entries, so it is never moved aside: the entry is restored or removed, and
+    a reinstall restores a removed one. Frozen install and audit both use it.
+    """
+    from apm_cli.integration.cleanup_verdict import shared_entry_next_step
+    from apm_cli.integration.hook_shared_scope import shares_home_config
+
+    if shares_home_config(deploy_root, user_scope=user_scope):
+        first = shared_entry_next_step(marker, path)  # the R143a owner text
+    else:
+        first = f"Remove or restore the entry {marker} in {path} yourself; keep the file."
+    command = "apm install -g" if user_scope else "apm install"
+    return f"{first} Then run '{command}' to restore a removed entry."
+
+
+def frozen_file_advice(drifted, lockfile, user_scope: bool) -> str:
+    """The frozen pre-deploy remedy for edited files (RA-044, R191b).
+
+    ``apm export-patch`` is offered only when an edited file belongs to an
+    upstream package, as audit's drift render decides: for local-path and
+    project-local content it would exit 0 and write nothing.
+    """
+    from apm_cli.core.remediation import either_sentence
+
+    exportable = any(is_upstream_package(drift.owner, lockfile) for drift in drifted)
+    choices = edited_file_remediations(user_scope=user_scope, exportable=exportable)
+    return either_sentence(*choices)

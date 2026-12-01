@@ -1709,24 +1709,23 @@ def test_frozen_install_refuses_an_edited_managed_hook_entry(
     assert audit.returncode == 1, audit.stdout + audit.stderr
     assert _remedies(result) == _remedies(audit), output + audit.stdout + audit.stderr
 
-    if user:
-        # R191: export-patch reads the project lock, so no user-scope command offers it.
-        assert "export-patch" not in output + audit.stdout + audit.stderr
-    else:
-        # R191 Step 9: the offered export-patch runs read-only and writes the patch.
-        out = tmp_path / "patches"
-        exported = shared.apm("export-patch", "-o", str(out), expect=None)
-        assert exported.returncode == 0, exported.stdout + exported.stderr
-        assert sorted(out.glob("*.patch")), exported.stdout + exported.stderr
-        assert _audit_state(shared) == before, "export-patch changed state"
+    # R191: one entry-level remedy (the file holds other entries): never a file move,
+    # never export-patch, the same in audit.
+    for text in (output, audit.stdout + audit.stderr):
+        assert text.count("Remove or restore the entry") == 1, text
+        assert "aside" not in text and "export-patch" not in text, text
 
-    # Step 9: the printed remedy converges; frozen and audit then agree on success.
-    remedy = ("install", "-g") if user else ("install",)
-    shared.apm(*remedy)
+    # Step 9: do what it says (remove the edited entry, reinstall); both then agree.
+    config = json.loads(shared.config.read_text(encoding="utf-8"))
+    rows = config["hooks"]["PreToolUse"]
+    rows[:] = [entry for entry in rows if "--edited" not in json.dumps(entry)]
+    shared.config.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    shared.apm(*(("install", "-g") if user else ("install",)))
     frozen = shared.apm(*args, expect=None)
     assert frozen.returncode == 0, frozen.stdout + frozen.stderr
     healed = _audit(shared, user=user)
     assert healed.returncode == 0, healed.stdout + healed.stderr
+    assert shared.entries("pkgb" if user else "pkga"), "the reinstall did not restore the entry"
 
 
 @pytest.mark.parametrize("edited", [False, True], ids=["unedited", "user-edited"])
