@@ -23,9 +23,8 @@ import pytest
 
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
-from apm_cli.utils.yaml_io import dump_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, lock_bytes, write
-from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -41,15 +40,6 @@ pytestmark = [
     ),
 ]
 
-_ANTIGRAVITY_SCRIPTS = KnownFailure(
-    "#5570",
-    "antigravity hook scripts are not swept by stale cleanup",
-    r"stale hook scripts",
-)
-_TARGETS = [
-    pytest.param(name, marks=_ANTIGRAVITY_SCRIPTS.mark()) if name == "antigravity" else name
-    for name in sorted(_MERGE_HOOK_TARGETS)
-]
 _USER_ENTRY = {"matcher": "Mine", "hooks": [{"type": "command", "command": "true"}]}
 _CLAUDE_FILES = (".claude/settings.json", ".claude/apm-hooks.json")
 
@@ -209,7 +199,7 @@ def test_install_retires_an_event_a_package_drops(tmp_path: Path, apm_binary_pat
     _assert_converged(world)
 
 
-@pytest.mark.parametrize("target", _TARGETS)
+@pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))
 def test_install_retires_hooks_in_every_merged_target(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
@@ -234,27 +224,6 @@ def test_install_retires_hooks_in_every_merged_target(
         assert "p.sh" not in text and '_local/p"' not in text, (path, text)
     scripts = sorted(path.relative_to(world.project).as_posix() for path in root.rglob("p.sh"))
     assert scripts == [], f"stale hook scripts: {scripts}"
-
-
-def test_install_names_an_edited_entry_it_keeps(tmp_path: Path, apm_binary_path: Path) -> None:
-    """An entry the user edited is no longer APM's: it stays, and install names it."""
-    world = ReplayWorld.create(tmp_path, apm_binary_path)
-    p = world.project / "vendor" / "p"
-    _hook_package(p, "p")
-    (world.project / ".claude").mkdir()
-    _manifest(world, ["./vendor/p"], ["./vendor/p"])
-    world.apm("install")
-    settings = world.project / ".claude" / "settings.json"
-    data = json.loads(settings.read_text(encoding="utf-8"))
-    data["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 30
-    settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-
-    _drop_hooks(p)
-    result = world.apm("install")
-
-    assert _matchers(world) == {"PreToolUse": ["p-PreToolUse"]}
-    text = " ".join((result.stdout + result.stderr).split())
-    assert "Kept an edited hook entry of p in .claude/settings.json" in text, text
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
@@ -480,21 +449,7 @@ def _tree(root: Path) -> dict[str, bytes]:
     }
 
 
-# Antigravity's uninstall leaves dependency entries behind (#5661, fixed by #5665).
-_ANTIGRAVITY_UNINSTALL = KnownFailure(
-    "#5661",
-    "antigravity uninstall leaves the removed dependency's hook entries (fixed by #5665)",
-    r"the dependency's entry stayed|Not deployed to antigravity",
-)
-
-
-@pytest.mark.parametrize(
-    "target",
-    [
-        pytest.param(name, marks=_ANTIGRAVITY_UNINSTALL.mark()) if name == "antigravity" else name
-        for name in sorted(_MERGE_HOOK_TARGETS)
-    ],
-)
+@pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))
 def test_uninstall_keeps_the_projects_root_local_hooks(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
@@ -643,9 +598,8 @@ def test_an_unreadable_root_hook_file_falls_back_to_the_wipe_and_says_so(
     assert result.returncode == 0, output
     assert output.count("[!] Could not read the project hook source") == 1, output
     assert "own.json" in output and "Fix it, then run 'apm install'" in output, output
-    # The wipe can empty the APM-created config, which is then deleted.
-    assert not config.exists() or "p.sh" not in config.read_text(encoding="utf-8")
-    assert not config.exists() or _missing_scripts(world.project, config) == []
+    # The wipe empties the APM-created config (no root or dependency entry is left): deleted.
+    assert not config.exists(), config.read_text(encoding="utf-8")
 
     hook_file.write_text(good, encoding="utf-8")
     restored = world.apm("install", expect=None)  # the printed hint
@@ -811,8 +765,11 @@ def test_every_unreadable_root_hook_source_is_named_once_and_never_silent(
     assert result.returncode == 0, output
     document = json.loads(config.read_text(encoding="utf-8")) if config.exists() else {}
     assert _entries(document, "own.sh") == [], "an unreadable root's entry was kept silently"
-    assert bool(_entries(document, "p.sh")) == (op == "install"), document
-    assert not config.exists() or _missing_scripts(world.project, config) == []
+    if op == "install":  # the dependency's entry stays, and runs a script that exists
+        assert _entries(document, "p.sh"), document
+        assert config.is_file() and _missing_scripts(world.project, config) == []
+    else:  # both entries go, so the APM-created config is emptied and deleted
+        assert not config.exists(), document
     flat = "".join(output.split())
     shown = {str(named), os.path.join(os.path.realpath(named.parent), named.name)}
     lines = [
@@ -878,5 +835,113 @@ def test_a_dependency_named_like_the_project_deploys_beside_its_root_hooks(
 
     again = world.apm("install", expect=None)
 
-    assert again.returncode == 0, again.stdout + again.stderr
+    again_output = " ".join((again.stdout + again.stderr).split())
+    assert again.returncode == 0, again_output
     assert (config.read_bytes(), sidecar.read_bytes()) == before, "the second install changed it"
+    assert again_output.count("Kept ") == 0 and again_output.count("Moved ") == 0, again_output
+
+
+def _lock_paths(world: ReplayWorld) -> dict[str, str]:
+    """Every deployment row's path mapped to its recorded target."""
+    lock = load_yaml(world.project / "apm.lock.yaml") or {}
+    return {row["value"]: row.get("target") for row in lock.get("deployments") or []}
+
+
+@pytest.mark.parametrize("recorded", ["antigravity", "legacy"])
+def test_antigravity_hook_scripts_are_owned_and_swept(
+    tmp_path: Path, apm_binary_path: Path, recorded: str
+) -> None:
+    """#5570: the script is recorded under antigravity and goes when its package drops hooks."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    (world.project / ".agents").mkdir()
+    for name in ("p", "k"):
+        _hook_package(world.project / "vendor" / name, name, matcher="Bash")
+    deps = ["./vendor/p", "./vendor/k"]
+    _manifest(world, deps, deps, ("antigravity",))
+    world.apm("install")
+    user_file = write(world.project / ".agents" / "hooks" / "mine.sh", "#!/bin/sh\nexit 0\n")
+    script = ".agents/hooks/p/scripts/p.sh"
+    assert _lock_paths(world).get(script) == "antigravity"
+    if recorded == "legacy":  # a lock an earlier APM wrote
+        lock_path = world.project / "apm.lock.yaml"
+        lock_path.write_text(
+            lock_path.read_text(encoding="utf-8").replace(
+                f"target: antigravity\n  value: {script}\n", f"target: legacy\n  value: {script}\n"
+            ),
+            encoding="utf-8",
+        )
+        assert _lock_paths(world).get(script) == "legacy"
+
+    _drop_hooks(world.project / "vendor" / "p")
+    world.apm("install")
+
+    assert not (world.project / script).exists()
+    assert script not in _lock_paths(world)
+    assert (world.project / ".agents/hooks/k/scripts/k.sh").is_file()
+    assert _lock_paths(world).get(".agents/hooks/k/scripts/k.sh") == "antigravity"
+    assert user_file.is_file()
+    _assert_converged(world)
+    world.apm("audit", "--ci")
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        "edited",
+        "edited-legacy",
+        pytest.param(
+            "linked",
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="needs a symlink"),
+        ),
+    ],
+)
+def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
+    tmp_path: Path, apm_binary_path: Path, state: str
+) -> None:
+    """#5570 / S113: the sweep keeps an edited script, or a link and its target (#5541)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    (world.project / ".agents").mkdir()
+    _hook_package(world.project / "vendor" / "p", "p", matcher="Bash")
+    _manifest(world, ["./vendor/p"], ["./vendor/p"], ("antigravity",))
+    world.apm("install")
+    script = world.project / ".agents/hooks/p/scripts/p.sh"
+    rel = script.relative_to(world.project).as_posix()
+    outside = tmp_path / "mine.sh"
+    if state == "linked":
+        outside.write_text("#!/bin/sh\necho mine\n", encoding="utf-8")
+        script.unlink()
+        script.symlink_to(outside)
+    else:
+        script.write_text("#!/bin/sh\necho edited by me\n", encoding="utf-8")
+    if state == "edited-legacy":
+        lock_path = world.project / "apm.lock.yaml"
+        lock_path.write_text(
+            lock_path.read_text(encoding="utf-8").replace(
+                f"target: antigravity\n  value: {rel}\n", f"target: legacy\n  value: {rel}\n"
+            ),
+            encoding="utf-8",
+        )
+        assert _lock_paths(world).get(rel) == "legacy"
+
+    _drop_hooks(world.project / "vendor" / "p")
+    # R132r: retiring a script the package no longer ships is housekeeping: a kept
+    # one is named once with a remedy and the install exits 0.
+    result = world.apm("install")
+
+    lines = [line.strip() for line in (result.stdout + result.stderr).splitlines() if line.strip()]
+    assert len(lines) == len(set(lines)), lines  # I9: no repeated line
+    if state == "linked":
+        assert script.is_symlink() and os.path.samefile(os.readlink(script), outside)
+        assert outside.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
+    else:
+        assert script.read_text(encoding="utf-8") == "#!/bin/sh\necho edited by me\n"
+        # An edit APM cannot prove its own is kept and named.
+        text = " ".join((result.stdout + result.stderr).split())
+        assert rel in text, text
+        # R94b: the stale-cleanup owner names it exactly once (I9). #5604 folds the
+        # logger's second line into this one and rebinds the text pin.
+        owner_line = r"\[!\] (?:\[[^\]]+\] )?(?:Skipped removing|Kept) " + re.escape(rel) + ":"
+        assert len(re.findall(owner_line, text)) == 1, text  # R132r: one [!] line
+        assert "Delete it manually" in text, text  # the line carries a remedy
+    # The kept script's claim is unchanged, for retry or review (I1).
+    assert _lock_paths(world).get(rel) == "antigravity"

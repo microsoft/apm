@@ -48,6 +48,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "cowork-skills-dir-undetected": _COWORK,
     "hook-config-unreadable": "same dropped-target cleanup as hook-sidecar-unreadable, which "
     "is executed",
+    "hook-config-not-regular": "executed as printed by "
+    "test_hook_config_special_file_lifecycle (remove the FIFO or directory, rerun apm install)",
     "hook-event-malformed": "executed as printed by "
     "test_install_malformed_deployed_hook_event_lifecycle (fix the event, rerun apm install)",
     "hook-path-escapes-package": _SOURCE,
