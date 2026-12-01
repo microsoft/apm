@@ -106,6 +106,8 @@ LIFECYCLE_SMOKE_SHARD_JOBS = (
     "lifecycle-smoke-shard-3",
     "lifecycle-smoke-shard-4",
     "lifecycle-smoke-shard-5",
+    "lifecycle-smoke-shard-6",
+    "lifecycle-smoke-shard-7",
 )
 LIFECYCLE_SMOKE_SHARDS = tuple(range(1, len(LIFECYCLE_SMOKE_SHARD_JOBS) + 1))
 # The aggregate also requires the cross-shard GATE cell coverage check (#4031).
@@ -1444,19 +1446,69 @@ def test_largest_serial_unit_counts_tests_and_whole_xdist_groups() -> None:
     assert _largest_serial_unit(["a.py", "b.py", "c.py"], sources, durations) == 70.0
 
 
-@pytest.mark.parametrize(
-    "shards",
-    [
-        [[], ["a"], ["b"], ["c"], ["d"]],
-        [["a"], ["a"], ["b"], ["c"], ["d"]],
-        [["a", "a"], ["b"], ["c"], ["d"], ["e"]],
-        [["a"], ["b"], ["c"], ["d"], ["f"]],
-        [["a"], ["b"], ["c"], ["d", "e"]],
-    ],
-)
-def test_lifecycle_shard_partition_drift_fails(shards: list[list[str]]) -> None:
-    with pytest.raises(AssertionError):
-        _assert_lifecycle_shard_partition(["a", "b", "c", "d", "e"], shards)
+# One node per lifecycle shard plus one extra in the last, so every drift case
+# below has the real shard count and reaches the check it names.
+_PARTITION_NODES = [f"n{shard}" for shard in LIFECYCLE_SMOKE_SHARDS]
+_PARTITION_REQUIRED = [*_PARTITION_NODES, "extra"]
+
+
+def _partition_case(**changes: list[str]) -> list[list[str]]:
+    """The valid partition with the named shards (``s1``..``sN``) replaced."""
+    shards = [[node] for node in _PARTITION_NODES]
+    shards[-1].append("extra")
+    for key, nodes in changes.items():
+        shards[int(key[1:]) - 1] = nodes
+    return shards
+
+
+_LAST = f"s{len(_PARTITION_NODES)}"
+_PARTITION_DRIFT = {
+    "empty-shard": (_partition_case(s1=[]), "must not be empty"),
+    "overlap": (_partition_case(s2=["n1", "n2"]), "must not overlap"),
+    "duplicate-node": (_partition_case(s1=["n1", "n1"]), "duplicate node IDs"),
+    "stray-node": (
+        _partition_case(**{_LAST: [_PARTITION_NODES[-1], "extra", "stray"]}),
+        "union must retain",
+    ),
+    "incomplete-union": (
+        _partition_case(**{_LAST: [_PARTITION_NODES[-1]]}),
+        "union must retain",
+    ),
+    "missing-shard": (
+        [*_partition_case()[:-2], [_PARTITION_NODES[-2], _PARTITION_NODES[-1], "extra"]],
+        "every lifecycle shard must be checked",
+    ),
+}
+
+
+def test_lifecycle_shard_partition_accepts_the_valid_case() -> None:
+    _assert_lifecycle_shard_partition(_PARTITION_REQUIRED, _partition_case())
+
+
+@pytest.mark.parametrize("case", sorted(_PARTITION_DRIFT))
+def test_lifecycle_shard_partition_drift_fails(case: str) -> None:
+    """Each drift trips its own check, never an earlier one (shard count, empty)."""
+    shards, message = _PARTITION_DRIFT[case]
+    with pytest.raises(AssertionError, match=message):
+        _assert_lifecycle_shard_partition(_PARTITION_REQUIRED, shards)
+
+
+@pytest.mark.parametrize("case", ["overlap", "incomplete-union"])
+def test_lifecycle_shard_partition_case_clears_every_other_check(case: str) -> None:
+    """Negative control: only the named check can catch it, so removing it turns the case red.
+
+    The overlap case keeps the shard count, has no empty shard or duplicate and
+    covers the required set exactly; the incomplete union keeps the count and is
+    disjoint.
+    """
+    shards, _message = _PARTITION_DRIFT[case]
+    assert len(shards) == len(LIFECYCLE_SMOKE_SHARD_JOBS)
+    assert all(shards) and all(len(set(nodes)) == len(nodes) for nodes in shards)
+    union = set().union(*map(set, shards))
+    if case == "overlap":
+        assert union == set(_PARTITION_REQUIRED)
+    else:
+        assert sum(map(len, shards)) == len(union)
 
 
 @pytest.mark.parametrize("missing_job", LIFECYCLE_SMOKE_AGGREGATE_NEEDS)
@@ -1531,9 +1583,9 @@ def test_lifecycle_shard_binding_drift_fails(
         ("python -m pytest", "pytest"),
         ('--shard-index "$LIFECYCLE_SHARD"', ""),
         (f"@{SHARD_FILE_LIST}", " ".join(LIFECYCLE_SMOKE_ROOTS)),
-        ("--durations=20", "--durations=20 -p scripts.ci_sharding --shard-count 5"),
+        ("--durations=20", "--durations=20 -p scripts.ci_sharding --shard-count 7"),
         ('--shard-index "$LIFECYCLE_SHARD"', "--shard-index 1"),
-        ("--shard-count 5", "--shard-count 4"),
+        ("--shard-count 7", "--shard-count 6"),
         (f"--shard-durations {LIFECYCLE_SMOKE_DURATIONS}", ""),
         ("--durations=20", "--durations=20 --splits 2 --group 1"),
         ("--durations=20", "--durations=20 -k partial"),
