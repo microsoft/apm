@@ -74,6 +74,23 @@ def _files(root):
     return {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()} if root.is_dir() else set()
 
 
+_SKIP = ("cache", "logs", "apm_modules", "install-snapshots", ".apm-local")
+
+
+def _scope_files(w):
+    """Every file under the scope's hook roots and APM state, labelled by root (AUD: -g measured too)."""
+    if w.scope == "user":
+        import os as _os
+        roots = {"~/.claude": w.home / ".claude", "~/.copilot": w.home / ".copilot",
+                 "$APM_HOME": __import__("pathlib").Path(w.env.get("APM_HOME") or w.mroot)}
+    else:
+        roots = {".claude": w.base / ".claude", ".github": w.base / ".github", ".apm": w.base / ".apm"}
+    out = set()
+    for label, r in roots.items():
+        out |= {f"{label}/{x}" for x in _files(r) if not any(k in x for k in _SKIP)}
+    return out
+
+
 def _bundle(w, hooks=True, version="1.0.0"):
     prod = w.iso.work_root / f"zprod-{version}"
     (prod / ".apm/skills/zs").mkdir(parents=True)
@@ -115,7 +132,7 @@ def _manifest(w, allow, tgt="claude"):
 @pytest.mark.parametrize("tgt", ["claude", "copilot"])
 @pytest.mark.parametrize("ed", ["a", "b"])
 @pytest.mark.parametrize("sc", ["project", "user"])
-@pytest.mark.parametrize("op", ["x", "xn", "i", "u", "p"])
+@pytest.mark.parametrize("op", ["x", "xn", "xnp", "i", "u", "p"])
 def test_HKZ_z(tmp_path, sc, ed, op, tgt):
     if op == "p" and sc == "user":
         pytest.skip("N/A")
@@ -129,7 +146,7 @@ def test_HKZ_z(tmp_path, sc, ed, op, tgt):
     r1 = w.install(str(b))
     rec["dep"] = [c for c in _cmds(w, tgt) if "x.sh" in c]
     rec["cfgs"] = [str(p) for p in _cfgs(w, tgt)][:3]
-    before = _files(w.base / ".claude") | _files(w.base / ".github")
+    before = _scope_files(w)
     if ed == "b" and rec["dep"]:
         if tgt == "claude":
             cfg = w.cfg()
@@ -144,9 +161,12 @@ def test_HKZ_z(tmp_path, sc, ed, op, tgt):
     _manifest(w, {}, tgt)
     if op == "x":
         r = w.install(str(b))
-    elif op == "xn":
+    elif op in ("xn", "xnp"):
         bn, _k = _bundle(w, hooks=False, version="1.0.1")
-        r = w.install(str(bn)) if bn else w.install(str(b))
+        if op == "xn":
+            r = w.install(str(bn)) if bn else w.install(str(b))
+        else:  # policy on (no --no-policy)
+            r = w.apm("install", *w.flag, str(bn or b))
     elif op == "i":
         r = w.install()
     elif op == "u":
@@ -154,9 +174,9 @@ def test_HKZ_z(tmp_path, sc, ed, op, tgt):
     else:
         r = w.apm("prune")
     ran = _run_all(w, tgt)
-    after_files = _files(w.base / ".claude") | _files(w.base / ".github")
+    after_files = _scope_files(w)
     rec.update(rc1=r1.rc, ran0=ran0, rc=r.rc, after=[c for c in _cmds(w, tgt) if "x.sh" in c], ran="ZMARK" in ran,
-               new=sorted(after_files - before)[:6], gone=sorted(before - after_files)[:6], disabled=_disabled(w),
+               new=sorted(after_files - before)[:8], gone=sorted(before - after_files)[:8], disabled=_disabled(w),
                moved=sum("Moved hook " in ln for ln in r.text.splitlines()),
                mlines=[ln.strip()[:240] for ln in r.text.splitlines() if "Moved hook " in ln][:3], o=r.text[-4000:])
     _z(rec)
