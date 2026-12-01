@@ -86,23 +86,12 @@ def _orphan_decision(
 def _kept_hook_files(hook_stats: dict, project_root: Path, hook_errors: int) -> str:
     """One kept line naming each hook config or sidecar prune could not reconcile (R133)."""
     from ..core.remediation import kept_file_message
-    from ..integration.hook_config_ownership import read_hook_sidecar
-
-    def failed_file(config: Path) -> str:
-        """The sidecar when it is the unreadable file beside *config*, else *config*."""
-        sidecar = config.parent / "apm-hooks.json"
-        try:
-            if sidecar.exists():
-                read_hook_sidecar(sidecar)
-        except (OSError, ValueError, TypeError):
-            return sidecar.resolve().as_posix()
-        return config.resolve().as_posix()
 
     root = project_root.resolve().as_posix().rstrip("/") + "/"
     shown = sorted(
         {
             path[len(root) :] if path.startswith(root) else path
-            for path in (failed_file(Path(p)) for p in hook_stats.get("failed_paths", []))
+            for path in (Path(p).resolve().as_posix() for p in hook_stats.get("failed_paths", []))
         }
     )
     subject = ", ".join(shown) or f"hook entries of {hook_errors} pruned dependency(ies)"

@@ -287,3 +287,24 @@ def test_a_fifo_other_scope_lockfile_is_unreadable_without_blocking(tmp_path) ->
         signal.signal(signal.SIGALRM, previous)
     assert owner.unreadable == tmp_path / "apm.lock.yaml"
     assert owner.claims_file is True
+
+
+def test_a_cleanup_that_cannot_read_the_sidecar_names_the_sidecar(tmp_path) -> None:
+    """I7: an unreadable apm-hooks.json fails cleanup naming that file, not its config."""
+    from apm_cli.integration.hook_integrator import HookIntegrator
+
+    config = tmp_path / ".claude" / "settings.json"
+    config.parent.mkdir(parents=True)
+    entry = {"hooks": [{"type": "command", "command": "echo a"}], "_apm_source": "pkga"}
+    config.write_text(json.dumps({"hooks": {"PreToolUse": [entry]}}), encoding="utf-8")
+    sidecar = config.parent / "apm-hooks.json"
+    sidecar.write_text("{not json", encoding="utf-8")
+    stats = {"errors": 0, "files_removed": 0}
+
+    HookIntegrator._clean_apm_entries_from_json(
+        config, stats, sidecar_path=sidecar, root=tmp_path, user_scope=False
+    )
+
+    assert stats["errors"] == 1
+    assert stats["failed_paths"] == [sidecar.as_posix()]
+    assert sidecar.read_text(encoding="utf-8") == "{not json"
