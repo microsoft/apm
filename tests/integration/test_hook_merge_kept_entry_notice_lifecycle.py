@@ -471,7 +471,15 @@ def test_twin_running_a_lookalike_path_is_not_adopted(
         cell.package,
         {"PreToolUse": _bash("bash ./scripts/p.sh"), "PostToolUse": _bash(command)},
     )
-    cell.apm("install")
+    first = cell.apm("install")
+    operand = command.split(" ", 1)[1]
+    if operand.startswith(("../", "~/")):
+        # R126 (#5565): a package hook whose script leaves the package never deploys, so
+        # no look-alike twin exists to adopt; the refusal is named once instead.
+        refusal = f"[!] Hook path escapes package 'p': {operand} (PostToolUse entry not deployed)"
+        assert _text(first).count(refusal) == 1, _text(first)
+        assert operand not in cell.config.read_text(encoding="utf-8")
+        return
     cell.sidecar.write_text("{not json", encoding="utf-8")
 
     _assert_kept_named_once(cell.apm("install"), cell)
