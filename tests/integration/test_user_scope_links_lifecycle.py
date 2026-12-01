@@ -1529,3 +1529,29 @@ def test_user_scope_reinstall_removes_a_dropped_file_through_a_user_owned_link(
     assert (dotfiles / "s" / "SKILL.md").is_file()
     assert (home / ".claude" / "skills").is_symlink()
     assert "Refusing" not in text, text
+
+
+def test_user_scope_reinstall_refuses_a_foreign_link_below_a_root(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R-5720-install-pin: the same reinstall with ~/.claude/skills now a link another user
+    owns: refused, the link named once, nothing deleted at its target, and the lock still
+    claims the dropped file."""
+    world, package, dotfiles = _linked_skills_world(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    write(package / ".apm" / "skills" / "s" / "ref.md", "ref\n")
+    world.apm("install", "-g", cwd=home)
+    (package / ".apm" / "skills" / "s" / "ref.md").unlink()
+    _foreign(world, dotfiles)
+    owned = _tree(dotfiles)
+    lock_path = world.isolated.config_root / "apm.lock.yaml"
+    lock_before = lock_path.read_bytes()
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert text.count(".claude/skills") == 1, text  # refused at install's first write
+    assert _tree(dotfiles) == owned, text
+    assert lock_path.read_bytes() == lock_before  # still claims the dropped file
+    assert ".claude/skills/s/ref.md" in lock_before.decode("utf-8")
