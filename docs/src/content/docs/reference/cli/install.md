@@ -35,7 +35,12 @@ and user (`-g`) scope.
 MCP servers follow the same rule. A named install configures only the servers
 the named packages and their dependencies declare. A server declared in the
 root `apm.yml` that is not yet configured waits for a plain `apm install`; one
-already recorded in `apm.lock.yaml` is neither removed nor reconfigured.
+already recorded in `apm.lock.yaml` is neither removed nor reconfigured. Org
+policy judges the same set: a denied root server that waits does not block
+the named install, and `--dry-run` reports the same verdict.
+Policy still covers every installed dependency: if one you did not name
+brings a denied server, the named install fails, names that dependency, and
+suggests removing it from `apm.yml` or asking your policy admin to allow it.
 
 `PACKAGE_REF` accepts: shorthand (`owner/repo`), HTTPS or SSH Git URLs, FQDN shorthand (`host/owner/repo`), local paths (`./path`, `/abs/path`, `~/path`), packed bundles (`./bundle.zip`, `./bundle.tar.gz`), and marketplace refs (`NAME@MARKETPLACE[#ref]`).
 
@@ -58,7 +63,7 @@ not admitted.
 | Flag | Default | Description |
 |---|---|---|
 | `--update` | off | Re-resolve dependencies to the latest version or Git ref allowed by `apm.yml` and rewrite `apm.lock.yaml`. Mutable Git refs must resolve against upstream; APM does not fall back to stale refs from the local bare Git cache. Mutually exclusive with `--frozen`. For interactive use with a confirmation prompt, use [`apm update`](../update/) instead. |
-| `--frozen` / `--no-frozen` | off; on in CI with a lockfile | Require `apm.lock.yaml`, replay its pins, and never rewrite it. Refuse declaration and local-source drift; verify unavailable package MCP evidence after hydration, before deployment. Fail if any deployed file differs from its locked hash, both before deployment (for every primitive type) and after it. See **Frozen mode** and **Cold frozen restoration** below for validation timing and recorded-file checks. Not a network freshness check. Mutually exclusive with `--update`, positional package additions, and `--mcp`. When `CI` is set to anything other than empty, `0` or `false` (any case) and the scope's `apm.lock.yaml` exists, plain `apm install` runs as `--frozen`; without a lockfile it resolves and writes one. `--no-frozen`, `--update`, `--refresh`, positional packages and `--mcp` stay non-frozen. |
+| `--frozen` / `--no-frozen` | off; on in CI with a lockfile | Require `apm.lock.yaml`, replay its pins, and never rewrite it. Refuse declaration and local-source drift; verify unavailable package MCP evidence after hydration, before deployment. Fail if any deployed file differs from its locked hash, both before deployment (for every primitive type) and after it, or an APM-managed entry in a merged hook config was edited (restore or remove that entry, keeping the file, then run `apm install`, or `apm install -g`). See **Frozen mode** and **Cold frozen restoration** below for validation timing and recorded-file checks. Not a network freshness check. Mutually exclusive with `--update`, positional package additions, and `--mcp`. When `CI` is set to anything other than empty, `0` or `false` (any case) and the scope's `apm.lock.yaml` exists, plain `apm install` runs as `--frozen`; without a lockfile it resolves and writes one. `--no-frozen`, `--update`, `--refresh`, positional packages and `--mcp` stay non-frozen. |
 | `--dry-run` | off | [Preview without writing](#preview-without-writing); contacts dependency sources like an install. Positional packages and ref changes are validated and previewed without changing an existing `apm.yml`. Without an `apm.yml`, bootstrap plans against a temporary manifest and prints `Would create apm.yml`; global bootstrap also leaves the APM home (`$APM_HOME`, default `~/.apm`) uncreated. `-g --mcp` writes no user manifest, lockfile, or runtime configuration. |
 | `--force` | off | Overwrite locally-authored files on collision **and** bypass the security scan's critical-finding block. Does **not** suppress general install errors (any reported error still exits `1`, matching npm / pip / cargo) or select ref freshness. Add `--update` or `--refresh` to resolve mutable refs upstream; [`apm update`](../update/) does so with or without `--force`. Use only after independent verification. |
 | `--verbose`, `-v` | off | Show per-file paths and full error context in the diagnostic summary. |

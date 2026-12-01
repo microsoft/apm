@@ -604,6 +604,58 @@ def other_scope_owner(target, json_path: Path, *, user_scope: bool) -> SharedSco
     )
 
 
+def own_scope_hook_entries(entries: dict, targets, rel: str, project_root: Path) -> dict:
+    """*entries* without the ones the other scope sharing the config at *rel* owns (#5658).
+
+    *entries* is the parsed APM-owned slice of the merged config or of its
+    canonical ownership sidecar: ``{event: [entries carrying _apm_source]}``;
+    *rel* is either file, relative to *project_root*.
+
+    Audit compares one scope's rendering against a merged config two scopes
+    share; the other scope's entries are judged by the same owner uninstall
+    and prune keep them by (:meth:`SharedScopeOwner.keeps`), so each scope's
+    audit judges only its own entries. An entry both scopes claim (one package,
+    one scope-neutral rendering) stays in both audits, so an edit fails both.
+    Nothing is deduplicated: a duplicated owned entry still compares as two.
+    """
+    from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
+    from apm_cli.integration.hook_ownership import target_user_scope
+
+    for target in targets:
+        config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+        root = str(getattr(target, "root_dir", "") or "").rstrip("/")
+        if config is not None and rel in (
+            f"{root}/{config.config_filename}",
+            f"{root}/{_APM_HOOKS_SIDECAR}",
+        ):
+            break
+    else:
+        return entries
+    config_path = project_root / root / config.config_filename
+    owner = other_scope_owner(target, config_path, user_scope=target_user_scope(target))
+    if not owner.markers:
+        return entries
+    kept: dict[str, object] = {}
+    for event, rows in entries.items():
+        if not isinstance(rows, list):
+            kept[event] = rows  # a sidecar's non-list value compares as written
+            continue
+        for entry in rows:
+            if not _other_scope_only(owner, entry, event):
+                kept.setdefault(event, []).append(entry)
+    return {event: rows for event, rows in kept.items() if rows}
+
+
+def _other_scope_only(owner: SharedScopeOwner, entry: object, event: str) -> bool:
+    """Whether *entry* is proven the other scope's and this scope does not claim it (#5658)."""
+    if not owner.keeps(entry, event):
+        return False
+    claimed = owner.retiring_markers
+    if claimed is None or entry.get("_apm_source") not in claimed:
+        return True
+    return entry_scope_form(entry, owner.root_dir) is not None
+
+
 def _declares_target(manifest_root: Path, name: str) -> bool:
     """Whether the other scope may deploy to *name*: false only for an explicit list without it."""
     from apm_cli.core.scope import manifest_file
@@ -817,6 +869,56 @@ def refuse_special_merged_hook_configs(
     if special:
         logger.progress("Nothing was changed.")
     return bool(special)
+
+
+def shares_home_config(deploy_root: Path, *, user_scope: bool) -> bool:
+    """Whether a HOME-rooted project and user scope both deploy into *deploy_root*."""
+    try:
+        if os.path.realpath(deploy_root) != os.path.realpath(Path.home()):
+            return False
+        _path, lockfile = _read_other_lockfile(_other_scope_root(user_scope=user_scope))
+    except Exception:
+        return True  # the other scope's lockfile is unreadable: treat the file as shared
+    return lockfile is not None
+
+
+def edited_owned_entry_pointers(config_path: Path, event_container_key: str) -> frozenset[str]:
+    """JSON pointers of config entries that are edited copies of APM-owned rows (R151).
+
+    The sidecar still records the entry APM wrote; the user's edit makes the
+    config entry stop matching it, so the owner (``apm_owned_hook_entry_pointers``)
+    no longer marks it. The unmarked entry under that row's event with the same
+    matcher is that edited, APM-owned entry, never an untracked one.
+    """
+    from apm_cli.integration.hook_ownership import apm_owned_hook_entry_pointers, read_hook_object
+
+    marked = apm_owned_hook_entry_pointers(config_path, event_container_key)
+    try:
+        hooks = read_hook_object(config_path).get(event_container_key)
+        rows_by_event = read_hook_object(config_path.parent / "apm-hooks.json", regular_only=True)
+    except (OSError, ValueError, TypeError):
+        return frozenset()
+    if not isinstance(hooks, dict):
+        return frozenset()
+    prefix = "/" + event_container_key.replace("~", "~0").replace("/", "~1")
+    edited: set[str] = set()
+    for event, rows in rows_by_event.items():
+        native = hooks.get(event)
+        if not isinstance(rows, list) or not isinstance(native, list):
+            continue
+        at = f"{prefix}/{event.replace('~', '~0').replace('/', '~1')}/"
+        spare = [i for i, item in enumerate(native) if f"{at}{i}" not in marked]
+        # Rows beyond the marked entries of this event are the edited ones.
+        unmatched = max(
+            0, len([r for r in rows if isinstance(r, dict)]) - (len(native) - len(spare))
+        )
+        matchers = [r.get("matcher") for r in rows if isinstance(r, dict)]
+        for i in spare:
+            item = native[i]
+            if unmatched and isinstance(item, dict) and item.get("matcher") in matchers:
+                edited.add(f"{at}{i}")
+                unmatched -= 1
+    return frozenset(edited)
 
 
 def retire_user_scope_root_local(project_root: Path, targets, dependency_claimed=frozenset()):

@@ -1,4 +1,4 @@
-"""Two install scopes that share one merged hook config own their entries apart (#5595).
+"""Two install scopes that share one merged hook config own their entries apart (#5595, #5658).
 
 PROMISE: P-LAW-ownership.preserve_unowned -- a project rooted at the home
 directory and user scope (``-g``) both merge hooks into
@@ -6,7 +6,7 @@ directory and user scope (``-g``) both merge hooks into
 entries that scope's lockfile owns; the other scope's entries, its manifest and
 lockfile stay byte-identical, and the shared file is never deleted while the
 other scope still has entries in it (source: #5595 apm-scope:v1 record).
-CELL: OP=uninstall|prune|install-orphan SRC=local PRIM=hook(merged) SCOPE=project@HOME x user
+CELL: OP=uninstall|prune|install-orphan|audit SRC=local PRIM=hook(merged) SCOPE=project@HOME x user
 ORDER=project-first|user-first TGT=claude|codex|gemini|cursor|antigravity
 """
 
@@ -90,8 +90,8 @@ class SharedWorld:
         else:
             self._manifest(self.home, "home", None)
 
-    def apm(self, *args: str):
-        return self.world.apm(*args, cwd=self.home)
+    def apm(self, *args: str, expect: int | None = 0):
+        return self.world.apm(*args, cwd=self.home, expect=expect)
 
     def install(self, order: str) -> None:
         commands = [("install",), ("install", "-g")]
@@ -1079,6 +1079,185 @@ def test_an_inline_bash_key_copy_the_other_scope_ships_is_kept(
     assert shared.scope_state(user=not retiring_user) == other_before
 
 
+# -- audit (#5658) ---------------------------------------------------------------
+
+
+def _audit(shared: SharedWorld, *, user: bool):
+    """``apm audit --ci`` for one scope; user scope is audited from ``$APM_HOME``.
+
+    ``apm audit`` has no scope flag: run from the user metadata workspace it
+    audits user scope (core/scope.py ``get_workspace_deploy_root``; docs
+    reference/cli/audit.md).
+    """
+    cwd = shared.user_dir if user else shared.home
+    return shared.world.apm("audit", "--ci", "--no-policy", cwd=cwd, expect=None)
+
+
+def _audit_state(shared: SharedWorld) -> tuple:
+    """The bytes audit must never write: the shared config, its sidecar, both scopes' files."""
+    return (
+        shared.config.read_bytes(),
+        shared.sidecar.read_bytes(),
+        shared.scope_state(user=False),
+        shared.scope_state(user=True),
+    )
+
+
+_REMEDY = re.compile(r"\bapm [a-z][a-z-]*(?: (?:-g|--global))?")
+
+
+def _remedies(result) -> set[str]:
+    """The ``apm <command>`` remediations a failed command names on its [i]/[x]/Tip lines."""
+    lines = (result.stdout + result.stderr).splitlines()
+    marked = [line for line in lines if "[i]" in line or "[x]" in line or "Tip:" in line]
+    return {match.group(0) for line in marked for match in _REMEDY.finditer(line)}
+
+
+def _assert_frozen_agrees(shared: SharedWorld, audits: dict) -> None:
+    """I3: per scope, install --frozen exits 0 iff audit --ci did, naming the same remediation.
+
+    Run after the audits (frozen may write); the other scope first, so an edited
+    scope's repair cannot change what the other scope's frozen install sees.
+    """
+    for user in sorted(audits, key=lambda scope: audits[scope].returncode):
+        args = ("install", "--frozen", "-g") if user else ("install", "--frozen")
+        frozen = shared.apm(*args, expect=None)
+        assert (frozen.returncode == 0) == (audits[user].returncode == 0), (
+            f"{' '.join(args)} -> {frozen.returncode}, audit -> {audits[user].returncode}\n"
+            + frozen.stdout
+            + frozen.stderr
+        )
+        if audits[user].returncode:
+            named = _remedies(audits[user])
+            assert named, audits[user].stdout + audits[user].stderr
+            assert _remedies(frozen) == named, (
+                f"remediation differs: frozen {_remedies(frozen)} vs audit {named}\n"
+                + frozen.stdout
+                + frozen.stderr
+            )
+
+
+def _edit_entries(shared: SharedWorld, needle: str) -> None:
+    """Hand-edit the shared config's entries that mention *needle*, as a user would."""
+    config = json.loads(shared.config.read_text(encoding="utf-8"))
+    for entry in config["hooks"]["PreToolUse"]:
+        if needle in json.dumps(entry):
+            for hook in entry["hooks"]:
+                hook["command"] += " --edited"
+    shared.config.write_text(json.dumps(config, indent=2), encoding="utf-8")
+
+
+@pytest.mark.parametrize("order", _ORDERS)
+def test_each_scopes_audit_passes_beside_the_other_scopes_entries(
+    tmp_path: Path, apm_binary_path: Path, order: str
+) -> None:
+    """apm audit --ci at HOME and at $APM_HOME each judge only their own scope's entries."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.install(order)
+    assert shared.entries("pkga") and shared.entries("pkgb")
+    before = _audit_state(shared)
+
+    for user in (False, True):
+        result = _audit(shared, user=user)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    assert _audit_state(shared) == before
+    # I3: install --frozen agrees with audit --ci in each scope.
+    for user in (False, True):
+        frozen = shared.apm(*(("install", "--frozen", "-g") if user else ("install", "--frozen")))
+        assert frozen.returncode == 0, frozen.stdout + frozen.stderr
+
+
+@pytest.mark.parametrize("edited", ["project", "user"])
+@pytest.mark.parametrize("order", _ORDERS)
+def test_an_edit_to_one_scopes_entry_fails_only_that_scopes_audit(
+    tmp_path: Path, apm_binary_path: Path, order: str, edited: str
+) -> None:
+    """Editing pkga's (project) or pkgb's (user) entry is reported by that scope's audit alone."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.install(order)
+    user = edited == "user"
+    _edit_entries(shared, "pkgb.sh" if user else "pkga.sh")
+    before = _audit_state(shared)
+
+    own = _audit(shared, user=user)
+    other = _audit(shared, user=not user)
+
+    assert _audit_state(shared) == before, "audit wrote to the shared config or a scope's files"
+    _assert_frozen_agrees(shared, {user: own, not user: other})
+
+    assert own.returncode == 1, own.stdout + own.stderr
+    assert "settings.json" in own.stdout + own.stderr
+    assert other.returncode == 0, other.stdout + other.stderr
+
+
+@pytest.mark.parametrize("user", [False, True], ids=["project-without-hooks", "user-without-hooks"])
+def test_a_scope_without_hooks_passes_audit_beside_the_other_scopes_entries(
+    tmp_path: Path, apm_binary_path: Path, user: bool
+) -> None:
+    """A scope whose replay deploys no hooks does not own the other scope's entries."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.install("project-first")
+    shared.drop_from_manifest(user=user)
+    shared.apm(*(("install", "-g") if user else ("prune",)))
+    kept = "pkga" if user else "pkgb"
+    assert shared.entries(kept) and not shared.entries("pkgb" if user else "pkga")
+
+    result = _audit(shared, user=user)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("order", _ORDERS)
+def test_an_edit_to_an_entry_both_scopes_claim_fails_both_audits(
+    tmp_path: Path, apm_binary_path: Path, order: str
+) -> None:
+    """R141: one package in both scopes with an identical inline render is in both audits;
+    both pass unedited, and an edit to it fails both (no weaker than v0.39.2)."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    pkgc = shared.world.isolated.package_root / "pkgc"
+    _inline_package(pkgc, "pkgc", "echo pkgc-inline")
+    shared._manifest(shared.home, "home", pkgc)
+    shared._manifest(shared.user_dir, "user", pkgc)
+    shared.install(order)
+    rows = _rows(shared.config, "pkgc-inline", config=True)
+    assert rows and all("CLAUDE_PROJECT_DIR" not in json.dumps(row) for row in rows)
+    for user in (False, True):
+        clean = _audit(shared, user=user)
+        assert clean.returncode == 0, clean.stdout + clean.stderr
+
+    _edit_entries(shared, "pkgc-inline")
+    before = _audit_state(shared)
+
+    audits = {user: _audit(shared, user=user) for user in (False, True)}
+    for result in audits.values():
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "settings.json" in result.stdout + result.stderr
+    assert _audit_state(shared) == before, "audit wrote to the shared config or a scope's files"
+    _assert_frozen_agrees(shared, audits)
+
+
+@pytest.mark.parametrize("duplicated", ["project", "user"])
+def test_a_duplicated_owned_entry_fails_its_scopes_audit(
+    tmp_path: Path, apm_binary_path: Path, duplicated: str
+) -> None:
+    """A hand-duplicated copy of one scope's own entry is reported, as in v0.39.2 (gate 6)."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.install("project-first")
+    user = duplicated == "user"
+    needle = "pkgb.sh" if user else "pkga.sh"
+    config = json.loads(shared.config.read_text(encoding="utf-8"))
+    rows = config["hooks"]["PreToolUse"]
+    rows.extend([dict(entry) for entry in rows if needle in json.dumps(entry)])
+    shared.config.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    before = _audit_state(shared)
+
+    result = _audit(shared, user=user)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "settings.json" in result.stdout + result.stderr
+    assert _audit_state(shared) == before, "audit wrote to the shared config or a scope's files"
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
 @pytest.mark.parametrize("command", ["install", "uninstall"])
 @pytest.mark.parametrize("acting", ["project", "user"])
@@ -1499,6 +1678,56 @@ def test_a_replacement_installed_for_one_target_retires_the_old_entries_elsewher
     assert "pkgr-old" not in claude_text, "the old Claude entry outlived its package"
     lock = (world.project / "apm.lock.yaml").read_text(encoding="utf-8").replace("\\", "/")
     assert "old/pkgr" not in lock and "new/pkgr" in lock, lock
+
+
+@pytest.mark.parametrize("edited", ["project", "user"])
+@pytest.mark.parametrize("order", _ORDERS)
+def test_frozen_install_refuses_an_edited_managed_hook_entry(
+    tmp_path: Path, apm_binary_path: Path, order: str, edited: str
+) -> None:
+    """#5688: install --frozen never silently rewrites an edited hook entry; it refuses
+    before any change, names the config once with a remedy, and agrees with audit --ci."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.install(order)
+    user = edited == "user"
+    _edit_entries(shared, "pkgb.sh" if user else "pkga.sh")
+    before = _audit_state(shared)
+
+    args = ("install", "--frozen", "-g") if user else ("install", "--frozen")
+    result = shared.apm(*args, expect=None)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert output.count(".claude/settings.json") == 1, output
+    assert ("apm install -g" if user else "apm install") in output, output
+    assert "Traceback" not in output, output
+    assert _audit_state(shared) == before, "a refused frozen install changed state"
+    audit = _audit(shared, user=user)
+    assert audit.returncode == 1, audit.stdout + audit.stderr
+    assert _remedies(result) == _remedies(audit), output + audit.stdout + audit.stderr
+
+    # R151: the edited entry is still APM's in audit's inventory, never untracked.
+    inventory = audit.stdout + audit.stderr
+    assert "Discovered/untracked: .claude/settings.json" not in inventory, inventory
+    assert "Discovered/apm-owned-entry: .claude/settings.json" in inventory, inventory
+
+    # R191: one entry-level remedy (the file holds other entries): never a file move,
+    # never export-patch, the same in audit.
+    for text in (output, audit.stdout + audit.stderr):
+        assert text.count("Remove or restore the entry") == 1, text
+        assert "aside" not in text and "export-patch" not in text, text
+
+    # Step 9: do what it says (remove the edited entry, reinstall); both then agree.
+    config = json.loads(shared.config.read_text(encoding="utf-8"))
+    rows = config["hooks"]["PreToolUse"]
+    rows[:] = [entry for entry in rows if "--edited" not in json.dumps(entry)]
+    shared.config.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    shared.apm(*(("install", "-g") if user else ("install",)))
+    frozen = shared.apm(*args, expect=None)
+    assert frozen.returncode == 0, frozen.stdout + frozen.stderr
+    healed = _audit(shared, user=user)
+    assert healed.returncode == 0, healed.stdout + healed.stderr
+    assert shared.entries("pkgb" if user else "pkga"), "the reinstall did not restore the entry"
 
 
 @pytest.mark.parametrize("edited", [False, True], ids=["unedited", "user-edited"])

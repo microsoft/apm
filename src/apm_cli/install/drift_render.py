@@ -20,7 +20,9 @@ from apm_cli.install.local_edits import (
     edited_file_remediations,
     exportable_edit_paths,
     install_keeps_edit,
+    is_merged_hook_config,
     local_edit_hint,
+    merged_entry_remediation,
     rendering_change_hint,
     unedited_modified_paths,
 )
@@ -94,6 +96,16 @@ def _inline_diff_for(scratch_path: Path, project_path: Path) -> str:
     return ""
 
 
+def _user_scope(project_root: Path | None) -> bool:
+    """Whether *project_root* is the user metadata workspace (its remedies name ``-g``)."""
+    from apm_cli.core.scope import get_workspace_deploy_root
+
+    return (
+        project_root is not None
+        and get_workspace_deploy_root(project_root) != project_root.resolve()
+    )
+
+
 def render_drift_text(
     findings: list[DriftFinding],
     verbose: bool = False,
@@ -142,7 +154,8 @@ def render_drift_text(
 
     unedited = unedited_modified_paths(findings, lockfile, project_root)
     exportable = exportable_edit_paths(findings, lockfile, unedited=unedited)
-    if exportable:
+    exportable = [path for path in exportable if not is_merged_hook_config(path)]  # R191
+    if exportable and not _user_scope(project_root):  # export-patch reads the project lock
         overwritten = sum(1 for path in exportable if not install_keeps_edit(path))
         hint = local_edit_hint(len(exportable), overwritten=overwritten)
         lines.append(f"  {STATUS_SYMBOLS['info']} {hint}")
@@ -166,9 +179,20 @@ def render_drift_text(
             for finding in by_kind.get("modified", [])
             if finding.path not in unedited and not finding.owned_entries_only
         ]
+        # A merged hook config gets the entry-level remedy, never a file move (R191).
+        from apm_cli.core.scope import get_workspace_deploy_root
+
+        user_scope = _user_scope(project_root)
+        deploy_root = get_workspace_deploy_root(project_root) if project_root else Path(".")
+        for finding in (item for item in edited if is_merged_hook_config(item.path)):
+            remedy = merged_entry_remediation(finding.path, "edited", deploy_root, user_scope)
+            lines.append(f"  {STATUS_SYMBOLS['info']} {remedy}")
+        files = [finding for finding in edited if not is_merged_hook_config(finding.path)]
         # Never destructive (RA-044): see install/local_edits.py.
-        for bundle in sorted({finding.package == LOCAL_BUNDLE_OWNER for finding in edited}):
-            choices = edited_file_remediations(bundle=bundle, exportable=bool(exportable))
+        for bundle in sorted({finding.package == LOCAL_BUNDLE_OWNER for finding in files}):
+            choices = edited_file_remediations(
+                bundle=bundle, exportable=bool(exportable), user_scope=user_scope
+            )
             lines.append(f"  {STATUS_SYMBOLS['info']} {either_sentence(*choices)}")
         if len(edited) < len(findings):
             lines.append(f"  {STATUS_SYMBOLS['info']} {RESYNC_DEPLOYED.sentence()}")
