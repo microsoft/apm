@@ -106,7 +106,7 @@ def _unanswered_public_challenge(presented: list[bool], error: BaseException | N
         and bool(presented)
         and not any(presented)
         and classify_auth_outcome(
-            host_kind="github", error=error, public_github_anonymous=True
+            host_kind="github", error=error, anonymous_leg=True
         ).is_auth_failure
     )
 

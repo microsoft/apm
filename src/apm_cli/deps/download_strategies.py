@@ -908,14 +908,16 @@ class DownloadDelegate:
             dep_ref=dep_ref,
             use_ssh=initial_transport_scheme(dep_ref, self._host._protocol_pref) == "ssh",
         )
-        # Anonymous first (#5672): no credential is resolved before the first
-        # attempt. A same-origin failure that is not a rate limit resolves the
-        # credential once and appends the token attempts to this plan.
+        # An env token the owner selects for this host is an auth-first opt-in
+        # (v0.39.2 token-first plan). Otherwise anonymous first (#5672): only a
+        # same-origin challenge resolves the full chain, once, and appends the
+        # token attempts to this plan.
+        env_token_first = resolver.has_env_credential(host_info)
         plan = self._host._transport_selector.select(
             dep_ref=dep_ref,
             cli_pref=self._host._protocol_pref,
             allow_fallback=self._host._allow_fallback,
-            has_token=False,
+            has_token=env_token_first,
             candidate_url=candidate_url,
         )
         notice = fallback_port_warning(dep_ref, plan)
@@ -929,7 +931,7 @@ class DownloadDelegate:
 
         rest_eligible = False
         rest_token: str | None = None
-        escalated = False
+        escalated = env_token_first
         failures: list[str] = []
         last_error: GitFileTransportError | None = None
         previous_attempt = None
@@ -951,6 +953,8 @@ class DownloadDelegate:
                 if attempt.use_token
                 else None
             )
+            if attempt_ctx is not None:
+                rest_token = attempt_ctx.token
             git_env = (
                 resolver.git_env_for_remote(attempt_ctx, effective_url)
                 if attempt.use_token
