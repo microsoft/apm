@@ -1413,6 +1413,38 @@ def has_any_pins(allow: dict[str, Any]) -> bool:
     )
 
 
+def approval_keys_to_retire(
+    manifest: Any, dropped: Iterable[Any], surviving: Iterable[Any]
+) -> list[str]:
+    """The ``executables.allow`` keys owned exactly by uninstalled declarations (#5694).
+
+    A key is a dropped declaration's own spelling, optionally pinned to a content
+    digest (``<spec>@sha256:...``). A key another surviving declaration spells
+    the same way is still needed and stays; every other key is untouched.
+    """
+    executables = manifest.get("executables") if isinstance(manifest, dict) else None
+    allow = executables.get("allow") if isinstance(executables, dict) else None
+    if not isinstance(allow, dict):
+        return []
+    owned = {spec for spec in dropped if isinstance(spec, str)}
+    owned -= {spec for spec in surviving if isinstance(spec, str)}
+    return [key for key in allow if isinstance(key, str) and key.split("@sha256:", 1)[0] in owned]
+
+
+def retire_approvals(manifest: Any, keys: Iterable[str]) -> None:
+    """Remove *keys* from ``executables.allow``, dropping the blocks they leave empty."""
+    executables = manifest.get("executables") if isinstance(manifest, dict) else None
+    allow = executables.get("allow") if isinstance(executables, dict) else None
+    if not isinstance(allow, dict):
+        return
+    for key in keys:
+        allow.pop(key, None)
+    if not allow:
+        del executables["allow"]
+        if not executables:
+            del manifest["executables"]
+
+
 # Env keys whose literal value changes what code loads; always shown in full.
 _CODE_LOADING_ENV = frozenset(
     {

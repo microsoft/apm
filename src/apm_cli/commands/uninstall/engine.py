@@ -935,6 +935,24 @@ def select_installed_lock_key(
     return None
 
 
+def retire_dropped_approvals(data, dropped, removed, surviving, logger) -> None:
+    """Remove each uninstalled package's own ``executables.allow`` key, named once (#5694).
+
+    Only declarations of *removed* packages retire their key; a dropped
+    declaration whose package stays installed (still needed) keeps it. The
+    caller writes *data* to apm.yml once, with the dependency removal.
+    """
+    from ...models.dependency.selection import manifest_declarations_of
+    from ...security.trust import approval_keys_to_retire, retire_approvals
+
+    gone = list(manifest_declarations_of(dropped, removed))
+    kept = [*surviving, *(declaration for declaration in dropped if declaration not in gone)]
+    keys = approval_keys_to_retire(data, gone, kept)
+    retire_approvals(data, keys)
+    for key in keys:
+        logger.progress(f"Removed approval for {key} from executables.allow")
+
+
 def _dry_run_uninstall(
     packages_to_remove,
     apm_modules_dir,
@@ -1000,7 +1018,28 @@ def _dry_run_uninstall(
             for orphan_key in sorted(actual_orphans):
                 logger.progress(f"    - {orphan_key}")
 
+    _preview_retired_approvals(apm_yml_path, packages_to_remove, logger)
     logger.success("Dry run complete - no changes made")
+
+
+def _preview_retired_approvals(apm_yml_path, packages_to_remove, logger) -> None:
+    """Name each approval the real uninstall would remove (#5694); write nothing."""
+    from ...models.dependency.selection import manifest_declarations_of
+    from ...security.trust import approval_keys_to_retire
+    from ...utils.yaml_io import load_yaml
+
+    try:
+        data = (load_yaml(apm_yml_path) if apm_yml_path else None) or {}
+    except Exception:
+        return
+    declared = [
+        *((data.get("dependencies") or {}).get("apm") or []),
+        *((data.get("devDependencies") or {}).get("apm") or []),
+    ]
+    dropped = list(manifest_declarations_of(declared, packages_to_remove))
+    surviving = [declaration for declaration in declared if declaration not in dropped]
+    for key in approval_keys_to_retire(data, dropped, surviving):
+        logger.progress(f"  - approval for {key} from executables.allow")
 
 
 def _remove_packages_from_disk(
