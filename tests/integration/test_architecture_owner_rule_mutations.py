@@ -2292,6 +2292,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Advisory evidence starts claiming implementation authority.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-kept-note-owner",
+        rule_id="contracts-tooling-kept-note-owner",
+        path="src/apm_cli/install/phases/cleanup.py",
+        old='ctx.diagnostics.warn(kept_note(f"{subject} of {key}", reason, step), package=key)',
+        new='ctx.diagnostics.warn(f"Kept {subject} of {key}: {reason}.", package=key)',
+        intent="A kept-item notice is spelled by hand and drops its next step.",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-lifecycle-policy-errors",
         rule_id="contracts-tooling-lifecycle-policy-errors",
         path="src/apm_cli/core/lifecycle_scripts.py",

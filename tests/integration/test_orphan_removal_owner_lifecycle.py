@@ -242,6 +242,56 @@ def test_install_preview_keeps_files_a_retained_owner_still_claims(
     )
 
 
+def test_install_preview_names_an_edited_orphan_it_would_keep(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R132c(3): the preview names a predicted keep once, exits 0, and the real run keeps it."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "lifecycle", base_env=dict(os.environ))
+    environment = isolated.subprocess_env()
+    environment["APM_NO_CACHE"] = "1"
+    environment["COLUMNS"] = "500"
+    environment.pop("CLAUDE_CONFIG_DIR", None)
+    factory = LocalPackageFactory(isolated.package_root)
+    package = factory.create("edited")
+    factory.add_instruction(
+        package, "style", "---\ndescription: style\napplyTo: '**'\n---\n# style\n"
+    )
+    root = isolated.work_root / "consumer"
+    root.mkdir(parents=True)
+    (root / "apm.yml").write_text("name: consumer\nversion: 1.0.0\n", encoding="utf-8")
+    project = _Project(
+        ApmLifecycleRunner((str(apm_binary_path),)), environment, root, {"edited": package}
+    )
+    project.install(str(package.root))
+    hashed = sorted(project.lock()["edited"].get("deployed_file_hashes") or {})
+    assert hashed, project.lock()["edited"]
+    edited = hashed[0]
+    target = root / edited
+    target.write_text(target.read_text(encoding="utf-8") + "\nmine\n", encoding="utf-8")
+    edited_bytes = target.read_bytes()
+    project.undeclare("edited")
+    lock_before = (root / "apm.lock.yaml").read_bytes()
+
+    preview = project.run("install", "--dry-run", *_INSTALL_FLAGS)
+    assert preview.returncode == 0, preview.stdout
+    named = [line for line in preview.stdout.splitlines() if f"Would keep {edited}:" in line]
+    assert len(named) == 1, preview.stdout
+    assert named[0].lstrip().startswith("[!]"), named[0]
+    assert "Move it aside or restore it, or delete it if you no longer need it." in named[0]
+    if "Files that would be removed" in preview.stdout:
+        assert edited not in _listed(preview.stdout, "Files that would be removed")
+    assert target.read_bytes() == edited_bytes
+    assert (root / "apm.lock.yaml").read_bytes() == lock_before
+
+    real = project.install()
+    assert real.returncode == 0, real.stdout
+    assert target.read_bytes() == edited_bytes
+    output = real.stdout + real.stderr
+    kept = [line for line in output.splitlines() if edited in line and "[!]" in line]
+    assert len(kept) == 1, output
+    assert "Move it aside or restore it, or delete it if you no longer need it" in kept[0], kept[0]
+
+
 def test_audit_reports_the_direct_entry_projection(tmp_path: Path, apm_binary_path: Path) -> None:
     project = _setup(tmp_path, ApmLifecycleRunner((str(apm_binary_path),)))
     project.undeclare("parent")
