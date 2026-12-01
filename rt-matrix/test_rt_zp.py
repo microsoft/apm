@@ -19,11 +19,22 @@ SCRIPT = "#!/bin/sh\nexit 0\n"
 REFUSE = "Refusing to rewrite a linked hook config: .claude/settings.json"
 
 
-def _bundle(base: Path, hooked: bool) -> Path:
+INLINE_CMD = "echo zp-inline-hook"
+
+
+def _bundle(base: Path, hooked: bool | str) -> Path:
+    """hooked: True (script hook), False (skill-only), "inline-file" (hooks.json, inline command, no script),
+    "inline-plugin" (hooks object inline in plugin.json, inline command)."""
     bundle = base / "bundle"
     plugin = {"name": "Zp Bundle", "id": "zp-bundle"}
     files = {"skills/zp/SKILL.md": "---\nname: zp\ndescription: Zp.\n---\n\nZp.\n"}
-    if hooked:
+    inline = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": INLINE_CMD}]}]}}
+    if hooked == "inline-file":
+        plugin["hooks"] = "./hooks.json"
+        files["hooks.json"] = json.dumps(inline)
+    elif hooked == "inline-plugin":
+        plugin["hooks"] = inline["hooks"]
+    elif hooked:
         plugin["hooks"] = "./hooks.json"
         entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/hooks/x.sh"}]}
         files["hooks.json"] = json.dumps({"hooks": {"PreToolUse": [entry]}})
@@ -68,12 +79,14 @@ def _digest(root: Path, extra: list[Path]) -> dict[str, bytes]:
 
 
 class _Zp:
-    def __init__(self, tmp: Path, *, hooked: bool = True, with_package: bool = False):
+    def __init__(self, tmp: Path, *, hooked: bool | str = True, with_package: bool = False,
+                 targets: tuple = ("claude",)):
         self.p = P(tmp)
         self.proj = self.p.proj
-        (self.proj / ".claude").mkdir(parents=True, exist_ok=True)
+        for t in targets:
+            (self.proj / f".{t}").mkdir(parents=True, exist_ok=True)
         self.bundle = _bundle(tmp / "b", hooked)
-        self.manifest = {"name": "consumer", "version": "1.0.0", "targets": ["claude"],
+        self.manifest = {"name": "consumer", "version": "1.0.0", "targets": list(targets),
                          "executables": {"allow": {_key(self.bundle): {"hooks": True}}}}
         if with_package:
             pkg = self.p.pkg("hooked", {"PreToolUse": [("Edit", "hooks/scripts/guard.py")]})
@@ -83,14 +96,16 @@ class _Zp:
         if with_package:
             cp = self.p.apm("install")
             assert cp.returncode == 0, out(cp)
-        cp = self.p.apm("install", str(self.bundle), "--target", "claude")
+        cp = self.p.apm("install", str(self.bundle)) if len(targets) > 1 else \
+            self.p.apm("install", str(self.bundle), "--target", targets[0])
         assert cp.returncode == 0, out(cp)
+        self.install_out = out(cp)
         self.config = self.proj / ".claude" / "settings.json"
         self.sidecar = self.proj / ".claude" / "apm-hooks.json"
         self.dot = self.p.iso.root / "dotfiles"
         self.dot.mkdir()
         self.outside = self.dot / "settings.json"
-        if hooked:
+        if hooked is True:
             assert "x.sh" in self.config.read_text(encoding="utf-8"), out(cp)
 
     def _write(self):
@@ -102,6 +117,11 @@ class _Zp:
             current["executables"] = manifest["executables"]
             manifest = current
         path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+    def use_config(self, rel: str):
+        self.config = self.proj / rel
+        self.sidecar = self.config.parent / "apm-hooks.json"
+        self.outside = self.dot / rel.replace("/", "_")
 
     def link(self, relative: bool = False):
         self.outside.write_bytes(self.config.read_bytes())
@@ -262,3 +282,50 @@ def test_ZP_withdrawn_linked_parent_dir(tmp_path):
     assert cp.returncode in (0, 1), out(cp)
     assert (z.proj / ".claude").is_symlink()
     assert not changed or cp.returncode == 0, "a refused prune still wrote through the linked dir"
+
+
+def test_ZP_T1_codex_dropped_from_targets_linked_withdrawn(tmp_path):
+    """Copilot T1 (#5718 prune.py:323): bundle hooks installed in Codex, codex then dropped from targets (only
+    Claude left), .codex/hooks.json replaced by a link, approval withdrawn: prune rc 1, the codex link named once."""
+    z = _Zp(tmp_path, targets=("claude", "codex"))
+    codex = z.proj / ".codex" / "hooks.json"
+    if not codex.is_file() or "x.sh" not in codex.read_text(encoding="utf-8"):
+        pytest.skip("LIMITATION: the bundle did not deploy a codex hook: " + z.install_out[-400:])
+    z.use_config(".codex/hooks.json")
+    z.link()
+    z.withdraw()
+    z.manifest = yaml.safe_load((z.proj / "apm.yml").read_text(encoding="utf-8"))
+    z.manifest["targets"] = ["claude"]
+    (z.proj / "apm.yml").write_text(yaml.safe_dump(z.manifest), encoding="utf-8")
+    before = z.snap()
+    cp, text = z.prune()
+    after = z.snap()
+    refuse = "Refusing to rewrite a linked hook config: .codex/hooks.json"
+    _ev("ZP-T1-codex_dropped", cp, text, stopped=text.count("Prune stopped"), named=text.count(refuse),
+        digests_equal=after == before)
+    assert "Traceback" not in text, out(cp)
+    assert cp.returncode == 1, out(cp)
+    assert text.count(refuse) == 1 and text.count("Prune stopped") == 1, text
+    assert after == before, [k for k in set(before) | set(after) if before.get(k) != after.get(k)]
+
+
+@pytest.mark.parametrize("withdrawn", [True, False])
+@pytest.mark.parametrize("shape", ["inline-file", "inline-plugin"])
+def test_ZP_T2_inline_only_bundle_linked(tmp_path, shape, withdrawn):
+    """Copilot T2 (#5718 prune.py:348): a hooks-only bundle with an inline command (no file claim), its config
+    linked: prune rc 1, named once, every digest equal."""
+    z = _Zp(tmp_path, hooked=shape)
+    if INLINE_CMD not in (z.config.read_text(encoding="utf-8") if z.config.is_file() else ""):
+        pytest.skip(f"LIMITATION: {shape} bundle did not deploy its inline hook: " + z.install_out[-400:])
+    z.link()
+    if withdrawn:
+        z.withdraw()
+    before = z.snap()
+    cp, text = z.prune()
+    after = z.snap()
+    _ev(f"ZP-T2-{shape}-{'withdrawn' if withdrawn else 'intact'}", cp, text, stopped=text.count("Prune stopped"),
+        named=text.count(REFUSE), digests_equal=after == before)
+    assert "Traceback" not in text, out(cp)
+    assert cp.returncode == 1, out(cp)
+    assert text.count(REFUSE) == 1 and text.count("Prune stopped") == 1, text
+    assert after == before, [k for k in set(before) | set(after) if before.get(k) != after.get(k)]
