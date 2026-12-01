@@ -328,6 +328,6 @@ def test_HKZR_per_file_config_edge(tmp_path, op, sc, kind):
     assert not r.hang and "Traceback" not in r.text, r.tail()
     assert len(asides) == 1 and rec["aside_same"] == [True] and not rec["cfg_exists"], f"not moved once: {rec}"
     assert not rec["ran"], "the withdrawn config still runs"
-    assert not rec["claim_left"], "the moved config is still claimed in the lock"
+    assert not rec["claim_left"], "the moved config (some spelling) is still claimed in the lock (R186b)"
     assert rec["named"] == 1, f"the aside path must be named once, got {rec['named']}\n" + r.tail()
     assert not rec["incomplete"], f"spurious incomplete-retirement line: {rec['incomplete']}"

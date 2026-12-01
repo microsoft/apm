@@ -11,6 +11,7 @@ behaviour).
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -173,3 +174,46 @@ def test_HK84_declared_twice_deploys_once(tmp_path, target, scope):
     assert not r.hang and "Traceback" not in r.text + r0.text, r.tail()
     assert r0.rc == 0 and n == 1, f"a declared-twice entry deployed {n} times (rc {r0.rc})\n" + r0.tail()
     assert r.rc == 0 and left == 0, f"uninstall rc {r.rc}, {left} left\n" + r.tail()
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+@pytest.mark.parametrize("target", ["claude", "cursor"])
+def test_HK84_twin_owned_by_declared_other(tmp_path, target, scope):
+    """The twin's other claimant is a DECLARED, INSTALLED package (real record): pkga and pkgb both ship the same
+    command (a shared tool outside both). Uninstall pkga: rc 0, pkgb's identical entry stays, named <=1, pkgb's own
+    script untouched. Then uninstall pkgb: its entries go, rc 0."""
+    from test_rt_hk5645 import _mkpkg
+    w = World(tmp_path, scope, targets=(target,))
+    tool = w.iso.root / "shared" / "tool.py"
+    tool.parent.mkdir(parents=True)
+    tool.write_text("print('shared')\n")
+    shared = f"python3 {tool}"
+    a = _mkpkg(w.iso.root, "pkga", [shared, "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pkga.py"])
+    b = _mkpkg(w.iso.root, "pkgb", [shared, "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pkgb.py"])
+    w.manifest(deps=[str(a), str(b)])
+    r0 = w.install()
+    cfg = w.cfg(target)
+    n0 = _count(cfg, str(tool))
+    if r0.rc != 0 or n0 < 1:
+        evidence(f"5684/declared/{target}/{scope}", P, "gate", setup_rc=r0.rc, n0=n0, tail=r0.text[-400:])
+        pytest.skip(f"N/A: setup (rc {r0.rc}, shared entries {n0})")
+    bscript = [p for p in w.base.rglob("pkgb.py") if "apm_modules" not in str(p) and "hooks/pkgb" in str(p)]
+    bbytes = {str(p): p.read_bytes() for p in bscript}
+    bsnap = lambda: {k: (read_bytes(Path(k)) == v) for k, v in bbytes.items()}
+    tool_b = tool.read_bytes()
+    r = w.apm("uninstall", str(a), *w.flag)
+    n1, nb = _count(cfg, str(tool)), _count(cfg, "pkgb.py")
+    b_after_a = bsnap()
+    named = [ln.strip()[:220] for ln in r.text.splitlines() if ("[!]" in ln or "[x]" in ln) and str(tool) in ln]
+    r2 = w.apm("uninstall", str(b), *w.flag)
+    n2 = _count(cfg, str(tool)) + _count(cfg, "pkgb.py")
+    evidence(f"5684/declared/{target}/{scope}", P, "gate", rc=r.rc, n0=n0, n1=n1, nb=nb, named=named[:3], rc2=r2.rc,
+             n2=n2, bscript_ok=b_after_a, tool_ok=tool.read_bytes() == tool_b,
+             warns=r.warns()[:3], warns2=r2.warns()[:3], tail=r.text[-600:])
+    assert not r.hang and "Traceback" not in r.text + r2.text, r.tail()
+    assert r.rc == 0, f"pkga uninstall refused over pkgb's live entry\n" + r.tail()
+    assert n1 >= 1 and nb >= 1, f"pkgb's entries were removed by pkga's uninstall (shared {n1}, pkgb {nb})\n" + r.tail()
+    assert len(named) <= 1, f"named {len(named)} times: {named}"
+    assert bbytes and all(b_after_a.values()), f"pkgb's own script changed by pkga's uninstall: {b_after_a}"
+    assert r2.rc == 0 and n2 == 0, f"pkgb uninstall left entries ({n2}) or failed (rc {r2.rc})\n" + r2.tail()
+    assert tool.read_bytes() == tool_b, "the shared tool outside both packages changed"
