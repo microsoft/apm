@@ -493,7 +493,7 @@ class CloneEngine:
                 and not classify_auth_outcome(
                     host_kind="github",
                     error=last_error,
-                    public_github_anonymous=True,
+                    anonymous_leg=True,
                 ).is_auth_failure
             ),
             repository_not_found=repository_not_found,

@@ -84,6 +84,135 @@ def check_gitlab_prepared_remote(provider: FactsProvider, rule_id: str) -> tuple
     )
 
 
+_SELECT = "self._host._transport_selector.select"
+_RESOLVE_SUFFIXES = (".resolve", ".resolve_for_remote", ".try_with_fallback")
+
+
+def _resolutions(index: TreeIndex, scope: ast.AST) -> list[ast.Call]:
+    """Every credential resolution an own scope performs, whatever the receiver."""
+    return [
+        node
+        for node in index.own_scope(scope)
+        if isinstance(node, ast.Call) and _expr(node.func).endswith(_RESOLVE_SUFFIXES)
+    ]
+
+
+def _top_index(index: TreeIndex, function: ast.FunctionDef, node: ast.AST) -> int:
+    """Return the position of the top-level statement executing `node`, or -1."""
+    for position, statement in enumerate(function.body):
+        if node in index.walk(statement):
+            return position
+    return -1
+
+
+def _anonymous_plan(index: TreeIndex, method: ast.FunctionDef, loops: list[ast.For]) -> bool:
+    """One tokenless selector plan, executed by one loop, starts every download."""
+    selects = _calls(index, method, _SELECT)
+    plan = _binding(index, method, "plan")
+    return (
+        len(selects) == 1
+        and plan is selects[0]
+        and _keywords(plan).get("candidate_url") == "candidate_url"
+        and _keywords(plan).get("allow_fallback") == "self._host._allow_fallback"
+        and _keywords(plan).get("has_token") == "False"
+        and not assignments_to(index, method, "anonymous_plan")
+        and len(loops) == 1
+    )
+
+
+def _lazy_attempt_credential(index: TreeIndex, method: ast.FunctionDef) -> bool:
+    """Only a token attempt resolves, for its own effective origin (#5672)."""
+    attempt_ctx = _binding(index, method, "attempt_ctx")
+    if not isinstance(attempt_ctx, ast.IfExp):
+        return False
+    resolve = attempt_ctx.body
+    return (
+        _expr(attempt_ctx.test) == "attempt.use_token"
+        and _expr(attempt_ctx.orelse) == "None"
+        and isinstance(resolve, ast.Call)
+        and _expr(resolve.func) == "resolver.resolve_for_remote"
+        and tuple(map(_expr, resolve.args[:2])) == ("host", "effective_url")
+        and _resolutions(index, method) == [resolve]
+    )
+
+
+def _challenge_escalation(index: TreeIndex, method: ast.FunctionDef, loop: ast.For) -> bool:
+    """A failed anonymous attempt escalates once, in the executed plan's handler."""
+    calls = _calls(index, method, "self._gitlab_escalate")
+    escalated = assignments_to(index, method, "escalated")
+    if len(calls) != 1 or len(escalated) != 2 or _expr(escalated[0].value) != "False":
+        return False
+    assign = index.parent(calls[0])
+    gate = None if assign is None else index.parent(assign)
+    handler = None if gate is None else index.parent(gate)
+    return (
+        isinstance(assign, ast.Assign)
+        and [_expr(target) for target in assign.targets] == ["(escalated, rest_token)"]
+        and tuple(map(_expr, calls[0].args[1:4])) == ("plan", "attempt", "exc")
+        and isinstance(gate, ast.If)
+        and _expr(gate.test) == "not escalated and (not attempt.use_token)"
+        and isinstance(handler, ast.ExceptHandler)
+        and _expr(handler.type) == "GitFileTransportError"
+        and handler in index.walk(loop)
+    )
+
+
+def _escalation_owner(index: TreeIndex) -> bool:
+    """Classify first, resolve only on a non-throttle challenge, then append in place."""
+    function = index.function("DownloadDelegate._gitlab_escalate")
+    if not isinstance(function, ast.FunctionDef):
+        return False
+    classify = _calls(index, function, "classify_auth_outcome")
+    resolves = _resolutions(index, function)
+    selects = _calls(index, function, _SELECT)
+    extends = _calls(index, function, "plan.attempts.extend")
+    throttles = [
+        position
+        for position, statement in enumerate(function.body)
+        if isinstance(statement, ast.If)
+        and _expr(statement.test)
+        == "outcome.kind is AuthOutcomeKind.THROTTLED or not outcome.is_auth_failure"
+        and len(statement.body) == 1
+        and isinstance(statement.body[0], ast.Return)
+        and not statement.orelse
+    ]
+    if not (
+        len(classify) == 1
+        and len(resolves) == 1
+        and len(selects) == 1
+        and len(extends) == 1
+        and len(throttles) == 1
+    ):
+        return False
+    resolve = resolves[0]
+    appended = extends[0].args[0] if len(extends[0].args) == 1 else None
+    order = [
+        _top_index(index, function, node) for node in (classify[0], resolve, selects[0], extends[0])
+    ]
+    return (
+        _expr(resolve.func) == "self._host.auth_resolver.resolve_for_remote"
+        and tuple(map(_expr, resolve.args[:2])) == ("host", "effective_url")
+        and _keywords(classify[0]).get("anonymous_leg") == "True"
+        and _keywords(selects[0]).get("has_token") == "True"
+        and isinstance(appended, ast.GeneratorExp)
+        and any("candidate.use_token" in _expr(test) for test in appended.generators[0].ifs)
+        and -1 not in order
+        and order[0] < throttles[0] < order[1] < order[2] <= order[3]
+    )
+
+
+def _rest_credential(index: TreeIndex, method: ast.FunctionDef) -> bool:
+    """REST reuses the escalated attempt credential and never resolves its own."""
+    rest = index.function("DownloadDelegate._download_gitlab_file_via_rest")
+    calls = _calls(index, method, "self._download_gitlab_file_via_rest")
+    return (
+        isinstance(rest, ast.FunctionDef)
+        and len(calls) == 1
+        and _keywords(calls[0]).get("token") == "rest_token"
+        and not _resolutions(index, rest)
+    )
+
+
 def _rest_gate(index: TreeIndex, method: ast.FunctionDef, loop: ast.For) -> bool:
     """Require authorization accumulated from executed attempts before REST."""
     bindings = assignments_to(index, method, "rest_eligible")
@@ -166,7 +295,6 @@ def _check_gitlab_sparse_plan(provider: FactsProvider) -> tuple[Violation, ...]:
         method,
     )
     plan = _binding(index, method, "plan")
-    anonymous_plan = _binding(index, method, "anonymous_plan")
     loops = [
         node
         for node in method.body
@@ -175,29 +303,31 @@ def _check_gitlab_sparse_plan(provider: FactsProvider) -> tuple[Violation, ...]:
         and _expr(node.iter) == "plan.attempts"
     ]
     require(
-        isinstance(plan, ast.Call)
-        and _expr(plan.func) == "self._host._transport_selector.select"
-        and isinstance(anonymous_plan, ast.Call)
-        and _expr(anonymous_plan.func) == "self._host._transport_selector.select"
-        and _keywords(plan).get("candidate_url") == "candidate_url"
-        and _keywords(plan).get("allow_fallback") == "self._host._allow_fallback"
-        and len(loops) == 1,
-        "selector plan execution",
+        isinstance(plan, ast.Call) and _anonymous_plan(index, method, loops),
+        "anonymous-first selector plan execution",
         method,
     )
-    attempt_ctx = _binding(index, method, "attempt_ctx")
     git_env = _binding(index, method, "git_env")
     require(
         _expr(_binding(index, method, "resolver")) == "self._host.auth_resolver"
-        and isinstance(attempt_ctx, ast.Call)
-        and _expr(attempt_ctx.func) == "resolver.resolve_for_remote"
-        and tuple(map(_expr, attempt_ctx.args[:2])) == ("host", "effective_url")
         and isinstance(git_env, ast.IfExp)
         and _expr(git_env.test) == "attempt.use_token"
         and _expr(git_env.body) == "resolver.git_env_for_remote(attempt_ctx, effective_url)"
         and _expr(git_env.orelse)
         == "resolver.build_native_git_credential_env(host_info, effective_url)",
         "AuthResolver routing",
+        method,
+    )
+    require(
+        _lazy_attempt_credential(index, method),
+        "lazy token-attempt credential",
+        method,
+    )
+    require(
+        len(loops) == 1
+        and _challenge_escalation(index, method, loops[0])
+        and _escalation_owner(index),
+        "throttle-exempt challenge escalation",
         method,
     )
     prepared = _calls(index, method, "self._download_gitlab_file_via_git")
@@ -218,6 +348,7 @@ def _check_gitlab_sparse_plan(provider: FactsProvider) -> tuple[Violation, ...]:
         "executed HTTPS REST gate",
         method,
     )
+    require(_rest_credential(index, method), "REST attempt credential", method)
     return tuple(findings)
 
 
@@ -226,7 +357,10 @@ RULES = (
         id=RULE_ID,
         group=GROUP,
         guard_ids=(RULE_ID,),
-        description="GitLab sparse fetch consumes transport selection and prepared auth before gated REST.",
+        description=(
+            "GitLab sparse fetch runs one anonymous-first selector plan, resolves only for "
+            "token attempts appended after a non-throttle failure, and gates REST."
+        ),
         check=_check_gitlab_sparse_plan,
     ),
 )
