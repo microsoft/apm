@@ -29,7 +29,7 @@ jobs:
           - side: before
             ref: '633f31bb3554cf3d4422ea1f192275170aac8d28'
           - side: head
-            ref: 'eac57b2eae85d82b639d81a065d1d19990799ec3'
+            ref: 'fea375ec6f202e029a13e9ff961dac97cb558396'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
