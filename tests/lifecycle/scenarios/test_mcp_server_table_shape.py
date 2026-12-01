@@ -105,3 +105,37 @@ def test_uninstall_refuses_a_list_server_table_by_name(lifecycle_world) -> None:
     retried = driver.run(world, ["uninstall", spec], scope="user")
     assert retried.returncode == 0, _out(retried)
     assert _SERVER not in json.loads(config.read_text("utf-8")).get("mcpServers", {})
+
+
+def test_a_list_table_claude_config_is_named_on_install_and_uninstall(lifecycle_world) -> None:
+    """Project .mcp.json (Claude, and project Copilot through it) with a list table:
+    install refuses the write by name (shipped class 1) and uninstall refuses in its
+    preflight; neither prints a traceback, and the user's bytes never change."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    (world.project / ".claude").mkdir(exist_ok=True)
+    config = world.project / ".mcp.json"
+    config.write_text(
+        json.dumps({"mcpServers": [["mine", {"command": "user-tool"}]]}, indent=2) + "\n",
+        "utf-8",
+    )
+    before = config.read_bytes()
+    package = LocalPackageFactory(world.root / "owned").create(
+        "o-mcp", version="1.0.0", mcp_dependencies=[_DECLARATION]
+    )
+    spec = str(package.root)
+
+    installed = driver.run(world, ["install", spec, "--target", "claude"])
+    approved = driver.run(world, ["approve", spec])
+    deployed = driver.run(world, ["install", "--target", "claude"])
+    removed = driver.run(world, ["uninstall", spec])
+
+    for step in (installed, approved, deployed, removed):
+        assert "Traceback" not in _out(step), _out(step)
+        assert "AttributeError" not in _out(step), _out(step)
+    assert deployed.returncode == 1, _out(deployed)
+    assert ".mcp.json" in _out(deployed), _out(deployed)
+    assert config.read_bytes() == before, "a list-table config was rewritten"
+    if removed.returncode != 0:
+        assert _out(removed).count(".mcp.json") >= 1, _out(removed)
+        assert _out(removed).count(_STOPPED) == 1, _out(removed)

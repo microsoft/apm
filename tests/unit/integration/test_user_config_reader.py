@@ -232,7 +232,7 @@ def test_write_receipt_check_reads_bom_files_like_the_adapters(tmp_path: Path, r
         ('{"mcpServers": {"s": {"command": "x"}}}', None),
         ("", None),
         ('{"mcpServers": [["s", {"command": "x"}]]}', "its 'mcpServers' table is not an object."),
-        ('{"mcpServers": {"s": 1},}', "is not valid JSON (line 1 column 25"),
+        ('{"mcpServers": {"s": 1},}', "<json.loads position>"),
     ],
     ids=["object", "blank", "list-table", "trailing-comma"],
 )
@@ -248,6 +248,12 @@ def test_mcp_cleanup_refusal_judges_the_config_before_any_change(
     config.write_text(text, encoding="utf-8")
 
     refusal = mcp_cleanup_refusal(client, config, "mcp.json")
+    if expected == "<json.loads position>":
+        # The parser's own position, so a Python release that reports another column holds.
+        try:
+            json.loads(text)
+        except json.JSONDecodeError as exc:
+            expected = f"is not valid JSON (line {exc.lineno} column {exc.colno}"
 
     assert (refusal is None) if expected is None else (expected in refusal)
     assert config.read_text(encoding="utf-8") == text
