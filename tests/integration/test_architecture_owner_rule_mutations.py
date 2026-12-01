@@ -5487,6 +5487,14 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         intent="install -g creates a target root behind a foreign link (AUD G1).",
     ),
     MutationCase(
+        guard_id="install-deployment-deploy-write-seam",
+        rule_id="install-deployment-deploy-write-seam",
+        path="src/apm_cli/utils/atomic_io.py",
+        old="        refuse_foreign_user_link(path.parent)\n",
+        new="        pass\n",
+        intent="An atomic -g publish stops walking HOME to the file right before it writes.",
+    ),
+    MutationCase(
         guard_id="transport-platform-url-path-security",
         rule_id="transport-platform-url-path-security",
         path="src/apm_cli/utils/git_env.py",

@@ -136,6 +136,8 @@ _SEAMED_FUNCTIONS: dict[str, frozenset[str] | None] = {
 # (path, function) -> the refusal they must call first (#5578, AUD G2).
 _FOREIGN_LINK_REFUSERS = {
     ("src/apm_cli/compilation/output_writer.py", "write_many"): "refuse_foreign_user_link",
+    # The walk closest to every atomic publish; seam writers that publish skip theirs.
+    ("src/apm_cli/utils/atomic_io.py", "publish_target"): "refuse_foreign_user_link",
     # compile -g resolves the root first: the logical path goes to the same owner.
     (
         "src/apm_cli/compilation/user_root_context.py",

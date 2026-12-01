@@ -55,7 +55,7 @@ def umask_file_mode(path: Path) -> int | None:
             os.unlink(probe)
 
 
-def publish_target(path: Path) -> Path:
+def publish_target(path: Path, *, walk: bool = True) -> Path:
     """The file an atomic write to *path* replaces (#5578).
 
     A user-scope (``-g``) command writes through a link the user owns at or
@@ -68,7 +68,8 @@ def publish_target(path: Path) -> Path:
     """
     from apm_cli.utils.path_security import refuse_foreign_user_link
 
-    refuse_foreign_user_link(path.parent)
+    if walk:  # the check closest to the write; walk=False only asks where it lands
+        refuse_foreign_user_link(path.parent)
     if not path.is_symlink():
         return path
     from apm_cli.utils.diagnostics import printable_ascii_text

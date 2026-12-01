@@ -25,7 +25,6 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
-import threading
 import urllib.parse as _up
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -200,9 +199,6 @@ def followed_user_link(link: Path) -> bool:
     return user_owned_link(Path(text))
 
 
-_JUST_VERIFIED = threading.local()
-
-
 def foreign_user_link(path: Path) -> Path | None:
     """The first link on *path* that a ``-g`` write must not follow, or ``None``.
 
@@ -223,21 +219,7 @@ def foreign_user_link(path: Path) -> Path | None:
         return None
     home = os.path.abspath(Path.home()).rstrip(os.sep) + os.sep
     current = Path(os.path.abspath(path))
-    text = str(current)
-    # One walk per write: the seam walks the full path just before the write; the
-    # publish step's asks for it or an ancestor reuse that walk until the seam
-    # ends the write (forget_verified_write); every new write walks again.
-    verified = getattr(_JUST_VERIFIED, "path", None)
-    if verified is not None and (verified == text or verified.startswith(text + os.sep)):
-        return None
-    found = _walk_foreign_link(current, roots, home)
-    _JUST_VERIFIED.path = text if found is None else None
-    return found
-
-
-def forget_verified_write() -> None:
-    """End the current write: the next ask walks again (the seam calls it after each write)."""
-    _JUST_VERIFIED.path = None
+    return _walk_foreign_link(current, roots, home)
 
 
 def _walk_foreign_link(current: Path, roots: tuple[str, ...], home: str) -> Path | None:
