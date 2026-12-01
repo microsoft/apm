@@ -520,11 +520,7 @@ def _migrate_legacy_skills(
 
 
 def _refuse_corrupt_bundle_hashes(global_: bool, logger) -> None:
-    """A recorded bundle hash that is not one digest is a corrupt lock: refuse first (R140).
-
-    v0.39.2 failed this reinstall too, after writing; the refusal now comes first.
-    An absent hash (an older lock) is no corruption; the claim is just unprovable.
-    """
+    """A malformed recorded bundle hash refuses first (R140); v0.39.2 failed later."""
     from ..core.deployment_ledger import DeploymentLedgerCodec
     from ..core.deployment_state import MalformedBundleHashError
     from ..deps.lockfile import LockFile, get_lockfile_path
