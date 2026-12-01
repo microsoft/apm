@@ -1,3 +1,2 @@
 # label  commit-sha  suites
-p5674b 9e7646d6669f2484b2df03092c0bdc3132ef0eb5 hk5674,hk5645h
-p5648p aa74c66c9d215bbeaaaf7b0e5e919c4bbc762cca hk5648
+p5604u 33634a388941c7fbc4080a6ec54df78caccee8ed hk5604u,hk5660
