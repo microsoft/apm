@@ -39,6 +39,7 @@ offence = _module().offence
         ("link", "..\\outside", "target resolves outside the repository"),
         ("a/b/link", "..\\..\\..\\outside", "target resolves outside the repository"),
         ("a/link", "..\\../x", "target resolves outside the repository"),
+        ("a/link", "b\\..\\..\\..\\x", "target resolves outside the repository"),
         ("a/b/link", "..\\README.md", None),
     ],
 )

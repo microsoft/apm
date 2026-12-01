@@ -66,6 +66,12 @@ def _run(repo: Path) -> subprocess.CompletedProcess[str]:
             id="out-of-repo",
         ),
         pytest.param("win-link", "C:\\Users\\dev\\.venv", "absolute target", id="windows-drive"),
+        pytest.param(
+            "a/b/win-rel",
+            "..\\..\\..\\outside",
+            "target resolves outside the repository",
+            id="backslash-escape",
+        ),
     ],
 )
 def test_a_link_leaving_the_repository_fails_the_step(
