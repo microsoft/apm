@@ -228,7 +228,8 @@ def test_a_v0392_root_lock_for_a_legacy_subdir_entry_switches_on_reinstall(
     the entry as written: the same repository with ``subdir``. A plain install
     replays the v0.39.2 lock unchanged (lock-first replay, #3911), and so does
     ``apm update``: the locked root identity is kept (pinned here; migrating it
-    on update is a follow-up). Removing and re-adding the plugin
+    on update is #5669, a stacked 0.39.3 release blocker per R150). Removing and
+    re-adding the plugin
     (``apm uninstall`` then ``apm install --refresh``) deploys ``packages/tool``,
     retires the root's files and leaves one lock key.
     """
@@ -271,6 +272,11 @@ def test_a_v0392_root_lock_for_a_legacy_subdir_entry_switches_on_reinstall(
     )
     rows = [row for row in world.lock(project)["dependencies"] if row["repo_url"] == _IN_MARKET]
     assert [row.get("virtual_path") for row in rows] == [_SUBDIR], rows
+    # I2: the switched state is converged; a rerun changes no bytes.
+    settled = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+    again = world.apm(project, "install", expect=None)
+    assert again.returncode == 0, output(again)
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == settled
 
 
 @pytest.mark.parametrize("source", BLANK.values(), ids=BLANK.keys())
