@@ -63,7 +63,9 @@ def _read_audited_lock(lockfile_path: Path) -> tuple[Any, CheckResult | None]:
             DeploymentLedgerCodec.local_bundle_paths(lock)  # R140: corrupt bundle hash
         return lock, None
     except MalformedBundleHashError as exc:
-        return None, CheckResult(name="lockfile-exists", passed=False, message=str(exc))
+        return None, CheckResult(
+            name="lockfile-exists", passed=False, message=exc.at(lockfile_path)
+        )
     except UnsupportedLockfileVersionError as exc:
         # A lockfile from a newer APM fails the gate and names both remedies (#4233).
         return None, CheckResult(
