@@ -278,7 +278,7 @@ class TestReconcileDroppedTargetsMalformedNative:
         sidecar = codex_dir / "apm-hooks.json"
         _write_json(sidecar, {"PreToolUse": [{"_apm_source": "pkg"}]})
 
-        with caplog.at_level("WARNING"):
+        with caplog.at_level("DEBUG"):
             stats = HookIntegrator().reconcile_dropped_targets(tmp_path, ["codex"])
 
         assert stats["errors"] == 1
@@ -287,6 +287,9 @@ class TestReconcileDroppedTargetsMalformedNative:
             "malformed" in record.message.lower() or "unreadable" in record.message.lower()
             for record in caplog.records
         )
+        # I9: the user is told once (the parse refusal or the console warning); the log
+        # record stays below WARNING so logging's lastResort never prints it a second time.
+        assert not [r for r in caplog.records if r.levelname == "WARNING" and "codex" in r.message]
 
     def test_native_marker_stripped_when_present_without_sidecar(self, tmp_path: Path) -> None:
         """Defense-in-depth: if a native file ever carries an inline

@@ -481,8 +481,9 @@ def _preflight_uninstall_writes(
     if dry_run:
         return (None, False)
     _refuse_unvalidated_paths(lockfile, removed_keys, deploy_root, scope, logger, kept_paths)
-    # The targets cleanup touches; a non-regular config is named by
-    # refuse_refused_hook_cleanup above, the one owner (R1).
+    # The targets cleanup touches, dropped ones included (R149); a non-regular,
+    # linked or unparseable config is named by refuse_refused_hook_cleanup above,
+    # the one owner (R1), on those same targets.
     names = cleanup_target_names(
         deploy_root, manifest_path, lockfile, user_scope=user_scope, removed_keys=removed_keys
     )
