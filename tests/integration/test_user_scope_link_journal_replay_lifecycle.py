@@ -50,8 +50,11 @@ def _hook_package(root: Path) -> None:
     write(root / ".apm" / "hooks" / "scripts" / "p.sh", "#!/bin/bash\nexit 0\n")
 
 
-def _linked(home: Path, relative: str, content: str) -> tuple[Path, Path, str]:
-    real = home / "dotfiles" / Path(relative).name
+def _linked(world: ReplayWorld, relative: str, content: str, where: str):
+    """A stow-style link at HOME/*relative* into dotfiles inside or outside HOME."""
+    home = world.isolated.home
+    base = home if where == "in-home" else world.isolated.work_root
+    real = base / "dotfiles" / Path(relative).name
     real.parent.mkdir(parents=True, exist_ok=True)
     real.write_text(content, encoding="utf-8")
     link = home / relative
@@ -67,15 +70,19 @@ def _killed_install(world: ReplayWorld, kill_path: str) -> None:
     env["PYTHONPATH"] = os.pathsep.join(
         part for part in (str(_KILL_HOOK), env.get("PYTHONPATH", "")) if part
     )
-    command = (*driver.driver_command("engine"), "install", "-g")
+    command = (*driver.driver_command("engine"), "install", "-g")  # writes through the link
     result = subprocess.run(
         command, cwd=world.isolated.home, env=env, capture_output=True, text=True, timeout=300
     )
     assert result.returncode == _KILLED_EXIT, (command, result.stdout, result.stderr)
 
 
+_WHERE = ["in-home", "outside-home"]
+
+
+@pytest.mark.parametrize("where", _WHERE)
 def test_a_killed_hook_write_through_a_config_link_replays(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, where: str
 ) -> None:
     """write_seam.atomic_write_text (merged hooks) through ~/.claude/settings.json -> dotfiles."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
@@ -92,9 +99,9 @@ def test_a_killed_hook_write_through_a_config_link_replays(
         },
         world.isolated.config_root / "apm.yml",
     )
-    link, real, pointer = _linked(home, ".claude/settings.json", '{"theme": "dark"}\n')
+    link, real, pointer = _linked(world, ".claude/settings.json", '{"theme": "dark"}\n', where)
 
-    _killed_install(world, ".claude/settings.json")
+    _killed_install(world, "dotfiles/settings.json")  # the -g write lands on the destination
     result = world.apm("install", "-g", cwd=home, expect=None)
 
     text = _text(result)
@@ -105,8 +112,9 @@ def test_a_killed_hook_write_through_a_config_link_replays(
     assert json.dumps(doc.get("hooks", {})).count("p.sh") == 1, doc
 
 
+@pytest.mark.parametrize("where", _WHERE)
 def test_a_killed_mcp_write_through_a_config_link_replays(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, where: str
 ) -> None:
     """write_seam.write_json_config (MCP) through ~/.cursor/mcp.json -> dotfiles."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
@@ -121,9 +129,9 @@ def test_a_killed_mcp_write_through_a_config_link_replays(
         world.isolated.config_root / "apm.yml",
     )
     mine = '{"mcpServers": {"mine": {"command": "true"}}}\n'
-    link, real, pointer = _linked(home, ".cursor/mcp.json", mine)
+    link, real, pointer = _linked(world, ".cursor/mcp.json", mine, where)
 
-    _killed_install(world, ".cursor/mcp.json")
+    _killed_install(world, "dotfiles/mcp.json")
     result = world.apm("install", "-g", cwd=home, expect=None)
 
     text = _text(result)
