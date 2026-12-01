@@ -1450,6 +1450,7 @@ def test_a_user_link_flipped_to_a_foreign_target_before_the_unlink_deletes_nothi
     from apm_cli.utils.path_security import PathTraversalError, following_user_links
 
     home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
     monkeypatch.setenv("HOME", str(home))
     dotfiles = tmp_path / "dotfiles" / "cursor"
     dotfiles.mkdir(parents=True)
