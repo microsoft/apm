@@ -82,14 +82,22 @@ def _reject_symlink_config(
                 current = current / child
                 symlink_candidates.add(current)
             break
+    from apm_cli.utils.path_security import followed_user_link
+
     try:
-        has_symlink = any(path.is_symlink() for path in symlink_candidates)
+        # -g writes through a link the user owns (#5578); the writer keeps it.
+        has_symlink = any(
+            path.is_symlink() and not followed_user_link(path) for path in symlink_candidates
+        )
     except OSError:
         has_symlink = True
     if not has_symlink:
         return False
+    from apm_cli.integration.hook_ownership import named_link
+
     message = (
-        f"Refusing to clean symlinked MCP config: {label} ({config_path}). "
+        f"Refusing to clean symlinked MCP config: {label} "
+        f"({named_link(config_path, str(config_path))}). "
         "Replace the symlink with a regular file or directory, then retry."
     )
     if fail_on_write_error:

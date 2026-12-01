@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from apm_cli.utils.realpath_win import release_held
+from apm_cli.utils.user_link_policy import strict_user_links
 
 T = TypeVar("T")
 
@@ -640,3 +641,9 @@ def robust_replace(
         f"replace {src_p} -> {dst_p}",
         max_retries=max_retries,
     )
+
+
+# Every rmtree callback, including robust_copytree's partial cleanup that
+# calls shutil.rmtree directly, sees links strictly: deletion never goes
+# through a -g user link (S113). Bound here so callers resolve it at call time.
+_on_readonly_retry = strict_user_links(_on_readonly_retry)
