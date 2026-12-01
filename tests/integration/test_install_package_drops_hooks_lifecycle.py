@@ -481,7 +481,20 @@ def _tree(root: Path) -> dict[str, bytes]:
 
 
 # Antigravity's uninstall leaves dependency entries behind (#5661, fixed by #5665).
-@pytest.mark.parametrize("target", sorted(set(_MERGE_HOOK_TARGETS) - {"antigravity"}))
+_ANTIGRAVITY_UNINSTALL = KnownFailure(
+    "#5661",
+    "antigravity uninstall leaves the removed dependency's hook entries (fixed by #5665)",
+    r"the dependency's entry stayed|Not deployed to antigravity",
+)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        pytest.param(name, marks=_ANTIGRAVITY_UNINSTALL.mark()) if name == "antigravity" else name
+        for name in sorted(_MERGE_HOOK_TARGETS)
+    ],
+)
 def test_uninstall_keeps_the_projects_root_local_hooks(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
@@ -693,3 +706,172 @@ def test_prune_keeps_the_projects_root_local_hooks(tmp_path: Path, apm_binary_pa
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert _entries(json.loads(config.read_text(encoding="utf-8")), "own.sh") == own_before
+
+
+_UNREADABLE_FORMS = [
+    pytest.param(
+        "hooks-dir-mode-000",
+        marks=pytest.mark.skipif(
+            sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX modes as non-root"
+        ),
+    ),
+    pytest.param(
+        "hook-file-mode-000",
+        marks=pytest.mark.skipif(
+            sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX modes as non-root"
+        ),
+    ),
+    "malformed-json",
+    pytest.param(
+        "hook-file-fifo", marks=pytest.mark.skipif(sys.platform == "win32", reason="needs a FIFO")
+    ),
+    pytest.param(
+        "hooks-dir-dangling-link",
+        marks=pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink"),
+    ),
+    "hooks-dir-is-a-file",
+]
+
+
+def _break_root_hooks(project: Path, form: str) -> Path:
+    """Make the project's own hook source unreadable in *form*; return the path APM names."""
+    hooks = project / ".apm" / "hooks"
+    own = hooks / "own.json"
+    if form == "hooks-dir-mode-000":
+        hooks.chmod(0)
+        return hooks
+    if form == "hook-file-mode-000":
+        own.chmod(0)
+        return own
+    if form == "malformed-json":
+        own.write_text("{not json", encoding="utf-8")
+        return own
+    if form == "hook-file-fifo":
+        own.unlink()
+        os.mkfifo(own)
+        return own
+    shutil.rmtree(hooks)
+    if form == "hooks-dir-dangling-link":
+        hooks.symlink_to(project / "missing-hooks", target_is_directory=True)
+    else:
+        hooks.write_text("not a directory\n", encoding="utf-8")
+    return hooks
+
+
+def _repair_root_hooks(project: Path, form: str, sources: dict[str, bytes]) -> None:
+    """Undo :func:`_break_root_hooks`, restoring the hook sources byte for byte."""
+    hooks = project / ".apm" / "hooks"
+    if form == "hooks-dir-mode-000":
+        hooks.chmod(0o755)
+    elif form == "hook-file-mode-000":
+        (hooks / "own.json").chmod(0o644)
+    elif hooks.is_symlink() or hooks.is_file():
+        hooks.unlink()
+    elif (hooks / "own.json").exists() or os.path.lexists(hooks / "own.json"):
+        (hooks / "own.json").unlink()
+    for relative, data in sources.items():
+        write(hooks / relative, data.decode("utf-8"))
+
+
+@pytest.mark.parametrize("op", ["install", "uninstall"])
+@pytest.mark.parametrize("form", _UNREADABLE_FORMS)
+def test_every_unreadable_root_hook_source_is_named_once_and_never_silent(
+    tmp_path: Path, apm_binary_path: Path, form: str, op: str
+) -> None:
+    """#5656 / R138: whatever makes the project's own .apm/hooks unreadable (a mode-000
+    directory or file, malformed JSON, a FIFO, a dangling link, a file in its place),
+    install and uninstall exit 0, remove the root's merged entries rather than guess,
+    leave no entry running a missing script, and name the source ONCE with the catalog
+    remedy. Install keeps the dependency's entry; uninstall removes it. Following the
+    printed hint (repair, then `apm install`) restores the root's entry."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    (world.project / ".claude").mkdir()
+    p = world.project / "vendor" / "p"
+    _hook_package(p, "p", matcher="Bash")
+    _hook_package(world.project, "own", matcher="Own")
+    _manifest(world, ["./vendor/p"], ["./vendor/p"])
+    world.apm("install")
+    config = world.project / ".claude" / "settings.json"
+    own_before = _entries(json.loads(config.read_text(encoding="utf-8")), "own.sh")
+    assert own_before and _entries(json.loads(config.read_text(encoding="utf-8")), "p.sh")
+    hooks = world.project / ".apm" / "hooks"
+    sources = {
+        path.relative_to(hooks).as_posix(): path.read_bytes()
+        for path in sorted(hooks.rglob("*"))
+        if path.is_file()
+    }
+    named = _break_root_hooks(world.project, form)
+    try:
+        argv = ("install",) if op == "install" else ("uninstall", "./vendor/p")
+        result = world.apm(*argv, expect=None)
+    finally:
+        _repair_root_hooks(world.project, form, sources)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, output
+    document = json.loads(config.read_text(encoding="utf-8")) if config.exists() else {}
+    assert _entries(document, "own.sh") == [], "an unreadable root's entry was kept silently"
+    assert bool(_entries(document, "p.sh")) == (op == "install"), document
+    assert not config.exists() or _missing_scripts(world.project, config) == []
+    flat = "".join(output.split())
+    shown = {str(named), os.path.join(os.path.realpath(named.parent), named.name)}
+    lines = [
+        f"[!] Could not read the project hook source {path}, so its merged hook entries "
+        "were removed. Fix it, then run 'apm install' to restore the project's own hook "
+        "entries."
+        for path in shown
+    ]
+    assert sum(flat.count("".join(line.split())) for line in lines) == 1, output
+    assert output.count("Could not read the project hook source") == 1, output
+
+    restored = world.apm("install", expect=None)  # the printed hint, after the fix
+
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    assert _entries(json.loads(config.read_text(encoding="utf-8")), "own.sh") == own_before
+
+
+def test_a_dependency_named_like_the_project_deploys_beside_its_root_hooks(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5671: in a project named "p", a local dependency at ./vendor/p (marker _local/p,
+    the root's own) still gets its hook deployed beside the root's: both entries, no
+    warning, no missing script, and a second install changes no byte (I2)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    root = world.project / ".claude"
+    root.mkdir()
+    p = world.project / "vendor" / "p"
+    write(p / "apm.yml", "name: p\nversion: 1.0.0\n")
+    dependency_hook = {
+        "matcher": "Dep",
+        "hooks": [{"type": "command", "command": "bash ./lib/dep.sh"}],
+    }
+    write(p / ".apm" / "hooks" / "p.json", json.dumps({"hooks": {"PreToolUse": [dependency_hook]}}))
+    write(p / ".apm" / "hooks" / "lib" / "dep.sh", "#!/bin/bash\nexit 0\n")
+    _hook_package(world.project, "own", matcher="Own")
+    dump_yaml(
+        {
+            "name": "p",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": ["./vendor/p"]},
+            "executables": {"allow": {"./vendor/p": {"hooks": True}}},
+        },
+        world.project / "apm.yml",
+    )
+
+    result = world.apm("install", expect=None)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, output
+    config, sidecar = root / "settings.json", root / "apm-hooks.json"
+    document = json.loads(config.read_text(encoding="utf-8"))
+    assert _entries(document, "lib/dep.sh"), "the dependency's hook was not deployed"
+    assert _entries(document, "scripts/own.sh"), "the project's own hook was not deployed"
+    assert "[!]" not in output, output
+    assert _missing_scripts(world.project, config) == []
+    before = (config.read_bytes(), sidecar.read_bytes())
+
+    again = world.apm("install", expect=None)
+
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (config.read_bytes(), sidecar.read_bytes()) == before, "the second install changed it"
