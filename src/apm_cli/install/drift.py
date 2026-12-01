@@ -874,7 +874,7 @@ def diff_scratch_against_project(
     from apm_cli.install.drift_replay_support import merged_config_paths
 
     linked = merged_config_paths(project_root, targets) if user_scope else frozenset()
-    project_files = _walk_managed(project_root, governed, linked_configs=linked)
+    project_files = _walk_managed(project_root, governed, linked_configs=linked, follow=user_scope)
     # Hook merge targets are shared with the user and never claimed in
     # deployed_files, so they can never be "unrecorded". Their APM-owned slice
     # is compared through hook_ownership; sidecars compare all owned content

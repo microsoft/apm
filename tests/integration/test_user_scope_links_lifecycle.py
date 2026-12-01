@@ -814,6 +814,13 @@ def test_user_scope_follows_a_nested_dotfiles_chain(
     assert (dotfiles / "skills" / "s-skill" / "SKILL.md").is_file(), text
     assert lock.is_file() and not lock.is_symlink()
     _assert_logical_lock_rows(world)
+    # #5598 review: the -g audit reads the skill through both links, as install wrote it.
+    state = _home_state(home)
+    audit = world.apm("audit", "--ci", cwd=world.isolated.config_root, expect=None)
+    audit_text = " ".join((audit.stdout + audit.stderr).split())
+    assert audit.returncode == 0, audit_text
+    assert "unintegrated" not in audit_text, audit_text
+    assert _home_state(home) == state, "audit wrote"
 
 
 def _tree_bytes(root: Path) -> dict[str, bytes]:
