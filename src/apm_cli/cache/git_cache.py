@@ -1530,7 +1530,15 @@ class GitCache:
         otherwise block every landing, so the cache never heals (#5652).
         """
         if os.path.lexists(final_dir) and (final_dir.is_symlink() or not final_dir.is_dir()):
-            _log.warning("[!] Discarding cached git repository %s: not a directory", final_dir.name)
+            from ..utils.console import _rich_warning
+            from ..utils.diagnostics import printable_ascii_text
+
+            # One console [!] line in #5640's wording, never a raw logging line.
+            shown = printable_ascii_text(os.path.abspath(final_dir))
+            _rich_warning(
+                f"Discarding cached git repository {shown} (not a directory); fetching it again.",
+                symbol="warning",
+            )
             self._evict_checkout(final_dir)
 
     def get_cache_stats(self) -> dict[str, int]:

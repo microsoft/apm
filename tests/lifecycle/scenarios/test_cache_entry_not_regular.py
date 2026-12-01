@@ -89,6 +89,11 @@ def test_a_non_directory_checkout_entry_is_discarded_and_the_cache_heals(
     healed = _fresh_install(world)
 
     assert healed.returncode == 0, _evidence(healed)
+    # Named once, as one console line in #5640's wording (no raw logging line).
+    output = " ".join((healed.stdout + healed.stderr).split())
+    assert output.count("Discarding cached git repository") == 1, _evidence(healed)
+    assert "(not a directory); fetching it again." in output, _evidence(healed)
+    assert "WARNING apm_cli" not in output, _evidence(healed)
     assert entry.is_dir() and not entry.is_symlink(), "the cache entry was not rebuilt"
     assert not stat.S_ISFIFO(entry.lstat().st_mode)
     assert any((world.project / "apm_modules").rglob("SKILL.md")), _evidence(healed)
