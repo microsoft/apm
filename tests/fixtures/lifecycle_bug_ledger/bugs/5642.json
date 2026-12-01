@@ -20,6 +20,7 @@
     "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_first_install_over_user_entries_names_nothing",
     "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_two_packages_kept_in_one_config_share_one_line",
     "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_update_to_a_new_commit_names_the_kept_entry_once",
-    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_cursor_refuses_an_unreadable_record"
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_cursor_refuses_an_unreadable_record",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_exact_claimed_twin_in_another_scope_is_not_adopted"
   ]
 }

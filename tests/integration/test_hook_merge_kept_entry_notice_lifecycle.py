@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
-from tests.integration._install_audit_replay_kit import ReplayWorld, write
+from tests.integration._install_audit_replay_kit import ReplayWorld, tree_digest, write
 from tests.integration.test_hook_unproven_entry_notice_lifecycle import (
     _USER_TARGETS,
     _hook_package,
@@ -318,11 +318,34 @@ def test_cursor_refuses_an_unreadable_record(tmp_path: Path, apm_binary_path: Pa
     cell = _Scoped.create(tmp_path, apm_binary_path, "cursor", "project")
     cell.sidecar.write_text("{not json", encoding="utf-8")
     _ship(cell.package, {"PreToolUse": _bash("bash ./scripts/p.sh --v2")})
-    lock = cell.world.project / "apm.lock.yaml"
-    config, lock_text = cell.config.read_bytes(), lock.read_bytes()
+    before = tree_digest(cell.world.project)  # apm.yml, lock, config, record, every file
 
     result = cell.world.apm("install", expect=1)
 
-    assert "cannot read hook configuration apm-hooks.json" in _text(result), _text(result)
-    assert cell.config.read_bytes() == config and lock.read_bytes() == lock_text
-    assert cell.sidecar.read_text(encoding="utf-8") == "{not json"
+    text = _text(result)
+    assert text.count("cannot read hook configuration apm-hooks.json") == 1, text
+    assert tree_digest(cell.world.project) == before
+
+
+def test_exact_claimed_twin_in_another_scope_is_not_adopted(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R135 (3): a lock-claimed exact twin in the user scope's config is outside the project merge.
+
+    The project install neither adopts, records nor names it: the user config and its record
+    keep every byte, and the project config gets its own single entry.
+    """
+    user = _Scoped.create(tmp_path, apm_binary_path, "claude", "user")
+    user.sidecar.write_text("{not json", encoding="utf-8")  # the user twin is now unmarked
+    home_before = (user.config.read_bytes(), user.sidecar.read_bytes())
+    project = _Scoped(user.world, "claude", False, user.package, str(user.package))
+    project.config.parent.mkdir(parents=True, exist_ok=True)
+    project.manifest([project.spec])
+
+    result = project.apm("install")
+
+    text = _text(result)
+    assert "Kept " not in text, text
+    assert (user.config.read_bytes(), user.sidecar.read_bytes()) == home_before
+    rendered = project.config.read_text(encoding="utf-8")
+    assert rendered.count("p.sh") == 1, rendered
