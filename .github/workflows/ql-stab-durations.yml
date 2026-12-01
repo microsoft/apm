@@ -1,5 +1,5 @@
 name: QL stab durations
-# Probe only (never merged): measure every lifecycle smoke shard on main 76d066e9610dc2923cb2ebea63e7c530f4c7f0c4
+# Probe only (never merged): measure every lifecycle smoke shard on main 2e6c52cc8d4479c95822ae2b2f65838d3ffe11f0
 # exactly as ci.yml runs it, storing per-node durations and the pytest wall.
 on:
   push:
@@ -18,7 +18,7 @@ jobs:
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
-        ref: 76d066e9610dc2923cb2ebea63e7c530f4c7f0c4
+        ref: 2e6c52cc8d4479c95822ae2b2f65838d3ffe11f0
     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: '3.12'
