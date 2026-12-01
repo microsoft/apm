@@ -12,6 +12,7 @@ SCOPE={project,user} ORDER={ab,ba}; axis and ids in tests/lifecycle/owner_multip
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, write
+from tests.integration.test_hook_unproven_entry_notice_lifecycle import _hook_package
 from tests.lifecycle.owner_multiplicity import OBLIGATION, cell_id, cells
 
 pytestmark = [
@@ -266,3 +268,148 @@ def test_a_package_that_drops_its_hooks_never_keeps_a_record_for_the_user_twin(
     after = _AFTER_DROP[op](world)
     assert after.returncode == 0, _text(after)
     assert world.entries() == 1, f"the user's identical twin was removed: {_text(after)}"
+
+
+def test_a_copy_two_packages_sharing_a_leaf_name_leave_behind_is_named_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Rule: a legacy leaf record two installed packages could both own proves at most
+    one copy. When both leave, the other copy runs their former script: it is named
+    once with how to remove it, the script it runs stays, and the lock records neither."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    repos = {}
+    for org in ("org1", "org2"):
+        repository = world.factory.create(f"{org}-x")
+        _hook_package(repository.worktree, "x")  # both deploy .claude/hooks/x/scripts/x.sh
+        world.factory.commit(repository, message=f"publish {org}/x")
+        repos[org] = repository
+    world.env = world.factory.url_rewrite_subprocess_env_many(
+        [(repo, f"https://github.com/{org}/x.git") for org, repo in repos.items()]
+    )
+    deps = ["org1/x", "org2/x"]
+    target = "claude"
+    config = world.project / ".claude" / "settings.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": [target],
+            "dependencies": {"apm": deps},
+            "executables": {"allow": {dep: {"hooks": True} for dep in deps}},
+        },
+        world.project / "apm.yml",
+    )
+    installed = world.apm("install", expect=None)
+    assert installed.returncode == 0, _text(installed)
+    assert config.read_text(encoding="utf-8").count("x.sh") == 2
+    sidecar = config.parent / "apm-hooks.json"
+    data = json.loads(sidecar.read_text(encoding="utf-8"))
+    for records in data.values():
+        for record in records:
+            if record.get("_apm_source") == "org1/x":
+                record["_apm_source"] = "x"  # the legacy leaf spelling
+    sidecar.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    result = world.apm("uninstall", *deps, expect=None)
+
+    text = _text(result)
+    left = config.read_text(encoding="utf-8").count("x.sh") if config.is_file() else 0
+    lock_path = world.project / "apm.lock.yaml"
+    lock = lock_path.read_text(encoding="utf-8") if lock_path.is_file() else ""
+    assert result.returncode == 0, text
+    assert "org1/x" not in lock and "org2/x" not in lock, lock
+    assert left == 1, text
+    assert text.count("Kept a PreToolUse/Bash hook entry in .claude/settings.json") == 1, text
+    assert "Remove them yourself if they are no longer wanted." in text, text
+    assert (world.project / ".claude" / "hooks" / "x" / "scripts" / "x.sh").is_file()
+
+
+def _scripted_world(tmp_path: Path, apm_binary_path: Path) -> _World:
+    world = _World(tmp_path, apm_binary_path, {"OWNERS": "1", "TGT": "claude", "SCOPE": "project"})
+    package = world.world.project / "vendor" / "a"
+    shutil.rmtree(package / ".apm" / "hooks")
+    _hook_package(package, "a")  # an entry that runs the package's deployed script
+    installed = world.apm("install")
+    assert installed.returncode == 0, _text(installed)
+    return world
+
+
+def _script_entries(world: _World) -> list[str]:
+    doc = json.loads(world.config.read_text(encoding="utf-8")) if world.config.is_file() else {}
+    return [
+        json.dumps(entry, sort_keys=True)
+        for entries in (doc.get("hooks") or {}).values()
+        for entry in entries
+        if "a.sh" in json.dumps(entry)
+    ]
+
+
+def _respell(world: _World, spellings: str) -> None:
+    """Record the deployed entry under the chosen marker spellings, in that order."""
+    sidecar = world.config.parent / "apm-hooks.json"
+    data = json.loads(sidecar.read_text(encoding="utf-8"))
+    for event, records in data.items():
+        if not isinstance(records, list):
+            continue
+        ours = [r for r in records if "a.sh" in json.dumps(r)]
+        rest = [r for r in records if r not in ours]
+        canonical = [dict(r) for r in ours]
+        leaf = [{**r, "_apm_source": "a"} for r in ours]
+        data[event] = (
+            rest
+            + {
+                "canonical-then-leaf": canonical + leaf,
+                "leaf-then-canonical": leaf + canonical,
+                "canonical-only": canonical,
+                "leaf-only": leaf,
+            }[spellings]
+        )
+    sidecar.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "spellings", ["canonical-then-leaf", "leaf-then-canonical", "canonical-only", "leaf-only"]
+)
+def test_uninstall_after_a_package_dropped_its_hooks_keeps_the_user_twin_named(
+    tmp_path: Path, apm_binary_path: Path, spellings: str
+) -> None:
+    """After a package drops its hooks, APM itself removed the record it no longer needs
+    and the lock claims no hook of it: uninstall keeps the user's identical twin,
+    names it once, and exits 0 with the package gone from the lock."""
+    world = _scripted_world(tmp_path, apm_binary_path)
+    _respell(world, spellings)
+    (entry,) = _script_entries(world)
+    doc = json.loads(world.config.read_text(encoding="utf-8"))
+    doc["hooks"]["PreToolUse"].append(json.loads(entry))
+    world.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    shutil.rmtree(world.world.project / "vendor" / "a" / ".apm" / "hooks")
+    dropped = world.apm("install")
+    assert dropped.returncode == 0, _text(dropped)
+    assert _script_entries(world) == [entry], _text(dropped)
+
+    result = world.apm("uninstall", world.specs["a"])
+
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert _script_entries(world) == [entry], text
+    assert text.count("Kept ") == 1 and ".claude/settings.json" in text, text
+    assert "Uninstall stopped" not in text, text
+    assert world.specs["a"] not in world.lock_text, world.lock_text
+
+
+def test_uninstall_refuses_when_the_lock_claims_hooks_and_the_record_is_gone(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R133 stays: the package still ships hooks the lock claims, and the record was
+    deleted by hand, so which entry is APM's cannot be told: refused once, nothing changed."""
+    world = _scripted_world(tmp_path, apm_binary_path)
+    (world.config.parent / "apm-hooks.json").unlink()
+    before = world.config.read_bytes()
+
+    result = world.apm("uninstall", world.specs["a"])
+
+    text = _text(result)
+    assert result.returncode == 1, text
+    assert text.count("apm-hooks.json is missing") == 1, text
+    assert world.config.read_bytes() == before
