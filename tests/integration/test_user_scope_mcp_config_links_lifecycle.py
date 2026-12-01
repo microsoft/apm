@@ -689,6 +689,7 @@ def test_uninstall_cleans_a_parseable_config_a_legacy_lock_owns(
     assert _KEEP not in after, after
     assert after.get("mine") == mine, after
     assert str(package) not in (manifest_dir / "apm.yml").read_text(encoding="utf-8"), output
-    assert "mcp-pkg" not in lock_path.read_text(encoding="utf-8"), output
+    # The last dependency gone, the lock goes too; any lock left records no mcp-pkg.
+    assert "mcp-pkg" not in (lock_path.read_text("utf-8") if lock_path.exists() else ""), output
     if unrelated is not None:
         assert unrelated.read_bytes() == unrelated_before, output
