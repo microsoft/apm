@@ -273,6 +273,7 @@ def test_install_preview_names_an_edited_orphan_it_would_keep(
     lock_before = (root / "apm.lock.yaml").read_bytes()
 
     preview = project.run("install", "--dry-run", *_INSTALL_FLAGS)
+    assert preview.returncode == 0, preview.stdout
     named = [line for line in preview.stdout.splitlines() if f"Would keep {edited}:" in line]
     assert len(named) == 1, preview.stdout
     assert named[0].lstrip().startswith("[!]"), named[0]
@@ -282,8 +283,13 @@ def test_install_preview_names_an_edited_orphan_it_would_keep(
     assert target.read_bytes() == edited_bytes
     assert (root / "apm.lock.yaml").read_bytes() == lock_before
 
-    project.install()
+    real = project.install()
+    assert real.returncode == 0, real.stdout
     assert target.read_bytes() == edited_bytes
+    output = real.stdout + real.stderr
+    kept = [line for line in output.splitlines() if edited in line and "[!]" in line]
+    assert len(kept) == 1, output
+    assert "Delete it manually if you no longer need it" in kept[0], kept[0]
 
 
 def test_audit_reports_the_direct_entry_projection(tmp_path: Path, apm_binary_path: Path) -> None:

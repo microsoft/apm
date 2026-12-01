@@ -1370,6 +1370,7 @@ def retire_unshipped_hooks(
     """
     from apm_cli.core.remediation import kept_note
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS, HookIntegrationResult
+    from apm_cli.integration.hook_merge_keeps import unrecorded_script_claims
 
     empty = HookIntegrationResult(
         files_integrated=0, files_updated=0, files_skipped=0, target_paths=[]
@@ -1399,13 +1400,12 @@ def retire_unshipped_hooks(
     markers = {name, integrator._get_hook_source_marker(package_info, project_root, name)}
     shown = f"{target.root_dir}/{config.config_filename}"
     if not sum(owners[marker] for marker in markers):
-        # No record of this package (missing, unreadable, or recreated by a
-        # sibling): the one S4 path names what still runs its scripts.
+        # No record of this package: name what still runs its scripts (S4, R133).
         if diagnostics is not None:
             paths = (json_path, root, config, target)
             for line in _unrecorded_lines(paths, sidecar, name, markers, managed_files, unreadable):
                 diagnostics.warn(line, package=name)
-        return empty
+        return unrecorded_script_claims(project_root, target, sidecar, name, markers, managed_files)
     if project and json_path.is_symlink():
         # Merge refuses this link at project scope; cleanup fails the same way.
         raise linked_config_refusal(root, json_path)
