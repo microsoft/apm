@@ -879,6 +879,13 @@ def test_a_mirror_auth_challenge_gets_the_credential_on_its_own_origin_only(
         authorized
     )
     assert _git_paths(world, f"/{SECOND}") == []
+    # Every Authorization sent is the managed credential (never prompt text), and the
+    # mirror's challenge is answered by exactly one credentialed listing request.
+    assert world.services.proxy.hosts_receiving(TOKEN) == {h for h, _p in authorized}
+    credentialed_listings = [
+        path for host, path in authorized if host == GITHUB_HOST and "/info/refs" in path
+    ]
+    assert len(credentialed_listings) == 1, credentialed_listings
 
 
 def test_a_throttled_mirror_never_receives_the_credential(lifecycle_world) -> None:
@@ -924,14 +931,15 @@ def test_a_rewrite_to_another_host_is_refused_before_any_contact(lifecycle_world
 
     result = _install(world)
 
-    assert result.returncode != 0, _out(result)
+    assert result.returncode == 1, _out(result)
     assert [e for e in world.services.egress_log() if e["host"] == other] == []
     assert world.services.proxy.hosts_receiving(TOKEN) == set()
 
 
-def test_a_challenging_mirror_on_another_host_gets_no_credential(lifecycle_world) -> None:
-    """A url.insteadOf to a second server that answers 401: no request anywhere carries
-    a credential, the command fails, and the mirror is named once."""
+def test_a_mirror_on_another_host_is_refused_before_any_contact(lifecycle_world) -> None:
+    """A url.insteadOf to a second server (which would answer 401) is refused before git
+    contacts it: no request reaches the mirror, none carries a credential, and the
+    command fails naming the mirror once."""
     world = lifecycle_world
     _second_package(world)
     _project(world)
@@ -948,10 +956,56 @@ def test_a_challenging_mirror_on_another_host_gets_no_credential(lifecycle_world
     result = _install(world)
 
     out = _out(result)
-    assert result.returncode != 0, out
+    assert result.returncode == 1, out
+    assert [e for e in world.services.egress_log() if e["host"] == other] == []
     assert _authorized(world) == []
     assert world.services.proxy.hosts_receiving(TOKEN) == set()
     assert out.count(other) == 1, out
+    # One line names the dependency, the rule and the remedy.
+    assert f"{GITHUB_HOST}/{SECOND}: a url.insteadOf rule rewrites it to another" in out, out
+    assert "remove the unsafe rule" in out, out
+
+
+_MIRROR_PORT = 8443
+
+
+def test_a_challenging_mirror_on_another_port_gets_no_credential(lifecycle_world) -> None:
+    """A url.insteadOf to the same host on another port (another origin) that answers
+    401: the challenge is served, yet no request carries the credential; the command
+    fails naming the mirror once, with the credential-helper remedy."""
+    world = lifecycle_world
+    _second_package(world)
+    _project(world)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"] = [SECOND]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    serve_repository(world, MIRROR, world.services.served_repository(SECOND))
+    world.services.script(
+        GITHUB_HOST,
+        f"/{MIRROR}",
+        401,
+        {"WWW-Authenticate": 'Basic realm="mirror"'},
+    )
+    mirror = f"{GITHUB_HOST}:{_MIRROR_PORT}"
+    count = int(world.env.get("GIT_CONFIG_COUNT", "0") or "0")
+    world.env["GIT_CONFIG_COUNT"] = str(count + 1)
+    world.env[f"GIT_CONFIG_KEY_{count}"] = f"url.https://{mirror}/{MIRROR}.insteadOf"
+    world.env[f"GIT_CONFIG_VALUE_{count}"] = f"https://{GITHUB_HOST}/{SECOND}"
+
+    result = _install(world)
+
+    out = _out(result)
+    assert result.returncode == 1, out
+    challenged = [
+        e
+        for e in world.services.egress_log()
+        if e["host"] == GITHUB_HOST and e["path"].startswith(f"/{MIRROR}") and e["status"] == 401
+    ]
+    assert challenged, "the mirror's 401 was served"
+    assert _authorized(world) == []
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+    assert out.count(f"{mirror}, which git uses for") == 1, out
+    assert f"Configure a git credential helper for {mirror}" in out, out
 
 
 # -- R146: GHE Cloud and GHES under the same listing and clone throttle --

@@ -50,18 +50,10 @@ def classify_github_throttle(
     # rate-limit headers. Package transport retains its header-only contract.
     if isinstance(message, str):
         normalized = message.lower()
-        # "secondary rate limit": docs.github.com rate-limits-for-the-rest-api
-        # ("an error message that indicates that you exceeded a secondary rate
-        # limit"); the other two are GitHub's primary-limit and legacy
-        # secondary-limit bodies (docs silent). Never widen to a bare word.
-        if any(
-            signal in normalized
-            for signal in (
-                "api rate limit exceeded",
-                "secondary rate limit",
-                "abuse detection mechanism",
-            )
-        ):
+        # The one table of GitHub throttle wording lives in auth_outcome.
+        from apm_cli.core.auth_outcome import GITHUB_THROTTLE_BODY_SIGNALS
+
+        if any(signal in normalized for signal in GITHUB_THROTTLE_BODY_SIGNALS):
             return GitHubThrottle(status_code, "message")
     return None
 

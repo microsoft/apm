@@ -12,6 +12,7 @@ from apm_cli.deps.git_remote_ops import RemoteRefParseError
 from apm_cli.deps.github_downloader import GitHubPackageDownloader
 from apm_cli.models.dependency.reference import DependencyReference
 from apm_cli.models.dependency.types import GitReferenceType
+from apm_cli.utils.git_env import non_answering_askpass
 
 pytestmark = [
     pytest.mark.component,
@@ -190,7 +191,7 @@ class TestListRemoteRefsGitHub:
 
         call_kwargs = mock_git.ls_remote.call_args
         used_env = call_kwargs.kwargs.get("env")
-        assert used_env.get("GIT_ASKPASS") == "echo"
+        assert used_env.get("GIT_ASKPASS") == non_answering_askpass()
         global_config = Path(used_env["GIT_CONFIG_GLOBAL"])
         if os.name == "nt":
             assert global_config != Path(os.devnull)

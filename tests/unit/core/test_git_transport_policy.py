@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import sys
 from unittest.mock import Mock
 from urllib.parse import urlsplit
 
@@ -12,6 +11,7 @@ import pytest
 from apm_cli.core.auth import AuthContext, AuthResolver, HostInfo
 from apm_cli.utils.git_env import (
     GitUrlRewriteError,
+    non_answering_askpass,
     resolve_git_url_rewrite,
     validate_resolved_git_url_rewrite,
 )
@@ -215,12 +215,9 @@ def test_git_transport_policy_matrix(
         assert "GIT_CONFIG_GLOBAL" not in env
         assert "GIT_CONFIG_NOSYSTEM" not in env
     else:
-        # HTTPS ADO children get no askpass on POSIX, so a 401 fails with
-        # "terminal prompts disabled" instead of echoing prompt text as Basic.
-        ado_https_posix = (
-            kind == "ado" and remote_url.startswith("https://") and sys.platform != "win32"
-        )
-        assert env["GIT_ASKPASS"] == ("" if ado_https_posix else "echo")
+        # Every managed child's askpass answers nothing, so a 401 fails with
+        # "could not read Username" instead of echoing prompt text as Basic.
+        assert env["GIT_ASKPASS"] == non_answering_askpass()
         assert env["GIT_CONFIG_NOSYSTEM"] == "1"
 
     if kind == "generic" and expects_isolation:

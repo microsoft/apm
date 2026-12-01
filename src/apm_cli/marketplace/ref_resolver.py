@@ -427,9 +427,12 @@ class RefResolver:
 
             clear_git_auth_env(env)
             env.pop("GIT_ASKPASS", None)
-        env["GIT_TERMINAL_PROMPT"] = "0"
+        from ..utils.git_env import set_non_answering_prompts
+
         if not use_ssh:
-            env["GIT_ASKPASS"] = "echo"
+            set_non_answering_prompts(env)
+        else:
+            env["GIT_TERMINAL_PROMPT"] = "0"
         return url, env
 
     def list_remote_refs(

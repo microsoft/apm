@@ -33,10 +33,16 @@
     "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_a_text_throttle_while_verifying_a_commit_fails_naming_the_remedy",
     "tests/unit/core/test_listing_route.py::test_a_mirror_challenge_never_unlocks_the_rewritten_hosts_credential",
     "tests/unit/core/test_listing_route.py::test_a_rewrite_off_https_sends_no_probe_and_no_credential",
-    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_a_challenging_mirror_on_another_host_gets_no_credential",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_a_mirror_on_another_host_is_refused_before_any_contact",
     "tests/unit/deps/test_github_listing_probe.py::test_a_body_only_throttle_never_masks_another_repositorys_challenge",
     "tests/unit/deps/test_github_listing_probe.py::test_the_reachability_probe_asks_the_url_git_contacts",
     "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_a_throttle_resolves_no_credential_from_any_source",
-    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_a_denial_resolves_exactly_one_credential_for_the_origin"
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_a_denial_resolves_exactly_one_credential_for_the_origin",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_a_challenging_mirror_on_another_port_gets_no_credential",
+    "tests/unit/core/test_auth_outcome.py::test_a_repository_named_for_a_throttle_is_not_a_throttle",
+    "tests/unit/core/test_auth_outcome.py::test_a_later_challenge_is_not_read_as_the_throttle_it_followed",
+    "tests/unit/core/test_auth_outcome.py::test_a_failure_without_its_own_challenge_keeps_the_throttle_it_followed",
+    "tests/integration/test_git_askpass_non_answering.py::test_a_401_is_never_answered_and_core_askpass_never_runs",
+    "tests/unit/core/test_auth_outcome.py::test_a_rest_refusal_raised_while_handling_a_throttle_is_its_own_answer"
   ]
 }

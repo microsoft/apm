@@ -311,8 +311,13 @@ def test_the_reachability_probe_asks_the_url_git_contacts(
     [
         _answer(403, {"WWW-Authenticate": 'Basic realm="GitHub"', "X-RateLimit-Remaining": "0"}),
         _answer(429, {"WWW-Authenticate": 'Basic realm="GitHub"'}),
+        _answer(
+            403,
+            {"WWW-Authenticate": 'Basic realm="GitHub"'},
+            body=b"You have exceeded a secondary rate limit",
+        ),
     ],
-    ids=["403-remaining-zero", "429"],
+    ids=["403-remaining-zero", "429", "403-body"],
 )
 def test_a_throttle_with_an_auth_header_stays_a_throttle(
     wire: SimpleNamespace, answer: object

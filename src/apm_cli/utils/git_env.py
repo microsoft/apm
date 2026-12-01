@@ -481,6 +481,26 @@ def get_gh_executable() -> str:
     return _gh_executable
 
 
+def non_answering_askpass() -> str:
+    """An askpass that answers no prompt: git, run with the prompt as an unknown command.
+
+    It prints nothing and exits non-zero, so a 401 is never answered with
+    prompt text as Basic credentials (R177). Never empty: Windows drops an
+    empty variable and git would fall back to ``core.askPass``.
+    """
+    try:
+        return get_git_executable()
+    except OSError:
+        return sys.executable
+
+
+def set_non_answering_prompts(env: dict[str, str]) -> None:
+    """No terminal prompt and no askpass answer, for git and for ssh, in *env*."""
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_ASKPASS"] = env["SSH_ASKPASS"] = non_answering_askpass()
+    env["SSH_ASKPASS_REQUIRE"] = "never"
+
+
 def git_subprocess_env(overrides: dict[str, object] | None = None) -> dict[str, str]:
     """Return a sanitized environment dict for git subprocesses.
 
@@ -1118,8 +1138,15 @@ def validate_resolved_git_url_rewrite(
     if source_host and target_is_network and source_host != target_host:
         raise GitUrlRewriteError(
             "cross-host",
-            f"Git remote must not rewrite to a different network host ({target_host})",
+            f"{_rewrite_source_label(remote_url, source_host)}: a url.insteadOf rule rewrites "
+            f"it to another network host ({target_host}); APM does not follow it",
         )
+
+
+def _rewrite_source_label(remote_url: str, host: str) -> str:
+    """``host/owner/repo`` of a remote URL, without userinfo, query or ``.git``."""
+    path = urlsplit(remote_url).path.strip("/").removesuffix(".git")
+    return f"{host}/{path}" if path else host
 
 
 def _validated_git_url_rewrite_policy(
