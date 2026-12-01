@@ -112,14 +112,14 @@ def proving_owners(owners: Sequence[str], live: Mapping[str, Identity] | None) -
     """
     if live is None:
         return list(owners[:1])
-    from apm_cli.integration.hook_ownership import is_local_bundle_hook_source
+    from apm_cli.integration.hook_ownership import parse_local_bundle_hook_source
 
     taken: set[Identity] = set()
     proving: list[str] = []
     for owner in owners:
         identity = live.get(owner)
-        if identity is None and is_local_bundle_hook_source(owner):
-            identity = ("bundle", owner)
+        if identity is None and (bundle := parse_local_bundle_hook_source(owner)) is not None:
+            identity = ("bundle", bundle[0])  # one bundle, whichever approval key it recorded
         if identity is None:
             continue
         candidates = identity if isinstance(identity, frozenset) else {identity}

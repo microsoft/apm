@@ -57,3 +57,13 @@ def test_the_project_root_local_owner_is_live_beside_a_dependency(tmp_path: Path
     (tmp_path / "apm.yml").write_text("name: myapp\nversion: 1.0.0\n", encoding="utf-8")
     live = _live(tmp_path, ("org/pkg", "pkg"))
     assert proving_owners(["org/pkg", "_local/myapp"], live) == ["org/pkg", "_local/myapp"]
+
+
+def test_one_local_bundle_recorded_with_and_without_its_key_proves_one_entry(
+    tmp_path: Path,
+) -> None:
+    live = _live(tmp_path, ("org/pkg", "pkg"))
+    owners = ["local-bundle::zprod", "local-bundle::zprod::key-1"]
+    assert proving_owners(owners, live) == ["local-bundle::zprod"]
+    other = ["local-bundle::zprod", "local-bundle::other::key-2"]
+    assert proving_owners(other, live) == other
