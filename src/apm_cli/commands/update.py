@@ -1056,9 +1056,16 @@ def _run_dep_update_locked(
     # package must be declared even when apm.yml declares no APM dependencies
     # (#4263), so this runs before any reconcile or service-only path.
     only_packages = _resolve_only_packages(packages, project_manifest_dependencies(apm_package))
-    from apm_cli.install.local_bundle_hook_trust import reconcile_scope_bundle_hooks
+    from apm_cli.install.local_bundle_hook_trust import (
+        BundleHookRetirementIncomplete,
+        reconcile_scope_bundle_hooks,
+    )
 
-    reconcile_scope_bundle_hooks(scope, apm_package, logger=logger, dry_run=dry_run)
+    try:
+        reconcile_scope_bundle_hooks(scope, apm_package, logger=logger, dry_run=dry_run)
+    except BundleHookRetirementIncomplete as e:
+        logger.error(str(e))  # one [x] line naming what was kept, as install and prune
+        sys.exit(1)
     if _handle_service_only_update(
         apm_package=apm_package,
         scope=scope,
