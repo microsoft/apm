@@ -29,6 +29,20 @@ INJECTOR = textwrap.dedent('''
 
         def _swap(name, path, dir_fd):
             d, target = _s["dir"], _s["target"]
+            diag = {}
+            try:
+                ws = sys.modules.get("apm_cli.integration.write_seam"); ps = sys.modules.get("apm_cli.utils.path_security")
+                pins = ws._PINNED.get() if ws else "no-mod"
+                diag["pins"] = repr(pins)[:80]
+                diag["roots"] = repr(ps._USER_LINK_ROOTS.get())[:300] if ps else "no-mod"
+                if pins not in (None, "no-mod"):
+                    from pathlib import Path as _P
+                    diag["parent_fd"] = repr(pins.parent_fd(_P(path)))
+                    diag["fds"] = sorted(pins._fds)[-4:]
+            except Exception as e:
+                diag["err"] = repr(e)
+            with open(_s["log"] + ".diag", "a") as f:
+                f.write(json.dumps(diag) + "\\n")
             os.rename(d, d + ".rtorig")
             if _s.get("junction"):
                 import _winapi
@@ -36,7 +50,9 @@ INJECTOR = textwrap.dedent('''
             else:
                 os.symlink(target, d, target_is_directory=True)
             with open(_s["log"], "a") as f:
-                f.write(json.dumps({"fn": name, "path": str(path), "dir_fd": dir_fd}) + "\\n")
+                import traceback
+                st = [f"{fr.filename.split('src/')[-1]}:{fr.lineno}:{fr.name}" for fr in traceback.extract_stack() if "apm_cli" in fr.filename][-8:]
+                f.write(json.dumps({"fn": name, "path": str(path), "dir_fd": dir_fd, "stack": st}) + "\\n")
 
         def _wrap(name):
             real = _orig[name]
@@ -44,13 +60,33 @@ INJECTOR = textwrap.dedent('''
             def w(path, *a, dir_fd=None, **k):
                 if not _done[0]:
                     p = os.fspath(path) if not isinstance(path, int) else ""
-                    if dir_fd is not None or p.startswith(_s["dir"] + os.sep) or p == _s["dir"]:
+                    if dir_fd is not None:
+                        try:
+                            import fcntl
+                            base = fcntl.fcntl(dir_fd, 50, bytes(1024)).split(b"\\0", 1)[0].decode()
+                        except Exception:
+                            base = os.readlink(f"/proc/self/fd/{dir_fd}")
+                        p = os.path.join(base, p)
+                    rd = os.path.realpath(_s["dir"]) if os.path.lexists(_s["dir"]) else _s["dir"]
+                    if p.startswith((_s["dir"] + os.sep, rd + os.sep)) or p in (_s["dir"], rd):
                         _done[0] = True
                         try:
                             _swap(name, p, dir_fd)
                         except Exception as e:
                             with open(_s["log"], "a") as f:
                                 f.write(json.dumps({"swap_error": repr(e)}) + "\\n")
+                elif _s.get("trace", True):
+                    import traceback
+                    q = os.fspath(path) if not isinstance(path, int) else ""
+                    if dir_fd is not None:
+                        try:
+                            import fcntl
+                            q = os.path.join(fcntl.fcntl(dir_fd, 50, bytes(1024)).split(b"\\0", 1)[0].decode(), q)
+                        except Exception:
+                            pass
+                    st = [f"{fr.filename.split('src/')[-1]}:{fr.lineno}:{fr.name}" for fr in traceback.extract_stack() if "apm_cli" in fr.filename][-6:]
+                    with open(_s["log"] + ".after", "a") as f:
+                        f.write(json.dumps({"fn": name, "path": q, "dir_fd": dir_fd, "stack": st}) + "\\n")
                 if dir_fd is None:
                     return real(path, *a, **k)
                 return real(path, *a, dir_fd=dir_fd, **k)
