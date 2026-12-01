@@ -19,7 +19,7 @@ from apm_cli.integration.hook_integrator import HookIntegrator
 from apm_cli.integration.hook_ownership import project_hook_config, target_user_scope
 from apm_cli.integration.targets import KNOWN_TARGETS
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-links.scope_policy")]
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-LAW-links.scope_policy")]
 
 _ENTRY = {"matcher": "p", "hooks": [{"type": "command", "command": "true"}], "_apm_source": "p"}
 _MINE = {"matcher": "Mine", "hooks": [{"type": "command", "command": "true"}]}
