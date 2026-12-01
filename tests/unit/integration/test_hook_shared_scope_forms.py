@@ -265,3 +265,31 @@ def test_other_scope_claims_cover_exact_paths_and_claimed_directories(
 
     claims = frozenset({".claude/hooks/pkga/a.sh", ".claude/skills/"})
     assert _covered(path, claims) is covered
+
+
+@pytest.mark.parametrize(
+    ("command", "root_dir", "form"),
+    [
+        ("python3 .gemini/hooks/pkga/a.py", ".gemini", "project"),  # bare non-Claude project form
+        ('python3 "$HOME"/.claude/hooks/pkga/a.py', ".claude", "user"),  # quoted home anchor
+        ("python3 /opt/claude-config/hooks/pkga/a.py", ".claude", None),  # CLAUDE_CONFIG_DIR root
+    ],
+    ids=["gemini-bare-project", "quoted-home-user", "config-dir-outside-home"],
+)
+def test_script_reference_forms_across_roots(command: str, root_dir: str, form) -> None:
+    """R159: the single owner classifies each rendering only by its script reference."""
+    assert entry_scope_form(_entry(command), root_dir) == form
+
+
+def test_an_unclassifiable_entry_is_kept_while_the_other_lock_is_unreadable(tmp_path) -> None:
+    """A script outside <root>/hooks/ has no scope form; with the other scope's lockfile
+    unreadable its entry is kept (fail closed), never retired as this scope's."""
+    from pathlib import Path
+
+    owner = SharedScopeOwner(
+        markers=frozenset({"pkga"}),
+        claims_file=True,
+        unreadable=Path(tmp_path / "apm.lock.yaml"),
+        root_dir=".claude",
+    )
+    assert owner.keeps(_entry("python3 /opt/claude-config/hooks/pkga/a.py"), "PreToolUse")
