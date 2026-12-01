@@ -30,7 +30,6 @@ Design constraints (see ``WIP/drift/06-final-plan.md``):
 from __future__ import annotations
 
 import atexit
-import json
 import tempfile
 import tracemalloc
 from dataclasses import dataclass, replace
@@ -826,48 +825,6 @@ def _collect_hashed_files(lockfile: LockFile) -> set[str]:
     return set(DeploymentLedgerCodec.legacy_deployed_file_hash_paths(lockfile))
 
 
-def _owned_hook_projections(scratch, project, event_container_key: str, targets, rel, config):
-    """The APM-owned slices of a merged hook config, replay and live, this scope's only.
-
-    *scratch* and *project* are ``(config bytes, sidecar bytes)``. Entries the
-    other scope sharing the config owns are not this scope's (#5658).
-    """
-    from apm_cli.integration.hook_ownership import project_apm_owned_hook_entries
-
-    s_bytes = project_apm_owned_hook_entries(*scratch, event_container_key)
-    p_bytes = project_apm_owned_hook_entries(*project, event_container_key)
-    return tuple(_own_scope(side, targets, rel, config) for side in (s_bytes, p_bytes))
-
-
-def _own_scope(projection: bytes, targets, rel: str, config: Path) -> bytes:
-    """A canonical projection without the other sharing scope's entries (#5658)."""
-    from apm_cli.integration.hook_shared_scope import own_scope_hook_entries
-
-    entries = own_scope_hook_entries(json.loads(projection), targets, rel, config)
-    return json.dumps(entries, sort_keys=True, separators=(",", ":")).encode("utf-8")
-
-
-def _own_hook_entries_remain(project_root: Path, rel: str, spec, targets) -> bool:
-    """Whether this scope still owns entries in a merged hook config replay leaves empty.
-
-    Unreadable or non-hook JSON is user-owned (#3924); entries the other scope
-    sharing the config owns are not this scope's (#5658).
-    """
-    sidecar = project_root / spec[0]
-    empty = (json.dumps({spec[1]: {}}).encode("utf-8"), b"{}")
-    try:
-        project = (
-            _normalize((project_root / rel).read_bytes()),
-            _normalize(sidecar.read_bytes()) if sidecar.is_file() else b"{}",
-        )
-        _replayed, owned = _owned_hook_projections(
-            empty, project, spec[1], targets, rel, project_root / rel
-        )
-    except (OSError, ValueError):
-        return False
-    return owned != b"{}"
-
-
 def diff_scratch_against_project(
     scratch_root: Path,
     project_root: Path,
@@ -917,6 +874,7 @@ def diff_scratch_against_project(
     # deployed_files, so they can never be "unrecorded". Their APM-owned slice
     # is compared through hook_ownership; sidecars compare all owned content
     # while ignoring JSON object-key ordering from the live merge.
+    from apm_cli.install.drift_replay_support import own_hook_entries_remain, own_scope
     from apm_cli.install.manifest_reconcile import merge_hook_config_projection_specs
 
     merge_config_specs = merge_hook_config_projection_specs(targets)
@@ -1012,26 +970,22 @@ def diff_scratch_against_project(
             s_bytes = _normalize(scratch_path.read_bytes())
             p_bytes = _normalize(project_path.read_bytes())
             if projection_spec := merge_config_specs.get(rel):
-                sidecar_rel = projection_spec[0]
-                s_bytes, p_bytes = _owned_hook_projections(
-                    (s_bytes, _normalize((scratch_root / sidecar_rel).read_bytes())),
-                    (p_bytes, _normalize((project_root / sidecar_rel).read_bytes())),
-                    projection_spec[1],
-                    targets,
-                    rel,
-                    project_path,
+                from apm_cli.integration.hook_ownership import project_apm_owned_hook_entries
+
+                sidecar_rel, key = projection_spec
+                s_bytes = project_apm_owned_hook_entries(
+                    s_bytes, _normalize((scratch_root / sidecar_rel).read_bytes()), key
                 )
+                p_bytes = project_apm_owned_hook_entries(
+                    p_bytes, _normalize((project_root / sidecar_rel).read_bytes()), key
+                )
+                s_bytes, p_bytes = own_scope((s_bytes, p_bytes), targets, rel, project_root)
             elif rel in merge_sidecar_paths:
                 from apm_cli.integration.hook_ownership import canonicalize_hook_sidecar
 
                 s_bytes = canonicalize_hook_sidecar(s_bytes)
                 p_bytes = canonicalize_hook_sidecar(p_bytes)
-                # The shared sidecar holds both scopes' rows: judge only this scope's (#5658).
-                config_rel = next(c for c, (sc, _) in merge_config_specs.items() if sc == rel)
-                s_bytes, p_bytes = (
-                    _own_scope(side, targets, config_rel, project_root / config_rel)
-                    for side in (s_bytes, p_bytes)
-                )
+                s_bytes, p_bytes = own_scope((s_bytes, p_bytes), targets, rel, project_root)
         except (OSError, ValueError) as exc:
             findings.append(
                 DriftFinding(
@@ -1076,7 +1030,7 @@ def diff_scratch_against_project(
                     package=tracked.get(rel, ""),
                 )
             )
-        elif (spec := merge_config_specs.get(rel)) and _own_hook_entries_remain(
+        elif (spec := merge_config_specs.get(rel)) and own_hook_entries_remain(
             project_root, rel, spec, targets
         ):
             # Replay deploys no hooks here, yet APM-owned entries remain (#3924).

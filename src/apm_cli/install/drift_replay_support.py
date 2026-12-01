@@ -104,3 +104,36 @@ def _walk_managed(root: Path, governed_roots: set[str]) -> dict[str, Path]:
     if agents_md.is_file() and not agents_md.is_symlink():
         out["AGENTS.md"] = agents_md
     return out
+
+
+def own_scope(pair: tuple[bytes, ...], targets, rel: str, project_root: Path) -> tuple:
+    """Canonical hook projections without the other sharing scope's entries (#5658)."""
+    from apm_cli.integration.hook_shared_scope import own_scope_hook_entries
+
+    def one(raw: bytes) -> bytes:
+        entries = own_scope_hook_entries(json.loads(raw), targets, rel, project_root)
+        return json.dumps(entries, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+    return tuple(one(side) for side in pair)
+
+
+def own_hook_entries_remain(project_root: Path, rel: str, spec, targets) -> bool:
+    """Whether this scope still owns entries in a merged hook config replay leaves empty.
+
+    Unreadable or non-hook JSON is user-owned (#3924); entries the other scope
+    sharing the config owns are not this scope's (#5658).
+    """
+    from apm_cli.integration.hook_ownership import project_apm_owned_hook_entries
+    from apm_cli.utils.normalization import _normalize
+
+    sidecar = project_root / spec[0]
+    try:
+        owned = project_apm_owned_hook_entries(
+            _normalize((project_root / rel).read_bytes()),
+            _normalize(sidecar.read_bytes()) if sidecar.is_file() else b"{}",
+            spec[1],
+        )
+        (own,) = own_scope((owned,), targets, rel, project_root)
+    except (OSError, ValueError):
+        return False
+    return own != b"{}"

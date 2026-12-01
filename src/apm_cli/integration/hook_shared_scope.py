@@ -586,11 +586,12 @@ def other_scope_owner(target, json_path: Path, *, user_scope: bool) -> SharedSco
     )
 
 
-def own_scope_hook_entries(entries: dict, targets, rel: str, config_path: Path) -> dict:
-    """*entries* without the ones the other scope sharing *config_path* owns (#5658).
+def own_scope_hook_entries(entries: dict, targets, rel: str, project_root: Path) -> dict:
+    """*entries* without the ones the other scope sharing the config at *rel* owns (#5658).
 
     *entries* is the parsed APM-owned slice of the merged config or of its
-    canonical ownership sidecar: ``{event: [entries carrying _apm_source]}``.
+    canonical ownership sidecar: ``{event: [entries carrying _apm_source]}``;
+    *rel* is either file, relative to *project_root*.
 
     Audit compares one scope's rendering against a merged config two scopes
     share; the other scope's entries are judged by the same owner uninstall
@@ -599,21 +600,20 @@ def own_scope_hook_entries(entries: dict, targets, rel: str, config_path: Path) 
     one scope-neutral rendering) stays in both audits, so an edit fails both.
     Nothing is deduplicated: a duplicated owned entry still compares as two.
     """
-    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
     from apm_cli.integration.hook_ownership import target_user_scope
 
-    target = next(
-        (
-            candidate
-            for candidate in targets
-            if (config := _MERGE_HOOK_TARGETS.get(getattr(candidate, "name", ""))) is not None
-            and f"{str(getattr(candidate, 'root_dir', '')).rstrip('/')}/{config.config_filename}"
-            == rel
-        ),
-        None,
-    )
-    if target is None:
+    for target in targets:
+        config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+        root = str(getattr(target, "root_dir", "") or "").rstrip("/")
+        if config is not None and rel in (
+            f"{root}/{config.config_filename}",
+            f"{root}/{_APM_HOOKS_SIDECAR}",
+        ):
+            break
+    else:
         return entries
+    config_path = project_root / root / config.config_filename
     owner = other_scope_owner(target, config_path, user_scope=target_user_scope(target))
     if not owner.markers:
         return entries
