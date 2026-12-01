@@ -1869,6 +1869,10 @@ def test_an_edited_entry_in_a_shared_config_names_an_entry_level_remedy(
 _HOME_NOTE = "~/.apm/ primitives belong to the project rooted at your home directory"
 
 
+def _bare(record: dict) -> dict:
+    return {key: value for key, value in record.items() if key != "_apm_source"}
+
+
 def _home_root_local_hook(shared: SharedWorld, marker: str) -> None:
     """A script hook in the HOME project's own .apm/hooks, which is also ~/.apm/hooks."""
     hooks_dir = shared.home / ".apm" / "hooks"
@@ -1976,12 +1980,19 @@ def test_upgrade_retires_the_user_scope_copy_of_a_home_root_local_hook(
             encoding="utf-8",
         )
     assert "CLAUDE_PROJECT_DIR" not in json.dumps(shared.entries(marker)), shared.entries(marker)
+    user_entry = None
     if ownership == "legacy-inline":
-        # A config from before the sidecar: the marker sits on the entry itself.
+        # A config from before the sidecar: every APM entry carries its marker inline,
+        # beside the user's own unmarked entry. That inline record is proof (R188).
+        records = json.loads(shared.sidecar.read_text(encoding="utf-8"))
         config = json.loads(shared.config.read_text(encoding="utf-8"))
-        for row in config["hooks"]["PreToolUse"]:
-            if f"{marker}.sh" in json.dumps(row):
-                row["_apm_source"] = "_local/home"
+        for event, rows in config["hooks"].items():
+            for row in rows:
+                owner = [r["_apm_source"] for r in records.get(event, []) if _bare(r) == row]
+                row.update({"_apm_source": owner[0]} if owner else {})
+        assert all("_apm_source" in r for rows in config["hooks"].values() for r in rows), config
+        user_entry = {"matcher": "Read", "hooks": [{"type": "command", "command": "echo mine"}]}
+        config["hooks"]["PreToolUse"].append(user_entry)
         shared.config.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
         shared.sidecar.unlink()
     user_lock = shared.user_dir / "apm.lock.yaml"
@@ -2000,6 +2011,9 @@ def test_upgrade_retires_the_user_scope_copy_of_a_home_root_local_hook(
     assert script.is_file(), "a script the project lock records was deleted"
     assert output.count(_HOME_NOTE) == 1, output
     assert "Kept " not in output, output  # a clean retirement keeps nothing
+    if user_entry is not None:
+        config = json.loads(shared.config.read_text(encoding="utf-8"))
+        assert config["hooks"]["PreToolUse"].count(user_entry) == 1, config
     assert shared.scope_state(user=False) == project_before  # I5
 
     restored = shared.apm("install")  # the [i] line's hint

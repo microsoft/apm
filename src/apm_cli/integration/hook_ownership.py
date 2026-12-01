@@ -1479,6 +1479,16 @@ def _apm_wrote_unrecorded(json_path: Path) -> bool:
     return config_file_origin(json_path) is not None
 
 
+def _holds_inline_record(view: dict) -> bool:
+    """Whether a config view carries the legacy inline ``_apm_source`` record form."""
+    return any(
+        isinstance(entry, dict) and "_apm_source" in entry
+        for entries in view.values()
+        if isinstance(entries, list)
+        for entry in entries
+    )
+
+
 def _unrecorded_lines(
     paths, sidecar, name, markers, managed_files, unreadable, file_evidence=False
 ) -> list[str]:
@@ -1489,12 +1499,15 @@ def _unrecorded_lines(
     by_script = scripts in _hook_script_claims(managed_files)
     # R133: an unreadable record, or a missing one for a config APM wrote, is
     # file-level evidence on its own; any unmarked entry may be APM's.
-    if not (by_script or unreadable or (file_evidence and _apm_wrote_unrecorded(json_path))):
+    wrote = file_evidence and _apm_wrote_unrecorded(json_path)
+    if not (by_script or unreadable or wrote):
         return []
     user_scope = target_user_scope(target)
     view = _owned_view(json_path, root, config, sidecar, user_scope)
+    # R188: a pre-sidecar config carries its record inline, on the entries APM wrote.
+    wrote = wrote and not _holds_inline_record(view)
     kept = kept_unproven_entries(view, {}, markers, (scripts,)) if by_script else []
-    if not kept and (unreadable or (file_evidence and _apm_wrote_unrecorded(json_path))):
+    if not kept and (unreadable or wrote):
         kept = [  # R133 file-level evidence holds even when no entry runs the script
             (event, entry)
             for event, entries in view.items()

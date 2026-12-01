@@ -17,7 +17,7 @@ from apm_cli.install.deploy_state import ensure_listable as _ensure_listable
 from apm_cli.install.deploy_state import entry_matches_expected as _entry_matches_expected
 from apm_cli.install.deploy_state import interrupted_staging as _interrupted_staging
 from apm_cli.install.deploy_state import path_state as _state
-from apm_cli.utils.path_security import PathTraversalError
+from apm_cli.utils.path_security import PathTraversalError, user_link_policy_active
 
 if TYPE_CHECKING:
     from apm_cli.install.deploy_snapshot import _Replay
@@ -213,16 +213,61 @@ def link_unchanged(path: Path, line: Mapping[str, Any]) -> bool:
 def link_fields(units: Iterable[Any], unit: Any, base: str, apm_home: Path, root: Path) -> dict:
     """A unit line's ``link`` field; a ``base: link`` line also records where it resolved."""
     fields: dict[str, Any] = {"link": unit_link(units, unit, base, apm_home, root)}
-    if base == "link" or (base == "root" and _through_link(unit.path, root)):
+    # Only -g writes through links; any other unit replays against its lexical
+    # place under the root (require_same_resolution), so it records nothing (perf).
+    if base == "link" or (
+        base == "root" and user_link_policy_active() and _through_link(unit.path, root)
+    ):
         # Where the write landed through a link: replay restores there or nowhere.
         fields["resolved"] = os.path.realpath(unit.path)
     return fields
 
 
+def _link_below(path: Path, root: Path) -> bool:
+    """Whether a symlink lies on *path* below *root* (lstat; ancestors once per command).
+
+    A link at or above *root* resolves the same for the unit and the root, so it
+    cannot redirect the unit. A wrongly absent record fails closed: replay then
+    requires the lexical place and keeps a re-pointed unit (require_same_resolution).
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    try:
+        rel = Path(os.path.abspath(path)).relative_to(os.path.abspath(root))
+    except ValueError:
+        return True  # not lexically under the root: let realpath decide
+    if os.path.islink(path):
+        return True
+    memo = invocation_memo("deploy-link-ancestors")
+    current = Path(os.path.abspath(root))
+    for part in rel.parts[:-1]:
+        current = current / part
+        key = str(current)
+        linked = memo.get(key) if memo is not None else None
+        if linked is None:
+            linked = os.path.islink(current)
+            if memo is not None:
+                memo[key] = linked
+        if linked:
+            return True
+    return False
+
+
 def _through_link(path: Path, root: Path) -> bool:
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    if not _link_below(path, root):
+        return False  # no link on the chain: lexical replay re-verifies it (0 realpath)
     direct = _direct_relative(path, root, root)
-    expected = os.path.join(os.path.realpath(root), direct[1]) if direct else None
-    return expected is not None and os.path.realpath(path) != os.path.normpath(expected)
+    if not direct:
+        return False
+    memo = invocation_memo("deploy-root-realpath")  # one realpath per root per command
+    real_root = memo.get(str(root)) if memo is not None else None
+    if real_root is None:
+        real_root = os.path.realpath(root)
+        if memo is not None:
+            memo[str(root)] = real_root
+    return os.path.realpath(path) != os.path.normpath(os.path.join(real_root, direct[1]))
 
 
 def require_same_resolution(line: Mapping[str, Any], path: Path, root: Path) -> None:
