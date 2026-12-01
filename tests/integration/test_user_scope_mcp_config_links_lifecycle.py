@@ -591,5 +591,9 @@ def test_uninstall_refuses_a_linked_config_directory_without_the_config(
 
     output = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 1, output
-    assert output.count(f".cursor -> {pointer}") == 1, output
+    # One refusal names the linked parent once: the preflight's link line, or the
+    # deploy seam's symlinked-component refusal when that owner refuses first.
+    named = output.count(f".cursor -> {pointer}")
+    seam = output.count("symlinked path component: .cursor.")
+    assert (named, seam) in {(1, 0), (0, 1)}, output
     assert tree_digest(world.project) == project_before, output
