@@ -2758,7 +2758,11 @@ class TestGiteaGogsApiVersionNegotiation:
                 patch.object(
                     downloader._strategies,
                     "_download_gitlab_file_via_git",
-                    side_effect=GitFileTransportError("force REST fallback"),
+                    # An anonymous-first challenge: only then is the token resolved (#5672).
+                    side_effect=GitFileTransportError(
+                        "fatal: could not read Username for 'https://code.acme.com': "
+                        "terminal prompts disabled"
+                    ),
                 ),
                 patch.object(downloader, "_resilient_get", return_value=response) as mock_get,
             ):

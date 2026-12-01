@@ -195,14 +195,16 @@ def test_admission_of_a_cloned_commit_reuses_the_runs_listing(package_first: boo
         ref_name="main",
     )
 
+    resolver = _resolver()  # one AuthResolver per command, as install builds it
+
     def admit() -> None:
-        downloader = GitHubPackageDownloader(auth_resolver=_resolver())
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
         downloader._tiered_resolver = MagicMock()
         downloader._tiered_resolver.remotely_resolved.return_value = False
         admit_pinned_commit(downloader, package, None, resolved=resolved)
 
     def resolve_file() -> None:
-        downloader = GitHubPackageDownloader(auth_resolver=_resolver())
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
         assert downloader._resolve_commit_sha_for_ref(_file("gitlab.com"), "main") == _SHA
 
     order = (admit, resolve_file) if package_first else (resolve_file, admit)
@@ -539,7 +541,11 @@ def test_the_memo_key_never_resolves_a_credential() -> None:
 
     def resolutions() -> int:
         return (
-            manager.get_token_for_purpose.call_count
+            sum(
+                1
+                for c in manager.get_token_for_purpose.call_args_list
+                if len(c.args) < 2  # the downloader's env snapshot passes env
+            )
             + manager.resolve_credential_from_gh_cli.call_count
             + manager.resolve_credential_from_git.call_count
         )
