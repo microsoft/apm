@@ -172,6 +172,30 @@ def test_a_catalog_whose_origin_moved_is_never_read_for_a_migration(monkeypatch)
     assert len(warnings) == 1 and "another catalog" in warnings[0], warnings
 
 
+def test_an_invalid_catalog_subdir_is_refused_before_any_write():
+    """RT F4: a catalog subdir the dependency grammar refuses is an [x] with a remedy."""
+    current = SimpleNamespace(
+        repo_url="acme/market",
+        host="git.example.invalid",
+        virtual_path="../escape",
+        reference=None,
+        get_unique_key=lambda: f"{_KEY}/../escape",
+    )
+    lock = SimpleNamespace(dependencies={"row": _row()})
+    with pytest.raises(SubdirMigrationError) as refused:
+        plan_subdir_migrations(
+            lock,
+            [DependencyReference.parse(f"https://{_KEY}")],
+            catalog_reference=lambda plugin, mk, lock: current,
+        )
+    message = str(refused.value)
+    assert '"../escape"' in message and _KEY in message and "nothing was migrated" in message
+    assert message.endswith(
+        "Run 'apm uninstall tool@mk' to drop the entry until its catalog "
+        "names a valid subdirectory."
+    )
+
+
 def test_stage_retargets_only_the_migrated_declaration():
     migrated = DependencyReference.parse(f"https://{_KEY}")
     other = DependencyReference.parse("https://git.example.invalid/acme/other")

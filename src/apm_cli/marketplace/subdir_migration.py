@@ -96,6 +96,22 @@ def _catalog_reference(plugin: str, marketplace: str, lockfile: Any) -> Dependen
     return DependencyReference.parse(resolution.canonical)
 
 
+def _require_valid_subdir(row: Any, subdir: str, plugin: str) -> None:
+    """Refuse a catalog subdirectory the dependency grammar would not accept."""
+    try:
+        DependencyReference.parse_from_dict(
+            {"git": f"https://{_host(row.host)}/{row.repo_url}", "path": subdir}
+        )
+    except (TypeError, ValueError) as exc:
+        from ..core.remediation import MARKETPLACE_INVALID_SUBDIR
+
+        remedy = MARKETPLACE_INVALID_SUBDIR.bind(plugin=plugin).sentence()
+        raise SubdirMigrationError(
+            f"The catalog names {plugin} at {json.dumps(subdir)}, not a valid subdirectory of "
+            f"{row.get_unique_key()} ({exc}); nothing was migrated. {remedy}"
+        ) from exc
+
+
 def plan_subdir_migrations(
     lockfile: Any,
     declared: Sequence[DependencyReference],
@@ -140,6 +156,7 @@ def plan_subdir_migrations(
             continue  # the catalog still names the root
         same_ref = not current.reference or current.reference == roots[key].reference
         if same_repo and same_ref:
+            _require_valid_subdir(row, current.virtual_path, f"{plugin}@{marketplace}")
             planned.append(
                 SubdirMigration(
                     old_key=key,
@@ -397,7 +414,12 @@ def note_stale_roots(ctx: Any, *, frozen: bool) -> None:
         return  # no locked marketplace root: no catalog read
     from ..models.dependency.replacement import project_manifest_dependencies
 
-    for migration in plan_subdir_migrations(
-        lockfile, project_manifest_dependencies(ctx.apm_package), warn=ctx.diagnostics.warn
-    ):
+    try:
+        planned = plan_subdir_migrations(
+            lockfile, project_manifest_dependencies(ctx.apm_package), warn=ctx.diagnostics.warn
+        )
+    except SubdirMigrationError as exc:  # install keeps the root; only update refuses
+        ctx.diagnostics.warn(str(exc))
+        return
+    for migration in planned:
         ctx.diagnostics.warn(migration.notice())

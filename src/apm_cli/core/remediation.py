@@ -565,6 +565,11 @@ MARKETPLACE_ROOT_SWITCH = _entry(
     "switch to the source the catalog now names",
     before="run 'apm uninstall {plugin}'",
 )
+MARKETPLACE_INVALID_SUBDIR = _entry(
+    "marketplace-invalid-subdir",
+    "apm uninstall {plugin}",
+    "drop the entry until its catalog names a valid subdirectory",
+)
 # -- end W2 marketplace --
 # -- W2 bundle --
 PACK_LOCKFILE_MISSING = _entry(

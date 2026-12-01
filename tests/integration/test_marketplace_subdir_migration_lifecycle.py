@@ -139,6 +139,7 @@ def test_update_migration_is_a_fixed_point(tmp_path: Path, apm_binary_path: Path
 
     assert again.returncode == 0, output(again)
     assert "Migrating" not in output(again) and _STALE not in output(again), output(again)
+    assert "Restored marketplace provenance" not in output(again), output(again)
     assert _state(project) == settled
 
 

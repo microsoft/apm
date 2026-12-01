@@ -1009,10 +1009,17 @@ def _stage_subdir_migrations(
     from apm_cli.marketplace.client import catalog_cache_writes_on_success
     from apm_cli.marketplace.project_marketplaces import bind_project_marketplaces
 
-    with bind_project_marketplaces(marketplaces), catalog_cache_writes_on_success(commit=False):
-        planned = subdir_migration.plan_subdir_migrations(
-            existing_lock, declared, warn=logger.warning
-        )
+    try:
+        with (
+            bind_project_marketplaces(marketplaces),
+            catalog_cache_writes_on_success(commit=False),
+        ):
+            planned = subdir_migration.plan_subdir_migrations(
+                existing_lock, declared, warn=logger.warning
+            )
+    except subdir_migration.SubdirMigrationError as exc:  # refused before any write
+        _rich_error(str(exc), symbol="error")
+        sys.exit(1)
     selected = [
         m
         for m in planned
@@ -1054,7 +1061,17 @@ def _write_subdir_migrations(migrations: list, backup: list) -> None:
         rewrite_manifest(path, migrations)
     except Exception as e:
         backup.clear()
-        _rich_error(f"Failed to migrate apm.yml to the catalog's subdirectory: {e}")
+        from apm_cli.core.remediation import MARKETPLACE_ROOT_SWITCH
+
+        entries = ", ".join(f"{m.old_key} ({m.plugin}@{m.marketplace})" for m in migrations)
+        switches = " ".join(
+            MARKETPLACE_ROOT_SWITCH.bind(plugin=f"{m.plugin}@{m.marketplace}").sentence()
+            for m in migrations
+        )
+        _rich_error(
+            f"apm.yml was not migrated to the catalog's subdirectory for {entries}: {e} {switches}",
+            symbol="error",
+        )
         sys.exit(1)
     from apm_cli.models.apm_package import clear_apm_yml_cache
 
