@@ -13,6 +13,12 @@ The executor (``tests/lifecycle/generator/axes_exec.py``) imports four names:
   (``oracles.py``);
 - ``net_cache_path(row, ctx)``: the git cache entry of the dependency.
 
+Keyed MIRROR variants (QL R160b): with ``AX_NET_VARIANT=mirror-throttle`` or
+``mirror-401`` in the environment, an eligible row (github, install, throttle
+RESP on resolve, ENV=bare) runs with a ``url.insteadOf`` rewrite of
+github.com; ``oracles.mirror_check`` judges credential placement. Other rows
+are N/A under a variant.
+
 Expectations (QL rulings, never observed output):
 
 - the RESP channel is the row's PHASE: download (contents/raw) for
@@ -35,6 +41,7 @@ Expectations (QL rulings, never observed output):
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -45,7 +52,7 @@ from apm_cli.cache.url_normalize import cache_shard_key
 from apm_cli.models.dependency.reference import DependencyReference
 from tests.lifecycle.generator.axes_exec import Contribution, Expected
 from tests.lifecycle.generator.network import oracles
-from tests.lifecycle.generator.network.faults import THROTTLES, channel_for
+from tests.lifecycle.generator.network.faults import MIRROR_VARIANTS, THROTTLES, channel_for
 from tests.lifecycle.generator.network.hosts import HOSTS, HostSpec
 from tests.lifecycle.generator.network.world import NetWorld, build_world
 
@@ -106,7 +113,27 @@ def net_prepare(row: Any, ctx: Any) -> Contribution:
     world: NetWorld = ctx.net_world
     world.reset()
     op = cell["OP"]
-    expected = expected_for(spec, cell)
+    variant = os.environ.get("AX_NET_VARIANT", "").strip() or None
+    if variant is not None:
+        if variant not in MIRROR_VARIANTS:
+            raise ValueError(f"AX_NET_VARIANT={variant!r}; known: {MIRROR_VARIANTS}")
+        eligible = (
+            spec.name == "github"
+            and op == "install"
+            and cell["RESP"] in THROTTLES
+            and cell["ENV"] == "bare"
+            and channel_for(cell["RESP"], cell["PHASE"], op) == "resolve"
+        )
+        if not eligible:
+            return Contribution(
+                na=f"AX_NET_VARIANT={variant} needs HOST=github, OP=install, a throttle "
+                "RESP on the resolve channel and ENV=bare"
+            )
+        # No ruling fixes the exit code; the variant oracles in oracles.py decide
+        # (R160b: non-zero, dependency named, credential placement).
+        expected = Expected(exit=None, verdict="law", ruling="R160b")
+    else:
+        expected = expected_for(spec, cell)
     world.expected = expected
 
     def arrange(_ctx: Any) -> None:
@@ -124,14 +151,18 @@ def net_prepare(row: Any, ctx: Any) -> Contribution:
             next_revision=2 if op == "update" else 1,
             channel=channel_for(cell["RESP"], cell["PHASE"], op),
             prior=tuple(str(r.get("resolved_commit")) for r in oracles.lock_rows(arm_ctx.lockfile)),
+            mirror=variant,
         )
 
     def disarm(_ctx: Any) -> None:
         world.disarm()
 
+    env = world.environment(cell["ENV"])
+    if variant is not None:
+        env["GIT_CONFIG_GLOBAL"] = str(world.mirror_gitconfig(variant))
     return Contribution(
         expected=expected,
-        env=world.environment(cell["ENV"]),
+        env=env,
         deps=() if op == "install" else (spec.dependency(),),
         given=() if op == "install" else (("install",),),
         # The prior install is setup: canonical host; only the measured command

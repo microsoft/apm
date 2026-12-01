@@ -30,11 +30,12 @@ import yaml
 
 from tests.lifecycle.generator.network.faults import (
     MIRROR,
+    MIRROR_PATH,
     THROTTLES,
     in_channel,
 )
 from tests.lifecycle.generator.network.hosts import HOSTS, MARKER_PREFIX, REPO, SENTINELS
-from tests.lifecycle.generator.network.world import NetWorld
+from tests.lifecycle.generator.network.world import NetWorld, request_auth
 
 _MARKER = re.compile(re.escape(MARKER_PREFIX) + r"\d+")
 
@@ -108,7 +109,8 @@ def content_identity(world: NetWorld, ctx: Any, rows: list[Mapping[str, Any]]) -
 
 
 def egress(world: NetWorld, resp: str) -> list[str]:
-    allowed = set(world.spec.origins) | ({MIRROR} if resp == "3xx-cross-origin" else set())
+    via_mirror = resp == "3xx-cross-origin" or world.faults.mirror == "mirror-throttle"
+    allowed = set(world.spec.origins) | ({MIRROR} if via_mirror else set())
     hosts = {observation.host for observation in world.observations}
     extra = sorted(hosts - allowed)
     return [f"egress to hosts outside HOST={world.spec.name}: {extra}"] if extra else []
@@ -156,6 +158,43 @@ def throttle_reuse(world: NetWorld) -> list[str]:
     return [f"R63-REUSE: a credential followed an anonymous throttle: {shown}"]
 
 
+def mirror_check(world: NetWorld, result: Any, output: str) -> list[str]:
+    """R160b. mirror-throttle: no credential to any host, non-zero, the dependency
+    named. mirror-401: exactly one credentialed request, on the mirror path only."""
+    measured = list(world.observations[: world.when_requests])
+    credentialed = [o for o in measured if request_auth(o) != "anon"]
+    mirror_hits = [
+        o
+        for o in measured
+        if (o.host == MIRROR and world.faults.mirror == "mirror-throttle")
+        or (o.host == "github.com" and o.path.startswith(MIRROR_PATH))
+    ]
+    problems = []
+    if not mirror_hits:
+        problems.append("R160b: not decisive, no request reached the mirror")
+    shown = sorted({(o.host, o.path, request_auth(o)) for o in credentialed})[:6]
+    if world.faults.mirror == "mirror-throttle":
+        if credentialed:
+            problems.append(f"R160b: a credential was sent after the throttle: {shown}")
+        if result.returncode == 0:
+            problems.append("R160b: a throttled mirror listing exited 0")
+        elif REPO not in output:
+            problems.append(f"R160b: exit {result.returncode} does not name {REPO}")
+    else:
+        off_mirror = [
+            o
+            for o in credentialed
+            if not (o.host == "github.com" and o.path.startswith(MIRROR_PATH))
+        ]
+        if off_mirror:
+            problems.append(f"R160b: a credential reached a throttled path: {shown}")
+        if len(credentialed) != 1:
+            problems.append(
+                f"R160b: {len(credentialed)} credentialed requests, expected 1: {shown}"
+            )
+    return problems
+
+
 def identity(world: NetWorld, rows: list[Mapping[str, Any]]) -> list[str]:
     """R107: every ENV spelling locks the bare host."""
     problems = []
@@ -175,7 +214,9 @@ def check(row: Any, ctx: Any, result: Any, effective: Any = None) -> list[str]:
     measured = world.armed_head is not None
     rows = lock_rows(ctx.lockfile)
     problems = egress(world, resp)
-    if resp != "3xx-cross-origin":
+    if world.faults.mirror:
+        problems += mirror_check(world, result, output)
+    elif resp != "3xx-cross-origin":
         problems += credential_origin(world, output)
         if resp in THROTTLES:
             problems += throttle_reuse(world)

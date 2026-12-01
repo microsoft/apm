@@ -21,7 +21,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tests.lifecycle.generator.network import reset as reset_support
-from tests.lifecycle.generator.network.faults import FaultLayer, instruction_text
+from tests.lifecycle.generator.network.faults import (
+    MIRROR,
+    MIRROR_PATH,
+    FaultLayer,
+    instruction_text,
+)
 from tests.lifecycle.generator.network.hosts import FILE, HOSTS, REPO, SENTINELS, SLUG, HostSpec
 from tests.lifecycle.world import revisions
 from tests.lifecycle.world.services import WorldServices
@@ -136,12 +141,13 @@ class NetWorld:
         next_revision: int,
         channel: str,
         prior: tuple[str, ...] = (),
+        mirror: str | None = None,
     ) -> None:
         self.prior_commits = prior
         self.services.proxy.clear()
         self.ssh_log.unlink(missing_ok=True)
         self.armed_head = self.head()
-        self.faults.arm(resp, refmove, next_revision=next_revision, channel=channel)
+        self.faults.arm(resp, refmove, next_revision=next_revision, channel=channel, mirror=mirror)
 
     def disarm(self) -> None:
         self.faults.disarm()
@@ -187,6 +193,18 @@ class NetWorld:
             path.insert(0, str(self.ssh_dir))
         env["PATH"] = os.pathsep.join(path)
         return env
+
+    def mirror_gitconfig(self, variant: str) -> Path:
+        """A global git config whose url.insteadOf sends github.com to the variant's mirror."""
+        target = {
+            "mirror-throttle": f"https://{MIRROR}/",
+            "mirror-401": f"https://github.com{MIRROR_PATH}",
+        }[variant]
+        config = self.root / f"gitconfig-{variant}"
+        config.write_text(
+            f'[url "{target}"]\n\tinsteadOf = https://github.com/\n', encoding="ascii"
+        )
+        return config
 
     def close(self) -> None:
         self.services.close()

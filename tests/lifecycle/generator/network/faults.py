@@ -124,6 +124,33 @@ def is_content_request(request: ScriptedRequest) -> bool:
     )
 
 
+# Keyed MIRROR variants (env hook AX_NET_VARIANT; QL R160b, #5643):
+# - mirror-throttle: url.insteadOf github.com -> MIRROR; MIRROR throttles every
+#   dependency request (the row's throttle RESP, else 429).
+# - mirror-401: url.insteadOf github.com -> github.com/mirror/; that same-origin
+#   path answers 401 (a genuine auth challenge); the logical github.com git path
+#   is throttled.
+MIRROR_VARIANTS = ("mirror-throttle", "mirror-401")
+MIRROR_PATH = "/mirror/"
+
+
+def mirror_response(mode: str, resp: str, request: ScriptedRequest) -> ScriptedResponse | None:
+    throttle = resp if resp in THROTTLES else "429"
+    path = unquote(request.path)
+    if mode == "mirror-throttle" and request.host == MIRROR:
+        return fault_response(throttle, request)
+    if mode == "mirror-401" and request.host == "github.com":
+        if path.startswith(MIRROR_PATH):
+            return ScriptedResponse(
+                401,
+                {"WWW-Authenticate": 'Basic realm="GitHub"', "Content-Type": "text/plain"},
+                b"Authentication required",
+            )
+        if path.endswith(_GIT_SERVICES):
+            return fault_response(throttle, request)
+    return None
+
+
 def channel_for(resp: str, phase: str, op: str = "install") -> str:
     """The channel RESP lands on. ``update`` resolves and fetches over git only."""
     download = phase == "download" and resp != "200-non-sha"
@@ -183,6 +210,7 @@ class FaultLayer:
     resp: str = "200-sha"
     refmove: str = "static"
     channel: str = "resolve"
+    mirror: str | None = None
     armed: bool = False
     hits: int = 0
     dependency_requests: int = 0
@@ -190,7 +218,15 @@ class FaultLayer:
     advanced_to: str | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def arm(self, resp: str, refmove: str, *, next_revision: int, channel: str) -> None:
+    def arm(
+        self,
+        resp: str,
+        refmove: str,
+        *,
+        next_revision: int,
+        channel: str,
+        mirror: str | None = None,
+    ) -> None:
         """Arm *resp*; for REFMOVE=advance, pre-build the commit ``main`` will move to."""
         pending = None
         if refmove == "advance-between-resolve-and-fetch":
@@ -203,6 +239,7 @@ class FaultLayer:
             _git(self.repository, "update-ref", "refs/heads/main", head, pending)
         with self._lock:
             self.resp, self.refmove, self.channel = resp, refmove, channel
+            self.mirror = mirror
             self.hits = self.dependency_requests = 0
             self.pending_advance, self.advanced_to = pending, None
             self.armed = True
@@ -223,16 +260,24 @@ class FaultLayer:
             self.hits = self.dependency_requests = 0
             self.pending_advance = self.advanced_to = None
             self.resp, self.refmove, self.channel = "200-sha", "static", "resolve"
+            self.mirror = None
 
     def wrap(self, host: str, handler: Handler) -> Handler:
-        if host.lower() not in self.hosts:
+        own = host.lower() in self.hosts
+        if not own and host.lower() != MIRROR:
             return handler
 
         def faulted(request: ScriptedRequest) -> ScriptedResponse:
             if not self.armed or not is_dependency_request(request):
                 return handler(request)
             scripted = None
-            if self.resp == "3xx-cross-origin" or in_channel(self.channel, request):
+            if self.mirror:
+                scripted = mirror_response(self.mirror, self.resp, request)
+            if (
+                scripted is None
+                and own
+                and (self.resp == "3xx-cross-origin" or in_channel(self.channel, request))
+            ):
                 scripted = fault_response(self.resp, request)
             with self._lock:
                 self._advance_if_due()
@@ -254,6 +299,7 @@ class FaultLayer:
             "resp": self.resp,
             "refmove": self.refmove,
             "channel": self.channel,
+            "mirror": self.mirror,
             "fault_hits": self.hits,
             "dependency_requests": self.dependency_requests,
             "advanced_to": self.advanced_to,
