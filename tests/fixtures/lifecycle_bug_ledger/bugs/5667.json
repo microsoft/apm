@@ -19,6 +19,10 @@
     "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_withdrawn_approval_moves_an_edited_config_aside_on_every_path",
     "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_a_config_recorded_in_two_spellings_moves_once",
     "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_user_scope_revocation_with_apm_home_at_home",
-    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_plain_install_refuses_an_unparsable_manifest_once"
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_plain_install_refuses_an_unparsable_manifest_once",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_a_rejected_bundle_invocation_changes_nothing",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_a_scope_without_a_manifest_is_rechecked",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_an_install_into_another_root_rechecks_the_source_grants",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_a_refused_archive_install_leaves_no_extraction"
   ]
 }

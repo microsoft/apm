@@ -571,3 +571,9 @@ def bundle_declares_mcp(bundle_info: LocalBundleInfo) -> bool:
     return any(
         path.is_file() and path.name.lower() in names for path in bundle_info.source_dir.iterdir()
     )
+
+
+def clean_up_on_exit(ctx, info: LocalBundleInfo) -> None:
+    """Remove *info*'s extraction directory when the command exits, refused or not."""
+    if info.temp_dir is not None:
+        ctx.call_on_close(lambda: shutil.rmtree(info.temp_dir, ignore_errors=True))

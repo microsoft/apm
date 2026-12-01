@@ -41,7 +41,7 @@ if TYPE_CHECKING:
     from .local_bundle_pending import BundleRecordStage
 
 
-def install_local_bundle(
+def install_local_bundle(  # noqa: PLR0913
     *,
     bundle_info,
     bundle_arg: str,
@@ -58,6 +58,7 @@ def install_local_bundle(
     allow_executables: dict | None = None,
     create_config: bool = True,
     policy_fetch_result=None,
+    before_deploy=lambda: None,
 ) -> None:
     """Deploy a local bundle into project / user scope.
 
@@ -90,8 +91,7 @@ def install_local_bundle(
             "bundle .mcp.json metadata is handled separately."
         )
 
-    # ``verbose`` reaches the InstallLogger at construction (the CLI seam wires
-    # it in); logger.verbose_detail self-gates, so the handler never checks it.
+    # ``verbose`` reaches the InstallLogger at construction; the handler never checks it.
     del verbose
 
     scope = InstallScope.USER if global_ else InstallScope.PROJECT
@@ -276,10 +276,13 @@ def install_local_bundle(
             dry_run=dry_run,
             mcp_writes=(bundle_mcp_deps, [t.name for t in targets]),
         )
+        before_deploy()  # validated and admitted: only now may the scope re-check write
         result = deploy(dry_run=dry_run, logger=logger, create_config=create_config)
 
-        deployed = result.get("deployed_files", [])
-        deployed_hashes = result.get("deployed_file_hashes", {})
+        deployed, deployed_hashes = (
+            result.get("deployed_files", []),
+            result.get("deployed_file_hashes", {}),
+        )
         if global_:
             # The user lock resolves bundle claims against $HOME, as audit and
             # --frozen replay read them; absolute claims never resolve there.

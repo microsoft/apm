@@ -1259,15 +1259,16 @@ def install(  # noqa: PLR0913
         )
 
         if len(packages) == 1 and not mcp_name and (_probe := Path(packages[0])).exists():
-            from ..bundle.local_bundle import detect_local_bundle as _detect_lb
+            from ..bundle.local_bundle import clean_up_on_exit, detect_local_bundle
 
             try:
-                _bundle_info = _detect_lb(_probe)
+                _bundle_info = detect_local_bundle(_probe)
             except AgentPluginError:
                 raise
             except ValueError as exc:
                 raise click.UsageError(f"Bundle security check failed: {exc}") from exc
             if _bundle_info is not None:
+                clean_up_on_exit(ctx, _bundle_info)  # every exit, a refusal before the handler too
                 enforce_agent_plugin_deployment_boundary(bundle_info=_bundle_info)
                 from ..install.local_bundle_handler import (
                     effective_bundle_allow_map as _effective_bundle_allow_map,
@@ -1300,14 +1301,6 @@ def install(  # noqa: PLR0913
                         )
                     ),
                 )
-                # An explicit bundle install skips the pipeline's trust re-check (#5667).
-                recheck_scope_bundle_hooks(
-                    _scope_package,
-                    user_scope=global_,
-                    no_policy=no_policy,
-                    logger=logger,
-                    dry_run=dry_run,
-                )
                 lockfile_writer(LockfileWriter.INSTALL_BUNDLE)(journaled_local_bundle(_install_lb))(
                     bundle_info=_bundle_info,
                     bundle_arg=packages[0],
@@ -1323,6 +1316,14 @@ def install(  # noqa: PLR0913
                     allow_executables=_allow_execs_for_bundle,
                     create_config=create_user_config,
                     policy_fetch_result=None if global_ else _bundle_policy,
+                    # An explicit bundle install skips the pipeline's trust re-check (#5667).
+                    before_deploy=lambda: recheck_scope_bundle_hooks(
+                        _scope_package,
+                        user_scope=global_,
+                        no_policy=no_policy,
+                        logger=logger,
+                        dry_run=dry_run,
+                    ),
                     # Rejected-flag context for consolidated UsageError:
                     rejected_flags={
                         "--update": update,
