@@ -223,6 +223,8 @@ def test_CP4_crash_after_consent_before_lock(tmp_path, mode):
         pytest.skip("LIMITATION: apm.yml never changed")
     assert rc != 0
     if mode == "sigkill":
+        for ci_var in ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILDKITE", "GITLAB_CI"):
+            world.env.pop(ci_var, None)  # a CI runner makes a bare install --frozen
         nxt = world.apm(project, "install", expect=None)
         y2 = SUBDIR.encode() in (base / "apm.yml").read_bytes()
         rows2 = _lock_rows(base) or []
@@ -265,12 +267,13 @@ def test_CP5_symlinked_manifest_restore(tmp_path, mode):
 
 # ---------------------------------------------------------------- 6. scalar https entry with a port
 
-@pytest.mark.parametrize("decl", ["scalar", "mapping_control"])
+@pytest.mark.parametrize("decl", ["scalar", "mapping_control", "noport_url_control"])
 def test_CP6_scalar_with_port(tmp_path, decl):
     world, repository = _world(tmp_path)
-    ported = f"https://{HOST}:8443/acme/market"
-    for form in (ported, ported + ".git"):
-        _add_rewrite(world, "market", form)
+    ported = f"https://{HOST}:8443/acme/market" if decl != "noport_url_control" else remote_url("market").removesuffix(".git")
+    if decl != "noport_url_control":
+        for form in (ported, ported + ".git"):
+            _add_rewrite(world, "market", form)
     _set_entry(world, repository, {"source": "url", "url": ported + ".git"})
     project = world.consumer("p", targets=("copilot",))
     world.apm(project, "marketplace", "add", remote_url("market"), "--name", "mk", "--path", CATALOG)
@@ -278,7 +281,7 @@ def test_CP6_scalar_with_port(tmp_path, decl):
     text = (project / "apm.yml").read_text()
     new = [(ln[: ln.index("-")] + f"- {ported}\n") if ("git:" in ln and "acme/market" in ln) else ln
            for ln in text.splitlines(keepends=True)]
-    if decl == "scalar":
+    if decl in ("scalar",):
         (project / "apm.yml").write_text("".join(new))
     before = _files(project)
     _set_entry(world, repository, {"source": "url", "url": ported + ".git", "subdir": SUBDIR})
