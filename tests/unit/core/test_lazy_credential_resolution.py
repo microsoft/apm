@@ -128,6 +128,49 @@ def test_a_throttled_anonymous_attempt_resolves_no_credential(host: str) -> None
     assert _resolutions(manager) == 0
 
 
+_NON_CHALLENGES = {
+    "dns": "fatal: unable to access 'https://{h}/{p}/': Could not resolve host: {h}\n",
+    "tls": "fatal: unable to access 'https://{h}/{p}/': SSL certificate problem: "
+    "certificate verify failed\n",
+    "timeout": "fatal: unable to access 'https://{h}/{p}/': Operation timed out after "
+    "30000 milliseconds\n",
+    "http-500": "fatal: unable to access 'https://{h}/{p}/': The requested URL returned "
+    "error: 500\n",
+}
+
+
+@pytest.mark.parametrize("failure", _NON_CHALLENGES.keys())
+@pytest.mark.parametrize("host", [_GHES, "gitlab.com"])
+def test_an_anonymous_failure_that_is_no_challenge_resolves_no_credential(
+    host: str, failure: str
+) -> None:
+    """AUTH G2: an anonymous attempt escalates only on a challenge; a network, TLS,
+    timeout or server error surfaces as-is and nothing is resolved."""
+    stderr = _NON_CHALLENGES[failure].format(h=host, p=_PATH)
+    error = subprocess.CalledProcessError(128, ["git", "ls-remote"], output="", stderr=stderr)
+    operation = _Operation(error, fails=1)
+    resolver, manager = _resolver()
+    env = {"GITHUB_HOST": _GHES} if host == _GHES else {}
+    with patch.dict(os.environ, env, clear=True), pytest.raises(subprocess.CalledProcessError):
+        resolver.try_with_fallback(host, operation, org="acme", path=_PATH, unauth_first=True)
+
+    assert operation.tokens == [None]
+    assert _resolutions(manager) == 0
+
+
+@pytest.mark.parametrize("host", [_GHES, "gitlab.com"])
+def test_git_asking_for_a_username_is_a_challenge(host: str) -> None:
+    """AUTH G2: git's "could not read Username" is a challenge: exactly one resolution."""
+    stderr = f"fatal: could not read Username for 'https://{host}': terminal prompts disabled\n"
+    error = subprocess.CalledProcessError(128, ["git", "ls-remote"], output="", stderr=stderr)
+    operation = _Operation(error, fails=1)
+
+    manager = _run(host, operation)
+
+    assert operation.tokens == [None, _TOKEN]
+    assert _resolutions(manager) == 1
+
+
 def test_a_ghe_cloud_host_stays_auth_only_and_resolves_up_front() -> None:
     """*.ghe.com has no public repositories: one credential, before the first attempt."""
     operation = _Operation()
