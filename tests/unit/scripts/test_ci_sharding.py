@@ -402,10 +402,29 @@ def test_files_mode_writes_one_shard_argfile(
     )
 
 
-def test_estimated_wall_is_the_pole_plus_the_rest_over_the_workers() -> None:
-    assert ci_sharding.estimated_wall(1600.0, 0.0, 4) == 400.0
-    assert ci_sharding.estimated_wall(1819.0, 389.0, 4) == 389.0 + 1430.0 / 4
-    assert ci_sharding.estimated_wall(300.0, 400.0, 4) == 300.0  # a pole is part of the work
+def test_projected_wall_is_the_pole_plus_the_rest_over_the_parallelism() -> None:
+    assert ci_sharding.projected_wall(1600.0, 0.0, 4) == 400.0
+    assert ci_sharding.projected_wall(1819.0, 389.0, 4) == 389.0 + 1430.0 / 4
+    assert ci_sharding.projected_wall(300.0, 400.0, 4) == 300.0  # a pole is part of the work
+    assert ci_sharding.projected_wall(2116.0, 29.0, 2.72) == 29.0 + 2087.0 / 2.72
+
+
+def test_calibration_takes_the_slowest_measured_shard(tmp_path: Path) -> None:
+    """Every recorded shard is projected at or above its own measured wall."""
+    seed = tmp_path / "walls.json"
+    shards = [
+        {"serial": 2116.0, "pole": 29.0, "pytest": 797.5, "job": 856.0},
+        {"serial": 1934.0, "pole": 90.0, "pytest": 430.7, "job": 468.0},
+    ]
+    seed.write_text(json.dumps({"runs": [{"shards": shards}]}), encoding="utf-8")
+
+    parallelism, overhead = ci_sharding.lifecycle_calibration(seed)
+
+    assert parallelism == (2116.0 - 29.0) / (797.5 - 29.0)
+    assert overhead == 856.0 - 797.5
+    for shard in shards:
+        projected = ci_sharding.projected_wall(shard["serial"], shard["pole"], parallelism)
+        assert projected >= shard["pytest"] - 1e-9
 
 
 def test_a_long_serial_node_forces_its_shard_light(tmp_path: Path) -> None:

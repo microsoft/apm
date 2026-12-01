@@ -242,15 +242,38 @@ def partition(
 
 
 def estimated_wall(seconds: float, largest_unit: float, workers: int) -> float:
-    """A shard's projected wall: its longest serial unit, then the rest over its workers.
+    """A shard finishes no sooner than its work over its workers or its longest serial unit."""
+    return max(seconds / max(workers, 1), largest_unit)
 
-    The list-scheduling bound: the longest unit holds one worker while the
-    remaining work spreads over all of them, so a shard holding a long pole
-    is projected as pole plus its other work over the workers, never just
-    the larger of the two. It is never below max(seconds / workers, largest).
+
+def projected_wall(seconds: float, pole: float, parallelism: float) -> float:
+    """A shard's projected wall: its longest serial unit, then the rest over *parallelism*.
+
+    The list-scheduling bound: the pole holds one worker while the remaining
+    work spreads over the others. *parallelism* is the effective parallelism
+    measured on real runs (see lifecycle_parallelism), not the worker count.
     """
-    largest = min(max(largest_unit, 0.0), max(seconds, 0.0))
-    return largest + (max(seconds, 0.0) - largest) / max(workers, 1)
+    pole = min(max(pole, 0.0), max(seconds, 0.0))
+    return pole + (max(seconds, 0.0) - pole) / max(parallelism, 1.0)
+
+
+def lifecycle_calibration(path: str | Path) -> tuple[float, float]:
+    """``(parallelism, overhead)`` measured on real lifecycle runs (the walls seed).
+
+    Each recorded shard gives its effective parallelism (serial seconds past
+    its pole over its measured pytest wall past its pole); the slowest one is
+    used, so every recorded shard is projected at or above its measurement.
+    The job overhead is the largest measured job wall minus pytest wall.
+    """
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    shards = [shard for run in raw["runs"] for shard in run["shards"]]
+    ratios = [
+        (shard["serial"] - shard["pole"]) / (shard["pytest"] - shard["pole"])
+        for shard in shards
+        if shard["pytest"] > shard["pole"] and shard["serial"] > shard["pole"]
+    ]
+    overhead = max(shard["job"] - shard["pytest"] for shard in shards)
+    return min(ratios), overhead
 
 
 def plan_shard_count(
@@ -302,7 +325,7 @@ class FilePartition:
 
     shards: tuple[tuple[str, ...], ...]
     seconds: tuple[float, ...]
-    # The longest serial unit of each shard and its projected wall (estimated_wall).
+    # The longest serial unit of each shard and its projected wall (projected_wall).
     poles: tuple[float, ...] = ()
     walls: tuple[float, ...] = ()
 
@@ -510,7 +533,7 @@ def partition_modules(
 
     Modules stay whole unless one outweighs half a shard's share; such a
     module runs as one pytest node ID per top-level test instead. Units are
-    packed against each shard's projected wall (estimated_wall), so a shard
+    packed against each shard's projected wall (projected_wall), so a shard
     that holds a long serial pole takes less other work.
     """
     weights = module_weights(list(sources), durations)
@@ -529,13 +552,13 @@ def partition_modules(
 
     def placed(shard: int, unit: tuple[str, ...]) -> tuple[float, float, int]:
         pole = max(poles[shard], unit_poles[unit])
-        wall = estimated_wall(loads[shard] + unit_seconds[unit], pole, workers)
+        wall = projected_wall(loads[shard] + unit_seconds[unit], pole, workers)
         return wall, loads[shard], shard
 
     ordered = sorted(
         units,
         key=lambda unit: (
-            -estimated_wall(unit_seconds[unit], unit_poles[unit], workers),
+            -projected_wall(unit_seconds[unit], unit_poles[unit], workers),
             -unit_seconds[unit],
             unit,
         ),
@@ -553,7 +576,7 @@ def partition_modules(
         seconds=tuple(loads),
         poles=tuple(poles),
         walls=tuple(
-            estimated_wall(load, pole, workers) for load, pole in zip(loads, poles, strict=True)
+            projected_wall(load, pole, workers) for load, pole in zip(loads, poles, strict=True)
         ),
     )
 
