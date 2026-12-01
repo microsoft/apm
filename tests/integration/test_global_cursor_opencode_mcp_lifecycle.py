@@ -513,10 +513,12 @@ def test_direct_retarget_cleanup_write_failure_can_be_repaired(
         assert _servers(scenario, runtime) == {"foreign": foreign}
 
 
-def _foreign_config_link(scenario: _Scenario) -> tuple[Path, Path, dict[str, bytes]]:
-    """~/.config as a link to a directory another user owns (the test seam); return its state."""
-    config = scenario.isolated.home / ".config"
-    destination = scenario.isolated.work_root / "someone-elses-config"
+def _foreign_config_link(
+    scenario: _Scenario, parent: str = ".config"
+) -> tuple[Path, Path, dict[str, bytes]]:
+    """~/<parent> as a link to a directory another user owns (the test seam); return its state."""
+    config = scenario.isolated.home / parent
+    destination = scenario.isolated.work_root / f"someone-elses{parent}"
     if config.exists():
         config.rename(destination)
     else:
@@ -585,6 +587,34 @@ def test_compile_g_refuses_an_opencode_root_behind_a_foreign_config_link(
     link, destination, before = _foreign_config_link(scenario)
 
     result = scenario.run("compile", "-g")
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    assert output.count("Refusing to write through the link") == 1, output
+    assert link.is_symlink() and os.readlink(link) == str(destination)
+    assert _tree_state(destination) == before, output
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+@pytest.mark.parametrize(
+    ("target", "parent"),
+    [("opencode", ".config"), ("antigravity", ".gemini"), ("windsurf", ".codeium")],
+)
+def test_install_g_refuses_a_nested_root_behind_a_foreign_parent_link(
+    tmp_path: Path, apm_binary_path: Path, target: str, parent: str
+) -> None:
+    """R104b (#5578): a nested -g root (~/.config/opencode, ~/.gemini/config,
+    ~/.codeium/windsurf) is missing and its PARENT is a link another user owns. With no
+    MCP in play, so no MCP refusal masks it, installing a skill fails before any byte:
+    exit 1, the link named once, the foreign directory byte- and entry-unchanged."""
+    scenario = _scenario(tmp_path, apm_binary_path)
+    _write_root(scenario, [])
+    factory = LocalPackageFactory(scenario.isolated.package_root)
+    package = factory.create(f"{target}-skill", targets=(target,))
+    factory.add_skill(package, "demo", "---\nname: demo\ndescription: Demo\n---\n# Demo\n")
+    link, destination, before = _foreign_config_link(scenario, parent)
+
+    result = scenario.run("install", "-g", str(package.root), "--target", target, "--no-policy")
 
     output = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 1, output

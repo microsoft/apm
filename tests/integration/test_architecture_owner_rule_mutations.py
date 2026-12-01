@@ -5474,8 +5474,8 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-deploy-write-seam",
         rule_id="install-deployment-deploy-write-seam",
         path="src/apm_cli/compilation/user_root_context.py",
-        old="        if (foreign := foreign_link_under_home(output_path)) is not None:\n",
-        new="        if (foreign := None) is not None:\n",
+        old="    refuse_foreign_user_link(output_path)\n",
+        new="",
         intent="compile -g writes a root context behind a foreign link above the root (G2).",
     ),
     MutationCase(
