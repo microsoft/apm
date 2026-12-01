@@ -39,10 +39,11 @@ class MergeKeeps:
         """Write the merged sidecar, then put the kept entries' records back (R134).
 
         The merge rebuilt the sidecar from marked entries alone, so each kept
-        entry holds exactly one extra record, the same on every run. That
-        record is tagged ``_apm_kept`` so it names the edited entry but never
-        proves an entry (R163): untagged, it would equal the fresh entry's
-        record and prove a user's byte-identical twin too. No record repeats.
+        entry holds exactly one extra record, the same on every run. One equal
+        to a fresh entry's record is tagged ``_apm_kept``: it names the edited
+        entry but never proves one (R163); untagged, it would prove a user's
+        byte-identical twin too. A lone record stays untagged, so a restored
+        deployed entry is still proven and retires (I1). No record repeats.
         """
         from apm_cli.integration.hook_ownership import (
             extract_apm_source_sidecar,
@@ -54,7 +55,9 @@ class MergeKeeps:
         for event, records in self.retained.items():
             entries = data.setdefault(event, [])
             if isinstance(entries, list):
-                for record in ({**r, _KEPT: True} for r in records):
+                for record in records:
+                    if record in entries:  # it equals a fresh record: name, never prove
+                        record = {**record, _KEPT: True}
                     if record not in entries:
                         entries.append(record)
         if data:  # kept records alone still keep the file (an emptied descriptor)
