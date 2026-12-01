@@ -271,7 +271,15 @@ def preflight_cursor_hooks(
                 )
         if claude_files:
             for path, root in native_paths:
-                existing = _existing_hooks(path, root, user_scope)
+                try:
+                    existing = _existing_hooks(path, root, user_scope)
+                except HookConfigRefusal:
+                    # A Cursor config this Claude install does not write: one -g refuses
+                    # to read (a FIFO, another user's link) holds no action it can judge;
+                    # a Cursor-targeted install still refuses it (#5707 review).
+                    if cursor_files:
+                        raise
+                    continue
                 if "cursor" in retiring_targets and path == cursor_root / "hooks.json":
                     existing = _without_retiring_owner(existing, owners)
                 cursor_actions.update(
