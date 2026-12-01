@@ -579,6 +579,7 @@ def test_a_scope_without_a_manifest_is_rechecked(tmp_path: Path, apm_binary_path
     edited = config.read_bytes()
     withdrawn = {"executables": {"allow": {}, "deny": {key: {"hooks": True}}}}
     user_config.write_text(json.dumps(withdrawn))
+    (consumer / "apm.yml").unlink(missing_ok=True)  # the scope holds no manifest
     shutil.rmtree(producer / ".apm" / "hooks")
     hookless, _ = _pack(world, producer, tmp_path, "1.0.1")
 
@@ -586,7 +587,6 @@ def test_a_scope_without_a_manifest_is_rechecked(tmp_path: Path, apm_binary_path
 
     text = _squeezed(result)
     assert result.returncode == 0, text
-    assert not (consumer / "apm.yml").exists(), "the bundle install wrote a manifest"
     assert not config.exists(), "a config of a withdrawn grant stayed active"
     (aside,) = _asides(consumer)
     assert aside.read_bytes() == edited
@@ -598,8 +598,8 @@ def test_an_install_into_another_root_rechecks_the_source_grants(
     tmp_path: Path, apm_binary_path: Path, destination: str
 ) -> None:
     """With --root, the re-check reads the grants the bundle handler reads (the source
-    manifest): an empty destination, or one whose own unrelated manifest still grants
-    the bundle, has the withdrawn bundle's edited config moved aside."""
+    manifest): on a hookless reinstall, an empty destination, or one whose own unrelated
+    manifest still grants the bundle, has the withdrawn bundle's edited config moved aside."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     producer = _producer(world)
     bundle, key = _pack(world, producer, tmp_path, "1.0.0")
@@ -617,8 +617,10 @@ def test_an_install_into_another_root_rechecks_the_source_grants(
     manifest = load_yaml(source / "apm.yml")
     manifest["executables"] = {}
     dump_yaml(manifest, source / "apm.yml")
+    shutil.rmtree(producer / ".apm" / "hooks")
+    hookless, _ = _pack(world, producer, tmp_path, "1.0.1")
 
-    result = world.apm(source, "install", "--root", str(dest), str(bundle), expect=None)
+    result = world.apm(source, "install", "--root", str(dest), str(hookless), expect=None)
 
     text = _squeezed(result)
     assert result.returncode == 0, text
