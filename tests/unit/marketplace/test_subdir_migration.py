@@ -126,8 +126,6 @@ def _plan_through_the_catalog(row, *, origin_rows: tuple = (), selected=None):
 
 
 def _unadmitted(monkeypatch) -> None:
-    from apm_cli.marketplace import resolver
-
     risk = SimpleNamespace(
         locator_field="repo",
         bare_repo_field="acme/market",
@@ -135,8 +133,7 @@ def _unadmitted(monkeypatch) -> None:
         suggested_qualified_repo="corp.ghe.com/acme/market",
     )
     monkeypatch.setattr(
-        resolver,
-        "resolve_marketplace_plugin",
+        "apm_cli.marketplace.resolver.resolve_marketplace_plugin",
         lambda *a, **k: _same_repo_subdir_resolution(cross_repo_misconfig_risk=risk),
     )
 
@@ -166,18 +163,17 @@ def test_an_unadmitted_catalog_entry_on_an_updated_row_refuses_the_update(monkey
 
 def test_a_catalog_whose_origin_moved_is_never_read_for_a_migration(monkeypatch):
     """#3959: the alias must still name the catalog the lock recorded."""
-    from apm_cli.marketplace import catalog_origin, project_marketplaces, resolver
-
     reads: list[str] = []
 
     def _moved(locked, **_):
         raise RuntimeError("mk now names another catalog")
 
-    monkeypatch.setattr(project_marketplaces, "project_wins_locked_origin", lambda *a: False)
-    monkeypatch.setattr(catalog_origin, "require_locked_row_origin", _moved)
     monkeypatch.setattr(
-        resolver,
-        "resolve_marketplace_plugin",
+        "apm_cli.marketplace.project_marketplaces.project_wins_locked_origin", lambda *a: False
+    )
+    monkeypatch.setattr("apm_cli.marketplace.catalog_origin.require_locked_row_origin", _moved)
+    monkeypatch.setattr(
+        "apm_cli.marketplace.resolver.resolve_marketplace_plugin",
         lambda plugin, *a, **k: reads.append(plugin) or _same_repo_subdir_resolution(),
     )
 
@@ -237,14 +233,12 @@ def test_a_failure_after_the_lock_commit_keeps_the_migrated_manifest(tmp_path, m
     """C1: once the lock holds the migrated key, a later failure (MCP/LSP reconcile,
     cleanup, scripts) must not put apm.yml back to the root over it (I1)."""
     from apm_cli.commands.update import _manifest_restored_on_failure, _write_subdir_migrations
-    from apm_cli.deps import lockfile
 
     monkeypatch.chdir(tmp_path)
     (tmp_path / "apm.yml").write_text(_ROOT_MANIFEST, encoding="utf-8")
     committed: dict = {}
     monkeypatch.setattr(
-        lockfile.LockFile,
-        "read",
+        "apm_cli.deps.lockfile.LockFile.read",
         classmethod(lambda cls, path: SimpleNamespace(dependencies=committed)),
     )
     backup: list = []

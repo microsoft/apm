@@ -81,8 +81,9 @@ class SubdirMigration:
         named = f"{self.plugin}@{self.marketplace}"
         remedy = MARKETPLACE_INVALID_SUBDIR.bind(plugin=named).sentence()
         return (
-            f"{self.old_key} was not migrated to {self.new_key} for {named}: the update "
-            f"failed, so apm.yml was restored. {remedy}"
+            f"{self.old_key} was not migrated to the catalog's subdirectory "
+            f"{json.dumps(self.subdir)} for {named}: the update failed, and apm.yml and the "
+            f"lock are unchanged. {remedy}"
         )
 
 
@@ -485,9 +486,12 @@ def note_stale_roots(ctx: Any, *, frozen_disposition: Any) -> None:
     a frozen replay never consults a catalog, so it never notes one.
     """
     lockfile = ctx.existing_lockfile
-    if ctx.update_refs or frozen_disposition.replay:
+    if lockfile is None or ctx.update_refs or frozen_disposition.replay:
         return
-    if ctx.diagnostics is None or lockfile is None:
+    # The resolve phase runs before the pipeline attaches ctx.diagnostics, so the
+    # notice prints through the install logger, as resolution warnings do.
+    logger = getattr(ctx, "logger", None)
+    if logger is None:
         return
     if not any(
         row.marketplace_plugin_name and row.discovered_via and not row.virtual_path
@@ -500,7 +504,7 @@ def note_stale_roots(ctx: Any, *, frozen_disposition: Any) -> None:
     for migration in plan_subdir_migrations(
         lockfile,
         project_manifest_dependencies(ctx.apm_package),
-        warn=ctx.diagnostics.warn,
+        warn=logger.warning,
         selected=lambda _key: False,
     ):
-        ctx.diagnostics.warn(migration.notice())
+        logger.warning(migration.notice())

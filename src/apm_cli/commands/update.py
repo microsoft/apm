@@ -1084,31 +1084,35 @@ def _write_subdir_migrations(migrations: list, backup: list) -> None:
 
 
 @contextlib.contextmanager
-def _manifest_restored_on_failure(backup: list):
+def _manifest_restored_on_failure(backup: list, staged: tuple = ()):
     """Put apm.yml back when the update fails after a migration wrote it (#5669 G6).
 
     Disarmed once the lock holds a migrated key: past the lock commit (MCP/LSP
     reconcile, cleanup, scripts) apm.yml keeps the new key the lock names (C1).
+    Each *staged* migration the failure undid is named once with its remedy,
+    whether apm.yml was already written or the update failed before consent.
     """
     try:
         yield
-    except BaseException:
+    except BaseException as exc:
+        if isinstance(exc, SystemExit) and not exc.code:
+            raise
+        restored = True
         if backup:
             from apm_cli.deps.lockfile import get_lockfile_path
             from apm_cli.marketplace.subdir_migration import restore_manifest
             from apm_cli.models.apm_package import clear_apm_yml_cache
 
             path = manifest_file(Path("."))
-            migrations = backup[1:]
-            if restore_manifest(
+            restored = restore_manifest(
                 path,
                 backup[0],
                 lock_path=get_lockfile_path(path.parent),
-                new_keys=[migration.new_key for migration in migrations],
-            ):
-                for migration in migrations:
-                    _rich_error(migration.restored_line(), symbol="error")
+                new_keys=[migration.new_key for migration in backup[1:]],
+            )
             clear_apm_yml_cache()
+        for migration in staged if restored else ():
+            _rich_error(migration.restored_line(), symbol="error")
         raise
 
 
@@ -1359,7 +1363,8 @@ def _run_dep_update_locked(
         )
     )
     # A named update retires the migrated root in the same lock write (R173 F5).
-    _retired_roots = frozenset(migration.old_key for migration in subdir_migrations)
+    _staged_migrations = tuple(subdir_migrations)
+    _retired_roots = frozenset(migration.old_key for migration in _staged_migrations)
     _cache_rehydration_required = _module_cache_needs_rehydration(
         _existing_lock,
         _modules_dir,
@@ -1368,7 +1373,7 @@ def _run_dep_update_locked(
         _existing_lock, _modules_dir, scope, apm_package
     )
 
-    with _manifest_restored_on_failure(manifest_backup):
+    with _manifest_restored_on_failure(manifest_backup, _staged_migrations):
         try:
             # Fire pre-update lifecycle scripts
             _fire_update_scripts(

@@ -953,7 +953,7 @@ def _record_partial_subtree_reconciliation(ctx: InstallContext) -> None:
         ctx.existing_lockfile,
         None if ctx.callback_failures else ctx.update_plan_complete_dep_keys,
     )
-    ctx.partial_dropped_dep_keys = dropped | ctx.retired_dep_keys
+    ctx.partial_dropped_dep_keys = dropped | getattr(ctx, "retired_dep_keys", frozenset())
     ctx.partial_rescued_dep_keys = rescued
 
 
