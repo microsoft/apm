@@ -554,3 +554,60 @@ def test_scope_symmetry_is_load_bearing_mutation_break(
         "proving the real scoped call is what actually preserves it in "
         "test_narrowing_targets_preserves_sibling_hooks_in_dropped_target"
     )
+
+
+def _state_digest(project: Path) -> dict[str, object]:
+    """Every path under *project*: bytes of a regular file, a link's target, else its kind."""
+    import os
+    import stat as _stat
+
+    digest: dict[str, object] = {}
+    for path in sorted(project.rglob("*")):
+        mode = path.lstat().st_mode
+        rel = path.relative_to(project).as_posix()
+        if _stat.S_ISLNK(mode):
+            digest[rel] = ("link", os.readlink(path))
+        elif _stat.S_ISREG(mode):
+            digest[rel] = path.read_bytes()
+        else:
+            digest[rel] = ("dir" if _stat.S_ISDIR(mode) else "special", _stat.S_IFMT(mode))
+    return digest
+
+
+@pytest.mark.parametrize("kind", ["fifo", "linked", "unparseable"])
+def test_uninstall_refuses_an_unreadable_dropped_target_config_before_any_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """R1 (QL, #5717): a config on a target dropped from targets: whose sidecar still
+    records the removed package, but which is a FIFO, a link or not JSON, is refused by
+    the one preflight owner: exit 1, the config named on one line, one refusal line, and
+    apm.yml, the lock, the config and the scripts are unchanged. It was left silently."""
+    import os
+
+    if kind == "fifo" and not hasattr(os, "mkfifo"):
+        pytest.skip("FIFOs need POSIX")
+    project = tmp_path / f"proj-{kind}"
+    _install_two_packages_two_targets(project, monkeypatch, scripts=True)
+    codex_settings = project / ".codex" / "hooks.json"
+    assert "acme/pkg-b" in _sidecar_sources(project / ".codex" / "apm-hooks.json")
+    _narrow_targets(project, ["claude"])
+    if kind == "unparseable":
+        codex_settings.write_text("{not json", encoding="utf-8")
+    else:
+        real = tmp_path / "outside-hooks.json"
+        real.write_bytes(codex_settings.read_bytes())
+        codex_settings.unlink()
+        if kind == "fifo":
+            os.mkfifo(codex_settings)
+        else:
+            codex_settings.symlink_to(real)
+    before = _state_digest(project)
+
+    result = _remove_package("uninstall", project, monkeypatch, "acme/pkg-b")
+
+    output = " ".join(result.output.split())
+    assert result.exit_code == 1, result.output
+    named = [line for line in result.output.splitlines() if ".codex/hooks.json" in line]
+    assert len(named) == 1, output  # one line names it (I9)
+    assert output.count("Uninstall refused before any change.") == 1, output
+    assert _state_digest(project) == before, output

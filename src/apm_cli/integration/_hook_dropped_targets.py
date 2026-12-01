@@ -172,13 +172,17 @@ def retire_removed_on_dropped_targets(
     return result
 
 
-def dropped_hook_targets(project_root: Path, resolved_targets, markers, user_scope: bool) -> list:
+def dropped_hook_targets(
+    project_root: Path, resolved_targets, markers, user_scope: bool, *, recorded: bool = False
+) -> list:
     """Merged-hook targets outside *resolved_targets* whose config holds an entry of *markers*.
 
     The one answer to which dropped targets a removal retires entries on
     (R149): the retirement acts on them, and uninstall's pre-mutation
     preflight judges the same configs, so neither touches a config the other
-    never saw.
+    never saw. With *recorded* (the preflight, R1), a config that cannot be read
+    counts too when its sidecar records an entry of *markers*: it is refused
+    before any change instead of leaving the removed entry silently (I7).
     """
     from .targets import KNOWN_TARGETS, scoped_profile_or_none
 
@@ -191,7 +195,9 @@ def dropped_hook_targets(project_root: Path, resolved_targets, markers, user_sco
         for name, config in _hi._MERGE_HOOK_TARGETS.items()
         if name not in resolved and name in KNOWN_TARGETS
         if (target := scoped_profile_or_none(KNOWN_TARGETS[name], user_scope=user_scope))
-        if _holds_markers(project_root / target.root_dir / config.config_filename, config, markers)
+        if _holds_markers(
+            project_root / target.root_dir / config.config_filename, config, markers, recorded
+        )
     ]
 
 
@@ -277,22 +283,31 @@ def _retire_proven(result: dict, project_root: Path, target, markers: frozenset[
     result.setdefault("refusals", []).extend(stats.get("refusals", []))  # named by the caller
 
 
-def _holds_markers(json_path: Path, config, markers: frozenset[str]) -> bool:
-    """Whether a regular *json_path* (or its record) holds an entry of *markers*."""
+def _holds_markers(json_path: Path, config, markers: frozenset[str], recorded=False) -> bool:
+    """Whether a regular *json_path* (or its record) holds an entry of *markers*.
+
+    An unreadable config is never the retirement's to touch (R139); with
+    *recorded* it still counts when its sidecar alone records one (R1).
+    """
     import os
     import stat
 
     from .hook_ownership import read_hook_object
 
+    sidecar_path = json_path.parent / _hi._APM_HOOKS_SIDECAR
     try:
         if not stat.S_ISREG(os.lstat(json_path).st_mode):
-            return False
-        sidecar_path = json_path.parent / _hi._APM_HOOKS_SIDECAR
+            raise OSError("not a regular file")
         documents = [read_hook_object(json_path, regular_only=True).get(config.event_container_key)]
         if os.path.lexists(sidecar_path):
             documents.append(read_hook_object(sidecar_path, regular_only=True))
     except (OSError, ValueError, TypeError, AttributeError):
-        return False  # unreadable: never this retirement's to touch (R139)
+        if not (recorded and os.path.lexists(json_path) and os.path.lexists(sidecar_path)):
+            return False
+        try:
+            documents = [read_hook_object(sidecar_path, regular_only=True)]
+        except (OSError, ValueError, TypeError):
+            return False
     return any(
         isinstance(entry, dict) and entry.get("_apm_source") in markers
         for document in documents

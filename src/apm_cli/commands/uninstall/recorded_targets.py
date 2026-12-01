@@ -107,7 +107,7 @@ def cleanup_target_names(
             deploy_root, manifest_path, lockfile, user_scope=user_scope, create_config=False
         )
         markers = lock_hook_markers(lockfile, removed_keys)
-        targets += dropped_hook_targets(deploy_root, targets, markers, user_scope)
+        targets += dropped_hook_targets(deploy_root, targets, markers, user_scope, recorded=True)
     except Exception:
         return None
     return {target.name for target in targets}
@@ -231,8 +231,14 @@ def refuse_refused_hook_cleanup(
             return  # nothing locked to clean: uninstall goes on as before (R132r)
         _refuse_invalid_manifest(manifest_path, exc, logger, packages, scope)
         return
+    from apm_cli.integration._hook_dropped_targets import dropped_hook_targets
+
+    # A target dropped from targets: still holding a removed entry is judged too (R149, R1);
+    # its edited entries stay kept and named by the retirement (R161a), never refused here.
+    markers = lock_hook_markers(lockfile, removed_keys)
+    dropped = dropped_hook_targets(deploy_root, targets, markers, user_scope, recorded=True)
     unparseable: list[str] = []
-    refused = refused_uninstall_hook_configs(deploy_root, targets, unparseable)
+    refused = refused_uninstall_hook_configs(deploy_root, [*targets, *dropped], unparseable)
     if unparseable or refused:  # each config named once (#5609); its remedy on its line (R171c)
         step = remedy(UNINSTALL_HOOK_CONFIG_REFUSED)
         stop_refused_uninstall(
