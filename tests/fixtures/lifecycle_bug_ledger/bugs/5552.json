@@ -32,6 +32,8 @@
     "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_an_enterprise_listing_throttle_keeps_the_credential_on_its_host",
     "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_a_text_throttle_while_verifying_a_commit_fails_naming_the_remedy",
     "tests/unit/core/test_listing_route.py::test_a_mirror_challenge_never_unlocks_the_rewritten_hosts_credential",
-    "tests/unit/core/test_listing_route.py::test_a_rewrite_off_https_sends_no_probe_and_no_credential"
+    "tests/unit/core/test_listing_route.py::test_a_rewrite_off_https_sends_no_probe_and_no_credential",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_a_throttle_resolves_no_credential_from_any_source",
+    "tests/lifecycle/scenarios/test_throttled_ref_resolution.py::test_a_denial_resolves_exactly_one_credential_for_the_origin"
   ]
 }

@@ -1037,3 +1037,91 @@ def test_a_text_throttle_while_verifying_a_commit_fails_naming_the_remedy(
     assert "is reachable (HTTP 403 rate limit)" in out, out
     assert out.count("APM_GITHUB_AUTH_FIRST") == 1, out
     assert _authorized(world) == []
+
+
+# -- #5672 / R162: credential resolution only after the origin denies (D1) ------
+_HELPER_PASSWORD = "ghp_" + "LazyHelper5672Sentinel".ljust(36, "0")
+
+
+def _sentinels(world):
+    """No token in the env; a logging credential helper for github.com; a logging gh.
+
+    Every credential source APM can consult without an env token is a sentinel,
+    so each resolution is counted where it happens.
+    """
+    from pathlib import Path
+
+    from tests.utils.local_ado_org_fixture import install_logging_credential_helper
+
+    for name in ("GITHUB_APM_PAT", "GITHUB_TOKEN", "GH_TOKEN", "APM_GITHUB_AUTH_FIRST"):
+        world.env.pop(name, None)
+    helper = install_logging_credential_helper(
+        Path(world.env["GIT_CONFIG_GLOBAL"]),
+        world.root / "sentinel-helper",
+        username="x-access-token",
+        password=_HELPER_PASSWORD,
+        hosts=(GITHUB_HOST, API_HOST),
+    )
+    shims = world.root / "sentinel-bin"
+    shims.mkdir()
+    gh_log = shims / "gh.log"
+    gh = shims / "gh"
+    gh.write_text(f'#!/bin/sh\necho "$*" >> "{gh_log}"\nexit 1\n', encoding="ascii")
+    gh.chmod(0o755)
+    world.env["PATH"] = f"{shims}:{world.env['PATH']}"
+    manifest = {"name": "lazy-consumer", "version": "1.0.0", "dependencies": {"apm": [DEP]}}
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    return helper, gh_log
+
+
+def _gh_calls(gh_log) -> list[str]:
+    return gh_log.read_text(encoding="ascii").splitlines() if gh_log.exists() else []
+
+
+@pytest.mark.parametrize("listing", ["ok", "failed"])
+@pytest.mark.parametrize("throttle", THROTTLES.values(), ids=THROTTLES.keys())
+def test_a_throttle_resolves_no_credential_from_any_source(
+    lifecycle_world, throttle, listing
+) -> None:
+    """R162 (a): a rate limit never consults gh or the credential helper (D1(a))."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    helper, gh_log = _sentinels(world)
+    _throttle(world, *throttle)
+    if listing == "failed":
+        _break_ls_remote(world)
+
+    result = _install(world)
+
+    assert helper.gets() == ()
+    assert _gh_calls(gh_log) == []
+    assert world.services.proxy.hosts_receiving(_HELPER_PASSWORD) == set()
+    if listing == "ok":
+        assert result.returncode == 0, _out(result)
+        assert (_row(world) or {}).get("resolved_commit") == repo.head
+    else:
+        assert result.returncode != 0, _out(result)
+        assert _null_rows(world) == []
+
+
+@pytest.mark.parametrize("denial", [401, 404], ids=["challenge-401", "private-404"])
+def test_a_denial_resolves_exactly_one_credential_for_the_origin(lifecycle_world, denial) -> None:
+    """R162 (b)/(c): a 401, or the 404 that hides a private repository, resolves once."""
+    world = lifecycle_world
+    repo = _Repo(world)
+    helper, _gh_log = _sentinels(world)
+    world.services.script(
+        API_HOST,
+        f"/repos/{SLUG}/commits",
+        denial,
+        {"WWW-Authenticate": 'Basic realm="GitHub"'} if denial == 401 else {},
+        when=lambda request: _HELPER_PASSWORD not in "".join(request.header_values()),
+    )
+
+    result = _install(world)
+
+    assert result.returncode == 0, _out(result)
+    assert (_row(world) or {}).get("resolved_commit") == repo.head
+    assert len(helper.gets()) == 1, helper.events()
+    assert world.services.proxy.hosts_receiving(_HELPER_PASSWORD) <= {API_HOST, GITHUB_HOST}
+    assert API_HOST in world.services.proxy.hosts_receiving(_HELPER_PASSWORD)

@@ -72,7 +72,7 @@ def _run(host: str, operation: _Operation, *, unauth_first: bool = True) -> Magi
     return manager
 
 
-@pytest.mark.parametrize("host", [_GHES, "gitlab.com", "github.com"])
+@pytest.mark.parametrize("host", [_GHES, "gitlab.com", "github.com", "git.example.com"])
 def test_an_anonymous_success_resolves_no_credential(host: str) -> None:
     operation = _Operation()
 
@@ -126,3 +126,13 @@ def test_a_throttled_anonymous_attempt_resolves_no_credential(host: str) -> None
 
     assert operation.tokens == [None]
     assert _resolutions(manager) == 0
+
+
+def test_a_ghe_cloud_host_stays_auth_only_and_resolves_up_front() -> None:
+    """*.ghe.com has no public repositories: one credential, before the first attempt."""
+    operation = _Operation()
+
+    manager = _run("acme.ghe.com", operation)
+
+    assert operation.tokens == [_TOKEN]
+    assert _resolutions(manager) == 1
