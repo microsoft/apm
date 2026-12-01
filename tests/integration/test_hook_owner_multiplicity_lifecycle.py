@@ -438,3 +438,30 @@ def test_uninstall_refuses_when_the_lock_claims_hooks_and_the_record_is_gone(
     assert result.returncode == 1, text
     assert text.count("apm-hooks.json is missing") == 1, text
     assert (world.config.read_bytes(), world.lock_text) == before
+
+
+def test_a_package_whose_installed_copy_lost_its_hooks_leaves_its_entry_named(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Rule: with no executable status recorded, no hook files left in the installed copy
+    and no ownership record, nothing proves which entry APM wrote: uninstall keeps the
+    entry and the script it runs, names it once, and the lock records no row for it."""
+    world = _scripted_world(tmp_path, apm_binary_path)
+    lock_path = world.world.project / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
+    for row in lock.get("dependencies") or []:
+        row.pop("exec_status", None)
+    dump_yaml(lock, lock_path)
+    (installed,) = (world.world.project / "apm_modules").rglob(".apm/hooks")
+    shutil.rmtree(installed)
+    (world.config.parent / "apm-hooks.json").unlink()
+    script = world.world.project / ".claude" / "hooks" / "a" / "scripts" / "a.sh"
+    before = (world.config.read_bytes(), script.read_bytes())
+
+    result = world.apm("uninstall", world.specs["a"])
+
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert text.count("Kept ") == 1, text
+    assert (world.config.read_bytes(), script.read_bytes()) == before
+    assert world.specs["a"] not in world.lock_text, world.lock_text
