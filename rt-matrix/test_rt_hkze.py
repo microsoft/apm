@@ -332,3 +332,134 @@ def test_HKZR_per_file_config_edge(tmp_path, op, sc, kind):
     assert not rec["claim_left"], "the moved config (some spelling) is still claimed in the lock (R186b)"
     assert rec["named"] == 1, f"the aside path must be named once, got {rec['named']}\n" + r.tail()
     assert not rec["incomplete"], f"spurious incomplete-retirement line: {rec['incomplete']}"
+
+
+XDEV_SITE = r'''
+import errno, glob, json, os, stat
+_rn, _rp, _ul = os.rename, os.replace, os.unlink
+LOG = os.environ.get("RT_XDEV_LOG")
+def _hit(dst):
+    return "disabled-hooks" in os.fspath(dst)
+def _rename(src, dst, *a, **k):
+    if _hit(dst):
+        raise OSError(errno.EXDEV, "cross-device link (test)", os.fspath(dst))
+    return _rn(src, dst, *a, **k)
+def _replace(src, dst, *a, **k):
+    if _hit(dst):
+        raise OSError(errno.EXDEV, "cross-device link (test)", os.fspath(dst))
+    return _rp(src, dst, *a, **k)
+def _unlink(path, *a, **k):
+    p = os.fspath(path)
+    if LOG and ("hooks" in p) and not _hit(p):
+        modes = {}
+        for root in json.loads(os.environ.get("RT_XDEV_ROOTS", "[]")):
+            for f in glob.glob(os.path.join(root, "**", "*.disabled"), recursive=True):
+                modes[f] = oct(stat.S_IMODE(os.lstat(f).st_mode))
+        with open(LOG, "a") as fh:
+            fh.write(json.dumps({"unlink": p, "aside_modes": modes}) + "\n")
+    return _ul(path, *a, **k)
+os.rename, os.replace, os.unlink = _rename, _replace, _unlink
+'''
+
+
+@pytest.mark.parametrize("tgt", ["copilot", "claude"])
+@pytest.mark.parametrize("sc", ["project", "user"])
+def test_HKZF_copy_fallback_mode_before_unlink(tmp_path, sc, tgt):
+    """move_aside's copy fallback (rename forced to fail with EXDEV): the aside is 0600 BEFORE the source is
+    unlinked, byte-identical, named once, nothing runs."""
+    from test_rt_hkz import _cfgs, _run_all
+    w = World(tmp_path, sc, targets=(tgt,))
+    b, key = _bundle(w)
+    rec = {"zf": tgt, "sc": sc}
+    if not b:
+        _z(rec)
+        pytest.skip("N/A: no bundle")
+    _manifest(w, {key: {"hooks": True}}, tgt)
+    r1 = w.install(str(b))
+    if tgt == "copilot":
+        srcs = [p for p in _cfgs(w, tgt) if "x.sh" in p.read_text()]
+        if r1.rc or not srcs:
+            _z(dict(rec, rc1=r1.rc))
+            pytest.skip("N/A: not deployed")
+        src = srcs[0]
+        src.write_text(src.read_text() + "\n ")
+    else:
+        dep = [c for c in _cmds(w) if "x.sh" in c]
+        if r1.rc or not dep:
+            _z(dict(rec, rc1=r1.rc))
+            pytest.skip("N/A: not deployed")
+        src = _path_of(w, dep[0])
+        src.write_bytes(src.read_bytes() + b"echo ZMARK-EDITED\n")
+    edited = src.read_bytes()
+    site = tmp_path / "xdev"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text(XDEV_SITE)
+    log = tmp_path / "xdev.log"
+    roots = [str(w.base / ".apm"), str(_state(w))]
+    env = dict(w.env, RT_XDEV_LOG=str(log), RT_XDEV_ROOTS=json.dumps(roots),
+               PYTHONPATH=os.pathsep.join(x for x in (str(site), w.env.get("PYTHONPATH", "")) if x))
+    _manifest(w, {}, tgt)
+    r = w.apm("install", "--no-policy", *w.flag, env=env)
+    events = [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+    at_unlink = [e for e in events if os.path.realpath(e["unlink"]) == os.path.realpath(src)]
+    asides = sorted({Path(p).resolve() for root in roots if Path(root, "disabled-hooks").is_dir()
+                     for p in Path(root, "disabled-hooks").rglob("*.disabled")})
+    moved = sum("Moved hook" in ln for ln in r.text.splitlines())
+    rec.update(rc=r.rc, n_aside=len(asides), aside_same=[read_bytes(p) == edited for p in asides][:2],
+               mode_at_unlink=[list(e["aside_modes"].values()) for e in at_unlink][:2],
+               final_mode=[oct(stat.S_IMODE(os.lstat(p).st_mode)) for p in asides][:2], src_exists=src.exists(),
+               moved=moved, ran="ZMARK" in _run_all(w, tgt), o=r.text[-1500:])
+    _z(rec)
+    assert not r.hang and "Traceback" not in r.text, r.tail()
+    assert r.rc == 0 and not rec["src_exists"] and rec["n_aside"] == 1 and rec["aside_same"] == [True], f"{rec}"
+    assert at_unlink and all(m == ["0o600"] for m in rec["mode_at_unlink"]), f"aside not 0600 at unlink: {rec['mode_at_unlink']}"
+    assert moved == 1 and not rec["ran"], f"moved {moved}, ran {rec['ran']}"
+
+
+@pytest.mark.parametrize("mode", ["noop", "recheck"])
+def test_HKZP_prune_linked_config(tmp_path, mode):
+    """Project prune with a linked .claude/settings.json: a no-op prune is not refused; a local-bundle re-check prune
+    (approval withdrawn) refuses before any change and the snapshot (project tree + link target) is unchanged."""
+    import shutil
+    w = World(tmp_path, "project", targets=("claude",))
+    b, key = _bundle(w)
+    rec = {"zp": mode}
+    if not b:
+        _z(rec)
+        pytest.skip("N/A: no bundle")
+    _manifest(w, {key: {"hooks": True}})
+    r1 = w.install(str(b))
+    cfg = w.cfg()
+    if r1.rc or not cfg.is_file():
+        _z(dict(rec, rc1=r1.rc))
+        pytest.skip("N/A: not deployed")
+    real = w.dot / "settings.json"
+    shutil.copy2(cfg, real)
+    cfg.unlink()
+    cfg.symlink_to(real)
+    if mode == "recheck":
+        _manifest(w, {})
+
+    def snap():
+        out = {}
+        for p in sorted(w.base.rglob("*")):
+            if "apm_modules" in p.parts or ".cache" in p.parts:
+                continue
+            out[str(p.relative_to(w.base))] = ("L", os.readlink(p)) if p.is_symlink() else (
+                read_bytes(p) if p.is_file() else "D")
+        out["<real>"] = read_bytes(real)
+        return out
+
+    before = snap()
+    r = w.apm("prune")
+    after = snap()
+    changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+    rec.update(rc=r.rc, changed=changed[:6], warns=r.warns()[:4], o=r.text[-1500:])
+    _z(rec)
+    assert not r.hang and "Traceback" not in r.text, r.tail()
+    if mode == "noop":
+        assert r.rc == 0, f"a no-op prune with a linked config was refused\n" + r.tail()
+        assert cfg.is_symlink() and read_bytes(real) == before["<real>"], "the linked config changed"
+    else:
+        assert r.rc == 1, f"a re-check prune with a linked config must refuse (rc {r.rc})\n" + r.tail()
+        assert not changed, f"the refusal changed state: {changed}\n" + r.tail()

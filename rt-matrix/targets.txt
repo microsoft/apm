@@ -1,2 +1,2 @@
 # label  commit-sha  suites
-zr5695c 82af693f7b9bc0665dd4d9e1674b85657745829c hkzl
+zbind2 c2546d0c3f345b4fc3678469797e1397534df563 hkz5695
