@@ -869,7 +869,9 @@ def diff_scratch_against_project(
     project_root = project_root.resolve()
     governed = governed_roots if governed_roots is not None else _governed_root_dirs(targets)
     scratch_files = _walk_managed(scratch_root, governed)
-    project_files = _walk_managed(project_root, governed)
+    # A -g audit reads a config link -g writes through; scope from the targets (#5587).
+    user_scope = any(getattr(target, "user_scope", False) is True for target in targets or ())
+    project_files = _walk_managed(project_root, governed, user_scope=user_scope)
     # Hook merge targets are shared with the user and never claimed in
     # deployed_files, so they can never be "unrecorded". Their APM-owned slice
     # is compared through hook_ownership; sidecars compare all owned content

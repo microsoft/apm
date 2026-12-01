@@ -56,6 +56,13 @@ def _read_config(path: Path, root: Path, user_scope: bool = False) -> dict[str, 
     ensure_path_within(path.parent if user_scope else path, root)
     if not user_scope and has_symlink_component(root, path):
         raise HookConfigRefusal(special_hook_config_refusal(path, root, "is a link").rstrip("."))
+    if user_scope:
+        from apm_cli.utils.path_security import PathTraversalError, refuse_foreign_user_link
+
+        try:  # a -g read follows only a link -g writes through, as the write does (#5578)
+            refuse_foreign_user_link(path)
+        except PathTraversalError as exc:
+            raise HookConfigRefusal(str(exc).rstrip(".")) from None
     try:
         with open_regular_file(path, follow_links=user_scope) as handle:
             raw = handle.read()
@@ -278,7 +285,15 @@ def preflight_cursor_hooks(
                 )
         if claude_files:
             for path, root in native_paths:
-                existing = _existing_hooks(path, root, user_scope)
+                try:
+                    existing = _existing_hooks(path, root, user_scope)
+                except HookConfigRefusal:
+                    # A Cursor config this Claude install does not write: one -g refuses
+                    # to read (a FIFO, another user's link) holds no action it can judge;
+                    # a Cursor-targeted install still refuses it (#5707 review).
+                    if cursor_files:
+                        raise
+                    continue
                 if "cursor" in retiring_targets and path == cursor_root / "hooks.json":
                     existing = _without_retiring_owner(existing, owners)
                 cursor_actions.update(

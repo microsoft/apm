@@ -9,6 +9,7 @@ stays refused.
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -169,6 +170,77 @@ def test_a_foreign_intermediate_link_in_a_link_target_is_refused(
     assert not path_security.user_owned_link(link)
 
 
+def _foreign(monkeypatch: pytest.MonkeyPatch, *paths: Path) -> None:
+    monkeypatch.setenv(
+        "APM_TEST_FOREIGN_OWNED",
+        os.pathsep.join(dict.fromkeys(str(p) for q in paths for p in (q, q.resolve()))),
+    )
+
+
+@pytest.mark.parametrize("nested", [".config/opencode", ".gemini/config", ".codeium/windsurf"])
+def test_a_g_write_refuses_a_foreign_link_above_a_nested_root(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nested: str
+) -> None:
+    """R104b (#5578): the link walk runs from HOME, not from the harness root, so a
+    foreign ``~/.config`` above a missing ``~/.config/opencode`` is refused by name."""
+    from apm_cli.integration import write_seam
+
+    monkeypatch.setenv("HOME", str(home))
+    parent, _, _leaf = nested.partition("/")
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    (home / parent).symlink_to(foreign, target_is_directory=True)
+    _foreign(monkeypatch, foreign)
+    root = home / nested
+    with following_user_links([root]), pytest.raises(PathTraversalError, match=parent):
+        write_seam.record_before_mkdir(root)
+    assert sorted(foreign.iterdir()) == []
+
+
+def test_a_g_write_refuses_a_directory_flipped_into_a_foreign_link_after_planning(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R104b TOCTOU (#5578): the walk runs at write time, so a rules directory replaced
+    by a link to a foreign target after the first write is refused by name and the
+    second write never lands there."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration import write_seam
+
+    monkeypatch.setenv("HOME", str(home))
+    rules = home / ".claude" / "rules"
+    rules.mkdir(parents=True)
+    foreign = tmp_path / "foreign-rules"
+    foreign.mkdir()
+    _foreign(monkeypatch, foreign)
+    with invocation_scope(), following_user_links([home / ".claude"]):
+        write_seam.record_before_write(rules / "a.md")
+        (rules / "a.md").write_text("a\n", encoding="utf-8")
+        shutil.rmtree(rules)
+        rules.symlink_to(foreign, target_is_directory=True)
+        with pytest.raises(PathTraversalError, match="rules"):
+            write_seam.record_before_write(rules / "b.md")
+    assert sorted(foreign.iterdir()) == []
+
+
+def test_a_containment_failure_through_a_home_link_names_the_link(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5598 (RT-HK): at -g a path that leaves its base through a link under HOME is
+    refused by name, never with the raw containment error."""
+    monkeypatch.setenv("HOME", str(home))
+    outside = tmp_path / "elsewhere"
+    (outside / "windsurf").mkdir(parents=True)
+    (home / ".codeium").symlink_to(outside, target_is_directory=True)
+    _foreign(monkeypatch, outside)  # a link the user owns is followed (R193)
+    root = home / ".codeium" / "windsurf"
+    with following_user_links([root]), pytest.raises(PathTraversalError) as refused:
+        ensure_path_within(root / "skills" / "x.md", home)
+    message = str(refused.value)
+    assert "Cannot verify containment" not in message
+    assert "outside the allowed base directory" not in message
+    assert ".codeium" in message
+
+
 def test_a_nested_dotfiles_chain_is_followed_from_its_outer_link(
     home: Path, tmp_path: Path
 ) -> None:
@@ -299,3 +371,29 @@ def test_a_link_inside_a_root_names_every_file_below_it(home: Path, tmp_path: Pa
             named = user_link_logical_path(real / "skills" / f"s{index}" / "SKILL.md")
             assert named == real.resolve() / "skills" / f"s{index}" / "SKILL.md"
             assert user_link_logical_path(real / "rules" / f"r{index}.md") is None
+
+
+def test_a_g_hook_config_linked_into_a_package_is_never_resolved(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5648 review: ~/.claude/settings.json linked into a package's tree (a directory
+    holding apm.yml) is a link -g does not follow, so hook merge and cleanup refuse it by
+    name instead of rewriting the package's file."""
+    from apm_cli.integration.hook_ownership import merge_config_target, user_link_target
+
+    monkeypatch.setenv("HOME", str(home))
+    package = home / "work" / "pkg"
+    package.mkdir(parents=True)
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+    target = package / "settings.json"
+    target.write_text("{}\n", encoding="utf-8")
+    claude = tmp_path / "dotfiles" / "claude"
+    config = claude / "settings.json"
+    config.symlink_to(target)
+    root = home / ".claude"
+    with following_user_links([root]):
+        with pytest.raises(PathTraversalError, match=r"settings\.json"):
+            user_link_target(root / "settings.json", root, user_scope=True)
+        with pytest.raises(PathTraversalError, match=r"settings\.json"):
+            merge_config_target(root / "settings.json", user_scope=True)
+    assert target.read_text(encoding="utf-8") == "{}\n"

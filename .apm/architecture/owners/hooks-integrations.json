@@ -58,6 +58,7 @@
         "src/apm_cli/integration/hook_config_ownership.py",
         "src/apm_cli/integration/hook_exact_twin.py",
         "src/apm_cli/integration/hook_merge_keeps.py",
+        "src/apm_cli/commands/uninstall/hook_keeps.py",
         "src/apm_cli/integration/hook_live_owners.py",
         "src/apm_cli/integration/hook_reserved_container.py",
         "src/apm_cli/integration/hook_source_cleanup.py",

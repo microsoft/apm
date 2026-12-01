@@ -138,7 +138,10 @@ class TestGetCurrentConfig:
         (tmp_path / ".vscode").mkdir()
         adapter = _make_adapter(tmp_path)
         logger = MagicMock()
-        with patch("builtins.open", side_effect=OSError("unexpected")):
+        with patch(
+            "apm_cli.integration.user_config_reader.read_user_json_view",
+            side_effect=OSError("unexpected"),
+        ):
             result = adapter.get_current_config(logger=logger)
         assert result == {}
         logger.error.assert_called_once()
@@ -146,7 +149,10 @@ class TestGetCurrentConfig:
     def test_exception_no_logger_prints(self, tmp_path, capsys):
         (tmp_path / ".vscode").mkdir()
         adapter = _make_adapter(tmp_path)
-        with patch("builtins.open", side_effect=OSError("unexpected")):
+        with patch(
+            "apm_cli.integration.user_config_reader.read_user_json_view",
+            side_effect=OSError("unexpected"),
+        ):
             result = adapter.get_current_config()
         assert result == {}
         captured = capsys.readouterr()

@@ -634,6 +634,8 @@ Global Claude compilation omits only instructions whose expected native user
 rules match the install renderer's output. Missing, unrelated, changed, or
 unsafe rules retain the compiled fallback; project rules and other targets
 are unaffected. This also supports external absolute `CLAUDE_CONFIG_DIR`.
+A native rule reached through your own symlink counts as delivered, so it is
+not repeated in the CLAUDE.md fallback.
 Global Copilot compilation writes no root file: Copilot reads
 `~/.copilot/instructions/`, never `~/.copilot/AGENTS.md` (unless
 `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` lists that directory; then cleanup keeps it).

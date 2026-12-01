@@ -630,6 +630,62 @@
         "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
         "pr": "#5704"
       }
+    },
+    "install-g-50-skills-linked": {
+      "fs.files_written": {
+        "budget": 284,
+        "measured": 270,
+        "reason": "baseline: 50 skills, one local package, install -g with ~/.claude a link the user owns to ~/dotfiles/claude; #5598 head 364e58ec, CI probe run 46600867021, max of 2 runs",
+        "pr": "#5598"
+      },
+      "fs.hash_objects": {
+        "budget": 447,
+        "measured": 425,
+        "reason": "baseline: 50 skills, one local package, install -g with ~/.claude a link the user owns to ~/dotfiles/claude; #5598 head 364e58ec, CI probe run 46600867021, max of 2 runs",
+        "pr": "#5598"
+      },
+      "fs.hashed_bytes": {
+        "budget": 234524,
+        "measured": 223356,
+        "reason": "baseline: 50 skills, one local package, install -g with ~/.claude a link the user owns to ~/dotfiles/claude; #5598 head 364e58ec, CI probe run 46600867021, max of 2 runs",
+        "pr": "#5598"
+      },
+      "fs.lockfile_reads": {
+        "budget": 8,
+        "measured": 7,
+        "reason": "baseline: 50 skills, one local package, install -g with ~/.claude a link the user owns to ~/dotfiles/claude; #5598 head 364e58ec, CI probe run 46600867021, max of 2 runs",
+        "pr": "#5598"
+      },
+      "fs.lstat_calls": {
+        "budget": 3944,
+        "measured": 3756,
+        "reason": "R-REG-203 bar against v0.39.2 7c7f7993, which refused a linked ~/.claude: its plain -g lstat is 5350 and this row is 0.70x of it, plus 5%; 50 skills, one local package, install -g with ~/.claude a link the user owns to ~/dotfiles/claude; #5598 head 364e58ec, CI probe run 46600867021, max of 2 runs",
+        "pr": "#5598"
+      },
+      "fs.realpath_calls": {
+        "budget": 220,
+        "measured": 209,
+        "reason": "baseline: 50 skills, one local package, install -g with ~/.claude a link the user owns to ~/dotfiles/claude; #5598 head 364e58ec, CI probe run 46600867021, max of 2 runs",
+        "pr": "#5598"
+      },
+      "fs.stat_calls": {
+        "budget": 9122,
+        "measured": 8687,
+        "reason": "QL R198 bar: v0.39.2 7c7f7993 plain -g stat (8687) x 1.05; the linked journey measured 8874 at #5598 364e58ec (CI probe run 46600867021, max of 2 runs)",
+        "pr": "#5598"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: 50 skills, one local package, install -g with ~/.claude a link the user owns to ~/dotfiles/claude; #5598 head 364e58ec, CI probe run 46600867021, max of 2 runs",
+        "pr": "#5598"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: 50 skills, one local package, install -g with ~/.claude a link the user owns to ~/dotfiles/claude; #5598 head 364e58ec, CI probe run 46600867021, max of 2 runs",
+        "pr": "#5598"
+      }
     }
   }
 }

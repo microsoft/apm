@@ -410,7 +410,7 @@ class DeploymentMaterializationSession:
 
     def receipt_held(self, path: Path) -> bool:
         """Return whether *path* still holds the bytes this installation receipted there."""
-        record = self._records.get(self._physical_keys.get(path.resolve().as_posix(), ""))
+        record = self._records.get(self._physical_keys.get(resolve_path(path).as_posix(), ""))
         return record is not None and self._holds(path, record)
 
     def adopt_root_receipts(
@@ -520,7 +520,7 @@ class DeploymentMaterializationSession:
         locator = locate(path, targets)
         if locator is None:
             return None
-        key = self._physical_keys.get(path.resolve().as_posix())
+        key = self._physical_keys.get(resolve_path(path).as_posix())
         record = self._records.get(key)
         if record is None:
             return None
@@ -582,7 +582,7 @@ class DeploymentMaterializationSession:
     ) -> bool:
         """Require a real guarded write when a valid same-writer receipt changes target."""
         locator = self._locator(path, targets)
-        key = self._physical_keys.get(path.resolve().as_posix())
+        key = self._physical_keys.get(resolve_path(path).as_posix())
         record = self._records.get(key)
         return (
             locator is not None

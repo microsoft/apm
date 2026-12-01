@@ -1069,7 +1069,11 @@ def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: st
         pytest.param(
             "src/apm_cli/integration/write_seam.py",
             "    record_before_write(\n"
-            "        destination, follow=True, expected=_file_hash(source), size=_file_size(source)\n"
+            "        destination,\n"
+            "        follow=True,\n"
+            "        expected=_file_hash(source),\n"
+            "        size=_file_size(source),\n"
+            "        walked_at_publish=True,\n"
             "    )\n"
             "    copied = atomic_io.atomic_copy(source, destination, metadata=True)",
             "    copied = atomic_io.atomic_copy(source, destination, metadata=True)",
@@ -5783,6 +5787,46 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         intent="The install transaction listens at the write seam without its journal token.",
     ),
     MutationCase(
+        guard_id="install-deployment-deploy-write-seam",
+        rule_id="install-deployment-deploy-write-seam",
+        path="src/apm_cli/integration/write_seam.py",
+        old=("    if not walked_at_publish:\n        _refuse_foreign_link(path)\n"),
+        new=("    if not walked_at_publish:\n        pass\n"),
+        intent="A -g seam write stops refusing a link another user owns (#5578, R193).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-deploy-write-seam",
+        rule_id="install-deployment-deploy-write-seam",
+        path="src/apm_cli/compilation/output_writer.py",
+        old="            refuse_foreign_user_link(path.parent)\n",
+        new="",
+        intent="compile -g creates an output directory behind a foreign link (AUD G2).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-deploy-write-seam",
+        rule_id="install-deployment-deploy-write-seam",
+        path="src/apm_cli/compilation/user_root_context.py",
+        old="    refuse_foreign_user_link(output_path)\n",
+        new="",
+        intent="compile -g writes a root context behind a foreign link above the root (G2).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-deploy-write-seam",
+        rule_id="install-deployment-deploy-write-seam",
+        path="src/apm_cli/install/phases/targets.py",
+        old="                write_seam.mkdir(_target_dir, parents=True, exist_ok=True)\n",
+        new="                _target_dir.mkdir(parents=True, exist_ok=True)\n",
+        intent="install -g creates a target root behind a foreign link (AUD G1).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-deploy-write-seam",
+        rule_id="install-deployment-deploy-write-seam",
+        path="src/apm_cli/utils/atomic_io.py",
+        old="        refuse_foreign_user_link(path.parent)\n",
+        new="        pass\n",
+        intent="An atomic -g publish stops walking HOME to the file right before it writes.",
+    ),
+    MutationCase(
         guard_id="transport-platform-url-path-security",
         rule_id="transport-platform-url-path-security",
         path="src/apm_cli/utils/git_env.py",
@@ -5810,7 +5854,7 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-url-path-security",
         rule_id="transport-platform-url-path-security",
         path="src/apm_cli/integration/hook_ownership.py",
-        old="    if not user_owned_link(json_path):\n        # Another user's",
+        old="    if owned_link_target(json_path) is None:\n        # Another user's",
         new="    if False:\n        # Another user's",
         intent="Hook cleanup resolves a config link another user owns (R117).",
     ),
