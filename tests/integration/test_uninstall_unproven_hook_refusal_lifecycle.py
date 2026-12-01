@@ -174,6 +174,20 @@ def test_a_users_twin_of_a_former_version_never_refuses_uninstall(
     assert cell.spec not in ((manifest.get("dependencies") or {}).get("apm") or []), text
 
 
+def test_a_users_own_entry_in_a_proven_slot_still_refuses(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R189c negative (R179, S2): an unmarked entry in p's slot that runs none of p's
+    scripts is not a twin: uninstall refuses it, named once, and changes nothing."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash ./tools/mine.sh"}]}
+    doc["hooks"]["PreToolUse"].append(mine)
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+    _assert_uninstall_refused(cell, f"Cannot remove a hook entry in {cell.shown} that matches ")
+
+
 def _legacy_leaf_markers(cell: _Scoped) -> None:
     """Rewrite p's sidecar and config markers to the leaf name older installs wrote."""
     for path in (cell.sidecar, cell.config):

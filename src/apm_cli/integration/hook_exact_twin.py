@@ -24,12 +24,13 @@ def exact_record_twin(event: str, entry: dict, sidecar: dict, owner: str) -> boo
 
 
 def unclaimed_twin(event: str, entry: dict, hooks: dict, sidecar: dict, owner: str) -> bool:
-    """Whether no live *owner* record claims *entry* (R189c): never refused.
+    """Whether *entry* is a twin no live *owner* record claims (R189c): never refused.
 
     One record proves one entry. Every *owner* record in *entry*'s slot already
-    proves its own entry on disk (*hooks*, markers restored), so an extra
-    unmarked copy in that slot, such as a user's twin of a former version, is
-    claimed by none. A record with no proven entry claims it: an edit refuses.
+    proves its own entry on disk (*hooks*, markers restored), and *entry* runs a
+    hook script one of them runs: a user's copy of a former version, claimed by
+    none. A record with no proven entry claims it (an edit refuses), and an
+    entry running none of their scripts stays the owner's candidate (R179, S2).
     """
     from collections import Counter
 
@@ -52,7 +53,24 @@ def unclaimed_twin(event: str, entry: dict, hooks: dict, sidecar: dict, owner: s
         if not proven[key]:
             return False
         proven[key] -= 1
-    return bool(records)
+    ran = set().union(*(_script_words(event, record) for record in records))
+    return bool(ran & _script_words(event, entry))
+
+
+def _script_words(event: str, entry: dict) -> set[str]:
+    """The command words of *entry* that name a deployed hook script (``.../hooks/...``)."""
+    import shlex
+
+    from apm_cli.integration.hook_ownership import _entry_commands
+
+    words: set[str] = set()
+    for command in _entry_commands(event, entry):
+        try:
+            parts = shlex.split(command)
+        except ValueError:
+            parts = command.split()
+        words |= {part for part in parts if "/hooks/" in f"/{part}"}
+    return words
 
 
 def never_refused(event: str, entry: dict, hooks: dict, sidecar: dict, owner: str) -> bool:
