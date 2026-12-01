@@ -686,6 +686,180 @@
         "reason": "baseline: 50 skills, one local package, install -g with ~/.claude a link the user owns to ~/dotfiles/claude; #5598 head 364e58ec, CI probe run 46600867021, max of 2 runs",
         "pr": "#5598"
       }
+    },
+    "uninstall-50-skills": {
+      "fs.files_written": {
+        "budget": 29,
+        "measured": 27,
+        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "fs.hash_objects": {
+        "budget": 162,
+        "measured": 154,
+        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "fs.hashed_bytes": {
+        "budget": 8064,
+        "measured": 7680,
+        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "fs.lockfile_reads": {
+        "budget": 12,
+        "measured": 11,
+        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "fs.lstat_calls": {
+        "budget": 8169,
+        "measured": 7780,
+        "reason": "R-198u QL bar: <= main 100d05d0's project uninstall lstat (8169), tighter than v0.39.2 7c7f7993 x 1.05; measured is that bar / 1.05; CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "fs.realpath_calls": {
+        "budget": 987,
+        "measured": 940,
+        "reason": "R-198u QL bar: <= main 100d05d0's project uninstall realpath (987), tighter than v0.39.2 7c7f7993 x 1.05; measured is that bar / 1.05; CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "fs.stat_calls": {
+        "budget": 3141,
+        "measured": 2991,
+        "reason": "R-198u QL bar: <= main 100d05d0's project uninstall stat (3141), tighter than v0.39.2 7c7f7993 x 1.05; measured is that bar / 1.05; CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "git.remote": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
+        "pr": "#5720"
+      }
+    },
+    "uninstall-g-50-skills": {
+      "fs.files_written": {
+        "budget": 13,
+        "measured": 12,
+        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "fs.hash_objects": {
+        "budget": 162,
+        "measured": 154,
+        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "fs.hashed_bytes": {
+        "budget": 8027,
+        "measured": 7644,
+        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "fs.lockfile_reads": {
+        "budget": 12,
+        "measured": 11,
+        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "fs.lstat_calls": {
+        "budget": 7218,
+        "measured": 6874,
+        "reason": "R-198u bar: v0.39.2 7c7f7993 uninstall -g lstat (6874) x 1.05, same-run CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "fs.realpath_calls": {
+        "budget": 959,
+        "measured": 913,
+        "reason": "R-198u bar: v0.39.2 7c7f7993 uninstall -g realpath (913) x 1.05, same-run CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "fs.stat_calls": {
+        "budget": 3145,
+        "measured": 2995,
+        "reason": "R-198u bar: v0.39.2 7c7f7993 uninstall -g stat (2995) x 1.05, same-run CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
+        "pr": "#5720"
+      }
+    },
+    "uninstall-g-50-skills-linked": {
+      "fs.files_written": {
+        "budget": 13,
+        "measured": 12,
+        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "fs.hash_objects": {
+        "budget": 162,
+        "measured": 154,
+        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "fs.hashed_bytes": {
+        "budget": 8027,
+        "measured": 7644,
+        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "fs.lockfile_reads": {
+        "budget": 12,
+        "measured": 11,
+        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "fs.lstat_calls": {
+        "budget": 13880,
+        "measured": 13219,
+        "reason": "R-198u bar: <= main 100d05d0's linked uninstall -g lstat (13880); v0.39.2 7c7f7993 refuses a linked ~/.claude (#5598) so has no row, and measured is that bar / 1.05; CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "fs.realpath_calls": {
+        "budget": 969,
+        "measured": 922,
+        "reason": "R-198u bar: <= main 100d05d0's linked uninstall -g realpath (969); v0.39.2 7c7f7993 refuses a linked ~/.claude (#5598) so has no row, and measured is that bar / 1.05; CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "fs.stat_calls": {
+        "budget": 3388,
+        "measured": 3226,
+        "reason": "R-198u bar: <= main 100d05d0's linked uninstall -g stat (3388); v0.39.2 7c7f7993 refuses a linked ~/.claude (#5598) so has no row, and measured is that bar / 1.05; CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
+        "pr": "#5720"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
+        "pr": "#5720"
+      }
     }
   }
 }

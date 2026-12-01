@@ -397,3 +397,272 @@ def test_a_g_hook_config_linked_into_a_package_is_never_resolved(
         with pytest.raises(PathTraversalError, match=r"settings\.json"):
             merge_config_target(root / "settings.json", user_scope=True)
     assert target.read_text(encoding="utf-8") == "{}\n"
+
+
+def _skills(root: Path, *names: str) -> Path:
+    skills = root / "skills"
+    for name in names:
+        (skills / name).mkdir(parents=True)
+        (skills / name / "SKILL.md").write_text(f"{name}\n", encoding="utf-8")
+    return skills
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {
+        str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()
+    }
+
+
+@pytest.mark.parametrize("pinned", [True, False], ids=["posix-dirfd", "per-delete-walk"])
+def test_a_g_batch_deletes_relative_to_one_verified_directory(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pinned: bool
+) -> None:
+    """R-198u: a batch deletes relative to the directory it verified once (posix
+    dir_fd), or walks each delete (no dir_fd); either way only that directory changes."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration import write_seam
+
+    if not pinned:
+        monkeypatch.setattr(os, "supports_dir_fd", set())
+    monkeypatch.setenv("HOME", str(home))
+    skills = _skills(home / ".claude", "s1", "s2")
+    other = tmp_path / "other"
+    _skills(other, "s2")
+    before = _tree(other)
+    _foreign(monkeypatch, other / "skills")
+    with invocation_scope(), following_user_links([home / ".claude"]):
+        with write_seam.pinned_deletes():
+            write_seam.unlink(skills / "s1" / "SKILL.md")
+            skills.rename(skills.with_name("skills.verified"))
+            skills.symlink_to(other / "skills", target_is_directory=True)
+            if pinned:
+                write_seam.unlink(skills / "s2" / "SKILL.md")
+            else:
+                with pytest.raises(PathTraversalError, match="skills"):
+                    write_seam.unlink(skills / "s2" / "SKILL.md")
+    assert _tree(other) == before
+    verified = home / ".claude" / "skills.verified"
+    assert not (verified / "s1" / "SKILL.md").exists()
+    assert (verified / "s2" / "SKILL.md").exists() is not pinned
+
+
+@pytest.mark.parametrize("pinned", [True, False], ids=["posix-dirfd", "per-delete-walk"])
+def test_a_g_batch_judges_each_parent_link_as_the_walk_does(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pinned: bool
+) -> None:
+    """R-198u: the batch's descent gives the walk's verdict on a link it meets."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration import write_seam
+
+    if not pinned:
+        monkeypatch.setattr(os, "supports_dir_fd", set())
+    monkeypatch.setenv("HOME", str(home))
+    other = tmp_path / "other"
+    _skills(other, "s1")
+    before = _tree(other)
+    (home / ".claude" / "skills").symlink_to(other / "skills", target_is_directory=True)
+    _foreign(monkeypatch, other / "skills")
+    with invocation_scope(), following_user_links([home / ".claude"]):
+        with write_seam.pinned_deletes(), pytest.raises(PathTraversalError, match="skills"):
+            write_seam.rmdir(home / ".claude" / "skills" / "s1")
+    assert _tree(other) == before
+
+
+@pytest.mark.parametrize("pinned", [True, False], ids=["posix-dirfd", "per-delete-walk"])
+def test_a_g_batch_judges_the_final_component_as_the_walk_does(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pinned: bool
+) -> None:
+    """R-198u: the final component gets the walk's verdict at delete time."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration import write_seam
+
+    if not pinned:
+        monkeypatch.setattr(os, "supports_dir_fd", set())
+    monkeypatch.setenv("HOME", str(home))
+    skills = _skills(home / ".claude", "s1")
+    target = tmp_path / "other.md"
+    target.write_text("keep\n", encoding="utf-8")
+    (skills / "s1" / "SKILL.md").unlink()
+    (skills / "s1" / "SKILL.md").symlink_to(target)
+    _foreign(monkeypatch, skills / "s1" / "SKILL.md")
+    with invocation_scope(), following_user_links([home / ".claude"]):
+        with write_seam.pinned_deletes(), pytest.raises(PathTraversalError, match=r"SKILL\.md"):
+            write_seam.unlink(skills / "s1" / "SKILL.md")
+    assert (skills / "s1" / "SKILL.md").is_symlink()
+    assert target.read_text(encoding="utf-8") == "keep\n"
+
+
+def test_a_g_batch_follows_a_linked_claude_and_closes_every_descriptor(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R-198u: the dotfiles ~/.claude (#5598) is followed, and every held descriptor
+    closes when the batch ends, here on an exception."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration import write_seam
+
+    monkeypatch.setenv("HOME", str(home))
+    skills = _skills(home / ".claude", "s1", "s2")
+    open_before = len(os.listdir("/dev/fd"))
+    with invocation_scope(), following_user_links([home / ".claude"]):
+        with pytest.raises(RuntimeError), write_seam.pinned_deletes():
+            write_seam.unlink(skills / "s1" / "SKILL.md")
+            write_seam.rmdir(skills / "s1")
+            assert len(os.listdir("/dev/fd")) > open_before
+            raise RuntimeError("stop")
+    assert len(os.listdir("/dev/fd")) == open_before
+    assert not (tmp_path / "dotfiles" / "claude" / "skills" / "s1").exists()
+    assert (tmp_path / "dotfiles" / "claude" / "skills" / "s2" / "SKILL.md").exists()
+
+
+@pytest.mark.parametrize(
+    "below", ["skills/pkg", "hooks/pkg", "skills/pkg/sub"], ids=["skill", "hook", "nested"]
+)
+def test_a_g_delete_goes_only_through_a_harness_root_link_never_one_below_it(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, below: str
+) -> None:
+    """R-198u (S113): a later -g delete batch meets a directory below the harness root
+    that is now a link the user owns: it is refused by name and nothing it names changes."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration import write_seam
+
+    monkeypatch.setenv("HOME", str(home))
+    claude = home / ".claude"
+    target = claude / below
+    target.mkdir(parents=True)
+    (target / "a.md").write_text("a\n", encoding="utf-8")
+    (target / "b.md").write_text("b\n", encoding="utf-8")
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "b.md").write_text("theirs\n", encoding="utf-8")
+    (other / "user.txt").write_text("mine\n", encoding="utf-8")
+    before = _tree(other)
+    with invocation_scope(), following_user_links([claude]):
+        with write_seam.pinned_deletes():
+            write_seam.unlink(target / "a.md")
+        target.rename(target.with_name(target.name + ".moved"))
+        target.symlink_to(other, target_is_directory=True)
+        with write_seam.pinned_deletes(), pytest.raises(PathTraversalError, match=below):
+            write_seam.unlink(target / "b.md")
+    assert _tree(other) == before
+
+
+def test_a_g_batch_opens_a_root_link_only_as_the_identity_its_verdict_judged(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R-198u: ~/.claude names another tree, then the dotfiles tree while it is judged,
+    then the other tree again when it is opened: the open must be the judged directory,
+    so the delete is refused by name and nothing changes in either tree."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration import write_seam
+
+    monkeypatch.setenv("HOME", str(home))
+    claude = home / ".claude"
+    dotfiles = tmp_path / "dotfiles" / "claude"
+    _skills(dotfiles, "s1")
+    other = tmp_path / "other"
+    _skills(other, "s1")
+    claude.unlink()
+    claude.symlink_to(other, target_is_directory=True)
+    _foreign(monkeypatch, other)
+    before = (_tree(other), _tree(dotfiles))
+
+    def point(target: Path) -> None:
+        claude.unlink()
+        claude.symlink_to(target, target_is_directory=True)
+
+    real_stat, real_open = os.stat, os.open
+    state = {"judged": False, "opened": False}
+
+    def stat(path, *args, **kwargs):
+        result = real_stat(path, *args, **kwargs)
+        if not state["judged"] and os.fspath(path) == str(claude) and not args and not kwargs:
+            state["judged"] = True  # the identity read saw the other tree; judge the dotfiles
+            point(dotfiles)
+        return result
+
+    def open_(path, flags, *args, **kwargs):
+        if (
+            state["judged"]
+            and not state["opened"]
+            and os.fspath(path) == ".claude"
+            and not flags & os.O_NOFOLLOW
+        ):
+            state["opened"] = True
+            point(other)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(os, "open", open_)
+    with invocation_scope(), following_user_links([claude]):
+        with write_seam.pinned_deletes(), pytest.raises(PathTraversalError, match="claude"):
+            write_seam.unlink(claude / "skills" / "s1" / "SKILL.md")
+    assert state["judged"]
+    assert (_tree(other), _tree(dotfiles)) == before
+
+
+def test_a_g_link_verdict_is_about_the_exact_chain_it_judged(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R-198u: ~/.claude reaches the dotfiles through a second link; that hop is
+    replaced (same target, new link) while the chain is judged, so the verdict is
+    not about the chain now there: the delete is refused by name and not memoized."""
+    from apm_cli.core.invocation_memo import invocation_memo, invocation_scope
+    from apm_cli.integration import write_seam
+
+    monkeypatch.setenv("HOME", str(home))
+    claude = home / ".claude"
+    dotfiles = tmp_path / "dotfiles" / "claude"
+    _skills(dotfiles, "s1")
+    hop = tmp_path / "hop"
+    hop.symlink_to(dotfiles, target_is_directory=True)
+    claude.unlink()
+    claude.symlink_to(hop, target_is_directory=True)
+    before = _tree(dotfiles)
+    real_lstat = os.lstat
+    replaced = []
+
+    def lstat(path, *args, **kwargs):
+        result = real_lstat(path, *args, **kwargs)
+        if not replaced and os.fspath(path) == str(hop):
+            replaced.append(True)
+            hop.unlink()
+            hop.symlink_to(dotfiles, target_is_directory=True)
+        return result
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    with invocation_scope(), following_user_links([claude]):
+        with write_seam.pinned_deletes(), pytest.raises(PathTraversalError, match="claude"):
+            write_seam.unlink(claude / "skills" / "s1" / "SKILL.md")
+        memo = invocation_memo("path-security-followed-user-link") or {}
+        assert not [key for key in memo if key[0] == str(claude)]
+    assert replaced
+    assert _tree(dotfiles) == before
+
+
+def test_a_g_batch_never_opens_a_judged_link_whose_identity_cannot_be_read(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R-198u: under HOME a link the batch would follow is opened only with a readable
+    identity; when it cannot be read the delete is refused by name (fail closed)."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration import write_seam
+
+    monkeypatch.setenv("HOME", str(home))
+    claude = home / ".claude"
+    _skills(claude, "s1")
+    before = _tree(tmp_path / "dotfiles")
+    real_stat = os.stat
+    failed = []
+
+    def stat(path, *args, **kwargs):
+        if not failed and os.fspath(path) == str(claude) and not args and not kwargs:
+            failed.append(True)
+            raise PermissionError("identity unreadable")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    with invocation_scope(), following_user_links([claude]):
+        with write_seam.pinned_deletes(), pytest.raises(PathTraversalError, match="claude"):
+            write_seam.unlink(claude / "skills" / "s1" / "SKILL.md")
+    assert failed
+    assert _tree(tmp_path / "dotfiles") == before

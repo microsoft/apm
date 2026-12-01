@@ -156,10 +156,33 @@ def _link_identity(text: str) -> tuple | None:
         info = os.lstat(text)
         pointed = os.readlink(text) if S_ISLNK(info.st_mode) else None
         final = os.stat(text)
+        hops = _hop_identities(text, pointed)
     except OSError:
         return None
     identity = (info.st_dev, info.st_ino, info.st_mode, info.st_ctime_ns, pointed)
-    return (text, identity, (final.st_dev, final.st_ino, final.st_mode))
+    return (text, identity, (final.st_dev, final.st_ino, final.st_mode), hops)
+
+
+def _hop_identities(text: str, pointed: str | None) -> tuple:
+    """Each further link of *text*'s chain, as (dev, ino, ctime_ns, readlink) (R-198u).
+
+    A verdict keyed on these is about this exact chain: an intermediate hop
+    that changes while it is judged no longer matches. One ``readlink``
+    ends the chain (no stat); one ``lstat`` per further hop.
+    """
+    hops: list[tuple] = []
+    current = text
+    while pointed is not None and len(hops) < 40:
+        current = os.path.join(os.path.dirname(current), pointed)
+        try:
+            pointed = os.readlink(current)
+        except OSError as exc:
+            if exc.errno == errno.EINVAL:
+                break  # not a link: the chain ends here, no stat spent
+            raise
+        info = os.lstat(current)
+        hops.append((info.st_dev, info.st_ino, info.st_ctime_ns, pointed))
+    return tuple(hops)
 
 
 def _user_owned_link(link: Path) -> bool:
@@ -344,11 +367,447 @@ def _walk_foreign_link(current: Path, roots: tuple[str, ...], home: str) -> Path
     return None
 
 
+_DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+
+
+def pinned_deletes_supported() -> bool:
+    """Posix only: Windows has no dir_fd, so its deletes keep the per-delete walk."""
+    return (
+        hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "O_DIRECTORY")
+        and {"open", "stat", "unlink", "rmdir"} <= {fn.__name__ for fn in os.supports_dir_fd}
+    )
+
+
+_PINNED_DIR_CAP = 32
+
+
+class PinnedDirs:
+    """Directory descriptors a ``-g`` delete batch holds, each reached by a no-follow descent (R-198u).
+
+    :func:`foreign_user_link` walks HOME-to-path on every delete. Here that walk
+    is done once per directory, by ``openat(O_NOFOLLOW)`` from the filesystem
+    root, giving each link on the way the walk's own verdict (followed or user
+    owned, else refused), and the descriptor is held: every delete in the batch
+    is made relative to the directory that was verified. The final component
+    gets the walk's verdict at delete time. Cost: one ``openat`` per new
+    directory and one ``lstat`` per delete, no per-component ``lstat``. Close
+    every descriptor with :meth:`close`.
+    """
+
+    def __init__(self, root: Path | None = None) -> None:
+        self._fds: dict[str, int] = {}
+        # Project scope: the deploy root, at and above which links are followed
+        # as configured; below it no link is (A2).
+        self._root = os.path.abspath(root) if root is not None else None
+
+    def close(self) -> None:
+        fds, self._fds = self._fds, {}
+        for fd in fds.values():
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+    def parent_fd(self, path: Path) -> tuple[int, str] | None:
+        """(descriptor of *path*'s directory, final name), or ``None`` to use the path walk.
+
+        Raises :class:`PathTraversalError` for a foreign link on the way, the
+        refusal :func:`refuse_foreign_user_link` gives. ``None`` when a component
+        is missing or not a directory, or a descriptor cannot be opened: the
+        caller's path operation then fails or walks as before.
+        """
+        roots = _USER_LINK_ROOTS.get()
+        absolute = os.path.abspath(path)
+        directory, name = os.path.dirname(absolute), os.path.basename(absolute)
+        if not name or not (roots or self._below_root(directory)):
+            return None
+        fd = self._descend(directory, roots)
+        if fd is None:
+            return None
+        if os.fstat(fd).st_nlink == 0:
+            # The verified directory is gone: the path walk judges what is there now.
+            self._trim(os.path.dirname(directory))
+            return None
+        if roots and not self._final_present(fd, os.path.join(directory, name), name, roots):
+            return None
+        return fd, name
+
+    def _below_root(self, text: str) -> bool:
+        root = self._root
+        return root is not None and _is_ancestor_or_self(root, text)
+
+    def _descend(self, directory: str, roots: tuple[str, ...]) -> int | None:
+        if len(self._fds) > _PINNED_DIR_CAP:
+            self._trim(directory)
+        chain: list[str] = []
+        current = directory
+        while current not in self._fds:
+            parent = os.path.dirname(current)
+            if parent == current:
+                try:
+                    self._fds[current] = os.open(current, _DIR_FLAGS)
+                except OSError:
+                    return None
+                break
+            chain.append(current)
+            current = parent
+        for candidate in reversed(chain):
+            parent = self._fds[os.path.dirname(candidate)]
+            if roots:
+                fd = self._open_child(parent, candidate, roots)
+            else:
+                fd = self._open_project_child(parent, candidate)
+            if fd is None:
+                return None
+            self._fds[candidate] = fd
+        return self._fds[directory]
+
+    def _open_project_child(self, parent: int, candidate: str) -> int | None:
+        """Below the project deploy root no link is followed (A2): it is refused by name."""
+        name = os.path.basename(candidate)
+        root = self._root or ""
+        if not (candidate != root and _is_ancestor_or_self(root, candidate)):
+            try:
+                return os.open(name, _DIR_FLAGS, dir_fd=parent)
+            except OSError:
+                return None
+        try:
+            return os.open(name, _DIR_FLAGS | os.O_NOFOLLOW, dir_fd=parent)
+        except OSError:
+            pass
+        try:
+            info = os.lstat(name, dir_fd=parent)
+        except OSError:
+            return None
+        if S_ISLNK(info.st_mode):
+            rel = os.path.relpath(candidate, root).replace(os.sep, "/")
+            refusal = PathTraversalError(symlinked_deploy_refusal(rel))
+            refusal.link_rel = rel  # named once per command (cleanup.name_refused_link_once)
+            raise refusal
+        return None
+
+    def _open_child(self, parent: int, candidate: str, roots: tuple[str, ...]) -> int | None:
+        name = os.path.basename(candidate)
+        try:
+            return os.open(name, _DIR_FLAGS | os.O_NOFOLLOW, dir_fd=parent)
+        except OSError:
+            pass
+        pinned = preflight_link_fd(candidate)
+        if pinned is not None:
+            return pinned  # the directory the preflight judged, whatever the link names now
+        try:
+            info = os.lstat(name, dir_fd=parent)
+        except OSError:
+            return None  # missing: the path operation reports it
+        if not S_ISLNK(info.st_mode):
+            return None  # not a directory: the path operation reports it
+        if _below_a_root(candidate, roots):
+            # A delete goes through a harness root's own link (#5598), never through
+            # a link below a root (S113): the directory it verified is the only one.
+            raise _delete_link_refused(candidate)
+        allowed, key = _judged_link(candidate, roots)
+        if not allowed or (key is None and _judged_region(candidate, roots)):
+            # A judged link whose identity cannot be read is never followed (fail closed).
+            raise PathTraversalError(_foreign_link_refusal(Path(candidate)))
+        try:
+            fd = os.open(name, _DIR_FLAGS, dir_fd=parent)
+        except OSError:
+            return None
+        if key is not None and not _opened_is(fd, key):
+            os.close(fd)
+            raise PathTraversalError(_foreign_link_refusal(Path(candidate)))
+        return fd
+
+    def _final_present(self, fd: int, text: str, name: str, roots: tuple[str, ...]) -> bool:
+        """Whether the final component is there, after the walk's verdict on a link."""
+        try:
+            info = os.lstat(name, dir_fd=fd)
+        except OSError:
+            return False  # missing: the path operation reports it, as after the walk
+        if S_ISLNK(info.st_mode):
+            _refuse_unjudged_link(text, roots)
+        return True
+
+    def _trim(self, keep_below: str) -> None:
+        """Close every descriptor that is not *keep_below* or one of its ancestors."""
+        for key in [k for k in self._fds if not _is_ancestor_or_self(k, keep_below)]:
+            with contextlib.suppress(OSError):
+                os.close(self._fds.pop(key))
+
+
+def _delete_link_refused(candidate: str) -> PathTraversalError:
+    """The one refusal naming a link a ``-g`` delete met below a harness root.
+
+    ``link_rel`` carries the link HOME-relative, so a caller names it once per command.
+    """
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    home = os.path.abspath(Path.home())
+    rel = relative_posix(Path(candidate), Path(home)) or candidate
+    try:
+        pointer = os.readlink(candidate)
+    except OSError:
+        pointer = "?"
+    named = printable_ascii_text(f"{rel} -> {pointer}")
+    refusal = PathTraversalError(
+        f"Refusing to remove through the link {named}: replace it with a regular "
+        "directory or remove it, then retry."
+    )
+    refusal.link_rel = rel
+    return refusal
+
+
+def _below_a_root(text: str, roots: tuple[str, ...]) -> bool:
+    """Whether *text* lies strictly below a harness root, in HOME's spelling or its real one.
+
+    The roots may be spelled through HOME's real path (``/private/var`` for ``/var``)
+    while a delete path keeps HOME as configured: both spellings are compared.
+    """
+    spellings = {text}
+    home, real = _home_spellings()
+    if real != home and text.startswith(home + os.sep):
+        spellings.add(real + text[len(home) :])
+    return any(
+        spelling.startswith(root.rstrip(os.sep) + os.sep)
+        for spelling in spellings
+        for root in roots
+    )
+
+
+def _home_spellings() -> tuple[str, str]:
+    """HOME as configured and HOME's real path, resolved once per command."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    home = os.path.abspath(Path.home()).rstrip(os.sep)
+    memo = invocation_memo("path-security-home-spellings")
+    if memo is not None and home in memo:
+        return home, memo[home]
+    real = os.path.realpath(home).rstrip(os.sep)
+    if memo is not None:
+        memo[home] = real
+    return home, real
+
+
+def _judged_region(text: str, roots: tuple[str, ...]) -> bool:
+    """Whether the walk judges a link at *text*: on a root path or under HOME."""
+    home = os.path.abspath(Path.home()).rstrip(os.sep) + os.sep
+    return _on_root_path(text, roots) or text.startswith(home)
+
+
+def _is_ancestor_or_self(candidate: str, directory: str) -> bool:
+    return directory == candidate or directory.startswith(candidate.rstrip(os.sep) + os.sep)
+
+
+def _refuse_unjudged_link(text: str, roots: tuple[str, ...]) -> None:
+    """The walk's verdict on the link at *text*: raise unless followed or user owned."""
+    if not _judged_link(text, roots)[0]:
+        raise PathTraversalError(_foreign_link_refusal(Path(text)))
+
+
+def _judged_link(text: str, roots: tuple[str, ...]) -> tuple[bool, tuple | None]:
+    """(the walk's verdict on the link at *text*, the identity that verdict judged).
+
+    One :func:`_link_identity` read keys the per-command verdict memo and is
+    returned with it, so a caller that then opens the link can require the
+    directory it opened to be the one judged (fstat), never a later target.
+    ``None`` identity: outside HOME and every root path (not judged, as in the
+    walk) or unreadable.
+    """
+    on_root_path = _on_root_path(text, roots)
+    if not _judged_region(text, roots):
+        return True, None
+    key = _link_identity(text)
+    link = Path(text)
+    if on_root_path:
+        if os.path.basename(text) in APM_OWN_STATE_NAMES:
+            return False, key
+
+        def verdict() -> bool:
+            return _user_owned_link_keyed(link, key) and not _reaches_apm_or_package_source(text)
+
+        name = "path-security-followed-user-link"
+    else:
+
+        def verdict() -> bool:
+            return _user_owned_link_keyed(link, key)
+
+        name = "path-security-user-owned-link"
+    if key is None:
+        return verdict(), None
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(name)
+    if memo is not None and key in memo:
+        return memo[key], key
+    allowed = verdict()
+    if _link_identity(text) != key:
+        # The link changed while it was judged: that verdict is not about *key*.
+        return False, key
+    if memo is not None:
+        memo[key] = allowed
+    return allowed, key
+
+
+def _user_owned_link_keyed(link: Path, key: tuple | None) -> bool:
+    if key is None:
+        return _user_owned_link(link)
+    return _per_command("path-security-user-owned-link", key, lambda: _user_owned_link(link))
+
+
+def _opened_is(fd: int, key: tuple) -> bool:
+    """Whether the directory open at *fd* is the final target *key* (:func:`_link_identity`) judged."""
+    opened = os.fstat(fd)
+    return (opened.st_dev, opened.st_ino) == key[2][:2]
+
+
+def preflight_link_fd(candidate: str) -> int | None:
+    """A duplicate of the descriptor a delete preflight pinned for the link *candidate*, or ``None``.
+
+    The uninstall and prune ``-g`` preflight judges each user-owned link on a
+    recorded path before any change and holds its target open (invocation
+    memo ``preflight-link-pins``, absolute link path to descriptor): a later
+    delete under that link lands in the directory judged then.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    pins = invocation_memo("preflight-link-pins")
+    held = pins.get(os.path.abspath(candidate)) if pins else None
+    if held is None:
+        return None
+    try:
+        return os.dup(held)
+    except OSError:
+        return None
+
+
 def refuse_foreign_user_link(path: Path) -> None:
     """Raise :class:`PathTraversalError` naming ``link -> target`` for :func:`foreign_user_link`."""
     link = foreign_user_link(path)
     if link is not None:
         raise PathTraversalError(_foreign_link_refusal(link))
+
+
+def pin_user_links_before_changes(paths: Iterable[Path]) -> str | None:
+    """Judge every link between HOME and each of *paths* before a command changes anything.
+
+    R-5720-preflight: uninstall -g removes through the user-owned links install -g
+    writes through. Each link is judged once (:func:`_judged_link`); a foreign one, or
+    one whose target is no longer the directory its verdict judged, returns the one
+    refusal naming it. A user-owned link's target directory is opened and held for the
+    command (closed by :func:`close_preflight_link_pins` at the command boundary), so every
+    later delete below it lands in that directory, even if the link changes
+    mid-command (``preflight_link_fd``). ``None`` when nothing is refused.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    roots = _USER_LINK_ROOTS.get()
+    if not roots:
+        return None
+    pins = invocation_memo("preflight-link-pins")
+    home = os.path.abspath(Path.home()).rstrip(os.sep) + os.sep
+    seen: set[str] = set()
+    listings: dict[str, tuple[frozenset[str], frozenset[str]] | None] = {}
+    for path in paths:
+        absolute = os.path.abspath(path)
+        if not absolute.startswith(home):
+            continue
+        for candidate in reversed(Path(absolute).parents):
+            text = str(candidate)
+            if text in seen or not text.startswith(home):
+                continue
+            seen.add(text)
+            # One scandir per parent, not one lstat per component (R-198u -g lstat bar).
+            listing = _child_links(str(candidate.parent), listings)
+            if listing is None or candidate.name not in listing[0]:
+                break  # missing: nothing below it to remove through
+            if candidate.name not in listing[1] or (pins is not None and text in pins):
+                continue
+            allowed, key = _judged_link(text, roots)
+            if not allowed or key is None:
+                return _foreign_link_refusal(candidate)
+            try:
+                fd = os.open(text, _DIR_FLAGS)
+            except OSError:
+                continue  # a file link: the path gates judge it
+            if not _opened_is(fd, key):
+                os.close(fd)
+                return _foreign_link_refusal(candidate)
+            if pins is None or text in pins:
+                os.close(fd)
+                continue
+            pins[text] = fd
+            _PREFLIGHT_FDS.append(fd)
+    return None
+
+
+# Every held preflight descriptor, so the command boundary closes them even after
+# the invocation memo that indexes them is gone.
+_PREFLIGHT_FDS: list[int] = []
+
+
+def _child_links(directory: str, listings: dict) -> tuple[frozenset[str], frozenset[str]] | None:
+    """(every child name, the children that are links) of *directory*, listed once."""
+    if directory not in listings:
+        try:
+            with os.scandir(directory) as entries:
+                children = [(entry.name, entry.is_symlink()) for entry in entries]
+        except OSError:
+            listings[directory] = None
+        else:
+            listings[directory] = (
+                frozenset(name for name, _ in children),
+                frozenset(name for name, linked in children if linked),
+            )
+    return listings[directory]
+
+
+def close_preflight_link_pins() -> None:
+    """Close every descriptor :func:`pin_user_links_before_changes` held (command end)."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    pins = invocation_memo("preflight-link-pins")
+    if pins:
+        pins.clear()
+    while _PREFLIGHT_FDS:
+        with contextlib.suppress(OSError):
+            os.close(_PREFLIGHT_FDS.pop())
+
+
+def link_below_root_refusal(root: Path, rel_paths: Iterable[str]) -> str | None:
+    """The one refusal naming the first link below *root* on any recorded path, or ``None``.
+
+    R-5720-preflight (project scope, A2): uninstall and prune judge the paths they
+    remove before any change; a directory below the deploy root replaced by a link
+    is named once, never per file and never after a change. One ``scandir`` per
+    distinct parent directory, no per-component ``lstat``.
+    """
+    seen: set[str] = set()
+    listings: dict = {}
+    for rel in rel_paths:
+        current = Path(root)
+        for part in Path(rel).parts[:-1]:
+            parent, current = current, current / part
+            text = str(current)
+            if text in seen:
+                continue
+            seen.add(text)
+            listing = _child_links(str(parent), listings)
+            if listing is None or part not in listing[0]:
+                break
+            if part not in listing[1]:
+                continue
+            from apm_cli.utils.diagnostics import printable_ascii_text
+
+            shown = relative_posix(current, Path(root)) or text
+            try:
+                pointer = os.readlink(text)
+            except OSError:
+                pointer = "?"
+            named = printable_ascii_text(f"{shown} -> {pointer}")
+            return (
+                f"Refusing to remove through the link {named}: replace it "
+                "with a regular directory or remove it, then retry."
+            )
+    return None
 
 
 def foreign_link_refusal(paths: Iterable[Path]) -> str | None:

@@ -1451,6 +1451,7 @@ def _sync_integrations_after_uninstall(
         _cowork_skill_files = {p for p in sync_managed if p.startswith(COWORK_URI_SCHEME)}
     _has_cowork_skills = bool(_cowork_skill_files)
 
+    skill_links_refused = 0
     if _skill_dirs_exist or _has_cowork_skills:
         # Merge cowork entries into the skills bucket so sync_integration
         # receives them via managed_files.
@@ -1481,6 +1482,7 @@ def _sync_integrations_after_uninstall(
                 project_root, removed_skill_paths, user_scope=user_scope
             )
         counts["skills"] = result.get("files_removed", 0)
+        skill_links_refused = result.get("refused_links", 0)
 
     # Scan sync_managed DIRECTLY for copilot-app-db:// entries.
     # The copilot-app target is opt-in: resolve_targets() excludes it from the
@@ -1644,7 +1646,9 @@ def _sync_integrations_after_uninstall(
         deployed_files=package_deployed_files,
         failed_paths=failed_hook_paths,
         # A corrupt APM sidecar kept and named once is housekeeping, as prune treats it (R-kept).
-        error_count=result.get("errors", 0) - result.get("kept_records", 0),
+        error_count=result.get("errors", 0)
+        - result.get("kept_records", 0)
+        + skill_links_refused,  # a skill delete refused through a link: incomplete (R-5720)
         materialization_session=materialization_session,
         package_failures=reintegration_diagnostics.failed_package_count,
     )

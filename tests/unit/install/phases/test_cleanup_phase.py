@@ -1158,3 +1158,9 @@ def test_declared_hook_markers_are_indexed_once_per_orphan_pass(tmp_path: Path, 
 
     assert marker.call_count == 3 + 1
     assert not capsys.readouterr().err
+
+
+@pytest.fixture(autouse=True)
+def _path_operation_deletes(monkeypatch):
+    """These cells patch Path.unlink/rmdir, as on Windows: no dir_fd, so no pinned deletes."""
+    monkeypatch.setattr("os.supports_dir_fd", set())

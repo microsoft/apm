@@ -1392,3 +1392,209 @@ def test_user_uninstall_never_adopts_a_foreign_linked_dropped_target_config(
     assert "Kept .claude/settings.json" not in text, text
     assert link.is_symlink() and os.readlink(link) == pointer
     assert real.read_bytes() == kept
+
+
+def _linked_skills_world(tmp_path: Path, apm_binary_path: Path) -> tuple[ReplayWorld, Path, Path]:
+    """install -g a skill through ~/.claude/skills -> ~/dotfiles/skills, a link the user owns."""
+    world, package = _user_world(tmp_path, apm_binary_path, "claude")
+    write(
+        package / ".apm" / "skills" / "s" / "SKILL.md", "---\nname: s\ndescription: s\n---\nbody\n"
+    )
+    home = world.isolated.home
+    dotfiles = home / "dotfiles" / "skills"
+    dotfiles.mkdir(parents=True)
+    (home / ".claude").mkdir()
+    os.symlink(dotfiles, home / ".claude" / "skills", target_is_directory=True)
+    world.apm("install", "-g", cwd=home)
+    assert (dotfiles / "s" / "SKILL.md").is_file()
+    return world, package, dotfiles
+
+
+def test_user_scope_removes_through_a_user_owned_link_below_a_root(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R-5720-preflight: uninstall -g is symmetric with install -g through a
+    user-owned link below a harness root: the skill goes from the link's target, the link
+    stays, nothing is refused, and the next install is clean (I2)."""
+    world, package, dotfiles = _linked_skills_world(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    link = home / ".claude" / "skills"
+    pointer = os.readlink(link)
+    result = world.apm("uninstall", "-g", str(package), cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
+    assert not (dotfiles / "s").exists(), text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert "Refusing" not in text and "Skipped removing" not in text, text
+    again = world.apm("install", "-g", cwd=home, expect=None)
+    assert again.returncode == 0, " ".join((again.stdout + again.stderr).split())
+
+
+def test_user_scope_refuses_a_foreign_link_below_a_root_before_any_change(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R-5720-preflight: a link below a harness root another user owns is refused in the
+    preflight: rc 1, the link named once, and apm.yml, the -g lock and the link's target
+    byte-identical (no refusal after a change)."""
+    world, package, dotfiles = _linked_skills_world(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    link = home / ".claude" / "skills"
+    _foreign(world, dotfiles)
+    state = {
+        name: (world.isolated.config_root / name).read_bytes()
+        for name in ("apm.yml", "apm.lock.yaml")
+    }
+    owned = _tree(dotfiles)
+
+    result = world.apm("uninstall", "-g", str(package), cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert text.count(".claude/skills ->") == 1, text
+    assert _tree(dotfiles) == owned, text
+    assert link.is_symlink()
+    for name, data in state.items():
+        assert (world.isolated.config_root / name).read_bytes() == data, name
+
+
+@pytest.mark.parametrize("op", ["uninstall", "prune"])
+def test_project_cleanup_refuses_a_link_below_the_root_before_any_change(
+    tmp_path: Path, apm_binary_path: Path, op: str
+) -> None:
+    """R-5720-preflight (project scope, A2): a deployed skill directory replaced by a link
+    below the project root is refused before any change: rc 1, the link named once, and
+    apm.yml, the lock and the link's target byte-identical."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    package = world.isolated.package_root / "p"
+    write(package / "apm.yml", "name: p\nversion: 1.0.0\n")
+    write(package / ".apm" / "skills" / "s" / "SKILL.md", "---\nname: s\ndescription: s\n---\nb\n")
+    write(package / ".apm" / "skills" / "s" / "ref.md", "ref\n")
+    manifest = world.project / "apm.yml"
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [str(package)]},
+        },
+        manifest,
+    )
+    world.apm("install")
+    skill = world.project / ".claude" / "skills" / "s"
+    outside = tmp_path / "outside" / "s"
+    shutil.copytree(skill, outside)
+    shutil.rmtree(skill)
+    os.symlink(outside, skill, target_is_directory=True)
+    if op == "prune":
+        data = load_yaml(manifest)
+        data["dependencies"] = {"apm": []}
+        dump_yaml(data, manifest)
+    state = {name: (world.project / name).read_bytes() for name in ("apm.yml", "apm.lock.yaml")}
+    owned = _tree(outside)
+
+    args = ("prune",) if op == "prune" else ("uninstall", str(package))
+    result = world.apm(*args, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert text.count(".claude/skills/s") == 1, text
+    assert "No APM writes were made" in text, text
+    assert _tree(outside) == owned, text
+    assert skill.is_symlink()
+    for name, data in state.items():
+        assert (world.project / name).read_bytes() == data, name
+
+
+def test_user_scope_reinstall_removes_a_dropped_file_through_a_user_owned_link(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R-5720-install-pin: install -g's own stale cleanup removes through the user-owned
+    link below a root it wrote through (#5598): the dropped file goes from the link's
+    target, the user's own file there stays, the link stays, rc 0."""
+    world, package, dotfiles = _linked_skills_world(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    write(package / ".apm" / "skills" / "s" / "ref.md", "ref\n")
+    world.apm("install", "-g", cwd=home)
+    assert (dotfiles / "s" / "ref.md").is_file()
+    (dotfiles / "s" / "mine.md").write_text("mine\n", encoding="utf-8")
+    (package / ".apm" / "skills" / "s" / "ref.md").unlink()
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
+    assert not (dotfiles / "s" / "ref.md").exists(), text
+    assert (dotfiles / "s" / "mine.md").read_text(encoding="utf-8") == "mine\n"
+    assert (dotfiles / "s" / "SKILL.md").is_file()
+    assert (home / ".claude" / "skills").is_symlink()
+    assert "Refusing" not in text, text
+
+
+def test_user_scope_reinstall_refuses_a_foreign_link_below_a_root(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R-5720-install-pin: the same reinstall with ~/.claude/skills now a link another user
+    owns: refused, the link named once, nothing deleted at its target, and the lock still
+    claims the dropped file."""
+    world, package, dotfiles = _linked_skills_world(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    write(package / ".apm" / "skills" / "s" / "ref.md", "ref\n")
+    world.apm("install", "-g", cwd=home)
+    (package / ".apm" / "skills" / "s" / "ref.md").unlink()
+    _foreign(world, dotfiles)
+    owned = _tree(dotfiles)
+    lock_path = world.isolated.config_root / "apm.lock.yaml"
+    lock_before = lock_path.read_bytes()
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert text.count(".claude/skills") == 1, text  # refused at install's first write
+    assert _tree(dotfiles) == owned, text
+    assert lock_path.read_bytes() == lock_before  # still claims the dropped file
+    assert ".claude/skills/s/ref.md" in lock_before.decode("utf-8")
+
+
+def test_user_scope_drop_only_reinstall_under_a_foreign_link_is_incomplete_then_repaired(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R-5720-install-pin (AUD drop-only edge): a reinstall that only drops a file behind a
+    below-root link another user owns is refused before any change (rc 1, the link named
+    once): nothing at the target changes and the lock keeps the claim. Removing the link,
+    as the remedy says, lets the next install drop the claim without touching the foreign
+    target, and a rerun is a no-op (I2)."""
+    world, package, dotfiles = _linked_skills_world(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    write(package / ".apm" / "skills" / "s" / "ref.md", "ref\n")
+    world.apm("install", "-g", cwd=home)
+    (package / ".apm" / "skills" / "s" / "ref.md").unlink()
+    _foreign(world, dotfiles)
+    owned = _tree(dotfiles)
+    lock_path = world.isolated.config_root / "apm.lock.yaml"
+    lock_before = lock_path.read_bytes()
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    # Refused before any change: install judges the skill's deploy path through the link
+    # even when no file under it is rewritten, so the drop never reaches cleanup.
+    assert result.returncode == 1, text
+    assert text.count(".claude/skills") == 1, text
+    assert "Replace the symlink with a regular directory" in text, text
+    assert _tree(dotfiles) == owned, text
+    assert lock_path.read_bytes() == lock_before
+    assert ".claude/skills/s/ref.md" in lock_before.decode("utf-8")
+
+    link = home / ".claude" / "skills"
+    link.unlink()  # the remedy: remove the link (its foreign target is never touched)
+    repaired = world.apm("install", "-g", cwd=home, expect=None)
+    assert repaired.returncode == 0, " ".join((repaired.stdout + repaired.stderr).split())
+    assert (link / "s" / "SKILL.md").is_file() and not (link / "s" / "ref.md").exists()
+    assert ".claude/skills/s/ref.md" not in lock_path.read_text(encoding="utf-8")
+    assert _tree(dotfiles) == owned
+    settled = lock_path.read_bytes()
+    again = world.apm("install", "-g", cwd=home, expect=None)
+    assert again.returncode == 0
+    assert lock_path.read_bytes() == settled

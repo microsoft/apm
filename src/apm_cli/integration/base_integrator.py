@@ -1319,6 +1319,7 @@ class BaseIntegrator:
         return buckets
 
     @staticmethod
+    @write_seam.pinning_deletes
     def cleanup_empty_parents(
         deleted_paths: list[Path],
         stop_at: Path,
