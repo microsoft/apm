@@ -40,16 +40,26 @@ class ListingThrottledError(GitHubThrottleError):
     """A git listing or clone the probe typed as not needing a credential; names the
     repository and the remedy wherever it surfaces (a throttle to every handler)."""
 
-    def __init__(self, probe: ListingProbe, host: str, path: str) -> None:
+    def __init__(
+        self, probe: ListingProbe, host: str, path: str, mirror: str | None = None
+    ) -> None:
         base = listing_throttle_error(probe, host)
         super().__init__(base.throttle, base.host)
-        self.path = path
-        self.args = (
-            f"{path}: anonymous git access to {base.host} was refused (HTTP 403) and no "
-            "credential was sent. Set APM_GITHUB_AUTH_FIRST=1 to authenticate GitHub "
-            "requests up front (recommended for batch and CI runs), or retry after the "
-            "rate limit resets.",
-        )
+        self.path, self.mirror = path, mirror
+        if mirror is None:
+            message = (
+                f"{path}: anonymous git access to {base.host} was refused (HTTP 403) and no "
+                "credential was sent. Set APM_GITHUB_AUTH_FIRST=1 to authenticate GitHub "
+                "requests up front (recommended for batch and CI runs), or retry after the "
+                "rate limit resets."
+            )
+        else:  # the refusal came from the url.insteadOf mirror, not from the host
+            message = (
+                f"{path}: {mirror}, which git uses for {base.host} through a url.insteadOf "
+                f"rewrite, refused anonymous access (HTTP 403) and no credential was sent. "
+                f"Check the mirror, or remove the rewrite."
+            )
+        self.args = (message,)
 
 
 class MirrorChallengeError(RuntimeError):
@@ -58,8 +68,9 @@ class MirrorChallengeError(RuntimeError):
     def __init__(self, path: str, host: str, mirror: str) -> None:
         super().__init__(
             f"{path}: {mirror}, which git uses for {host} through a url.insteadOf rewrite, "
-            f"asks for credentials. APM sends {host} credentials only to {host}. Allow "
-            "anonymous reads on the mirror, or remove the rewrite."
+            f"asks for credentials; the {host} credential was not sent to it. Configure a "
+            f"git credential helper for {mirror}, allow anonymous reads on the mirror, or "
+            "remove the url.insteadOf rewrite."
         )
         self.path, self.mirror = path, mirror
 
@@ -102,9 +113,12 @@ def route_hidden_forbidden(
         return ESCALATE
     logical, effective = _effective_repository_url(host_info, path, env)
     probe = probe_listing_url(effective) if effective else ListingProbe.UNKNOWN
+    mirror = (
+        urlsplit(effective).netloc if effective and _origin(effective) != _origin(logical) else None
+    )
     if probe is ListingProbe.CHALLENGE:
-        if _origin(effective) != _origin(logical):
-            raise MirrorChallengeError(path, host_info.host, urlsplit(effective).netloc) from exc
+        if mirror is not None:
+            raise MirrorChallengeError(path, host_info.host, mirror) from exc
         return ESCALATE
     if probe is ListingProbe.OPEN:
         try:
@@ -112,8 +126,8 @@ def route_hidden_forbidden(
         except Exception as retry_exc:
             if not _retry_hides_forbidden_body(retry_exc):
                 raise  # e.g. a missing ref: reported as is, never as a rate limit
-            raise ListingThrottledError(probe, host_info.host, path) from retry_exc
-    raise ListingThrottledError(probe, host_info.host, path) from exc
+            raise ListingThrottledError(probe, host_info.host, path, mirror) from retry_exc
+    raise ListingThrottledError(probe, host_info.host, path, mirror) from exc
 
 
 def _retry_hides_forbidden_body(retry_exc: BaseException) -> bool:

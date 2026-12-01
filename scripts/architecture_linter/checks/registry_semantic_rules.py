@@ -578,7 +578,7 @@ _HIDDEN_FORBIDDEN_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "src/apm_cli/cache/commit_reachability.py",
         "_throttled_listing",
-        ("probe = probe_listing(host, port, parts.path)",),
+        ("probe = probe_listing_url(effective) if effective else ListingProbe.UNKNOWN",),
     ),
     (
         "src/apm_cli/core/host_providers.py",

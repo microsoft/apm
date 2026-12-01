@@ -171,8 +171,8 @@ def test_throttle_and_failed_ls_remote_fail_without_a_null_row(lifecycle_world, 
     result = _install(world)
 
     assert result.returncode == 1, _out(result)  # I8: the documented error exit
-    assert "csharp.instructions.md" in _out(result) or SLUG in _out(result)
-    assert "APM_GITHUB_AUTH_FIRST" in _out(result)
+    assert SLUG in _out(result), _out(result)
+    assert _out(result).count("APM_GITHUB_AUTH_FIRST") == 1, _out(result)
     after = (
         (world.project / "apm.lock.yaml").read_bytes()
         if (world.project / "apm.lock.yaml").exists()
@@ -795,11 +795,10 @@ def test_a_throttled_listing_and_clone_never_send_the_credential(
     assert result.returncode == 1, out
     assert SECOND in out, out  # the package dependency fails in both variants
     if deps == "file-and-package":
-        assert SLUG in out or "csharp.instructions.md" in out, out
+        assert SLUG in out, out  # both dependencies fail and are listed
     assert "HTTP 403" in out and "rate limit" in out, out
-    # One remedy per failing dependency: exactly once when one dependency fails.
-    expected = (1,) if deps == "package" else (1, 2)
-    assert out.count("APM_GITHUB_AUTH_FIRST") in expected, out
+    # One remedy per failing dependency.
+    assert out.count("APM_GITHUB_AUTH_FIRST") == (1 if deps == "package" else 2), out
     assert _row(world) is None and not _null_rows(world)
     assert world.services.proxy.hosts_receiving(TOKEN) == set()
     assert _authorized(world) == []
@@ -849,13 +848,18 @@ def _mirror_project(world) -> None:
     _mirror(world)
 
 
+@pytest.mark.parametrize("rest", ["ok", "throttled"])
 def test_a_mirror_auth_challenge_gets_the_credential_on_its_own_origin_only(
-    lifecycle_world,
+    lifecycle_world, rest
 ) -> None:
     """The mirror asks for credentials (401 to anonymous requests): the credential goes
-    to the mirror's repository, on its own origin; nothing is asked of the rewritten URL."""
+    to the mirror's repository, on its own origin; nothing is asked of the rewritten URL.
+    With the commits API throttled first, the listing that replaces it still answers the
+    mirror's own challenge (#3185); the throttle never masks it."""
     world = lifecycle_world
     _mirror_project(world)
+    if rest == "throttled":
+        world.services.script(API_HOST, "/repos/", 403, {"X-RateLimit-Remaining": "0"})
     world.services.script(
         GITHUB_HOST,
         f"/{MIRROR}",
@@ -922,6 +926,31 @@ def test_a_rewrite_to_another_host_is_refused_before_any_contact(lifecycle_world
     assert result.returncode != 0, _out(result)
     assert [e for e in world.services.egress_log() if e["host"] == other] == []
     assert world.services.proxy.hosts_receiving(TOKEN) == set()
+
+
+def test_a_challenging_mirror_on_another_host_gets_no_credential(lifecycle_world) -> None:
+    """A url.insteadOf to a second server that answers 401: no request anywhere carries
+    a credential, the command fails, and the mirror is named once."""
+    world = lifecycle_world
+    _second_package(world)
+    _project(world)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"] = [SECOND]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    other = HOST_ALIASES["generic"][0]
+    world.services.script(other, "/", 401, {"WWW-Authenticate": 'Basic realm="mirror"'})
+    count = int(world.env.get("GIT_CONFIG_COUNT", "0") or "0")
+    world.env["GIT_CONFIG_COUNT"] = str(count + 1)
+    world.env[f"GIT_CONFIG_KEY_{count}"] = f"url.https://{other}/.insteadOf"
+    world.env[f"GIT_CONFIG_VALUE_{count}"] = f"https://{GITHUB_HOST}/"
+
+    result = _install(world)
+
+    out = _out(result)
+    assert result.returncode != 0, out
+    assert _authorized(world) == []
+    assert world.services.proxy.hosts_receiving(TOKEN) == set()
+    assert out.count(other) == 1, out
 
 
 # -- R146: GHE Cloud and GHES under the same listing and clone throttle --
