@@ -169,7 +169,15 @@ def _sidecar_expect(cell: Mapping[str, str]) -> Expected | None:
         return None
     if cell["PROV"] == "corrupt" and _shipped_corrupt_refusal(cell):
         phase = "cleanup" if cell["OP"] == "uninstall" else "integrate"
-        return _refused(phase, "sidecar-corrupt-shipped-refusal", "R132r-b")
+        refused = _refused(phase, "sidecar-corrupt-shipped-refusal", "R132r-b")
+        if cell["OP"] != "uninstall":
+            return refused
+        # R93s: the shipped partial uninstall is accepted for 0.39.3 (#5663) and
+        # pinned so it cannot get worse; a clean refusal (R93) is still better.
+        partial = Expected(
+            phase, 1, "shipped-partial-uninstall-pinned", ruling="R93s", partial=True
+        )
+        return dataclasses.replace(refused, alt=(partial,))
     if cell["PROV"] == "corrupt":
         return Expected(None, 0, "sidecar-corrupt-config-named-once", ruling="R132r-a")
     return Expected(None, 0, "sidecar-missing-named-iff-lock-claim", ruling="R133")
@@ -824,7 +832,12 @@ def _check_obstacle(world: FileWorld, result, effective: Expected | None) -> lis
     identity_promised = ftype in LINKS or ftype in SPECIALS
     if identity_promised and world.kind != "cache" and _lstat_key(path) != world.before_lstat:
         problems.append(f"obstacle object changed: {world.before_lstat} -> {_lstat_key(path)}")
-    if world.outside is not None and durable_tree(world.outside) != world.outside_before:
+    wrote_through = result.returncode == 0 and "write-through" in world.expected.verdict
+    if (
+        world.outside is not None
+        and not wrote_through
+        and durable_tree(world.outside) != world.outside_before
+    ):
         problems.append("bytes outside every APM root changed (link target or loop peer)")
     if world.link_target is not None and not world.link_target.exists():
         problems.append(f"link target deleted: {world.link_target}")
@@ -1010,8 +1023,27 @@ def _lock_claims(raw: bytes | None, name: str) -> bool:
     return False
 
 
+INCOMPLETE_CLEANUP = "managed hook cleanup is incomplete"
+
+
+def _check_r93s(world: FileWorld, ctx: AxContext, before, after, result) -> list[str]:
+    """R93s pin: exit 1, config bytes preserved, the incomplete-cleanup line once."""
+    root, _ = _state_root(world, ctx)
+    base = ctx.project if root == "project" else ctx.home
+    rel = world.hook_file.relative_to(base).as_posix()
+    problems = []
+    if before[root].get(rel) != after[root].get(rel):
+        problems.append(f"R93s: the hook config {rel} changed")
+    lines = [line for line in _output(result).splitlines() if INCOMPLETE_CLEANUP in line]
+    if len(lines) != 1:
+        problems.append(
+            f"R93s: '{INCOMPLETE_CLEANUP}' must appear exactly once, found {len(lines)}"
+        )
+    return problems
+
+
 def _check_r133(
-    world: FileWorld, ctx: AxContext, before, result, effective: Expected | None
+    world: FileWorld, ctx: AxContext, before, after, result, effective: Expected | None
 ) -> list[str]:
     """R133 + R132r-a (standing): exit 0; name the config file once iff there is evidence.
 
@@ -1019,6 +1051,8 @@ def _check_r133(
     """
     if not _sidecar_row(world) or _network_failed_first(world, result):
         return []
+    if effective is not None and effective.ruling == "R93s":
+        return _check_r93s(world, ctx, before, after, result)
     if not _is_mine(world, effective) or world.expected.ruling == "R132r-b":
         return []  # the network part's own expectation decided, or a ruled refusal
     out = _output(result)
@@ -1085,7 +1119,7 @@ def file_check(
         problems += _check_r115(world, ctx, before, after, result)
     elif not world.squatter:
         problems += _check_hook_state(world, ctx, result)
-        problems += _check_r133(world, ctx, before, result, effective)
+        problems += _check_r133(world, ctx, before, after, result, effective)
     _evidence(world, result, problems)
     return problems
 

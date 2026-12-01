@@ -45,6 +45,12 @@ LOCK_NAME = "apm.lock.yaml"
 _TREE_EXCLUDE = (".git", "__pycache__", ".azure")
 
 
+# Rulings that allow a failed command to change state (the world check pins how):
+# R115 update with a kept file; R93s the shipped partial uninstall on a corrupt
+# hook config (accepted for 0.39.3, follow-up #5663).
+PARTIAL_RULINGS = frozenset({"R115", "R93s"})
+
+
 @dataclass(frozen=True)
 class Expected:
     """What a world expects of the measured command, from a named ruling."""
@@ -64,9 +70,10 @@ class Expected:
     partial: bool = False
 
     def __post_init__(self) -> None:
-        if self.partial and (self.ruling != "R115" or self.exit == 0):
+        if self.partial and (self.ruling not in PARTIAL_RULINGS or self.exit == 0):
             raise ValueError(
-                f"Expected({self.verdict!r}): partial=True needs ruling R115, exit != 0"
+                f"Expected({self.verdict!r}): partial=True needs a ruling in "
+                f"{sorted(PARTIAL_RULINGS)} and exit != 0"
             )
         if self.alt and not self.ruling:
             raise ValueError(f"Expected({self.verdict!r}) has alternatives but no ruling id")
@@ -403,16 +410,16 @@ def execute(
     options = (expected, *expected.alt)
     candidates = [option for option in options if option.exit in (None, result.returncode)]
     matched = candidates[0] if candidates else None
-    if matched is not None and matched.partial:
-        # A partial (R115) primary and a strict alternative can share an exit
-        # code; when project and home are untouched the strict one is what
-        # happened, so R93 is asserted here rather than by the world.
+    if any(option.partial for option in candidates):
+        # A partial ruling and a strict one can share an exit code: when project
+        # and home are untouched the strict one happened (R93 asserted here);
+        # otherwise only the partial ruling can hold (the world check pins it).
         untouched = not _tree_diff(
             {k: before[k] for k in ("project", "home")}, {k: after[k] for k in ("project", "home")}
         )
         strict = next((option for option in candidates if not option.partial), None)
-        if untouched and strict is not None:
-            matched = strict
+        partial = next(option for option in candidates if option.partial)
+        matched = strict if untouched and strict is not None else partial
     outcome.asserted.append(
         "exit in "
         + ", ".join(
@@ -427,7 +434,7 @@ def execute(
     else:
         outcome.expected["matched"] = matched.verdict
     if result.returncode != 0 and matched is not None and matched.partial:
-        outcome.asserted.append("R115 partial update (asserted by the world check)")
+        outcome.asserted.append(f"{matched.ruling} partial outcome (asserted by the world check)")
     elif result.returncode != 0:
         outcome.asserted.append("R93 project+home unchanged on failure")
         changed = _tree_diff(
