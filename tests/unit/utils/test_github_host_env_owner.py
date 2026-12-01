@@ -345,6 +345,11 @@ def test_lock_written_with_an_older_host_spelling_loads_canonical(spelling: str)
     ("key", "canonical"),
     [
         ("Corp.GHE.com/org/repo", "corp.ghe.com/org/repo"),
+        ("Corp.GHE.com/Org/Repo/skills/X", "corp.ghe.com/org/repo/skills/X"),
+        (
+            "github.com./Team/Rules/prompts/Example.prompt.md",
+            "team/rules/prompts/Example.prompt.md",
+        ),
         ("ghes.example.com.:8443/org/repo/skills/x", "ghes.example.com:8443/org/repo/skills/x"),
         ("org/repo", "org/repo"),
         ("org/repo/skills/x", "org/repo/skills/x"),

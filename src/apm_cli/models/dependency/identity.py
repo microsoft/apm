@@ -326,6 +326,12 @@ def canonical_dependency_key(key: str) -> str:
     if match is None:
         return key
     host = bare_host(match["host"])
+    if not match["port"] and is_github_hostname(host):
+        # The owner/repository segments follow the host's casing rule, as the key
+        # builder writes them; a virtual path keeps its case.
+        owner, _, tail = rest.partition("/")
+        repo, sep, virtual = tail.partition("/")
+        rest = f"{owner.lower()}/{repo.lower()}{sep}{virtual}"
     if host == "github.com" and not match["port"]:
         return rest  # the key builder elides the implicit default host
     return f"{host}{match['port'] or ''}/{rest}"

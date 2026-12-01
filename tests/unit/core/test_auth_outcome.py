@@ -527,3 +527,24 @@ def test_a_prompt_git_could_not_answer_is_an_auth_challenge(public: bool) -> Non
 
     outcome = classify_auth_outcome(host_kind="github", public_github_anonymous=public, error=error)
     assert outcome.kind is AuthOutcomeKind.AUTH_REQUIRED
+
+
+def test_a_rate_limit_header_is_a_throttle_even_when_the_body_cannot_be_read() -> None:
+    """The headers decide first: an unreadable streamed body never turns a confirmed
+    rate limit into an auth failure."""
+    from apm_cli.core.auth_outcome import AuthOutcomeKind, classify_auth_outcome
+
+    class _Unreadable:
+        status_code = 403
+        headers = {"X-RateLimit-Remaining": "0"}  # noqa: RUF012 -- a fixed fake
+
+        @property
+        def text(self) -> str:
+            raise requests.exceptions.ChunkedEncodingError("connection broken")
+
+    outcome = classify_auth_outcome(
+        host_kind="github",
+        public_github_anonymous=True,
+        error=_ThrottleProbeError(_Unreadable()),
+    )
+    assert outcome.kind is AuthOutcomeKind.THROTTLED
