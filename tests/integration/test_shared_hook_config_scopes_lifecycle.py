@@ -2246,8 +2246,9 @@ def test_classification_sees_the_shared_script_before_any_unlink(
     assert b"pkga.sh" in other_lock, "the other scope's script claim was dropped"
 
 
+@pytest.mark.parametrize("retiring", ["project", "user"])
 def test_an_edited_entry_is_refused_when_the_other_scope_deploys_elsewhere(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, retiring: str
 ) -> None:
     """R143a negative control (#5717 review): a HOME project whose -g scope has a lockfile but
     deploys no codex hooks does NOT share ~/.codex/hooks.json, so an edited pkga entry there is
@@ -2257,9 +2258,10 @@ def test_an_edited_entry_is_refused_when_the_other_scope_deploys_elsewhere(
     pkga, pkgb = (world.isolated.package_root / name for name in ("pkga", "pkgb"))
     _inline_package(pkga, "pkga", "echo pkga-marker")
     _inline_package(pkgb, "pkgb", "echo pkgb-marker")
+    user = retiring == "user"  # the retiring scope deploys codex; the other scope claude
     for directory, name, target, package in (
-        (home, "home", "codex", pkga),
-        (user_dir, "user", "claude", pkgb),
+        (user_dir if user else home, "user" if user else "home", "codex", pkga),
+        (home if user else user_dir, "home" if user else "user", "claude", pkgb),
     ):
         dump_yaml(
             {
@@ -2275,8 +2277,49 @@ def test_an_edited_entry_is_refused_when_the_other_scope_deploys_elsewhere(
     config.parent.mkdir(parents=True, exist_ok=True)
     world.apm("install", cwd=home)
     world.apm("install", "-g", cwd=home)
-    assert (user_dir / "apm.lock.yaml").exists()
+    assert (user_dir / "apm.lock.yaml").exists() and (home / "apm.lock.yaml").exists()
     assert _runs(config, "pkga-marker") and not _runs(config, "pkgb-marker")
+    config.write_text(
+        config.read_text(encoding="utf-8").replace("echo pkga-marker", "echo pkga-marker --mine"),
+        encoding="utf-8",
+    )
+    before = tree_digest(home)
+
+    args = ("uninstall", "-g", str(pkga)) if user else ("uninstall", str(pkga))
+    result = world.apm(*args, cwd=home, expect=None)
+
+    flat = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, flat
+    assert flat.count("APM cannot prove it wrote it") == 1, flat
+    assert flat.count("Uninstall refused before any change.") == 1, flat
+    assert tree_digest(home) == before, "uninstall changed state before refusing"
+
+
+def test_an_edited_entry_is_refused_when_the_other_scope_has_no_lockfile(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R143a (N2, AUD bar): a HOME project whose -g scope has NO lockfile shares nothing, so
+    an edited pkga entry in ~/.codex/hooks.json is refused before any change (rc 1, named
+    once), never kept as if an absent scope used the file."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home, user_dir = world.isolated.home, world.isolated.config_root
+    pkga = world.isolated.package_root / "pkga"
+    _inline_package(pkga, "pkga", "echo pkga-marker")
+    dump_yaml(
+        {
+            "name": "home",
+            "version": "1.0.0",
+            "targets": ["codex"],
+            "dependencies": {"apm": [str(pkga)]},
+            "executables": {"allow": {str(pkga): {"hooks": True}}},
+        },
+        home / "apm.yml",
+    )
+    config = home / KNOWN_TARGETS["codex"].root_dir / _MERGE_HOOK_TARGETS["codex"].config_filename
+    config.parent.mkdir(parents=True, exist_ok=True)
+    world.apm("install", cwd=home)
+    assert not (user_dir / "apm.lock.yaml").exists()
+    assert _runs(config, "pkga-marker")
     config.write_text(
         config.read_text(encoding="utf-8").replace("echo pkga-marker", "echo pkga-marker --mine"),
         encoding="utf-8",
@@ -2292,9 +2335,13 @@ def test_an_edited_entry_is_refused_when_the_other_scope_deploys_elsewhere(
     assert tree_digest(home) == before, "uninstall changed state before refusing"
 
 
-@pytest.mark.parametrize("op", ["uninstall", "install-drop"])
+@pytest.mark.parametrize(
+    ("op", "retiring"),
+    [("uninstall", "project"), ("install-drop", "project"), ("uninstall", "user")],
+    ids=["uninstall", "install-drop", "user-uninstall"],
+)
 def test_an_edited_entry_in_a_shared_config_names_an_entry_level_remedy(
-    tmp_path: Path, apm_binary_path: Path, op: str
+    tmp_path: Path, apm_binary_path: Path, op: str, retiring: str
 ) -> None:
     """R143a: ~/.codex/hooks.json is shared by the HOME project and -g. The project's pkga
     entry was edited, so the project's uninstall keeps it and names it ONCE with an
@@ -2305,7 +2352,9 @@ def test_an_edited_entry_in_a_shared_config_names_an_entry_level_remedy(
     packages = {name: world.isolated.package_root / name for name in ("pkga", "pkgb")}
     for name, root in packages.items():
         _inline_package(root, name, f"echo {name}-marker")
-    for directory, name, package in ((home, "home", "pkga"), (user_dir, "user", "pkgb")):
+    user = retiring == "user"  # the retiring scope owns pkga; the other scope pkgb
+    scopes = ((user_dir, "user", "pkga"), (home, "home", "pkgb")) if user else None
+    for directory, name, package in scopes or ((home, "home", "pkga"), (user_dir, "user", "pkgb")):
         dep = str(packages[package])
         dump_yaml(
             {
@@ -2329,7 +2378,8 @@ def test_an_edited_entry_in_a_shared_config_names_an_entry_level_remedy(
     config_before = config.read_bytes()
 
     if op == "uninstall":
-        result = world.apm("uninstall", str(packages["pkga"]), cwd=home, expect=None)
+        flag = ("-g",) if user else ()
+        result = world.apm("uninstall", *flag, str(packages["pkga"]), cwd=home, expect=None)
     else:
         dump_yaml(
             {"name": "home", "version": "1.0.0", "targets": ["codex"], "dependencies": {"apm": []}},

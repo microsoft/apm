@@ -245,13 +245,16 @@ def test_an_unmodified_cached_bare_is_used_as_is(tmp_path: Path, server_url: str
 
 
 def test_an_upgraded_cache_without_a_verdict_fails_closed_offline(
-    tmp_path: Path, server_url: str
+    tmp_path: Path, server_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A cache from an older APM holds no verdict: the one verification needs the origin.
 
     This origin answers 401 and no credential is configured: an auth condition, named
     as one with its remedy, never as a network one (#5643 F-LF1).
     """
+    # The isolated env allows only file://; the listing must reach this http origin
+    # for it to answer the challenge.
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file:http")
     origin, first, _second = _origin(tmp_path)
     url = f"{server_url}/o/r.git"
     _cached_bare(tmp_path / "cache", origin, first, url, verified=False)

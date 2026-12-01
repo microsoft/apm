@@ -75,7 +75,8 @@ def test_a_socket_at_the_lockfile_path_is_the_named_refusal() -> None:
     import socket
     import tempfile
 
-    directory = Path(tempfile.mkdtemp(dir="/tmp"))  # AF_UNIX paths are length-capped
+    # AF_UNIX paths are length-capped: a short POSIX root; Windows has no /tmp.
+    directory = Path(tempfile.mkdtemp(dir=None if os.name == "nt" else "/tmp"))
     path = directory / "apm.lock.yaml"
     server = socket.socket(socket.AF_UNIX)
     try:

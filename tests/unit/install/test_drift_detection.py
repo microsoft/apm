@@ -420,6 +420,27 @@ class TestWalkManaged:
         assert (dotfiles / "s" / "loop").is_symlink()
         assert (dotfiles / "s" / "SKILL.md").read_text(encoding="utf-8") == "s\n"
 
+    @pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+    def test_a_sibling_alias_never_hides_the_recorded_logical_path(self, tmp_path: Path) -> None:
+        """#5717 review: a user's ``.claude/z-shortcut -> skills`` alias is no cycle: the
+        recorded ``.claude/skills/...`` path is still walked, beside the alias's own."""
+        dotfiles = tmp_path / "dotfiles" / "skills"
+        (dotfiles / "p").mkdir(parents=True)
+        (dotfiles / "p" / "SKILL.md").write_text("p\n", encoding="utf-8")
+        claude = tmp_path / ".claude"
+        claude.mkdir()
+        (claude / "skills").symlink_to(dotfiles, target_is_directory=True)
+        (claude / "a-shortcut").symlink_to(dotfiles, target_is_directory=True)
+        (claude / "z-shortcut").symlink_to(dotfiles, target_is_directory=True)
+        pointer = os.readlink(claude / "skills")
+
+        result = _walk_managed(tmp_path, {".claude"}, follow=True)
+
+        assert ".claude/skills/p/SKILL.md" in result, sorted(result)
+        assert {".claude/a-shortcut/p/SKILL.md", ".claude/z-shortcut/p/SKILL.md"} <= set(result)
+        assert os.readlink(claude / "skills") == pointer  # walking writes nothing
+        assert (dotfiles / "p" / "SKILL.md").read_text(encoding="utf-8") == "p\n"
+
 
 # ---------------------------------------------------------------------------
 # _collect_tracked_files

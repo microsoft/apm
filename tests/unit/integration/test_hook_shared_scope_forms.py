@@ -641,3 +641,47 @@ def test_an_interpreter_path_alone_is_no_provenance(tmp_path, command: str, clai
     pointers = edited_owned_entry_pointers(config, "hooks")
 
     assert pointers == ({"/hooks/Stop/0"} if claimed else frozenset())
+
+
+@pytest.mark.parametrize(
+    ("recorded", "edited", "claimed"),
+    [
+        # Claude -g renders a portable $HOME path; an edit may keep it or spell it out.
+        ("bash $HOME/.claude/hooks/pkga/a.sh", "/bin/bash $HOME/.claude/hooks/pkga/a.sh -x", True),
+        ("bash $HOME/.claude/hooks/pkga/a.sh", "/bin/bash {home}/.claude/hooks/pkga/a.sh -x", True),
+        ("bash $HOME/.claude/hooks/pkga/a.sh", "bash ~/.claude/hooks/pkga/a.sh -x", True),
+        # Cursor -g renders an absolute path.
+        ("bash {home}/.cursor/hooks/pkga/a.sh", "/bin/bash ~/.cursor/hooks/pkga/a.sh -x", True),
+        ("bash {home}/.cursor/hooks/pkga/a.sh", "/bin/bash $HOME/.cursor/hooks/pkga/a.sh", True),
+        # A user's own script beside it is never APM's, at either target.
+        ("bash $HOME/.claude/hooks/pkga/a.sh", "/bin/bash ~/my-hook.sh", False),
+        ("bash {home}/.cursor/hooks/pkga/a.sh", "/bin/bash ~/my-hook.sh", False),
+    ],
+    ids=[
+        "claude-home-var",
+        "claude-absolute",
+        "claude-tilde",
+        "cursor-tilde",
+        "cursor-home-var",
+        "claude-user-script",
+        "cursor-user-script",
+    ],
+)
+def test_a_user_scope_script_is_the_same_script_however_home_is_spelled(
+    tmp_path, recorded: str, edited: str, claimed: bool
+) -> None:
+    """N1 at -g (#5717 RT): the script operand resolves like R135 ($HOME and ~ expanded,
+    realpath'd), so an edited -g entry running p's deployed script is still p's in the
+    one provenance owner audit and the uninstall refusal share; a user's own script is not."""
+    from pathlib import Path
+
+    from apm_cli.integration.hook_shared_scope import edited_copy_of
+
+    home = str(Path.home())
+    record = {
+        "_apm_source": "pkga",
+        "hooks": [{"type": "command", "command": recorded.format(home=home)}],
+    }
+    entry = {"hooks": [{"type": "command", "command": edited.format(home=home)}]}
+
+    assert edited_copy_of("Stop", entry, record) is claimed
