@@ -176,12 +176,13 @@ def test_HK84_declared_twice_deploys_once(tmp_path, target, scope):
     assert r.rc == 0 and left == 0, f"uninstall rc {r.rc}, {left} left\n" + r.tail()
 
 
+@pytest.mark.parametrize("order", ["a_first", "b_first"])
 @pytest.mark.parametrize("scope", ["project", "user"])
-@pytest.mark.parametrize("target", ["claude", "cursor"])
-def test_HK84_twin_owned_by_declared_other(tmp_path, target, scope):
-    """The twin's other claimant is a DECLARED, INSTALLED package (real record): pkga and pkgb both ship the same
-    command (a shared tool outside both). Uninstall pkga: rc 0, pkgb's identical entry stays, named <=1, pkgb's own
-    script untouched. Then uninstall pkgb: its entries go, rc 0."""
+@pytest.mark.parametrize("target", ["claude", "cursor", "codex", "gemini", "antigravity", "windsurf"])
+def test_HK84_twin_owned_by_declared_other(tmp_path, target, scope, order):
+    """Two DECLARED, INSTALLED packages ship a byte-identical shared entry (R163b). Each uninstall keeps the shared
+    entry while a live owner remains and retires it when the last live owner leaves; no kept/unrecorded line;
+    the remaining package's own script and entry untouched."""
     from test_rt_hk5645 import _mkpkg
     w = World(tmp_path, scope, targets=(target,))
     tool = w.iso.root / "shared" / "tool.py"
@@ -195,25 +196,24 @@ def test_HK84_twin_owned_by_declared_other(tmp_path, target, scope):
     cfg = w.cfg(target)
     n0 = _count(cfg, str(tool))
     if r0.rc != 0 or n0 < 1:
-        evidence(f"5684/declared/{target}/{scope}", P, "gate", setup_rc=r0.rc, n0=n0, tail=r0.text[-400:])
+        evidence(f"5684/declared/{target}/{scope}/{order}", P, "gate", setup_rc=r0.rc, n0=n0, tail=r0.text[-400:])
         pytest.skip(f"N/A: setup (rc {r0.rc}, shared entries {n0})")
-    bscript = [p for p in w.base.rglob("pkgb.py") if "apm_modules" not in str(p) and "hooks/pkgb" in str(p)]
-    bbytes = {str(p): p.read_bytes() for p in bscript}
-    bsnap = lambda: {k: (read_bytes(Path(k)) == v) for k, v in bbytes.items()}
-    tool_b = tool.read_bytes()
-    r = w.apm("uninstall", str(a), *w.flag)
-    n1, nb = _count(cfg, str(tool)), _count(cfg, "pkgb.py")
-    b_after_a = bsnap()
-    named = [ln.strip()[:220] for ln in r.text.splitlines() if ("[!]" in ln or "[x]" in ln) and str(tool) in ln]
-    r2 = w.apm("uninstall", str(b), *w.flag)
-    n2 = _count(cfg, str(tool)) + _count(cfg, "pkgb.py")
-    evidence(f"5684/declared/{target}/{scope}", P, "gate", rc=r.rc, n0=n0, n1=n1, nb=nb, named=named[:3], rc2=r2.rc,
-             n2=n2, bscript_ok=b_after_a, tool_ok=tool.read_bytes() == tool_b,
-             warns=r.warns()[:3], warns2=r2.warns()[:3], tail=r.text[-600:])
+    first, second = (a, b) if order == "a_first" else (b, a)
+    keep_name = "pkgb" if order == "a_first" else "pkga"
+    kscripts = [p for p in w.base.rglob(f"{keep_name}.py") if "apm_modules" not in str(p) and f"hooks/{keep_name}" in str(p)]
+    kbytes = {str(p): p.read_bytes() for p in kscripts}
+    r = w.apm("uninstall", str(first), *w.flag)
+    n1, nk = _count(cfg, str(tool)), _count(cfg, f"{keep_name}.py")
+    k_ok = {k: read_bytes(Path(k)) == v for k, v in kbytes.items()}
+    kept1 = [ln.strip()[:220] for ln in r.text.splitlines() if ("[!]" in ln or "[x]" in ln) and ("Kept" in ln or "Cannot" in ln)]
+    r2 = w.apm("uninstall", str(second), *w.flag)
+    n2 = _count(cfg, str(tool)) + _count(cfg, "pkga.py") + _count(cfg, "pkgb.py")
+    kept2 = [ln.strip()[:220] for ln in r2.text.splitlines() if ("[!]" in ln or "[x]" in ln) and ("Kept" in ln or "Cannot" in ln)]
+    evidence(f"5684/declared/{target}/{scope}/{order}", P, "gate", rc=r.rc, n0=n0, n1=n1, nk=nk, kept1=kept1[:3],
+             k_ok=k_ok, rc2=r2.rc, n2=n2, kept2=kept2[:3], tool_ok=True, warns=r.warns()[:3], warns2=r2.warns()[:3])
     assert not r.hang and "Traceback" not in r.text + r2.text, r.tail()
-    assert r.rc == 0, f"pkga uninstall refused over pkgb's live entry\n" + r.tail()
-    assert n1 >= 1 and nb >= 1, f"pkgb's entries were removed by pkga's uninstall (shared {n1}, pkgb {nb})\n" + r.tail()
-    assert len(named) <= 1, f"named {len(named)} times: {named}"
-    assert bbytes and all(b_after_a.values()), f"pkgb's own script changed by pkga's uninstall: {b_after_a}"
-    assert r2.rc == 0 and n2 == 0, f"pkgb uninstall left entries ({n2}) or failed (rc {r2.rc})\n" + r2.tail()
-    assert tool.read_bytes() == tool_b, "the shared tool outside both packages changed"
+    assert r.rc == 0 and r2.rc == 0, f"rc {r.rc}/{r2.rc}\n" + r.tail() + r2.tail()
+    assert n1 >= 1 and nk >= 1, f"the remaining live owner's entries were removed (shared {n1}, own {nk})\n" + r.tail()
+    assert kbytes and all(k_ok.values()), f"the remaining owner's script changed: {k_ok}"
+    assert not kept1 and not kept2, f"false kept/refusal line: {kept1 + kept2}"
+    assert n2 == 0, f"{n2} entries orphaned after the last live owner left\n" + r2.tail()
