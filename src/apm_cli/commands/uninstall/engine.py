@@ -1619,6 +1619,12 @@ def _sync_integrations_after_uninstall(
     # Phase 2 rebuild loop below iterates -- so a harness dropped from
     # this project's `targets:` list is never wiped for packages that
     # remain declared and installed (#2250).
+    if _buckets and _buckets.get("hooks"):  # a user twin keeps its script (R189c)
+        from ...integration.hook_merge_keeps import name_former_twins
+
+        _buckets["hooks"] -= name_former_twins(
+            project_root, _resolved_targets, _buckets["hooks"], logger.warning
+        )
     result = _integrators["hooks"].sync_integration(
         apm_package,
         project_root,

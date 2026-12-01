@@ -2945,6 +2945,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Direct MCP target resolution stops consuming the command's scope decision.",
     ),
     MutationCase(
+        guard_id="install-deployment-install-transactional-pipeline",
+        rule_id="install-deployment-install-transactional-pipeline",
+        path="src/apm_cli/install/pipeline.py",
+        old="@transactional_pipeline\ndef run_install_pipeline(",
+        new="def run_install_pipeline(",
+        intent="The install pipeline loses its rollback wrapper (#5645).",
+    ),
+    MutationCase(
         guard_id="install-deployment-lifecycle-serialization",
         rule_id="install-deployment-lifecycle-serialization",
         path="src/apm_cli/commands/config.py",
@@ -3453,11 +3461,11 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-uninstall-absence-proof-binding",
         rule_id="install-deployment-uninstall-absence-proof",
         path="src/apm_cli/commands/uninstall/cli.py",
-        old="from .hook_absence import absence_proven, root_identity\n",
+        old="from .hook_absence import absence_proven, held_hook_scripts, root_identity\n",
         new=(
             "from os.path import exists as absence_proven\n"
             "\n"
-            "from .hook_absence import root_identity\n"
+            "from .hook_absence import held_hook_scripts, root_identity\n"
         ),
         intent="absence_proven is rebound to a plain path probe under the same spelling.",
     ),

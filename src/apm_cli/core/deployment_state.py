@@ -219,6 +219,8 @@ class DeploymentIntent:
     verified_absent_values: frozenset[str] = frozenset()
     retained_values: frozenset[str] = frozenset()
     """Values this run declared but skipped, kept or refused: never stale (#4230)."""
+    hook_script_dir: str | None = None
+    """The owner's hook-scripts directory name (its install dir; an alias names it)."""
 
 
 @dataclass(frozen=True)

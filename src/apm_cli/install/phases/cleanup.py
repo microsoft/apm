@@ -496,6 +496,19 @@ def _warn_kept_hook(ctx: InstallContext, dependency, subject: str, reason: str, 
     ctx.diagnostics.warn(kept_note(f"{subject} of {key}", reason, step), package=key)
 
 
+def _declared_hook_markers(ctx: InstallContext) -> frozenset[str]:
+    """The hook source markers of every dependency this install still deploys."""
+    from apm_cli.integration.hook_ownership import dependency_hook_source_marker
+
+    markers = set()
+    for dep in ctx.deps_to_install or ():
+        try:
+            markers.add(dependency_hook_source_marker(dep))
+        except (AttributeError, TypeError, ValueError):
+            continue
+    return frozenset(markers)
+
+
 def _retire_orphan_hooks(ctx: InstallContext, dependency, kept_scripts: set[str]) -> bool:
     """Retire the merged hook entries APM recorded for an undeclared dependency (#5057).
 
@@ -527,6 +540,10 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency, kept_scripts: set[str]
             install_path=ref.get_install_path(apm_modules_dir), dependency_ref=ref
         )
         marker = dependency_hook_source_marker(ref)
+        # A still-declared dependency that renders the same marker (the same
+        # local package name moved to a new path) just wrote these entries (#5641).
+        if marker in _declared_hook_markers(ctx):
+            return True
     except (ValueError, TypeError) as exc:
         _warn_kept_hook(
             ctx,
@@ -539,9 +556,12 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency, kept_scripts: set[str]
     project_root = ctx.project_root
     safe = []
     unsafe = []
+    linked = []
     for target in targets:
         path = _unsafe_hook_config(target, project_root)
         (unsafe if path else safe).append(path or target)
+        if path:
+            linked.append(target)
     key = dependency.get_unique_key()
     claims = []
     for target in safe:
@@ -552,7 +572,9 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency, kept_scripts: set[str]
     stats = integrator.reconcile_package_target_restriction(package, project_root, safe)
     script_root = integrator._get_package_name(package, project_root)
     kept_scripts.update(
-        _held_scripts(project_root, safe, script_root, marker, dependency.deployed_files)
+        _kept_orphan_scripts(
+            project_root, safe, linked, script_root, marker, dependency.deployed_files
+        )
     )
     for name, claim in claims:
         # Per target: a config that failed keeps its old sidecar, others keep theirs (R134).
@@ -570,6 +592,33 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency, kept_scripts: set[str]
     # An edited entry keeps its claim, and its lock row with it, so the next
     # install names it again until it is removed or restored (R134).
     return not failed and not kept_scripts and not any(claim for _name, claim in claims)
+
+
+def _kept_orphan_scripts(
+    project_root: Path, safe, linked, script_root, marker, deployed, preview=False
+) -> set[str]:
+    """The undeclared package's scripts install keeps: the one decision run and preview share.
+
+    A kept entry in a config APM reads still runs its scripts (R94d); a config
+    APM will not read or rewrite (a link or an escape) keeps its entries, so it
+    keeps every script of this package they may run, as an unreadable one does (R171b).
+    """
+    return _held_scripts(
+        project_root, safe, script_root, marker, deployed, preview
+    ) | _linked_config_scripts(linked, script_root, deployed)
+
+
+def _linked_config_scripts(targets, script_root, deployed) -> set[str]:
+    """The deployed scripts of *script_root* under each of *targets*' hook-scripts dirs."""
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+
+    prefixes = tuple(
+        f"{hook_scripts_parent(_MERGE_HOOK_TARGETS[t.name].target_key, t.root_dir)}{script_root}/"
+        for t in targets
+        if t.name in _MERGE_HOOK_TARGETS
+    )
+    return {str(path) for path in deployed or () if prefixes and str(path).startswith(prefixes)}
 
 
 def _held_scripts(project_root: Path, targets, script_root, marker, deployed, preview=False):
@@ -596,11 +645,9 @@ def preview_held_scripts(lockfile, removed_files, project_root: Path, user_scope
     from apm_cli.install.local_bundle_hook_trust import bundle_hook_cleanup_targets
     from apm_cli.integration.hook_ownership import dependency_hook_source_marker
 
-    targets = [
-        target
-        for target in bundle_hook_cleanup_targets((), user_scope=user_scope)
-        if not _unsafe_hook_config(target, project_root)
-    ]
+    safe, linked = [], []
+    for target in bundle_hook_cleanup_targets((), user_scope=user_scope):
+        (linked if _unsafe_hook_config(target, project_root) else safe).append(target)
     held: set[str] = set()
     for key in removed_files:
         dependency = lockfile.dependencies.get(key)
@@ -610,8 +657,8 @@ def preview_held_scripts(lockfile, removed_files, project_root: Path, user_scope
             script_root = ref.get_install_path(Path("apm_modules")).name
         except (AttributeError, ValueError, TypeError):
             continue  # the real run keeps such a row and names it
-        held |= _held_scripts(
-            project_root, targets, script_root, marker, dependency.deployed_files, True
+        held |= _kept_orphan_scripts(
+            project_root, safe, linked, script_root, marker, dependency.deployed_files, True
         )
     return held
 

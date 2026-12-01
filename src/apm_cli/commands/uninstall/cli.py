@@ -63,7 +63,7 @@ from .engine import (
     manifest_dependency_entries,
     project_shrunk_selections,
 )
-from .hook_absence import absence_proven, root_identity
+from .hook_absence import absence_proven, held_hook_scripts, root_identity
 from .local_bundle import uninstall_selected_local_bundles
 from .local_reanchor import (
     _UNSAVED_LOCK,
@@ -1672,7 +1672,6 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
                 recorded_paths=recorded_deployed_paths(lockfile),
             )
             cleanup_keys = removed_keys | builtins.set(projected_orphans) | profile_keys
-            cleanup_outcome = SelectedCleanupOutcome()
             reconcile_target_deployed_files(
                 project_root=deploy_root,
                 lockfile=lockfile,
@@ -1682,10 +1681,11 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
                 evidence=deletion_evidence,
                 dependency_keys=cleanup_keys,
                 remove_selected_ownership=True,
-                selected_outcome=cleanup_outcome,
+                selected_outcome=(cleanup_outcome := SelectedCleanupOutcome()),
                 user_scope=scope is InstallScope.USER,
                 logger=logger,
-                preserved_selected_values=profile_survivors,
+                preserved_selected_values=profile_survivors  # + a user entry's script (R189c)
+                | held_hook_scripts(deploy_root, cleanup_targets, lockfile, cleanup_keys, logger),
             )
             _abort_if_retained_target_cleanup_paths(
                 cleanup_outcome, lockfile, lockfile_path, logger, consent_kept, deletion_evidence

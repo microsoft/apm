@@ -22,7 +22,7 @@ import pytest
 
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
-from apm_cli.utils.yaml_io import dump_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, lock_bytes, write
 
 pytestmark = [
@@ -421,3 +421,50 @@ def test_home_rooted_project_cleanup_refuses_a_linked_config(
     assert f".claude/settings.json -> {os.readlink(link)}" in text, text
     assert "Preserved managed hook path:" in text, text
     assert "managed hook cleanup is incomplete" in text, text
+
+
+def test_a_v0392_lock_retires_an_aliased_packages_antigravity_scripts(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R187 for an aliased dependency (#5660 review): hooks deploy under the alias
+    (.agents/hooks/renamed/), not the dependency key's leaf (p). With a v0.39.2 lock
+    recording them as "legacy", dropping p's hooks retires p's own scripts and its
+    uninstall completes; another package whose install dir is named p is untouched."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    (world.project / ".agents").mkdir()
+    _hook_package(world.project / "vendor" / "p", "p", matcher="Bash")
+    _hook_package(world.project / "other" / "p", "q", matcher="Read")
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": ["antigravity"],
+            "dependencies": {"apm": [{"path": "./vendor/p", "alias": "renamed"}, "./other/p"]},
+            "executables": {"allow": {key: {"hooks": True} for key in ("./vendor/p", "./other/p")}},
+        },
+        world.project / "apm.yml",
+    )
+    world.apm("install")
+    own = ".agents/hooks/renamed/scripts/p.sh"
+    other = ".agents/hooks/p/scripts/q.sh"
+    assert (world.project / own).is_file() and (world.project / other).is_file()
+    lock_path = world.project / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
+    for row in lock.get("deployments") or []:
+        if row["value"].startswith(".agents/hooks/"):
+            row["target"] = "legacy"  # the lock v0.39.2 wrote
+    dump_yaml(lock, lock_path)
+
+    _drop_hooks(world.project / "vendor" / "p")
+    world.apm("install")
+
+    rows = {r["value"]: r["target"] for r in load_yaml(lock_path).get("deployments") or []}
+    assert not (world.project / own).exists(), "the aliased package's own script stayed"
+    assert own not in rows, rows
+    assert (world.project / other).is_file() and other in rows, rows
+
+    result = world.apm("uninstall", "./vendor/p", expect=None)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (world.project / other).is_file()
+    assert not (world.project / ".agents" / "hooks" / "renamed").exists()

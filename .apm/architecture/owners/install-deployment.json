@@ -178,7 +178,7 @@
         "src/apm_cli/policy/depth_check.py",
         "src/apm_cli/policy/unmanaged_scan.py"
       ],
-      "guards": ["install-deployment-install-commit-order", "install-deployment-deploy-write-seam", "install-deployment-install-lockfile-preflight", "install-deployment-uninstall-preflight", "install-deployment-uninstall-preflight-consent-kept-link-route", "install-deployment-uninstall-preflight-hook-sync-consent-route", "install-deployment-uninstall-preflight-hook-sync-route"]
+      "guards": ["install-deployment-install-commit-order", "install-deployment-install-transactional-pipeline", "install-deployment-deploy-write-seam", "install-deployment-install-lockfile-preflight", "install-deployment-uninstall-preflight", "install-deployment-uninstall-preflight-consent-kept-link-route", "install-deployment-uninstall-preflight-hook-sync-consent-route", "install-deployment-uninstall-preflight-hook-sync-route"]
     },
     {
       "id": "authorized-deployable-source-paths",
