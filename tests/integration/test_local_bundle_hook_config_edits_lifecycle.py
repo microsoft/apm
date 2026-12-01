@@ -228,7 +228,7 @@ def test_uninstall_refuses_an_edited_config(
     assert text.count(rel) == 1, text
     # R94b: the owner's refusal line, and its remedy once.
     assert text.count(f"Cannot remove hook file {rel}: ") == 1, text
-    assert text.count("restore or delete each hook entry or file named above") == 1, text
+    assert text.count("Restore or delete each hook entry or file named above") == 1, text
 
 
 @pytest.mark.parametrize("change", ["edited", "unedited", "hashless"])
