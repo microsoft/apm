@@ -1476,6 +1476,19 @@ def uninstall_approval_keys(
     return approval_keys_to_retire(manifest, owned, kept)
 
 
+def planned_uninstall_approval_keys(
+    manifest: Any, removed: list, lockfile: Any, removed_keys: set
+) -> list[str]:
+    """The keys ``apm uninstall --dry-run`` names for *removed*, read from *manifest* (#5694)."""
+    from apm_cli.models.dependency.selection import manifest_declarations_of
+
+    sections = ("dependencies", "devDependencies")
+    declared = [d for s in sections for d in ((manifest.get(s) or {}).get("apm") or [])]
+    dropped = list(manifest_declarations_of(declared, removed))
+    surviving = [declaration for declaration in declared if declaration not in dropped]
+    return uninstall_approval_keys(manifest, dropped, removed, surviving, lockfile, removed_keys)
+
+
 # Env keys whose literal value changes what code loads; always shown in full.
 _CODE_LOADING_ENV = frozenset(
     {
