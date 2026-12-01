@@ -165,6 +165,18 @@ def _rt_send(self, request, **kwargs):
     resp.status_code = 404; resp._content = b'{"message":"Not Found"}'
     segs = [s for s in p.path.split("/") if s]
     mode = "n/a"
+    pl = cfg.get("probe_listing")
+    if pl and p.path.endswith("/info/refs"):
+        # The in-process anonymous listing probe (#5643 ListingProbe): answered with the configured status.
+        import io as _rtio
+        body = b"001e# service=git-upload-pack\n0000" if int(pl["status"]) == 200 else b""
+        resp.status_code = int(pl["status"]); resp._content = body
+        resp.headers["Content-Type"] = "application/x-git-upload-pack-advertisement"
+        resp.raw = _rtio.BytesIO(body); resp._content_consumed = True
+        with open(_rtos.environ["APM_RT_HTTP_LOG"], "a", encoding="utf-8") as fh:
+            fh.write(_rtjson.dumps({"ts": __import__("time").time(), "host": host, "port": p.port, "path": p.path,
+                "status": resp.status_code, "mode": "probe-listing", "auth": auth, "auth_kinds": _rtkinds}) + "\n")
+        return resp
     pr = cfg.get("probe_redirect")
     if pr and "/info/refs" in p.path and pr["match"] in p.path and host != "evil.example.net":
         # An in-process HTTP probe of the git endpoint sees the same 3xx the git transport sees.
@@ -649,6 +661,21 @@ class _StatusServer:
             def do_GET(self):
                 head = self.path.strip("/").split("/")[0]
                 outer.auth_hits.append((self.path, bool(self.headers.get("Authorization"))))
+                if head == "403once":  # a transient 403: the FIRST info/refs per repository only, then forwarded
+                    parts = self.path.strip("/").split("/", 2)
+                    rest = parts[2] if len(parts) > 2 else ""
+                    done = outer.__dict__.setdefault("once_done", set())
+                    if "info/refs" in rest and parts[1] not in done:
+                        done.add(parts[1])
+                        outer.auth_values.append((self.command, rest.split("?")[0][-40:] + "#403",
+                                                  self.headers.get("Authorization")))
+                        hits.append((__import__("time").time(), self.path))
+                        body = b"Forbidden\n"
+                        self.send_response(403)
+                        self.send_header("Content-Type", "text/plain")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers(); self.wfile.write(body); return
+                    head = "200fwd"
                 if head == "200fwd":  # transparent recorder in front of the git server (GET and POST, body kept)
                     import urllib.request
                     parts = self.path.strip("/").split("/", 2)
@@ -926,7 +953,8 @@ class Scenario:
             ssh_faults: dict | None = None, probe_redirect: dict | None = None,
             server_username: str = "x-access-token", hostile_git: str | None = None,
             insteadof_fault: tuple = (), py_code: str | None = None, before_spawn=None,
-            spy: bool = False, env_pats: bool = True, status_port: int = 0) -> Result:
+            spy: bool = False, env_pats: bool = True, status_port: int = 0,
+            probe_listing: dict | None = None) -> Result:
         mapped = {r.name: r for r in self.repos if r.mapped}
         private = tuple(self.objs[r.name] for r in self.repos if r.private)
         fac = LocalGitHttpServerFactory(self.iso.repository_root, real_git=Path(self.git), env=self.base_env)
@@ -995,6 +1023,7 @@ class Scenario:
                 "ado_mode": ado_mode, "art_host": art[0] if art else None, "art_repo": art[1] if art else None,
                 "redirect": redirect,
                 "probe_redirect": probe_redirect,
+                "probe_listing": probe_listing,
             }
             env = {
                 **shim.environment,

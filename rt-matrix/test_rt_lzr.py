@@ -8,4 +8,5 @@ from test_rt_lz import (  # noqa: F401
     test_LZ_r185a_cross_origin_mirror_404,
     test_LZ_r185a_repeated_origin_path_escalates_at_most_once,
     test_LZ_r185d_hostless_ghes_validation,
+    test_LZ_v9_gitlab_private,
 )

@@ -376,3 +376,36 @@ def test_LZ_r185d_hostless_ghes_validation(tmp_path, mode):
         f"R185e {mode}: expected exactly 1 up-front resolution, got {len(resolves)}: {per_org}"
     if mode in ("ok200", "challenge401", "masked404"):
         assert res.rc == 0, "under-send: the host-less GHES package failed to install\n" + res.out[-600:]
+
+
+# ---------------- QL 05:4x (2): AUTH V9 GitLab rows
+
+@pytest.mark.parametrize("form", ["package", "shorthand", "dict_git"])
+@pytest.mark.parametrize("source", ["pat", "helper"])
+def test_LZ_v9_gitlab_private(tmp_path, source, form):
+    """pat: GITLAB_APM_PAT set -> exactly 1 resolution (env), 0 gh / credential fill, PRIVATE-TOKEN on the FIRST
+    gitlab REST read, success. helper: no env token, a credential-helper credential -> exactly 1 resolution, success."""
+    repo = HOSTS["gitlab"][0]
+    s = Scenario(tmp_path, [Repo(repo, FILES, private=True)])
+    s.manifest([_dep("gitlab", form)])
+    env = {"APM_RT_SPY_DEPTH": "10", **({"GITLAB_APM_PAT": ENV_TOKEN} if source == "pat" else {})}
+    res = s.run(INSTALL, tokens=True, env_pats=False, env_extra=env, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS,
+                gitlab_hosts=("gitlab.com",), gitlab_mode="404", auth_ok=True, spy=True,
+                server_password=ENV_TOKEN if source == "pat" else FILL_TOKEN, server_username="oauth2")
+    resolves, sources, _p, shim = _count(res, "gitlab.com")
+    gl = [e for e in res.http if e.get("host") == "gitlab.com"]
+    first = gl[0] if gl else None
+    print("EVIDENCE " + json.dumps({
+        "cell": f"V9-gitlab-{source}-{form}", "exit": res.rc, "resolves": len(resolves),
+        "resolve_rows": [{k: e.get(k) for k in ("host", "org", "remote_url", "path", "callers")} for e in resolves],
+        "token_sources": [(e["fn"].split(".")[-1], e.get("host")) for e in sources], "shim_cred": shim,
+        "first_rest": first and {"status": first.get("status"), "auth_kinds": first.get("auth_kinds")},
+        "rest": [(e.get("status"), e.get("auth_kinds")) for e in gl][:5],
+        "errors": [ln.strip()[:220] for ln in res.out.splitlines() if "[x]" in ln or "+-" in ln][:3]}))
+    assert not res.leaked()
+    assert res.rc == 0, "a private GitLab dependency failed to install\n" + res.out[-800:]
+    assert len(resolves) == 1, f"expected exactly 1 resolution, got {len(resolves)}"
+    if source == "pat":
+        assert not [x for x in shim if x in ("gh", "credential-fill")], f"gh/fill consulted with a PAT set: {shim}"
+        if first is not None:
+            assert "PRIVATE-TOKEN" in (first.get("auth_kinds") or []), f"first REST read lacks PRIVATE-TOKEN: {first}"
