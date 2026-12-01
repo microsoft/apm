@@ -136,6 +136,11 @@ _SEAMED_FUNCTIONS: dict[str, frozenset[str] | None] = {
 # (path, function) -> the refusal they must call first (#5578, AUD G2).
 _FOREIGN_LINK_REFUSERS = {
     ("src/apm_cli/compilation/output_writer.py", "write_many"): "refuse_foreign_user_link",
+    # compile -g resolves the root first: the logical path is judged up to HOME.
+    (
+        "src/apm_cli/compilation/user_root_context.py",
+        "compile_user_root_contexts",
+    ): "foreign_link_under_home",
 }
 _BUNDLE_ENTRY = "src/apm_cli/commands/install.py"
 _BUNDLE_JOURNALED = (
