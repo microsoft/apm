@@ -811,10 +811,11 @@ def test_a_dependency_named_like_the_project_deploys_beside_its_root_hooks(
             "version": "1.0.0",
             "targets": ["claude"],
             "dependencies": {"apm": ["./vendor/p"]},
-            "executables": {"allow": {"./vendor/p": {"hooks": True}}},
         },
         world.project / "apm.yml",
     )
+    world.apm("install")  # the dependency's hooks wait for approval
+    world.apm("approve", "./vendor/p")  # pinned to its content: no unpinned-approval notice
 
     result = world.apm("install", expect=None)
 
@@ -824,12 +825,7 @@ def test_a_dependency_named_like_the_project_deploys_beside_its_root_hooks(
     document = json.loads(config.read_text(encoding="utf-8"))
     assert _entries(document, "lib/dep.sh"), "the dependency's hook was not deployed"
     assert _entries(document, "scripts/own.sh"), "the project's own hook was not deployed"
-    warnings = [
-        segment
-        for segment in re.split(r"(?=\[[!+ix>*]\] )", output)
-        if segment.startswith("[!]") and "executable approval is not pinned" not in segment
-    ]
-    assert warnings == [], output  # only the unrelated approval-pinning notice may warn
+    assert "[!]" not in output, output  # both deploy: nothing to warn about
     assert _missing_scripts(world.project, config) == []
     before = (config.read_bytes(), sidecar.read_bytes())
 
