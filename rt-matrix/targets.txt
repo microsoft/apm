@@ -1,3 +1,3 @@
 # label  commit-sha  suites
 k20 62a6c33565d688cd98ee3015c96cfd0e6c8fa108 hk5684
-zl5695 43e2e7c58a28e2713e51bdb5e72394364fead562 hkzl
+zl5695 cca0c0d05c0ddf182ce129a02df9218d927f301e hkzl

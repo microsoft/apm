@@ -249,3 +249,84 @@ def test_HKZL_linked_parent_dir(tmp_path, op, sc, var):
     assert rec["out_same"], "the outside files changed\n" + r.tail()
     assert r.rc == 1 and len(kept) == 1 and rec["moved"] == 0, f"rc {r.rc} kept {len(kept)} moved {rec['moved']}: {x}"
     assert not any(ln.startswith("Error") for ln in x), "bare click Error line"
+
+
+CHMOD_SITE = r'''
+import os
+_real = os.chmod
+def _chmod(path, mode, *a, **k):
+    if "disabled-hooks" in os.fspath(path):
+        raise PermissionError(1, "chmod refused by test", os.fspath(path))
+    return _real(path, mode, *a, **k)
+os.chmod = _chmod
+'''
+
+
+def _lock_path(w):
+    return (Path(w.env.get("APM_HOME") or w.mroot) if w.scope == "user" else w.base) / "apm.lock.yaml"
+
+
+@pytest.mark.parametrize("kind", ["chmodfail", "backslash"])
+@pytest.mark.parametrize("sc", ["project", "user"])
+@pytest.mark.parametrize("op", ["x", "i"])
+def test_HKZR_per_file_config_edge(tmp_path, op, sc, kind):
+    import yaml
+    from test_rt_hkz import _cfgs, _run_all
+    w = World(tmp_path, sc, targets=("copilot",))
+    b, key = _bundle(w)
+    rec = {"zr": kind, "op": op, "sc": sc}
+    if not b:
+        _z(rec)
+        pytest.skip("N/A: no bundle")
+    _manifest(w, {key: {"hooks": True}}, "copilot")
+    r1 = w.install(str(b))
+    cfgs = [p for p in _cfgs(w, "copilot") if "x.sh" in p.read_text()]
+    if r1.rc or not cfgs:
+        _z(dict(rec, rc1=r1.rc))
+        pytest.skip("N/A: not deployed")
+    cfg = cfgs[0]
+    cfg.write_text(cfg.read_text() + "\n ")
+    edited = cfg.read_bytes()
+    lock = _lock_path(w)
+    rel = None
+    if kind == "backslash":
+        doc = yaml.safe_load(lock.read_text())
+        added = []
+
+        def walk(o):
+            if isinstance(o, list):
+                extra = [x.replace("/", "\\") for x in o if isinstance(x, str) and cfg.name in x and "/" in x]
+                o.extend(extra)
+                added.extend(extra)
+                for x in o:
+                    walk(x)
+            elif isinstance(o, dict):
+                for v in o.values():
+                    walk(v)
+        walk(doc)
+        lock.write_text(yaml.safe_dump(doc, sort_keys=False))
+        rec["added"] = added[:3]
+    env = None
+    if kind == "chmodfail":
+        site = tmp_path / "chsite"
+        site.mkdir()
+        (site / "sitecustomize.py").write_text(CHMOD_SITE)
+        env = dict(w.env, PYTHONPATH=os.pathsep.join(x for x in (str(site), w.env.get("PYTHONPATH", "")) if x))
+    _manifest(w, {}, "copilot")
+    r = (w.apm("install", "--no-policy", *w.flag, str(b), env=env) if op == "x" else
+         w.apm("install", "--no-policy", *w.flag, env=env))
+    asides = [p for root in (w.base / ".apm/disabled-hooks", Path(w.env.get("APM_HOME") or w.mroot) / "disabled-hooks")
+              if root.is_dir() for p in root.rglob("*") if p.is_file() and cfg.name in p.name]
+    lock_txt = (read_bytes(lock) or b"").decode("utf-8", "replace")
+    named_aside = [ln.strip()[:220] for ln in r.text.splitlines() if asides and asides[0].name in ln]
+    rec.update(rc=r.rc, n_aside=len(asides), aside_same=[read_bytes(p) == edited for p in asides][:2],
+               cfg_exists=cfg.exists(), claim_left=cfg.name in lock_txt, named=len(named_aside),
+               incomplete=[ln.strip()[:200] for ln in r.text.splitlines() if "incomplete" in ln.lower()][:2],
+               ran="ZMARK" in _run_all(w, "copilot"), warns=r.warns()[:4], o=r.text[-2000:])
+    _z(rec)
+    assert not r.hang and "Traceback" not in r.text, r.tail()
+    assert len(asides) == 1 and rec["aside_same"] == [True] and not rec["cfg_exists"], f"not moved once: {rec}"
+    assert not rec["ran"], "the withdrawn config still runs"
+    assert not rec["claim_left"], "the moved config is still claimed in the lock"
+    assert rec["named"] == 1, f"the aside path must be named once, got {rec['named']}\n" + r.tail()
+    assert not rec["incomplete"], f"spurious incomplete-retirement line: {rec['incomplete']}"
