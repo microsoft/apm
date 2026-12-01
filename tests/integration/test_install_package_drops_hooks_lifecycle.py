@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.integration.cleanup_verdict import KEPT_FILE_NEXT_STEP
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
@@ -946,6 +947,6 @@ def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
         # logger's second line into this one and rebinds the text pin.
         owner_line = r"\[!\] (?:\[[^\]]+\] )?(?:Skipped removing|Kept) " + re.escape(rel) + ":"
         assert len(re.findall(owner_line, text)) == 1, text  # R132r: one [!] line
-        assert "Delete it manually" in text, text  # the line carries a remedy
+        assert KEPT_FILE_NEXT_STEP in text, text  # the line carries the cleanup owner's remedy
     # The kept script's claim is unchanged, for retry or review (I1).
     assert _lock_paths(world).get(rel) == "antigravity"
