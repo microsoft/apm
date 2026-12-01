@@ -44,7 +44,11 @@ from .helpers.reconciliation_scope import (
 )
 from .presentation import surface_target_cleanup
 from .selected_cleanup import SelectedCleanupOutcome
-from .target_governance import install_governance, is_governed_by_install
+from .target_governance import (
+    install_governance,
+    is_governed_by_install,
+    shared_hook_script_target,
+)
 
 if TYPE_CHECKING:
     from apm_cli.core.command_logger import InstallLogger
@@ -223,6 +227,14 @@ def union_preserving(
     for key, record in prior_ledger.records.items() if prior_ledger is not None else ():
         if record.locator.value not in prior_values:
             continue
+        hook_target = (
+            shared_hook_script_target(record.locator.value, attribution_profiles.values())
+            if record.locator.target == UNATTRIBUTED_TARGET and record.owners == (owner,)
+            else None
+        )
+        if hook_target:  # a v0.39.2 "legacy" row of this owner's own hook script (R187)
+            record = replace(record, locator=replace(record.locator, target=hook_target))
+            key = record.locator.key
         prior_records[key] = record
     prior_record_values = {record.locator.value for record in prior_records.values()}
     for path in prior_files or ():
