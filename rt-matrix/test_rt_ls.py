@@ -309,10 +309,12 @@ def test_ls(tmp_path, case):
             contradict = [ln for ln in text.splitlines() if "Skipped removing" in ln or "Kept skill directory" in ln
                           or "Could not remove" in ln]
             assert not contradict, _m(f"{key}: message contradicts the removal: {contradict[:2]}")
-        if when == "static" and g and kind == "edited":
-            assert edited_rel not in deleted and (w.outside / edited_rel).exists(), _m(f"{key}: edited copy removed")
-            assert deleted == apm_files, _m(f"{key}: unedited APM files not removed (deleted {deleted}, apm {apm_files})")
-            assert named == 1, _m(f"{key}: edited copy named {named} times (bar once)")
+        if kind == "edited":  # QL ruling: refuse before any change (#5569/#5602 contract), both scopes
+            assert not deleted and (w.outside / edited_rel).exists(), _m(f"{key}: edited refusal removed files {deleted}")
+            assert cp.returncode == 1 and named <= 1, _m(f"{key}: edited rc {cp.returncode}, named {named}")
+            assert state_after == state_before, _m(f"{key}: apm.yml/lock changed on an edited refusal")
+            assert any("edited" in ln.lower() or "changed since" in ln.lower() for ln in text.splitlines()
+                       if ln.lstrip().startswith(("[!]", "[x]"))), _m(f"{key}: the edited file is not named")
         if kind == "foreign":
             assert cp.returncode == 1 and named == 1, _m(f"{key}: foreign link rc {cp.returncode}, named {named} (bar rc 1, once)")
             assert state_after == state_before, _m(f"{key}: apm.yml/lock changed on a foreign-link refusal")
