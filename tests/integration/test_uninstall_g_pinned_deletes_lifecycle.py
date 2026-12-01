@@ -82,3 +82,63 @@ def test_g_uninstall_removes_skill_files_relative_to_a_pinned_directory(
     walked = [call for call in under if not call["dir_fd"]]
     assert walked == [], walked  # every skill delete ran relative to a pinned fd
     assert sum(call["dir_fd"] for call in under) >= 2 * len(_SKILLS), under
+
+
+_LINK_CHANGE = Path(__file__).resolve().parents[1] / "fixtures" / "link_change"
+
+
+def test_g_uninstall_never_follows_a_link_that_appears_mid_command(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R-5720: a deployed skill directory that becomes a link (to a directory outside the
+    harness root) while uninstall -g runs is never followed: nothing at the link's target
+    is removed, the command exits 1, names the link once and reports the cleanup as
+    incomplete."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    package = world.isolated.package_root / "s"
+    write(package / "apm.yml", "name: s\nversion: 1.0.0\n")
+    write(
+        package / ".apm" / "skills" / "one" / "SKILL.md", "---\nname: one\ndescription: one\n---\n"
+    )
+    write(package / ".apm" / "skills" / "one" / "sub" / "ref.md", "ref\n")
+    dump_yaml(
+        {
+            "name": "user",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [str(package)]},
+        },
+        world.isolated.config_root / "apm.yml",
+    )
+    (home / ".claude").mkdir()
+    world.apm("install", "-g", cwd=home)
+    skill = home / ".claude" / "skills" / "one"
+    elsewhere = tmp_path / "elsewhere" / "one"
+    (elsewhere / "sub").mkdir(parents=True)
+    (elsewhere / "SKILL.md").write_bytes((skill / "SKILL.md").read_bytes())
+    (elsewhere / "sub" / "ref.md").write_text("ref\n", encoding="utf-8")
+    (elsewhere / "notes.md").write_text("notes\n", encoding="utf-8")
+    before = {
+        path.relative_to(elsewhere).as_posix(): path.read_bytes()
+        for path in sorted(elsewhere.rglob("*"))
+        if path.is_file()
+    }
+    world.env["APM_LINK_CHANGE_SPEC"] = json.dumps({"dir": str(skill), "target": str(elsewhere)})
+    world.env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, (str(_LINK_CHANGE), world.env.get("PYTHONPATH", "")))
+    )
+
+    result = world.apm("uninstall", "-g", str(package), cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert skill.is_symlink(), "the fixture changed the directory into a link"
+    after = {
+        path.relative_to(elsewhere).as_posix(): path.read_bytes()
+        for path in sorted(elsewhere.rglob("*"))
+        if path.is_file()
+    }
+    assert after == before, text
+    assert result.returncode == 1, text
+    assert text.count(".claude/skills/one ->") + text.count(".claude/skills/one:") == 1, text
+    assert "cleanup is incomplete" in text, text

@@ -19,8 +19,8 @@ jobs:
             sha: 7c7f799310c4333c4584c18a09e2c974c465d9a4
           - side: main-100d05d0
             sha: 100d05d07e02338d1e35c4e771bc1ba282c40d98
-          - side: pr5720-a3e6710b
-            sha: a3e6710b872cf3acb20fe48680e4cfb97ab6cfa5
+          - side: pr5720-0b127d41
+            sha: 0b127d41f609e32fc18ce55332b548afa53ab5f1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

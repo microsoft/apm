@@ -3,7 +3,7 @@
 PROMISE: P-LAW-links.scope_policy -- at user scope (``apm uninstall -g``) a
 dotfiles ``~/.claude`` the user owns is followed: only files APM can prove it
 deployed unedited are removed through it, an edited one is kept and named once,
-and the link stays. A link another user owns, or a directory swapped into one
+and the link stays. A link another user owns, or a directory replaced by one
 after install, refuses with exit 1, named once, and nothing is deleted. At
 project scope every link stays refused (#5578, #5598, R168).
 CELL: OP=uninstall SRC=local PRIM={skill, hook(merged)} SCOPE={user, project}
@@ -201,10 +201,10 @@ def test_project_uninstall_refuses_any_linked_harness_root(
     assert _files(project) == before, text
 
 
-def test_g_uninstall_refuses_a_skills_dir_swapped_to_a_foreign_link(
+def test_g_uninstall_refuses_a_skills_dir_replaced_by_a_foreign_link(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """(d) After install -g, ~/.claude/skills is swapped for a link to another user's
+    """(d) After install -g, ~/.claude/skills is replaced by a link to another user's
     directory holding the same names. Uninstall exits 1, names the path once, and
     deletes nothing there or anywhere else."""
     world, package = _world(tmp_path, apm_binary_path)
@@ -233,7 +233,7 @@ def test_g_uninstall_refuses_a_skills_dir_swapped_to_a_foreign_link(
 def test_g_uninstall_through_a_deployed_directory_the_user_linked_out(
     tmp_path: Path, apm_binary_path: Path, where: str
 ) -> None:
-    """B-LS2 (RT): after install -g, a deployed directory (a skill, or the hook script
+    """B-LS2: after install -g, a deployed directory (a skill, or the hook script
     directory) is replaced by a link the user owns to a directory outside HOME holding
     APM-named copies and a user file. -g follows a link the user owns (#5578), so the
     message must match that action: exit 0, the APM files are removed through the link
@@ -266,7 +266,7 @@ def test_g_uninstall_through_a_deployed_directory_the_user_linked_out(
     if result.returncode == 0:  # followed: removed through the link, the link kept, named once
         for name in apm_files:
             assert not (outside / name).exists(), (name, text)
-        assert text.count(f"Kept {rel}") == (1 if where == "skill" else 0), text
+        assert text.count(f"Kept {rel}") == 1, text  # named once, hooks too
         return
     # Refused: nothing deleted at the target, the link named once, no "Kept" line.
     assert result.returncode == 1, text
