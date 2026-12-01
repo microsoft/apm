@@ -2327,6 +2327,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Local sources re-decide the user-scope anchor instead of calling the owner.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-lock-commit-backstop",
+        rule_id="contracts-tooling-lock-commit-backstop",
+        path="src/apm_cli/install/phases/lockfile.py",
+        old="            commit_guard.refuse_throttle_unresolved_rows(self.ctx)\n",
+        new="",
+        intent="The lockfile is built without refusing a row a throttle left without its commit.",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-lockfile-generator-gate",
         rule_id="contracts-tooling-lockfile-generator-gate",
         path="src/apm_cli/commands/pack.py",
@@ -2952,8 +2960,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-local-bundle-hook-retirement",
         rule_id="install-deployment-local-bundle-hook-retirement",
         path="src/apm_cli/install/local_bundle_hooks.py",
-        old="        retire_merged_bundle_entries(project_root, targets, slug)\n",
-        new="        HookIntegrator().retire_local_bundle_hooks(slug, project_root, targets)\n",
+        old="        retire_merged_bundle_entries(project_root, targets, slug, current)\n",
+        new="        HookIntegrator().retire_local_bundle_hooks(slug, project_root, targets, current)\n",
         intent="A bundle reinstall retires merged hook entries outside the hook trust owner.",
     ),
     MutationCase(

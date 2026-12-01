@@ -173,6 +173,7 @@ def install_local_bundle(
             # tampered one before the executables gate offers to approve it (RA-035).
             # admit_bundle reuses this verdict.
             integrity_check(False)
+        _refuse_corrupt_bundle_hashes(global_, logger)
 
         from ..bundle.local_bundle import bundle_declares_mcp
 
@@ -516,6 +517,22 @@ def _migrate_legacy_skills(
             return _mig_result.failed
 
     return []
+
+
+def _refuse_corrupt_bundle_hashes(global_: bool, logger) -> None:
+    """A malformed recorded bundle hash refuses first (R140); v0.39.2 failed later."""
+    from ..core.deployment_ledger import DeploymentLedgerCodec
+    from ..core.deployment_state import MalformedBundleHashError
+    from ..deps.lockfile import LockFile, get_lockfile_path
+    from .errors import InstallFailureAlreadyRendered
+
+    try:
+        lockfile = LockFile.read(get_lockfile_path(_bundle_lock_root(global_)))
+        if lockfile is not None:
+            DeploymentLedgerCodec.local_bundle_paths(lockfile)
+    except MalformedBundleHashError as exc:
+        logger.error(str(exc))
+        raise InstallFailureAlreadyRendered("corrupt local bundle hash") from None
 
 
 def _refuse_unproven_legacy(kept: list[str], logger, *, user_scope: bool) -> None:

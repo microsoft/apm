@@ -171,7 +171,7 @@ def test_install_mcp_flag_refuses_a_linked_codex_config(
 def test_uninstall_reports_a_server_behind_a_linked_codex_config_file(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """A server whose config.toml became a link outside is reported; nothing outside changes."""
+    """A config.toml linked outside refuses the uninstall before any change (#5625)."""
     kit = build_containment_kit(tmp_path, apm_binary_path)
     (kit.package / "apm.yml").write_text(
         "name: pkg\nversion: 1.0.0\ndependencies:\n  mcp:\n    - name: pkgsrv\n"
@@ -190,8 +190,12 @@ def test_uninstall_reports_a_server_behind_a_linked_codex_config_file(
     os.symlink(copy, config)
     before = snapshot(kit.outside)
 
+    manifest = (kit.project / "apm.yml").read_bytes()
+
     result = kit.run("uninstall", kit.package.as_posix())
 
+    assert result.returncode == 1, output(result)
+    assert (kit.project / "apm.yml").read_bytes() == manifest
     assert snapshot(kit.outside) == before, output(result)
     assert config.is_symlink()
     assert "symlink" in output(result), output(result)

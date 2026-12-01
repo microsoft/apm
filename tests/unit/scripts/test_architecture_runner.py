@@ -619,6 +619,7 @@ contracts-tooling-linter-cache-content-key
 contracts-tooling-linter-cache-parse-once
 contracts-tooling-local-identity
 contracts-tooling-local-path-anchor
+contracts-tooling-lock-commit-backstop
 contracts-tooling-lockfile-generator-gate
 contracts-tooling-lockfile-generator-stamp
 contracts-tooling-lockfile-read

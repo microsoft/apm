@@ -8,10 +8,9 @@ PROMISE: P-LAW-outcome.status_matches_state -- uninstall refuses the table by
 name once with its remedy and exits 1, the shipped class-1 contract for an MCP
 config APM cannot read (v0.39.2 7c7f7993 adapters/client/base.py:644-654;
 the MCP cleanup refusal at integration/mcp_integrator.py:436).
-PROMISE: P-LAW-transaction.failed_command_preserves_state -- the config bytes
-and the MCP write evidence are unchanged; apm.yml and the lockfile are
-unchanged too once #5593 (a refused uninstall still drops the declaration)
-is fixed.
+PROMISE: P-LAW-transaction.failed_command_preserves_state -- the refusal comes
+from the uninstall preflight (#5593, R94b): the config bytes, the MCP write
+evidence, apm.yml and the lockfile are all unchanged.
 
 Observed at a55a638d and at this head (fail-before run 46561285877): the
 cleanup refuses the list, so no coerced entry is removed through it; the
@@ -30,7 +29,6 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle import driver
-from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.world import use_policy
 from tests.utils.local_package import LocalPackageFactory
 
@@ -45,11 +43,6 @@ pytestmark = [
     ),
 ]
 
-_DECLARATION_DROPPED = KnownFailure(
-    "#5593",
-    "a refused uninstall still drops the package's declaration and lock row",
-    r"state changed after a refused uninstall",
-)
 _REFUSAL = "Copilot CLI config mcpServers must be a mapping"
 _REMEDY = "Fix the reported target configs, then run 'apm install'"
 
@@ -67,7 +60,6 @@ def _out(result) -> str:
     return f"{result.stdout}\n{result.stderr}"
 
 
-@_DECLARATION_DROPPED.mark()
 def test_uninstall_refuses_a_list_server_table_by_name(lifecycle_world) -> None:
     world = lifecycle_world
     use_policy(world, "allow")

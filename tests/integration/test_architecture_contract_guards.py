@@ -294,26 +294,35 @@ def test_gemini_compatibility_conversion_preserves_nested_env() -> None:
     assert json.loads(json.dumps(hook)) == hook
 
 
+_PORTABLE_MATCHER = ("fs_write|str_replace", "fs_write|str_replace")
+
+
 @pytest.mark.parametrize(
-    ("target", "namespace", "event", "timeout"),
+    ("target", "namespace", "event", "timeout", "matchers"),
     [
-        ("claude", "hooks", "PreToolUse", 10),
-        ("codex", "hooks", "PreToolUse", 10),
-        ("gemini", "hooks", "BeforeTool", 10000),
-        ("antigravity", "apm", "PreToolUse", 10),
+        ("claude", "hooks", "PreToolUse", 10, _PORTABLE_MATCHER),
+        ("codex", "hooks", "PreToolUse", 10, _PORTABLE_MATCHER),
+        ("gemini", "hooks", "BeforeTool", 10000, _PORTABLE_MATCHER),
+        # Antigravity translates only documented tool names and rejects the rest (#5551).
+        ("antigravity", "apm", "PreToolUse", 10, ("Write", "write_to_file")),
     ],
 )
 def test_integrator_writes_nested_hook_metadata_to_native_json(
-    tmp_path: Path, target: str, namespace: str, event: str, timeout: int
+    tmp_path: Path, target: str, namespace: str, event: str, timeout: int, matchers
 ) -> None:
     """Real native file writes must preserve nested metadata without executing hooks."""
     from apm_cli.integration.hook_integrator import HookIntegrator
     from apm_cli.integration.targets import KNOWN_TARGETS
 
+    source_matcher, native_matcher = matchers
     profile = KNOWN_TARGETS[target]
     (tmp_path / profile.root_dir).mkdir()
     package_info = _write_portable_hook_package(tmp_path, nested_metadata=True)
     source = package_info.install_path / ".apm" / "hooks" / "check.json"
+    source.write_text(
+        source.read_text(encoding="utf-8").replace(_PORTABLE_MATCHER[0], source_matcher),
+        encoding="utf-8",
+    )
     original = source.read_bytes()
 
     result = HookIntegrator().integrate_hooks_for_target(profile, package_info, tmp_path)
@@ -322,7 +331,7 @@ def test_integrator_writes_nested_hook_metadata_to_native_json(
     payload = json.loads((tmp_path / profile.hooks_config_display).read_text(encoding="utf-8"))
     binding = payload[namespace][event][0]
     handler = binding["hooks"][0]
-    assert binding["matcher"] == "fs_write|str_replace"
+    assert binding["matcher"] == native_matcher
     assert handler["command"] == "echo check"
     assert handler["timeout"] == timeout
     assert handler["env"] == _NESTED_HOOK_METADATA["env"]
