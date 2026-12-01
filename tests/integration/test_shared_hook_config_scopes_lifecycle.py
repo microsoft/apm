@@ -473,9 +473,12 @@ def test_an_inline_copy_whose_other_source_is_unreadable_is_kept_and_named(
 
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
-    named = [line for line in output.splitlines() if "echo pkgc-x" in line]
+    named = [
+        line
+        for line in output.splitlines()
+        if line.lstrip().startswith("[!]") and "echo pkgc-x" in line
+    ]
     assert len(named) == 1, output
-    assert named[0].lstrip().startswith(("[!]", "[x]")), named
     assert "cannot be read" in named[0] and "Reinstall the package" in output, output
     assert shared.config.read_bytes() == config_before, "the kept entry or the config changed"
     assert shared.owned("pkgc") == owned_before, "the kept entry's ownership row changed"
@@ -540,15 +543,24 @@ def test_a_corrupt_hook_file_in_the_other_scopes_copy_keeps_and_names_the_entry(
     assert installed, "the other scope's installed copy was not found"
     write(installed[0].parent / "broken.json", "{not json")
     config_before = shared.config.read_bytes()
+    owned_before = shared.owned("pkgc")
+    other_before = shared.scope_state(user=not retiring_user)
 
     args = ("uninstall", "-g") if retiring_user else ("uninstall",)
     result = shared.world.apm(*args, str(pkgc), cwd=shared.home, expect=None)
 
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
-    named = [line for line in output.splitlines() if "echo pkgc-x" in line]
-    assert len(named) == 1 and named[0].lstrip().startswith("[!]"), output
+    named = [
+        line
+        for line in output.splitlines()
+        if line.lstrip().startswith("[!]") and "echo pkgc-x" in line
+    ]
+    assert len(named) == 1 and "cannot be read" in named[0], output
+    assert "Reinstall the package" in output, output  # the remedy
     assert shared.config.read_bytes() == config_before
+    assert shared.owned("pkgc") == owned_before, "the kept entry's ownership row changed"
+    assert shared.scope_state(user=not retiring_user) == other_before
 
 
 def test_a_dropped_target_keep_is_named_as_kept_not_as_an_unreadable_config(
@@ -567,9 +579,13 @@ def test_a_dropped_target_keep_is_named_as_kept_not_as_an_unreadable_config(
 
     output = result.stdout + result.stderr
     assert result.returncode == 0, output  # R132r class 3: housekeeping keep, exit 0
-    named = [line for line in output.splitlines() if "echo pkgc-x" in line]
-    assert len(named) == 1, output
-    assert named[0].lstrip().startswith("[!]") and "Kept" in named[0], named
+    # The install tree may also list the entry; the kept notice is the one [!] line.
+    named = [
+        line
+        for line in output.splitlines()
+        if line.lstrip().startswith("[!]") and "echo pkgc-x" in line
+    ]
+    assert len(named) == 1 and "Kept" in named[0], output
     assert "Reinstall the package" in output, output  # the remedy
-    assert "unreadable or malformed" not in output, output
+    assert "unreadable or malformed" not in output and "unreadable config" not in output, output
     assert shared.config.read_bytes() == config_before
