@@ -471,7 +471,10 @@ def _edited_entry(cell: _Scoped) -> str:
 
 
 def _assert_merge_keep(cell: _Scoped, result, edited: str, fresh: str = "") -> None:
-    """Exit 0; edited kept as is and the fresh entry once; one [!]; both records held."""
+    """Exit 0; edited kept as is and the fresh entry once; one [!]; both records held.
+
+    A kept record equal to the fresh one is tagged ``_apm_kept``: it names, never proves.
+    """
     subject = f"Kept an edited hook entry in {cell.shown} that matches p's "
     tail = _assert_named_once(result, subject, _MERGE_REMEDY)
     assert "--strict)" in tail.split(": it differs", 1)[0], _text(result)
@@ -482,6 +485,8 @@ def _assert_merge_keep(cell: _Scoped, result, edited: str, fresh: str = "") -> N
     # R134: the edited entry's record stays beside the fresh entry's.
     record = cell.sidecar.read_text(encoding="utf-8")
     assert record.count("p.sh") == 2 and "--strict" not in record, record
+    # Same version: the kept record equals the fresh one, so it only names (#5681).
+    assert record.count('"_apm_kept": true') == (0 if fresh else 1), record
     _assert_no_dangling(cell)
 
 

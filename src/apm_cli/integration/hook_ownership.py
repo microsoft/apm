@@ -329,16 +329,14 @@ def reinject_apm_source_from_sidecar(hooks: dict, sidecar_data: dict) -> None:
         if not isinstance(sidecar_entries, list) or not isinstance(hooks.get(event_name), list):
             # A missing or malformed event on disk holds no entry to mark (#5137).
             continue
-        pool: dict[str, deque[str]] = {}
+        pool: dict[str, deque[str]] = {}  # identical records prove ONE entry, any owner (R163)
         for sidecar_entry in sidecar_entries:
             if isinstance(sidecar_entry, dict) and "_apm_source" in sidecar_entry:
-                comparable = {
-                    key: value
-                    for key, value in sorted(sidecar_entry.items())
-                    if key != "_apm_source"
-                }
+                comparable = {k: v for k, v in sidecar_entry.items() if k != "_apm_source"}
                 content_key = json.dumps(comparable, sort_keys=True)
-                pool.setdefault(content_key, deque()).append(sidecar_entry["_apm_source"])
+                sources = pool.setdefault(content_key, deque())
+                if not sources:  # a second record, even another package's, proves nothing
+                    sources.append(sidecar_entry["_apm_source"])
 
         for disk_entry in hooks[event_name]:
             if not isinstance(disk_entry, dict) or "_apm_source" in disk_entry:
@@ -550,7 +548,9 @@ def canonicalize_hook_sidecar(sidecar_bytes: bytes) -> bytes:
     )
     if not isinstance(sidecar, dict):
         raise ValueError("ownership sidecar must be a JSON object")
-    sidecar = _without_local_bundle_entries(sidecar)
+    from apm_cli.integration.hook_merge_keeps import unique_records  # one proof (R163)
+
+    sidecar = {e: unique_records(v) for e, v in _without_local_bundle_entries(sidecar).items()}
     return json.dumps(sidecar, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 

@@ -24,6 +24,9 @@ from pathlib import Path
 from apm_cli.integration import hook_ownership as _ho
 from apm_cli.utils.paths import portable_relpaths
 
+# Tags a kept edited entry's record: it names the entry, never proves one (R163, #5681).
+_KEPT = "_apm_kept"
+
 
 @dataclass(frozen=True)
 class MergeKeeps:
@@ -42,8 +45,11 @@ class MergeKeeps:
         """Write the merged sidecar, then put the kept entries' records back (R134).
 
         The merge rebuilt the sidecar from marked entries alone, so each kept
-        entry holds exactly one extra record, the same on every run (appended
-        even when the fresh entry's record is identical).
+        entry holds exactly one extra record, the same on every run. One equal
+        to a fresh entry's record is tagged ``_apm_kept``: it names the edited
+        entry but never proves one (R163); untagged, it would prove a user's
+        byte-identical twin too. A lone record stays untagged, so a restored
+        deployed entry is still proven and retires (I1). No record repeats.
         """
         from apm_cli.integration.hook_ownership import (
             extract_apm_source_sidecar,
@@ -56,7 +62,11 @@ class MergeKeeps:
         for event, records in self.retained.items():
             entries = data.setdefault(event, [])
             if isinstance(entries, list):
-                entries.extend(records)
+                for record in records:
+                    if record in entries:  # it equals a fresh record: name, never prove
+                        record = {**record, _KEPT: True}
+                    if record not in entries:
+                        entries.append(record)
         if data:  # kept records alone still keep the file (an emptied descriptor)
             write_hook_sidecar(sidecar_path, data, project_root, user_scope)
         elif sidecar_path.exists():
@@ -97,6 +107,7 @@ def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:
     restored from *sidecar*; call before the merge rewrites any event.
     """
     from apm_cli.integration.hook_ownership import (
+        _content_key,
         _same_slot,
         edited_records,
         kept_unproven_entries,
@@ -114,12 +125,35 @@ def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:
         for record in records
         if isinstance(record, dict) and isinstance(record.get("_apm_source"), str)
     }
-    retained = edited_records(hooks, sidecar, owners, kept_unproven_entries(hooks, sidecar, owners))
+    # A twin byte-identical to a proving record is a user's copy, not an edit (R163): it
+    # keeps no record, so a repeated record collapses instead of being retained.
+    proving_any = {
+        _content_key(r)
+        for rs in sidecar.values()
+        if isinstance(rs, list)
+        for r in rs
+        if isinstance(r, dict) and isinstance(r.get("_apm_source"), str) and _KEPT not in r
+    }
+    edits = [
+        (event, entry)
+        for event, entry in kept_unproven_entries(hooks, sidecar, owners)
+        if _content_key(entry) not in proving_any
+    ]
+    retained = edited_records(hooks, sidecar, owners, edits)
     candidates = kept_unproven_entries(hooks, sidecar, markers)
+    # A candidate byte-identical to a proving record is a user's twin, not an edit (R163).
+    proving = {
+        _content_key(record)
+        for records in sidecar.values()
+        if isinstance(records, list)
+        for record in records
+        if isinstance(record, dict) and record.get("_apm_source") in markers and _KEPT not in record
+    }
     kept = [
         (event, entry)
         for event, entry in candidates
-        if any(
+        if _content_key(entry) not in proving
+        and any(
             record["_apm_source"] in markers and _same_slot(record, entry, event)
             for record in retained.get(event, ())
         )
@@ -300,13 +334,20 @@ def name_merge_kept_entries(
     if target is None or not isinstance(hooks, dict):
         return
     scripts = f"{hook_scripts_parent(config.target_key, target.root_dir)}{name}/"
+    json_path = project_root / target.root_dir / config.config_filename
     # Exact script files this package claims (lock rows, or this run's deployments);
     # scanned only when a twin exists, so a healthy merge never walks managed_files.
-    claimed = _has_twin(hooks, marker) and {
-        path
-        for path in (*map(str, managed_files or ()), *portable_relpaths(deployed, project_root))
-        if path.startswith(scripts)
-    }
+    # A readable record of the package already proved its entry (R163): a twin
+    # beside it is the user's, so only an unrecorded twin is adopted (R135).
+    claimed = (
+        _has_twin(hooks, marker)
+        and not _recorded(json_path, markers)
+        and {
+            path
+            for path in (*map(str, managed_files or ()), *portable_relpaths(deployed, project_root))
+            if path.startswith(scripts)
+        }
+    )
     if claimed:
         pattern = _claimed_script_pattern(
             claimed, _root_forms(target, project_root, user_scope), bare=not user_scope
@@ -314,7 +355,7 @@ def name_merge_kept_entries(
         _adopt_identical_twins(hooks, marker, pattern)
     if diagnostics is None or not _holds_unmarked(hooks):
         return  # a full adoption keeps nothing: silent
-    json_path = project_root / target.root_dir / config.config_filename
+    _name_unrecorded_twins(hooks, marker, markers, json_path, target, config, diagnostics)
     lines = _ho.unrecorded_entry_notices(
         json_path,
         hook_cleanup_root(target, project_root),
@@ -400,6 +441,71 @@ def _body(entry: dict) -> str:
     return json.dumps({k: v for k, v in entry.items() if k != "_apm_source"})
 
 
+def _name_unrecorded_twins(hooks, marker, markers, json_path, target, config, diagnostics):
+    """Name a kept twin of a fresh entry that no record covers, beside recorded ones (R163).
+
+    A readable record of the package blocks adoption, so an unmarked entry
+    byte-identical to one this merge writes is kept. When no record holds its
+    content (a partial record), nothing else names it: one R133 file-level
+    line, once per config per command. A twin of a recorded entry is the
+    user's own copy and stays silent.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    if not _recorded(json_path, markers):
+        return  # no readable record: the R133 owner names the config
+    try:
+        sidecar = _ho._sidecar_owners(json_path.parent / "apm-hooks.json")[0]
+    except (OSError, ValueError, TypeError):
+        return  # unreadable: the R133 owner names it
+    recorded = {
+        _ho._content_key(record)
+        for records in sidecar.values()
+        if isinstance(records, list)
+        for record in records
+        if isinstance(record, dict) and record.get("_apm_source") in markers
+    }
+    twins = []
+    for event, entries in hooks.items():
+        dicts = [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
+        fresh = {_body(e) for e in dicts if e.get("_apm_source") == marker}
+        twins += [
+            (event, e)
+            for e in dicts
+            if "_apm_source" not in e and _body(e) in fresh and _ho._content_key(e) not in recorded
+        ]
+    if not twins:
+        return
+    shown = f"{target.root_dir}/{config.config_filename}"
+    named = invocation_memo("hook-unrecorded-files")
+    if named is not None:
+        if shown in named:
+            return
+        named[shown] = True
+    for line in _ho._unrecorded_notice(twins, shown, target.root_dir, "has no record of it"):
+        diagnostics.warn(line)
+
+
+def unique_records(records):
+    """*records* with each identical record once, first-seen order kept (R163, #5681).
+
+    A repeated identical ownership record proves one entry, so audit compares a
+    legacy sidecar that repeats one as the merge now writes it.
+    """
+    if not isinstance(records, list):
+        return records
+    return list({json.dumps(r, sort_keys=True): r for r in records}.values())
+
+
+def _recorded(json_path: Path, markers) -> bool:
+    """Whether the config's readable apm-hooks.json holds a record of *markers* (R163)."""
+    try:
+        owners = _ho._sidecar_owners(json_path.parent / "apm-hooks.json")[1]
+    except (OSError, ValueError, TypeError):
+        return False  # unreadable: nothing is proven (R135)
+    return any(owners[marker] for marker in markers)
+
+
 def _has_twin(hooks: dict, marker: str) -> bool:
     """Whether an unmarked entry is byte-identical to one this merge renders (O(entries))."""
     for entries in hooks.values():
@@ -457,4 +563,83 @@ def _holds_unmarked(hooks: dict) -> bool:
         for entries in hooks.values()
         if isinstance(entries, list)
         for entry in entries
+    )
+
+
+def name_former_twins(project_root: Path, targets, removed_scripts, warn) -> set:
+    """Name each unclaimed entry running a removed package's script once; return what it holds (R189c).
+
+    Read before uninstall removes anything: an unmarked merged entry (no live
+    ownership record claims it) whose command runs one of *removed_scripts* is
+    the user's, whatever the package's current entry looks like (a twin of a
+    former version included). It stays, is named once per command with *warn*,
+    and the scripts it runs are returned so they stay deployed: no entry is left
+    running a missing file.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.integration.hook_bundle import hook_cleanup_root
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.utils.path_security import has_symlink_component
+
+    scripts = {str(s).replace("\\", "/") for s in removed_scripts if "/hooks/" in str(s)}
+    held: set = set()
+    if not scripts:
+        return held
+    named = invocation_memo("hook-former-twins")
+    for target in targets or ():
+        config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+        if config is None:
+            continue
+        json_path = project_root / target.root_dir / config.config_filename
+        root = hook_cleanup_root(target, project_root)
+        user_scope = _ho.target_user_scope(target)
+        if not json_path.is_file() or (
+            _ho.project_hook_config(root, json_path, user_scope=user_scope)
+            and has_symlink_component(root, json_path.parent)
+        ):
+            continue
+        try:
+            sidecar = _ho._sidecar_owners(json_path.parent / "apm-hooks.json")[0]
+        except (OSError, ValueError, TypeError):
+            sidecar = {}  # no readable record: every entry is unclaimed
+        hooks = _ho._owned_view(json_path, root, config, sidecar, user_scope)
+        shown = f"{target.root_dir}/{config.config_filename}"
+        for event, entries in hooks.items():
+            for entry in entries if isinstance(entries, list) else ():
+                if not isinstance(entry, dict) or "_apm_source" in entry:
+                    continue
+                runs = {script for script in scripts if _runs_any(event, entry, {script})}
+                if not runs:
+                    continue
+                held |= runs
+                key = (shown, event, _ho._content_key(entry))
+                if named is not None and key in named:
+                    continue
+                if named is not None:
+                    named[key] = True
+                warn(_former_twin_notice(event, entry, shown))
+    return held
+
+
+def _runs_any(event: str, entry: dict, scripts) -> bool:
+    """Whether a command of *entry* names one of *scripts*, from its root or below it."""
+    commands = _ho._entry_commands(event, entry)
+    spellings = set()
+    for script in scripts:
+        path = str(script).replace("\\", "/")
+        spellings |= {path, path.split("/", 1)[-1]}  # cursor runs hooks/... from .cursor
+    return any(spelling in command for command in commands for spelling in spellings)
+
+
+def _former_twin_notice(event: str, entry: dict, shown: str) -> str:
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    matcher = entry.get("matcher") if isinstance(entry.get("matcher"), str) else "(no matcher)"
+    slot = printable_ascii_text(f"{event}/{matcher}")
+    return kept_note(
+        f"a {slot} hook entry in {shown} that runs a script of the removed package"
+        f"{_ho._commands_suffix([(event, entry)])}",
+        "no ownership record claims it, so APM left it and the script it runs in place",
+        "Remove them yourself if they are no longer wanted.",
     )
