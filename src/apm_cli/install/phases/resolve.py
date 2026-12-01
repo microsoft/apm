@@ -246,7 +246,7 @@ def _note_stale_marketplace_roots(ctx: InstallContext) -> None:
         ctx.diagnostics.warn(
             f"{migration.old_key} is a stale repository root for "
             f"{migration.plugin}@{migration.marketplace}: the catalog now names "
-            f"{migration.new_key}. Run apm update to migrate."
+            f"{migration.new_key}; run apm update to migrate"
         )
 
 

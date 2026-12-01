@@ -61,7 +61,7 @@ pytestmark = [
 
 _ROOT_KEY = f"{HOST}/{_IN_MARKET}"
 _STALE = f"{_ROOT_KEY} is a stale repository root for tool@mk"
-_REMEDY = "Run apm update to migrate."
+_REMEDY = "run apm update to migrate"
 
 
 def _state(project: Path) -> tuple:
@@ -109,7 +109,7 @@ def test_plain_install_names_a_stale_root_once(tmp_path: Path, apm_binary_path: 
     text = output(result)
     assert result.returncode == 0, text
     assert text.count(_STALE) == 1, text
-    assert f"{_ROOT_KEY}/{_SUBDIR}. {_REMEDY}" in text, text
+    assert f"{_ROOT_KEY}/{_SUBDIR}; {_REMEDY}" in text, text
     assert "Migrating" not in text, text
     assert _state(project) == before
 
