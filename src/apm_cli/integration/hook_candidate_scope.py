@@ -23,7 +23,7 @@ def _script_words(commands: list[str]) -> set[str]:
             parts = shlex.split(command.replace("\\", "/"))
         except ValueError:
             parts = command.replace("\\", "/").split()
-        words.update(part for part in parts if "/hooks/" in f"/{part.lstrip('./')}")
+        words.update(part for part in parts if "/hooks/" in f"/{part}")
     return words
 
 
