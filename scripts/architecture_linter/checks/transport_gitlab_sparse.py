@@ -192,6 +192,7 @@ def _escalation_owner(index: TreeIndex) -> bool:
     return (
         _expr(resolve.func) == "self._host.auth_resolver.resolve_for_remote"
         and tuple(map(_expr, resolve.args[:2])) == ("host", "effective_url")
+        and _keywords(classify[0]).get("anonymous_leg") == "True"
         and _keywords(selects[0]).get("has_token") == "True"
         and isinstance(appended, ast.GeneratorExp)
         and any("candidate.use_token" in _expr(test) for test in appended.generators[0].ifs)
