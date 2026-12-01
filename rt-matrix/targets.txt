@@ -1,2 +1,2 @@
 # label  commit-sha  suites
-zm3 552efb0e1a7c3d0ac59a090b2f0d7de8c939fc8a hkzm
+zu4 a8b334502a609857ece6b190688ccf2bc248caf2 hkz
