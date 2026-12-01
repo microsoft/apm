@@ -154,7 +154,7 @@ def link_unit_target(line: Mapping[str, Any], root: Path, inside: Callable[[Any,
         owned_link_target,
     )
 
-    link = inside(line.get("path"), root)
+    link = link_inside(inside)(line.get("path"), root)
     recorded = line.get("link")
     if (
         line.get("ancestors")
@@ -168,6 +168,27 @@ def link_unit_target(line: Mapping[str, Any], root: Path, inside: Callable[[Any,
     if target is None:
         raise PathTraversalError("a journaled link is no longer one -g writes through")
     return target
+
+
+def link_inside(inside: Callable[[Any, Path], Path]) -> Callable[[Any, Path], Path]:
+    """*inside* for a journaled link: its directory is contained, never its target.
+
+    Containment resolves a path, and a link's target may lie outside the root
+    (a dotfiles link): the link itself is the root path its directory names.
+    """
+    from apm_cli.utils.path_security import PathTraversalError
+
+    def contained(rel: Any, root: Path) -> Path:
+        if not isinstance(rel, str) or "/" not in rel:
+            parent, name = root, rel
+        else:
+            head, name = rel.rsplit("/", 1)
+            parent = inside(head, root)
+        if not isinstance(name, str) or name in ("", ".", "..") or "\\" in name:
+            raise PathTraversalError(f"journal path {rel!r} is not a canonical link path")
+        return parent / name
+
+    return contained
 
 
 def link_unchanged(path: Path, line: Mapping[str, Any]) -> bool:
