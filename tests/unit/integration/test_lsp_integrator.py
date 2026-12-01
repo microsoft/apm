@@ -937,6 +937,9 @@ class TestRemoveStale:
         assert "keep" in data["lspServers"]
         assert "stale" not in data["lspServers"]
 
+    @pytest.mark.skipif(
+        os.name == "nt", reason="-g follows no user link on Windows (following_user_links)"
+    )
     @pytest.mark.parametrize(
         ("target", "link_rel", "link_is_dir", "config_rel", "owned"),
         [
