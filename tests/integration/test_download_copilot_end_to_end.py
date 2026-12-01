@@ -1089,14 +1089,16 @@ class TestBuildContentsApiUrls:
         parsed = urlparse(urls[0])
         assert "api.github.com" in parsed.netloc
 
-    def test_ghe_com_uses_v3_api(self) -> None:
-        """*.ghe.com yields /api/v3 endpoint."""
+    def test_ghe_com_uses_the_api_subdomain(self) -> None:
+        """*.ghe.com yields ``https://api.<subdomain>.ghe.com`` (#5575), never /api/v3."""
+        from urllib.parse import urlparse
 
         urls = DownloadDelegate._build_contents_api_urls(
             "myorg.ghe.com", "owner", "repo", "apm.yml", "main"
         )
         assert urls
-        assert any("/api/v3/" in u for u in urls)
+        assert all(urlparse(u).hostname == "api.myorg.ghe.com" for u in urls)
+        assert not any("/api/v3/" in u for u in urls)
 
     def test_generic_host_produces_url(self) -> None:
         """Generic host (non-GitHub) produces a URL."""

@@ -80,7 +80,11 @@ def _merged_hook_states(
     """Read every merged hook target's config and sidecar, each once (#5078)."""
     from apm_cli.integration.hook_bundle import hook_cleanup_root
     from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
-    from apm_cli.integration.hook_ownership import project_hook_config, user_link_target
+    from apm_cli.integration.hook_ownership import (
+        project_hook_config,
+        target_user_scope,
+        user_link_target,
+    )
     from apm_cli.utils.path_security import has_symlink_component
 
     read_hook_object = read_hook_object or ReadOnce()
@@ -94,9 +98,11 @@ def _merged_hook_states(
         # Same link policy as merge: at project scope one directory verdict, then
         # no-follow regular reads; the sidecar is always read as a regular file.
         root = hook_cleanup_root(target, Path(project_root))
-        project = project_hook_config(root, json_path)
+        user_scope = target_user_scope(target)
+        project = project_hook_config(root, json_path, user_scope=user_scope)
         linked = project and has_symlink_component(root, json_path.parent)
-        for path in (user_link_target(json_path, root), json_path.parent / _APM_HOOKS_SIDECAR):
+        config_file = user_link_target(json_path, root, user_scope=user_scope)
+        for path in (config_file, json_path.parent / _APM_HOOKS_SIDECAR):
             try:
                 documents.append(None if linked else read_hook_object(path, regular_only=True))
             except (OSError, ValueError, TypeError):

@@ -599,6 +599,18 @@ def _preflight_uninstall_writes(
     if dry_run:
         return (None, False)
     _refuse_unvalidated_paths(lockfile, removed_keys, deploy_root, scope, logger, kept_paths)
+    from ...integration.hook_shared_scope import (
+        refuse_special_merged_hook_configs,
+        refuse_unreadable_shared_lockfile,
+    )
+    from .recorded_targets import cleanup_target_names
+
+    user_scope = scope is InstallScope.USER
+    names = cleanup_target_names(deploy_root, manifest_path, lockfile, user_scope=user_scope)
+    if refuse_special_merged_hook_configs(
+        deploy_root, logger, user_scope=user_scope, targets=names
+    ) or refuse_unreadable_shared_lockfile(deploy_root, logger, user_scope=user_scope):
+        sys.exit(1)
     if not surviving_deps:
         return (None, False)
     try:
@@ -1337,6 +1349,9 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
     )
 
     scope = InstallScope.USER if global_ else InstallScope.PROJECT
+    from ...integration.targets import user_scope_link_policy
+
+    ctx.with_resource(user_scope_link_policy(global_))
 
     manifest_path = get_manifest_path(scope)
     apm_dir = require_current_cli(get_apm_dir(scope), command="apm uninstall")

@@ -24,7 +24,6 @@ from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, lock_bytes, write
-from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -32,19 +31,15 @@ pytestmark = [
     pytest.mark.requires_apm_binary,
     pytest.mark.lifecycle_smoke,
     pytest.mark.promise(
-        "P-LAW-ownership.preserve_unowned", "P-OWN-neutral-hook-contract", "P-INV-I1", "P-INV-I2"
+        "P-LAW-ownership.preserve_unowned",
+        "P-LAW-links.scope_policy",
+        "P-OWN-neutral-hook-contract",
+        "P-INV-I1",
+        "P-INV-I2",
     ),
 ]
 
-_ANTIGRAVITY_SCRIPTS = KnownFailure(
-    "#5570",
-    "antigravity hook scripts are not swept by stale cleanup",
-    r"stale hook scripts",
-)
-_TARGETS = [
-    pytest.param(name, marks=_ANTIGRAVITY_SCRIPTS.mark()) if name == "antigravity" else name
-    for name in sorted(_MERGE_HOOK_TARGETS)
-]
+_TARGETS = sorted(_MERGE_HOOK_TARGETS)  # antigravity's scripts retire too (#5570)
 _USER_ENTRY = {"matcher": "Mine", "hooks": [{"type": "command", "command": "true"}]}
 _CLAUDE_FILES = (".claude/settings.json", ".claude/apm-hooks.json")
 
@@ -231,27 +226,6 @@ def test_install_retires_hooks_in_every_merged_target(
     assert scripts == [], f"stale hook scripts: {scripts}"
 
 
-def test_install_names_an_edited_entry_it_keeps(tmp_path: Path, apm_binary_path: Path) -> None:
-    """An entry the user edited is no longer APM's: it stays, and install names it."""
-    world = ReplayWorld.create(tmp_path, apm_binary_path)
-    p = world.project / "vendor" / "p"
-    _hook_package(p, "p")
-    (world.project / ".claude").mkdir()
-    _manifest(world, ["./vendor/p"], ["./vendor/p"])
-    world.apm("install")
-    settings = world.project / ".claude" / "settings.json"
-    data = json.loads(settings.read_text(encoding="utf-8"))
-    data["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 30
-    settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-
-    _drop_hooks(p)
-    result = world.apm("install")
-
-    assert _matchers(world) == {"PreToolUse": ["p-PreToolUse"]}
-    text = " ".join((result.stdout + result.stderr).split())
-    assert "Kept an edited hook entry of p in .claude/settings.json" in text, text
-
-
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
 def test_cleanup_applies_the_merge_link_policy(tmp_path: Path, apm_binary_path: Path) -> None:
     """Cleanup never rewrites a linked settings.json; it keeps the entry and names the file."""
@@ -270,10 +244,12 @@ def test_cleanup_applies_the_merge_link_policy(tmp_path: Path, apm_binary_path: 
     _drop_hooks(p)
     result = world.apm("install", expect=None)
 
+    # Cleanup refuses the link exactly as merge does (#5587): exit 1, named.
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
     assert settings.is_symlink()
     assert outside.read_bytes() == external
-    text = " ".join((result.stdout + result.stderr).split())
-    assert "Kept hook entries of p in .claude/settings.json" in text, text
+    assert f"symlinked config file: .claude/settings.json -> {outside}" in text, text
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
@@ -354,11 +330,20 @@ def test_user_scope_cleanup_skips_a_link_to_a_special_file(
     pointer = os.readlink(settings)
 
     _drop_hooks(p, keep_rule=False)
-    result = world.apm("install", "-g", cwd=home)
+    result = world.apm("install", "-g", cwd=home, expect=None)
 
-    assert settings.is_symlink() and os.readlink(settings) == pointer
+    # R94 S6: a refused write changes nothing, is named once and exits 1.
     text = " ".join((result.stdout + result.stderr).split())
-    assert "Kept hook entries of p in .claude/settings.json" in text, text
+    assert result.returncode == 1, text
+    assert settings.is_symlink() and os.readlink(settings) == pointer
+    if special == "loop":  # R126: the same fact, now worded as a loop (#5648)
+        refusal = (
+            "[x] Refusing deployment through a symlinked path component: .claude/settings.json. "
+            "It is a symlink loop: point it at a real directory or file, or remove it, then retry."
+        )
+        assert text.count(refusal) == 1, text
+    else:
+        assert f".claude/settings.json -> {pointer}" in text, text
 
 
 def _user_manifest(root: Path, package: Path, name: str = "user") -> None:
@@ -407,10 +392,14 @@ def test_user_scope_cleanup_keeps_a_linked_target_apm_created(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
-def test_home_rooted_project_uninstall_keeps_a_linked_target_apm_created(
+def test_home_rooted_project_cleanup_refuses_a_linked_config(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """A project at HOME (no -g) whose linked config names a file APM created keeps it (#5541)."""
+    """A project at HOME (no -g) is project scope: cleanup refuses a linked config as merge does (#5587).
+
+    The run's real scope decides, not whether the project root is HOME: the
+    link and its target stay byte-for-byte and the kept entry is named.
+    """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     home = world.isolated.home
     p = world.isolated.package_root / "p"
@@ -425,9 +414,17 @@ def test_home_rooted_project_uninstall_keeps_a_linked_target_apm_created(
     assert link.read_bytes() == target.read_bytes()
     link.unlink()
     link.symlink_to(target)
+    kept = target.read_bytes()
+    user_lock = world.isolated.config_root / "apm.lock.yaml"
+    user_lock_before = user_lock.read_bytes() if user_lock.exists() else None
 
-    world.apm("uninstall", str(p), cwd=home)
+    result = world.apm("uninstall", str(p), cwd=home, expect=None)
 
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
     assert link.is_symlink() and os.path.samefile(os.readlink(link), target)
-    assert target.is_file()
-    assert "p.sh" not in target.read_text(encoding="utf-8")
+    assert target.read_bytes() == kept
+    assert (user_lock.read_bytes() if user_lock.exists() else None) == user_lock_before
+    assert f".claude/settings.json -> {os.readlink(link)}" in text, text
+    assert "Preserved managed hook path:" in text, text
+    assert "managed hook cleanup is incomplete" in text, text

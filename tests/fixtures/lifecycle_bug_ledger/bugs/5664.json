@@ -1,0 +1,14 @@
+{
+  "issue": 5664,
+  "fixed_in": "Unreleased",
+  "summary": "The JetBrains (IntelliJ) Copilot MCP adapter refused a BOM-prefixed mcp.json as malformed JSON; it now parses through the BOM-aware user-config owner, keeps the BOM and the user's servers on write, and still refuses a malformed config by name.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/integration/test_user_config_parse_refusal_lifecycle.py::test_intellij_bom_config_merges_and_keeps_bom_and_user_server"
+  ]
+}

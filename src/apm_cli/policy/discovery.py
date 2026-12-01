@@ -18,6 +18,7 @@ import yaml
 
 from ..cache.paths import cache_writes_allowed, get_cache_root
 from ..core.auth_chain import AdoAuthChainExhaustedError
+from ..core.host_providers import github_api_base
 from ..core.invocation_memo import memoized_per_invocation
 from ..utils.file_ops import robust_replace
 from ..utils.github_host import (
@@ -1324,11 +1325,10 @@ def _fetch_github_contents(
     else:
         return None, f"Invalid repo reference: {repo_ref}"
 
-    # Build API URL
-    if host == "github.com":
-        api_url = f"https://api.github.com/repos/{owner}/{repo}/contents/{file_path}"
-    else:
-        api_url = f"https://{host}/api/v3/repos/{owner}/{repo}/contents/{file_path}"
+    try:  # the host-provider owner builds the API base (#5575)
+        api_url = f"{github_api_base(host)}/repos/{owner}/{repo}/contents/{file_path}"
+    except ValueError as exc:
+        return None, str(exc)
 
     from ..core.auth_outcome import AuthAttemptFailed
 

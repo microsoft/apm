@@ -54,6 +54,8 @@ def reconcile_dropped_targets(
     user_scope: bool = False,
 ) -> dict[str, int]:
     """Clean merge-hook JSON entries/sidecars for targets no longer declared."""
+    from .hook_ownership import target_user_scope
+    from .hook_shared_scope import other_scope_owner
     from .targets import KNOWN_TARGETS, scoped_profile_or_none
 
     stats: dict[str, int] = {"files_removed": 0, "errors": 0}
@@ -76,7 +78,7 @@ def reconcile_dropped_targets(
                 _reconcile_sidecar_only_orphan(sidecar_path, stats)
             continue
 
-        errors_before = stats["errors"]
+        errors_before, refused_before = stats["errors"], len(stats.get("refusals", []))
         _hi.HookIntegrator._clean_apm_entries_from_json(
             json_path,
             stats,
@@ -84,12 +86,17 @@ def reconcile_dropped_targets(
             sidecar_path=sidecar_path,
             defaults=config.top_level_defaults,
             root=project_root,
+            user_scope=target_user_scope(scoped),
+            shared=other_scope_owner(scoped, json_path, user_scope=target_user_scope(scoped)),
         )
+        # A parse refusal is reported once, as an install error (#5596).
+        refused = len(stats.get("refusals", [])) > refused_before
         if stats["errors"] > errors_before:
-            _rich_warning(
-                f"Hook config {json_path} is unreadable or malformed; left "
-                f"unmodified. {HOOK_CONFIG_UNREADABLE.sentence()}"
-            )
+            if not refused:
+                _rich_warning(
+                    f"Hook config {json_path} is unreadable or malformed; left "
+                    f"unmodified. {HOOK_CONFIG_UNREADABLE.sentence()}"
+                )
             _hi._log.warning(
                 "Dropped-target hook config %s is unreadable/malformed; "
                 "left unmodified for manual review.",
@@ -129,3 +136,203 @@ def _reconcile_sidecar_only_orphan(sidecar_path: Path, stats: dict[str, int]) ->
     except OSError as exc:
         stats["errors"] += 1
         _hi._log.warning("Failed to remove orphaned hook sidecar %s: %s", sidecar_path, exc)
+
+
+def retire_removed_on_dropped_targets(
+    result: dict,
+    project_root: Path,
+    survivors,
+    resolved_targets,
+    *,
+    user_scope: bool,
+    markers: frozenset[str] | None = None,
+    logger=None,
+) -> dict:
+    """Retire removed dependencies' proven entries on merged targets outside *resolved_targets*.
+
+    Uninstall and prune scope their wipe to the manifest's current targets
+    (#2250), so a target dropped from ``targets:`` without a reinstall kept the
+    removed package's entries (R149). Only entries APM can prove it wrote for
+    the removed markers go (R161a): an edited one, or a legacy inline marker
+    with no ownership record, is kept, keeps its claim (R134) and is named once.
+    Survivors' and the other scope's entries stay. Counts, kept paths and the
+    kept lines (``kept_notices``) fold into *result*.
+    """
+    from apm_cli.core.scope import get_apm_home
+
+    from .hook_shared_scope import removed_markers
+    from .targets import KNOWN_TARGETS, scoped_profile_or_none
+
+    if markers is None:
+        markers = removed_markers(get_apm_home() if user_scope else project_root, survivors)
+    resolved = {getattr(target, "name", "") for target in resolved_targets or ()}
+    dropped = [
+        target
+        for name in _hi._MERGE_HOOK_TARGETS
+        if name not in resolved and name in KNOWN_TARGETS
+        if (target := scoped_profile_or_none(KNOWN_TARGETS[name], user_scope=user_scope))
+    ]
+    for target in dropped if markers else ():
+        _retire_proven(result, project_root, target, frozenset(markers))
+    for line in result.get("kept_notices", []) if logger is not None else ():
+        logger.warning(line)  # each unproven entry named once (R161a)
+    return result
+
+
+def _retire_proven(result: dict, project_root: Path, target, markers: frozenset[str]) -> None:
+    from apm_cli.integration.cleanup_verdict import kept_file_line
+
+    from .hook_bundle import hook_cleanup_root
+    from .hook_ownership import (
+        clean_source_entries,
+        edited_entry_notice,
+        kept_entry_claims,
+        restore_records,
+        target_user_scope,
+    )
+    from .hook_shared_scope import retirement_keep
+
+    config = _hi._MERGE_HOOK_TARGETS[target.name]
+    json_path = project_root / target.root_dir / config.config_filename
+    # Only a config the removed package wrote into: never a FIFO, a link or another
+    # target's file the cleanup does not touch (R139).
+    if not _holds_markers(json_path, config, markers):
+        return
+    shared_keep = retirement_keep(target, json_path, markers)
+    stats: dict = {"errors": 0, "files_removed": 0}
+    if shared_keep is None:  # the other scope's lockfile is unreadable: refuse (#5595)
+        stats["errors"], stats["failed_paths"] = 1, [json_path.as_posix()]
+    else:
+        notices = result.setdefault("kept_notices", [])
+        notices += edited_entry_notice(project_root, target, set(markers), "the removed package")
+        claims = kept_entry_claims(project_root, target, set(markers))
+        unproven = _unrecorded_inline(json_path, config, markers)
+
+        def keep(entry, event=None) -> bool:
+            return shared_keep(entry, event) or _marked_key(entry) in unproven
+
+        clean_source_entries(
+            json_path,
+            markers,
+            stats,
+            container=config.event_container_key,
+            sidecar_path=json_path.parent / _hi._APM_HOOKS_SIDECAR,
+            defaults=config.top_level_defaults,
+            root=hook_cleanup_root(target, project_root),
+            user_scope=target_user_scope(target),
+            keep=keep,
+        )
+        if unproven:
+            notices.append(
+                kept_file_line(f"{target.root_dir}/{config.config_filename}", "unproven")
+            )
+        if claims and not stats["errors"]:
+            restore_records(*claims)  # an edited entry stays claimed (R134)
+    result["files_removed"] = result.get("files_removed", 0) + stats["files_removed"]
+    result["errors"] = result.get("errors", 0) + stats["errors"]
+    result.setdefault("failed_paths", []).extend(stats.get("failed_paths", []))
+    result.setdefault("refusals", []).extend(stats.get("refusals", []))  # named by the caller
+
+
+def _holds_markers(json_path: Path, config, markers: frozenset[str]) -> bool:
+    """Whether a regular *json_path* (or its record) holds an entry of *markers*."""
+    import os
+    import stat
+
+    from .hook_ownership import read_hook_object
+
+    try:
+        if not stat.S_ISREG(os.lstat(json_path).st_mode):
+            return False
+        sidecar_path = json_path.parent / _hi._APM_HOOKS_SIDECAR
+        documents = [read_hook_object(json_path, regular_only=True).get(config.event_container_key)]
+        if os.path.lexists(sidecar_path):
+            documents.append(read_hook_object(sidecar_path, regular_only=True))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False  # unreadable: never this retirement's to touch (R139)
+    return any(
+        isinstance(entry, dict) and entry.get("_apm_source") in markers
+        for document in documents
+        for entries in (document.values() if isinstance(document, dict) else ())
+        for entry in (entries if isinstance(entries, list) else ())
+    )
+
+
+def _marked_key(entry: object) -> tuple | None:
+    from .hook_ownership import _content_key
+
+    if not isinstance(entry, dict) or not isinstance(entry.get("_apm_source"), str):
+        return None
+    return entry["_apm_source"], _content_key(entry)
+
+
+def _unrecorded_inline(json_path: Path, config, markers: frozenset[str]) -> set:
+    """Entries of *markers* marked inline in the config with no matching ownership record."""
+    from .hook_ownership import read_hook_object
+
+    try:
+        hooks = read_hook_object(json_path, regular_only=True).get(config.event_container_key)
+        sidecar_path = json_path.parent / _hi._APM_HOOKS_SIDECAR
+        sidecar = read_hook_object(sidecar_path, regular_only=True) if sidecar_path.exists() else {}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return set()  # the retirement itself reports an unreadable file
+
+    def marked(document) -> set:
+        return {
+            key
+            for entries in (document.values() if isinstance(document, dict) else ())
+            for entry in (entries if isinstance(entries, list) else ())
+            if (key := _marked_key(entry)) is not None and key[0] in markers
+        }
+
+    return marked(hooks) - marked(sidecar)
+
+
+def shared_edited_entry_lines(
+    project_root: Path,
+    survivors,
+    targets,
+    *,
+    user_scope: bool,
+    markers: frozenset[str] | None = None,
+    predicted: bool = False,
+) -> list[str]:
+    """One kept line per edited entry of the removed markers in a config both scopes use.
+
+    Taken before the cleanup rewrites the ownership record. The entry stays
+    (it no longer matches its record), and the next step is about that entry,
+    never about the shared file the other scope still uses (R143a).
+    """
+    from apm_cli.core.scope import get_apm_home
+
+    from .cleanup_verdict import kept_file_line
+    from .hook_ownership import _target_view, kept_unproven_entries, target_user_scope
+    from .hook_shared_scope import NO_SHARED_OWNER, other_scope_owner, removed_markers
+
+    if markers is None:
+        markers = removed_markers(get_apm_home() if user_scope else project_root, survivors)
+    lines: list[str] = []
+    for target in targets or () if markers else ():
+        config = _hi._MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+        if config is None:
+            continue
+        json_path = project_root / target.root_dir / config.config_filename
+        shared = other_scope_owner(target, json_path, user_scope=target_user_scope(target))
+        view = None if shared is NO_SHARED_OWNER else _target_view(project_root, target)
+        if view is None:
+            continue
+        _sidecar_path, sidecar, hooks, shown = view
+        recorded = sorted(
+            {
+                record.get("_apm_source")
+                for records in sidecar.values()
+                if isinstance(records, list)
+                for record in records
+                if isinstance(record, dict) and record.get("_apm_source") in markers
+            }
+        )
+        if recorded and kept_unproven_entries(hooks, sidecar, set(markers)):
+            lines.append(
+                kept_file_line(shown, "edited", predicted=predicted, shared_entry=recorded[0])
+            )
+    return list(dict.fromkeys(lines))

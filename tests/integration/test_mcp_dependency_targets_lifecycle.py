@@ -4,6 +4,8 @@
 server. It is never written into a native MCP config, and a target-scoped
 install keeps servers that are still declared for the targets it skips: an
 install narrowed by ``--target`` changes only the targets it names (#4562).
+A named ``apm install <pkg>`` configures only the servers the named packages
+add: root-manifest servers wait for a plain install (#5555).
 """
 
 from __future__ import annotations
@@ -18,8 +20,16 @@ import yaml
 from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
 from apm_cli.deps.lockfile import LockFile
 from tests.integration._mcp_chain_kit import Chain, stdio_server
+from tests.utils.apm_lifecycle_runner import CommandResult
 
 pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.promise(
+        "P-LAW-routing.authorized_targets_only",
+        "P-LAW-filesystem.open_world_observation",
+        "P-OWN-mcp-declaration-scope",
+        "P-INV-I2",
+    ),
     pytest.mark.integration,
     pytest.mark.requires_apm_binary,
     pytest.mark.lifecycle_smoke,
@@ -187,7 +197,8 @@ def test_project_retained_claims_survive_exclude_retarget_and_pending_updates(
     assert chain.servers("cursor")["srv-cursor"]["args"] == ["srv-cursor"]
 
     # --exclude skips a target the manifest still lists: its claims stay.
-    chain.ok("install", "--no-policy", "--exclude", "cursor")
+    excluded = chain.ok("install", "--no-policy", "--exclude", "cursor")
+    assert "Removed stale MCP server" not in excluded.stdout + excluded.stderr
     assert "srv-cursor" in chain.servers("cursor")
     assert chain.lock()["mcp_target_servers"]["cursor"] == ["srv-cursor"]
 
@@ -257,3 +268,236 @@ def test_removing_the_last_mcp_server_is_reported_as_a_change(
     assert chain.servers("claude") == {}
     assert "Removed 1 stale MCP server" in text, text
     assert "No changes" not in text, text
+
+
+def _skill_package(root: Path, name: str, mcp: list[dict] | None = None) -> Path:
+    manifest: dict = {"name": name, "version": "1.0.0"}
+    if mcp:
+        manifest["dependencies"] = {"mcp": mcp}
+    skill = root / ".apm" / "skills" / name / "SKILL.md"
+    skill.parent.mkdir(parents=True, exist_ok=True)
+    (root / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    skill.write_text(f"---\nname: {name}\ndescription: {name} skill\n---\n\nTest.\n", "utf-8")
+    return root
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file() and not path.is_symlink()
+    }
+
+
+def _changed(before: dict[str, bytes], after: dict[str, bytes]) -> set[str]:
+    return {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
+
+
+def _checked(chain: Chain, *args: str, exit_code: int = 0) -> CommandResult:
+    """Run with an exact exit code (I8), ASCII output (I6) and no duplicate status line (I9)."""
+    result = chain.run(*args)
+    assert result.returncode == exit_code, (args, result.stdout, result.stderr)
+    for stream in (result.stdout, result.stderr):
+        assert stream.isascii(), (args, stream)
+        status = [line.strip() for line in stream.splitlines() if line.lstrip().startswith("[")]
+        assert len(status) == len(set(status)), (args, stream)
+    return result
+
+
+@pytest.mark.parametrize("scope", ["user", "project"])
+def test_a_named_install_configures_only_the_named_package_servers(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """#5555: ``apm install <pkg>`` leaves unlocked root MCP servers to a plain install."""
+    chain = Chain(tmp_path / scope, apm_binary_path)
+    user = scope == "user"
+    home = chain.isolated.home
+    root = Path(chain.env["APM_HOME"]) if user else chain.project
+    deploy = home if user else chain.project
+    root.mkdir(parents=True, exist_ok=True)
+    codex = deploy / ".codex" / "config.toml"
+    codex.parent.mkdir(parents=True, exist_ok=True)
+    codex.write_text('[mcp_servers.codex-fixture]\ncommand = "/usr/bin/true"\n', "utf-8")
+    lock_path = root / "apm.lock.yaml"
+    flags = ("-g", "--target", "codex") if user else ("--target", "codex")
+    pkgs = chain.isolated.work_root / "pkgs"
+    plain = _skill_package(pkgs / "plain", "plain")
+    owned = _skill_package(pkgs / "owned", "owned", [stdio_server("pkg-srv", "pkg")])
+
+    def write_root(*args: str) -> None:
+        path = root / "apm.yml"
+        manifest = yaml.safe_load(path.read_text("utf-8")) if path.exists() else {}
+        manifest = manifest or {"name": scope, "version": "1.0.0"}
+        manifest.setdefault("dependencies", {})["mcp"] = [stdio_server("root-srv", *args)]
+        path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+    def lock() -> dict:
+        return (yaml.safe_load(lock_path.read_text("utf-8")) or {}) if lock_path.exists() else {}
+
+    def ok(*args: str) -> CommandResult:
+        return _checked(chain, *args)
+
+    def codex_names() -> set[str]:
+        return set(re.findall(r"^\[mcp_servers\.([^\].]+)\]$", codex.read_text("utf-8"), re.M))
+
+    write_root("root")
+    seeded = codex.read_bytes()
+    before = _tree(chain.isolated.root)
+
+    # A package with no MCP server adds none and leaves root-srv unconfigured.
+    result = ok("install", str(plain), *flags)
+    output = result.stdout + result.stderr
+    assert codex.read_bytes() == seeded
+    assert "mcp_servers" not in lock()
+    assert "root-srv" not in output
+    assert "Configured" not in output
+    written = _changed(before, _tree(chain.isolated.root))
+    assert not {path for path in written if ".codex" in path or "mcp" in path}, written
+    assert any(path.endswith("skills/plain/SKILL.md") for path in written), written
+
+    # A named package that brings its own server gets exactly that server.
+    result = ok("install", str(owned), *flags, "--trust-transitive-mcp")
+    assert "Configured 1 server" in result.stdout
+    assert codex_names() == {"codex-fixture", "pkg-srv"}
+    assert lock()["mcp_servers"] == ["pkg-srv"]
+
+    # The plain install converges the root manifest, then is byte-stable (I2).
+    ok("install", *flags, "--trust-transitive-mcp")
+    assert codex_names() == {"codex-fixture", "pkg-srv", "root-srv"}
+    recorded = lock()
+    assert sorted(recorded["mcp_servers"]) == ["pkg-srv", "root-srv"]
+    converged = (codex.read_bytes(), lock_path.read_bytes())
+    ok("install", *flags, "--trust-transitive-mcp")
+    assert (codex.read_bytes(), lock_path.read_bytes()) == converged
+    if not user:
+        # I3: the audit verdict and a frozen install agree on the converged state.
+        ok("audit", "--ci")
+        ok("install", "--frozen", *flags)
+        assert (codex.read_bytes(), lock_path.read_bytes()) == converged
+
+    # A recorded root server is kept as recorded: a manifest edit waits too.
+    write_root("edited")
+    ok("install", str(plain), *flags)
+    assert codex.read_bytes() == converged[0]
+    kept = lock()
+    for field in ("mcp_servers", "mcp_configs", "mcp_target_servers"):
+        assert kept[field] == recorded[field], field
+
+    # Without a lockfile, receipt cleanup still counts the deferred root-srv as declared.
+    lock_path.unlink()
+    ok("install", str(plain), *flags)
+    assert "root-srv" in codex_names()
+
+
+def test_a_named_install_leaves_a_foreign_entry_named_like_a_root_server(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5555: the commit gate judges only the servers the named install writes."""
+    chain = Chain(tmp_path / "foreign", apm_binary_path, dirs=(".codex",))
+    codex = chain.project / ".codex" / "config.toml"
+    codex.write_text('[mcp_servers.root-srv]\ncommand = "/usr/bin/true"\n', "utf-8")
+    seeded = codex.read_bytes()
+    chain.write_manifest([stdio_server("root-srv", "root")])
+    plain = _skill_package(chain.isolated.work_root / "pkgs" / "plain", "plain")
+
+    _checked(chain, "install", str(plain), "--target", "codex")
+    assert codex.read_bytes() == seeded
+    assert (chain.project / ".agents" / "skills" / "plain" / "SKILL.md").is_file()
+    assert "mcp_servers" not in chain.lock()
+
+    # The plain install that would write root-srv still refuses the foreign entry.
+    _checked(chain, "install", "--target", "codex", exit_code=1)
+    assert codex.read_bytes() == seeded
+
+
+def test_a_named_update_refuses_a_root_collision_before_any_write(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5555: ``apm update PKG`` reconciles every root server, so its preflight judges them all."""
+    chain = Chain(tmp_path / "update", apm_binary_path, dirs=(".codex",))
+    codex = chain.project / ".codex" / "config.toml"
+    codex.write_text('[mcp_servers.root-srv]\ncommand = "/usr/bin/true"\n', "utf-8")
+    chain.write_manifest([stdio_server("root-srv", "root")])
+    plain = _skill_package(chain.isolated.work_root / "pkgs" / "plain", "plain")
+    _checked(chain, "install", str(plain), "--target", "codex")
+    source = plain / ".apm" / "skills" / "plain" / "SKILL.md"
+    source.write_text(source.read_text("utf-8").replace("Test.", "Edited."), "utf-8")
+    before = _tree(chain.project)
+
+    _checked(chain, "update", str(plain), "--target", "codex", "--yes", exit_code=1)
+    assert _changed(before, _tree(chain.project)) == set()
+
+
+def _legacy_copilot_world(tmp_path: Path, apm_binary_path: Path) -> tuple[Chain, Path, Path]:
+    """A 0.36 project: root ``echo`` claimed for copilot in .github/mcp.json, plus a package."""
+    chain = Chain(tmp_path / "legacy", apm_binary_path, dirs=(".codex",))
+    echo = {"name": "echo", "registry": False, "transport": "stdio", "command": "echo"}
+    chain.write_manifest([echo])
+    legacy = chain.project / ".github" / "mcp.json"
+    legacy.parent.mkdir(parents=True)
+    entry = {"type": "local", "tools": ["*"], "id": "", "command": "echo", "args": []}
+    legacy.write_text(json.dumps({"mcpServers": {"echo": entry}}, indent=2) + "\n", "utf-8")
+    lock = {
+        "lockfile_version": "1",
+        "apm_version": "0.36.1",
+        "dependencies": [],
+        "mcp_servers": ["echo"],
+        "mcp_configs": {"echo": echo},
+        "mcp_target_servers": {"copilot": ["echo"]},
+    }
+    (chain.project / "apm.lock.yaml").write_text(yaml.safe_dump(lock), encoding="utf-8")
+    owned = _skill_package(
+        chain.isolated.work_root / "pkgs" / "owned", "owned", [stdio_server("pkg-srv", "pkg")]
+    )
+    return chain, legacy, owned
+
+
+def test_a_named_install_keeps_a_retained_root_server_in_a_legacy_destination(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5555: a 0.36 lock's root server keeps its .github/mcp.json entry on a codex named install."""
+    chain, legacy, owned = _legacy_copilot_world(tmp_path, apm_binary_path)
+    seeded = legacy.read_bytes()
+
+    _checked(chain, "install", str(owned), "--target", "codex", "--trust-transitive-mcp")
+    assert "pkg-srv" in chain.codex_servers()
+    assert legacy.read_bytes() == seeded
+    assert chain.lock()["mcp_target_servers"].get("copilot") == ["echo"]
+
+
+def test_a_named_dry_run_never_previews_removing_a_retained_legacy_root_server(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5555: the legacy-destination preview keeps what the named install keeps."""
+    chain, legacy, owned = _legacy_copilot_world(tmp_path, apm_binary_path)
+    seeded = legacy.read_bytes()
+    args = ("install", str(owned), "--target", "codex", "--trust-transitive-mcp")
+
+    preview = _checked(chain, *args, "--dry-run").stdout
+    assert "would be removed from .github/mcp.json" not in preview, preview
+    assert "would move from .github/mcp.json" not in preview, preview
+    assert legacy.read_bytes() == seeded
+
+    _checked(chain, *args)
+    assert legacy.read_bytes() == seeded
+
+
+def test_a_named_dry_run_previews_exactly_what_the_named_install_configures(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5555: ``apm install <pkg> --dry-run`` lists and judges only the named package's servers."""
+    chain = Chain(tmp_path / "dry-run", apm_binary_path, dirs=(".codex",))
+    chain.write_manifest([stdio_server("root-srv", "root")])
+    owned = _skill_package(
+        chain.isolated.work_root / "pkgs" / "owned", "owned", [stdio_server("pkg-srv", "pkg")]
+    )
+    args = ("install", str(owned), "--target", "codex", "--trust-transitive-mcp")
+
+    preview = _checked(chain, *args, "--dry-run").stdout
+    listed = preview.split("MCP dependencies (", 1)[1].split("\n\n", 1)[0]
+    assert listed.startswith("1):"), preview
+    assert "pkg-srv" in listed and "root-srv" not in preview, preview
+    assert chain.codex_servers() == []
+
+    _checked(chain, *args)
+    assert chain.codex_servers() == ["pkg-srv"]

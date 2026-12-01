@@ -34,7 +34,6 @@ At project scope APM only writes to ``opencode.json`` when the
 """
 
 import json
-import os
 import re
 from pathlib import Path
 from typing import Any
@@ -237,13 +236,11 @@ class OpenCodeClientAdapter(CopilotClientAdapter):
     def _read_config_file(self) -> dict:
         """Return the parsed config file, or ``{}`` when it is absent or unreadable."""
         config_path = self.get_config_path()
-        if not os.path.exists(config_path):
-            return {}
-        try:
-            with open(config_path, encoding="utf-8") as f:
-                return json.load(f)
-        except (OSError, json.JSONDecodeError):
-            return {}
+        from ...integration.user_config_reader import read_user_json_view
+
+        return read_user_json_view(
+            Path(config_path), None if self.user_scope else self.project_root
+        )
 
     def render_server_config(
         self,

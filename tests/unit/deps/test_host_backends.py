@@ -69,7 +69,9 @@ def _info(host: str, kind: str, port: int | None = None) -> HostInfo:
     """Build a HostInfo directly."""
     if kind == "github":
         api_base = "https://api.github.com"
-    elif kind in {"ghe_cloud", "ghes"}:
+    elif kind == "ghe_cloud":
+        api_base = f"https://api.{host}"
+    elif kind == "ghes":
         api_base = f"https://{host}/api/v3"
     elif kind == "ado":
         api_base = "https://dev.azure.com"
@@ -176,7 +178,7 @@ class TestGitHubFamilyApiUrls:
     def test_commits_api_ghe_cloud(self):
         backend = GHECloudBackend(host_info=_info("octo.ghe.com", "ghe_cloud"))
         url = backend.build_commits_api_url(_dep_ref(host="octo.ghe.com"), "main")
-        assert url == "https://octo.ghe.com/api/v3/repos/owner/repo/commits/main"
+        assert url == "https://api.octo.ghe.com/repos/owner/repo/commits/main"
 
     def test_commits_api_ghes(self):
         backend = GHESBackend(host_info=_info("git.acme.com", "ghes"))

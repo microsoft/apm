@@ -305,14 +305,15 @@ def test_narrowing_targets_preserves_sibling_hooks_in_dropped_target(
         "sibling package declared under the narrowed targets: must survive"
     )
 
-    # The now-undeclared harness (codex) must be untouched entirely: its
-    # config file, sidecar, package-owned entries (both packages), and the
-    # manual entry must all still be present exactly as before.
+    # The now-undeclared harness (codex) keeps its config, sidecar, the still-installed
+    # sibling's entry and the manual entry. R149/R161 (QL): the REMOVED package's
+    # proven codex entry is retired there too, so nothing it deployed outlives it.
     assert codex_settings.exists(), "codex config must not be deleted by a narrowed-away wipe"
     assert codex_sidecar.exists(), "codex's ownership sidecar must survive"
-    assert {"acme/pkg-a", "acme/pkg-b"} <= _sidecar_sources(codex_sidecar), (
-        "neither package's codex hook entry may be lost when codex is out of scope"
-    )
+    codex_sources = _sidecar_sources(codex_sidecar)
+    assert "acme/pkg-a" in codex_sources, "the sibling's codex hook entry may not be lost"
+    assert "acme/pkg-b" not in codex_sources, "the removed package's codex entry must be retired"
+    assert "./scripts/pkg-b-hook.sh" not in json.dumps(_read_json(codex_settings))
     assert "echo manual-codex-hook" in _pre_tool_use_commands(codex_settings), (
         "manual user-owned codex hook must remain untouched"
     )
@@ -325,6 +326,58 @@ def test_narrowing_targets_preserves_sibling_hooks_in_dropped_target(
     claude_commands = _pre_tool_use_commands(claude_settings)
     assert "./scripts/pkg-a-hook.sh" in claude_commands
     assert "./scripts/pkg-b-hook.sh" not in claude_commands
+
+
+def _pkg_b_codex_entry(codex_settings: Path, codex_sidecar: Path) -> tuple[dict, dict, dict]:
+    """The codex config, the sidecar and pkg-b's native entry (matched to its record)."""
+    config, sidecar = _read_json(codex_settings), _read_json(codex_sidecar)
+    (record,) = [r for r in sidecar["PreToolUse"] if r.get("_apm_source") == "acme/pkg-b"]
+    body = {k: v for k, v in record.items() if k != "_apm_source"}
+    (entry,) = [e for e in config["hooks"]["PreToolUse"] if e == body]
+    return config, sidecar, entry
+
+
+@pytest.mark.parametrize("kind", ["unrecorded", "edited"])
+@pytest.mark.parametrize("caller", _CALLERS)
+def test_a_dropped_target_keeps_an_unproven_entry_of_the_removed_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caller: str, kind: str
+) -> None:
+    """R161a: on a target dropped from targets:, only entries APM can prove it wrote for
+    the removed package are retired. An entry marked inline with no ownership record, or
+    one the user edited, is kept and named once; removal still succeeds (exit 0)."""
+    project = tmp_path / f"proj-{kind}-{caller}"
+    _install_two_packages_two_targets(project, monkeypatch)
+    codex_settings = project / ".codex" / "hooks.json"
+    codex_sidecar = project / ".codex" / "apm-hooks.json"
+    config, sidecar, entry = _pkg_b_codex_entry(codex_settings, codex_sidecar)
+    if kind == "unrecorded":
+        entry["_apm_source"] = "acme/pkg-b"  # a legacy inline marker, no record
+        sidecar["PreToolUse"] = [
+            r for r in sidecar["PreToolUse"] if r.get("_apm_source") != "acme/pkg-b"
+        ]
+        codex_sidecar.write_text(json.dumps(sidecar), encoding="utf-8")
+    else:
+        entry["hooks"][0]["command"] += " --strict"
+    codex_settings.write_text(json.dumps(config), encoding="utf-8")
+    kept_entry = json.dumps({k: v for k, v in entry.items() if k != "_apm_source"})
+    _narrow_targets(project, ["claude"])
+
+    result = _remove_package(caller, project, monkeypatch, "acme/pkg-b")
+
+    output = " ".join(result.output.split())
+    assert result.exit_code == 0, result.output
+    remaining = [
+        json.dumps({k: v for k, v in e.items() if k != "_apm_source"})
+        for e in _read_json(codex_settings)["hooks"]["PreToolUse"]
+    ]
+    assert kept_entry in remaining, "an unproven entry of the removed package was deleted"
+    assert "acme/pkg-a" in _sidecar_sources(codex_sidecar), "the sibling lost its codex entry"
+    named = output.count("Kept .codex/hooks.json") + output.count(
+        "Kept a hook entry in .codex/hooks.json"
+    )
+    assert named == 1, output
+    if kind == "edited":
+        assert "acme/pkg-b" in _sidecar_sources(codex_sidecar), "the edit lost its claim (R134)"
 
 
 @pytest.mark.parametrize("caller", _CALLERS)

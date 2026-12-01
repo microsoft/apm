@@ -296,9 +296,7 @@ class TestClassifyHostVariants:
         """Verify API base URLs for each host kind."""
         with patch.dict(os.environ, {}, clear=True):
             assert AuthResolver.classify_host("github.com").api_base == "https://api.github.com"
-            assert (
-                AuthResolver.classify_host("acme.ghe.com").api_base == "https://acme.ghe.com/api/v3"
-            )
+            assert AuthResolver.classify_host("acme.ghe.com").api_base == "https://api.acme.ghe.com"
             assert AuthResolver.classify_host("dev.azure.com").api_base == "https://dev.azure.com"
             assert AuthResolver.classify_host("gitlab.com").api_base == "https://gitlab.com/api/v4"
 

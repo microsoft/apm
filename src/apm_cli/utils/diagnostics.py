@@ -8,7 +8,7 @@ output when many packages are involved.
 """
 
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from apm_cli.core.remediation import LOCAL_FILES_COLLIDE
 from apm_cli.utils.console import (
@@ -107,6 +107,13 @@ class DiagnosticCollector:
                     detail=detail,
                 )
             )
+
+    def restate(self, old: str, new: str) -> None:
+        """Replace a recorded message with *new*, so it states the end state (R151)."""
+        with self._lock:
+            self._diagnostics = [
+                replace(d, message=new) if d.message == old else d for d in self._diagnostics
+            ]
 
     def warn(
         self,

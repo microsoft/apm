@@ -1763,6 +1763,7 @@ class TestSyncIntegration:
             sidecar_path=link.parent / "apm-hooks.json",
             defaults={},
             root=home,
+            user_scope=True,
         )
 
         assert link.is_symlink() and os.path.samefile(os.readlink(link), target)

@@ -144,11 +144,16 @@ def _create_target_dirs(
 
     Returns the list of directories actually created.
     """
+    from apm_cli.utils.path_security import refuse_unusable_link
+
     created: list[Path] = []
     for _t in targets:
-        if not _t.auto_create and not explicit:
-            continue
         if _t.resolved_deploy_root is not None:
+            continue
+        # A linked root (or its merged hook config) that loops or resolves to
+        # nothing is refused and named, never created over (#5648).
+        refuse_unusable_link(project_root, _t.root_dir, _t.name)
+        if not _t.auto_create and not explicit:
             continue
         if _t.skills_only:
             # The skill integrator creates the root when it writes a skill, so

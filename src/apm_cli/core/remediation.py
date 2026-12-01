@@ -118,6 +118,11 @@ def kept_note(subject: str, reason: str, next_step: str | None = None) -> str:
     return f"{text} {next_step}" if next_step else text
 
 
+def would_keep_note(subject: str, reason: str, next_step: str) -> str:
+    """Render a dry run's predicted keep: ``Would keep <subject>: <reason>. <next step>``."""
+    return f"Would keep {subject}: {reason}. {next_step}"
+
+
 def kept_file_message(
     path: str, reason: str, remedy: Remediation, *alternatives: Remediation
 ) -> str:
@@ -293,6 +298,12 @@ HOOK_EVENT_MALFORMED = _entry(
     "merge the package's hooks into it",
     before="fix or remove the event",
 )
+HOOK_CONFIG_NOT_REGULAR = _entry(
+    "hook-config-not-regular",
+    "apm install",
+    "merge the package's hooks into it",
+    before="replace it with a regular file or remove it",
+)
 HOOK_PATH_ESCAPES_PACKAGE = _entry(
     "hook-path-escapes-package",
     "apm install",
@@ -444,6 +455,12 @@ UNINSTALL_REANCHOR_STALE_COPY = _entry(
     "apm install --no-frozen",
     "recopy the edited local source into apm_modules",
     then="retry the uninstall",
+)
+SHARED_SCOPE_LOCKFILE_UNREADABLE = _entry(
+    "hook-shared-lockfile-unreadable",
+    "apm install",
+    "rebuild that scope's lockfile",
+    before="move {lockfile} aside",
 )
 # -- end W2 integration --
 # -- W2 marketplace --

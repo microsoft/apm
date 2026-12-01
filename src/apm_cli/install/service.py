@@ -414,6 +414,7 @@ class InstallService:
             transaction=request.transaction,
             lsp_preflight=request.lsp_preflight,
             reconcile_services=request.reconcile_services,
+            named_install=request.named_install,
         )
 
     # -- Lifecycle script helpers ------------------------------------------

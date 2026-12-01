@@ -79,10 +79,10 @@ _ADO_POLICY_REPOS = {("apm", "apm-policy"), ("_apm", "_apm")}
 # API base per GitHub-family host: GHE Cloud uses an api. subdomain, GHES /api/v3.
 _API_HOSTS = {API_HOST: "", f"api.{HOST_ALIASES['ghe'][0]}": ""}
 _GHES_API_PREFIX = "/api/v3"
-# Hosts that also answer ``https://<host>/api/v3``: GHES, and GHE Cloud, whose
-# contents and commits APM reads there (deps/download_strategies.py,
-# policy/discovery.py).
-_V3_API_HOSTS = frozenset({HOST_ALIASES["ghes"][0], HOST_ALIASES["ghe"][0]})
+# Hosts that answer ``https://<host>/api/v3``: GHES only. GHE Cloud serves its
+# API only at ``api.<subdomain>.ghe.com`` (#5575), so a request APM sends to
+# ``<subdomain>.ghe.com/api/v3`` is not answered.
+_V3_API_HOSTS = frozenset({HOST_ALIASES["ghes"][0]})
 _GITLAB_HOST = HOST_ALIASES["gitlab"][0]
 _GITLAB_API_PREFIX = "/api/v4/projects/"
 _GENERIC_HOST = HOST_ALIASES["generic"][0]

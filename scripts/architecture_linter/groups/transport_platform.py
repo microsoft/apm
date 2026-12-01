@@ -37,6 +37,9 @@ from scripts.architecture_linter.checks.transport_egress_route import (
 from scripts.architecture_linter.checks.transport_external_executables import (
     RULES as _EXTERNAL_EXECUTABLE_RULES,
 )
+from scripts.architecture_linter.checks.transport_github_api_base import (
+    RULES as _GITHUB_API_BASE_RULES,
+)
 from scripts.architecture_linter.checks.transport_github_credential_class import (
     RULES as _GITHUB_CREDENTIAL_CLASS_RULES,
 )
@@ -103,6 +106,7 @@ RULES = (
     + _REDIRECT_RULES
     + _CREDENTIAL_RENDERING_RULES
     + _ARCHIVE_LIMIT_RULES
+    + _GITHUB_API_BASE_RULES
     + _GITHUB_CREDENTIAL_CLASS_RULES
     + _PROXY_HTTP_TOKEN_RULES
     + _CATALOG_CREDENTIAL_RULES
