@@ -192,6 +192,19 @@ def followed_user_link(link: Path) -> bool:
     return user_owned_link(Path(text)) and not _reaches_apm_or_package_source(text)
 
 
+def owned_link_target(link: Path) -> Path | None:
+    """The file or directory a ``-g`` write reaches through *link*, or ``None`` (#5578).
+
+    As :func:`followed_user_link` judges it without an active command: the
+    user owns the link, every hop and the target, and it reaches no APM or
+    package tree. Used to replay a journaled write through the same link.
+    """
+    text = os.path.abspath(link)
+    if not user_owned_link(Path(text)) or _reaches_apm_or_package_source(text):
+        return None
+    return Path(os.path.realpath(text))
+
+
 def _reaches_apm_or_package_source(link: str) -> bool:
     """Whether *link* resolves into APM's home or cache, an ``apm_modules`` tree or a package.
 

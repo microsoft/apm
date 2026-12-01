@@ -40,8 +40,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
 
+from apm_cli.install import deploy_replay_state as _links
 from apm_cli.install import journal_modes as _modes
-from apm_cli.install.deploy_replay_state import _holds_apm_state
 from apm_cli.install.deploy_state import ABSENT as _ABSENT
 from apm_cli.install.deploy_state import entry_state as _entry
 from apm_cli.install.deploy_state import path_state as _state
@@ -160,7 +160,7 @@ class DeployJournal:
     def _relative(self, path: Path) -> tuple[str, str]:
         """``(base, path)``: *path* as POSIX under APM home or the deploy root.
 
-        A path under neither is kept absolute, and replay refuses it.
+        Another is kept relative to the -g link it is reached by (#5578), else absolute.
         """
         root = self.root if self.root is not None else self.store_parent.parent
         for base, directory in (("apm_home", self.store_parent.parent), ("root", root)):
@@ -170,7 +170,7 @@ class DeployJournal:
             ):
                 with contextlib.suppress(ValueError):
                     return base, candidate.relative_to(anchor).as_posix()
-        return "root", str(path)
+        return _links.via_or_absolute(self._units, path, self._relative)
 
     def _persist(self, unit: _Unit, expected: str | None = None, size: int | None = None) -> None:
         """Write *unit* to the manifest before the install changes its path."""
@@ -183,7 +183,7 @@ class DeployJournal:
             "path": rel,
             "kind": unit.kind,
             "copy": unit.copy.name if unit.copy is not None else None,
-            "link": unit.link,
+            "link": _links.unit_link(self._units, unit, base, self._relative),
             # Only directories strictly inside the base; never the base itself.
             "ancestors": [
                 a for b, a in map(self._relative, unit.absent_ancestors) if b == base and a != "."
@@ -586,7 +586,7 @@ def _validate_unit(
     """
     if not isinstance(line, dict) or line.get("kind") not in _KINDS:
         raise _Unproven(store, "journal manifest holds a malformed unit")
-    if line.get("base") not in ("root", "apm_home"):
+    if line.get("base") not in ("root", "apm_home", "link"):
         raise _Unproven(store, "journal manifest holds a malformed unit")
     metadata = line["base"] == "apm_home"
     rel = line.get("path")
@@ -598,6 +598,7 @@ def _validate_unit(
     if metadata:
         _check_receipt(rel, path, kind)
     if kind == "symlink":
+        _links.settle_link(path, line, metadata)  # a -g link, unchanged: nothing to restore
         raise _Unproven(rel, "the deployment ledger cannot vouch for a symbolic link")
     if kind == "absent":
         if not metadata and (rel in ledger or any(k.startswith(f"{rel}/") for k in ledger)):
@@ -714,10 +715,13 @@ def _unit_paths(
         paths = [_inside(rest, bases.receipts) if rest else bases.receipts for rest in rests]
         if any(has_symlink_component(home, path) for path in paths):
             raise PathTraversalError("a deployment receipt path crosses a symbolic link")
+    elif line.get("base") == "link":
+        return _links.link_unit_target(line, bases.root, _inside), ()
     else:
         paths = [_inside(rel, bases.root) for rel in rels]
         # A link inside the root is another spelling of a path the ledger keys.
-        if any(has_symlink_component(bases.root, path) for path in paths):
+        last = paths[0].parent if line.get("kind") == "symlink" else paths[0]
+        if any(has_symlink_component(bases.root, path) for path in (last, *paths[1:])):
             raise PathTraversalError("a journal path crosses a symbolic link")
     for path in paths:
         if path == snapshots or snapshots in path.parents:
@@ -805,7 +809,7 @@ def _decide(units: list[_Replay]) -> tuple[list[_Replay], list[tuple[str, str]]]
     kept: list[tuple[str, str]] = []
     for unit in units:
         try:
-            ours = _holds_apm_state(unit)
+            ours = _links._holds_apm_state(unit)
         except OSError:
             ours = False  # unreadable now: never destroy what cannot be inspected
         if not ours:
@@ -897,6 +901,8 @@ def _validated(
         try:
             unit = _validate_unit(line, store, bases, ledger, seals.get(index))
             events = {"": _pending(line), **seals.get(index, {})}
+        except _links.LinkSettled:
+            continue
         except _Unproven as exc:
             issues.append(exc.issue)
             continue
