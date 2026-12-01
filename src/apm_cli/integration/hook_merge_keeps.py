@@ -632,37 +632,58 @@ def _holds_unmarked(hooks: dict) -> bool:
     )
 
 
-def name_former_twins(project_root: Path, targets, removed_scripts: set, warn) -> set:
-    """Name each user twin of a removed package's entry once; return the scripts it holds (R189c).
+def name_former_twins(project_root: Path, targets, removed_scripts, warn) -> set:
+    """Name each unclaimed entry running a removed package's script once; return what it holds (R189c).
 
-    Read before uninstall wipes the merged configs: an unmarked entry
-    byte-identical to an APM entry that runs a script being removed is the
-    user's (no live record claims it), so it stays. It is named once with
-    *warn*, and the removed scripts its commands run are returned so they
-    stay deployed and no entry runs a missing file.
+    Read before uninstall removes anything: an unmarked merged entry (no live
+    ownership record claims it) whose command runs one of *removed_scripts* is
+    the user's, whatever the package's current entry looks like (a twin of a
+    former version included). It stays, is named once per command with *warn*,
+    and the scripts it runs are returned so they stay deployed: no entry is left
+    running a missing file.
     """
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.integration.hook_bundle import hook_cleanup_root
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.utils.path_security import has_symlink_component
+
+    scripts = {str(s).replace("\\", "/") for s in removed_scripts if "/hooks/" in str(s)}
     held: set = set()
-    if not removed_scripts:
+    if not scripts:
         return held
+    named = invocation_memo("hook-former-twins")
     for target in targets or ():
-        view = _ho._target_view(project_root, target)
-        if view is None:
+        config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+        if config is None:
             continue
-        _sidecar_path, _sidecar, hooks, shown = view
+        json_path = project_root / target.root_dir / config.config_filename
+        root = hook_cleanup_root(target, project_root)
+        user_scope = _ho.target_user_scope(target)
+        if not json_path.is_file() or (
+            _ho.project_hook_config(root, json_path, user_scope=user_scope)
+            and has_symlink_component(root, json_path.parent)
+        ):
+            continue
+        try:
+            sidecar = _ho._sidecar_owners(json_path.parent / "apm-hooks.json")[0]
+        except (OSError, ValueError, TypeError):
+            sidecar = {}  # no readable record: every entry is unclaimed
+        hooks = _ho._owned_view(json_path, root, config, sidecar, user_scope)
+        shown = f"{target.root_dir}/{config.config_filename}"
         for event, entries in hooks.items():
-            entries = (
-                [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
-            )
-            former = {
-                _ho._content_key(e)
-                for e in entries
-                if "_apm_source" in e and _runs_any(event, e, removed_scripts)
-            }
-            for twin in (e for e in entries if "_apm_source" not in e):
-                if _ho._content_key(twin) not in former:
+            for entry in entries if isinstance(entries, list) else ():
+                if not isinstance(entry, dict) or "_apm_source" in entry:
                     continue
-                held |= {s for s in removed_scripts if _runs_any(event, twin, {s})}
-                warn(_former_twin_notice(event, twin, shown))
+                runs = {script for script in scripts if _runs_any(event, entry, {script})}
+                if not runs:
+                    continue
+                held |= runs
+                key = (shown, event, _ho._content_key(entry))
+                if named is not None and key in named:
+                    continue
+                if named is not None:
+                    named[key] = True
+                warn(_former_twin_notice(event, entry, shown))
     return held
 
 
@@ -683,7 +704,7 @@ def _former_twin_notice(event: str, entry: dict, shown: str) -> str:
     matcher = entry.get("matcher") if isinstance(entry.get("matcher"), str) else "(no matcher)"
     slot = printable_ascii_text(f"{event}/{matcher}")
     return kept_note(
-        f"a hook entry in {shown} identical to the removed {slot} entry"
+        f"a {slot} hook entry in {shown} that runs a script of the removed package"
         f"{_ho._commands_suffix([(event, entry)])}",
         "no ownership record claims it, so APM left it and the script it runs in place",
         "Remove them yourself if they are no longer wanted.",
