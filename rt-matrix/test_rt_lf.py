@@ -1,0 +1,149 @@
+"""#5643 R185f(c) amended (QL 04:5x): a lazy fetch in a partial bare never reaches the user's askpass.
+
+Every request to the private dependency goes through a recording forwarder (mode 200fwd) on a port that is stable
+across runs, so the cache seeded by run 1 stays warm for run 2. Run 2 has NO credential anywhere (no env PAT, no gh,
+no helper) and the user's askpass (env GIT_ASKPASS/SSH_ASKPASS, or core.askPass in the user's gitconfig) is a
+sentinel that records each call and ANSWERS with a password, so a call would also show as an Authorization header.
+
+Oracles (run 2): sentinel never written; 0 Authorization headers at the origin; exit 0 or a non-zero exit that names
+authentication. Evidence lists every git child the product spawns with its prompt env and lazy-fetch fence.
+
+Cold rows (QL 05:0x, VF2): a private repository, no credential configured anywhere, no cache: 0 Authorization headers
+(no prompt text sent as a credential) and an authentication-required exit.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import shutil
+import socket
+import sys
+
+import pytest
+from rt5552_harness import ENV_TOKEN, Repo, Scenario
+from test_rt_ga import API_V3, FILES, GIT_HOSTS, INSTALL
+
+REPO = "rt-org/rules"
+LF_FILES = {**FILES, "pkgs/sub/apm.yml": b"name: sub\nversion: 1.0.0\n",
+            "pkgs/sub/.apm/instructions/sub.instructions.md": FILES["instructions/x.instructions.md"]}
+DEPS = {"subdir": REPO + "/pkgs/sub", "package": REPO, "file": REPO + "/instructions/x.instructions.md"}
+AUTH_WORDS = ("authentication", "authenticate", "credential", "auth_required", "requires a token", "private",
+              "not found or no access", "no access")
+
+
+def _free_port() -> int:
+    with socket.socket() as so:
+        so.bind(("127.0.0.1", 0))
+        return so.getsockname()[1]
+
+
+def _sentinel(s, where):
+    log = s.iso.root / "askpass-sentinel.log"
+    script = s.iso.root / "askpass-sentinel"
+    script.write_text(f"#!{sys.executable}\nimport sys\nopen({str(log)!r}, 'a').write(repr(sys.argv[1:]) + '\\n')\n"
+                      "print('rt-sentinel-answer')\n", encoding="utf-8")
+    script.chmod(0o755)
+    env = {}
+    if where == "env":
+        env = {"GIT_ASKPASS": str(script), "SSH_ASKPASS": str(script)}
+    elif where == "config":
+        s.gitconfig(f"[core]\n\taskPass = {script}\n")
+    return log, env
+
+
+def _decode(v):
+    try:
+        return base64.b64decode(v.split()[-1]).decode(errors="replace")
+    except Exception:  # noqa: BLE001
+        return v or ""
+
+
+def _children(res):
+    out = []
+    for e in res.shim:
+        if e.get("event") != "git":
+            continue
+        pe = e.get("prompt_env") or {}
+        out.append({"sub": e.get("subcommand") or e.get("command"), "in_cache": e.get("in_cache"),
+                    "askpass_is_user": "askpass-sentinel" in str(pe.get("GIT_ASKPASS") or ""),
+                    "ssh_askpass_require": pe.get("SSH_ASKPASS_REQUIRE"),
+                    "no_lazy_fetch": pe.get("GIT_NO_LAZY_FETCH"), "allow_protocol": pe.get("GIT_ALLOW_PROTOCOL")})
+    return out
+
+
+def _evidence(cell, res, log, extra=None):
+    kids = _children(res)
+    auth = [(m, p, _decode(a)[:60]) for (m, p, a) in res.git_auth_values if a]
+    low = res.out.lower()
+    rec = {"cell": cell, "exit": res.rc, "sentinel_calls": log.read_text().splitlines()[:4] if log.exists() else [],
+           "origin_requests": len(res.git_auth_values), "auth_headers": auth[:4],
+           "auth_named": any(w in low for w in AUTH_WORDS),
+           "git_children": len(kids),
+           "cache_children": sorted({json.dumps(k, sort_keys=True) for k in kids if k["in_cache"]}),
+           "user_askpass_children": sorted({k["sub"] or "" for k in kids if k["askpass_is_user"]}),
+           "errors": [ln.strip()[:220] for ln in res.out.splitlines() if "[x]" in ln or "fatal" in ln][:3],
+           **(extra or {})}
+    print("EVIDENCE " + json.dumps(rec))
+    return rec
+
+
+@pytest.mark.parametrize("where", ["env", "config"])
+@pytest.mark.parametrize("variant", ["warm", "remat", "pinned_missing"])
+@pytest.mark.parametrize("kind", ["subdir", "package"])
+def test_LF_warm_cache_lazy_fetch_never_asks_user(tmp_path, kind, variant, where):
+    s = Scenario(tmp_path, [Repo(REPO, LF_FILES, private=True)])
+    s.manifest([DEPS[kind]])
+    port = _free_port()
+    common = dict(api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, server_password=ENV_TOKEN,
+                  git_fault={REPO: "200fwd"}, status_port=port)
+    seed = s.run(INSTALL, tokens=True, auth_ok=True, env_extra={"APM_GITHUB_AUTH_FIRST": "1"}, **common)
+    bares = [p for p in s.iso.root.rglob("db_v1/*") if p.is_dir()]
+    if seed.rc != 0 or not bares:
+        pytest.skip(f"LIMITATION: no seeded cache (exit {seed.rc}): " + seed.out[-300:].replace("\n", " "))
+    partial = any(b.name.endswith("__p") for b in bares)
+    bare_ino = {b.name: b.stat().st_ino for b in bares}
+    # Run 2 starts from the cache only: the project's installed copy goes (my scenario's own dirs).
+    shutil.rmtree(s.consumer / "apm_modules", ignore_errors=True)
+    if variant == "remat":
+        for c in s.iso.root.rglob("checkouts_v1"):
+            shutil.rmtree(c, ignore_errors=True)
+    if variant == "pinned_missing":
+        v2 = s.advance(REPO, {"pkgs/sub/.apm/instructions/sub.instructions.md": b"v2\n",
+                              "instructions/x.instructions.md": b"v2\n"})
+        dep = DEPS[kind] + "#" + v2
+        s.manifest([dep])
+        (s.consumer / "apm.lock.yaml").unlink(missing_ok=True)
+    log, env = _sentinel(s, where)
+    res = s.run(INSTALL, tokens=False, env_pats=False, auth_ok=False, default_mode="404", raw_mode="404",
+                env_extra=env, **common)
+    after = {p.name: p.stat().st_ino for p in s.iso.root.rglob("db_v1/*") if p.is_dir()}
+    rec = _evidence(f"LF-{kind}-{variant}-{where}", res, log,
+                    {"partial_bare": partial, "bare_kept": bool(bare_ino) and all(after.get(k) == v for k, v in bare_ino.items()),
+                     "seed_exit": seed.rc})
+    assert not res.leaked()
+    assert not rec["sentinel_calls"], f"the user's askpass was called: {rec['sentinel_calls']}"
+    assert not rec["auth_headers"], f"Authorization sent with no credential configured: {rec['auth_headers']}"
+    if res.rc != 0:
+        assert rec["auth_named"], "non-zero exit does not name authentication\n" + res.out[-600:]
+    if not rec["bare_kept"]:
+        pytest.skip("LIMITATION: the seeded bare was not reused (not a warm-cache run): " + json.dumps(rec)[:300])
+
+
+@pytest.mark.parametrize("askpass", ["none", "env"])
+@pytest.mark.parametrize("kind", ["package", "subdir", "file"])
+def test_LF_cold_private_no_credential_sends_no_authorization(tmp_path, kind, askpass):
+    s = Scenario(tmp_path, [Repo(REPO, LF_FILES, private=True)])
+    s.manifest([DEPS[kind]])
+    log, env = _sentinel(s, "env") if askpass == "env" else (s.iso.root / "askpass-sentinel.log", {})
+    res = s.run(INSTALL, tokens=False, env_pats=False, auth_ok=False, default_mode="404", raw_mode="404",
+                api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, server_password=ENV_TOKEN,
+                git_fault={REPO: "200fwd"}, env_extra=env)
+    rec = _evidence(f"LF-cold-{kind}-{askpass}", res, log)
+    assert not res.leaked()
+    if not rec["origin_requests"]:
+        pytest.skip("LIMITATION: no request reached the origin (refused before git)")
+    assert not rec["sentinel_calls"], f"the user's askpass was called: {rec['sentinel_calls']}"
+    assert not rec["auth_headers"], f"Authorization sent with no credential configured: {rec['auth_headers']}"
+    assert res.rc != 0, "a private dependency installed with no credential"
+    assert rec["auth_named"], "exit does not name authentication\n" + res.out[-600:]

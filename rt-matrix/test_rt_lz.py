@@ -212,7 +212,7 @@ def _r185(tmp_path, host_key, form, *, private, rest_mode, auth_ok, git_fault_mo
         dep = (dep.replace("/rules", "/missing") if isinstance(dep, str)
                else {**dep, "git": dep["git"].replace("/rules", "/missing")})
     s.manifest([dep])
-    kw = dict(tokens=True, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, env_extra={**env, **ALL_PATS},
+    kw = dict(tokens=True, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS, env_extra={**env, **ALL_PATS, "APM_RT_SPY_DEPTH": "10"},
               server_password=FILL_TOKEN if key == "generic" else ENV_TOKEN, auth_ok=auth_ok,
               remote_aliases={alias: repo} if alias else None,
               server_username="oauth2" if key == "gitlab" else "x-access-token")
@@ -235,7 +235,14 @@ def test_LZ_r185_private_404_escalates_once(tmp_path, host_key, form):
     print("EVIDENCE " + json.dumps({"cell": f"R185-private404-{host_key}-{form}", "exit": res.rc,
                                     "resolves": len(resolves), "callers": sorted({e.get("callers", "") for e in resolves})[:3],
                                     "rest": [(e["host"], e["status"], bool(e["auth"])) for e in res.http][:6],
-                                    "errors": [ln.strip()[:220] for ln in res.out.splitlines() if "+-" in ln or "[x]" in ln][:3]}))
+                                    "errors": [ln.strip()[:220] for ln in res.out.splitlines() if "+-" in ln or "[x]" in ln][:3],
+                                    "resolver_rows": [{k: e.get(k) for k in ("fn", "host", "org", "port", "host_type", "path",
+                                                                              "remote_url", "miss", "callers")}
+                                                      for e in res.spy if e["fn"].startswith("AuthResolver.")],
+                                    "token_sources": [(e["fn"].split(".")[-1], e.get("host")) for e in res.spy
+                                                      if e["fn"].startswith("GitHubTokenManager.resolve_")],
+                                    "shim_cred": [(e.get("command") or e["event"], e.get("host"), e.get("path"))
+                                                  for e in res.cred_events()]}))
     assert not res.leaked()
     assert res.rc == 0, "under-send: a private dependency failed to install\n" + res.out[-800:]
     assert len(resolves) == 1, f"expected exactly 1 credential on a private 404, got {len(resolves)}"

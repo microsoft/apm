@@ -49,9 +49,16 @@ assert '"auth_scopes"' in _gcs._GIT_SHIM
 _gcs._GIT_SHIM = _gcs._GIT_SHIM.replace(
     '"auth_config_present": any(',
     '"prompt_env": {k: os.environ.get(k) for k in ("GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", '
-    '"GIT_TERMINAL_PROMPT", "GCM_INTERACTIVE")}, "auth_config_present": any(',
+    '"GIT_TERMINAL_PROMPT", "GCM_INTERACTIVE", "GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL")}, "auth_config_present": any(',
 )
 assert '"prompt_env"' in _gcs._GIT_SHIM
+# Whether a git child runs inside the persistent cache (lazy-fetch capable in a partial bare): argv or cwd.
+_gcs._GIT_SHIM = _gcs._GIT_SHIM.replace(
+    '"auth_config_present": any(',
+    '"in_cache": any(("db_v1" in a or "checkouts_v1" in a) for a in args) or ("db_v1" in os.getcwd() or '
+    '"checkouts_v1" in os.getcwd()), "auth_config_present": any(',
+)
+assert '"in_cache"' in _gcs._GIT_SHIM
 _NET_GIT = ("ls-remote", "clone", "fetch", "pull", "push", "submodule")
 
 
@@ -106,7 +113,7 @@ if _spos.environ.get("APM_RT_SPY_LOG"):
                 info = {n: (a[i] if i < len(a) else k.get(n)) for i, n in enumerate(argnames)}
                 import sys as _sps
                 f, callers = _sps._getframe(1), []
-                while f is not None and len(callers) < 4:
+                while f is not None and len(callers) < int(_spos.environ.get("APM_RT_SPY_DEPTH", "4")):
                     if "apm_cli" in f.f_code.co_filename:
                         callers.append(f.f_code.co_filename.split("apm_cli/")[-1] + ":" + f.f_code.co_name)
                     f = f.f_back
@@ -121,8 +128,8 @@ if _spos.environ.get("APM_RT_SPY_LOG"):
                     _splog(cls.__name__ + "." + name, **info)
             setattr(cls, name, w)
 
-        _spwrap(_spau.AuthResolver, "resolve", ["host", "org"])
-        _spwrap(_spau.AuthResolver, "resolve_for_remote", ["remote_url"])
+        _spwrap(_spau.AuthResolver, "resolve", ["host", "org", "port", "host_type", "path", "remote_url"])
+        _spwrap(_spau.AuthResolver, "resolve_for_remote", ["host", "remote_url", "org", "port", "host_type"])
         _spwrap(_sptm.GitHubTokenManager, "get_token_for_purpose", ["purpose"])
         _spwrap(_sptm.GitHubTokenManager, "resolve_credential_from_git", ["host"])
         _spwrap(_sptm.GitHubTokenManager, "resolve_git_helper_credential", ["host"])
@@ -625,7 +632,7 @@ def flush_evidence() -> list[str]:
 class _StatusServer:
     """Loopback HTTP server answering every request with the status in the first path segment."""
 
-    def __init__(self, tls=None):
+    def __init__(self, tls=None, port=0):
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -633,6 +640,7 @@ class _StatusServer:
         self.redirect_map = {}
         self.proxy_hits = []
         self.auth_hits = []
+        self.auth_values = []
         self.rename_map = {}
         self.logical_name = {}
         outer = self
@@ -641,6 +649,40 @@ class _StatusServer:
             def do_GET(self):
                 head = self.path.strip("/").split("/")[0]
                 outer.auth_hits.append((self.path, bool(self.headers.get("Authorization"))))
+                if head == "200fwd":  # transparent recorder in front of the git server (GET and POST, body kept)
+                    import urllib.request
+                    parts = self.path.strip("/").split("/", 2)
+                    rest = parts[2] if len(parts) > 2 else ""
+                    auth = self.headers.get("Authorization")
+                    outer.auth_values.append((self.command, rest.split("?")[0][-40:], auth))
+                    base = outer.redirect_map.get(parts[1] if len(parts) > 1 else "", "").replace("localhost", "127.0.0.1", 1)
+                    body = None
+                    if self.command == "POST":
+                        if (self.headers.get("Transfer-Encoding") or "").lower() == "chunked":
+                            chunks = []
+                            while True:
+                                size = int(self.rfile.readline().strip().split(b";")[0], 16)
+                                if not size:
+                                    self.rfile.readline(); break
+                                chunks.append(self.rfile.read(size)); self.rfile.readline()
+                            body = b"".join(chunks)
+                        else:
+                            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                    hdrs = {k: self.headers[k] for k in ("Content-Type", "Content-Encoding", "Accept", "Git-Protocol",
+                                                         "Authorization") if self.headers.get(k)}
+                    req = urllib.request.Request(base + "/" + rest, data=body, headers=hdrs, method=self.command)
+                    try:
+                        with urllib.request.urlopen(req, timeout=60) as r:
+                            data, code, ctype = r.read(), r.status, r.headers.get("Content-Type")
+                    except urllib.error.HTTPError as e:
+                        data, code, ctype = e.read(), e.code, e.headers.get("Content-Type")
+                    self.send_response(code)
+                    if code == 401:
+                        self.send_header("WWW-Authenticate", 'Basic realm="rt"')
+                    if ctype:
+                        self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers(); self.wfile.write(data); return
                 if head in ("403tafter1", "403tafter1t"):
                     # Clone leg: the FIRST info/refs (the listing) is served; every later info/refs (the clone or
                     # fetch) answers the throttle-body 403 (json for 403tafter1, text for 403tafter1t).
@@ -754,7 +796,8 @@ class _StatusServer:
             def log_message(self, *a):
                 pass
 
-        self._srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        ThreadingHTTPServer.allow_reuse_address = True
+        self._srv = ThreadingHTTPServer(("127.0.0.1", port), H)
         self.scheme = "http"
         if tls:
             import ssl
@@ -883,7 +926,7 @@ class Scenario:
             ssh_faults: dict | None = None, probe_redirect: dict | None = None,
             server_username: str = "x-access-token", hostile_git: str | None = None,
             insteadof_fault: tuple = (), py_code: str | None = None, before_spawn=None,
-            spy: bool = False, env_pats: bool = True) -> Result:
+            spy: bool = False, env_pats: bool = True, status_port: int = 0) -> Result:
         mapped = {r.name: r for r in self.repos if r.mapped}
         private = tuple(self.objs[r.name] for r in self.repos if r.private)
         fac = LocalGitHttpServerFactory(self.iso.repository_root, real_git=Path(self.git), env=self.base_env)
@@ -891,7 +934,7 @@ class Scenario:
             self.http_log.unlink()
         shim_root = self.iso.root / f"shim{len(list(self.iso.root.glob('shim*')))}"
         status_hits = []
-        status_srv = (_StatusServer(tls=tls if insteadof_fault else None) if insteadof_fault or any(str(v)[:1].isdigit() or str(v).endswith(("same", "rename"))
+        status_srv = (_StatusServer(tls=tls if insteadof_fault else None, port=status_port) if insteadof_fault or any(str(v)[:1].isdigit() or str(v).endswith(("same", "rename"))
                                                                for v in (git_fault or {}).values())
                       else None)
         tls_kw = {"certfile": tls[0], "keyfile": tls[1]} if tls else {}
@@ -1013,6 +1056,7 @@ class Scenario:
             status_hits = list(status_srv.hits)
             proxy_hits = list(status_srv.proxy_hits)
             git_auth_hits = list(status_srv.auth_hits)
+            git_auth_values = list(status_srv.auth_values)
             status_srv.close()
         ssh_events = [json.loads(x) for x in ssh_log.read_text().splitlines() if x] if ssh and ssh_log.exists() else []
         http = []
@@ -1031,6 +1075,7 @@ class Scenario:
         r.status_hits = status_hits
         r.proxy_hits = locals().get("proxy_hits", [])
         r.git_auth_hits = locals().get("git_auth_hits", [])
+        r.git_auth_values = locals().get("git_auth_values", [])
         r.spy = ([json.loads(x) for x in spy_log.read_text().splitlines() if x] if spy and spy_log.exists() else [])
         r.server_url = server.proxy_url
         r.deps = list(getattr(self, "_deps", []))
