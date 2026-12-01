@@ -1131,13 +1131,13 @@ def verify_deployed_file_hashes(
 
 def _local_content_drift(project_root: Path, lock: LockFile, user_scope: bool) -> list[str]:
     """Name the audited scope's local dependencies whose content differs from the lock (#5658)."""
-    from ..core.scope import get_apm_home, manifest_file
+    from ..core.scope import scope_manifest_path
     from ..install.local_content_verdict import local_content_reasons
     from ..models.apm_package import APMPackage
     from ..models.dependency.replacement import project_manifest_dependencies
     from ..models.manifest_io import InvalidManifestError
 
-    path = manifest_file(get_apm_home() if user_scope else project_root)  # never HOME's project
+    path = scope_manifest_path(project_root, user_scope=user_scope)  # never HOME's project
     if not path.is_file():
         return []
     try:

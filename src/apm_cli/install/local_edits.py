@@ -320,15 +320,28 @@ def edited_hook_refusal(deploy_root: Path, targets, user_scope: bool):
 
 
 def is_merged_hook_config(path: str) -> bool:
-    """Whether *path* (deploy-root relative) is a hook config several owners merge into."""
+    """Whether *path* is a hook config several owners merge into, in either scope.
+
+    *path* is deploy-root relative, or absolute under an external target root
+    audit reports in full (a relocated ``CLAUDE_CONFIG_DIR``). Both scopes'
+    roots count: user scope may use another one (``.codeium/windsurf``).
+    """
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
-    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.integration.targets import KNOWN_TARGETS, scoped_profile_or_none
 
     norm = path.replace("\\", "/")
     for name, config in _MERGE_HOOK_TARGETS.items():
-        root = str(getattr(KNOWN_TARGETS.get(name), "root_dir", "") or "").rstrip("/")
-        if root and norm == f"{root}/{config.config_filename}":
-            return True
+        base = KNOWN_TARGETS.get(name)
+        try:
+            user = scoped_profile_or_none(base, user_scope=True) if base else None
+        except Exception:
+            user = None
+        roots = {getattr(profile, "root_dir", "") for profile in (base, user) if profile}
+        if (external := getattr(user, "managed_deploy_root", None)) is not None:
+            roots.add(str(external))
+        for root in (str(root or "").replace("\\", "/").rstrip("/") for root in roots):
+            if root and norm == f"{root}/{config.config_filename}":
+                return True
     return False
 
 
