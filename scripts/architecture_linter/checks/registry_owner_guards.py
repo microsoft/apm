@@ -906,6 +906,8 @@ def _check_install_target_selection(provider: FactsProvider) -> Iterable[Violati
     twice, the raw ``explicit_target=ctx.target`` seam appears exactly once,
     and no consumer smuggles a parallel ``target_context=(... ctx.target``
     tuple.
+    Scope (QL, 0.39.3): each EXISTING pipeline resolution site is held per site;
+    a new selection consumer added without its own resolution is out of scope.
     """
     rule_id = "registry_delegation.install_target_selection"
     paths = (
