@@ -984,6 +984,26 @@ def test_user_scope_refuses_a_link_cycle(tmp_path: Path, apm_binary_path: Path, 
     assert text.count(refusal) == 1, text  # R81a: the link, that it loops, the way out
 
 
+def _unusable_cursor_config_link(world: ReplayWorld, kind: str) -> tuple[Path, Path]:
+    """~/.cursor/hooks.json as a link -g refuses: to a FIFO, or to a file another user owns."""
+    home = world.isolated.home
+    elsewhere = home / "elsewhere"
+    elsewhere.mkdir(parents=True)
+    referent = elsewhere / "hooks.json"
+    if kind == "fifo":
+        os.mkfifo(referent)
+    else:
+        referent.write_text("{}\n", encoding="utf-8")
+        # The seam matches resolved paths, so macOS (/var -> /private/var) agrees with Linux.
+        world.env["APM_TEST_FOREIGN_OWNED"] = os.pathsep.join(
+            os.path.realpath(path) for path in (referent, elsewhere)
+        )
+    link = home / ".cursor" / "hooks.json"
+    link.parent.mkdir(parents=True)
+    os.symlink(referent, link)
+    return link, referent
+
+
 @pytest.mark.parametrize("kind", ["fifo", "foreign"])
 def test_a_claude_only_g_install_ignores_an_unusable_cursor_config_link(
     tmp_path: Path, apm_binary_path: Path, kind: str
@@ -991,22 +1011,10 @@ def test_a_claude_only_g_install_ignores_an_unusable_cursor_config_link(
     """#5707 review: ~/.cursor/hooks.json is a link -g refuses (to a FIFO, or to a file
     another user owns). A Claude-only install -g never writes Cursor, so it succeeds,
     deploys the Claude hook and leaves the Cursor link and its target as they were; a
-    Cursor-targeted install still refuses it, once."""
-    world, _package = _user_world(tmp_path, apm_binary_path, "claude")
+    Cursor-targeted or Cursor-only install -g refuses it by name, once, and changes nothing."""
+    world, _package = _user_world(tmp_path / "claude", apm_binary_path, "claude")
     home = world.isolated.home
-    elsewhere = home / "elsewhere"
-    elsewhere.mkdir()
-    referent = elsewhere / "hooks.json"
-    if kind == "fifo":
-        os.mkfifo(referent)
-    else:
-        referent.write_text("{}\n", encoding="utf-8")
-        world.env["APM_TEST_FOREIGN_OWNED"] = os.pathsep.join(
-            dict.fromkeys(str(p) for p in (referent, referent.resolve()))
-        )
-    link = home / ".cursor" / "hooks.json"
-    link.parent.mkdir(parents=True)
-    os.symlink(referent, link)
+    link, referent = _unusable_cursor_config_link(world, kind)
     pointer = os.readlink(link)
     before = None if kind == "fifo" else referent.read_bytes()
 
@@ -1019,12 +1027,35 @@ def test_a_claude_only_g_install_ignores_an_unusable_cursor_config_link(
     if before is not None:
         assert referent.read_bytes() == before
 
+    # QL (1): the Cursor preflight reads the config only through a link -g follows, so a
+    # Cursor-targeted install refuses the link by name before judging any overlap.
+    state = _home_state(home)
     refused = world.apm("install", "-g", "--target", "cursor", cwd=home, expect=None)
 
     text = " ".join((refused.stdout + refused.stderr).split())
     assert refused.returncode == 1, text
     assert text.count(".cursor/hooks.json") == 1, text  # named once (I9)
     assert link.is_symlink() and os.readlink(link) == pointer
+    if before is not None:
+        assert referent.read_bytes() == before
+    assert _home_state(home) == state, text
+
+    cursor, _package = _user_world(tmp_path / "cursor", apm_binary_path, "cursor")
+    home = cursor.isolated.home
+    link, referent = _unusable_cursor_config_link(cursor, kind)
+    pointer = os.readlink(link)
+    before = None if kind == "fifo" else referent.read_bytes()
+    state = _home_state(home)
+
+    refused = cursor.apm("install", "-g", cwd=home, expect=None)
+
+    text = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, text
+    assert text.count(".cursor/hooks.json") == 1, text  # named once (I9)
+    assert link.is_symlink() and os.readlink(link) == pointer
+    if before is not None:
+        assert referent.read_bytes() == before
+    assert _home_state(home) == state, text
 
 
 @pytest.mark.parametrize("destination", ["package-source", "apm-modules"])
