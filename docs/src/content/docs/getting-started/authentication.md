@@ -56,7 +56,10 @@ APM does not recognise turns strict mode on and prints a warning.
 
 A token for one kind of host is never sent to another: a `GITHUB_TOKEN` set
 in CI never reaches GitLab. APM sends credentials as an HTTPS header, never
-in a URL, and does not store them. Every variable:
+in a URL, and does not store them. A git request that carries a credential
+follows a moved repository only on the same host (one retry at the new URL);
+a move to another host fails, naming both hosts, whatever `followRedirects`
+your own Git config sets. Every variable:
 [Environment variables](../../reference/environment-variables/).
 
 ## GitHub and GitHub Enterprise
@@ -283,10 +286,16 @@ that quota does not cover; the rate limit does not make APM send your
 credential for that lookup. If `git ls-remote` also fails, the command exits
 non-zero, names the dependency, and writes no lock entry without its commit.
 A server error, an unreadable answer, or an unreachable GitHub API (for
-example a proxy that blocks `api.github.com`) fails the same way.
-A dependency whose commit APM cannot learn by design (a host without a commits
-API, Artifactory, an Azure DevOps branch) is still locked without one, with a
-warning.
+example a proxy that blocks `api.github.com`) also falls back to
+`git ls-remote`, and fails only if that fails too.
+Other hosts follow the same rule. GitLab's commits API answers the commit
+directly; a GitLab throttle, server error or unreachable API falls back to
+`git ls-remote` on the same host. Hosts without a commits API (generic Git,
+Bitbucket, Azure DevOps) and SSH remotes resolve an unpinned ref with one
+`git ls-remote` per repository. When no route names the commit, the command
+exits non-zero and names the dependency. Artifactory routes are the only
+exclusion: they have no Git origin to list, so they are still locked without a
+commit, with a warning.
 
 GitHub Enterprise Cloud (`*.ghe.com`) and GitHub Enterprise Server recover the
 same way: a throttled commits API falls back to `git ls-remote` on the same

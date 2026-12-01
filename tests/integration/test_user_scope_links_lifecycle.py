@@ -483,6 +483,35 @@ def test_user_scope_install_refuses_a_link_another_user_owns(
     assert link.name in text, text
 
 
+def test_foreign_link_refusal_names_the_full_user_path(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A foreign-owned -g config link below a nested harness root is named in full,
+    ``~/.codeium/windsurf/hooks.json -> <target>``, never by its last two parts (R81)."""
+    world, _ = _user_world(tmp_path, apm_binary_path, "windsurf")
+    home = world.isolated.home
+    profile = KNOWN_TARGETS["windsurf"]
+    rel = f"{profile.user_root_dir or profile.root_dir}/{_MERGE_HOOK_TARGETS['windsurf'].config_filename}"
+    link = home / rel
+    link.parent.mkdir(parents=True)
+    real = home / "dotfiles" / link.name
+    real.parent.mkdir()
+    real.write_text("{}\n", encoding="utf-8")
+    os.symlink(real, link)
+    pointer = os.readlink(link)
+    _foreign(world, link)
+    before = _home_state(home)
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert f"link you do not own: ~/{rel} -> {pointer}" in text, text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert real.read_text(encoding="utf-8") == "{}\n"
+    assert _home_state(home) == before, text
+
+
 @pytest.mark.parametrize("kind", _FOREIGN_KINDS)
 def test_user_scope_uninstall_refuses_a_link_another_user_owns(
     tmp_path: Path, apm_binary_path: Path, kind: str

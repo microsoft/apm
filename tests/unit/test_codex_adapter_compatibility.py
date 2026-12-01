@@ -183,7 +183,8 @@ class TestGetCurrentConfig:
         assert result is not None
         assert "mcp_servers" in result
 
-    def test_returns_none_on_toml_decode_error(self, tmp_path: Path) -> None:
+    def test_refuses_an_unparseable_toml_by_name(self, tmp_path: Path) -> None:
+        """A TOML syntax error is refused by name and position, never read as empty (#5596)."""
         codex_dir = tmp_path / ".codex"
         codex_dir.mkdir()
         config_file = codex_dir / "config.toml"
@@ -192,9 +193,14 @@ class TestGetCurrentConfig:
         with patch("apm_cli.core.null_logger._rich_warning") as mock_warning:
             result = adapter.get_current_config()
         assert result is None
+        mock_warning.assert_called_once()
         warning = mock_warning.call_args.args[0]
+        assert warning.startswith(
+            "Refusing to change .codex/config.toml: it is not valid TOML (line 1 column"
+        )
         assert "read or parse" in warning
         assert "inspect the file or delete it" in warning
+        assert config_file.read_text(encoding="utf-8") == "this is ::: not valid toml !!!"
 
     def test_returns_none_on_os_error(self, tmp_path: Path) -> None:
         codex_dir = tmp_path / ".codex"
