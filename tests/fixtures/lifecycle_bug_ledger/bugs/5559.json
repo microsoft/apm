@@ -29,6 +29,7 @@
     "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_update_keeps_an_edited_entry_and_writes_the_new_one",
     "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_a_retire_before_a_sibling_merge_states_the_end_state",
     "tests/integration/test_install_undeclared_dependency_hooks_lifecycle.py::test_a_failed_target_does_not_drop_another_targets_claim",
-    "tests/integration/test_cleanup_deployment_evidence_lifecycle.py::test_root_apm_edited_stale_file_is_named_once"
+    "tests/integration/test_cleanup_deployment_evidence_lifecycle.py::test_root_apm_edited_stale_file_is_named_once",
+    "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_drop_with_an_unreadable_config_keeps_entries_and_scripts"
   ]
 }
