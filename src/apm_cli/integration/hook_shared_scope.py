@@ -209,10 +209,11 @@ def _source_bindings(document: object, target_name: str):
 
 def _read_hook_source(path: Path) -> object:
     """Parse one package-shipped hook source; a link or special file raises, never blocks."""
+    from apm_cli.integration.user_config_reader import parse_strict_json
     from apm_cli.utils.path_security import open_regular_file
 
     with open_regular_file(path) as handle:
-        return json.loads(handle.read().decode("utf-8"))
+        return parse_strict_json(handle.read(), path)
 
 
 def _shipped_bindings(root: Path, target_name: str) -> frozenset[Binding] | None:
