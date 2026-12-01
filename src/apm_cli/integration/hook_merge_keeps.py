@@ -564,3 +564,61 @@ def _holds_unmarked(hooks: dict) -> bool:
         if isinstance(entries, list)
         for entry in entries
     )
+
+
+def name_former_twins(project_root: Path, targets, removed_scripts: set, warn) -> set:
+    """Name each user twin of a removed package's entry once; return the scripts it holds (R189c).
+
+    Read before uninstall wipes the merged configs: an unmarked entry
+    byte-identical to an APM entry that runs a script being removed is the
+    user's (no live record claims it), so it stays. It is named once with
+    *warn*, and the removed scripts its commands run are returned so they
+    stay deployed and no entry runs a missing file.
+    """
+    held: set = set()
+    if not removed_scripts:
+        return held
+    for target in targets or ():
+        view = _ho._target_view(project_root, target)
+        if view is None:
+            continue
+        _sidecar_path, _sidecar, hooks, shown = view
+        for event, entries in hooks.items():
+            entries = (
+                [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
+            )
+            former = {
+                _ho._content_key(e)
+                for e in entries
+                if "_apm_source" in e and _runs_any(event, e, removed_scripts)
+            }
+            for twin in (e for e in entries if "_apm_source" not in e):
+                if _ho._content_key(twin) not in former:
+                    continue
+                held |= {s for s in removed_scripts if _runs_any(event, twin, {s})}
+                warn(_former_twin_notice(event, twin, shown))
+    return held
+
+
+def _runs_any(event: str, entry: dict, scripts) -> bool:
+    """Whether a command of *entry* names one of *scripts*, from its root or below it."""
+    commands = _ho._entry_commands(event, entry)
+    spellings = set()
+    for script in scripts:
+        path = str(script).replace("\\", "/")
+        spellings |= {path, path.split("/", 1)[-1]}  # cursor runs hooks/... from .cursor
+    return any(spelling in command for command in commands for spelling in spellings)
+
+
+def _former_twin_notice(event: str, entry: dict, shown: str) -> str:
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    matcher = entry.get("matcher") if isinstance(entry.get("matcher"), str) else "(no matcher)"
+    slot = printable_ascii_text(f"{event}/{matcher}")
+    return kept_note(
+        f"a hook entry in {shown} identical to the removed {slot} entry"
+        f"{_ho._commands_suffix([(event, entry)])}",
+        "no ownership record claims it, so APM left it and the script it runs in place",
+        "Remove them yourself if they are no longer wanted.",
+    )
