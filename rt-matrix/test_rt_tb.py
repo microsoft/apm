@@ -7,7 +7,8 @@ from __future__ import annotations
 import json
 
 import pytest
-from test_rt5552 import FILES, INSTALL, VDEP, assert_d1, scen
+from rt5552_harness import Repo
+from test_rt5552 import FILES, INSTALL, PKG_YML, RULE, VDEP, assert_d1, scen
 
 REPO = "rt-org/rules"
 
@@ -27,9 +28,11 @@ def _evidence(cell, res):
 @pytest.mark.parametrize("rest", ["403api", "403sec", "ok"])
 @pytest.mark.parametrize("body", ["403tbody", "403tsec"])
 @pytest.mark.parametrize("op", ["install", "update_seeded"])
-def test_TB_git_403_throttle_body_no_headers(tmp_path, op, body, rest):
-    s = scen(tmp_path)
-    s.manifest([VDEP])
+@pytest.mark.parametrize("kind", ["file", "package"])
+def test_TB_git_403_throttle_body_no_headers(tmp_path, kind, op, body, rest):
+    files = FILES if kind == "file" else {**FILES, "apm.yml": PKG_YML, ".apm/instructions/pkg.instructions.md": RULE}
+    s = scen(tmp_path, repos=[Repo(REPO, files)])
+    s.manifest([VDEP if kind == "file" else REPO])
     if op == "update_seeded":
         first = s.run(INSTALL, tokens=True)
         if first.rc != 0:
@@ -39,7 +42,7 @@ def test_TB_git_403_throttle_body_no_headers(tmp_path, op, body, rest):
     else:
         args = INSTALL
     res = s.run(args, tokens=True, default_mode=rest, git_fault={REPO: body})
-    _evidence(f"TB-{op}-{body}-rest_{rest}", res)
+    _evidence(f"TB-{kind}-{op}-{body}-rest_{rest}", res)
     assert not [p for p, a in res.git_auth_hits if a], "a git request carried Authorization after the throttle-body 403"
     if not any(p.strip("/").startswith("403t") for _t, p in res.status_hits):
         if rest == "ok":
