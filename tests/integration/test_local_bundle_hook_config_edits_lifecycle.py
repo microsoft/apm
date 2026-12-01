@@ -562,10 +562,30 @@ def test_a_rejected_bundle_invocation_changes_nothing(
     assert tree_bytes(consumer) == before, "the refused install changed files"
     assert _asides(consumer) == [] and config.exists()
 
+    # The next valid command re-checks the scope and moves the edited config aside.
+    valid = world.apm(consumer, "install", expect=None)
+    valid_text = _squeezed(valid)
+    assert valid.returncode == 0, valid_text
+    assert not config.exists() and len(_asides(consumer)) == 1, valid_text
+    assert _named(valid_text, f"Moved hook config {_rel(consumer, config)} ") == 1, valid_text
 
-def test_a_scope_without_a_manifest_is_rechecked(tmp_path: Path, apm_binary_path: Path) -> None:
-    """Local bundles create no manifest: with only a user-level grant, withdrawing it
-    still re-checks the scope on the explicit (hookless) reinstall (I4)."""
+
+def _changed(before: dict[str, bytes], after: dict[str, bytes]) -> set[str]:
+    return {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
+
+
+@pytest.mark.parametrize("change", ["denied", "withdrawn"])
+def test_a_scope_without_a_manifest_is_rechecked(
+    tmp_path: Path, apm_binary_path: Path, change: str
+) -> None:
+    """Local bundles create no manifest, so the scope's gate comes from the user layer.
+
+    [denied]: a user-level deny turns the gate on, and the explicit (hookless) reinstall
+    re-checks the scope: the edited config moves aside and nothing else of it stays (I4).
+    [withdrawn]: emptying the user allow list leaves no layer opting into the gate
+    (``build_exec_trust_context``: a project block, a user deny or org policy), so trust
+    admits every hook, as it did at install; the config stays, byte-identical, unnamed.
+    """
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     producer = _producer(world)
     bundle, key = _pack(world, producer, tmp_path, "1.0.0")
@@ -577,20 +597,36 @@ def test_a_scope_without_a_manifest_is_rechecked(tmp_path: Path, apm_binary_path
     config = _config(consumer)
     config.write_bytes(config.read_bytes() + _EDIT.encode())
     edited = config.read_bytes()
-    withdrawn = {"executables": {"allow": {}, "deny": {key: {"hooks": True}}}}
-    user_config.write_text(json.dumps(withdrawn))
+    deny = {key: {"hooks": True}} if change == "denied" else {}
+    user_config.write_text(json.dumps({"executables": {"allow": {}, "deny": deny}}))
     (consumer / "apm.yml").unlink(missing_ok=True)  # the scope holds no manifest
     shutil.rmtree(producer / ".apm" / "hooks")
     hookless, _ = _pack(world, producer, tmp_path, "1.0.1")
+    before = tree_bytes(consumer)
 
     result = world.apm(consumer, "install", str(hookless), expect=None)
 
     text = _squeezed(result)
     assert result.returncode == 0, text
-    assert not config.exists(), "a config of a withdrawn grant stayed active"
+    after = tree_bytes(consumer)
+    rel = _rel(consumer, config)
+    if change == "withdrawn":
+        assert config.read_bytes() == edited, "a config trust still admits changed"
+        assert _asides(consumer) == []
+        assert "Moved hook config" not in text, text
+        return
+    assert not config.exists(), "a config of a denied grant stayed active"
     (aside,) = _asides(consumer)
     assert aside.read_bytes() == edited
-    assert _named(text, f"Moved hook config {_rel(consumer, config)} ") == 1, text
+    assert _named(text, f"Moved hook config {rel} ") == 1, text
+    # The full state diff: the config became the aside; the rest is the bundle's own
+    # retirement (its scripts, its approval record) and the lock that records it.
+    changed = _changed(before, after)
+    assert {rel, _rel(consumer, aside)} <= changed, changed
+    bookkeeping = {"apm.lock.yaml", ".github/apm-hooks.json"}
+    other = {path for path in changed - {rel, _rel(consumer, aside)} - bookkeeping}
+    assert all(path.startswith(".github/hooks/scripts/") for path in other), other
+    assert all(path not in after for path in other), f"changed, not retired: {other}"
 
 
 @pytest.mark.parametrize("destination", ["empty", "unrelated-manifest"])
@@ -644,11 +680,14 @@ def test_a_refused_archive_install_leaves_no_extraction(
     temp_root = world.isolated.temp_root
     before = sorted(temp_root.glob("apm-local-bundle-*")) if temp_root.is_dir() else []
 
+    tree = tree_bytes(consumer)
+
     result = world.apm(consumer, "install", str(archive), expect=None)
 
     text = _squeezed(result)
     assert result.returncode == 1, text
     assert text.count("Failed to parse") == 1, text
+    assert tree_bytes(consumer) == tree, "the refused install changed files"
     after = sorted(temp_root.glob("apm-local-bundle-*")) if temp_root.is_dir() else []
     assert after == before, f"the refused install left its extraction behind: {after}"
 
