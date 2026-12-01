@@ -21,6 +21,7 @@
     "tests/integration/test_user_scope_links_lifecycle.py::test_user_scope_install_refuses_a_target_chowned_to_nobody",
     "tests/integration/test_user_scope_links_lifecycle.py::test_user_scope_never_replaces_an_unusable_config_link",
     "tests/integration/test_user_scope_links_lifecycle.py::test_user_scope_never_writes_the_hook_sidecar_through_a_link",
+    "tests/integration/test_user_scope_links_lifecycle.py::test_user_scope_refuses_a_dotfiles_link_into_a_directory_holding_apm_yml",
     "tests/integration/test_user_scope_links_lifecycle.py::test_user_scope_refuses_an_inner_link_into_a_package_or_apm_tree",
     "tests/integration/test_user_scope_links_lifecycle.py::test_user_scope_uninstall_refuses_a_link_another_user_owns",
     "tests/integration/test_user_scope_links_lifecycle.py::test_user_scope_writes_hooks_through_an_inner_link_outside_home",
@@ -28,6 +29,7 @@
     "tests/integration/test_user_scope_links_lifecycle.py::test_user_scope_writes_through_a_linked_hook_config",
     "tests/integration/test_user_scope_mcp_config_links_lifecycle.py::test_user_scope_mcp_refuses_an_external_home_link_another_user_owns",
     "tests/integration/test_user_scope_mcp_config_links_lifecycle.py::test_user_scope_mcp_writes_and_cleans_through_a_link_in_an_external_home",
+    "tests/unit/utils/test_user_link_policy.py::test_a_link_is_never_followed_when_the_apm_cache_cannot_be_located",
     "tests/unit/utils/test_user_link_policy.py::test_a_nested_dotfiles_chain_is_followed_from_its_outer_link"
   ]
 }

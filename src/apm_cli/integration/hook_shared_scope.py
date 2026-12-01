@@ -415,7 +415,6 @@ def retire_user_scope_root_local(project_root: Path, targets):
     text mentions ``$HOME``, stays. A refused config link is a per-target
     failure the caller names, never an install failure.
     """
-    from apm_cli.integration.hook_integrator import HookIntegrator
     from apm_cli.utils.path_security import PathTraversalError
 
     markers = root_local_markers(Path.home())
@@ -432,20 +431,47 @@ def retire_user_scope_root_local(project_root: Path, targets):
                 return False
         return bool(commands)
 
-    integrator = HookIntegrator()
     for target in targets:
         if not _sidecar_names_local(project_root, target):
             continue
         try:
-            result = integrator._retire_source_markers(
-                project_root, [target], markers, spare=lambda entry: not earlier_copy(entry)
-            )
+            result = _retire_sparing(project_root, target, markers, earlier_copy)
         except (PathTraversalError, OSError):
             config = _config_path_shown(target)
             result = {"errors": 1, "failed_paths": [config], "failed_targets": [target.name]}
         stats["errors"] += result.get("errors", 0)
         stats["failed_paths"] += list(result.get("failed_paths", []))
         stats["failed_targets"] += list(result.get("failed_targets", []))
+    return stats
+
+
+def _retire_sparing(project_root: Path, target, markers: frozenset[str], retire) -> dict:
+    """Remove *markers*' entries that *retire* accepts from one target's merged config."""
+    from apm_cli.integration.hook_bundle import hook_cleanup_root
+    from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
+    from apm_cli.integration.hook_ownership import clean_source_entries, target_user_scope
+    from apm_cli.utils.paths import portable_relpath
+
+    stats: dict = {"files_removed": 0, "errors": 0, "failed_paths": [], "failed_targets": []}
+    config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+    if config is None:
+        return stats
+    json_path = project_root / target.root_dir / config.config_filename
+    sidecar = json_path.parent / _APM_HOOKS_SIDECAR
+    keep = retirement_keep(target, json_path, markers)
+    if keep is not None:
+        owner = {"container": config.event_container_key, "defaults": config.top_level_defaults}
+        clean_source_entries(
+            json_path, markers, stats, sidecar_path=sidecar, dry_run=False, **owner,
+            root=hook_cleanup_root(target, project_root), user_scope=target_user_scope(target),
+            keep=lambda entry: keep(entry) or not retire(entry),
+        )  # fmt: skip
+    if keep is None or stats["errors"]:
+        stats["errors"] = max(stats["errors"], 1)
+        stats["failed_paths"] += [
+            portable_relpath(path, project_root) for path in (json_path, sidecar)
+        ]
+        stats["failed_targets"].append(target.name)
     return stats
 
 

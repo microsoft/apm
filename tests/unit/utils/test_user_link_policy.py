@@ -187,3 +187,20 @@ def test_a_nested_dotfiles_chain_is_followed_from_its_outer_link(
         package.mkdir(parents=True)
         with pytest.raises(PathTraversalError):
             ensure_path_within(package / ".." / ".." / ".." / ".claude" / "skills" / "x", package)
+
+
+def test_a_link_is_never_followed_when_the_apm_cache_cannot_be_located(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5648: the package/APM-tree guard fails closed when the cache root errors."""
+    from apm_cli.utils.path_security import followed_user_link
+
+    with following_user_links([home / ".claude"]):
+        assert followed_user_link(home / ".claude")
+
+    def unavailable(**_kwargs):
+        raise ValueError("cache root unavailable")
+
+    monkeypatch.setattr("apm_cli.cache.paths.get_cache_root", unavailable)
+    with following_user_links([home / ".claude"]):
+        assert not followed_user_link(home / ".claude")

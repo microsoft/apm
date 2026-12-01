@@ -177,7 +177,7 @@ def _reaches_apm_or_package_source(link: str) -> bool:
     package is any directory below HOME (HOME itself excluded: a project may
     be rooted there) that holds an ``apm.yml``.
     """
-    from apm_cli.core.scope import get_apm_home
+    from apm_cli.core.scope import get_apm_home, manifest_file
 
     real = os.path.realpath(link)
     guarded = [os.path.realpath(get_apm_home())]
@@ -186,15 +186,13 @@ def _reaches_apm_or_package_source(link: str) -> bool:
 
         guarded.append(os.path.realpath(get_cache_root(ensure=False)))
     except Exception:
-        pass
+        return True  # the cache cannot be located: never follow (fail closed)
     if any(real == root or real.startswith(root.rstrip(os.sep) + os.sep) for root in guarded):
         return True
     home = os.path.realpath(os.path.expanduser("~"))
     current = real if os.path.isdir(real) else os.path.dirname(real)
     while current and current != home:
-        if os.path.basename(current) == "apm_modules" or os.path.isfile(
-            os.path.join(current, "apm.yml")
-        ):
+        if os.path.basename(current) == "apm_modules" or manifest_file(Path(current)).is_file():
             return True
         parent = os.path.dirname(current)
         if parent == current:
