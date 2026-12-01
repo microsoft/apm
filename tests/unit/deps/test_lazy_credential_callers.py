@@ -171,19 +171,28 @@ def test_a_ghes_auth_first_caller_resolves_once_up_front(caller: str) -> None:
         assert "Authorization" in first, "an auth-first caller never sends anonymously first"
 
 
-def test_a_ghes_listing_that_succeeds_anonymously_resolves_nothing() -> None:
-    """GHES listing is anonymous-first (unauth_first): an anonymous success reads nothing."""
+def test_a_ghes_listing_and_its_memo_resolve_once_up_front() -> None:
+    """By code, GHES has no anonymous-first caller: the listing plan resolves before its
+    first request (git_reference_resolver._listing_plan; v0.39.2
+    git_reference_resolver.py:194). Two listings and the memo key share that ONE."""
     resolver, manager = _resolver()
+    envs: list[dict[str, str]] = []
+
+    def ls_remote(url: str, *patterns: str, env: dict[str, str], options: tuple[str, ...]):
+        envs.append(dict(env))
+        return _ls_remote(url, *patterns, env=env, options=options)
+
     with (
         patch.dict(os.environ, {"GITHUB_HOST": _GHES}, clear=True),
-        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=_ls_remote),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
         invocation_scope(),
     ):
         for _ in range(2):
             refs = GitHubPackageDownloader(auth_resolver=resolver)._refs
             assert refs.memoized_remote_refs(_ghes_file())
 
-    assert _resolutions(manager) == 0
+    assert _resolutions(manager) == 1
+    assert len(envs) == 1
 
 
 def test_github_auth_first_opt_in_resolves_once_up_front() -> None:
