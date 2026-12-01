@@ -639,3 +639,56 @@ def test_uninstall_refuses_an_unparseable_config_a_legacy_lock_owns(
     assert output.count("Uninstall refused before any change.") == 1, output
     assert {path: path.read_bytes() for path in watched} == before, output
     assert tree_digest(world.project) == project_before, output
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_uninstall_cleans_a_parseable_config_a_legacy_lock_owns(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """#5653 over-refusal guard: with a lock without ``mcp_target_servers`` the preflight
+    judges every runtime (fail closed), yet a parseable config, and a runtime with no
+    config at all, are NOT refused. Uninstall exits 0, the package's server goes, the
+    user's own server and an unrelated parseable config keep their bytes."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    package = world.isolated.package_root / "mcp-pkg"
+    _mcp_package(package, [_KEEP])
+    user = scope == "user"
+    home, user_dir = world.isolated.home, world.isolated.config_root
+    manifest_dir = user_dir if user else world.project
+    _package_manifest(manifest_dir, "cursor", package)
+    flags = ("-g",) if user else ()
+    cwd = home if user else world.project
+    if not user:
+        (world.project / ".cursor").mkdir()
+    world.apm("install", *flags, "--trust-transitive-mcp", cwd=cwd)
+    lock_path = manifest_dir / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
+    assert lock.pop("mcp_target_servers", None), lock
+    dump_yaml(lock, lock_path)
+    config = (home if user else world.project) / ".cursor" / "mcp.json"
+    data = json.loads(config.read_text(encoding="utf-8"))
+    assert _KEEP in data["mcpServers"], data
+    mine = {"command": "my-own-server", "args": ["--stdio"]}
+    data["mcpServers"]["mine"] = mine
+    config.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    unrelated = None
+    if not user:  # a parseable config of a runtime this package never targeted
+        unrelated = world.project / ".vscode" / "mcp.json"
+        unrelated.parent.mkdir()
+        unrelated.write_text('{"servers": {"theirs": {"command": "x"}}}\n', encoding="utf-8")
+    unrelated_before = unrelated.read_bytes() if unrelated is not None else None
+
+    result = world.apm("uninstall", *flags, str(package), cwd=cwd, expect=None)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, output
+    assert "Refusing to change " not in output, output
+    assert "Preserved MCP config" not in output, output
+    assert "Uninstall refused" not in output, output
+    after = json.loads(config.read_text(encoding="utf-8"))["mcpServers"]
+    assert _KEEP not in after, after
+    assert after.get("mine") == mine, after
+    assert str(package) not in (manifest_dir / "apm.yml").read_text(encoding="utf-8"), output
+    assert "mcp-pkg" not in lock_path.read_text(encoding="utf-8"), output
+    if unrelated is not None:
+        assert unrelated.read_bytes() == unrelated_before, output
