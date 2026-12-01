@@ -408,8 +408,8 @@ class TestTryWithFallback:
         """D1 (a): a throttled anonymous leg re-raises; no credential is resolved."""
         with (
             patch.dict(os.environ, {"GITHUB_APM_PAT": "ghp_fallback"}, clear=True),
-            _NO_GIT_CRED,
-            _NO_GH_CLI,
+            _NO_GIT_CRED as fill,
+            _NO_GH_CLI as gh_cli,
         ):
             resolver = AuthResolver()
             calls: list = []
@@ -423,6 +423,8 @@ class TestTryWithFallback:
             tried = resolver.describe_credential_tried("github.com")
         assert calls == [None]
         assert tried == "no credential sent"
+        assert gh_cli.call_count == 0
+        assert fill.call_count == 0
 
     def test_auth_first_succeeds(self) -> None:
         with (
