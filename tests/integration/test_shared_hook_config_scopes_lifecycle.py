@@ -1036,7 +1036,16 @@ def test_an_inline_bash_key_copy_the_other_scope_ships_is_kept(
 
 # -- audit (#5658) ---------------------------------------------------------------
 
-_AUDITS = {False: ("audit", "--ci", "--no-policy"), True: ("audit", "--ci", "--no-policy", "-g")}
+
+def _audit(shared: SharedWorld, *, user: bool):
+    """``apm audit --ci`` for one scope; user scope is audited from ``$APM_HOME``.
+
+    ``apm audit`` has no scope flag: run from the user metadata workspace it
+    audits user scope (core/scope.py ``get_workspace_deploy_root``; docs
+    reference/cli/audit.md).
+    """
+    cwd = shared.user_dir if user else shared.home
+    return shared.world.apm("audit", "--ci", "--no-policy", cwd=cwd, expect=None)
 
 
 def _audit_state(shared: SharedWorld) -> tuple:
@@ -1079,14 +1088,14 @@ def _edit_entries(shared: SharedWorld, needle: str) -> None:
 def test_each_scopes_audit_passes_beside_the_other_scopes_entries(
     tmp_path: Path, apm_binary_path: Path, order: str
 ) -> None:
-    """apm audit --ci and apm audit --ci -g each judge only their own scope's entries."""
+    """apm audit --ci at HOME and at $APM_HOME each judge only their own scope's entries."""
     shared = SharedWorld(tmp_path, apm_binary_path)
     shared.install(order)
     assert shared.entries("pkga") and shared.entries("pkgb")
     before = _audit_state(shared)
 
     for user in (False, True):
-        result = shared.apm(*_AUDITS[user], expect=None)
+        result = _audit(shared, user=user)
         assert result.returncode == 0, result.stdout + result.stderr
 
     assert _audit_state(shared) == before
@@ -1101,15 +1110,15 @@ def test_each_scopes_audit_passes_beside_the_other_scopes_entries(
 def test_an_edit_to_one_scopes_entry_fails_only_that_scopes_audit(
     tmp_path: Path, apm_binary_path: Path, order: str, edited: str
 ) -> None:
-    """Editing pkga's (project) or pkgb's (-g) entry is reported by that scope's audit alone."""
+    """Editing pkga's (project) or pkgb's (user) entry is reported by that scope's audit alone."""
     shared = SharedWorld(tmp_path, apm_binary_path)
     shared.install(order)
     user = edited == "user"
     _edit_entries(shared, "pkgb.sh" if user else "pkga.sh")
     before = _audit_state(shared)
 
-    own = shared.apm(*_AUDITS[user], expect=None)
-    other = shared.apm(*_AUDITS[not user], expect=None)
+    own = _audit(shared, user=user)
+    other = _audit(shared, user=not user)
 
     assert _audit_state(shared) == before, "audit wrote to the shared config or a scope's files"
     _assert_frozen_agrees(shared, {user: own, not user: other})
@@ -1131,7 +1140,7 @@ def test_a_scope_without_hooks_passes_audit_beside_the_other_scopes_entries(
     kept = "pkga" if user else "pkgb"
     assert shared.entries(kept) and not shared.entries("pkgb" if user else "pkga")
 
-    result = shared.apm(*_AUDITS[user], expect=None)
+    result = _audit(shared, user=user)
     assert result.returncode == 0, result.stdout + result.stderr
 
 
@@ -1150,13 +1159,13 @@ def test_an_edit_to_an_entry_both_scopes_claim_fails_both_audits(
     rows = _rows(shared.config, "pkgc-inline", config=True)
     assert rows and all("CLAUDE_PROJECT_DIR" not in json.dumps(row) for row in rows)
     for user in (False, True):
-        clean = shared.apm(*_AUDITS[user], expect=None)
+        clean = _audit(shared, user=user)
         assert clean.returncode == 0, clean.stdout + clean.stderr
 
     _edit_entries(shared, "pkgc-inline")
     before = _audit_state(shared)
 
-    audits = {user: shared.apm(*_AUDITS[user], expect=None) for user in (False, True)}
+    audits = {user: _audit(shared, user=user) for user in (False, True)}
     for result in audits.values():
         assert result.returncode == 1, result.stdout + result.stderr
         assert "settings.json" in result.stdout + result.stderr
@@ -1179,7 +1188,7 @@ def test_a_duplicated_owned_entry_fails_its_scopes_audit(
     shared.config.write_text(json.dumps(config, indent=2), encoding="utf-8")
     before = _audit_state(shared)
 
-    result = shared.apm(*_AUDITS[user], expect=None)
+    result = _audit(shared, user=user)
 
     assert result.returncode == 1, result.stdout + result.stderr
     assert "settings.json" in result.stdout + result.stderr
