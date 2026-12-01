@@ -85,7 +85,8 @@ CELLS = ([(v, op, t, "project") for v in ("dup2", "dup3", "other_pkg", "diff_has
          + [("dup2", op, t, "project") for op in ("install", "uninstall", "prune") for t in ("codex", "gemini")]
          + [("dup2", op, t, "user") for op in ("install", "uninstall") for t in ("claude", "cursor", "codex", "gemini")]
          + [("other_pkg", "uninstall", t, "user") for t in ("claude", "cursor")]
-         + [(v, "seq", t, "project") for v in ("dup2", "other_pkg", "single_control") for t in ("claude", "cursor")])
+         + [(v, "seq", t, sc) for v in ("dup2", "other_pkg", "single_control") for t in ("claude", "cursor")
+            for sc in ("project", "user")])
 
 
 @pytest.mark.parametrize("variant,op,target,scope", CELLS, ids=["-".join(c) for c in CELLS])
