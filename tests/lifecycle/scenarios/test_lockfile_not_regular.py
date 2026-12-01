@@ -346,3 +346,28 @@ def test_view_of_an_installed_package_reads_a_regular_lockfile(lifecycle_world) 
 
     assert result.returncode == 0, _evidence(result)
     assert "p-skill" in result.stdout, _evidence(result)
+
+
+@_needs_fifo
+def test_a_bundle_whose_own_lockfile_is_a_fifo_is_refused(lifecycle_world) -> None:
+    """A local bundle directory whose apm.lock.yaml is a FIFO is refused by name, never
+    read as a bundle without a lockfile (#5678 review: local_bundle is_file pre-check)."""
+    import shutil
+
+    world = lifecycle_world
+    bundle = world.root / "unpacked-bundle"
+    shutil.unpack_archive(world.packages["p-pack:bundle"].spec, bundle)
+    (lock,) = bundle.rglob("apm.lock.yaml")
+    lock.unlink()
+    os.mkfifo(lock)
+    roots = {"project": world.project, "home": world.home, "apm-home": world.apm_home}
+    before = _state(roots)
+
+    result = _run_bounded(world, f"install {lock.parent}", "project", timeout=_REFUSAL_TIMEOUT)
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 1, _evidence(result)
+    assert output.count(_SAYS) == 1, _evidence(result)
+    assert output.count("(it is a FIFO)") == 1, _evidence(result)
+    assert stat.S_ISFIFO(lock.lstat().st_mode), "the bundle lockfile was replaced"
+    assert _state(roots) == before, "a refused command changed durable state"
