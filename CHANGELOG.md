@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hook configs shared by a home-rooted project and `-g` keep each scope's entries, `-g` writes through dotfiles links you own and `uninstall -g` removes through them only what it wrote, and the hook entries you wrote or edited are kept. (#5598, #5645, #5677, #5684)
 - Git credentials stay on the host they were configured for, and a GitHub rate limit never sends one. (#5631, #5643)
 
-Before you upgrade, skim the upgrade notes: some commands now stop with a named fix where they used to continue.
+Before you upgrade, skim the upgrade notes: some commands now stop with a named fix instead of continuing.
 
 ### Upgrade notes
 
