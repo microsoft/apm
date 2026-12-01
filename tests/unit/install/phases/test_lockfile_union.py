@@ -294,6 +294,35 @@ class TestCurrentInstallGovernance:
         assert ".agents/" not in file_prefixes
         assert ".agents/hooks/" not in install_governance([_known("copilot")])[0]
 
+    @pytest.mark.parametrize(("co_owned", "kept"), [(False, False), (True, True)])
+    def test_v0392_legacy_hook_script_rows_are_reattributed(self, tmp_path, co_owned, kept):
+        """R187: an owner's own "legacy" antigravity script row retires; a co-owned one stays."""
+        from apm_cli.core.deployment_state import (
+            DeploymentLedger,
+            DeploymentLocator,
+            DeploymentRecord,
+            LocatorKind,
+        )
+        from apm_cli.install.manifest_reconcile import union_preserving
+
+        b = ".agents/hooks/p/scripts/b.sh"
+        owners = ("./vendor/p", "./vendor/q") if co_owned else ("./vendor/p",)
+        locator = DeploymentLocator(LocatorKind.PROJECT_RELATIVE, "legacy", b, None, "project")
+        record = DeploymentRecord(locator, owners, owners[-1], "sha256:" + "0" * 64)
+        files, _ = union_preserving(
+            current_files=[],
+            current_hashes={},
+            prior_files=[b],
+            prior_hashes={b: record.content_hash},
+            targets=[_known("antigravity")],
+            declared_targets=[_known("antigravity")],
+            prior_ledger=DeploymentLedger(records={locator.key: record}),
+            owner="./vendor/p",
+            project_root=tmp_path,
+        )
+
+        assert (b in files) is kept
+
     def test_shared_root_filename_governance_requires_exact_match(self):
         from apm_cli.install.manifest_reconcile import union_preserving
 

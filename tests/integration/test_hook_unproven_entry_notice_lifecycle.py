@@ -22,7 +22,7 @@ import pytest
 
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
-from apm_cli.utils.yaml_io import dump_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, write
 
 pytestmark = [
@@ -652,6 +652,40 @@ def test_drop_keeps_only_the_script_a_kept_entry_runs(
     for retired in ("b.sh", "p.sh"):
         assert retired not in after and not (cell.base / claimed[retired]).exists(), after
         assert f"Kept {claimed[retired]}:" not in _text(result), _text(result)
+
+
+def _as_v0392_lock(cell: _Scoped) -> int:
+    """Rewrite antigravity's hook-script rows to the "legacy" target v0.39.2 wrote (#5570)."""
+    path = cell.base / "apm.lock.yaml"
+    lock = load_yaml(path)
+    rows = [r for r in lock.get("deployments") or [] if r["value"].startswith(".agents/hooks/")]
+    for row in rows:
+        row["target"] = "legacy"
+    dump_yaml(lock, path)
+    return len(rows)
+
+
+def test_a_v0392_lock_retires_antigravitys_dropped_hook_scripts(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R187 upgrade path (red at b5d9036d): a v0.39.2 lock recorded p's antigravity scripts
+    under "legacy". The next drop re-attributes p's own rows: b.sh and p.sh go, unclaimed;
+    a.sh, which the user's edited entry runs, stays claimed, and that entry is named once."""
+    cell, claimed = _two_script_cell(tmp_path, apm_binary_path, "antigravity")
+    assert _as_v0392_lock(cell) == 3
+    _edit_command(cell, lambda command: command.replace("a.sh", "a.sh --user-flag"))
+
+    _drop_hooks(cell.package)
+    result = cell.apm("install")
+
+    _assert_named_once(result, f"Kept a hook entry in {cell.shown} that matches p's former ")
+    after = _claims(cell)
+    assert "a.sh" in after and (cell.base / claimed["a.sh"]).is_file(), after
+    for retired in ("b.sh", "p.sh"):
+        assert retired not in after and not (cell.base / claimed[retired]).exists(), after
+    rows = load_yaml(cell.base / "apm.lock.yaml").get("deployments") or []
+    hook_rows = [r for r in rows if r["value"].startswith(".agents/hooks/")]
+    assert {r["target"] for r in hook_rows} == {"antigravity"}, hook_rows
 
 
 def test_orphan_keeps_exactly_the_scripts_a_kept_entry_runs(
