@@ -1799,13 +1799,14 @@ def _stale_content_outcome(
     # Unlinking a managed final symlink removes no file content, so it
     # keeps its own rule (callers opt in via allow_final_symlink).
     if allow_final_symlink and stale_target.is_symlink():
-        if _tracks_below(stale_path, recorded_hashes) or stale_target.is_dir():
-            return _linked_outcome(stale_target, stale_path, result, diagnostics, dep_key)
-        if _followed_user_dir_link(stale_target):
-            return lambda: _release_followed_link(result, diagnostics, stale_path, dep_key)
-        if _managed_link_unlinkable(recorded_hashes.get(stale_path.replace("\\", "/"))):
+        linked = _dir_link_outcome(
+            stale_target, stale_path, recorded_hashes, result, diagnostics, dep_key
+        )
+        if linked is None and _managed_link_unlinkable(
+            recorded_hashes.get(stale_path.replace("\\", "/"))
+        ):
             return None
-        return lambda: _keep_replaced_by_link(result, diagnostics, stale_path, dep_key)
+        return linked or (lambda: _keep_replaced_by_link(result, diagnostics, stale_path, dep_key))
     # A hash of a link is its target's and of a non-file the empty hash: never proof.
     try:
         mode = os.lstat(stale_target).st_mode
@@ -1814,11 +1815,10 @@ def _stale_content_outcome(
     except OSError:
         mode = None
     if mode is not None and stat.S_ISLNK(mode):
-        if _tracks_below(stale_path, recorded_hashes) or stale_target.is_dir():
-            return _linked_outcome(stale_target, stale_path, result, diagnostics, dep_key)
-        if _followed_user_dir_link(stale_target):
-            return lambda: _release_followed_link(result, diagnostics, stale_path, dep_key)
-        return lambda: _keep_replaced_by_link(result, diagnostics, stale_path, dep_key)
+        linked = _dir_link_outcome(
+            stale_target, stale_path, recorded_hashes, result, diagnostics, dep_key
+        )
+        return linked or (lambda: _keep_replaced_by_link(result, diagnostics, stale_path, dep_key))
     verdict = evidence.verdict(stale_path, stale_target)
     if verdict == AUTHORIZED and (mode is None or not stat.S_ISREG(mode)):
         verdict = UNREADABLE
@@ -1890,6 +1890,15 @@ def _tracks_below(rel: str, tracked) -> bool:
     """Whether APM recorded a file below *rel* (a deployed directory, not a file)."""
     prefix = rel.replace("\\", "/").rstrip("/") + "/"
     return any(path.replace("\\", "/").startswith(prefix) for path in tracked)
+
+
+def _dir_link_outcome(
+    target: Path, rel: str, recorded_hashes, result: CleanupResult, diagnostics, dep_key: str
+) -> Callable[[], None] | None:
+    """The outcome of a stale path already known to be a link to a deployed directory."""
+    if _tracks_below(rel, recorded_hashes) or target.is_dir():
+        return _linked_outcome(target, rel, result, diagnostics, dep_key)
+    return None
 
 
 def _linked_outcome(
