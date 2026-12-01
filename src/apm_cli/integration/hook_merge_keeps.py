@@ -41,28 +41,19 @@ class MergeKeeps:
         """
         from apm_cli.integration.hook_ownership import (
             extract_apm_source_sidecar,
-            read_hook_object,
             remove_hook_sidecar,
             write_hook_sidecar,
         )
 
-        sidecar_out = extract_apm_source_sidecar(hooks)
-        if not sidecar_out:
-            if sidecar_path.exists():
-                remove_hook_sidecar(sidecar_path)
-            return
-        write_hook_sidecar(sidecar_path, sidecar_out, project_root, user_scope)
-        if not self.retained:
-            return
-        try:
-            data = read_hook_object(sidecar_path, regular_only=True)
-        except (OSError, ValueError, TypeError):
-            return
+        data = extract_apm_source_sidecar(hooks)
         for event, records in self.retained.items():
             entries = data.setdefault(event, [])
             if isinstance(entries, list):
                 entries.extend(records)
-        write_hook_sidecar(sidecar_path, data, project_root, user_scope)
+        if data:  # kept records alone still keep the file (an emptied descriptor)
+            write_hook_sidecar(sidecar_path, data, project_root, user_scope)
+        elif sidecar_path.exists():
+            remove_hook_sidecar(sidecar_path)
 
     def warn(self, diagnostics, integrator, package_info, project_root: Path, target, json_path):
         """Name each kept edited entry once on the merge path (R137); exit stays 0."""
@@ -89,12 +80,24 @@ def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:
     if not sidecar or not isinstance(hooks, dict):
         return MergeKeeps()
     markers = set(markers)
+    # Every owner's edited-entry records survive this rebuild (a sibling's included);
+    # only this package's kept entries are named by this merge.
+    owners = {
+        record["_apm_source"]
+        for records in sidecar.values()
+        if isinstance(records, list)
+        for record in records
+        if isinstance(record, dict) and isinstance(record.get("_apm_source"), str)
+    }
+    retained = edited_records(hooks, sidecar, owners, kept_unproven_entries(hooks, sidecar, owners))
     candidates = kept_unproven_entries(hooks, sidecar, markers)
-    retained = edited_records(hooks, sidecar, markers, candidates)
     kept = [
         (event, entry)
         for event, entry in candidates
-        if any(_same_slot(record, entry, event) for record in retained.get(event, ()))
+        if any(
+            record["_apm_source"] in markers and _same_slot(record, entry, event)
+            for record in retained.get(event, ())
+        )
     ]
     return MergeKeeps(kept, retained)
 
@@ -144,9 +147,10 @@ def kept_script_claims(project_root: Path, target, name, markers, managed):
 
     config = _MERGE_HOOK_TARGETS[target.name]
     prefix = f"{hook_scripts_parent(config.target_key, target.root_dir)}{name}/"
-    claimed = sorted({str(path) for path in managed or () if str(path).startswith(prefix)})
     paths: list[Path] = []
-    if claimed:
+    # The memoized prefix index answers "no scripts here" without a scan (perf).
+    if prefix in _ho._hook_script_claims(managed):
+        claimed = sorted({str(path) for path in managed if str(path).startswith(prefix)})
         json_path = project_root / target.root_dir / config.config_filename
         root = hook_cleanup_root(target, project_root)
         try:  # the record as the retirement left it; unreadable proves nothing
@@ -173,12 +177,18 @@ def kept_script_claims(project_root: Path, target, name, markers, managed):
             for event, entry in kept
             for command in _ho._entry_commands(event, entry)
         ]
-        # Only the exact files a kept entry runs; a retired entry's script goes (R94d).
+        # Only the exact files a kept entry runs, matched as R135 matches them (an
+        # anchored whole token); a retired entry's script goes (R94d).
+        user_scope = target_user_scope(target)
+        forms = _root_forms(target, project_root, user_scope)
         paths = [
             project_root / path
             for path in claimed
             if (project_root / path).is_file()
-            and any(re.search(re.escape(path) + r"(?![\w./-])", c) for c in commands)
+            and any(
+                _claimed_script_pattern({path}, forms, bare=not user_scope).search(c)
+                for c in commands
+            )
         ]
     return HookIntegrationResult(
         files_integrated=0, files_updated=0, files_skipped=0, target_paths=paths
