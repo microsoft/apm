@@ -241,3 +241,51 @@ def test_HK48_dotfiles_inner_link_control_writes_through(tmp_path, prim):
     assert not r.hang and r.rc == 0, r.tail()
     assert link.is_symlink() and (tgt / "user.txt").read_text() == "user\n", r.tail()
     assert len(new) > 1, f"the dotfiles inner link was not written through: {new}\n" + r.tail()
+
+
+SEC_FORMS = {
+    "backup": "bash ~/.claude/hooks/p/scripts/own{t}.sh.backup",
+    "echo_tilde": "echo ~/.claude/hooks/p/scripts/own{t}.sh",
+    "echo_home": "echo $HOME/.claude/hooks/p/scripts/own{t}.sh",
+    "quoted_cat": "cat \"$HOME/.claude/hooks/p/scripts/own{t}.sh\"",
+    "chained": "true; echo ${{HOME}}/.claude/hooks/p/scripts/own{t}.sh",
+    "ls_tilde": "ls -l ~/.claude/hooks/p/scripts/own{t}.sh",
+}
+
+
+@pytest.mark.parametrize("form", sorted(SEC_FORMS))
+def test_HK48_sec_unanchored_script_match_never_deletes_user_entry(tmp_path, form):
+    """hook_shared_scope _SCRIPT_PATH is unanchored: a user-authored, unmarked entry that merely MENTIONS a
+    claimed root-local script path (.backup, echo, quoted, ;-chained, $HOME vs ~) must never be deleted."""
+    import yaml
+
+    tok = _tok(f"sec-{form}")
+    s = Shared(tmp_path, "inline", tok)
+    home = s.w.home
+    hooks = home / ".apm/hooks"
+    (hooks / "scripts").mkdir(parents=True)
+    (hooks / "scripts" / f"own{tok}.sh").write_text("#!/bin/bash\nexit 0\n")
+    (hooks / "home.json").write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+        {"type": "command", "command": f"bash ./scripts/own{tok}.sh"}]}]}}))
+    g = _mkpkg(s.w.iso.root, "pkgg", [f"echo g-{tok}"])
+    s.manifest("project", [])
+    s.manifest("user", [str(g)])
+    assert s.install("project").rc == 0 and s.install("user").rc == 0
+    lock = s.gdir / "apm.lock.yaml"
+    data = yaml.safe_load(lock.read_text()) or {}
+    data["local_deployed_files"] = sorted(set(data.get("local_deployed_files") or [])
+                                          | {f".claude/hooks/p/scripts/own{tok}.sh"})
+    lock.write_text(yaml.safe_dump(data))
+    cfg = home / ".claude/settings.json"
+    doc = json.loads(cfg.read_text())
+    user_cmd = SEC_FORMS[form].format(t=tok)
+    doc.setdefault("hooks", {}).setdefault("PreToolUse", []).append(
+        {"matcher": "Bash", "hooks": [{"type": "command", "command": user_cmd}]})
+    cfg.write_text(json.dumps(doc, indent=2))
+    rs = [s.install("user"), s.install("project"), s.w.apm("uninstall", str(g), "-g", cwd=home)]
+    after = _commands(s)
+    evidence(f"5648/sec/{form}", "P-LAW-ownership.preserve_unowned", "gate", rcs=[r.rc for r in rs],
+             user_cmd=user_cmd, after=after, warns=[w for r in rs for w in r.warns()][:4])
+    assert not any(r.hang for r in rs), "hang"
+    assert user_cmd in after, f"SECURITY: an unrelated user entry was deleted ({form}): {after}"
+    assert any(f"own{tok}" in c and c != user_cmd for c in after), f"the project's own root-local hook was lost: {after}"

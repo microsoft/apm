@@ -242,11 +242,14 @@ def _all_cfgs(w):
     return out
 
 
+@pytest.mark.parametrize("third", ["windsurf", "antigravity"])
 @pytest.mark.parametrize("scope", ["project", "user"])
-def test_HK54_R149_removal_retires_everywhere(tmp_path, scope):
+def test_HK54_R149_removal_retires_everywhere(tmp_path, scope, third):
     """A dep's entries recorded on a target the manifest no longer selects: uninstall still retires every
     entry carrying its marker on every target, with no dangling script reference."""
-    for trio in (("claude", "cursor", "windsurf"), ("claude", "gemini", "windsurf")):
+    if scope == "user" and third == "antigravity":
+        pytest.skip("N/A: antigravity deploys no hooks at user scope (targets.py unsupported_user_primitives)")
+    for trio in (("claude", "cursor", third), ("claude", "gemini", third)):
         w = World(tmp_path / "-".join(trio), scope, targets=trio)
         w.hooked()
         w.manifest()
