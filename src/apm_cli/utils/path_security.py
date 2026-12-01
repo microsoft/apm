@@ -503,9 +503,10 @@ class PinnedDirs:
         if any(candidate.startswith(root.rstrip(os.sep) + os.sep) for root in roots):
             # A delete goes through a harness root's own link (#5598), never through
             # a link below a root (S113): the directory it verified is the only one.
-            raise PathTraversalError(_delete_link_refusal(candidate))
+            raise _delete_link_refused(candidate)
         allowed, key = _judged_link(candidate, roots)
-        if not allowed:
+        if not allowed or (key is None and _judged_region(candidate, roots)):
+            # A judged link whose identity cannot be read is never followed (fail closed).
             raise PathTraversalError(_foreign_link_refusal(Path(candidate)))
         try:
             fd = os.open(name, _DIR_FLAGS, dir_fd=parent)
@@ -533,10 +534,22 @@ class PinnedDirs:
                 os.close(self._fds.pop(key))
 
 
-def _delete_link_refusal(candidate: str) -> str:
-    """The one refusal naming a link a ``-g`` delete met below a harness root."""
+def _delete_link_refused(candidate: str) -> PathTraversalError:
+    """The one refusal naming a link a ``-g`` delete met below a harness root.
+
+    ``link_rel`` carries the link HOME-relative, so a caller names it once per command.
+    """
     home = os.path.abspath(Path.home())
-    return symlinked_deploy_refusal(relative_posix(Path(candidate), Path(home)) or candidate)
+    rel = relative_posix(Path(candidate), Path(home)) or candidate
+    refusal = PathTraversalError(symlinked_deploy_refusal(rel))
+    refusal.link_rel = rel
+    return refusal
+
+
+def _judged_region(text: str, roots: tuple[str, ...]) -> bool:
+    """Whether the walk judges a link at *text*: on a root path or under HOME."""
+    home = os.path.abspath(Path.home()).rstrip(os.sep) + os.sep
+    return _on_root_path(text, roots) or text.startswith(home)
 
 
 def _is_ancestor_or_self(candidate: str, directory: str) -> bool:
@@ -558,9 +571,8 @@ def _judged_link(text: str, roots: tuple[str, ...]) -> tuple[bool, tuple | None]
     ``None`` identity: outside HOME and every root path (not judged, as in the
     walk) or unreadable.
     """
-    home = os.path.abspath(Path.home()).rstrip(os.sep) + os.sep
     on_root_path = _on_root_path(text, roots)
-    if not on_root_path and not text.startswith(home):
+    if not _judged_region(text, roots):
         return True, None
     key = _link_identity(text)
     link = Path(text)
