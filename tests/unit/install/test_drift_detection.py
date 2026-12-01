@@ -408,11 +408,17 @@ class TestWalkManaged:
         claude.mkdir()
         (claude / "skills").symlink_to(dotfiles, target_is_directory=True)
 
+        pointer = os.readlink(claude / "skills")
+
         result = _walk_managed(tmp_path, {".claude"}, follow=True)
 
         assert sorted(result) == [".claude/skills/s/SKILL.md"]
         assert result[".claude/skills/s/SKILL.md"] == claude / "skills" / "s" / "SKILL.md"
         assert _walk_managed(tmp_path, {".claude"}) == {}  # project scope: no link
+        # Walking reads only: the links and the referent stay exactly as they were.
+        assert os.readlink(claude / "skills") == pointer
+        assert (dotfiles / "s" / "loop").is_symlink()
+        assert (dotfiles / "s" / "SKILL.md").read_text(encoding="utf-8") == "s\n"
 
 
 # ---------------------------------------------------------------------------
