@@ -232,8 +232,8 @@ def refused_uninstall_hook_configs(
     or cannot be read is judged; read-only, so a dry run refuses the same way.
     Each refusal is named lexically: ``~/`` only below HOME at user scope,
     an external root's absolute path otherwise. A config that is not valid JSON
-    adds the parse owner's message to *unparseable* instead (#5609), and one that
-    is not a regular file (a FIFO) is left to the special-config owner (#5674).
+    adds the parse owner's message to *unparseable* instead (#5609); one that is
+    not a regular file is named with the others.
     """
     from apm_cli.integration.user_config_reader import UnparseableUserConfigError
 
@@ -254,8 +254,9 @@ def refused_uninstall_hook_configs(
             if unparseable is not None:
                 unparseable.append(str(exc))
         except (OSError, ValueError):
-            if os.path.exists(json_path) and not os.path.isfile(json_path):
-                continue  # not a regular file: refused_special names it (#5674)
+            # A non-regular config (a directory or FIFO, or a link to one) is named in
+            # the same block before any change (#5593): this lane has no separate
+            # special-config preflight, so it is never skipped here.
             if not json_path.is_relative_to(project_root):
                 named.append(json_path.as_posix())
             elif user_scope:
