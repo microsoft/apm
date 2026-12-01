@@ -17,6 +17,7 @@ path, the scripts any kept entry still runs stay claimed (R94d).
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -225,10 +226,22 @@ def merge_edited_notice(
     return list(dict.fromkeys(lines))
 
 
-def _config_readable(json_path: Path) -> bool:
-    """Whether the merged config is absent or parses; never blocks on a special file."""
+def _config_readable(json_path: Path, container: str | None = None) -> bool:
+    """Whether the merged config is absent or parses; never blocks on a special file.
+
+    With *container*, a config (or its sidecar) the shape owner refuses -- a non-object
+    container, a non-text ``_apm_source`` -- is unreadable too: cleanup kept its entries,
+    so their scripts stay (S19, R171b). The shape owner already named it once (I9).
+    """
+    from apm_cli.integration.user_config_reader import non_string_marker, require_object_member
+
     try:
-        _ho.read_hook_object(json_path)
+        data = _ho.read_hook_object(json_path)
+        if container is not None:
+            require_object_member(data, container, json_path.name)
+            sidecar = json_path.with_name("apm-hooks.json")
+            if os.path.lexists(sidecar) and non_string_marker(_ho.read_hook_object(sidecar)):
+                return False
     except (OSError, ValueError, TypeError):
         return False
     return True
@@ -306,7 +319,7 @@ def kept_script_claims(project_root: Path, target, name, markers, managed, *, pr
     if prefix in _ho._hook_script_claims(managed):
         claimed = sorted({str(path) for path in managed if str(path).startswith(prefix)})
         json_path = project_root / target.root_dir / config.config_filename
-        if not _config_readable(json_path):
+        if not _config_readable(json_path, config.event_container_key):
             # An unreadable or malformed config may still run any of these scripts:
             # keep them all with its entries until the next install can read it (R171b).
             return HookIntegrationResult(
