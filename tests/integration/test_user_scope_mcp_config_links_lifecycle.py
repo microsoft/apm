@@ -447,3 +447,86 @@ def test_project_uninstall_refuses_a_linked_config_when_the_installed_manifest_i
     assert real.read_bytes() == before, output
     assert output.count(f".cursor/mcp.json -> {pointer}") == 1, output
     assert tree_digest(world.project) == project_before, output
+
+
+def _linked_cursor_config(world: ReplayWorld) -> tuple[Path, Path, str, bytes]:
+    """Replace the deployed .cursor/mcp.json with a link to an identical dotfile."""
+    config = world.project / ".cursor" / "mcp.json"
+    real = world.isolated.work_root / "dotfiles" / config.name
+    real.parent.mkdir(parents=True)
+    real.write_bytes(config.read_bytes())
+    config.unlink()
+    os.symlink(real, config)
+    return config, real, os.readlink(config), real.read_bytes()
+
+
+def test_uninstall_refuses_before_any_change_when_a_denied_survivor_shares_the_server(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5602 review (i): B shares A's server, but B is now denied. The cleanup the
+    uninstall of A would run removes the server, so the preflight refuses the linked
+    config FIRST: exit 1, named once, apm.yml, the lock and every file unchanged."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    first = world.isolated.package_root / "mcp-a"
+    _mcp_package(first, [_KEEP])
+    second = world.isolated.package_root / "mcp-b"
+    second.mkdir(parents=True)
+    dump_yaml(
+        {"name": "mcp-b", "version": "1.0.0", "dependencies": {"mcp": [_mcp_server(_KEEP)]}},
+        second / "apm.yml",
+    )
+    dump_yaml(
+        {
+            "name": "me",
+            "version": "1.0.0",
+            "targets": ["cursor"],
+            "dependencies": {"apm": [str(first), str(second)]},
+        },
+        world.project / "apm.yml",
+    )
+    (world.project / ".cursor").mkdir()
+    world.apm("install", "--trust-transitive-mcp")
+    config, real, pointer, before = _linked_cursor_config(world)
+    world.apm("deny", str(second))
+    project_before = tree_digest(world.project)
+
+    result = world.apm("uninstall", str(first), expect=None)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    assert config.is_symlink() and os.readlink(config) == pointer, output
+    assert real.read_bytes() == before, output
+    assert output.count(f".cursor/mcp.json -> {pointer}") == 1, output
+    assert tree_digest(world.project) == project_before, output
+
+
+def test_uninstall_keeps_a_server_the_root_dev_dependencies_declare(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5602 review (ii): the root's devDependencies.mcp keeps A's server, so cleanup
+    leaves the linked config alone and the preflight never refuses: exit 0, the link
+    and its bytes unchanged, A removed from apm.yml."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    first = world.isolated.package_root / "mcp-a"
+    _mcp_package(first, [_KEEP])
+    dump_yaml(
+        {
+            "name": "me",
+            "version": "1.0.0",
+            "targets": ["cursor"],
+            "dependencies": {"apm": [str(first)]},
+            "devDependencies": {"mcp": [_mcp_server(_KEEP)]},
+        },
+        world.project / "apm.yml",
+    )
+    (world.project / ".cursor").mkdir()
+    world.apm("install", "--trust-transitive-mcp")
+    config, real, pointer, before = _linked_cursor_config(world)
+
+    result = world.apm("uninstall", str(first), expect=None)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, output
+    assert config.is_symlink() and os.readlink(config) == pointer, output
+    assert real.read_bytes() == before, output
+    assert str(first) not in (world.project / "apm.yml").read_text(encoding="utf-8"), output

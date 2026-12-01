@@ -1675,18 +1675,15 @@ def _unrecorded_lines(
 def edited_entries_left_by_removal(
     project_root: Path, targets, lockfile, removed_files=frozenset(), *, refusing=False, owners=None
 ) -> list[str]:
-    """Notices for hook entries a removal must leave behind (#5559).
+    """Notices for hook entries a removal must leave behind (#5559), once per config.
 
-    ``apm uninstall`` retires every recorded entry and re-adds the survivors'
-    (the dependencies *lockfile* still holds). An entry of a removed package
-    that APM cannot prove it wrote stays: one the user edited no longer
-    matches its record, and one whose ``apm-hooks.json`` record is missing
-    or unreadable still runs a script the package deployed (*removed_files*).
-    Each config holding one is named once per package, with its current
-    command.
+    Uninstall retires every recorded entry and re-adds survivors'. A removed
+    package's entry APM cannot prove stays: edited past its record, or its
+    record lost while it runs a deployed script (*removed_files*).
     """
     from apm_cli.integration.hook_bundle import hook_cleanup_root
     from apm_cli.integration.hook_command_paths import hook_scripts_parent
+    from apm_cli.integration.hook_exact_twin import exact_record_twin
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 
     keep: set[str] = set()
@@ -1728,7 +1725,9 @@ def edited_entries_left_by_removal(
         reported: list = []
         for owner in sorted(removed):
             kept = kept_unproven_entries(hooks, sidecar, {owner})
-            reported += kept
+            reported += kept  # a twin too, so the script leg never re-names it
+            if refusing:  # a byte-identical twin is kept by cleanup, never refused (R189)
+                kept = [pair for pair in kept if not exact_record_twin(*pair, sidecar, owner)]
             if kept:
                 notices += _edited_notice(kept, owner, shown, refusing=refusing)
         parent = hook_scripts_parent(config.target_key, target.root_dir)
