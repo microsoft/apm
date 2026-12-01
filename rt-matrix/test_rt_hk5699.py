@@ -127,6 +127,20 @@ def _replace(src, dst, *a, **k):
     if _hit(dst):
         os._exit(137)
     return _real_replace(src, dst, *a, **k)
+import io, pathlib
+_real_io_open = io.open
+def _io_open(file, mode="r", *a, **k):
+    f = _real_io_open(file, mode, *a, **k)
+    return _Half(f) if _hit(file) and any(c in mode for c in "wa") else f
+io.open = _io_open
+_real_wt = pathlib.Path.write_text
+def _wt(self, data, *a, **k):
+    if _hit(self):
+        with _real_io_open(self, "w", encoding="utf-8") as f:
+            f.write(data[: max(1, len(data) // 2)]); f.flush()
+        os._exit(137)
+    return _real_wt(self, data, *a, **k)
+pathlib.Path.write_text = _wt
 builtins.open = _open
 os.replace = _replace
 os.rename = lambda s, d, *a, **k: _replace(s, d)
