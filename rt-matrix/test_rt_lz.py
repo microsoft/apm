@@ -109,6 +109,8 @@ def _cell(tmp_path, host_key, mode, form, op="install", extra_env=None, source="
                   for p, a in getattr(res, "git_auth_hits", [])][:12],
         "resolve_hosts": sorted({(e.get("host") or "") for e in res.spy if e["fn"] == "AuthResolver.resolve"}),
         "sources": [e["fn"].split(".")[-1] for e in sources], "purposes": len(purposes), "shim": shim,
+        "resolve_callers": sorted({e.get("callers", "") for e in resolves})[:4],
+        "errors": [ln.strip()[:200] for ln in res.out.splitlines() if "[x]" in ln or "Error" in ln][:3],
         "challenged": challenged, "git_throttles": len(throttle_idx), "git_auth_after_throttle": sum(auth_after),
         "rest_auth_after_throttle": rest_auth_after, "spy_ok": not spy_failed, "spy_events": len(res.spy)}))
     assert not spy_failed, "spy did not install"

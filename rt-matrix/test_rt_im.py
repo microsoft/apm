@@ -50,7 +50,9 @@ def _ev(cell, res, extra):
           "cred_events": [(e.get("command") or e["event"], e.get("host")) for e in res.cred_events()],
           "fills": [e.get("host") for e in fills],
           "github_http": sorted({e["host"] for e in res.http if e["host"] in GITHUB_HOSTS}),
-          "tail": res.out.strip().splitlines()[-1][:180] if res.out.strip() else "", **extra}))
+          "tail": res.out.strip().splitlines()[-1][:180] if res.out.strip() else "",
+          "errors": [ln.strip()[:240] for ln in res.out.splitlines() if "[x]" in ln or "Error" in ln or "fatal" in ln][:4],
+          **extra}))
 
 
 @pytest.mark.parametrize("form", list(FORMS))
@@ -58,7 +60,7 @@ def test_IM_401_mirror_own_credential(tmp_path, tls_pair, form):
     s = Scenario(tmp_path, [Repo(REPO, FILES, private=True, mapped=False)])
     s.manifest([FORMS[form]])
     res = s.run(INSTALL, tokens=True, auth_ok=False, api_v3_hosts=API_V3, git_hosts=(), server_password=FILL_TOKEN,
-                insteadof_to_server=((PREFIX, REPO),), tls=tls_pair)
+                insteadof_to_server=((PREFIX, REPO),), tls=tls_pair, default_mode="404", raw_mode="404")
     obs = [o for o in res.server if not isinstance(o, tuple)]
     authed = [_decode(o.authorization) for o in obs if o.authorization_present]
     wrong = [a for a in authed if ENV_TOKEN in a or GH_TOKEN in a]
@@ -82,7 +84,7 @@ def test_IM_throttle_at_mirror(tmp_path, tls_pair, form, fault):
     s = Scenario(tmp_path, [Repo(REPO, FILES, private=True, mapped=False)])
     s.manifest([FORMS[form]])
     res = s.run(INSTALL, tokens=True, auth_ok=False, api_v3_hosts=API_V3, git_hosts=(), tls=tls_pair,
-                insteadof_fault=((PREFIX, REPO, fault),))
+                insteadof_fault=((PREFIX, REPO, fault),), default_mode="404", raw_mode="404")
     hits = list(getattr(res, "git_auth_hits", []))
     _ev(f"IM-throttle-{fault}-{form}", res, {"mirror_requests": len(hits),
                                              "mirror_authed": sum(1 for _p, a in hits if a)})
@@ -100,8 +102,11 @@ def test_IM_ssh_rewrite(tmp_path, form):
     s.manifest([FORMS[form]])
     s.gitconfig(f'[url "git@github.com:{REPO}.git"]\n\tinsteadOf = {PREFIX}\n')
     res = s.run(INSTALL, tokens=True, auth_ok=False, api_v3_hosts=API_V3, git_hosts=(), ssh=True)
-    probes = [e for e in res.http if e["host"] in GITHUB_HOSTS and REPO in e.get("path", "")]
-    _ev(f"IM-ssh-{form}", res, {"github_probes": len(probes), "ssh_calls": len(getattr(res, "ssh", []) or [])})
+    probes = [e for e in res.http if e["host"] == "github.com"]  # the web-host classification probe
+    content = [e for e in res.http if e["host"] in GITHUB_HOSTS and e["host"] != "github.com"]
+    _ev(f"IM-ssh-{form}", res, {"github_probes": len(probes), "content_requests": len(content),
+                                "content_authed": sum(1 for e in content if e.get("auth"))})
+    assert not any(e.get("auth") for e in content), "credential sent on the content channel for an ssh rewrite"
     assert not res.leaked()
     assert not res.cred_events(), f"credential looked up for an ssh rewrite: {res.cred_events()}"
     assert not probes, f"{len(probes)} HTTP probes of the dependency despite the ssh rewrite"
@@ -112,7 +117,7 @@ def test_IM_userinfo_rewrite(tmp_path, tls_pair, form):
     s = Scenario(tmp_path, [Repo(REPO, FILES, private=True, mapped=False)])
     s.manifest([FORMS[form]])
     res = s.run(INSTALL, tokens=True, auth_ok=False, api_v3_hosts=API_V3, git_hosts=(), server_password=FILL_TOKEN,
-                insteadof_to_server=((PREFIX, REPO, "someone@"),), tls=tls_pair)
+                insteadof_to_server=((PREFIX, REPO, "someone@"),), tls=tls_pair, default_mode="404", raw_mode="404")
     obs = [o for o in res.server if not isinstance(o, tuple)]
     authed = [o for o in obs if o.authorization_present]
     _ev(f"IM-userinfo-{form}", res, {"mirror_requests": len(obs), "mirror_authed": len(authed)})

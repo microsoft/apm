@@ -84,6 +84,13 @@ if _spos.environ.get("APM_RT_SPY_LOG"):
                 return
             def w(self, *a, **k):
                 info = {n: (a[i] if i < len(a) else k.get(n)) for i, n in enumerate(argnames)}
+                import sys as _sps
+                f, callers = _sps._getframe(1), []
+                while f is not None and len(callers) < 4:
+                    if "apm_cli" in f.f_code.co_filename:
+                        callers.append(f.f_code.co_filename.split("apm_cli/")[-1] + ":" + f.f_code.co_name)
+                    f = f.f_back
+                info["callers"] = " < ".join(callers)
                 _splog(cls.__name__ + "." + name, **info)
                 return orig(self, *a, **k)
             setattr(cls, name, w)
