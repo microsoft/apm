@@ -78,12 +78,13 @@ def hook_script_dir(locked: Any) -> str | None:
     """The directory a locked package's hook scripts deploy under: its install dir name.
 
     The hook integrator names it ``install_path.name``, so an ``alias:`` names it,
-    not the repository (#5660 review). ``None`` when the row cannot say.
+    not the repository (#5660 review). Derived lexically, with no ``realpath``.
+    ``None`` when the row cannot say.
     """
-    from pathlib import Path
+    from apm_cli.models.dependency.materialization import materialization_dir_name
 
     try:
-        return locked.to_dependency_ref().get_install_path(Path("apm_modules")).name
+        return materialization_dir_name(locked.to_dependency_ref())
     except (AttributeError, TypeError, ValueError, OSError):
         return None
 

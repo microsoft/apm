@@ -112,8 +112,14 @@ class CachedMaterializationPathReader:
 def build_materialization_path(
     dependency: DependencyReference,
     apm_modules_dir: Path,
+    *,
+    contain: Callable[[Path, Path], Path] = ensure_path_within,
 ) -> Path:
-    """Build the source-cased path for one dependency below ``apm_modules``."""
+    """Build the source-cased path for one dependency below ``apm_modules``.
+
+    *contain* checks each candidate against ``apm_modules``; the default resolves
+    it, :func:`materialization_dir_name` keeps it lexical.
+    """
     dependency = dependency.ownership_reference
     if dependency.is_marketplace:
         raise ValueError(
@@ -125,7 +131,7 @@ def build_materialization_path(
     if alias is not None:
         result = apm_modules_dir / alias
         try:
-            resolved = ensure_path_within(result, apm_modules_dir)
+            resolved = contain(result, apm_modules_dir)
         except PathTraversalError as exc:
             raise PathTraversalError(
                 f"Invalid dependency alias {alias!r}: unsafe destination {result}. "
@@ -134,7 +140,7 @@ def build_materialization_path(
                     "a separate package directory for the alias in apm.yml"
                 ).sentence()
             ) from exc
-        if resolved == ensure_path_within(apm_modules_dir, apm_modules_dir):
+        if resolved == contain(apm_modules_dir, apm_modules_dir):
             raise PathTraversalError(
                 f"Invalid dependency alias {alias!r}: destination resolves to apm_modules itself. "
                 + DEPENDENCY_ALIAS_INVALID.bind(
@@ -156,7 +162,7 @@ def build_materialization_path(
             result = apm_modules_dir / "_local" / parent_slot / pkg_dir_name
         else:
             result = apm_modules_dir / "_local" / pkg_dir_name
-        ensure_path_within(result, apm_modules_dir)
+        contain(result, apm_modules_dir)
         return result
 
     repo_parts = dependency.repo_url.split("/")
@@ -192,8 +198,19 @@ def build_materialization_path(
 
     if result is None:
         result = apm_modules_dir.joinpath(*repo_parts)
-    ensure_path_within(result, apm_modules_dir)
+    contain(result, apm_modules_dir)
     return result
+
+
+def materialization_dir_name(dependency: DependencyReference) -> str:
+    """The name of *dependency*'s ``apm_modules`` directory, derived without resolving a path.
+
+    A name is a lexical fact (an ``alias:`` or the repository leaf), so it costs
+    no ``realpath``; :func:`build_materialization_path` still guards every write.
+    """
+    return build_materialization_path(
+        dependency, Path("apm_modules"), contain=lambda path, _base: path
+    ).name
 
 
 def nested_materialization_pairs(
