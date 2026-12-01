@@ -205,12 +205,12 @@ def refused_hook_config_links(project_root: Path, targets: Any) -> list[str]:
 def lock_hook_markers(lockfile: Any, keys: Any) -> set[str]:
     """The sidecar ``_apm_source`` markers of the lock rows *keys* (the rows' own keys too)."""
     markers = set(keys)
-    for key in keys:
-        row = lockfile.get_dependency(key) if lockfile is not None else None
-        if row is None:
-            continue
-        try:
-            markers.add(dependency_hook_source_marker(row.to_dependency_ref()))
+    rows = (lockfile.get_dependency(key) for key in keys) if lockfile is not None else ()
+    for row in filter(None, rows):
+        try:  # entries older than collision-resistant markers carry the leaf name (#5602)
+            ref = row.to_dependency_ref()
+            markers.add(dependency_hook_source_marker(ref))
+            markers.add(ref.get_install_path(Path("apm_modules")).name)
         except (ValueError, AttributeError):
             continue
     return markers

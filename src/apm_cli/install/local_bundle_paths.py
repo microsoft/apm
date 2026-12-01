@@ -603,23 +603,27 @@ def home_relative_claims(
 def _unrecorded_bundle_claims(lock_path: Path, stamp: tuple[int, int] | None) -> frozenset[str]:
     """Flat local claims the lock at *lock_path* records no hash for (R140).
 
-    Read once per lock version (*stamp*: mtime_ns and size), so a bundle with
-    many differing files never rereads the lock per file.
+    Read once per lock version (*stamp*: mtime_ns and size) within one command
+    (an invocation memo), so a bundle with many differing files never rereads
+    the lock per file, and nothing outlives the command.
     """
+    from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.deps.lockfile import LockFile
 
-    del stamp  # part of the cache key only
+    memo = invocation_memo("bundle-unrecorded-claims")
+    if memo is not None and (lock_path, stamp) in memo:
+        return memo[(lock_path, stamp)]
     try:
         lockfile = LockFile.read(lock_path)
     except (OSError, ValueError):
-        return frozenset()
-    if lockfile is None:
-        return frozenset()
-    hashes = lockfile.local_deployed_file_hashes or {}
-    return frozenset(path for path in lockfile.local_deployed_files if path not in hashes)
-
-
-_unrecorded_bundle_claims = cache(_unrecorded_bundle_claims)
+        lockfile = None
+    hashes = (lockfile.local_deployed_file_hashes or {}) if lockfile is not None else {}
+    claims = frozenset(
+        path for path in (lockfile.local_deployed_files if lockfile else ()) if path not in hashes
+    )
+    if memo is not None:
+        memo[(lock_path, stamp)] = claims
+    return claims
 
 
 def skipped_bundle_file_message(record: str, project_root: Path, scope: Any) -> str:

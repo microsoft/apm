@@ -17,9 +17,11 @@ from pathlib import Path
 import pytest
 
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+from tests.integration._install_audit_replay_kit import ReplayWorld
 from tests.integration.test_hook_unproven_entry_notice_lifecycle import (
     _CELLS,
     _add_twin,
+    _hook_package,
     _Scoped,
     _text,
 )
@@ -125,3 +127,41 @@ def test_a_users_twin_survives_uninstall(tmp_path: Path, apm_binary_path: Path) 
     assert _uninstall_state(cell) == before
     remaining = json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
     assert twin in remaining, _text(result)
+
+
+def _legacy_leaf_markers(cell: _Scoped) -> None:
+    """Rewrite p's sidecar and config markers to the leaf name older installs wrote."""
+    for path in (cell.sidecar, cell.config):
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace('"_local/p"', '"p"'), encoding="utf-8")
+    assert '"p"' in cell.sidecar.read_text(encoding="utf-8"), "no marker was rewritten"
+
+
+@pytest.mark.parametrize("kind", ["script", "inline"])
+def test_uninstall_refuses_an_edited_entry_under_a_legacy_leaf_marker(
+    tmp_path: Path, apm_binary_path: Path, kind: str
+) -> None:
+    """#5602 AUD: an edited entry recorded under p's leaf marker is still p's, so removing p
+    refuses and names it as edited. An inline entry has no script fallback, so without the
+    leaf marker its uninstall would not refuse at all (class 1)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    cell = _Scoped(world, "claude", False, world.project / "vendor" / "p", "./vendor/p")
+    _hook_package(cell.package)
+    if kind == "inline":
+        hook = cell.package / ".apm" / "hooks" / "p.json"
+        hook.write_text(
+            hook.read_text(encoding="utf-8").replace("bash ./scripts/p.sh", "echo p-inline"),
+            encoding="utf-8",
+        )
+    cell.config.parent.mkdir(parents=True, exist_ok=True)
+    cell.manifest([cell.spec])
+    cell.apm("install")
+    _legacy_leaf_markers(cell)
+    needle = "p.sh" if kind == "script" else "p-inline"
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    hooks = [hook for entry in doc["hooks"]["PreToolUse"] for hook in entry["hooks"]]
+    (edited,) = [hook for hook in hooks if needle in hook["command"]]
+    edited["command"] += " --strict"
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+    _assert_uninstall_refused(cell, f"Cannot remove a hook entry in {cell.shown} that matches ")
