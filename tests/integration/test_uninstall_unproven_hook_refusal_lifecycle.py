@@ -189,18 +189,27 @@ def test_a_users_twin_of_a_former_version_never_refuses_uninstall(
     assert cell.spec not in ((manifest.get("dependencies") or {}).get("apm") or []), text
 
 
-def test_a_users_own_entry_in_a_proven_slot_still_refuses(
+def test_a_users_entry_running_nothing_of_p_beside_its_proven_entry_is_kept_and_named(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """R189c negative (R179, S2): an unmarked entry in p's slot that runs none of p's
-    scripts is not a twin: uninstall refuses it, named once, and changes nothing."""
+    """S27 (QL, R126 rebind of the R189c negative): an unmarked entry in p's slot that runs
+    none of p's paths is the user's (one provenance owner with audit): uninstall removes
+    p's proven entry, keeps the user's byte-identical and names it once. The refusing
+    sibling (an entry still running p's script) is test_hook_unproven_entry_notice_
+    lifecycle::test_a_users_own_entry_in_a_deleted_entrys_slot_never_blocks_uninstall
+    [edited-copy]."""
     cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
     doc = json.loads(cell.config.read_text(encoding="utf-8"))
     mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash ./tools/mine.sh"}]}
     doc["hooks"]["PreToolUse"].append(mine)
     cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
 
-    _assert_uninstall_refused(cell, f"Cannot remove a hook entry in {cell.shown} that matches ")
+    result = _uninstall(cell)
+
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert text.count(f"Kept a hook entry in {cell.shown} in _local/p's former") == 1, text
+    assert json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"] == [mine]
 
 
 def test_a_trust_lockfile_refusal_prints_a_retry_that_keeps_the_flag(

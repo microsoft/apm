@@ -557,9 +557,13 @@ def test_a_collect_only_session_never_blames_itself(pytester, tmp_path, collect_
         args.append("--collect-only")
     result = pytester.runpytest_inprocess(*args, plugins=[RealHomeGuard(home)])
 
+    out = result.stdout.str()
+    # The import-time write really landed in the watched home, in both sessions.
+    assert (home / ".copilot" / "mcp-config.json").read_text(encoding="ascii") == "{}"
     if collect_only:
         assert result.ret == 0, _output(result)
-        assert "changed the real home" not in _output(result)
+        assert "test_nothing" in out, _output(result)
+        assert "changed the real home" not in out, _output(result)
     else:
         assert result.ret == 1, _output(result)
-        result.stdout.fnmatch_lines(["*~/.copilot/mcp-config.json (*)*"])
+        assert "~/.copilot/mcp-config.json (" in out, _output(result)
