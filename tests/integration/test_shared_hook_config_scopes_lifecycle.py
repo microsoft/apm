@@ -2059,20 +2059,25 @@ def test_a_replacement_installed_for_one_target_retires_the_old_entries_elsewher
     assert "old/pkgr" not in lock and "new/pkgr" in lock, lock
 
 
-@pytest.mark.parametrize("touched", ["unrelated", "related"])
+@pytest.mark.parametrize("touched", ["unrelated", "related", "dropped"])
 def test_uninstall_judges_the_other_lock_only_for_configs_it_cleans(
     tmp_path: Path, apm_binary_path: Path, touched: str
 ) -> None:
     """The shared-lockfile refusal reads only the targets this uninstall cleans: with the
     user lockfile corrupt, a HOME project whose package touches only an unshared target
     uninstalls (rc 0, the shared config unchanged); one that touches the shared config
-    refuses once, naming the config and the lockfile, and changes nothing."""
+    refuses once, naming the config and the lockfile, and changes nothing. A shared
+    config whose target the project dropped without a reinstall still holds the
+    package's entries, so uninstall cleans it (R149) and refuses up front too."""
     shared = SharedWorld(tmp_path, apm_binary_path)
     shared.apm("install", "-g")  # pkgb writes the shared ~/.claude/settings.json
     if touched == "unrelated":
         _set_targets(shared.home, ["windsurf"])  # its user config lives elsewhere
         (shared.home / KNOWN_TARGETS["windsurf"].root_dir).mkdir(exist_ok=True)
     shared.apm("install")
+    if touched == "dropped":
+        _set_targets(shared.home, ["windsurf"])  # claude dropped, no reinstall
+        (shared.home / KNOWN_TARGETS["windsurf"].root_dir).mkdir(exist_ok=True)
     other_lock = shared.user_dir / "apm.lock.yaml"
     corrupt = _corrupt(other_lock)
     config_before = shared.config.read_bytes()
