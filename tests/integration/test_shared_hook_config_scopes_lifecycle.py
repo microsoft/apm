@@ -464,8 +464,9 @@ def test_home_root_local_hook_survives_the_other_scopes_uninstall(
     assert shared.entries(marker) == entries, "exactly the project's entry is restored"
 
 
+@pytest.mark.parametrize("ownership", ["sidecar", "legacy-inline"])
 def test_upgrade_retires_the_user_scope_copy_of_a_home_root_local_hook(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, ownership: str
 ) -> None:
     """#5646 upgrade: v0.39.2 `-g` had replaced the HOME project's root-local entry with
     its own user-form copy and recorded the script in the user lock. The upgraded `-g`
@@ -486,6 +487,14 @@ def test_upgrade_retires_the_user_scope_copy_of_a_home_root_local_hook(
             encoding="utf-8",
         )
     assert "CLAUDE_PROJECT_DIR" not in json.dumps(shared.entries(marker)), shared.entries(marker)
+    if ownership == "legacy-inline":
+        # A config from before the sidecar: the marker sits on the entry itself.
+        config = json.loads(shared.config.read_text(encoding="utf-8"))
+        for row in config["hooks"]["PreToolUse"]:
+            if f"{marker}.sh" in json.dumps(row):
+                row["_apm_source"] = "_local/home"
+        shared.config.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+        shared.sidecar.unlink()
     user_lock = shared.user_dir / "apm.lock.yaml"
     data = load_yaml(user_lock)
     project_rows = load_yaml(shared.home / "apm.lock.yaml")["local_deployed_files"]

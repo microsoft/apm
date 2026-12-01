@@ -326,9 +326,12 @@ def _sidecar_names_local(project_root: Path, target) -> bool:
     config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
     if config is None:
         return False
-    sidecar = project_root / target.root_dir / config.config_filename
-    sidecar = sidecar.parent / _APM_HOOKS_SIDECAR
+    json_path = project_root / target.root_dir / config.config_filename
+    sidecar = json_path.parent / _APM_HOOKS_SIDECAR
+    if not os.path.lexists(sidecar):
+        # A config written before the sidecar carries its markers inline: let the owner read it.
+        return os.path.lexists(json_path)
     try:
-        return sidecar.is_file() and '"_local' in sidecar.read_text(encoding="utf-8")
+        return not sidecar.is_file() or '"_local' in sidecar.read_text(encoding="utf-8")
     except (OSError, UnicodeError):
         return True  # unreadable: let the owner refuse and name it
