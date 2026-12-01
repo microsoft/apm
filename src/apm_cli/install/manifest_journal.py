@@ -30,6 +30,7 @@ import json
 import os
 import shlex
 import tempfile
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -453,3 +454,67 @@ def restore_manifest_from_snapshot(manifest_path: Path, snapshot: bytes) -> None
             f"Could not restore {manifest_path}: {exc}. "
             f"Prior manifest snapshot retained at {temporary_name} for recovery."
         ) from exc
+
+
+def rollback_manifest(
+    manifest_path: Path,
+    snapshot: bytes | None,
+    logger: Any,
+    manifest_existed: bool | None = None,
+) -> None:
+    """Best-effort restore or removal of the attempt's manifest."""
+    if manifest_existed is None:
+        manifest_existed = snapshot is not None or manifest_path.exists()
+    if not manifest_existed:
+        if not manifest_path.exists():
+            return
+        try:
+            manifest_path.unlink()
+            if logger is not None:
+                logger.progress("Removed apm.yml created by the failed install.")
+        except Exception as exc:
+            if logger is not None:
+                logger.warning(
+                    f"Failed to remove {manifest_path} created by this install: {exc}. "
+                    "Inspect and remove that new manifest before retrying."
+                )
+        return
+    try:
+        if snapshot is None:
+            return
+        if manifest_path.exists() and manifest_path.read_bytes() == snapshot:
+            return
+        restore_manifest_from_snapshot(manifest_path, snapshot)  # a link stays a link
+        if logger is not None:
+            logger.progress("apm.yml restored to its previous state.")
+    except Exception as exc:
+        if logger is not None:
+            logger.warning(
+                f"Failed to restore apm.yml: {exc}. Inspect the recovery data before retrying."
+            )
+
+
+# Transactions holding the lifecycle lock in this process, innermost last; held
+# weakly, so an abandoned transaction is still collected and releases its lock.
+_OWNERS: list[weakref.ref] = []
+
+
+def register_manifest_owner(owner: Any, *, live: bool = True) -> None:
+    """Register (or drop) *owner*, an install transaction that may journal apm.yml."""
+    _OWNERS[:] = [ref for ref in _OWNERS if ref() is not None and ref() is not owner]
+    if live:
+        _OWNERS.append(weakref.ref(owner))
+
+
+def journal_manifest_write(manifest_path: Path, text: str) -> bool:
+    """Publish *text* to *manifest_path* through the live transaction that owns it.
+
+    ``False`` when no transaction holding the lifecycle lock owns that apm.yml:
+    the caller writes it itself, as before (#5676).
+    """
+    path = Path(os.path.abspath(manifest_path))
+    for ref in reversed(_OWNERS):
+        owner = ref()
+        if owner is not None and Path(os.path.abspath(owner.manifest_path)) == path:
+            return owner.journal_manifest_write(text)
+    return False

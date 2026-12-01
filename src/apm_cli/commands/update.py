@@ -1180,15 +1180,24 @@ def _run_dep_update_locked(
     if scope is None:
         scope = InstallScope.PROJECT
 
+    logger = InstallLogger(
+        verbose=verbose, dry_run=dry_run, partial=bool(packages), command="update"
+    )
+    # Recover what a killed install or migrating update left before apm.yml is
+    # read: planning must see the restored root, never the migrated entry (#5676).
+    from apm_cli.install.errors import InstallFailureAlreadyRendered
+    from apm_cli.install.transaction import replay_before_install_entry
+
+    try:
+        replay_before_install_entry(scope, dry_run=dry_run, logger=logger)
+    except InstallFailureAlreadyRendered:
+        sys.exit(1)
+
     try:
         apm_package = APMPackage.from_apm_yml(manifest_file(Path(".")))
     except (FileNotFoundError, ValueError) as e:
         _rich_error(f"Failed to parse apm.yml: {e}")
         sys.exit(1)
-
-    logger = InstallLogger(
-        verbose=verbose, dry_run=dry_run, partial=bool(packages), command="update"
-    )
     from ..models.dependency.replacement import project_manifest_dependencies
 
     # Map any positional [PACKAGES] to canonical dependency keys for the

@@ -488,7 +488,7 @@ def read_manifest_text(manifest_path: Path) -> str:
 
 
 def _write(manifest_path: Path, text: str) -> None:
-    from ..install.transaction import journal_manifest_write
+    from ..install.manifest_journal import journal_manifest_write
     from ..utils.atomic_io import atomic_write_text
 
     # Under the live install transaction the pre-migration apm.yml stays on disk

@@ -15,7 +15,10 @@ from apm_cli.cache.commit_reachability import open_verdict_stage
 from apm_cli.core.scope import manifest_file
 from apm_cli.install.locking import acquire_lifecycle_lock
 from apm_cli.install.manifest_journal import (
-    restore_manifest_from_snapshot as _restore_manifest_from_snapshot,
+    register_manifest_owner,
+)
+from apm_cli.install.manifest_journal import (
+    rollback_manifest as _maybe_rollback_manifest,
 )
 from apm_cli.install.resolution_staging import ResolutionStagingSession
 from apm_cli.marketplace.version_pins import open_ref_pin_stage
@@ -143,48 +146,6 @@ def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
         before_lockfile_commit(mark)
         unless_lockfile_commits(journal.discard)
         after_lockfile_commit(settle, first=True)
-
-
-def _maybe_rollback_manifest(
-    manifest_path: Path,
-    snapshot: bytes | None,
-    logger: InstallLogger,
-    manifest_existed: bool | None = None,
-) -> None:
-    """Best-effort restore or removal of the attempt's manifest."""
-    if manifest_existed is None:
-        manifest_existed = snapshot is not None or manifest_path.exists()
-    if not manifest_existed:
-        if not manifest_path.exists():
-            return
-        try:
-            manifest_path.unlink()
-            if logger is not None:
-                logger.progress("Removed apm.yml created by the failed install.")
-        except Exception as exc:
-            if logger is not None:
-                logger.warning(
-                    f"Failed to remove {manifest_path} created by this install: {exc}. "
-                    "Inspect and remove that new manifest before retrying."
-                )
-        return
-    try:
-        if snapshot is None:
-            return
-        if manifest_path.exists() and manifest_path.read_bytes() == snapshot:
-            return
-        # A linked apm.yml stays a link: its referent gets the bytes (R105, #5676).
-        target = (
-            Path(os.path.realpath(manifest_path)) if manifest_path.is_symlink() else manifest_path
-        )
-        _restore_manifest_from_snapshot(target, snapshot)
-        if logger is not None:
-            logger.progress("apm.yml restored to its previous state.")
-    except Exception as exc:
-        if logger is not None:
-            logger.warning(
-                f"Failed to restore apm.yml: {exc}. Inspect the recovery data before retrying."
-            )
 
 
 def _deploy_root_of(apm_modules_dir: Path) -> Path:
@@ -428,7 +389,7 @@ class InstallTransaction:
         self._completed = False
         self._deploy_evidence: StagedEvidence = ([], [])
         if self._workspace_lock is not None:
-            _ACTIVE.append(self)
+            register_manifest_owner(self)  # held weakly: abandonment still releases the lock
 
     @property
     def resolution(self) -> ResolutionStagingSession:
@@ -497,6 +458,7 @@ class InstallTransaction:
             after_lockfile_commit,
             before_lockfile_commit,
             staged_lockfile_text,
+            unless_lockfile_commits,
         )
         from apm_cli.install.deploy_snapshot import lockfile_identity
 
@@ -509,7 +471,13 @@ class InstallTransaction:
             if text is not None:
                 journal.mark_commit(lockfile_identity(text))
 
+        def abandoned() -> None:  # the lock this attempt staged never reached disk (#5676)
+            self._restore_manifest()
+            if self._manifest_restored():
+                journal.discard()
+
         before_lockfile_commit(mark)
+        unless_lockfile_commits(abandoned)
         after_lockfile_commit(journal.discard, first=True)
 
     def _manifest_restored(self) -> bool:
@@ -948,27 +916,9 @@ class InstallTransaction:
 
     def _release_workspace_lock(self) -> None:
         """Release this transaction's nested lifecycle acquisition once."""
-        if self in _ACTIVE:
-            _ACTIVE.remove(self)
+        register_manifest_owner(self, live=False)
         if self._workspace_lock_finalizer is not None:
             self._workspace_lock_finalizer()
-
-
-# Transactions holding the lifecycle lock in this process, innermost last.
-_ACTIVE: list[InstallTransaction] = []
-
-
-def journal_manifest_write(manifest_path: Path, text: str) -> bool:
-    """Publish *text* to *manifest_path* through the live transaction that owns it.
-
-    ``False`` when no transaction holding the lifecycle lock owns that apm.yml:
-    the caller writes it itself, as before (#5676).
-    """
-    path = Path(os.path.abspath(manifest_path))
-    for transaction in reversed(_ACTIVE):
-        if Path(os.path.abspath(transaction.manifest_path)) == path:
-            return transaction.journal_manifest_write(text)
-    return False
 
 
 def resolution_for_context(ctx: Any) -> ResolutionStagingSession:
