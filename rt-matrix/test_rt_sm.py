@@ -176,6 +176,15 @@ def test_SM_control_migrates(tmp_path):
     after = _files(base)
     _evidence("SM-control", res, before, after, base)
     _assert_migrated(res, before, base, SUBDIR)
+    # I2 (F4 ruling): converged; a rerun changes no bytes and prints neither the migration nor the provenance notice.
+    for cmd in (("update", "--yes"), ("install",)):
+        again = world.apm(project, *cmd, expect=None)
+        settled = _files(base)
+        noisy = [ln for ln in _text(again).splitlines() if "Migrating" in ln or "Restored marketplace provenance" in ln]
+        _evidence(f"SM-control-rerun-{cmd[0]}", again, after, settled, base)
+        assert again.returncode == 0, _text(again)[-600:]
+        assert settled == after, f"rerun {cmd} changed apm.yml/lock"
+        assert not noisy, f"rerun {cmd} printed: {noisy}"
 
 
 HOSTILE = {
@@ -201,7 +210,9 @@ def test_SM_hostile_subdir_refused(tmp_path, key):
     _evidence(f"SM-hostile-{key}", res, before, after, base)
     _assert_unchanged(res, before, after, key)
     assert res.returncode != 0 or after == before
-    assert len(_entry_lines(_text(res))) == 1, f"expected exactly one line naming the entry: {_entry_lines(_text(res))}"
+    lines = _entry_lines(_text(res))
+    assert len(lines) == 1, f"expected exactly one line naming the entry: {lines}"
+    assert lines[0].lstrip().startswith("[x]"), f"F4 ruling: a refusal is an [x] line, got: {lines[0]}"
 
 
 @pytest.mark.parametrize("key", list(YAML_HOSTILE))
