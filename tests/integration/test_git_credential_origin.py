@@ -612,3 +612,25 @@ def test_a_same_host_move_under_a_partial_path_rewrite_is_retried_at_its_target(
     assert result.returncode == 0, result.stderr
     assert any(p.startswith("/real-new.git") and auth for _n, p, auth in seen), seen
     assert [path for _n, path, _a in seen if path.startswith("/other.git")] == []
+
+
+def test_a_move_record_never_writes_through_a_file_shared_by_hard_link(tmp_path: Path) -> None:
+    """The cache's move record is written only to a file of its own: a hard link to
+    another file at the record's path leaves that file's bytes unchanged."""
+    from apm_cli.cache.git_cache import _MOVED_ORIGIN_FILE, GitCache
+
+    cache = GitCache(tmp_path / "cache")
+    user_file = tmp_path / "notes.txt"
+    user_file.write_bytes(b"user content, not the cache's\n")
+    shared, own = tmp_path / "shared.git", tmp_path / "own.git"
+    shared.mkdir()
+    own.mkdir()
+    os.link(user_file, shared / _MOVED_ORIGIN_FILE)
+    original, moved = "https://example.test/a.git", "https://example.test/b.git"
+
+    cache._record_move(shared, original, moved)
+    cache._record_move(own, original, moved)
+
+    assert user_file.read_bytes() == b"user content, not the cache's\n"
+    assert (shared / _MOVED_ORIGIN_FILE).read_bytes() == user_file.read_bytes()
+    assert (own / _MOVED_ORIGIN_FILE).read_text(encoding="utf-8") == f"{original}\n{moved}"

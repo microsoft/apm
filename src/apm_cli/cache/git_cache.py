@@ -1395,14 +1395,23 @@ class GitCache:
     def _record_move(self, repo_dir: Path, url: str, moved: str) -> None:
         """Remember a verified same-origin move of *url*, this run and in *repo_dir*."""
         self._moved[url] = moved
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        import stat
+
+        flags = os.O_WRONLY | os.O_CREAT
         flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-        try:  # best effort: a link, directory or pipe there is left alone
+        try:  # best effort: a link, directory, pipe or shared file there is left alone
             fd = os.open(repo_dir / _MOVED_ORIGIN_FILE, flags, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as record:
-                record.write(f"{url}\n{moved}")
+        except OSError:
+            return
+        try:
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                os.ftruncate(fd, 0)
+                os.write(fd, f"{url}\n{moved}".encode())
         except OSError:
             pass
+        finally:
+            os.close(fd)
 
     def _recall_move(self, bare_dir: Path, url: str) -> None:
         """Remember a same-origin move an earlier run recorded in *bare_dir*."""
