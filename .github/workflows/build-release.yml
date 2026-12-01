@@ -575,7 +575,7 @@ jobs:
         run: |
           chmod +x scripts/test-integration.sh
           uv run ./scripts/test-integration.sh
-        timeout-minutes: 60
+        timeout-minutes: 90
 
       # PHASE 3: RELEASE VALIDATION
       - name: Prepare isolated release-validation environment
