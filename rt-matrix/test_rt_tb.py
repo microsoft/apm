@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from rt5552_harness import Repo
+from rt5552_harness import ENV_TOKEN, Repo
 from test_rt5552 import FILES, INSTALL, PKG_YML, RULE, VDEP, assert_d1, scen
 
 REPO = "rt-org/rules"
@@ -48,4 +48,29 @@ def test_TB_git_403_throttle_body_no_headers(tmp_path, kind, op, body, rest):
         if rest == "ok":
             pytest.skip("CONTROL: REST resolved; the git listing was not consulted")
         pytest.skip("LIMITATION: the git listing was not reached on this path")
+    assert_d1(res, sha=None)
+
+
+@pytest.mark.parametrize("body", ["403tjson", "403tsec"])
+def test_TB_g1_shape_update_dict_git_dep(tmp_path, body):
+    """G1 ax-7a33197688 in this harness: a dict-form {git: https://github.com/<repo>.git, path} dependency, an
+    unfaulted setup install, then `apm update --yes` with every git info/refs request answered 403 + a
+    secondary-rate-limit JSON body and NO rate headers; REST unfaulted; GITHUB/GITLAB/ADO PATs all set.
+    D1(a): no info/refs request after the throttle carries Authorization (G1 saw anon, PAT, anon, PAT)."""
+    s = scen(tmp_path)
+    s.manifest([{"git": f"https://github.com/{REPO}.git", "path": "instructions/csharp.instructions.md"}])
+    env = {"GITLAB_APM_PAT": ENV_TOKEN, "ADO_APM_PAT": ENV_TOKEN}
+    first = s.run(INSTALL, tokens=True, env_extra=env)
+    if first.rc != 0:
+        pytest.skip("LIMITATION: could not seed: " + first.out[-300:].replace("\n", " "))
+    res = s.run(["update", "--yes"], tokens=True, env_extra=env, git_fault={REPO: body})
+    trail = [("auth" if a else "anon") for p, a in res.git_auth_hits if "info/refs" in p]
+    print("EVIDENCE " + json.dumps({"cell": f"TBg1-{body}", "exit": res.rc, "info_refs_trail": trail,
+                                    "rest": [(e["host"], e["status"], bool(e["auth"])) for e in res.http][:6],
+                                    "cred_events": [e.get("command") or e["event"] for e in res.cred_events()],
+                                    "git_auth_cmds": len(res.git_auth()),
+                                    "names_auth_first": "APM_GITHUB_AUTH_FIRST" in res.out}))
+    if not trail:
+        pytest.skip("LIMITATION: update did not reach the git listing")
+    assert "auth" not in trail, f"info/refs retried WITH a credential after a throttle-body 403: {trail}"
     assert_d1(res, sha=None)
