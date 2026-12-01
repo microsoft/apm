@@ -966,7 +966,7 @@ class Scenario:
             insteadof_fault: tuple = (), py_code: str | None = None, before_spawn=None,
             spy: bool = False, env_pats: bool = True, status_port: int = 0,
             probe_listing: dict | None = None, ok_tokens: list | None = None,
-            bad_token_mode: str = "404") -> Result:
+            bad_token_mode: str = "404", gh_token: bool = True) -> Result:
         mapped = {r.name: r for r in self.repos if r.mapped}
         private = tuple(self.objs[r.name] for r in self.repos if r.private)
         fac = LocalGitHttpServerFactory(self.iso.repository_root, real_git=Path(self.git), env=self.base_env)
@@ -1004,7 +1004,7 @@ class Scenario:
                 real_git=Path(self.git),
                 remote_map=remote_map,
                 credential=FILL_TOKEN if tokens else "",
-                gh_credential=GH_TOKEN if tokens else None,
+                gh_credential=GH_TOKEN if tokens and gh_token else None,
             )
             if tls:
                 # The user's global config trusts the loopback mirror's self-signed certificate.

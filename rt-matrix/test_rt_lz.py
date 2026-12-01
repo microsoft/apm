@@ -414,13 +414,13 @@ def test_LZ_v9_gitlab_private(tmp_path, source, form):
 # ---------------- QL 06:0x AUTH #3185 parity (B1-B4): a PRESENTED token answered 404 -> exactly ONE gh lookup and
 # ONE credential fill, same origin, memo-capped; never after a throttle.
 
-def _b_cell(tmp_path, deps, *, ok_tokens, bad_token_mode="404", cell=""):
+def _b_cell(tmp_path, deps, *, ok_tokens, bad_token_mode="404", cell="", gh_token=True):
     repo = "rt-org/rules"
     s = Scenario(tmp_path, [Repo(repo, FILES, private=True)])
     s.manifest(deps)
     res = s.run(INSTALL, tokens=True, api_v3_hosts=API_V3, git_hosts=GIT_HOSTS,
                 env_extra={"APM_RT_SPY_DEPTH": "10"}, server_password=FILL_TOKEN, auth_ok=False,
-                default_mode="404", ok_tokens=ok_tokens, bad_token_mode=bad_token_mode, spy=True)
+                default_mode="404", ok_tokens=ok_tokens, bad_token_mode=bad_token_mode, spy=True, gh_token=gh_token)
     gh = [e for e in res.shim if e["event"] == "gh"]
     fills = [e for e in res.shim if e["event"] == "credential-fill"]
     gh_rest = [e for e in res.http if e.get("host") in ("api.github.com", "raw.githubusercontent.com")]
@@ -488,3 +488,14 @@ def test_LZ_b4_throttled_presented_credential_no_gh_no_fill(tmp_path, mode):
         pytest.skip(f"LIMITATION: the presented credential never met the {mode} answer")
     assert not gh and not fills, f"credential walk after a throttled presented credential: gh={len(gh)} fills={len(fills)}"
     assert not res.remote_null_rows(), "null lock row after a throttle"
+
+
+@pytest.mark.parametrize("form", ["shorthand", "package"])
+def test_LZ_b1b_gh_empty_env_pat_404_fills_once(tmp_path, form):
+    """B1b (AUTH v1.6a): no gh login; the env PAT is presented and answered 404; a git credential helper holds the
+    working credential: exactly 1 fill (github.com), success. v0.39.2 is expected to match."""
+    dep = "rt-org/rules" if form == "package" else "rt-org/rules/instructions/x.instructions.md"
+    res, gh, fills, rest = _b_cell(tmp_path, [dep], ok_tokens=[FILL_TOKEN], cell=f"B1b-{form}", gh_token=False)
+    assert len(fills) == 1, f"expected exactly 1 credential fill when gh yields nothing, got {len(fills)}"
+    assert all((e.get("host") or "").lower() == "github.com" for e in fills), f"fill for another origin: {fills}"
+    assert res.rc == 0, "the helper credential did not open the repository\n" + res.out[-800:]
