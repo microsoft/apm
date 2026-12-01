@@ -343,7 +343,8 @@ def test_prune_refuses_a_linked_hook_config_holding_a_bundle_entry(
     the linked config, but its sidecar still records the bundle entry, so prune refuses the
     link before any change -- whether the approval was withdrawn (a withdrawn hook must not
     keep running silently) or is intact: rc 1, the link named once, every byte unchanged.
-    #5718 review: [inline] a bundle whose hook runs no script records no bundle path (T2);
+    #5718 review: [inline] is a regression pin for an inline-only bundle shape (T2 is
+    proven at function level in test_prune_command.py);
     [dropped-target] a bundle installed with --target codex beside targets: [claude] holds
     its entry in a linked .codex/hooks.json the manifest never names (T1)."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
