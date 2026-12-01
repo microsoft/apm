@@ -119,16 +119,31 @@ def _commands(value: object):
 _SHIPPED_MEMO = "hook-shared-scope-shipped-commands"
 
 
+def _read_hook_source(path: Path) -> object:
+    """Parse one hook source file; a special file (FIFO, device) raises, never blocks."""
+    import stat
+
+    from apm_cli.utils.path_security import open_regular_file
+
+    if not stat.S_ISREG(os.lstat(path).st_mode):
+        raise OSError(f"{path} is not a regular file")
+    with open_regular_file(path) as handle:
+        return json.loads(handle.read().decode("utf-8"))
+
+
 def _shipped_commands(root: Path) -> frozenset[str] | None:
     """Every hook command an installed package (or ``.apm`` root) ships.
 
     ``None`` (unknown, so callers fail closed) when the root is missing or any
-    of its hook files cannot be read or parsed; an empty set for a readable
-    root that ships no hooks. Files are found by the hook owner
-    (``HookIntegrator.find_hook_files``) and parsed, so a command compares by
-    value whatever its JSON escaping. Computed once per command invocation.
+    of its hook files cannot be read or parsed, a special file included; an
+    empty set for a readable root that ships no hooks. Files are found by the
+    hook owner (``HookIntegrator.find_hook_files``), parsed, and their commands
+    read through the canonical grammar (``hook_contract.walk_hook_commands``:
+    every accepted command key), so a command compares by value whatever its
+    JSON escaping or source key. Computed once per command invocation.
     """
     from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.hook_contract import walk_hook_commands
     from apm_cli.integration.hook_integrator import HookIntegrator
 
     memo = invocation_memo(_SHIPPED_MEMO)
@@ -141,7 +156,8 @@ def _shipped_commands(root: Path) -> frozenset[str] | None:
             raise OSError(f"{root} is missing")
         commands: set[str] = set()
         for path in HookIntegrator().find_hook_files(root):
-            commands.update(_commands(json.loads(path.read_text(encoding="utf-8"))))
+            document = _read_hook_source(path)
+            commands.update(declaration.command for declaration in walk_hook_commands(document))
         result = frozenset(commands)
     except (OSError, UnicodeError, ValueError):
         result = None
