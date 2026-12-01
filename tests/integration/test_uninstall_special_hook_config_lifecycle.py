@@ -185,3 +185,54 @@ def test_uninstall_ignores_a_fifo_config_of_a_target_it_does_not_clean(
     manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
     assert not (manifest.get("dependencies") or {}).get("apm"), manifest
     assert stat.S_ISFIFO(unrelated.lstat().st_mode)
+
+
+def _q_package(root: Path) -> None:
+    """A second hook package (q) beside p, so a sidecar can record q and not p."""
+    _hook_package(root)
+    (root / "apm.yml").write_text("name: q\nversion: 1.0.0\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_uninstall_refuses_a_fifo_config_whose_sidecar_names_only_another_package(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """R1 residual (QL/LC2): a FIFO merged config whose sidecar records q, not p.
+
+    The one preflight owner judges every config whose sidecar records an owner, so
+    'apm uninstall p' still names it once with its reason, refuses (rc 1), never
+    opens the FIFO (bounded runner, no hang) and leaves every byte as it was.
+    """
+    world = _world(tmp_path, apm_binary_path)
+    user = scope == "user"
+    root = world.isolated.home if user else world.project
+    packages = world.isolated.package_root if user else world.project / "vendor"
+    manifest = (world.isolated.config_root if user else world.project) / "apm.yml"
+    flags = ("-g",) if user else ()
+    p, q = packages / "p", packages / "q"
+    _hook_package(p)
+    _q_package(q)
+    spec = (str(p), str(q)) if user else ("./vendor/p", "./vendor/q")
+    _manifest(manifest, spec[1], "claude")
+    config = root / _config_rel("claude", user=user)
+    config.parent.mkdir(parents=True, exist_ok=True)
+    world.apm("install", *flags, cwd=root)
+    sidecar = config.with_name("apm-hooks.json")
+    q_only = sidecar.read_bytes()
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["apm"] = list(spec)
+    data["executables"]["allow"][spec[0]] = {"hooks": True}
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    world.apm("install", *flags, cwd=root)
+    sidecar.write_bytes(q_only)  # the record names q only
+    config.unlink()
+    os.mkfifo(config)
+    before = _state(world)
+
+    result = world.apm("uninstall", spec[0], *flags, cwd=root, expect=None)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert _named_once(result, config), output
+    assert stat.S_ISFIFO(config.lstat().st_mode)
+    assert _state(world) == before, "uninstall changed state before refusing"
