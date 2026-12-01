@@ -242,3 +242,40 @@ def test_a_link_retargeted_between_verdict_and_open_is_never_pinned(
             write_seam.unlink(claude / "skills" / "a" / "SKILL.md")
     assert _tree(foreign) == before
     assert (dotfiles / "skills" / "a" / "SKILL.md").read_text(encoding="utf-8") == "a\n"
+
+
+@write_seam.pinning_deletes
+def _project_batch(steps, project_root: Path) -> None:
+    for step in steps:
+        step()
+
+
+def test_a_project_directory_swapped_to_a_link_mid_batch_never_deletes_outside(
+    tmp_path: Path,
+) -> None:
+    """QL A2 (#5720): at project scope the batch pins below the deploy root, which the
+    cleanup entry point passes as its project_root. A skills directory swapped to a link
+    after the first delete never redirects the next one: it lands in the directory that
+    was verified, and nothing outside the root changes (the path gates then refuse the
+    link by name, rc 1: RT ls01..ls30 project cells)."""
+    project = tmp_path / "proj"
+    skills = _skills(project)
+    outside = _foreign_tree(tmp_path)
+    before = _tree(outside)
+
+    def swap() -> None:
+        skills.rename(skills.with_name("skills.orig"))
+        skills.symlink_to(outside, target_is_directory=True)
+
+    with invocation_scope():
+        _project_batch(
+            [
+                lambda: write_seam.unlink(skills / "a" / "SKILL.md"),
+                swap,
+                lambda: write_seam.unlink(skills / "b" / "SKILL.md"),
+            ],
+            project,
+        )
+
+    assert _tree(outside) == before
+    assert not (project / ".claude" / "skills.orig" / "b" / "SKILL.md").exists()

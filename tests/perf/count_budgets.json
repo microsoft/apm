@@ -713,21 +713,21 @@
         "pr": "#5720"
       },
       "fs.lstat_calls": {
-        "budget": 8323,
-        "measured": 7926,
-        "reason": "R-198u bar: v0.39.2 7c7f7993 project uninstall lstat (7926) x 1.05, same-run CI probe run 46647939434",
+        "budget": 8169,
+        "measured": 7780,
+        "reason": "R-198u QL bar: <= main 100d05d0's project uninstall lstat (8169), tighter than v0.39.2 7c7f7993 x 1.05; measured is that bar / 1.05; CI probe run 46647939434",
         "pr": "#5720"
       },
       "fs.realpath_calls": {
-        "budget": 997,
-        "measured": 949,
-        "reason": "R-198u bar: v0.39.2 7c7f7993 project uninstall realpath (949) x 1.05, same-run CI probe run 46647939434",
+        "budget": 987,
+        "measured": 940,
+        "reason": "R-198u QL bar: <= main 100d05d0's project uninstall realpath (987), tighter than v0.39.2 7c7f7993 x 1.05; measured is that bar / 1.05; CI probe run 46647939434",
         "pr": "#5720"
       },
       "fs.stat_calls": {
-        "budget": 3254,
-        "measured": 3099,
-        "reason": "R-198u bar: v0.39.2 7c7f7993 project uninstall stat (3099) x 1.05, same-run CI probe run 46647939434",
+        "budget": 3141,
+        "measured": 2991,
+        "reason": "R-198u QL bar: <= main 100d05d0's project uninstall stat (3141), tighter than v0.39.2 7c7f7993 x 1.05; measured is that bar / 1.05; CI probe run 46647939434",
         "pr": "#5720"
       },
       "git.remote": {
