@@ -1,0 +1,54 @@
+name: probe-5682
+on:
+  push:
+    branches: [pgm/probe-5682]
+permissions:
+  contents: read
+  pull-requests: read
+env:
+  PR: "5604"
+  PR_HEAD: 33634a388941c7fbc4080a6ec54df78caccee8ed
+  PR_COMMITS: "271"
+jobs:
+  main-today:
+    name: H4 today at main 45a49d9c (API) on #5604
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 45a49d9cf4badde0537f5f1e9a565b46025bb19e
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - name: Today's H4 commands on a 271-commit PR (expect fail closed)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git rev-parse HEAD
+          gh api "repos/${{ github.repository }}/pulls/$PR/commits" --paginate --jq '.[].commit.message | @json' > "$RUNNER_TEMP/c.jsonl"
+          echo "api lines: $(wc -l < "$RUNNER_TEMP/c.jsonl")"
+          printf 'probe' > "$RUNNER_TEMP/b.md"
+          set +e
+          uv run --frozen --extra dev python -m tests.quality.known_cell_closing "$RUNNER_TEMP/b.md" --commits "$RUNNER_TEMP/c.jsonl" --commit-count "$PR_COMMITS"
+          rc=$?
+          echo "H4 exit at main: $rc"
+          test "$rc" -ne 0
+  head-fix:
+    name: H4 at fix 42ee4b43 (git) on #5604 + cells
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 42ee4b43ccd43ae49afd775874ebe7b2136d513b
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - name: New H4 on the same 271-commit PR (expect read in full)
+        run: |
+          git rev-parse HEAD
+          start=$(date +%s)
+          git fetch --no-tags origin "+refs/pull/$PR/head:refs/h4/pr-head" "+refs/heads/main:refs/h4/base-tip"
+          test "$(git rev-parse refs/h4/pr-head)" = "$PR_HEAD"
+          echo "git range count: $(git rev-list --count "$(git merge-base refs/h4/base-tip "$PR_HEAD")..$PR_HEAD")"
+          printf 'probe' > "$RUNNER_TEMP/b.md"
+          uv run --frozen --extra dev python -m tests.quality.known_cell_closing "$RUNNER_TEMP/b.md" --head-sha "$PR_HEAD" --base-tip refs/h4/base-tip --commit-count "$PR_COMMITS"
+          echo "H4 seconds: $(( $(date +%s) - start ))"
+      - name: H4 cells
+        run: uv run --frozen --extra dev python -m pytest -p no:xdist -q tests/quality/test_known_cell_closing.py
