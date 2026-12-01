@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 from apm_cli.integration import hook_ownership as _ho
+from apm_cli.utils.paths import portable_relpaths
 
 
 def name_merge_kept_entries(
@@ -21,6 +22,7 @@ def name_merge_kept_entries(
     target,
     project_root: Path,
     managed_files,
+    deployed: list[Path],
     user_scope: bool,
     diagnostics,
 ) -> None:
@@ -28,7 +30,8 @@ def name_merge_kept_entries(
 
     R135 (amends R94c): an unmarked entry in this config that is
     byte-identical to the entry this merge renders and runs a script this
-    package claims in the lock is APM's, so it is re-marked in place and the
+    package claims (in the lock, or deployed by this run: *deployed*, so a
+    first run adopts and a rerun is a fixed point) is APM's, re-marked in place and the
     fresh copy dropped, instead of duplicating it. Anything weaker is kept
     and named through :func:`unrecorded_entry_notices` (R133), read before
     the merge writes, so retire and merge paths share one line per config.
@@ -39,9 +42,10 @@ def name_merge_kept_entries(
     if target is None or not isinstance(hooks, dict):
         return
     scripts = f"{hook_scripts_parent(config.target_key, target.root_dir)}{name}/"
-    adopted = scripts in _ho._hook_script_claims(managed_files) and _adopt_identical_twins(
-        hooks, marker, scripts
+    claimed = scripts in _ho._hook_script_claims(managed_files) or any(
+        rel.startswith(scripts) for rel in portable_relpaths(deployed, project_root)
     )
+    adopted = claimed and _adopt_identical_twins(hooks, marker, scripts)
     if diagnostics is None or not _holds_unmarked(hooks):
         return
     if adopted and not _ho.kept_unproven_entries(hooks, {}, set(markers), (scripts,)):

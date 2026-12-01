@@ -1515,7 +1515,7 @@ class HookIntegrator(BaseIntegrator):
         drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)
         name_merge_kept_entries(  # adopt an exact twin, name the rest once (#5642)
             json_config[container], source_marker, owned_markers, package_name, config,
-            target, project_root, managed_files, user_scope, diagnostics,
+            target, project_root, managed_files, target_paths, user_scope, diagnostics,
         )  # fmt: skip
         canonical_hook_order(json_config[container])
         # Shared configs are cleaned by ownership, never file-level deletion.

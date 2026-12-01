@@ -1495,10 +1495,9 @@ def _unrecorded_lines(
         return []
     user_scope = target_user_scope(target)
     view = _owned_view(json_path, root, config, sidecar, user_scope)
-    if by_script:
-        kept = kept_unproven_entries(view, {}, markers, (scripts,))
-    else:
-        kept = [
+    kept = kept_unproven_entries(view, {}, markers, (scripts,)) if by_script else []
+    if not kept and (unreadable or (file_evidence and _apm_wrote_unrecorded(json_path))):
+        kept = [  # R133 file-level evidence holds even when no entry runs the script
             (event, entry)
             for event, entries in view.items()
             if isinstance(entries, list)

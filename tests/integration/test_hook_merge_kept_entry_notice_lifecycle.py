@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, tree_digest, write
 from tests.integration.test_hook_unproven_entry_notice_lifecycle import (
     _USER_TARGETS,
@@ -102,6 +103,31 @@ def _break_record(cell: _Scoped, prov: str) -> None:
         cell.sidecar.write_text("{not json", encoding="utf-8")
 
 
+def _drop_claims(lock: Path, prefix: str) -> None:
+    """Remove every lock row or path naming *prefix*, keeping each row the codec writes whole."""
+
+    def named(value) -> bool:
+        if isinstance(value, str):
+            return prefix in value
+        return isinstance(value, dict) and any(
+            isinstance(v, str) and prefix in v for v in value.values()
+        )
+
+    def prune(node):
+        if isinstance(node, dict):
+            return {
+                k: prune(v) for k, v in node.items() if not (isinstance(k, str) and prefix in k)
+            }
+        if isinstance(node, list):
+            return [prune(v) for v in node if not named(v)]
+        return node
+
+    before = load_yaml(lock)
+    after = prune(before)
+    assert after != before, before
+    dump_yaml(after, lock)
+
+
 def _assert_silent_rerun(result, cell: _Scoped, rendered: str) -> None:
     """I2: the first run rewrote the record; the rerun changes no byte and names nothing."""
     assert result.returncode == 0, _text(result)
@@ -151,32 +177,6 @@ def test_one_byte_off_twin_is_not_adopted(tmp_path: Path, apm_binary_path: Path)
     rendered = cell.config.read_text(encoding="utf-8")
     assert rendered.count("p.sh") == 2 and rendered.count("--strict") == 1, rendered
     _assert_silent_rerun(cell.apm("install"), cell, rendered)
-
-
-def test_exact_twin_with_unclaimed_script_is_not_adopted(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """R135 near match: a byte-identical twin whose script the lock does not claim stays, named once."""
-    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
-    lock = cell.world.project / "apm.lock.yaml"
-    text = lock.read_text(encoding="utf-8")
-    kept = [line for line in text.splitlines(keepends=True) if ".claude/hooks/p/" not in line]
-    assert len(kept) < len(text.splitlines()), text
-    lock.write_text("".join(kept), encoding="utf-8")
-    cell.sidecar.write_text("{not json", encoding="utf-8")
-
-    _assert_kept_named_once(cell.apm("install"), cell, "is unreadable")
-
-    rendered = cell.config.read_text(encoding="utf-8")
-    assert rendered.count("p.sh") == 2, rendered  # kept beside the fresh entry, not adopted
-
-    # The first run recorded the claim, so a rerun adopts the twin (R135) silently;
-    # from then on the state is a fixed point (I2).
-    rerun = cell.apm("install")
-    assert "Kept " not in _text(rerun), _text(rerun)
-    converged = cell.config.read_text(encoding="utf-8")
-    assert converged.count("p.sh") == 1, converged
-    _assert_silent_rerun(cell.apm("install"), cell, converged)
 
 
 @pytest.mark.parametrize(("target", "scope", "prov", "op"), _CELLS)
@@ -345,31 +345,6 @@ def test_cursor_refuses_an_unreadable_record(tmp_path: Path, apm_binary_path: Pa
     assert tree_digest(cell.world.project) == before
 
 
-def test_exact_twin_claimed_only_by_the_other_scope_is_not_adopted(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """R135 (3): the claim must be in THIS scope's lock; the -g lock's claim never adopts here."""
-    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
-    lock = cell.world.project / "apm.lock.yaml"
-    text = lock.read_text(encoding="utf-8")
-    lines = [line for line in text.splitlines(keepends=True) if ".claude/hooks/p/" not in line]
-    assert len(lines) < len(text.splitlines()), text
-    lock.write_text("".join(lines), encoding="utf-8")  # the project lock no longer claims it
-    cell.sidecar.write_text("{not json", encoding="utf-8")
-    home = cell.world.isolated.package_root / "p"
-    _hook_package(home)
-    user = _Scoped(cell.world, "claude", True, home, str(home))
-    user.config.parent.mkdir(parents=True, exist_ok=True)
-    user.manifest([user.spec])
-    user.apm("install")  # the -g lock claims .claude/hooks/p/ under $HOME
-    assert "p.sh" in user.config.read_text(encoding="utf-8")
-
-    _assert_kept_named_once(cell.apm("install"), cell, "is unreadable")
-
-    rendered = cell.config.read_text(encoding="utf-8")
-    assert rendered.count("p.sh") == 2, rendered  # not adopted: kept beside the fresh entry
-
-
 def test_adopted_twin_beside_a_user_entry_names_nothing(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -385,4 +360,66 @@ def test_adopted_twin_beside_a_user_entry_names_nothing(
     assert "Kept " not in _text(result), _text(result)
     rendered = cell.config.read_text(encoding="utf-8")
     assert rendered.count("p.sh") == 1 and "echo mine" in rendered, rendered
+    _assert_silent_rerun(cell.apm("install"), cell, rendered)
+
+
+def test_twin_claimed_by_this_runs_deploy_is_adopted_in_run_one(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R135: a claim this run writes counts, so run 1 adopts and run 2 is a fixed point (I2)."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    lock = cell.world.project / "apm.lock.yaml"
+    _drop_claims(lock, ".claude/hooks/p/")  # the prior lock no longer claims p's script
+    cell.sidecar.write_text("{not json", encoding="utf-8")
+
+    first = cell.apm("install")
+
+    assert "[!]" not in _text(first) and "Kept " not in _text(first), _text(first)
+    rendered = cell.config.read_text(encoding="utf-8")
+    assert rendered.count("p.sh") == 1, rendered  # adopted in run 1, the hook runs once
+    assert ".claude/hooks/p/" in lock.read_text(encoding="utf-8")  # the claim is back
+    state = (rendered, cell.sidecar.read_bytes(), lock.read_bytes())
+
+    second = cell.apm("install")
+
+    assert "[!]" not in _text(second) and "Kept " not in _text(second), _text(second)
+    after = (cell.config.read_text(encoding="utf-8"), cell.sidecar.read_bytes(), lock.read_bytes())
+    assert after == state
+
+
+def test_exact_twin_without_a_claimed_script_is_not_adopted(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R135 near match: a byte-identical twin that runs no claimed script stays, named once."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    _ship(cell.package, {"PreToolUse": _bash("echo p-hook")})
+    cell.apm("install")
+    cell.sidecar.write_text("{not json", encoding="utf-8")
+
+    _assert_kept_named_once(cell.apm("install"), cell, "is unreadable")
+
+    rendered = cell.config.read_text(encoding="utf-8")
+    assert rendered.count("echo p-hook") == 2, rendered  # not adopted: no script to claim
+    _assert_silent_rerun(cell.apm("install"), cell, rendered)
+
+
+def test_other_scopes_rendering_is_not_adopted(tmp_path: Path, apm_binary_path: Path) -> None:
+    """R135 (3): an entry claimed only by the -g lock, pasted into the project config, stays."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    home = cell.world.isolated.package_root / "p"
+    _hook_package(home)
+    user = _Scoped(cell.world, "claude", True, home, str(home))
+    user.config.parent.mkdir(parents=True, exist_ok=True)
+    user.manifest([user.spec])
+    user.apm("install")  # the -g lock claims .claude/hooks/p/ under $HOME
+    entry = json.loads(user.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"][0]
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    doc["hooks"]["PreToolUse"].append(entry)
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    cell.sidecar.write_text("{not json", encoding="utf-8")
+
+    _assert_kept_named_once(cell.apm("install"), cell, "is unreadable")
+
+    rendered = cell.config.read_text(encoding="utf-8")
+    assert rendered.count("p.sh") == 2, rendered  # the project's own adopted, the -g one kept
     _assert_silent_rerun(cell.apm("install"), cell, rendered)
