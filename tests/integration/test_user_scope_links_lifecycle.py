@@ -847,3 +847,37 @@ def test_user_scope_updates_a_kiro_hook_through_a_linked_root(
     assert "kiro-v2" in text and "kiro-v1" not in text, output
     assert "not managed by APM" not in output and "Skipping" not in output, output
     _assert_logical_lock_rows(world)
+
+
+@pytest.mark.parametrize("cycle", ["root-self", "root-chain", "hooks-json-self"])
+def test_user_scope_refuses_a_link_cycle(tmp_path: Path, apm_binary_path: Path, cycle: str) -> None:
+    """#5648 (RT-HK): a link cycle at a -g harness root or its hook config is refused:
+    exit 1, no Traceback or recursion error, no hang, nothing written, links unchanged."""
+    target = "cursor" if cycle == "hooks-json-self" else "claude"
+    world, _ = _user_world(tmp_path, apm_binary_path, target)
+    home = world.isolated.home
+    root = home / _root(target)
+    if cycle == "root-self":
+        links = [root]
+        os.symlink(root, root, target_is_directory=True)
+    elif cycle == "root-chain":
+        links = [root, home / "a", home / "b"]
+        os.symlink(home / "a", root, target_is_directory=True)
+        os.symlink(home / "b", home / "a", target_is_directory=True)
+        os.symlink(home / "a", home / "b", target_is_directory=True)
+    else:
+        root.mkdir(parents=True)
+        config = root / _config(target)
+        links = [config]
+        os.symlink(config, config)
+    pointers = [os.readlink(link) for link in links]
+    before = _home_state(home)
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert _home_state(home) == before, text  # nothing written, checked first
+    assert [os.readlink(link) for link in links] == pointers
+    assert result.returncode == 1, text
+    for crash in ("Traceback", "RecursionError", "maximum recursion depth"):
+        assert crash not in text, text

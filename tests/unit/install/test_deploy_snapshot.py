@@ -3085,3 +3085,28 @@ def test_a_repointed_link_keeps_the_journal_and_its_new_target(
         _replay(apm_home, project)
 
     assert other.read_bytes() == b"{}\n" and real.read_bytes() == _APM_MCP
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+def test_a_link_outside_the_root_is_journaled_without_recursion(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """#5648 CI (Smoke 3): a -g write through a config link in an external home (both
+    the link and its target outside the deploy root) journals without recursing; the
+    target, reached by no link under the root, is kept absolute and replay refuses it."""
+    from apm_cli.install.deploy_snapshot import DeployJournal
+
+    project = tmp_path / "home"
+    project.mkdir()
+    real = tmp_path / "dotfiles" / "config.toml"
+    real.parent.mkdir()
+    real.write_text("x = 1\n", encoding="utf-8")
+    link = tmp_path / "codex" / "config.toml"
+    link.parent.mkdir()
+    link.symlink_to(real)
+    journal = DeployJournal(apm_home / "install-snapshots", root=project)
+
+    journal.record(link)
+    journal.record(Path(os.path.realpath(link)))
+
+    assert [unit.kind for unit in journal.units] == ["symlink", "file"]
