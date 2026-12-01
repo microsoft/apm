@@ -105,22 +105,41 @@ def test_install_g_deploys_a_scripted_hook_under_the_claude_config_root(
         assert not (scene.home / ".claude").exists(), sorted(_files(scene.home))
 
 
+def _foreign(*paths: Path) -> str:
+    """APM_TEST_FOREIGN_OWNED roots faking another owner for *paths* (both spellings)."""
+    import os
+
+    return os.pathsep.join(dict.fromkeys(s for p in paths for s in (str(p), str(p.resolve()))))
+
+
+@pytest.mark.parametrize("owner", ["user", "foreign"])
 def test_a_symlinked_hooks_dir_under_the_claude_config_root_is_refused(
-    scene: HarnessScene,
+    scene: HarnessScene, owner: str
 ) -> None:
-    """A link inside CLAUDE_CONFIG_DIR that leaves it is an escape, not a deploy root."""
+    """A link inside CLAUDE_CONFIG_DIR that leaves it: R104b (#5578) writes through it
+    only when the user owns it end to end (the link stays a link); a link or target
+    another user owns is still an escape and is refused, nothing written outside."""
     root = _claude_root(scene, external=True)
     outside = scene.isolated.root / "elsewhere"
     outside.mkdir()
-    (root / "hooks").symlink_to(outside, target_is_directory=True)
+    link = root / "hooks"
+    link.symlink_to(outside, target_is_directory=True)
+    if owner == "foreign":
+        scene.env["APM_TEST_FOREIGN_OWNED"] = _foreign(outside, link)
     (scene.isolated.config_root / "hooks" / "guard.json").write_text(
         _hook("./scripts/g.sh"), encoding="utf-8"
     )
 
     result = _install(scene)
 
-    assert result.returncode != 0, describe(result)
-    assert _files(outside) == set(), describe(result)
+    assert link.is_symlink(), describe(result)
+    if owner == "foreign":
+        assert result.returncode != 0, describe(result)
+        assert _files(outside) == set(), describe(result)
+    else:
+        assert result.returncode == 0, describe(result)
+        scripts = [path for path in outside.rglob("g.sh") if path.is_file()]
+        assert [path.read_text(encoding="utf-8") for path in scripts] == [_SCRIPT], describe(result)
 
 
 def _hook_package(scene: HarnessScene) -> str:

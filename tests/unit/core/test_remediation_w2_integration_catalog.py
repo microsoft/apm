@@ -51,6 +51,9 @@ COMPONENT_ONLY: dict[str, str] = {
     "hook-event-malformed": "executed as printed by "
     "test_install_malformed_deployed_hook_event_lifecycle (fix the event, rerun apm install)",
     "hook-path-escapes-package": _SOURCE,
+    "hook-shared-lockfile-unreadable": "full sentence asserted by "
+    "test_unreadable_other_scope_lockfile_refuses_and_changes_nothing; the manual step "
+    "(fix the lockfile) comes before the command",
     "hook-plugin-root-unresolved": _SOURCE,
     "instruction-frontmatter-rejected": _SOURCE,
     "local-file-unmanaged": "install renders file and skill skips through the diagnostics "
