@@ -578,7 +578,7 @@ def test_a_rate_limit_header_is_a_throttle_even_when_the_body_cannot_be_read() -
 
     outcome = classify_auth_outcome(
         host_kind="github",
-        public_github_anonymous=True,
+        anonymous_leg=True,
         error=_ThrottleProbeError(_Unreadable()),
     )
     assert outcome.kind is AuthOutcomeKind.THROTTLED

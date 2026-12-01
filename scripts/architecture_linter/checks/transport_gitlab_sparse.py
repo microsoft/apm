@@ -106,15 +106,17 @@ def _top_index(index: TreeIndex, function: ast.FunctionDef, node: ast.AST) -> in
 
 
 def _anonymous_plan(index: TreeIndex, method: ast.FunctionDef, loops: list[ast.For]) -> bool:
-    """One tokenless selector plan, executed by one loop, starts every download."""
+    """One selector plan, token-first only for an env-selected token, runs every download."""
     selects = _calls(index, method, _SELECT)
     plan = _binding(index, method, "plan")
     return (
         len(selects) == 1
         and plan is selects[0]
+        and _expr(_binding(index, method, "env_token_first"))
+        == "resolver.has_env_credential(host_info)"
         and _keywords(plan).get("candidate_url") == "candidate_url"
         and _keywords(plan).get("allow_fallback") == "self._host._allow_fallback"
-        and _keywords(plan).get("has_token") == "False"
+        and _keywords(plan).get("has_token") == "env_token_first"
         and not assignments_to(index, method, "anonymous_plan")
         and len(loops) == 1
     )
@@ -140,7 +142,7 @@ def _challenge_escalation(index: TreeIndex, method: ast.FunctionDef, loop: ast.F
     """A failed anonymous attempt escalates once, in the executed plan's handler."""
     calls = _calls(index, method, "self._gitlab_escalate")
     escalated = assignments_to(index, method, "escalated")
-    if len(calls) != 1 or len(escalated) != 2 or _expr(escalated[0].value) != "False":
+    if len(calls) != 1 or len(escalated) != 2 or _expr(escalated[0].value) != "env_token_first":
         return False
     assign = index.parent(calls[0])
     gate = None if assign is None else index.parent(assign)
@@ -201,12 +203,21 @@ def _escalation_owner(index: TreeIndex) -> bool:
     )
 
 
-def _rest_credential(index: TreeIndex, method: ast.FunctionDef) -> bool:
-    """REST reuses the escalated attempt credential and never resolves its own."""
+def _rest_credential(index: TreeIndex, method: ast.FunctionDef, loop: ast.For) -> bool:
+    """REST reuses the executed or escalated attempt credential and never resolves its own."""
     rest = index.function("DownloadDelegate._download_gitlab_file_via_rest")
     calls = _calls(index, method, "self._download_gitlab_file_via_rest")
+    handoffs = [
+        node
+        for node in loop.body
+        if isinstance(node, ast.If)
+        and _expr(node.test) == "attempt_ctx is not None"
+        and [_expr(item) for item in node.body] == ["rest_token = attempt_ctx.token"]
+        and not node.orelse
+    ]
     return (
         isinstance(rest, ast.FunctionDef)
+        and len(handoffs) == 1
         and len(calls) == 1
         and _keywords(calls[0]).get("token") == "rest_token"
         and not _resolutions(index, rest)
@@ -348,7 +359,11 @@ def _check_gitlab_sparse_plan(provider: FactsProvider) -> tuple[Violation, ...]:
         "executed HTTPS REST gate",
         method,
     )
-    require(_rest_credential(index, method), "REST attempt credential", method)
+    require(
+        len(loops) == 1 and _rest_credential(index, method, loops[0]),
+        "REST attempt credential",
+        method,
+    )
     return tuple(findings)
 
 
@@ -358,8 +373,8 @@ RULES = (
         group=GROUP,
         guard_ids=(RULE_ID,),
         description=(
-            "GitLab sparse fetch runs one anonymous-first selector plan, resolves only for "
-            "token attempts appended after a non-throttle failure, and gates REST."
+            "GitLab sparse fetch runs one selector plan, token-first only for an env-selected "
+            "token, else anonymous-first with one challenge escalation, and gates REST."
         ),
         check=_check_gitlab_sparse_plan,
     ),
