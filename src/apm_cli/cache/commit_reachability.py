@@ -23,6 +23,7 @@ import re
 import stat
 import subprocess
 import threading
+import urllib.parse
 from pathlib import Path
 
 _COMMIT_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
@@ -233,6 +234,39 @@ class _Unverified(CommitNotReachableError):
     def __init__(self, message: str, git_error: Exception | None = None) -> None:
         super().__init__(message)
         self.git_error = git_error
+
+
+def _throttled_listing(
+    sha: str, where: str, url: str, failure: subprocess.CalledProcessError
+) -> str | None:
+    """The D1(b) message when a GitHub listing's hidden 403 is not an auth challenge (#5643).
+
+    Git hides the 403 body, so one anonymous probe types it; nothing here ever
+    sends a credential. ``None`` keeps the generic unverifiable message.
+    """
+    from ..core.auth_outcome import hides_forbidden_body
+    from ..core.host_providers import classify_host_provider
+    from ..deps.github_rate_limit import (
+        ListingProbe,
+        listing_throttle_error,
+        non_auth_failure_advice,
+        probe_listing,
+    )
+
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host, port = parts.hostname or "", parts.port
+    except ValueError:
+        return None
+    if parts.scheme != "https" or not hides_forbidden_body(failure):
+        return None
+    if classify_host_provider(host).kind not in {"github", "ghe_cloud", "ghes"}:
+        return None
+    probe = probe_listing(host, port, parts.path)
+    if probe is ListingProbe.CHALLENGE:
+        return None
+    advice = non_auth_failure_advice(listing_throttle_error(probe, host), host)
+    return f"Cannot verify that commit {sha} of {where} is reachable from a branch or tag. {advice}"
 
 
 def _git_failure(listing, url: str) -> subprocess.CalledProcessError:
@@ -1111,7 +1145,8 @@ def require_reachable_commit(
     except (subprocess.SubprocessError, OSError) as exc:
         raise _Unverified(unverifiable, exc) from exc
     if listing.returncode != 0:
-        raise _Unverified(unverifiable, _git_failure(listing, url))
+        failure = _git_failure(listing, url)
+        raise _Unverified(_throttled_listing(sha, where, url, failure) or unverifiable, failure)
     records = []
     for line in (listing.stdout or "").splitlines():
         tip, _, name = line.partition("\t")

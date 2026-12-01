@@ -1001,7 +1001,10 @@ def build_clone_failure_message(
     if plan.strict and len(plan.attempts) >= 1:
         tried = plan.attempts[0].label
         error_msg = f"Failed to clone repository {repo_url_base} via {tried}. "
-        if plan.fallback_hint:
+        from .github_rate_limit import is_rate_limited
+
+        # On a rate limit the throttle is the cause: no protocol fallback hint (#5643).
+        if plan.fallback_hint and not is_rate_limited(last_error):
             error_msg += plan.fallback_hint + " "
     else:
         error_msg = f"Failed to clone repository {repo_url_base} using all available methods. "

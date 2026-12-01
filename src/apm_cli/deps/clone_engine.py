@@ -463,18 +463,14 @@ class CloneEngine:
                 subprocess.CalledProcessError,
                 subprocess.TimeoutExpired,
                 AdoAuthChainExhaustedError,
+                GitHubThrottleError,
             ) as e:
                 last_error = e
                 prev_label = attempt.label
                 prev_scheme = attempt.scheme
-                if plan.strict:
+                # A rate limit never moves on to a credentialed attempt (D1, #5643).
+                if plan.strict or isinstance(e, GitHubThrottleError):
                     break
-            except GitHubThrottleError as e:
-                # A rate limit never moves to a credentialed attempt (D1, #5643).
-                last_error = e
-                prev_label = attempt.label
-                prev_scheme = attempt.scheme
-                break
 
         repository_not_found = last_error is not None and is_repository_not_found(last_error)
         error_msg = build_clone_failure_message(

@@ -125,7 +125,9 @@ def probe_listing(host: str, port: int | None, repo_path: str) -> ListingProbe:
     instead: no credential header, no ``.netrc``, no redirect hop. Proxy and CA
     come from the standard environment; an ``insteadOf`` rewrite to a mirror
     means the canonical host is asked, which can only withhold a credential.
-    Only CHALLENGE may unlock one. THROTTLED and OPEN are memoised per command.
+    Only CHALLENGE may unlock one. THROTTLED is memoised per origin (every
+    later repository there is withheld too) and OPEN per repository, both for
+    the command.
     """
     from apm_cli.core.host_providers import bare_host
     from apm_cli.core.invocation_memo import invocation_memo
@@ -137,10 +139,12 @@ def probe_listing(host: str, port: int | None, repo_path: str) -> ListingProbe:
     authority = bare_host(host) + (f":{port}" if port else "")
     key = (authority, owner.lower(), repo.lower())
     memo = invocation_memo(_PROBE_MEMO)
-    if memo is not None and key in memo:
-        return memo[key]
+    if memo is not None and (authority in memo or key in memo):
+        return memo.get(authority) or memo[key]
     probe = _probe(f"https://{authority}/{owner}/{repo}.git/info/refs?service=git-upload-pack")
-    if memo is not None and probe in (ListingProbe.THROTTLED, ListingProbe.OPEN):
+    if memo is not None and probe is ListingProbe.THROTTLED:
+        memo[authority] = probe  # a rate limit covers the whole origin
+    elif memo is not None and probe is ListingProbe.OPEN:
         memo[key] = probe
     return probe
 
@@ -186,9 +190,7 @@ def non_auth_failure_advice(error: object, host: str) -> str:
     requests up front: APM never sends a credential on a rate limit (D1,
     #5643). Anything else is a connectivity problem.
     """
-    from apm_cli.core.auth_outcome import AuthOutcomeKind, classify_auth_outcome
-
-    if classify_auth_outcome(host_kind="github", error=error).kind is AuthOutcomeKind.THROTTLED:
+    if is_rate_limited(error):
         unconfirmed = _unconfirmed_listing_refusal(error)
         cause = (
             f"GitHub refused the anonymous request to {host} (HTTP 403) without an auth "
@@ -206,6 +208,13 @@ def non_auth_failure_advice(error: object, host: str) -> str:
         "Check your internet connection and proxy settings. "
         "Run with --verbose for details."
     )
+
+
+def is_rate_limited(error: object) -> bool:
+    """Whether *error* is a GitHub throttle that withheld every credential (D1)."""
+    from apm_cli.core.auth_outcome import AuthOutcomeKind, classify_auth_outcome
+
+    return classify_auth_outcome(host_kind="github", error=error).kind is AuthOutcomeKind.THROTTLED
 
 
 def _unconfirmed_listing_refusal(error: object) -> bool:

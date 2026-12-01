@@ -14,7 +14,7 @@ from apm_cli.core.auth import AuthResolver
 from apm_cli.core.token_manager import GitHubTokenManager
 from apm_cli.deps.github_rate_limit import GitHubThrottleError, ListingProbe
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-host-credential-resolution")]
 
 _TOKEN = "fixture-" + "ListingRouteToken".ljust(32, "0")
 _PATH = "acme/widgets"

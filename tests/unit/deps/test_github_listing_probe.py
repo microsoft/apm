@@ -150,7 +150,6 @@ def test_a_non_challenge_probe_stands_for_a_typed_throttle(probe: ListingProbe) 
     assert error.throttle.signal == f"listing-probe-{probe.value}"
 
 
-
 @pytest.mark.parametrize(
     ("probe", "cause"),
     [
@@ -174,3 +173,47 @@ def test_a_connectivity_failure_keeps_the_network_advice() -> None:
     advice = non_auth_failure_advice(requests.exceptions.ConnectionError("refused"), "github.com")
 
     assert advice.startswith("Could not connect to github.com (network error, not an auth failure)")
+
+
+def test_a_throttled_origin_withholds_every_later_repository_without_a_new_probe(
+    wire: SimpleNamespace,
+) -> None:
+    """QL third leg: one THROTTLED verdict covers the origin for the whole command."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    wire.answer = _answer(403, body=b"You have exceeded a secondary rate limit")
+    with invocation_scope():
+        first = probe_listing("github.com", None, "o/r")
+        later = probe_listing("GITHUB.COM.", None, "other/repo")
+
+    assert (first, later) == (ListingProbe.THROTTLED, ListingProbe.THROTTLED)
+    assert len(wire.sent) == 1
+
+
+@pytest.mark.parametrize(
+    ("answer", "throttled"),
+    [
+        (_answer(403, body=b"You have exceeded a secondary rate limit"), True),
+        (_answer(401, {"WWW-Authenticate": 'Basic realm="GitHub"'}), False),
+    ],
+    ids=["throttle", "challenge"],
+)
+def test_a_hidden_403_on_the_reachability_listing_names_the_throttle(
+    wire: SimpleNamespace, answer: object, throttled: bool
+) -> None:
+    """RT clone leg: never "needs network access once" for a rate limit (D1(b))."""
+    from apm_cli.cache.commit_reachability import _throttled_listing
+
+    wire.answer = answer
+    url, sha = "https://github.com/o/r.git", "a" * 40
+
+    message = _throttled_listing(sha, url, url, _git_error(_GIT_403))
+
+    (request,) = wire.sent
+    assert "Authorization" not in request.headers
+    if not throttled:
+        assert message is None
+        return
+    assert message.startswith(f"Cannot verify that commit {sha} of {url} is reachable")
+    assert "Set APM_GITHUB_AUTH_FIRST=1" in message
+    assert "network access" not in message
