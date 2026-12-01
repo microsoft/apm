@@ -269,9 +269,24 @@ def is_user_scope_root(root: Path) -> bool:
     facts (such as an org from a git remote) skip this root.
     """
     try:
-        return Path(root).resolve() == get_apm_home().resolve()
-    except (OSError, ValueError):
+        home = get_apm_home()
+    except ValueError:
         return False
+    from .invocation_memo import invocation_memo
+
+    # A classification, never a write decision: answered once per command per
+    # (root, APM_HOME) spelling (R-198u; uninstall -g asked it 11 times).
+    memo = invocation_memo("is-user-scope-root")
+    key = (os.fspath(root), os.fspath(home))
+    if memo is not None and key in memo:
+        return memo[key]
+    try:
+        verdict = Path(root).resolve() == home.resolve()
+    except (OSError, ValueError):
+        verdict = False
+    if memo is not None:
+        memo[key] = verdict
+    return verdict
 
 
 def policy_discovery_uses_git_remote(root: Path) -> bool:

@@ -1317,3 +1317,9 @@ def test_a_hook_script_the_user_linked_out_is_kept_and_named_once(
         f"Kept {rel}: it is a link to {outside} that APM did not create. "
         "Remove the link yourself if it is no longer needed."
     ), named
+
+
+@pytest.fixture(autouse=True)
+def _path_operation_deletes(monkeypatch):
+    """These cells patch Path.unlink/rmdir, as on Windows: no dir_fd, so no pinned deletes."""
+    monkeypatch.setattr("os.supports_dir_fd", set())

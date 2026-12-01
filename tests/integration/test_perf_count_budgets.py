@@ -184,12 +184,39 @@ def _run_skill_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
             deployed = len(list((cwd / ".claude" / "skills").glob("*/SKILL.md")))
             locked = (root / "apm.lock.yaml").is_file() and deployed == _SKILLS
             runs[journey] = (result, locked, flatten(counts, world.traffic().as_dict()))
-    runs["install-g-50-skills-linked"] = _run_linked_skill_journey(work, apm)
+            runs["un" + journey] = _uninstall_skills(
+                world, work, apm, args[1:], package, cwd, cwd / ".claude" / "skills", "un" + journey
+            )
+    runs["install-g-50-skills-linked"], runs["uninstall-g-50-skills-linked"] = (
+        _run_linked_skill_journey(work, apm)
+    )
     return runs
 
 
-def _run_linked_skill_journey(work: Path, apm: list[str]) -> tuple:
-    """install -g with ~/.claude a link the user owns to ~/dotfiles/claude (#5598)."""
+def _uninstall_skills(
+    world,
+    work: Path,
+    apm: list[str],
+    scope: tuple[str, ...],
+    package: Path,
+    cwd: Path,
+    skills: Path,
+    journey: str,
+) -> tuple:
+    """Uninstall the 50-skill package just installed; every skill must be gone (R-198u)."""
+    world.reset_traffic()
+    result, counts = run_counted(
+        [*apm, "uninstall", *scope, str(package)],
+        cwd=cwd,
+        env={**world.env, "APM_GITHUB_AUTH_FIRST": "0"},
+        log=work / f"{journey}.jsonl",
+    )
+    removed = result.returncode == 0 and not list(skills.glob("*/SKILL.md"))
+    return (result, removed, flatten(counts, world.traffic().as_dict()))
+
+
+def _run_linked_skill_journey(work: Path, apm: list[str]) -> tuple[tuple, tuple]:
+    """install -g, then uninstall -g, with ~/.claude a link the user owns to ~/dotfiles/claude (#5598)."""
     with serve_offline((), work / "world-linked") as world:
         isolated = world.isolated
         package = _skills_package(isolated.package_root / "skills50")
@@ -214,12 +241,23 @@ def _run_linked_skill_journey(work: Path, apm: list[str]) -> tuple:
         )
         deployed = len(list((dotfiles / "skills").glob("*/SKILL.md")))
         locked = (isolated.config_root / "apm.lock.yaml").is_file() and deployed == _SKILLS
-        return (result, locked, flatten(counts, world.traffic().as_dict()))
+        installed = (result, locked, flatten(counts, world.traffic().as_dict()))
+        uninstalled = _uninstall_skills(
+            world,
+            work,
+            apm,
+            ("-g",),
+            package,
+            isolated.home,
+            dotfiles / "skills",
+            "uninstall-g-50-skills-linked",
+        )
+        return installed, uninstalled
 
 
 @pytest.mark.parametrize("journey", SKILL_JOURNEYS)
 def test_skill_journey_stays_within_its_count_budget(journey: str, skill_runs) -> None:
-    """QL R198: 50 skills cost no more stat/lstat than v0.39.2 plus 5%, both scopes."""
+    """QL R198/R-198u: 50 skills cost no more stat/lstat than v0.39.2 plus 5%, to install and uninstall."""
     _assert_within_budget(journey, *skill_runs[journey])
 
 

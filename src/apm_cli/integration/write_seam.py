@@ -16,6 +16,7 @@ file write in ``src/apm_cli/integration/`` that bypasses these writers.
 
 from __future__ import annotations
 
+import contextvars
 import os
 import shutil
 import stat
@@ -300,18 +301,80 @@ def chmod(path: Path, mode: int) -> None:
     record_after_write(path)
 
 
+_PINNED: contextvars.ContextVar[Any] = contextvars.ContextVar("write_seam_pinned", default=None)
+
+
+@contextmanager
+def pinned_deletes(root: Path | None = None) -> Iterator[None]:
+    """Deletes in this block run relative to directories pinned once (R-198u).
+
+    On posix, :func:`unlink` and :func:`rmdir` reach each parent by one
+    no-follow descent (:class:`~apm_cli.utils.path_security.PinnedDirs`) and
+    delete relative to its held descriptor: under ``-g`` instead of re-walking
+    HOME to the path per delete, at project scope below *root* (the deploy
+    root). Windows (no dir_fd) keeps the path operations. Every descriptor
+    closes on exit, exceptions included.
+    """
+    from apm_cli.utils.path_security import (
+        PinnedDirs,
+        pinned_deletes_supported,
+    )
+
+    if _PINNED.get() is not None or not pinned_deletes_supported():
+        yield
+        return
+    # Decided per delete, not here: the -g link roots may be entered later.
+    pins = PinnedDirs(root)
+    token = _PINNED.set(pins)
+    try:
+        yield
+    finally:
+        _PINNED.reset(token)
+        pins.close()
+
+
+def pinning_deletes(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Run *fn* (second argument or ``project_root``: the deploy root) inside :func:`pinned_deletes`."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        root = kwargs.get("project_root", args[1] if len(args) > 1 else None)
+        with pinned_deletes(root if isinstance(root, Path) else None):
+            return fn(*args, **kwargs)
+
+    return wrapped
+
+
+def _pinned_parent(path: Path) -> tuple[int, str] | None:
+    pins = _PINNED.get()
+    return None if pins is None else pins.parent_fd(path)
+
+
 def unlink(path: Path, *, missing_ok: bool = False) -> None:
     """``Path.unlink`` through the seam."""
-    record_before_write(path, expected=_ABSENT)
-    path.unlink(missing_ok=missing_ok)
+    pinned = _pinned_parent(path)
+    record_before_write(path, expected=_ABSENT, walked_at_publish=pinned is not None)
+    if pinned is None:
+        path.unlink(missing_ok=missing_ok)
+    else:
+        try:
+            os.unlink(pinned[1], dir_fd=pinned[0])
+        except FileNotFoundError:
+            if not missing_ok:
+                raise
     record_after_write(path)
 
 
 def rmdir(path: Path) -> None:
     """``Path.rmdir`` through the seam."""
-    record_before_write(path, expected=_ABSENT)
+    pinned = _pinned_parent(path)
+    record_before_write(path, expected=_ABSENT, walked_at_publish=pinned is not None)
     release_held(path)
-    path.rmdir()
+    if pinned is None:
+        path.rmdir()
+    else:
+        os.rmdir(pinned[1], dir_fd=pinned[0])
     record_after_write(path)
 
 

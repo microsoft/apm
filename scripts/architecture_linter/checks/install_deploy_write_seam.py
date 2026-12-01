@@ -102,6 +102,8 @@ _SEAM_CONTROL = frozenset(
         "active_journal",
         "planning",
         "private_scratch",
+        "pinned_deletes",
+        "pinning_deletes",
         _AFTER,
         *_RECORDERS,
     }

@@ -96,6 +96,9 @@ def run(ctx: InstallContext) -> None:
     try:
         _run_cleanup(ctx, receipt_retirements, frozen_disposition=frozen_disposition)
     finally:
+        from apm_cli.utils.path_security import close_preflight_link_pins
+
+        close_preflight_link_pins()  # the -g link pins stale cleanup took (R-5720)
         DeploymentMaterializationSession.retire_removed(
             ctx.project_root,
             receipt_retirements,

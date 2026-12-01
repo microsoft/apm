@@ -448,7 +448,7 @@ def test_sync_reports_only_successful_removals_for_receipt_retirement(
         removed_paths=removed,
         evidence=_receipt_evidence(root),
     )
-    assert result == {"files_removed": 2, "errors": 2}
+    assert result == {"files_removed": 2, "errors": 2, "refused_links": 0}
     assert removed == [path, path.parent]
     monkeypatch.setattr(Path, "unlink", unlink)
     DeploymentMaterializationSession.retire_removed(root, removed, user_scope=False)
@@ -1693,3 +1693,9 @@ def test_recording_many_writes_resolves_each_root_once(
     assert resolved.count(os.fspath(TARGET.skills_deploy_path(root))) == 1
     assert {os.fspath(p) for p in paths} <= set(resolved)
     assert lock.deployment_ledger.records
+
+
+@pytest.fixture(autouse=True)
+def _path_operation_deletes(monkeypatch):
+    """These cells patch Path.unlink/rmdir, as on Windows: no dir_fd, so no pinned deletes."""
+    monkeypatch.setattr("os.supports_dir_fd", set())

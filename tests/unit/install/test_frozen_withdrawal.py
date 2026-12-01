@@ -164,3 +164,9 @@ def test_each_kept_reason_is_named_with_a_next_step(
         "(keeping --root DIR or --global if specified), then commit "
         "the deployed files and apm.lock.yaml."
     )
+
+
+@pytest.fixture(autouse=True)
+def _path_operation_deletes(monkeypatch):
+    """These cells patch Path.unlink/rmdir, as on Windows: no dir_fd, so no pinned deletes."""
+    monkeypatch.setattr("os.supports_dir_fd", set())

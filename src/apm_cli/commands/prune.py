@@ -291,7 +291,23 @@ def _decide_before_any_change(apm_package, apm_modules_dir: Path, logger):
         sys.exit(1)
     removed = set(decision.removed_keys) | set(decision.stale_keys)
     _refuse_lock_graph(lockfile, removed, logger, "Nothing was changed.")
+    _refuse_a_link_below_the_root(lockfile, removed, project_root, logger)
     return before, decision, lockfile
+
+
+def _refuse_a_link_below_the_root(lockfile, removed: set[str], project_root: Path, logger) -> None:
+    """R-5720-preflight (A2): a link below the project root on a path prune removes is
+    refused before any change, named once."""
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.utils.path_security import link_below_root_refusal
+
+    if lockfile is None or not removed:
+        return
+    paths = DeploymentLedgerCodec.cleanup_snapshot(lockfile, removed).paths
+    relative = (p for p in paths if "://" not in p and not Path(p).is_absolute())
+    if refusal := link_below_root_refusal(project_root, relative):
+        logger.error(f"Prune stopped: {refusal} No APM writes were made.")
+        sys.exit(1)
 
 
 def _prune_may_rewrite_hooks(apm_package, decision, lockfile, ledger) -> bool:
