@@ -132,10 +132,11 @@ resolves or sends a credential; an anonymous success resolves nothing.
 
 GHES is auth-first: every credentialed GHES request (commits API, ref
 listing, validation, clone, sparse checkout, file download, cache key)
-resolves the credential exactly once, up front, per repository origin. The
-one GHES request that starts anonymously is the raw `owner/repo` validation
-probe used when a package string does not parse; it follows the challenge rule
-above.
+resolves the credential exactly once, up front, per repository origin,
+including install-time validation of host-less shorthand (it parses to the
+`GITHUB_HOST` host). The one exception is the raw `owner/repo` probe used when
+a package string does not parse, which tries anonymously first and sends a
+credential only on a challenge.
 
 For multi-account Git Credential Manager setups, see the [Multi-account Git Credential Manager](https://microsoft.github.io/apm/getting-started/authentication/#multi-account-git-credential-manager) section in the main authentication guide.
 
