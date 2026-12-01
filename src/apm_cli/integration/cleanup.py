@@ -1785,11 +1785,11 @@ def _stale_content_outcome(
     """
     if evidence.consent_kept_link(stale_path, stale_target):
         return lambda: _keep_consent_link(result, diagnostics, stale_path, dep_key)
-    if _followed_user_dir_link(stale_target):
-        return lambda: _release_followed_link(result, diagnostics, stale_path, dep_key)
     # Unlinking a managed final symlink removes no file content, so it
     # keeps its own rule (callers opt in via allow_final_symlink).
     if allow_final_symlink and stale_target.is_symlink():
+        if _followed_user_dir_link(stale_target):
+            return lambda: _release_followed_link(result, diagnostics, stale_path, dep_key)
         if _managed_link_unlinkable(recorded_hashes.get(stale_path.replace("\\", "/"))):
             return None
         return lambda: _keep_replaced_by_link(result, diagnostics, stale_path, dep_key)
@@ -1801,6 +1801,8 @@ def _stale_content_outcome(
     except OSError:
         mode = None
     if mode is not None and stat.S_ISLNK(mode):
+        if _followed_user_dir_link(stale_target):
+            return lambda: _release_followed_link(result, diagnostics, stale_path, dep_key)
         return lambda: _keep_replaced_by_link(result, diagnostics, stale_path, dep_key)
     verdict = evidence.verdict(stale_path, stale_target)
     if verdict == AUTHORIZED and (mode is None or not stat.S_ISREG(mode)):
@@ -1853,7 +1855,10 @@ def name_refused_link_once(link_rel: str | None) -> bool:
 
 
 def _followed_user_dir_link(stale_target: Path) -> bool:
-    """Whether a -g deployed directory is now a link the user owns that -g follows.
+    """Whether a -g deployed path already known to be a link is a user-owned dir link.
+
+    Callers reach this only after their own lstat saw a link, so ordinary paths
+    pay no extra filesystem call.
 
     Its APM files were removed through it like any followed link (#5578); the link
     itself is the user's, so it stays and is never reported as a skipped file (B-LS2).
@@ -1861,9 +1866,7 @@ def _followed_user_dir_link(stale_target: Path) -> bool:
     from apm_cli.utils.path_security import followed_user_link
 
     try:
-        return (
-            stale_target.is_symlink() and stale_target.is_dir() and followed_user_link(stale_target)
-        )
+        return stale_target.is_dir() and followed_user_link(stale_target)
     except OSError:
         return False
 
@@ -1873,6 +1876,18 @@ def _release_followed_link(
 ) -> None:
     """Keep the user's linked directory; it is named after its files' outcome is known."""
     result.linked_out.append(stale_path)
+
+
+def _name_released_link_once(key: str) -> bool:
+    """Whether this command has not yet named the kept user-linked directory *key*."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    named = invocation_memo("cleanup-released-links")
+    if named is None:
+        return True
+    first = key not in named
+    named[key] = True
+    return first
 
 
 def _name_released_links(result: CleanupResult, diagnostics, dep_key: str) -> None:
@@ -1888,6 +1903,8 @@ def _name_released_links(result: CleanupResult, diagnostics, dep_key: str) -> No
             result.failed.append(stale_path)
             continue
         result.released.append(stale_path)
+        if not _name_released_link_once(key):
+            continue
         diagnostics.warn(
             kept_note(
                 key,
