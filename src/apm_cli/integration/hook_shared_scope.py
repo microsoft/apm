@@ -523,7 +523,11 @@ def unreadable_shared_lockfiles(
 def refuse_unreadable_shared_lockfile(
     project_root: Path, logger, *, user_scope: bool, targets: Collection[str] | None = None
 ) -> bool:
-    """Refuse in ONE line (config, lockfile, remedy, I9) when a shared config's other lock is unreadable."""
+    """Refuse in ONE line (config, lockfile, remedy, I9) when a shared config's other lock is unreadable.
+
+    *targets* (the target names the command cleans; ``None`` for all) keeps a
+    config the command never touches from blocking it (#5622).
+    """
     named = unreadable_shared_lockfiles(project_root, user_scope=user_scope, targets=targets)
     if named:
         from apm_cli.core.remediation import SHARED_SCOPE_LOCKFILE_UNREADABLE
