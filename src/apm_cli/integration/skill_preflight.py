@@ -23,7 +23,7 @@ from apm_cli.integration.skill_adoption import (
 from apm_cli.integration.skill_support import skill_dir_has_content
 from apm_cli.models.dependency.subsets import skill_subset_filter_tokens, skill_subset_selects_all
 from apm_cli.utils.diagnostics import DiagnosticCollector, printable_ascii_text
-from apm_cli.utils.paths import relative_to
+from apm_cli.utils.paths import relative_to, resolve_path
 
 if TYPE_CHECKING:
     from apm_cli.install.deployable_source_plan import DeployableSourcePlan
@@ -361,7 +361,7 @@ def find_unmanaged_conflicts(
             if target.supports("skills"):
                 destination = integrator._target_skill_dir(target, project_root, name)
                 try:
-                    resolved = destination.resolve()
+                    resolved = resolve_path(destination)
                 except (OSError, RuntimeError):
                     # A link loop cannot be resolved; it is refused like any link (#5287).
                     refuse_symlinked_deploy(destination, project_root)

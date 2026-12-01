@@ -50,7 +50,7 @@ from apm_cli.models.dependency.subsets import (
     skill_subset_filter_tokens,
     skill_subset_selects_all,
 )
-from apm_cli.utils.paths import relative_to
+from apm_cli.utils.paths import relative_to, resolve_path
 
 __all__ = [
     "SkillIntegrationResult",
@@ -564,7 +564,7 @@ class SkillIntegrator(BaseIntegrator):
         plan = self._skill_source_plan
         if plan is not None and plan.skill_discovery_complete is True:
             source_root = plan.source_root
-            physical_root = destination.parent.resolve()
+            physical_root = resolve_path(destination.parent)
             self._skill_completed_roots.setdefault(physical_root, set()).add(
                 relative_to(source, source_root).as_posix()
             )
@@ -981,7 +981,7 @@ class SkillIntegrator(BaseIntegrator):
                     managed_files is not None and rel_path.replace("\\", "/") in managed_files
                 ) or (
                     rewriter._ownership_snapshots is not None
-                    and target.resolve() in rewriter._native_skill_session_owners
+                    and resolve_path(target) in rewriter._native_skill_session_owners
                 )
                 prev_owner = (owned_by or {}).get(sub_name)
                 is_self_overwrite = self_owned(prev_owner, parent_name, rewriter, target)
@@ -1029,10 +1029,10 @@ class SkillIntegrator(BaseIntegrator):
             )
             if not copied:
                 continue
-            rewriter._native_skill_session_owners[target.resolve()] = parent_name
+            rewriter._native_skill_session_owners[resolve_path(target)] = parent_name
             promoted += target in rewriter._skill_changed_dirs
             if unchanged and not is_managed and not is_self_overwrite:
-                rewriter._skill_adopted.setdefault(target_skills_root.resolve(), set()).add(
+                rewriter._skill_adopted.setdefault(resolve_path(target_skills_root), set()).add(
                     sub_name
                 )
             if target / "SKILL.md" in copied:
