@@ -68,7 +68,7 @@ def _pkg(root: Path, name: str, sentinel: Path | None = None):
         write(root / "scripts" / "postinstall.sh", f"#!/bin/sh\n{cmd}\n")
 
 
-def _world(tmp_path: Path, extra_dirs=(), sentinel=None, other_reaches_root=False):
+def _world(tmp_path: Path, extra_dirs=(), sentinel=None, other_reaches_root=False, other_reaches_subdir=False):
     world = MarketplacePackWorld.create(tmp_path, APM)
     tree = world.isolated.package_root / "market"
     write(tree / "apm.yml", "name: market\nversion: 1.0.0\ndescription: root\n")
@@ -80,7 +80,9 @@ def _world(tmp_path: Path, extra_dirs=(), sentinel=None, other_reaches_root=Fals
     repository, _ = world.publish("market", tree)
     other_tree = world.isolated.package_root / "other"
     write(other_tree / "apm.yml", "name: other\nversion: 1.0.0\ndescription: other\n"
-          + (f"dependencies:\n  apm:\n    - git: {remote_url('market')}\n" if other_reaches_root else ""))
+          + (f"dependencies:\n  apm:\n    - git: {remote_url('market')}\n" if other_reaches_root else "")
+          + (f"dependencies:\n  apm:\n    - git: {remote_url('market')}\n      path: {SUBDIR}\n"
+             if other_reaches_subdir else ""))
     write(other_tree / ".apm" / "skills" / "other-skill" / "SKILL.md", skill_md("other-skill"))
     _pkg(other_tree / SUBDIR, "tool")
     world.publish("other", other_tree)
@@ -588,14 +590,12 @@ def test_SM_c_crlf_survives_migration_and_rollback(tmp_path, trigger):
 def test_SM_d_prelocked_key_never_disarms_restore(tmp_path, trigger):
     """(d) the migrated key (acme/market/packages/tool) is ALREADY locked before the update (a direct dependency).
     The update fails after apm.yml was migrated: the restore must still run -> apm.yml byte-identical."""
-    world, repository = _world(tmp_path)
+    world, repository = _world(tmp_path, other_reaches_subdir=True)
     project, base = _seed(world)
     for ci_var in ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILDKITE", "GITLAB_CI"):
-        world.env.pop(ci_var, None)  # a CI runner makes a bare install implicitly --frozen
-    doc = yaml.safe_load((project / "apm.yml").read_text(encoding="utf-8"))
-    doc["dependencies"]["apm"].append({"git": remote_url("market"), "path": SUBDIR})
-    (project / "apm.yml").write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
-    direct = world.apm(project, "install", expect=None)
+        world.env.pop(ci_var, None)
+    # The migrated key arrives TRANSITIVELY (other@mk depends on market/packages/tool): locked beside the root.
+    direct = world.apm(project, "install", "other@mk", expect=None)
     before = _files(base)
     rows0 = _lock_rows(base)
     _set_entry(world, repository, {"source": "github", "repo": PACKED, "subdir": SUBDIR})
