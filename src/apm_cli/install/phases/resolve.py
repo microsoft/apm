@@ -223,6 +223,33 @@ def _load_lockfile(ctx: InstallContext) -> None:
     ctx.existing_lockfile = existing_lockfile
 
 
+def _note_stale_marketplace_roots(ctx: InstallContext) -> None:
+    """Name each locked marketplace root the catalog now places in a subdirectory (#5669).
+
+    Only ``apm update`` migrates the identity (regent R150b); a plain install
+    keeps the lock and prints one ``[!]`` line per stale root, exit unchanged.
+    ``--frozen`` replay never consults a catalog, so it never notes one.
+    """
+    lockfile = ctx.existing_lockfile
+    if ctx.update_refs or ctx.frozen or ctx.diagnostics is None or lockfile is None:
+        return
+    if not any(
+        row.marketplace_plugin_name and row.discovered_via and not row.virtual_path
+        for row in lockfile.dependencies.values()
+    ):
+        return  # no locked marketplace root: no catalog read
+    from apm_cli.marketplace.subdir_migration import plan_subdir_migrations
+
+    for migration in plan_subdir_migrations(
+        lockfile, project_manifest_dependencies(ctx.apm_package)
+    ):
+        ctx.diagnostics.warn(
+            f"{migration.old_key} is a stale repository root for "
+            f"{migration.plugin}@{migration.marketplace}: the catalog now names "
+            f"{migration.new_key}. Run apm update to migrate."
+        )
+
+
 def _ensure_modules_dir(ctx: InstallContext) -> None:
     """Create the ``apm_modules/`` directory and populate ``ctx.apm_modules_dir``."""
     # ------------------------------------------------------------------
@@ -974,6 +1001,7 @@ def run(ctx: InstallContext) -> None:
     :class:`~apm_cli.install.context.InstallContext` is populated.
     """
     _load_lockfile(ctx)
+    _note_stale_marketplace_roots(ctx)
     if ctx.only_packages and ctx.existing_lockfile is not None:
         from apm_cli.install.plan import lockfile_satisfies_replacements
 

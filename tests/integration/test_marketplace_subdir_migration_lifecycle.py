@@ -1,0 +1,276 @@
+"""A v0.39.2 marketplace root lock and the catalog's new subdirectory (#5669, R150b).
+
+PROMISE: P-OWN-marketplace-source-admission -- only ``apm update`` migrates a
+locked marketplace root to the subdirectory its catalog entry now names (same
+host and repository, provenance rows only). A plain ``apm install`` keeps the
+lock and names the stale root once with the ``apm update`` remedy, exit
+unchanged; ``--dry-run``, ``--frozen`` and ``audit --ci`` never migrate. A
+user-written ``git:`` root is never rewritten, a catalog that moved to another
+repository keeps the root with one remedy line, and the migrated subdirectory
+is a new package: its executables need a fresh approval (no carry-over).
+PROMISE: P-LAW-transaction.failed_command_preserves_state -- a command that
+does not migrate leaves apm.yml, the lockfile and the deployed tree as they were.
+
+CELL: SRC=marketplace(qualified github root -> subdir) OP={install, update,
+update --dry-run, install --frozen, audit --ci} x {provenance root, user git
+root, other repository, hooked subdir}. Source: #5669 record v2
+(issuecomment-7297412344).
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.integration._marketplace_pack_kit import (
+    HOST,
+    MarketplacePackWorld,
+    lock_dep,
+    output,
+    remote_url,
+    skill_md,
+    tree_bytes,
+    write,
+)
+from tests.integration.test_marketplace_source_path_validation_lifecycle import (
+    _CATALOG,
+    _IN_MARKET,
+    _PACKED_REPO,
+    _SUBDIR,
+    _catalog,
+    _consumer,
+    _market,
+    _sealed,
+    _skills,
+)
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.promise(
+        "P-OWN-marketplace-source-admission",
+        "P-LAW-transaction.failed_command_preserves_state",
+    ),
+]
+
+_ROOT_KEY = f"{HOST}/{_IN_MARKET}"
+_STALE = f"{_ROOT_KEY} is a stale repository root for tool@mk"
+_REMEDY = "Run apm update to migrate."
+
+
+def _state(project: Path) -> tuple:
+    """The whole observable state: snapshot plus apm.yml and lockfile bytes."""
+    return (
+        LifecycleStateSnapshot.capture(project, targets=("copilot",)),
+        (project / "apm.yml").read_bytes(),
+        (project / "apm.lock.yaml").read_bytes(),
+    )
+
+
+def _to_subdir(world: MarketplacePackWorld, repository, repo: str = _PACKED_REPO) -> None:
+    entry = {"source": "github", "repo": repo, "subdir": _SUBDIR}
+    write(repository.worktree / _CATALOG, _catalog(entry, {}) + "\n")
+    world.repos.commit(repository, message="the catalog names a subdirectory")
+
+
+def _stale_root(world: MarketplacePackWorld, name: str = "stale") -> tuple[Path, object]:
+    """A consumer locked at the repository root, as v0.39.2 resolved it, and a
+    catalog that now names ``packages/tool`` in the same repository."""
+    repository = _market(world, {"source": "github", "repo": _PACKED_REPO})
+    project = _consumer(world, name)
+    world.apm(project, "install", "tool@mk")
+    assert lock_dep(world.lock(project), _IN_MARKET).get("virtual_path") is None
+    _to_subdir(world, repository)
+    return project, repository
+
+
+def _assert_migrated(world: MarketplacePackWorld, project: Path) -> None:
+    rows = [row for row in world.lock(project)["dependencies"] if row["repo_url"] == _IN_MARKET]
+    assert [row.get("virtual_path") for row in rows] == [_SUBDIR], rows
+    skills = _skills(project)
+    assert any(rel.endswith("/tool-skill/SKILL.md") for rel in skills), skills
+    assert not any(rel.endswith("/root-skill/SKILL.md") for rel in skills), skills
+
+
+def test_plain_install_names_a_stale_root_once(tmp_path: Path, apm_binary_path: Path) -> None:
+    """R150b: plain install keeps the root lock, one [!] with the update remedy, exit 0."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    project, _ = _stale_root(world)
+    before = _state(project)
+
+    result = world.apm(project, "install", expect=None)
+
+    text = output(result)
+    assert result.returncode == 0, text
+    assert text.count(_STALE) == 1, text
+    assert f"{_ROOT_KEY}/{_SUBDIR}. {_REMEDY}" in text, text
+    assert "Migrating" not in text, text
+    assert _state(project) == before
+
+    again = world.apm(project, "install", expect=None)  # I2: same bytes, named again
+
+    assert again.returncode == 0 and output(again).count(_STALE) == 1, output(again)
+    assert _state(project) == before
+
+
+def test_update_migration_is_a_fixed_point(tmp_path: Path, apm_binary_path: Path) -> None:
+    """I2: after the migrating update, a second update changes no byte and names nothing."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    project, _ = _stale_root(world)
+    world.apm(project, "update", "--yes")
+    _assert_migrated(world, project)
+    settled = _state(project)
+
+    again = world.apm(project, "update", "--yes", expect=None)
+
+    assert again.returncode == 0, output(again)
+    assert "Migrating" not in output(again) and _STALE not in output(again), output(again)
+    assert _state(project) == settled
+
+
+def test_migrated_state_replays_frozen_and_audits_clean(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I3: install --frozen and audit --ci agree with the migrated lock."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    project, _ = _stale_root(world)
+    world.apm(project, "update", "--yes")
+    _assert_migrated(world, project)
+    settled = _state(project)
+
+    frozen = world.apm(project, "install", "--frozen", expect=None)
+
+    assert frozen.returncode == 0, output(frozen)
+    assert _state(project) == settled
+    audit = world.apm(project, "audit", "--ci", expect=None)
+    assert audit.returncode == 0, output(audit)
+    assert _state(project) == settled
+
+
+def test_update_dry_run_writes_nothing(tmp_path: Path, apm_binary_path: Path) -> None:
+    """G5: update --dry-run may plan the migration but writes no byte."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    project, _ = _stale_root(world)
+    before = _state(project)
+
+    result = world.apm(project, "update", "--dry-run", expect=None)
+
+    assert result.returncode == 0, output(result)
+    assert _state(project) == before
+    assert lock_dep(world.lock(project), _IN_MARKET).get("virtual_path") is None
+
+
+def test_frozen_install_on_a_stale_root_never_migrates(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """G5: --frozen replays the root lock; it never reads the catalog or migrates."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    project, _ = _stale_root(world)
+    before = _state(project)
+
+    result = world.apm(project, "install", "--frozen", expect=None)
+
+    assert result.returncode == 0, output(result)
+    assert _STALE not in output(result) and "Migrating" not in output(result), output(result)
+    assert _state(project) == before
+
+
+def test_user_written_git_root_is_never_rewritten(tmp_path: Path, apm_binary_path: Path) -> None:
+    """G1: a root the user declared by git URL has no marketplace provenance: kept as written."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    repository = _market(world, {"source": "github", "repo": _PACKED_REPO})
+    project = _consumer(world, "authored")
+    manifest = load_yaml(project / "apm.yml")
+    manifest["dependencies"] = {"apm": [{"git": remote_url("market")}]}
+    dump_yaml(manifest, project / "apm.yml")
+    world.apm(project, "install")
+    row = lock_dep(world.lock(project), _IN_MARKET)
+    assert not row.get("discovered_via"), row
+    _to_subdir(world, repository)
+    manifest_bytes = (project / "apm.yml").read_bytes()
+
+    result = world.apm(project, "update", "--yes", expect=None)
+
+    text = output(result)
+    assert result.returncode == 0, text
+    assert "Migrating" not in text and _STALE not in text, text
+    assert (project / "apm.yml").read_bytes() == manifest_bytes
+    assert lock_dep(world.lock(project), _IN_MARKET).get("virtual_path") is None
+
+
+def test_catalog_moved_to_another_repository_keeps_the_root_with_one_remedy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """G2: only the same host and repository migrate; another repository names the switch."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    project, repository = _stale_root(world, "moved")
+    other = world.isolated.package_root / "other"
+    tool = other / _SUBDIR
+    write(tool / "apm.yml", "name: tool\nversion: 1.0.0\ndescription: tool\n")
+    write(tool / ".apm" / "skills" / "tool-skill" / "SKILL.md", skill_md("tool-skill"))
+    world.publish("other", other)
+    _sealed(world)
+    _to_subdir(world, repository, repo=f"{HOST}/acme/other")
+    manifest_bytes = (project / "apm.yml").read_bytes()
+
+    result = world.apm(project, "update", "--yes", expect=None)
+
+    text = output(result)
+    assert result.returncode == 0, text
+    assert text.count(f"Kept {_ROOT_KEY} for tool@mk") == 1, text
+    assert "apm uninstall tool@mk, then apm install --refresh tool@mk" in text, text
+    assert "Migrating" not in text, text
+    assert (project / "apm.yml").read_bytes() == manifest_bytes
+    assert lock_dep(world.lock(project), _IN_MARKET).get("virtual_path") is None
+
+
+def _hooked(root: Path, name: str) -> None:
+    hooks = {
+        "PreToolUse": [
+            {
+                "matcher": "Bash",
+                "hooks": [{"type": "command", "command": f"bash ./scripts/{name}.sh"}],
+            }
+        ]
+    }
+    write(root / ".apm" / "hooks" / f"{name}.json", json.dumps({"hooks": hooks}))
+    write(root / ".apm" / "hooks" / "scripts" / f"{name}.sh", f"#!/bin/bash\necho {name}\n")
+
+
+def _deployed(project: Path, needle: str) -> list[str]:
+    files = tree_bytes(project, exclude=(".git", "apm_modules"))
+    return sorted(rel for rel, data in files.items() if needle.encode() in data)
+
+
+def test_migrated_subdir_needs_a_fresh_executable_approval(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """G4: the subdirectory is a new package identity; the root's hook approval never carries."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    repository = _market(world, {"source": "github", "repo": _PACKED_REPO})
+    _hooked(repository.worktree, "root-hook")
+    _hooked(repository.worktree / _SUBDIR, "tool-hook")
+    world.repos.commit(repository, message="both packages ship a hook")
+    project = _consumer(world, "hooked")
+    world.apm(project, "install", "tool@mk", expect=None)
+    manifest = load_yaml(project / "apm.yml")
+    manifest["executables"] = {"allow": {_ROOT_KEY: {"hooks": True}}}
+    dump_yaml(manifest, project / "apm.yml")
+    world.apm(project, "install")
+    assert _deployed(project, "root-hook"), "the approved root hook did not deploy"
+    _to_subdir(world, repository)
+
+    result = world.apm(project, "update", "--yes", expect=None)
+
+    text = output(result)
+    assert result.returncode == 0, text
+    _assert_migrated(world, project)
+    assert _deployed(project, "tool-hook") == [], text  # withheld: no approval carried over
+    assert f"apm approve {_ROOT_KEY}/{_SUBDIR}" in text, text
+    assert load_yaml(project / "apm.yml")["executables"] == {"allow": {_ROOT_KEY: {"hooks": True}}}
