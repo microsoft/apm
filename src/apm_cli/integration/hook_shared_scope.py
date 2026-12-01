@@ -598,6 +598,58 @@ def other_scope_owner(target, json_path: Path, *, user_scope: bool) -> SharedSco
     )
 
 
+def own_scope_hook_entries(entries: dict, targets, rel: str, project_root: Path) -> dict:
+    """*entries* without the ones the other scope sharing the config at *rel* owns (#5658).
+
+    *entries* is the parsed APM-owned slice of the merged config or of its
+    canonical ownership sidecar: ``{event: [entries carrying _apm_source]}``;
+    *rel* is either file, relative to *project_root*.
+
+    Audit compares one scope's rendering against a merged config two scopes
+    share; the other scope's entries are judged by the same owner uninstall
+    and prune keep them by (:meth:`SharedScopeOwner.keeps`), so each scope's
+    audit judges only its own entries. An entry both scopes claim (one package,
+    one scope-neutral rendering) stays in both audits, so an edit fails both.
+    Nothing is deduplicated: a duplicated owned entry still compares as two.
+    """
+    from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
+    from apm_cli.integration.hook_ownership import target_user_scope
+
+    for target in targets:
+        config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+        root = str(getattr(target, "root_dir", "") or "").rstrip("/")
+        if config is not None and rel in (
+            f"{root}/{config.config_filename}",
+            f"{root}/{_APM_HOOKS_SIDECAR}",
+        ):
+            break
+    else:
+        return entries
+    config_path = project_root / root / config.config_filename
+    owner = other_scope_owner(target, config_path, user_scope=target_user_scope(target))
+    if not owner.markers:
+        return entries
+    kept: dict[str, object] = {}
+    for event, rows in entries.items():
+        if not isinstance(rows, list):
+            kept[event] = rows  # a sidecar's non-list value compares as written
+            continue
+        for entry in rows:
+            if not _other_scope_only(owner, entry, event):
+                kept.setdefault(event, []).append(entry)
+    return {event: rows for event, rows in kept.items() if rows}
+
+
+def _other_scope_only(owner: SharedScopeOwner, entry: object, event: str) -> bool:
+    """Whether *entry* is proven the other scope's and this scope does not claim it (#5658)."""
+    if not owner.keeps(entry, event):
+        return False
+    claimed = owner.retiring_markers
+    if claimed is None or entry.get("_apm_source") not in claimed:
+        return True
+    return entry_scope_form(entry, owner.root_dir) is not None
+
+
 def _declares_target(manifest_root: Path, name: str) -> bool:
     """Whether the other scope may deploy to *name*: false only for an explicit list without it."""
     from apm_cli.core.scope import manifest_file
