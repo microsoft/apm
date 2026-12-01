@@ -121,13 +121,14 @@ jobs:
             fi
           done
           if [ -z "$files" ]; then echo "no cells for this lane" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          tb=""; case " $files " in *" test_rt_ls.py "*) tb="--tb=no --assert=plain";; esac
           cd "$rt"
           set +e
           if [ -n "$sel" ] && [ "$files" = " test_rt5541.py" ]; then sel="H20 or H23 or H28 or H30 or H31"; fi
           if [ -n "$sel" ]; then
-            "$py" -m pytest $files -p no:xdist -rA -q --junitxml=junit.xml -k "$sel" > out.log 2>&1
+            "$py" -m pytest $files -p no:xdist -rA -q $tb --junitxml=junit.xml -k "$sel" > out.log 2>&1
           else
-            "$py" -m pytest $files -p no:xdist -rA -q --junitxml=junit.xml > out.log 2>&1
+            "$py" -m pytest $files -p no:xdist -rA -q $tb --junitxml=junit.xml > out.log 2>&1
           fi
           rc=$?
           echo "RT-CHECKOUT $(git -C "$RT_REPO" rev-parse HEAD)" >> out.log

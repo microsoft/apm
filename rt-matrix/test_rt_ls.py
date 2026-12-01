@@ -17,7 +17,11 @@ WIN = os.name == "nt"
 HERE = Path(__file__).resolve().parent
 BASELINE = Path(os.environ["RT_LS_BASELINE"]) if os.environ.get("RT_LS_BASELINE") else None  # private, never committed
 REDACT = bool(os.environ.get("GITHUB_ACTIONS"))  # public CI prints pass/fail only
-RECORD = os.environ.get("RT_LS_RECORD")  # path: write this run's observations (the local base run)
+RECORD = os.environ.get("RT_LS_RECORD")
+
+def _m(msg):
+    return "redacted" if REDACT else msg
+  # path: write this run's observations (the local base run)
 
 INJECTOR = textwrap.dedent('''
     import json, os, sys
@@ -138,7 +142,7 @@ class _World:
         self.p.manifest([self.dep], targets=("claude",), root=mroot)
         (self.base / ".claude").mkdir(parents=True, exist_ok=True)
         cp = self.p.install(*self.g, cwd=self.base)
-        assert cp.returncode == 0, out(cp)
+        assert cp.returncode == 0, _m(out(cp))
         rel = ".claude/hooks/pkga" if artifact == "hook" else ".claude/skills/rtswap"
         self.parent = self.base / rel
         nested = "hooks/scripts" if artifact == "hook" else "sub"
@@ -225,29 +229,29 @@ def test_ls(tmp_path, case):
     if RECORD:
         with open(RECORD, "a") as f:
             f.write(json.dumps(obs) + "\n")
-    assert "Traceback" not in text, out(cp)
+    assert "Traceback" not in text, _m(out(cp))
     if when == "race" and not swaps:
         pytest.skip(f"LIMITATION {key}: injector not reached")
     # Absolute oracle: the user's own bytes and the link target's extra files.
-    assert "user.txt" not in deleted and "user.txt" not in changed, f"{key}: a user file at the link target changed"
+    assert "user.txt" not in deleted and "user.txt" not in changed, _m(f"{key}: a user file at the link target changed")
     if kind != "owntree":
-        assert _digest(w.outside).get("sibling.txt") == before_sib.get("sibling.txt"), obs
-    assert not added, f"{key}: link target gained files"
+        assert _digest(w.outside).get("sibling.txt") == before_sib.get("sibling.txt"), _m(obs)
+    assert not added, _m(f"{key}: link target gained files")
     if when == "race" and not WIN and not RECORD and os.environ.get("RT_LS_TIGHT"):
-        assert not deleted, f"{key}: a delete landed outside the deploy root"
+        assert not deleted, _m(f"{key}: a delete landed outside the deploy root")
     if kind == "dangling":
-        assert not (w.outside / "missing").exists(), f"{key}: target created"
+        assert not (w.outside / "missing").exists(), _m(f"{key}: target created")
     if cp.returncode != 0:
-        assert named >= 1 or any("link" in ln.lower() for ln in obs["lines"]), "a refusal that names nothing"
+        assert named >= 1 or any("link" in ln.lower() for ln in obs["lines"]), _m("a refusal that names nothing")
     if os.environ.get("RT_LS_FINAL") and not WIN:
         g = scope == "global"
         if when == "race" and kind != "dangling" and g:
-            assert cp.returncode == 1 and named == 1, f"{key}: -g race must refuse rc 1 named once (rc {cp.returncode}, named {named})"
+            assert cp.returncode == 1 and named == 1, _m(f"{key}: -g race must refuse rc 1 named once (rc {cp.returncode}, named {named})")
         if when == "static" and g and kind != "dangling":
-            assert named >= 1, f"{key}: static -g removed or kept something without naming it"
+            assert named >= 1, _m(f"{key}: static -g removed or kept something without naming it")
             if deleted:
                 skipped = [ln for ln in obs["lines"] if "Skipped removing" in ln or "Kept skill directory" in ln]
-                assert not skipped, f"{key}: message says kept/skipped but files at the target were deleted"
+                assert not skipped, _m(f"{key}: message says kept/skipped but files at the target were deleted")
     # Parity versus the 100d05d0 baseline (recorded locally, never on public CI).
     base = json.loads(BASELINE.read_text()).get(bkey) if BASELINE and BASELINE.exists() else None
     if base is None:
@@ -256,7 +260,7 @@ def test_ls(tmp_path, case):
         return  # -g race/static have their own final bars above (stricter than 100d05d0)
     if os.environ.get("RT_LS_FINAL") and when == "race" and cp.returncode == 1 and named == 1:
         return  # a named refusal once is accepted in place of rc/named parity
-    assert cp.returncode == base["exit"], f"{key}: rc {cp.returncode} != base {base['exit']}"
+    assert cp.returncode == base["exit"], _m(f"{key}: rc {cp.returncode} != base {base['exit']}")
     extra = sorted(set(deleted) - set(base["deleted_outside"]))
-    assert not extra, f"{key}: deletes beyond base {extra}"
-    assert named == 1 or named == base["named"], f"the link was named {named} times (base {base['named']})"
+    assert not extra, _m(f"{key}: deletes beyond base {extra}")
+    assert named == 1 or named == base["named"], _m(f"the link was named {named} times (base {base['named']})")
