@@ -449,7 +449,7 @@ def test_a_hook_script_reached_through_a_linked_directory_is_never_moved(
     assert not disabled.is_dir() or not list(disabled.rglob("x.sh.disabled"))
 
 
-_PLANT_FORMS = (
+_COMMAND_FORMS = (
     "bash {script}",
     'eval "{script}"',
     "exec {script}",
@@ -485,7 +485,7 @@ def test_an_unusable_aside_directory_disables_the_hook_script_in_place(
     rel = script.relative_to(cell.base).as_posix()
     script.write_bytes(script.read_bytes() + b"# tuned\n")
     edited = script.read_bytes()
-    commands = [form.format(script=script) for form in _PLANT_FORMS]
+    commands = [form.format(script=script) for form in _COMMAND_FORMS]
     sentinel = tmp_path / "sentinel"
     original = cell.settings.read_text(encoding="utf-8")
     assert _runs_any(cell, commands, sentinel) == commands, "setup: a form does not run"

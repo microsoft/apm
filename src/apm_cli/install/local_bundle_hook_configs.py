@@ -352,7 +352,7 @@ def set_aside_running_entries(
         if not moved:
             continue
         shown = f"{target.root_dir}/{config.config_filename}"
-        refuse_unsafe_aside(
+        refuse_linked_aside(
             project_root,
             scripts,
             targets,
@@ -475,7 +475,7 @@ def set_aside_edited_scripts(
         try:
             if digest is None or digest == compute_file_hash(found[0]):
                 continue
-            refuse_unsafe_aside(project_root, scripts, targets, lock_dir, report)
+            refuse_linked_aside(project_root, scripts, targets, lock_dir, report)
             aside = move_aside(
                 project_root, found[0], value, lock_dir=lock_dir, user_scope=user_scope
             )
@@ -502,7 +502,7 @@ def set_aside_edited_scripts(
     return failed
 
 
-def refuse_unsafe_aside(project_root: Path, scripts, targets, lock_dir, report) -> None:
+def refuse_linked_aside(project_root: Path, scripts, targets, lock_dir, report) -> None:
     """Before any move aside: when APM's aside root is refused (a link), neutralise and raise.
 
     Each of the withdrawn bundle's hook scripts is renamed in place to
