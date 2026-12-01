@@ -66,6 +66,40 @@ GH_TOKEN = "rtGHTOKEN00000000000000000000000000000002"
 FILL_TOKEN = "rtFILLTOKEN000000000000000000000000000003"
 SERVER_PASSWORD = GH_TOKEN  # server accepts the gh credential for private repos
 
+SPY = r'''
+# ---- RT credential-resolution spy (#5679): logs every resolver/token-manager source call when APM_RT_SPY_LOG is set
+import os as _spos, json as _spjson
+if _spos.environ.get("APM_RT_SPY_LOG"):
+    try:
+        import apm_cli.core.token_manager as _sptm
+        import apm_cli.core.auth as _spau
+
+        def _splog(fn, **kw):
+            with open(_spos.environ["APM_RT_SPY_LOG"], "a") as _fh:
+                _fh.write(_spjson.dumps({"fn": fn, **{k: (str(v) if v is not None else None) for k, v in kw.items()}}) + "\n")
+
+        def _spwrap(cls, name, argnames):
+            orig = getattr(cls, name, None)
+            if orig is None:
+                return
+            def w(self, *a, **k):
+                info = {n: (a[i] if i < len(a) else k.get(n)) for i, n in enumerate(argnames)}
+                _splog(cls.__name__ + "." + name, **info)
+                return orig(self, *a, **k)
+            setattr(cls, name, w)
+
+        _spwrap(_spau.AuthResolver, "resolve", ["host", "org"])
+        _spwrap(_sptm.GitHubTokenManager, "get_token_for_purpose", ["purpose"])
+        _spwrap(_sptm.GitHubTokenManager, "resolve_credential_from_git", ["host"])
+        _spwrap(_sptm.GitHubTokenManager, "resolve_git_helper_credential", ["host"])
+        _spwrap(_sptm.GitHubTokenManager, "resolve_credential_from_gh_cli", ["host"])
+        _spwrap(_sptm.GitHubTokenManager, "get_token_with_credential_fallback", ["purpose", "host"])
+    except Exception as _spe:  # the spy never breaks the product
+        with open(_spos.environ["APM_RT_SPY_LOG"], "a") as _fh:
+            _fh.write(_spjson.dumps({"fn": "SPY_INSTALL_FAILED", "err": repr(_spe)}) + "\n")
+'''
+
+
 FAULT = r'''
 import json as _rtjson, os as _rtos, subprocess as _rtsp, base64 as _rtb64
 from urllib.parse import urlparse as _rtparse, parse_qs as _rtqs
@@ -721,7 +755,7 @@ class Scenario:
             self.objs[r.name] = obj
             self.shas[r.name] = shas
         guard = self.iso.root / "network_guard/sitecustomize.py"
-        guard.write_text(guard.read_text(encoding="utf-8") + FAULT, encoding="utf-8")
+        guard.write_text(guard.read_text(encoding="utf-8") + FAULT + SPY, encoding="utf-8")
         self.http_log = self.iso.root / "http.jsonl"
         self.consumer = self.iso.work_root / "consumer"
         self.consumer.mkdir()
@@ -807,7 +841,8 @@ class Scenario:
             server_password: str | None = None, tls: tuple | None = None, redirect: dict | None = None,
             ssh_faults: dict | None = None, probe_redirect: dict | None = None,
             server_username: str = "x-access-token", hostile_git: str | None = None,
-            insteadof_fault: tuple = (), py_code: str | None = None, before_spawn=None) -> Result:
+            insteadof_fault: tuple = (), py_code: str | None = None, before_spawn=None,
+            spy: bool = False) -> Result:
         mapped = {r.name: r for r in self.repos if r.mapped}
         private = tuple(self.objs[r.name] for r in self.repos if r.private)
         fac = LocalGitHttpServerFactory(self.iso.repository_root, real_git=Path(self.git), env=self.base_env)
@@ -917,6 +952,10 @@ class Scenario:
                 self._hostile_git(hostile_git, env, status_srv, git_hosts)
             if before_spawn is not None:
                 before_spawn(self, status_srv)
+            spy_log = self.iso.root / f"spy{len(list(self.iso.root.glob('spy*.jsonl')))}.jsonl"
+            if spy:
+                spy_log.write_text("", encoding="utf-8")
+                env["APM_RT_SPY_LOG"] = str(spy_log)
             cp = subprocess.run(
                 [sys.executable, "-c", py_code] if py_code else [sys.executable, "-m", "apm_cli.cli", *args],
                 cwd=self.consumer, env=env, capture_output=True, text=True, timeout=timeout,
@@ -945,6 +984,7 @@ class Scenario:
         r.status_hits = status_hits
         r.proxy_hits = locals().get("proxy_hits", [])
         r.git_auth_hits = locals().get("git_auth_hits", [])
+        r.spy = ([json.loads(x) for x in spy_log.read_text().splitlines() if x] if spy and spy_log.exists() else [])
         r.server_url = server.proxy_url
         r.deps = list(getattr(self, "_deps", []))
         r.env_used = {k: env.get(k) for k in ("APM_GITHUB_AUTH_FIRST", "GITHUB_HOST")}
