@@ -569,6 +569,19 @@ def _covered(path: str, claims: tuple[frozenset[str], ...]) -> bool:
     return any("/".join(parts[:depth]) + "/" in dirs for depth in range(1, len(parts)))
 
 
+def _claim_index(paths) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    """The (files, directory claims, claimed-path holders) index :func:`_covered` reads."""
+    paths = set(paths)
+    # Any claim may be a directory, slash or not; a file has no descendants anyway.
+    dirs = frozenset(path.rstrip("/") + "/" for path in paths)
+    holders = frozenset(
+        "/".join(parts[:depth]) + "/"
+        for parts in (path.rstrip("/").split("/") for path in paths)
+        for depth in range(1, len(parts))
+    )
+    return frozenset(path.rstrip("/") for path in paths), dirs, holders
+
+
 def _lock_identity(lock_root: Path):
     """``(resolved lock path, stat signature)``; the signature is ``None`` when absent."""
     from apm_cli.deps.lockfile import resolve_lockfile_path_for_read
@@ -607,14 +620,7 @@ def _other_scope_claims(lock_root: Path):
             paths = {
                 path for locked in lockfile.get_all_dependencies() for path in locked.deployed_files
             } | set(lockfile.local_deployed_files)
-            # Any claim may be a directory, slash or not; a file has no descendants anyway.
-            dirs = frozenset(path.rstrip("/") + "/" for path in paths)
-            holders = frozenset(
-                "/".join(parts[:depth]) + "/"
-                for parts in (path.rstrip("/").split("/") for path in paths)
-                for depth in range(1, len(parts))
-            )
-            index = (frozenset(path.rstrip("/") for path in paths), dirs, holders)
+            index = _claim_index(paths)
     if memo is not None:
         memo[key] = (signature, index)
     return index
