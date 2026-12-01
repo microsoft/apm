@@ -229,7 +229,7 @@ def test_HK84_twin_owned_by_declared_other(tmp_path, target, scope, order):
     assert n2 == 0, f"{n2} entries orphaned after the last live owner left\n" + r2.tail()
 
 
-@pytest.mark.parametrize("lock", ["none", "minimal", "header"])
+@pytest.mark.parametrize("lock", ["none", "minimal", "header", "targets"])
 @pytest.mark.parametrize("target", ["claude", "cursor"])
 def test_HK84_N2_empty_home_lock_edited_uninstall(tmp_path, target, lock):
     """S2/N2 (ed4b2caa): a HOME project lock that exists but records nothing deploys nothing into the shared config,
@@ -259,9 +259,11 @@ def test_HK84_N2_empty_home_lock_edited_uninstall(tmp_path, target, lock):
     assert home_lock != w.mroot / "apm.lock.yaml", "setup: the HOME project lock is the -g lock"
     if lock == "minimal":
         home_lock.write_text('lockfile_version: "1"\ndependencies: []\n')
-    elif lock == "header":
+    elif lock in ("header", "targets"):
         src = yaml.safe_load((w.mroot / "apm.lock.yaml").read_text()) or {}
         hdr = {k: v for k, v in src.items() if not isinstance(v, (list, dict))}
+        if lock == "targets":  # AUD binding row: empty deps, but the lock records this target
+            hdr["manifest_targets"] = [target]
         hdr["dependencies"] = []
         home_lock.write_text(yaml.safe_dump(hdr, sort_keys=False))
     files = [cfg, side, w.mroot / "apm.yml", w.mroot / "apm.lock.yaml", home_lock]
