@@ -1230,6 +1230,16 @@ def _native_hook_state_exists(project_root: Path, targets: list[object]) -> bool
     return False
 
 
+def _keep_former_twin_scripts(buckets, project_root, targets, logger) -> None:
+    """A user twin keeps its script: drop it from the hook bucket, named once (R189c)."""
+    if buckets and buckets.get("hooks"):
+        from ...integration.hook_merge_keeps import name_former_twins
+
+        buckets["hooks"] -= name_former_twins(
+            project_root, targets, buckets["hooks"], logger.warning
+        )
+
+
 def _sync_integrations_after_uninstall(
     apm_package: object,
     project_root: Path,
@@ -1265,6 +1275,10 @@ def _sync_integrations_after_uninstall(
         integrate_package_primitives,
     )
     from ...install.target_filter import resolve_effective_package_targets
+    from ...integration._hook_dropped_targets import (
+        retire_removed_on_dropped_targets,
+        shared_edited_entry_lines,
+    )
     from ...integration.base_integrator import BaseIntegrator
     from ...integration.dispatch import get_dispatch_table
     from ...integration.hook_reintegration import preflight_survivor_hooks
@@ -1509,12 +1523,10 @@ def _sync_integrations_after_uninstall(
     # Phase 2 rebuild loop below iterates -- so a harness dropped from
     # this project's `targets:` list is never wiped for packages that
     # remain declared and installed (#2250).
-    if _buckets and _buckets.get("hooks"):  # a user twin keeps its script (R189c)
-        from ...integration.hook_merge_keeps import name_former_twins
-
-        _buckets["hooks"] -= name_former_twins(
-            project_root, _resolved_targets, _buckets["hooks"], logger.warning
-        )
+    _keep_former_twin_scripts(_buckets, project_root, _resolved_targets, logger)
+    shared_kept = shared_edited_entry_lines(  # before the record is rewritten (R143a)
+        project_root, lockfile, _resolved_targets, user_scope=user_scope
+    )
     result = _integrators["hooks"].sync_integration(
         apm_package,
         project_root,
@@ -1522,6 +1534,10 @@ def _sync_integrations_after_uninstall(
         managed_file_hashes=deployed_file_hashes,
         targets=_resolved_targets,
         evidence=evidence,
+    )
+    result.setdefault("kept_notices", []).extend(shared_kept)
+    result = retire_removed_on_dropped_targets(  # a target dropped from targets: (R149)
+        result, project_root, lockfile, _resolved_targets, user_scope=user_scope, logger=logger
     )
     counts["hooks"] = result.get("files_removed", 0)
     for refusal in result.get("refusals", []):

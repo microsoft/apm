@@ -346,6 +346,7 @@ def test_cursor_refuses_an_unreadable_record(tmp_path: Path, apm_binary_path: Pa
     shown = ".cursor/apm-hooks.json"
     assert text.count(f"Refusing to change {shown}: it is not valid JSON") == 1, text
     assert text.count(f"Fix or remove {shown}, then re-run.") == 1, text
+    assert ".cursor/hooks.json" not in text, text
     assert tree_digest(cell.world.project) == before
 
 

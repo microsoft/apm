@@ -67,6 +67,9 @@ COMPONENT_ONLY: dict[str, str] = {
     "mcp-package-manifest-missing": "needs an MCP-only package whose cached manifest vanished "
     "outside the cold-cache restore path",
     "mcp-registry-alternative": _NETWORK,
+    "project-hook-file-unreadable": "executed as printed by "
+    "test_an_unreadable_root_hook_file_falls_back_to_the_wipe_and_says_so (fix the file, "
+    "rerun apm install, the project's entries are restored)",
     "skill-conflict-unmanaged": "needs an unmanaged skill that differs from the package copy; "
     "the rename is the manual step",
     "skill-selection-declared-unmatched": "needs a transitive package whose own apm.yml "

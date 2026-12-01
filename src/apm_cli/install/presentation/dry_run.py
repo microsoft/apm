@@ -116,6 +116,8 @@ def render_and_exit(
             if len(_orphan_preview) > 10:
                 logger.progress(f"  ... and {len(_orphan_preview) - 10} more")
         _name_predicted_keeps(logger, _predicted_keeps)
+    if _dryrun_lock:
+        _name_predicted_shared_keeps(logger, _dryrun_lock, plan, apm_dir, project_root)
 
     if _dryrun_lock and plan.should_install_apm:
         from apm_cli.install.frozen_retirement import preview_executable_retirements
@@ -233,3 +235,34 @@ def _name_predicted_keeps(logger, kept: dict[str, str]) -> None:
 
     for path, verdict in sorted(kept.items()):
         logger.warning(kept_file_line(path, verdict, predicted=True))
+
+
+def _name_predicted_shared_keeps(logger, lockfile, plan, apm_dir, project_root) -> None:
+    """Predict the real run's entry-level keep in a config both scopes use (R143a)."""
+    from pathlib import Path
+
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.integration._hook_dropped_targets import shared_edited_entry_lines
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.integration.hook_shared_scope import _dependency_markers
+    from apm_cli.integration.targets import KNOWN_TARGETS, scoped_profile_or_none
+
+    if plan.only_packages:
+        return
+    user = project_root is None
+    modules = get_lockfile_path(apm_dir).parent / "apm_modules"
+    markers: set[str] = set()
+    for key, locked in lockfile.dependencies.items():
+        if key not in plan.intended_dependency_keys and locked.local_path != ".":
+            markers |= _dependency_markers(locked, modules)
+    targets = [
+        target
+        for name in _MERGE_HOOK_TARGETS
+        if name in KNOWN_TARGETS
+        if (target := scoped_profile_or_none(KNOWN_TARGETS[name], user_scope=user))
+    ]
+    root = Path.home() if user else project_root
+    for line in shared_edited_entry_lines(
+        root, None, targets, user_scope=user, markers=frozenset(markers), predicted=True
+    ):
+        logger.warning(line)

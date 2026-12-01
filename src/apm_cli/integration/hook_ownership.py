@@ -16,6 +16,7 @@ from apm_cli.deps.lockfile_write_authority import lockfile_exists
 from apm_cli.integration import user_config_reader as user_config
 from apm_cli.integration import write_seam
 from apm_cli.integration.hook_config_io import regular_bytes, shown_config_path
+from apm_cli.integration.hook_config_ownership import read_hook_sidecar, scope_owns_hook_config
 from apm_cli.utils.path_security import (
     NotRegularFileError,
     PathTraversalError,
@@ -177,10 +178,9 @@ def _shown_link(project_root: Path, root: Path | None, json_path: Path) -> str:
 def refused_hook_config_links(project_root: Path, targets: Any) -> list[str]:
     """The merged hook configs a project-scope command must refuse, each ``link -> target``.
 
-    A config, or a directory above it below the project root, that is a link
-    is refused at project scope, HOME-rooted projects included (#5587). A
-    command checks this before any change so a refusal changes nothing.
-    Targets resolved at user scope yield nothing: ``-g`` writes through.
+    A linked config (or directory above it below the project root) holding an
+    APM entry of this scope is refused at project scope, HOME included (#5587);
+    a link APM never wrote is left alone. Checked before any change. ``-g`` yields nothing.
     """
     named = []
     for target, json_path, _sidecar, root in _merged_hook_configs(project_root, targets):
@@ -190,7 +190,7 @@ def refused_hook_config_links(project_root: Path, targets: Any) -> list[str]:
             linked = first_symlink_component(root, json_path) is not None
         except (OSError, ValueError):
             linked = True
-        if linked:
+        if linked and scope_owns_hook_config(target, json_path):
             named.append(_shown_link(project_root, root, json_path))
     return named
 
@@ -334,7 +334,7 @@ def read_cleanup_hook_configs(
     project = project_hook_config(root, json_path, user_scope=user_scope)
     if project and has_symlink_component(root, json_path.parent):
         raise OSError(errno.ELOOP, "refusing a linked hook config directory", str(json_path))
-    sidecar = user_config.apm_record(read_hook_object, sidecar_path) if sidecar_path else {}
+    sidecar = read_hook_sidecar(sidecar_path) if sidecar_path else {}
     # A user-scope link was resolved by user_link_target: the file read is never
     # a link, FIFO or device, so a special target raises instead of blocking.
     config = user_link_target(json_path, root, user_scope=user_scope)
@@ -1525,7 +1525,7 @@ def retire_unshipped_hooks(
     if diagnostics is None:
         return kept_script_claims(project_root, target, name, markers, managed_files)
     if user_config.warn_refusals(stats, diagnostics, name):
-        # housekeeping: one named [!], exit unchanged (#5596)
+        # housekeeping: one named [!], exit unchanged (#5596); its scripts stay claimed (R94d)
         return kept_script_claims(project_root, target, name, markers, managed_files)
     if stats["failed_paths"]:
         diagnostics.warn(
@@ -1632,6 +1632,16 @@ def _apm_wrote_unrecorded(json_path: Path) -> bool:
     return config_file_origin(json_path) is not None
 
 
+def _holds_inline_record(view: dict) -> bool:
+    """Whether a config view carries the legacy inline ``_apm_source`` record form."""
+    return any(
+        isinstance(entry, dict) and "_apm_source" in entry
+        for entries in view.values()
+        if isinstance(entries, list)
+        for entry in entries
+    )
+
+
 def _unrecorded_lines(
     paths, sidecar, name, markers, managed_files, unreadable, file_evidence=False
 ) -> list[str]:
@@ -1642,16 +1652,19 @@ def _unrecorded_lines(
     by_script = scripts in _hook_script_claims(managed_files)
     # R133: an unreadable record, or a missing one for a config APM wrote, is
     # file-level evidence on its own; any unmarked entry may be APM's.
-    if not (by_script or unreadable or (file_evidence and _apm_wrote_unrecorded(json_path))):
+    wrote = file_evidence and _apm_wrote_unrecorded(json_path)
+    if not (by_script or unreadable or wrote):
         return []
     user_scope = target_user_scope(target)
     view = _owned_view(json_path, root, config, sidecar, user_scope)
+    # R188: a pre-sidecar config carries its record inline, on the entries APM wrote.
+    wrote = wrote and not _holds_inline_record(view)
     kept = []
     if by_script:
         parent = hook_scripts_parent(config.target_key, target.root_dir)
         prefixes = _script_prefixes(config.target_key, parent, name)
         kept = kept_unproven_entries(view, {}, markers, prefixes)
-    if not kept and (unreadable or (file_evidence and _apm_wrote_unrecorded(json_path))):
+    if not kept and (unreadable or wrote):
         kept = [  # R133 file-level evidence holds even when no entry runs the script
             (event, entry)
             for event, entries in view.items()
