@@ -698,6 +698,40 @@ def close_preflight_link_pins() -> None:
             os.close(_PREFLIGHT_FDS.pop())
 
 
+def link_below_root_refusal(root: Path, rel_paths: Iterable[str]) -> str | None:
+    """The one refusal naming the first link below *root* on any recorded path, or ``None``.
+
+    R-5720-preflight (project scope, A2): uninstall and prune judge the paths they
+    remove before any change; a directory below the deploy root replaced by a link
+    is named once, never per file and never after a change. One ``lstat`` per
+    distinct parent directory.
+    """
+    seen: set[str] = set()
+    for rel in rel_paths:
+        current = Path(root)
+        for part in Path(rel).parts[:-1]:
+            current = current / part
+            text = str(current)
+            if text in seen:
+                continue
+            seen.add(text)
+            try:
+                if not S_ISLNK(os.lstat(text).st_mode):
+                    continue
+            except OSError:
+                break
+            shown = relative_posix(current, Path(root)) or text
+            try:
+                pointer = os.readlink(text)
+            except OSError:
+                pointer = "?"
+            return (
+                f"Refusing to remove through the link {shown} -> {pointer}: replace it "
+                "with a regular directory or remove it, then retry."
+            )
+    return None
+
+
 def foreign_link_refusal(paths: Iterable[Path]) -> str | None:
     """The one refusal naming the first ``-g`` foreign link on any of *paths*, or ``None``.
 

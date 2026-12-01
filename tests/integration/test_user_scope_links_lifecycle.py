@@ -1456,3 +1456,51 @@ def test_user_scope_refuses_a_foreign_link_below_a_root_before_any_change(
     assert link.is_symlink()
     for name, data in state.items():
         assert (world.isolated.config_root / name).read_bytes() == data, name
+
+
+@pytest.mark.parametrize("op", ["uninstall", "prune"])
+def test_project_cleanup_refuses_a_link_below_the_root_before_any_change(
+    tmp_path: Path, apm_binary_path: Path, op: str
+) -> None:
+    """R-5720-preflight (project scope, A2): a deployed skill directory replaced by a link
+    below the project root is refused before any change: rc 1, the link named once, and
+    apm.yml, the lock and the link's target byte-identical."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    package = world.isolated.package_root / "p"
+    write(package / "apm.yml", "name: p\nversion: 1.0.0\n")
+    write(package / ".apm" / "skills" / "s" / "SKILL.md", "---\nname: s\ndescription: s\n---\nb\n")
+    write(package / ".apm" / "skills" / "s" / "ref.md", "ref\n")
+    manifest = world.project / "apm.yml"
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [str(package)]},
+        },
+        manifest,
+    )
+    world.apm("install")
+    skill = world.project / ".claude" / "skills" / "s"
+    outside = tmp_path / "outside" / "s"
+    shutil.copytree(skill, outside)
+    shutil.rmtree(skill)
+    os.symlink(outside, skill, target_is_directory=True)
+    if op == "prune":
+        data = load_yaml(manifest)
+        data["dependencies"] = {"apm": []}
+        dump_yaml(data, manifest)
+    state = {name: (world.project / name).read_bytes() for name in ("apm.yml", "apm.lock.yaml")}
+    owned = _tree(outside)
+
+    args = ("prune",) if op == "prune" else ("uninstall", str(package))
+    result = world.apm(*args, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert text.count(".claude/skills/s") == 1, text
+    assert "No APM writes were made" in text, text
+    assert _tree(outside) == owned, text
+    assert skill.is_symlink()
+    for name, data in state.items():
+        assert (world.project / name).read_bytes() == data, name

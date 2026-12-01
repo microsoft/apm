@@ -517,8 +517,8 @@ def _refuse_unvalidated_paths(
     """
     from ...core.scope import InstallScope
 
-    if scope is InstallScope.USER and (
-        refusal := _pin_recorded_links(lockfile, dependency_keys, deploy_root, kept_paths)
+    if refusal := _pin_recorded_links(
+        lockfile, dependency_keys, deploy_root, kept_paths, user_scope=scope is InstallScope.USER
     ):
         logger.error(f"Uninstall stopped: {refusal} No APM writes were made.")  # named once
         sys.exit(1)
@@ -553,18 +553,22 @@ def _enter_user_link_policy(ctx, global_: bool) -> None:
     ctx.call_on_close(close_preflight_link_pins)
 
 
-def _pin_recorded_links(lockfile, dependency_keys, deploy_root, kept_paths) -> str | None:
-    """R-5720-preflight: judge and pin every link on the paths this uninstall -g removes."""
+def _pin_recorded_links(
+    lockfile, dependency_keys, deploy_root, kept_paths, *, user_scope: bool
+) -> str | None:
+    """R-5720-preflight: judge every link on the paths this uninstall removes, before any
+    change. -g pins the user-owned ones; a project refuses any link below its root (A2)."""
     from ...core.deployment_ledger import DeploymentLedgerCodec
-    from ...utils.path_security import pin_user_links_before_changes
+    from ...utils.path_security import link_below_root_refusal, pin_user_links_before_changes
 
     if lockfile is None or not dependency_keys:
         return None
     paths = DeploymentLedgerCodec.cleanup_snapshot(lockfile, dependency_keys).paths
+    paths = [path for path in paths if "://" not in path and path not in kept_paths]
     root = Path(deploy_root)
-    return pin_user_links_before_changes(
-        root / path for path in paths if "://" not in path and path not in kept_paths
-    )
+    if not user_scope:
+        return link_below_root_refusal(root, (p for p in paths if not Path(p).is_absolute()))
+    return pin_user_links_before_changes(root / path for path in paths)
 
 
 def _sync_integrations_for_manifest(
