@@ -319,17 +319,35 @@ def user_link_logical_path(path: Path) -> Path | None:
 
 
 def _logical_path(current: Path, roots: tuple[str, ...]) -> Path | None:
-    """:func:`user_link_logical_path` without the memo."""
-    for candidate in reversed((current, *current.parents)):
-        # Only a link at or below a root is ever followed: skip the rest unstatted.
-        if (
-            _under_link_root(str(candidate), roots)
-            and candidate.is_symlink()
-            and followed_user_link(candidate)
-        ):
-            parent = _strip_extended_prefix(resolve_path(candidate.parent))
-            return parent / current.relative_to(candidate.parent)
-    return None
+    """:func:`user_link_logical_path` without the path memo.
+
+    Directories are answered once per command (a name, never a write
+    decision), so a path costs one ``lstat`` for its leaf, not one per component.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    dirs = invocation_memo("user-link-logical-dirs")
+
+    def logical(candidate: Path) -> Path | None:
+        text = str(candidate)
+        if not _under_link_root(text, roots):
+            # Above every root nothing is followed, so neither is anything above it.
+            return None
+        key = (text, roots)
+        if dirs is not None and key in dirs:
+            return dirs[key]
+        above = logical(candidate.parent) if candidate.parent != candidate else None
+        if above is not None:
+            found: Path | None = above / candidate.name
+        elif candidate.is_symlink() and followed_user_link(candidate):
+            found = _strip_extended_prefix(resolve_path(candidate.parent)) / candidate.name
+        else:
+            found = None
+        if dirs is not None and candidate != current:
+            dirs[key] = found
+        return found
+
+    return logical(current)
 
 
 def escapes_through_user_link(path: Path, resolved: Path, resolved_base: Path) -> bool:

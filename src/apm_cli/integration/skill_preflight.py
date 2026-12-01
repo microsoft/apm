@@ -138,7 +138,7 @@ def planned_skill_files(
         else:
             parent = parents.get(source.parent)
             if parent is None:
-                parent = parents[source.parent] = source.parent.resolve()
+                parent = parents[source.parent] = resolve_path(source.parent)
             source = parent / source.name
         aliases = (source, mirror_root / key) if is_plugin else (source,)
         # The same admitted-member walk the skill copy performs.
