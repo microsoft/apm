@@ -271,17 +271,17 @@ def test_uninstall_names_an_unparseable_and_a_linked_hook_config_in_one_refusal(
 ) -> None:
     """One preflight block names each refused config once, whatever the reason (#5609)."""
     world = _hook_world(tmp_path, apm_binary_path, "claude")
-    (world.project / KNOWN_TARGETS["cursor"].root_dir).mkdir(exist_ok=True)
+    (world.project / KNOWN_TARGETS["gemini"].root_dir).mkdir(exist_ok=True)
     manifest = load_yaml(world.project / "apm.yml")
-    manifest["targets"] = ["claude", "cursor"]
+    manifest["targets"] = ["claude", "gemini"]
     dump_yaml(manifest, world.project / "apm.yml")
     world.apm("install")
     (world.project / ".claude" / "settings.json").write_text(_TRAILING_COMMA, encoding="utf-8")
-    cursor = world.project / _HOOK_CONFIGS["cursor"]
+    linked = world.project / _HOOK_CONFIGS["gemini"]
     outside = tmp_path / "outside-hooks.json"
-    outside.write_bytes(cursor.read_bytes())
-    cursor.unlink()
-    cursor.symlink_to(outside)
+    outside.write_bytes(linked.read_bytes())
+    linked.unlink()
+    linked.symlink_to(outside)
     before = tree_digest(world.project)
     kept = outside.read_bytes()
 
@@ -291,7 +291,7 @@ def test_uninstall_names_an_unparseable_and_a_linked_hook_config_in_one_refusal(
     assert result.returncode == 1, text
     assert text.count("Refusing to change .claude/settings.json: it is not ") == 1, text
     assert text.count("Preserved managed hook path: ") == 1, text
-    assert _HOOK_CONFIGS["cursor"] in text, text
+    assert _HOOK_CONFIGS["gemini"] in text, text
     assert text.count("Uninstall refused before any change.") == 1, text
     assert text.count("Repair each hook config named above") == 1, text
     assert tree_digest(world.project) == before
