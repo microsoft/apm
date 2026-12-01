@@ -1763,6 +1763,11 @@ class TestGitSubprocessEnv:
         def stream(_process, _stdout_handler, stderr_handler, **_kwargs) -> None:
             stderr_handler("Receiving objects: 50% (1/2)\n")
 
+        # Import GitPython before Popen is patched: its import-time refresh()
+        # runs ``git version`` and fails against the mock when this test runs
+        # first in a worker (#5673).
+        import git.cmd  # noqa: F401
+
         with (
             patch("apm_cli.utils.git_env.get_git_executable", return_value="git"),
             patch(
