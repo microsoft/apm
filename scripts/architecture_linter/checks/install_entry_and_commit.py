@@ -13,9 +13,12 @@ from a closed list of sites; the frozen pre-deploy check runs before the
 pipeline; ``install --mcp`` judges policy through the commit gate;
 ``InstallTransaction`` has one definition. Only the transaction journals the
 deploy writes (#4282): it starts before the integrate phase, is released only
-after the install-time audit, and is restored by its rollback, which wraps
-``run_install_pipeline`` (``@transactional_pipeline``, #5645). Every rollback
+after the install-time audit, and is restored by its rollback. Every rollback
 also removes the target roots the attempt created and left empty (#4159).
+
+``install-transactional-pipeline``: ``run_install_pipeline`` stays decorated
+``@transactional_pipeline``, so every install, update and lock rolls back on
+an exceptional exit (#5645).
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ from scripts.architecture_linter.models import Violation
 
 GUARD_ENTRY_ROUTING = "install-deployment-install-entry-routing"
 GUARD_COMMIT_ORDER = "install-deployment-install-commit-order"
+GUARD_TRANSACTIONAL_PIPELINE = "install-deployment-install-transactional-pipeline"
 
 _SERVICE = "src/apm_cli/install/service.py"
 _COMMAND = "src/apm_cli/commands/install.py"
@@ -271,15 +275,6 @@ def check_install_commit_order(provider: FactsProvider) -> tuple[Violation, ...]
     if failures:
         return tuple(failures)
     found: list[Violation] = []
-    # Every install, update and lock rolls back on an exceptional exit (I7, #5645).
-    if "@transactional_pipeline\ndef run_install_pipeline(" not in "\n".join(
-        _lines(loaded[_PIPELINE])
-    ):
-        found.append(
-            _summary(
-                rule_id, _PIPELINE, "run_install_pipeline must be decorated @transactional_pipeline"
-            )
-        )
     if not _ordered(loaded[_INTEGRATE], "check_before_deploy(ctx", "run_integration_template("):
         found.append(
             _summary(rule_id, _INTEGRATE, "check_before_deploy must run before any deploy")
@@ -379,9 +374,23 @@ def check_install_commit_order(provider: FactsProvider) -> tuple[Violation, ...]
     return tuple(found)
 
 
+def check_install_transactional_pipeline(provider: FactsProvider) -> tuple[Violation, ...]:
+    """Every install, update and lock rolls back on an exceptional exit (I7, #5645)."""
+    rule_id = GUARD_TRANSACTIONAL_PIPELINE
+    pipeline, failures = _facts_for(provider, _PIPELINE, rule_id)
+    if failures:
+        return tuple(failures)
+    if "@transactional_pipeline\ndef run_install_pipeline(" in "\n".join(_lines(pipeline)):
+        return ()
+    message = "run_install_pipeline must be decorated @transactional_pipeline"
+    return (_summary(rule_id, _PIPELINE, message),)
+
+
 __all__ = [
     "GUARD_COMMIT_ORDER",
     "GUARD_ENTRY_ROUTING",
+    "GUARD_TRANSACTIONAL_PIPELINE",
     "check_install_commit_order",
     "check_install_entry_routing",
+    "check_install_transactional_pipeline",
 ]
