@@ -1064,26 +1064,39 @@ def test_a_malformed_other_profile_never_logs_its_content(
     capsys: pytest.CaptureFixture[str],
     runtime: str,
 ) -> None:
-    """#5653: a parse failure logs the error type and position only, never config content."""
+    """#5653: a parse failure logs the error type and position only, never config content.
+
+    TOML: a duplicate key named by the secret makes tomlkit's error echo it
+    (``KeyAlreadyPresent``). JSONC: the JSON error names no content; the cell
+    guards that it stays so.
+    """
     import logging
 
     from apm_cli.core.receipt_root import profile_mcp_entries
     from apm_cli.factory import ClientFactory
 
     monkeypatch.setenv("XDG_CONFIG_HOME", str(project.parent / "xdg"))
-    secret = "^SENTINEL-x\x01yz"  # unterminated, with a stray control character
+    secret = "^SENTINEL-x9yz"
     text = {
-        "codex": f'[mcp_servers.demo]\ncommand = "demo"\ntoken = "{secret}\n',
-        "intellij": '// JetBrains Copilot\n{"servers": {"demo": {"token": "' + secret + "\n",
+        "codex": f'[mcp_servers.demo]\ncommand = "demo"\n"{secret}" = "a"\n"{secret}" = "b"\n',
+        "intellij": '// JetBrains Copilot\n{"servers": {"demo": {"token": "' + secret + "\x01\n",
     }[runtime]
     config = project / "other-profile" / "mcp-config"
     config.parent.mkdir()
     config.write_text(text, encoding="utf-8")
     client = ClientFactory.create_client(runtime, project_root=project, user_scope=False)
-    caplog.set_level(logging.DEBUG)
+    source = logging.getLogger("apm_cli.core.receipt_root")
+    level = source.level
+    source.setLevel(logging.DEBUG)
+    source.addHandler(caplog.handler)
+    caplog.handler.setLevel(logging.DEBUG)
+    try:
+        assert profile_mcp_entries(client, config) is None
+    finally:
+        source.removeHandler(caplog.handler)
+        source.setLevel(level)
 
-    assert profile_mcp_entries(client, config) is None
-
+    assert "Unproven MCP profile" in caplog.text  # the proof's own debug line was captured
     captured = capsys.readouterr()
     for stream in (caplog.text, captured.out, captured.err):
         assert "SENTINEL" not in stream
