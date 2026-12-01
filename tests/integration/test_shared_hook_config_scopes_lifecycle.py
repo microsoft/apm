@@ -1709,6 +1709,14 @@ def test_frozen_install_refuses_an_edited_managed_hook_entry(
     assert audit.returncode == 1, audit.stdout + audit.stderr
     assert _remedies(result) == _remedies(audit), output + audit.stdout + audit.stderr
 
+    # Step 9: the printed remedy converges; frozen and audit then agree on success.
+    remedy = ("install", "-g") if user else ("install",)
+    shared.apm(*remedy)
+    frozen = shared.apm(*args, expect=None)
+    assert frozen.returncode == 0, frozen.stdout + frozen.stderr
+    healed = _audit(shared, user=user)
+    assert healed.returncode == 0, healed.stdout + healed.stderr
+
 
 @pytest.mark.parametrize("edited", [False, True], ids=["unedited", "user-edited"])
 def test_the_user_rendering_stays_when_its_script_is_missing(
