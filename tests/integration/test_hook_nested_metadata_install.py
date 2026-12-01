@@ -6,7 +6,6 @@ Click drives the normal approval and install pipeline; no hook executes.
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
 import pytest
@@ -33,7 +32,9 @@ def test_install_update_write_nested_hook_metadata(
         f"from pathlib import Path\nPath({str(sentinel)!r}).write_text('executed')\n",
         encoding="utf-8",
     )
-    command = f'"{sys.executable}" "{script}"'
+    # A command with no script operand: an absolute script outside the package is never
+    # deployed (#5598 lineage, "Hook path escapes package"), and this cell is about metadata.
+    command = "python3 -c pass"
     project = tmp_path / "project"
     project.mkdir()
     (project / "apm.yml").write_text(
