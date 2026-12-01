@@ -668,16 +668,13 @@ def test_a_no_op_prune_ignores_a_link_apm_never_wrote(
     assert real.read_bytes() == before
 
 
-def _mark_inline(value: object, marker: str) -> None:
-    """Put a legacy inline ``_apm_source`` on every hook dict running pkga's command."""
-    if isinstance(value, dict):
-        if "pkga-marker" in str(value.get("command", "")):
-            value["_apm_source"] = marker
-        for item in value.values():
-            _mark_inline(item, marker)
-    elif isinstance(value, list):
-        for item in value:
-            _mark_inline(item, marker)
+def _mark_inline(events: dict, marker: str) -> None:
+    """Put a legacy inline ``_apm_source`` where APM wrote it: on each event-level entry
+    running pkga's command (the matcher group on nested formats, never its handler)."""
+    for entries in events.values():
+        for entry in entries:
+            if "pkga-marker" in json.dumps(entry):
+                entry["_apm_source"] = marker
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
@@ -718,7 +715,7 @@ def test_prune_refuses_a_linked_config_holding_this_scopes_entry(
         rows = json.loads(sidecar.read_text(encoding="utf-8"))
         (marker,) = {row["_apm_source"] for row in _marked_rows(rows)}
         doc = json.loads(config.read_text(encoding="utf-8"))
-        _mark_inline(doc, marker)
+        _mark_inline(doc[_MERGE_HOOK_TARGETS[target].event_container_key], marker)
         write(config, json.dumps(doc, indent=2) + "\n")
         sidecar.unlink()
     if record == "legacy-inline":
@@ -1828,6 +1825,7 @@ def test_an_edited_entry_in_a_shared_config_names_an_entry_level_remedy(
             {"name": "home", "version": "1.0.0", "targets": ["codex"], "dependencies": {"apm": []}},
             home / "apm.yml",
         )
+        home_before = tree_digest(home)
         preview = world.apm("install", "--dry-run", cwd=home, expect=None)
         flat = " ".join((preview.stdout + preview.stderr).split())
         assert preview.returncode == 0, flat
@@ -1838,6 +1836,7 @@ def test_an_edited_entry_in_a_shared_config_names_an_entry_level_remedy(
         ]
         assert len(predicted) == 1, flat  # the dry-run form, once (R143a)
         assert config.read_bytes() == config_before, "a dry run changed the shared config"
+        assert tree_digest(home) == home_before, "a dry run wrote under the shared HOME"
         result = world.apm("install", cwd=home, expect=None)
 
     text = result.stdout + result.stderr
@@ -1849,6 +1848,14 @@ def test_an_edited_entry_in_a_shared_config_names_an_entry_level_remedy(
     named = [s for s in segments if s.startswith("[!]") and ".codex/hooks.json" in s]
     assert len(named) == 1, text
     # The owner's entry-level step (R143a), whatever the entry's marker spelling.
-    head, tail = shared_entry_next_step("\0", ".codex/hooks.json").split("\0")
+    # A printable sentinel: the owner sanitizes control characters (printable_ascii_text).
+    head, tail = shared_entry_next_step("@ENTRY@", ".codex/hooks.json").split("@ENTRY@")
     assert head in named[0] and " ".join(tail.split()) in named[0], named[0]
     assert KEPT_FILE_NEXT_STEP not in named[0], named[0]
+    if op == "install-drop":
+        # One owner (shared_edited_entry_lines): the dry run's line is the real line, verb aside.
+        def body(segment: str, verb: str) -> str:
+            rest = segment.split(verb, 1)[1]
+            return rest[: rest.index(" ".join(tail.split())) + len(" ".join(tail.split()))]
+
+        assert body(predicted[0], "Would keep ") == body(named[0], "Kept "), (predicted, named)
