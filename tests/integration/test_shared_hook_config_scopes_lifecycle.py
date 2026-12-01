@@ -1115,5 +1115,6 @@ def test_uninstall_judges_the_other_lock_only_for_configs_it_cleans(
     else:
         assert result.returncode == 1, output
         assert output.count(stopped) == 1, output
-        assert str(shared.config) in output and str(other_lock) in output, output
+        assert output.count(str(shared.config)) == 1, output
+        assert output.count(str(other_lock)) == 1, output
         assert _home_state(shared) == before, "a refused uninstall left a change"
