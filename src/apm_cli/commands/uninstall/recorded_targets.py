@@ -143,9 +143,17 @@ def refuse_refused_hook_cleanup(
         return scoped_uninstall_remedy(entry, packages, user_scope=user_scope)
 
     targets = uninstall_hook_targets(deploy_root, manifest_path, lockfile, user_scope=user_scope)
+    unparseable: list[str] = []
     refused = refused_uninstall_hook_configs(
-        deploy_root, targets, lock_hook_markers(lockfile, removed_keys)
+        deploy_root, targets, lock_hook_markers(lockfile, removed_keys), unparseable
     )
+    if unparseable:  # the parse owner's one refusal per file, before any change (#5609)
+        import sys
+
+        for message in unparseable:
+            logger.error(message)
+        logger.progress("Nothing was changed.")
+        sys.exit(1)
     if refused:
         stop_refused_uninstall(
             logger,
