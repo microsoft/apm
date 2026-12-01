@@ -954,3 +954,46 @@ def test_user_scope_refuses_a_link_cycle(tmp_path: Path, apm_binary_path: Path, 
         "loop: point it at a real directory or file, or remove it, then retry."
     )
     assert text.count(refusal) == 1, text  # R81a: the link, that it loops, the way out
+
+
+@pytest.mark.parametrize("kind", ["fifo", "foreign"])
+def test_a_claude_only_g_install_ignores_an_unusable_cursor_config_link(
+    tmp_path: Path, apm_binary_path: Path, kind: str
+) -> None:
+    """#5707 review: ~/.cursor/hooks.json is a link -g refuses (to a FIFO, or to a file
+    another user owns). A Claude-only install -g never writes Cursor, so it succeeds,
+    deploys the Claude hook and leaves the Cursor link and its target as they were; a
+    Cursor-targeted install still refuses it, once."""
+    world, _package = _user_world(tmp_path, apm_binary_path, "claude")
+    home = world.isolated.home
+    elsewhere = home / "elsewhere"
+    elsewhere.mkdir()
+    referent = elsewhere / "hooks.json"
+    if kind == "fifo":
+        os.mkfifo(referent)
+    else:
+        referent.write_text("{}\n", encoding="utf-8")
+        world.env["APM_TEST_FOREIGN_OWNED"] = os.pathsep.join(
+            dict.fromkeys(str(p) for p in (referent, referent.resolve()))
+        )
+    link = home / ".cursor" / "hooks.json"
+    link.parent.mkdir(parents=True)
+    os.symlink(referent, link)
+    pointer = os.readlink(link)
+    before = None if kind == "fifo" else referent.read_bytes()
+
+    result = world.apm("install", "-g", cwd=home)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert "p.sh" in (home / ".claude" / "settings.json").read_text(encoding="utf-8"), text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert "hooks.json" not in text, text  # nothing named for the target not installed
+    if before is not None:
+        assert referent.read_bytes() == before
+
+    refused = world.apm("install", "-g", "--target", "cursor", cwd=home, expect=None)
+
+    text = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, text
+    assert text.count(".cursor/hooks.json") == 1, text  # named once (I9)
+    assert link.is_symlink() and os.readlink(link) == pointer
