@@ -536,7 +536,7 @@ def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
         assert text.count(rel) == 1 and "Skipped removing" not in text, text
         named = re.search(owner_line + r"(.*?)(?= \[[!xi+*>]\] |$)", text)
         # R143: #5660's kept_file_line owns this stale-cleanup line.
-        remedy = "edited since APM deployed it. Delete it manually if you no longer need it."
+        remedy = "edited since APM deployed it. Move it aside or restore it, or delete it if you no longer need it."
         assert named is not None and remedy in named.group(1), text  # on the named line
     # The kept script's claim is unchanged, for retry or review (I1).
     assert _lock_paths(world).get(rel) == "antigravity"

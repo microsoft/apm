@@ -201,6 +201,16 @@ def _claimed_scripts(cell: _Scoped) -> list[str]:
     )
 
 
+def _claimed_files(cell: _Scoped) -> list[str]:
+    """Every deployed file apm.lock.yaml claims (parsed), relative to the deploy root."""
+    from apm_cli.deps.lockfile import LockFile
+
+    root = cell.world.isolated.config_root if cell.user else cell.world.project
+    lock = LockFile.read(root / "apm.lock.yaml")
+    assert lock is not None
+    return sorted(path for dep in lock.dependencies.values() for path in dep.deployed_files)
+
+
 def _assert_scripts_kept(cell: _Scoped, scripts: list[str]) -> None:
     """R94d: a kept entry still runs p's script, so it stays on disk and claimed."""
     assert scripts, "p's script was never claimed"
@@ -301,6 +311,7 @@ def test_an_unrecorded_script_nothing_runs_is_not_kept(
 def test_unedited_entry_is_retired_without_a_notice(tmp_path: Path, apm_binary_path: Path) -> None:
     """S1 control: the proven entry goes, the user's keys and entries stay, nothing is named."""
     cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    scripts = _claimed_scripts(cell)
     doc = json.loads(cell.config.read_text(encoding="utf-8"))
     doc["model"] = "mine"
     doc["hooks"]["Stop"] = [{"matcher": "Mine", "hooks": [{"type": "command", "command": "true"}]}]
@@ -313,6 +324,9 @@ def test_unedited_entry_is_retired_without_a_notice(tmp_path: Path, apm_binary_p
     after = json.loads(cell.config.read_text(encoding="utf-8"))
     assert after["model"] == "mine" and after["hooks"] == {"Stop": doc["hooks"]["Stop"]}
     assert "Kept " not in _text(result), _text(result)
+    # R94d negative: nothing runs p's script any more, so it is retired and unclaimed.
+    assert scripts and _claimed_scripts(cell) == []
+    assert not any((cell.base / path).exists() for path in scripts), scripts
 
 
 def _add_twin(cell: _Scoped) -> dict:
@@ -531,3 +545,63 @@ def test_update_keeps_an_edited_entry_and_writes_the_new_one(
     assert again.returncode == 0, _text(again)
     assert cell.config.read_bytes() == settled
     assert _edited_entry(cell) == edited
+
+
+def test_a_retire_before_a_sibling_merge_states_the_end_state(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R151: whichever runs first, the one R133 line states the record as the command leaves it."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    # "a" sorts before "k", so a's retire runs before k's merge rewrites the record.
+    cell = _Scoped(world, "claude", False, world.project / "vendor" / "a", "./vendor/a")
+    _hook_package(cell.package, "a")
+    _hook_package(world.project / "vendor" / "k", "k")
+    cell.config.parent.mkdir(parents=True, exist_ok=True)
+    cell.manifest(["./vendor/a", "./vendor/k"])
+    cell.apm("install")
+    cell.sidecar.unlink()
+
+    _drop_hooks(cell.package)
+    result = cell.apm("install")
+
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert text.count(f"Kept the hook entries in {cell.shown}: ") == 1, text
+    _assert_named_once(result, _file_line(cell, "has no record of it"), _FILE_REMEDY)
+    assert "apm-hooks.json is missing" not in text, text
+    assert "k.sh" in cell.sidecar.read_text(encoding="utf-8")  # the end state
+
+
+@pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))
+def test_drop_keeps_only_the_script_a_kept_entry_runs(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """R94d: the edited entry's a.sh stays deployed and claimed; the retired entry's b.sh goes."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    cell = _Scoped(world, target, False, world.project / "vendor" / "p", "./vendor/p")
+    _hook_package(cell.package)
+    rows = [
+        {"matcher": m, "hooks": [{"type": "command", "command": f"bash ./scripts/{s}.sh"}]}
+        for m, s in (("Bash", "a"), ("Write", "b"))
+    ]
+    write(cell.package / ".apm" / "hooks" / "p.json", json.dumps({"hooks": {"PreToolUse": rows}}))
+    for name in ("a", "b"):
+        write(cell.package / ".apm" / "hooks" / "scripts" / f"{name}.sh", "#!/bin/bash\nexit 0\n")
+    cell.config.parent.mkdir(parents=True, exist_ok=True)
+    cell.manifest([cell.spec])
+    cell.apm("install")
+    claimed = {Path(path).name: path for path in _claimed_files(cell)}
+    assert {"a.sh", "b.sh"} <= set(claimed), claimed
+    text = cell.config.read_text(encoding="utf-8")
+    assert "a.sh" in text and "b.sh" in text, text
+    cell.config.write_text(text.replace("a.sh", "a.sh --user-flag", 1), encoding="utf-8")
+
+    _drop_hooks(cell.package)
+    result = cell.apm("install")
+
+    assert result.returncode == 0, _text(result)
+    assert "a.sh --user-flag" in cell.config.read_text(encoding="utf-8")
+    after = {Path(path).name for path in _claimed_files(cell)}
+    assert "a.sh" in after and (cell.base / claimed["a.sh"]).is_file()
+    assert "b.sh" not in after and not (cell.base / claimed["b.sh"]).exists()
+    assert "b.sh" not in cell.config.read_text(encoding="utf-8")

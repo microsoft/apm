@@ -82,8 +82,12 @@ def _text(result) -> str:
     return " ".join((result.stdout + result.stderr).split())
 
 
-def _assert_kept_named_once(result, cell: _Scoped, state: str) -> str:
-    """R133 class 3: exit 0, ONE file-level [!] naming the config, no package, a remedy."""
+def _assert_kept_named_once(result, cell: _Scoped, state: str = "has no record of it") -> str:
+    """R133 class 3: exit 0, ONE file-level [!] naming the config, no package, a remedy.
+
+    R151: the line describes the state when the command ends; a merge rewrites
+    apm-hooks.json, which then exists and holds no record of the kept entries.
+    """
     text = _text(result)
     assert result.returncode == 0, text  # R132r: a housekeeping keep never changes the exit
     assert text.count(f"[!] Kept the hook entries in {cell.shown}: ") == 1, text
@@ -172,7 +176,7 @@ def test_one_byte_off_twin_is_not_adopted(tmp_path: Path, apm_binary_path: Path)
     cell.edit_entry()
     cell.sidecar.write_text("{not json", encoding="utf-8")
 
-    _assert_kept_named_once(cell.apm("install"), cell, "is unreadable")
+    _assert_kept_named_once(cell.apm("install"), cell)
 
     rendered = cell.config.read_text(encoding="utf-8")
     assert rendered.count("p.sh") == 2 and rendered.count("--strict") == 1, rendered
@@ -187,9 +191,8 @@ def test_kept_entry_without_proof_is_named_once(
     cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
     _break_record(cell, prov)
     _ship(cell.package, {"PreToolUse": _bash("bash ./scripts/p.sh --v2")})
-    state = {"missing": "is missing", "corrupt": "is unreadable"}
 
-    _assert_kept_named_once(_run(cell, op), cell, state[prov])
+    _assert_kept_named_once(_run(cell, op), cell)
 
     rendered = cell.config.read_text(encoding="utf-8")
     assert rendered.count("--v2") == 1, rendered
@@ -212,9 +215,7 @@ def test_unattributed_entries_are_named_once_per_config(
     _break_record(cell, prov)  # missing: this machine recorded APM writing the config
     _ship(cell.package, {"PreToolUse": _bash("echo p-v2")})
 
-    state = "is missing" if prov == "missing" else "is unreadable"
-
-    _assert_kept_named_once(_run(cell, op), cell, state)
+    _assert_kept_named_once(_run(cell, op), cell)
 
     rendered = cell.config.read_text(encoding="utf-8")
     assert rendered.count("echo p-v1") == 1 and rendered.count("echo p-v2") == 1, rendered
@@ -292,7 +293,7 @@ def test_two_packages_kept_in_one_config_share_one_line(
         json.dumps({"hooks": {"PreToolUse": _bash("bash ./scripts/q.sh --v2")}}),
     )
 
-    text = _assert_kept_named_once(cell.apm("install"), cell, "is unreadable")
+    text = _assert_kept_named_once(cell.apm("install"), cell)
 
     assert "q's former" not in text, text
     rendered = cell.config.read_text(encoding="utf-8")
@@ -322,8 +323,7 @@ def test_update_to_a_new_commit_names_the_kept_entry_once(
 
     after = lock.read_text(encoding="utf-8")
     assert head in after and head not in before, after  # the update moved the commit
-    state = {"missing": "is missing", "corrupt": "is unreadable"}
-    _assert_kept_named_once(result, cell, state[prov])
+    _assert_kept_named_once(result, cell)
     rendered = cell.config.read_text(encoding="utf-8")
     assert rendered.count("--v2") == 1 and rendered.count("p.sh") == 2, rendered
     record = cell.sidecar.read_text(encoding="utf-8")
@@ -357,8 +357,7 @@ def test_adopted_twin_beside_a_user_entry_names_the_config_once(
     cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
     _break_record(cell, prov)  # missing: the lock still claims p's script
 
-    state = {"missing": "is missing", "corrupt": "is unreadable"}[prov]
-    _assert_kept_named_once(cell.apm("install"), cell, state)
+    _assert_kept_named_once(cell.apm("install"), cell)
 
     rendered = cell.config.read_text(encoding="utf-8")
     assert rendered.count("p.sh") == 1 and "echo mine" in rendered, rendered  # twin adopted
@@ -398,7 +397,7 @@ def test_exact_twin_without_a_claimed_script_is_not_adopted(
     cell.apm("install")
     cell.sidecar.write_text("{not json", encoding="utf-8")
 
-    _assert_kept_named_once(cell.apm("install"), cell, "is unreadable")
+    _assert_kept_named_once(cell.apm("install"), cell)
 
     rendered = cell.config.read_text(encoding="utf-8")
     assert rendered.count("echo p-hook") == 2, rendered  # not adopted: no script to claim
@@ -420,7 +419,7 @@ def test_other_scopes_rendering_is_not_adopted(tmp_path: Path, apm_binary_path: 
     cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
     cell.sidecar.write_text("{not json", encoding="utf-8")
 
-    _assert_kept_named_once(cell.apm("install"), cell, "is unreadable")
+    _assert_kept_named_once(cell.apm("install"), cell)
 
     rendered = cell.config.read_text(encoding="utf-8")
     assert rendered.count("p.sh") == 2, rendered  # the project's own adopted, the -g one kept
@@ -440,7 +439,37 @@ def test_twin_whose_own_script_is_unclaimed_is_not_adopted(
     (cell.world.project / script).write_text("#!/bin/bash\necho mine\n", encoding="utf-8")
     cell.sidecar.write_text("{not json", encoding="utf-8")
 
-    _assert_kept_named_once(cell.apm("install"), cell, "is unreadable")
+    _assert_kept_named_once(cell.apm("install"), cell)
 
     rendered = cell.config.read_text(encoding="utf-8")
     assert rendered.count("p.sh") == 2, rendered  # not adopted: its own script is unclaimed
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash ../.claude/hooks/p/scripts/p.sh",  # (a) a ../ escape
+        "bash .claude/hooks/p/scripts/p.sh.bak",  # (b) a longer name
+        "bash x.claude/hooks/p/scripts/p.sh",  # (c) a prefixed segment
+        "bash evil/.claude/hooks/p/scripts/p.sh",  # (d) a foreign parent
+        "bash $TMPDIR/.claude/hooks/p/scripts/p.sh",  # (e) another variable's root
+        "bash ~/.claude/hooks/p/scripts/p.sh",  # (e) the home root at project scope
+    ],
+)
+def test_twin_running_a_lookalike_path_is_not_adopted(
+    tmp_path: Path, apm_binary_path: Path, command: str
+) -> None:
+    """R135: only the claimed script as APM renders it adopts; a look-alike path never does."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    _ship(  # p.sh stays claimed through the real entry; the look-alike runs beside it
+        cell.package,
+        {"PreToolUse": _bash("bash ./scripts/p.sh"), "PostToolUse": _bash(command)},
+    )
+    cell.apm("install")
+    cell.sidecar.write_text("{not json", encoding="utf-8")
+
+    _assert_kept_named_once(cell.apm("install"), cell)
+
+    rendered = cell.config.read_text(encoding="utf-8")
+    assert rendered.count(command.split(" ", 1)[1]) == 2, rendered  # kept beside the fresh one
+    _assert_silent_rerun(cell.apm("install"), cell, rendered)
