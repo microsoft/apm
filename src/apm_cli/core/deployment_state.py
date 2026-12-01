@@ -130,10 +130,10 @@ class MalformedBundleHashError(ValueError):
         A user-scope (-g) lock lives under ``$APM_HOME``, not in the project, so
         the bare ``apm.lock.yaml`` would point at the wrong file.
         """
-        from apm_cli.core.scope import get_apm_home
-        from apm_cli.utils.paths import is_within
+        from apm_cli.core.scope import is_user_workspace
 
-        user_scope = is_within(Path(lock_path).absolute(), get_apm_home().absolute())
+        # The lock's own workspace decides, never containment: APM_HOME may be HOME.
+        user_scope = is_user_workspace(Path(lock_path).parent)
         shown = _shown_lock_path(lock_path)
         return str(MalformedBundleHashError(self.path, shown, user_scope=user_scope))
 
