@@ -1110,10 +1110,15 @@ _REMEDY = re.compile(r"\bapm [a-z][a-z-]*(?: (?:-g|--global))?")
 
 
 def _remedies(result) -> set[str]:
-    """The ``apm <command>`` remediations a failed command names on its [i]/[x]/Tip lines."""
+    """The repair commands a failed command names on its [i]/[x]/Tip lines.
+
+    ``apm export-patch`` is an optional way to keep an edit, not a repair, and
+    audit's drift render offers it for any exportable edit; I3 compares repairs.
+    """
     lines = (result.stdout + result.stderr).splitlines()
     marked = [line for line in lines if "[i]" in line or "[x]" in line or "Tip:" in line]
-    return {match.group(0) for line in marked for match in _REMEDY.finditer(line)}
+    named = {match.group(0) for line in marked for match in _REMEDY.finditer(line)}
+    return named - {"apm export-patch"}
 
 
 def _assert_frozen_agrees(shared: SharedWorld, audits: dict) -> None:
