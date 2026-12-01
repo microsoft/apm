@@ -263,7 +263,12 @@ def test_uninstall_refuses_an_unparseable_hook_config_by_name(
 
     result = world.apm("uninstall", "./vendor/h", expect=None)
 
+    # The #5593 preflight refuses through the parse owner (#5677 fc7273cf), so the
+    # user is told WHY: never misnamed as a linked config (I9).
     _assert_refused(result, ".claude/settings.json", "line 4 column 1", before, world, "uninstall")
+    text = _text(result)
+    assert "Preserved managed hook path" not in text, text
+    assert "linked hook config" not in text, text
 
 
 def _user_state(home: Path, config_root: Path) -> dict[str, bytes]:
