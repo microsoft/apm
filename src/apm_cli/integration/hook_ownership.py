@@ -1655,7 +1655,10 @@ def _unrecorded_lines(
         prefixes = _script_prefixes(config.target_key, parent, name)
         kept = [p for p in kept_unproven_entries(view, {}, markers, prefixes) if p not in adopted]
     if not kept and (unreadable or (file_evidence and _apm_wrote_unrecorded(json_path))):
-        from apm_cli.integration.hook_shared_scope import other_scope_scripts
+        from apm_cli.integration.hook_shared_scope import (
+            other_scope_scripts,
+            runs_other_scope_script,
+        )
 
         theirs = other_scope_scripts(target, json_path, user_scope=user_scope)
         kept = [  # R133 file-level evidence holds even when no entry runs the script
@@ -1665,7 +1668,7 @@ def _unrecorded_lines(
             for entry in entries
             if isinstance(entry, dict)
             and "_apm_source" not in entry
-            and not any(p in c for c in _entry_commands(event, entry) for p in theirs)
+            and not runs_other_scope_script(_entry_commands(event, entry), theirs)
         ]
     kept = [pair for pair in kept if pair not in adopted]  # an adopted twin is APM's (R135)
     if not kept:
