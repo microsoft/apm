@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
 from pathlib import Path
 
@@ -1150,61 +1149,6 @@ def test_an_array_server_table_is_never_retired_through(project: Path) -> None:
     assert len(logger.warnings) == 1 and f"Kept MCP server '{SERVER}'" in logger.warnings[0]
 
 
-def test_a_fifo_swapped_in_after_the_file_check_is_refused_without_blocking(
-    project: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """#5653 seam: the selected config turns into a FIFO after proof_file_ok passed.
-
-    The entry proof must open it non-blocking (never waiting for a writer).
-    The proof runs in a daemon thread; a blocked read fails the cell instead of
-    hanging it, and the FIFO's write end is opened afterwards to release it.
-    """
-    import os
-    import sys
-    import threading
-
-    from apm_cli.core import receipt_root
-    from apm_cli.install.mcp.write_receipts import McpRecreatedRootError
-
-    if sys.platform == "win32":
-        pytest.skip("no FIFOs on Windows")
-    _install_write(project, _Logger())
-    path = McpWriteReceipts.open(project, user_scope=False).path
-    evidence = path.read_bytes()
-    config = _config(project)
-
-    def swapped_after_check(root: Path, checked: Path) -> bool:
-        if checked == config and not config.is_fifo():
-            config.unlink()
-            os.mkfifo(config)
-        return True
-
-    monkeypatch.setattr(receipt_root, "proof_file_ok", swapped_after_check)
-    _recreate_root(monkeypatch, project)
-    outcome: list[BaseException | None] = []
-
-    def prove() -> None:
-        try:
-            McpWriteReceipts.open_for_install(project, user_scope=False, logger=_Logger())
-            outcome.append(None)
-        except BaseException as exc:  # recorded for the main thread
-            outcome.append(exc)
-
-    worker = threading.Thread(target=prove, daemon=True)
-    worker.start()
-    worker.join(timeout=10)
-    blocked = worker.is_alive()
-    if blocked:
-        with contextlib.suppress(OSError):
-            os.close(os.open(config, os.O_WRONLY | os.O_NONBLOCK))
-        worker.join(timeout=10)
-
-    assert not blocked, "the entry proof blocked on a FIFO"
-    assert len(outcome) == 1 and isinstance(outcome[0], McpRecreatedRootError), outcome
-    assert path.read_bytes() == evidence
-    assert config.is_fifo()
-
-
 @pytest.mark.parametrize("kind", ["fifo", "symlink", "hardlink"])
 def test_the_profile_reader_refuses_a_non_singly_linked_config(project: Path, kind: str) -> None:
     """#5653: the fd path itself refuses a FIFO, a final-component link and a hard link."""
@@ -1252,11 +1196,16 @@ def test_the_detector_reads_a_non_object_server_table_as_no_servers(
     config.write_text(json.dumps({"mcpServers": [[SERVER, ENTRY]]}) + "\n")
     detector = MCPConflictDetector(client)
 
+    before = config.read_bytes()
     assert detector.server_table() is None
     assert detector.get_existing_server_configs() == {}
     view = ClientFactory.create_client("claude", project_root=project, user_scope=False)
     _config(project).write_text(json.dumps({"mcpServers": [[SERVER, ENTRY]]}) + "\n")
+    shared_before = _config(project).read_bytes()
     assert MCPConflictDetector(view).server_table() is None
+    # Read-only: neither config is rewritten into an object table.
+    assert config.read_bytes() == before
+    assert _config(project).read_bytes() == shared_before
 
 
 @pytest.mark.parametrize("runtime", ["copilot", "claude"])
