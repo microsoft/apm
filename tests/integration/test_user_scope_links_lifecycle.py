@@ -782,3 +782,48 @@ def test_user_scope_keeps_the_config_inside_a_linked_root_when_its_last_hook_goe
     assert "p.sh" not in config.read_text(encoding="utf-8"), "the hook entry stayed"
     assert (dotfiles / "mine.md").read_text(encoding="utf-8") == "the user's own file\n"
     assert not list(dotfiles.rglob("p.sh")), "the hook script stayed"
+
+
+def _kiro_hook_package(root: Path, command: str) -> None:
+    write(root / "apm.yml", "name: p\nversion: 1.0.0\n")
+    hooks = {
+        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}]
+    }
+    write(root / ".apm" / "hooks" / "p.json", json.dumps({"hooks": hooks}))
+
+
+@pytest.mark.parametrize("linked", ["harness-dir", "hooks-dir"])
+def test_user_scope_updates_a_kiro_hook_through_a_linked_root(
+    tmp_path: Path, apm_binary_path: Path, linked: str
+) -> None:
+    """#5578 x Kiro per-file hooks: through a linked ~/.kiro (or ~/.kiro/hooks) a changed
+    hook is reinstalled in place. Its collision key is the path the user spelled, which
+    the lockfile records, so the managed file is APM's: updated, never skipped as unowned."""
+    world, package = _user_world(tmp_path, apm_binary_path, "kiro")
+    _kiro_hook_package(package, "echo kiro-v1")
+    home = world.isolated.home
+    root = home / _root("kiro")
+    if linked == "harness-dir":
+        real = home / "dotfiles" / "kiro"
+        real.mkdir(parents=True)
+        os.symlink(real, root, target_is_directory=True)
+        hooks_real = real / "hooks"
+    else:
+        hooks_real = home / "dotfiles" / "kiro-hooks"
+        hooks_real.mkdir(parents=True)
+        root.mkdir(parents=True)
+        os.symlink(hooks_real, root / "hooks", target_is_directory=True)
+    world.apm("install", "-g", cwd=home)
+    deployed = sorted(hooks_real.glob("*.json"))
+    assert deployed and "kiro-v1" in deployed[0].read_text(encoding="utf-8"), deployed
+
+    _kiro_hook_package(package, "echo kiro-v2")
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, output
+    assert sorted(hooks_real.glob("*.json")) == deployed
+    text = deployed[0].read_text(encoding="utf-8")
+    assert "kiro-v2" in text and "kiro-v1" not in text, output
+    assert "not managed by APM" not in output and "Skipping" not in output, output
+    _assert_logical_lock_rows(world)

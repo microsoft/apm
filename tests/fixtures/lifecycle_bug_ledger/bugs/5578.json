@@ -31,6 +31,7 @@
     "tests/integration/test_user_scope_mcp_config_links_lifecycle.py::test_user_scope_mcp_writes_and_cleans_through_a_link_in_an_external_home",
     "tests/unit/utils/test_user_link_policy.py::test_a_link_is_never_followed_when_the_apm_cache_cannot_be_located",
     "tests/unit/utils/test_user_link_policy.py::test_a_nested_dotfiles_chain_is_followed_from_its_outer_link",
-    "tests/unit/utils/test_user_link_policy.py::test_the_foreign_owner_seam_never_grants_ownership"
+    "tests/unit/utils/test_user_link_policy.py::test_the_foreign_owner_seam_never_grants_ownership",
+    "tests/integration/test_user_scope_links_lifecycle.py::test_user_scope_updates_a_kiro_hook_through_a_linked_root"
   ]
 }
