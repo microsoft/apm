@@ -329,6 +329,12 @@ def test_an_edited_entry_stays_claimed_when_a_sibling_target_fails(
     result = world.apm("install", expect=None)
 
     output = result.stdout + result.stderr
+    # Class 3 housekeeping (#5609): exit 0, the unwritable config named once with [!].
+    assert result.returncode == 0, output
+    text = " ".join(output.split())
+    assert text.count(".cursor/hooks.json") == 1, text
+    start = text.index(".cursor/hooks.json")
+    assert "[!]" in text[max(0, start - 80) : start], text
     assert "--strict" in settings.read_text(encoding="utf-8"), output
     sidecar = (world.project / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
     assert "h.sh" in sidecar, "the edited entry lost its claim"
