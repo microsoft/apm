@@ -370,3 +370,29 @@ def test_a_link_inside_a_root_names_every_file_below_it(home: Path, tmp_path: Pa
             named = user_link_logical_path(real / "skills" / f"s{index}" / "SKILL.md")
             assert named == real.resolve() / "skills" / f"s{index}" / "SKILL.md"
             assert user_link_logical_path(real / "rules" / f"r{index}.md") is None
+
+
+def test_a_g_hook_config_linked_into_a_package_is_never_resolved(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5648 review: ~/.claude/settings.json linked into a package's tree (a directory
+    holding apm.yml) is a link -g does not follow, so hook merge and cleanup refuse it by
+    name instead of rewriting the package's file."""
+    from apm_cli.integration.hook_ownership import merge_config_target, user_link_target
+
+    monkeypatch.setenv("HOME", str(home))
+    package = home / "work" / "pkg"
+    package.mkdir(parents=True)
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+    target = package / "settings.json"
+    target.write_text("{}\n", encoding="utf-8")
+    claude = tmp_path / "dotfiles" / "claude"
+    config = claude / "settings.json"
+    config.symlink_to(target)
+    root = home / ".claude"
+    with following_user_links([root]):
+        with pytest.raises(PathTraversalError, match=r"settings\.json"):
+            user_link_target(root / "settings.json", root, user_scope=True)
+        with pytest.raises(PathTraversalError, match=r"settings\.json"):
+            merge_config_target(root / "settings.json", user_scope=True)
+    assert target.read_text(encoding="utf-8") == "{}\n"
