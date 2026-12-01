@@ -341,6 +341,7 @@ def test_cursor_refuses_an_unreadable_record(tmp_path: Path, apm_binary_path: Pa
     result = cell.world.apm("install", expect=1)
 
     text = _text(result)
+    assert result.returncode == 1, text  # the shipped refusal (v0.39.2)
     assert text.count("cannot read hook configuration apm-hooks.json") == 1, text
     assert tree_digest(cell.world.project) == before
 
