@@ -85,7 +85,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An agent's link to a sibling skill points at the deployed copy when another target sharing the skills root selected it (#5535)
 - `apm install -g` keeps receipts of a recreated home whose recorded files and MCP profiles are unchanged; otherwise it names the receipt to remove (#5616, #5634, #5653)
 - Native Claude plugins with displayName, documentation, support, privacy or terms URLs, or a contained icon, install instead of parking (#5715)
-- A warm partial git cache is reused instead of refetched; a foreign promisor remote still discards it with one console line (closes #5687, #5689)
+- A warm partial git cache is reused instead of refetched; a discarded or foreign-promisor cache is reported as one `[!]` line naming its path (closes #5687, #5689, #5640)
+- Reinstalling or uninstalling removes a symlink inside a read-only `apm_modules` directory without following it (closes #5568, #5601)
+- A Git host answering its ref listing with an HTML page fails with a named error (dependency, host) instead of a raw git error (#5623)
 - `apm uninstall` also removes the package's `executables.allow` approval from `apm.yml` (#5699)
 
 ### Security
