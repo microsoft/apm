@@ -243,6 +243,11 @@ def test_a_repeated_record_collapses_beside_a_user_twin(
         encoding="utf-8"
     )
 
+    removed = cell.apm("uninstall", cell.spec)
+
+    assert removed.returncode == 0, _text(removed)
+    assert _entries(cell).count((event, entry)) == 1, _entries(cell)  # the user's copy stays
+
 
 def _declare_twice(cell: _Scoped) -> None:
     """The package's own hooks.json lists its PreToolUse entry twice, byte-identical."""
