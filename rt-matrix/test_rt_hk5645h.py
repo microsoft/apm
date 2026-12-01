@@ -218,3 +218,38 @@ def test_HK45H_F_special_file_at_source(tmp_path, retiring, kind):
     assert not r.hang, f"hang on a {kind} at the other scope's source\n" + r.tail()
     assert still >= 1, "the shared entry was deleted\n" + r.tail()
     assert r.rc == 1 and len(named) == 1, f"expected exit 1 + named once, got rc={r.rc} named={named}\n" + r.tail()
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_HK45H_T_mid_pipeline_failure_full_rollback(tmp_path, scope):
+    """A second package fails during integration: the whole install rolls back (configs, sidecar, lock, files)."""
+    tok = _tok(f"T-{scope}")
+    s = _both(tmp_path, tok, {"type": "command", "command": f"echo hk-{tok}"})
+    good = s.w.iso.root / "pk" / "pkgn"
+    (good / "hooks").mkdir(parents=True)
+    (good / "apm.yml").write_text("name: pkgn\nversion: 1.0.0\n")
+    (good / "hooks/hooks.json").write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+        {"type": "command", "command": f"echo new-{tok}"}]}]}}))
+    bad = s.w.iso.root / "pk" / "pkgz"
+    (bad / "hooks").mkdir(parents=True)
+    (bad / "apm.yml").write_text("name: pkgz\nversion: 1.0.0\n")
+    (bad / "hooks/hooks.json").write_text('{"hooks": {"PreToolUse": [ ')
+    root = _root(s, scope)
+
+    def state():
+        out = {str(p): read_bytes(p) for p in (_cfg(s, "claude"), s.w.home / ".claude/apm-hooks.json",
+                                              root / "apm.lock.yaml")}
+        hooks = s.w.home / ".claude/hooks"
+        out["tree"] = sorted(str(p.relative_to(hooks)) for p in hooks.rglob("*")) if hooks.is_dir() else []
+        return out
+
+    s.manifest(scope, [str(s.w.pkgdir), str(good), str(bad)])
+    before = state()
+    r = s.install(scope)
+    after = state()
+    changed = sorted(k for k in before if before[k] != after[k])
+    evidence(f"5645h/T/{scope}", "P-LAW-transaction.failed_command_preserves_state", "gate", rc=r.rc,
+             hang=r.hang, changed=changed, warns=r.warns()[:3])
+    assert not r.hang and "Traceback" not in r.text, r.tail()
+    assert r.rc not in (0, None), "the failing install exited 0\n" + r.tail()
+    assert not changed, f"a failed install left partial state: {changed}\n" + r.tail()

@@ -102,21 +102,33 @@ def test_HK48_nested_stow_chain_deploys(tmp_path, phase):
         assert b"pkga.py" not in (read_bytes(dc / "settings.json") or b""), "the hook entry was left\n" + r.tail()
 
 
-@pytest.mark.parametrize("where", ["hooks_dir"])
+@pytest.mark.parametrize("where", ["hooks_dir", "skills_to_source_apm", "hooks_to_apm_modules"])
 def test_HK48_inner_link_to_package_path_refused(tmp_path, where):
-    """~/.claude/hooks -> the package's own hooks/ dir: a deploy would write new files into the package."""
+    """An inner ~/.claude link resolving into a package source path or apm_modules: refused, nothing written."""
     w = World(tmp_path, "user")
     w.hooked()
     w.manifest()
-    tgt = w.pkgdir / "hooks"
-    link = w.base / ".claude/hooks"
+    if where == "hooks_to_apm_modules":
+        r0 = w.install()
+        assert r0.rc == 0, r0.tail()
+        cands = [p for p in (w.mroot / "apm_modules").rglob("hooks") if p.is_dir() and p.parent.name == "pkga"]
+        assert cands, "setup: no apm_modules copy"
+        tgt = cands[0]
+        shutil.rmtree(w.base / ".claude/hooks", ignore_errors=True)
+        link = w.base / ".claude/hooks"
+    elif where == "skills_to_source_apm":
+        tgt = w.pkgdir / ".apm"
+        link = w.base / ".claude/skills"
+    else:
+        tgt = w.pkgdir / "hooks"
+        link = w.base / ".claude/hooks"
     if link.is_dir() and not link.is_symlink():
         shutil.rmtree(link)
     os.symlink(tgt, link)
     before = _snap(tgt)
     r = w.install()
     after = _snap(tgt)
-    named = [ln for ln in r.text.splitlines() if ("[!]" in ln or "[x]" in ln) and ".claude/hooks" in ln]
+    named = [ln for ln in r.text.splitlines() if ("[!]" in ln or "[x]" in ln) and str(link.relative_to(w.base)) in ln]
     evidence(f"5648/pkgpath/{where}", "P-LAW-links.preserve_user_links", "gate", rc=r.rc, hang=r.hang,
              named=named[:2], new=sorted(set(after) - set(before))[:3], unchanged=after == before,
              link=link.is_symlink(), warns=r.warns()[:3])
