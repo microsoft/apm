@@ -145,9 +145,11 @@ dependencies:
 
 APM parks, with a warning that names the package and the next step, a plugin with
 a partial skill selection, symlinks, `monitors/` or `workflows/`, unknown manifest
-capabilities, paths outside the plugin, or plugin `dependencies`. Other packages
-in the same install continue. Two plugins whose names match when case is ignored
-fail the install, naming both dependencies.
+keys or capabilities, paths outside the plugin, or plugin `dependencies`. Descriptive
+manifest fields Claude Code accepts never park a plugin; see
+[Plugin collection](../../reference/package-types/#plugin-collection-pluginjson).
+Other packages in the same install continue. Two plugins whose names match when
+case is ignored fail the install, naming both dependencies.
 
 A plugin that previously had hooks installed loose is refused with
 `Cannot switch <pkg> to a native plugin. Hook settings were preserved. Run: apm uninstall <pkg> && apm install <pkg>`

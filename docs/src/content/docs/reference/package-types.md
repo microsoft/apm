@@ -316,6 +316,21 @@ root, install exits non-zero before deployment or lockfile commit. Likewise,
 Omit an optional field or use an empty list when the plugin has no component
 of that type.
 
+**Native admission of manifest fields:** on the native route, APM checks every
+`.claude-plugin/plugin.json` key against a fixed list:
+
+| Class | Fields | Rule |
+|---|---|---|
+| Descriptive | `$schema`, `name`, `version`, `description`, `author`, `homepage`, `repository`, `license`, `keywords` | Admitted |
+| Descriptive text | `displayName`, `documentationUrl`, `supportUrl`, `privacyPolicyUrl`, `termsOfServiceUrl` | Admitted when the value is a string |
+| Component | `commands`, `agents`, `skills`, `hooks`, `mcpServers`, `lspServers` | Admitted when every path stays inside the plugin |
+| Component | `icon` | Admitted when it is a relative path to a regular file inside the plugin (no symlink) |
+| Capability, or not vetted yet | `dependencies`, `outputStyles`, `settings`, `monitors`, `workflows`, `userConfig`, `channels`, `metadata`, `defaultEnabled`, `engines`, `network`, `types`, `experimental` | Parks the plugin |
+
+Any other key parks the plugin. The warning names each field, and the same
+rules apply to every harness that reads the plugin root (Claude Code and, at
+project scope, Copilot).
+
 **When to choose:** you already have a Claude plugin and want APM to
 consume it without restructuring. This is still the no-flag default output
 of `apm pack` and `apm plugin init`.

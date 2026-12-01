@@ -482,3 +482,165 @@ def test_explicit_mcp_type_decides_the_transport(tmp_path: Path) -> None:
     info = _manifest(_plugin(tmp_path), mcpServers={"remote": server})
     plan = _plan(info, policy=_policy(transport=McpTransportPolicy(allow=("stdio",))))
     assert plan.parked is not None and "mcp-transport" in plan.parked
+
+
+# #5701: the reporters' manifests (descriptive fields as published, ASCII).
+_REPORTED = {
+    "t3-pstack": {
+        "name": "t3-pstack",
+        "displayName": "t3-pstack (pstack for T3 Code)",
+        "version": "2.9.1",
+        "description": "pstack for T3 Code",
+        "author": {"name": "Christian Bager Bach Houmann", "url": "https://github.com/chhoumann"},
+        "homepage": "https://github.com/chhoumann/t3-pstack",
+        "repository": "https://github.com/chhoumann/t3-pstack",
+        "license": "MIT",
+        "keywords": ["t3-code", "pstack"],
+        "agents": ["./agents/comment-sicko.md", "./agents/poteto-agent.md"],
+    },
+    "floorplan": {
+        "name": "floorplan",
+        "version": "0.11.0",
+        "description": "See how your app actually fits together.",
+        "author": {"name": "Hayden Smith", "url": "https://github.com/haydenschmitty"},
+        "homepage": "https://github.com/haydenschmitty/floorplan",
+        "repository": "https://github.com/haydenschmitty/floorplan",
+        "documentationUrl": "https://github.com/haydenschmitty/floorplan/blob/main/docs/README.md",
+        "privacyPolicyUrl": "https://github.com/haydenschmitty/floorplan/blob/main/docs/p.md",
+        "supportUrl": "https://github.com/haydenschmitty/floorplan/issues",
+        "license": "MIT",
+        "keywords": ["codebase", "map"],
+    },
+    "fragments": {
+        "name": "fragments",
+        "version": "1.7.0",
+        "description": "Your coding agent checks UI against your project's design system.",
+        "author": {"name": "Fragments", "url": "https://usefragments.com"},
+        "homepage": "https://usefragments.com",
+        "repository": "https://github.com/fragments-sdk/agent-plugin",
+        "license": "SEE LICENSE IN LICENSE",
+        "keywords": ["design-system", "mcp"],
+        "displayName": "Fragments",
+        "icon": "./assets/logo.png",
+        "documentationUrl": "https://usefragments.com/docs/agents",
+        "supportUrl": "https://github.com/fragments-sdk/agent-plugin/issues",
+        "privacyPolicyUrl": "https://usefragments.com/privacy",
+        "termsOfServiceUrl": "https://usefragments.com/terms",
+        "mcpServers": "./mcp/claude.json",
+        "hooks": "./hooks/claude.json",
+    },
+}
+
+
+def _reported(tmp_path: Path, plugin: str) -> PackageInfo:
+    info = _plugin(tmp_path)
+    root = info.install_path
+    manifest = _REPORTED[plugin]
+    write_json(root / ".claude-plugin/plugin.json", manifest)
+    for agent in manifest.get("agents", []):
+        (root / agent).parent.mkdir(parents=True, exist_ok=True)
+        (root / agent).write_text("---\nname: a\n---\nbody\n", encoding="utf-8")
+    if "icon" in manifest:
+        (root / "assets").mkdir()
+        (root / "assets/logo.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        (root / "mcp").mkdir()
+        write_json(root / "mcp/claude.json", {"mcpServers": {}})
+        (root / "hooks").mkdir()
+        write_json(root / "hooks/claude.json", {"hooks": {}})
+    return info
+
+
+@pytest.mark.parametrize("plugin", sorted(_REPORTED))
+@pytest.mark.parametrize(
+    ("scope", "harness"),
+    [
+        (InstallScope.USER, "claude"),
+        (InstallScope.PROJECT, "claude"),
+        (InstallScope.PROJECT, "copilot"),  # Copilot reads the same plugin root
+    ],
+)
+def test_reported_plugins_with_descriptive_fields_install_natively(
+    tmp_path: Path, plugin: str, scope: InstallScope, harness: str
+) -> None:
+    """#5701: fields Claude Code accepts never park a plugin, for any harness of the root."""
+    plan = _plan(_reported(tmp_path, plugin), scope=scope, targets=[SimpleNamespace(name=harness)])
+    assert plan is not None and plan.parked is None, plan and plan.parked
+    assert plan.harnesses == {harness}
+    assert (plan.source_root / ".claude-plugin/plugin.json").is_file()
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["displayName", "documentationUrl", "supportUrl", "privacyPolicyUrl", "termsOfServiceUrl"],
+)
+def test_descriptive_fields_are_admitted_only_as_strings(tmp_path: Path, field: str) -> None:
+    info = _manifest(_plugin(tmp_path), **{field: "https://example.com/x"})
+    assert _plan(info).parked is None
+    for value in ({"url": "x"}, ["x"], 1, None):
+        _parked(_plan(_manifest(info, **{field: value})), f"'{field}' must be a string", "fix")
+
+
+def test_icon_naming_a_regular_file_in_the_plugin_is_admitted(tmp_path: Path) -> None:
+    info = _plugin(tmp_path)
+    (info.install_path / "assets").mkdir()
+    (info.install_path / "assets/logo.png").write_bytes(b"png")
+    assert _plan(_manifest(info, icon="./assets/logo.png")).parked is None
+
+
+@pytest.mark.parametrize(
+    ("icon", "reason"),
+    [
+        ("/etc/passwd", "must be a relative path"),
+        ("../outside.png", "points outside the plugin"),
+        ("assets/../../outside.png", "points outside the plugin"),
+        ("assets", "does not name a regular file"),
+        ("assets/missing.png", "does not name a regular file"),
+        ("", "must be a relative path"),
+        (["assets/logo.png"], "must be a relative path"),
+    ],
+)
+def test_icon_that_is_not_a_contained_regular_file_parks(tmp_path: Path, icon, reason) -> None:
+    info = _plugin(tmp_path)
+    (info.install_path / "assets").mkdir()
+    (tmp_path / "outside.png").write_bytes(b"png")
+    _parked(_plan(_manifest(info, icon=icon)), "manifest field 'icon'", reason, "fix the manifest")
+
+
+@pytest.mark.parametrize("link", ["assets/logo.png", "linked/logo.png"])
+def test_icon_through_a_symlink_parks_with_the_field_named(tmp_path: Path, link: str) -> None:
+    """A link to a file inside the plugin still parks: the intact copy carries no links."""
+    info = _plugin(tmp_path)
+    root = info.install_path
+    (root / "real").mkdir()
+    (root / "real/logo.png").write_bytes(b"png")
+    (root / "assets").mkdir()
+    try:
+        (root / "assets/logo.png").symlink_to(root / "real/logo.png")
+        (root / "linked").symlink_to(root / "real", target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    _parked(_plan(_manifest(info, icon=link)), "manifest field 'icon'", "is a symlink")
+
+
+def test_manifest_field_registry_decides_admission(tmp_path: Path) -> None:
+    """Every registered field parks or not by its class; unregistered keys park."""
+    from apm_cli.claude_plugins.admission import (
+        CAPABILITY,
+        COMPONENT,
+        INERT,
+        MANIFEST_FIELD_CLASSES,
+    )
+
+    assert set(MANIFEST_FIELD_CLASSES.values()) == {INERT, COMPONENT, CAPABILITY}
+    info = _plugin(tmp_path)
+    for field, kind in MANIFEST_FIELD_CLASSES.items():
+        if kind == COMPONENT:
+            continue  # vetted by containment: see the component and icon cells
+        plan = _plan(_manifest(info, **{field: "x"}))
+        if kind == INERT:
+            assert plan.parked is None, (field, plan.parked)
+        elif field == "dependencies":
+            _parked(plan, "plugin dependencies")
+        else:
+            _parked(plan, f"ships {field},", "drop them")
+    _parked(_plan(_manifest(info, totallyBogusField="x")), "ships totallyBogusField,", "drop them")
