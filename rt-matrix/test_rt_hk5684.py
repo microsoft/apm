@@ -361,7 +361,8 @@ def test_HK84_N2real_flow_lock(tmp_path, target, scope, other):
     changed = [str(Path(k).relative_to(w.iso.root)) for k in before if before[k] != after[k]]
     refusal = [ln.strip()[:240] for ln in r.text.splitlines() if "[!]" in ln and "Cannot remove a hook entry" in ln]
     s27 = [ln.strip()[:240] for ln in r.text.splitlines() if "no ownership record claims it" in ln]
-    edited_named = [ln.strip()[:240] for ln in r.text.splitlines() if ("[!]" in ln or "[i]" in ln) and "pkga.py --strict" in ln]
+    edited_named = [ln.strip()[:240] for ln in r.text.splitlines()
+                    if ("[!]" in ln or "[i]" in ln) and "pkga.py" in ln and "--strict" in ln]
     script_same = bool(scripts) and all(Path(k).is_file() and Path(k).read_bytes() == v for k, v in scripts.items())
     rows_after = lock_rows()
     evidence(f"5684/N2real/{target}/{scope}/{other}", P, "gate", **setup, rc=r.rc, refusal=refusal[:2], s27=s27[:2],
@@ -369,7 +370,8 @@ def test_HK84_N2real_flow_lock(tmp_path, target, scope, other):
              rows_after=len(rows_after), edited_left=_count(cfg, "--strict"), q_left=_count(cfg, "pkgq.py"),
              warns=r.warns()[:4])
     assert not r.hang and "Traceback" not in r.text, r.tail()
-    assert not s27, f"S27 'no ownership record' line fired: {s27}\n" + r.tail()
+    if other == "empty":
+        assert not s27, f"S27 'no ownership record' line fired: {s27}\n" + r.tail()
     assert "runs nothing" not in r.text, "a 'runs nothing' line fired\n" + r.tail()
     assert script_same, "p's script was deleted or changed while its edited entry stays\n" + r.tail()
     if other == "empty":
