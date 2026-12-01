@@ -79,8 +79,7 @@ def install_local_bundle(  # noqa: PLR0913
     )
     from ..integration.targets import resolve_targets
 
-    # Reject incompatible flags in one consolidated error, in dict insertion
-    # order (the CLI declaration order), not alphabetised -- M-cli-3.
+    # One consolidated error, in CLI declaration order (not alphabetised) -- M-cli-3.
     bad = [name for name, value in rejected_flags.items() if value]
     if bad:
         raise click.UsageError(

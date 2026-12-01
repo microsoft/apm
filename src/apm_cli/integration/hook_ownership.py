@@ -16,7 +16,11 @@ from apm_cli.deps.lockfile_write_authority import lockfile_exists
 from apm_cli.integration import user_config_reader as user_config
 from apm_cli.integration import write_seam
 from apm_cli.integration.hook_config_io import regular_bytes, shown_config_path
-from apm_cli.integration.hook_config_ownership import read_hook_sidecar, scope_owns_hook_config
+from apm_cli.integration.hook_config_ownership import (
+    read_config_past_its_sidecar,
+    read_hook_sidecar,
+    scope_owns_hook_config,
+)
 from apm_cli.utils.path_security import (
     NotRegularFileError,
     PathTraversalError,
@@ -253,7 +257,7 @@ def refused_uninstall_hook_configs(
             continue
         box = _MERGE_HOOK_TARGETS[target.name].event_container_key  # 'hooks: []' named (QL)
         try:
-            _read_config_past_its_sidecar(
+            read_config_past_its_sidecar(
                 json_path, sidecar, root, user_scope=user_scope, container=box
             )
         except UnparseableUserConfigError as exc:
@@ -270,24 +274,6 @@ def refused_uninstall_hook_configs(
             special = os.path.exists(json_path) and not os.path.isfile(json_path)
             named.append(f"{shown}: it is not a regular file" if special else shown)
     return named
-
-
-def _read_config_past_its_sidecar(
-    json_path: Path, sidecar: Path, root: Path, *, user_scope: bool, container: str
-):
-    """Read *json_path* as cleanup does; a corrupt APM sidecar alone is no refusal (R-kept).
-
-    Cleanup keeps the entries it cannot prove and names that sidecar once, so a
-    preflight never asks the user to repair APM's own record first (QL ruling).
-    """
-    try:
-        read_cleanup_hook_configs(
-            json_path, sidecar, root, user_scope=user_scope, container=container
-        )
-    except OSError as exc:
-        if getattr(exc, "sidecar", None) is None:
-            raise
-        read_cleanup_hook_configs(json_path, None, root, user_scope=user_scope, container=container)
 
 
 def merge_config_target(json_path: Path, *, user_scope: bool) -> Path:
@@ -1649,13 +1635,6 @@ def _unrecorded_lines(
     return lines
 
 
-def _shared_with_other_scope(project_root: Path, user_scope: bool) -> bool:
-    """Whether a HOME project and ``-g`` both deploy into *project_root* (R143a)."""
-    from apm_cli.integration.hook_shared_scope import shares_home_config
-
-    return shares_home_config(project_root, user_scope=user_scope)
-
-
 def edited_entries_left_by_removal(
     project_root: Path,
     targets,
@@ -1676,6 +1655,7 @@ def edited_entries_left_by_removal(
     from apm_cli.integration.hook_command_paths import hook_scripts_parent
     from apm_cli.integration.hook_exact_twin import never_refused
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.integration.hook_shared_scope import shares_home_config
 
     keep: set[str] = set()
     for locked in lockfile.get_all_dependencies() if lockfile is not None else ():
@@ -1724,7 +1704,7 @@ def edited_entries_left_by_removal(
                 if users is not None:
                     users += _user_entry_notice(own, owner, shown)
                 kept = [pair for pair in kept if pair not in own]
-            if kept and refusing and _shared_with_other_scope(project_root, user_scope):
+            if kept and refusing and shares_home_config(project_root, user_scope=user_scope):
                 continue  # R143a: cleanup keeps it and names an entry-level step, rc 0
             if kept:
                 notices += _edited_notice(kept, owner, shown, refusing=refusing)

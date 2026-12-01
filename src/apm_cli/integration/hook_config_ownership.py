@@ -80,3 +80,23 @@ def read_hook_sidecar(sidecar_path: Path) -> dict[str, Any]:
         error = OSError(errno.EINVAL, f"unreadable hook sidecar: {exc}", str(sidecar_path))
         error.sidecar = sidecar_path  # cleanup names the failing file, not its config (I7)
         raise error from exc
+
+
+def read_config_past_its_sidecar(
+    json_path: Path, sidecar: Path, root: Path, *, user_scope: bool, container: str
+):
+    """Read *json_path* as cleanup does; a corrupt APM sidecar alone is no refusal (R-kept).
+
+    Cleanup keeps the entries it cannot prove and names that sidecar once, so a
+    preflight never asks the user to repair APM's own record first (QL ruling).
+    """
+    from apm_cli.integration.hook_ownership import read_cleanup_hook_configs
+
+    try:
+        read_cleanup_hook_configs(
+            json_path, sidecar, root, user_scope=user_scope, container=container
+        )
+    except OSError as exc:
+        if getattr(exc, "sidecar", None) is None:
+            raise
+        read_cleanup_hook_configs(json_path, None, root, user_scope=user_scope, container=container)
