@@ -237,14 +237,19 @@ class _Unverified(CommitNotReachableError):
 
 
 def _throttled_listing(
-    sha: str, where: str, url: str, failure: subprocess.CalledProcessError
+    sha: str,
+    where: str,
+    url: str,
+    failure: subprocess.CalledProcessError,
+    env: dict[str, str] | None = None,
 ) -> str | None:
     """The D1(b) message when a GitHub listing failed on a rate limit (#5643).
 
     A throttle git printed (``remote: ...``) is classified by the throttle
     owner; a 403 whose body git hid is typed by one anonymous probe. Nothing
-    here ever sends a credential. ``None`` keeps the generic unverifiable
-    message.
+    here ever sends a credential. The probe asks the URL git contacted: *url*
+    after the ``url.insteadOf`` rewrites of *env* (R160). ``None`` keeps the
+    generic unverifiable message.
     """
     from ..core.auth_outcome import hides_forbidden_body
     from ..core.host_providers import classify_host_provider
@@ -253,12 +258,13 @@ def _throttled_listing(
         is_rate_limited,
         listing_throttle_error,
         non_auth_failure_advice,
-        probe_listing,
+        probe_listing_url,
     )
+    from ..utils.git_env import effective_git_url
 
     try:
         parts = urllib.parse.urlsplit(url)
-        host, port = parts.hostname or "", parts.port
+        host = parts.hostname or ""
     except ValueError:
         return None
     if parts.scheme != "https" or classify_host_provider(host).kind not in {
@@ -272,7 +278,11 @@ def _throttled_listing(
         return non_auth_failure_advice(failure, host, subject=subject)
     if not hides_forbidden_body(failure):
         return None
-    probe = probe_listing(host, port, parts.path)
+    try:
+        effective = effective_git_url(url, env)
+    except Exception:  # an unreadable config never unlocks a credential
+        effective = None
+    probe = probe_listing_url(effective) if effective else ListingProbe.UNKNOWN
     if probe is ListingProbe.CHALLENGE:
         return None
     return non_auth_failure_advice(listing_throttle_error(probe, host), host, subject=subject)
@@ -1155,7 +1165,8 @@ def require_reachable_commit(
         raise _Unverified(unverifiable, exc) from exc
     if listing.returncode != 0:
         failure = _git_failure(listing, url)
-        raise _Unverified(_throttled_listing(sha, where, url, failure) or unverifiable, failure)
+        throttled = _throttled_listing(sha, where, url, failure, env)
+        raise _Unverified(throttled or unverifiable, failure)
     records = []
     for line in (listing.stdout or "").splitlines():
         tip, _, name = line.partition("\t")
@@ -1271,8 +1282,15 @@ def _reached_by_refs(
                 stdin=subprocess.DEVNULL,
             )
     except (subprocess.SubprocessError, OSError) as exc:
+        # A reachability fetch git refused on a rate limit is named like the listing.
+        throttled = (
+            _throttled_listing(sha, _sanitize_url(url), url, exc, env)
+            if isinstance(exc, subprocess.CalledProcessError)
+            else None
+        )
         raise _Unverified(
-            f"Cannot verify that commit {sha} of {_sanitize_url(url)} is reachable from a "
+            throttled
+            or f"Cannot verify that commit {sha} of {_sanitize_url(url)} is reachable from a "
             "branch or tag: the first install of a pinned commit needs network access once. "
             "Re-run with network access, or pin a branch or tag instead.",
             exc,
