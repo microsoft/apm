@@ -342,8 +342,8 @@ def classify_host_provider(
     *,
     host_type: str | None = None,
 ) -> HostProviderDescriptor:
-    """Classify one host through the canonical provider registry."""
-    normalized_host = host.lower()
+    """Classify one host through the canonical provider registry (case, trailing dot)."""
+    normalized_host = bare_host(host)
     normalized_type = host_type.strip().lower() if isinstance(host_type, str) else ""
     recognized = next(
         (

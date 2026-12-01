@@ -58,10 +58,12 @@ from apm_cli.core.auth_outcome import (  # noqa: F401 -- SecretRedactionFilter r
 from apm_cli.core.catalog_credentials import CatalogCredential, resolve_catalog_credential
 from apm_cli.core.host_providers import (
     HOST_PROVIDERS,
+    bare_host,
     classify_host_provider,
     git_transport_cache_key,
     git_transport_policy,
 )
+from apm_cli.core.listing_route import ESCALATE, route_hidden_forbidden
 from apm_cli.core.remediation import GITHUB_AUTH_FIRST_ENABLED
 from apm_cli.core.token_manager import GitHubTokenManager
 from apm_cli.models.dependency.host_virtual import (
@@ -412,7 +414,7 @@ class AuthResolver:
             host=host,
             kind=provider.kind,
             has_public_repos=provider.has_public_repos,
-            api_base=provider.build_api_base(host.lower(), port),
+            api_base=provider.build_api_base(bare_host(host), port),
             port=port,
             credential_purpose=provider.credential_purpose,
         )
@@ -980,6 +982,12 @@ class AuthResolver:
                     host_info.display_name,
                     exc,
                 )
+                # A 403 git hid the body of: probe before any credential lookup (#5643).
+                routed = route_hidden_forbidden(
+                    host_info, path, exc, lambda: operation(None, unauth_env)
+                )
+                if routed is not ESCALATE:
+                    return routed
                 if (
                     lazy_public_github
                     and path is not None
