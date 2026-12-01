@@ -27,9 +27,9 @@ jobs:
       matrix:
         include:
           - side: before
-            ref: 'd4f25a4b868d0936114e634638028134f0214619'
+            ref: 'a186d0ccc991e0284c7939b80601aec103fe81f4'
           - side: head
-            ref: '7ba5866bb997ea9566655eba1f284601c729dd57'
+            ref: 'd4345034d0711e5ecef4d43b7b0ff576612cbadf'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
