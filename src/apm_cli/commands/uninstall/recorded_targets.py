@@ -88,18 +88,26 @@ def uninstall_hook_targets(
 
 
 def cleanup_target_names(
-    deploy_root: Any, manifest_path: Any, lockfile: Any, *, user_scope: bool
+    deploy_root: Any, manifest_path: Any, lockfile: Any, *, user_scope: bool, removed_keys: Any = ()
 ) -> set[str] | None:
-    """Names of :func:`uninstall_hook_targets` for the non-regular-config preflight (#5622).
+    """Names of the targets whose hook configs uninstall cleans, for its preflight (#5622).
 
+    :func:`uninstall_hook_targets`, plus each target dropped from ``targets:``
+    whose config still holds an entry of the removed *removed_keys*: the
+    retirement cleans those too (R149), so the preflight must judge them.
     ``None`` whenever the selection is unknown (an unparseable manifest raises
     :class:`InvalidUninstallManifest`, or any error resolving the targets), so
     that preflight checks every target (fail closed).
     """
+    from apm_cli.integration._hook_dropped_targets import dropped_hook_targets
+    from apm_cli.integration.hook_ownership import lock_hook_markers
+
     try:
         targets = uninstall_hook_targets(
             deploy_root, manifest_path, lockfile, user_scope=user_scope, create_config=False
         )
+        markers = lock_hook_markers(lockfile, removed_keys)
+        targets += dropped_hook_targets(deploy_root, targets, markers, user_scope)
     except Exception:
         return None
     return {target.name for target in targets}

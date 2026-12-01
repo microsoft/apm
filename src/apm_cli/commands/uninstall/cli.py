@@ -468,35 +468,24 @@ def _preflight_uninstall_writes(
     command while apm.yml, the lockfile and deployed files are untouched.
     """
     from ...core.scope import InstallScope
-    from ...security.executables import resolve_project_exec_allow_map
-
-    refusal_scope = {"user_scope": scope is InstallScope.USER, "packages": packages}
-    refusal_scope |= {"kept_paths": kept_paths, "trust_lockfile": trust_lockfile}  # (#5677)
-    from .recorded_targets import refuse_refused_hook_cleanup
-
-    refuse_refused_hook_cleanup(  # dry run included (#5593)
-        deploy_root, manifest_path, lockfile, removed_keys, logger, **refusal_scope
-    )
-    if dry_run:
-        return (None, False)
-    _refuse_unvalidated_paths(lockfile, removed_keys, deploy_root, scope, logger, kept_paths)
     from ...integration.hook_shared_scope import refuse_unreadable_shared_lockfile
-    from .recorded_targets import cleanup_target_names
+    from ...security.executables import resolve_project_exec_allow_map
+    from .recorded_targets import cleanup_target_names, refuse_refused_hook_cleanup
 
     user_scope = scope is InstallScope.USER
-    names = cleanup_target_names(deploy_root, manifest_path, lockfile, user_scope=user_scope)
-    scoped = {"user_scope": user_scope, "targets": names}  # the targets cleanup touches
-    # A non-regular config is named by refuse_refused_hook_cleanup above, the one owner (R1).
-    if refuse_unreadable_shared_lockfile(deploy_root, logger, **scoped):
-        sys.exit(1)
     refusal_scope = {"user_scope": user_scope, "packages": packages, "dry_run": dry_run}
-    refusal_scope["kept_paths"] = kept_paths
+    refusal_scope |= {"kept_paths": kept_paths, "trust_lockfile": trust_lockfile}  # (#5677)
     refuse_refused_hook_cleanup(  # dry run included (#5593)
         deploy_root, manifest_path, lockfile, removed_keys, logger, **refusal_scope
     )
     if dry_run:
         return (None, False)
     _refuse_unvalidated_paths(lockfile, removed_keys, deploy_root, scope, logger, kept_paths)
+    # The targets cleanup touches; a non-regular config is named by
+    # refuse_refused_hook_cleanup above, the one owner (R1).
+    names = cleanup_target_names(
+        deploy_root, manifest_path, lockfile, user_scope=user_scope, removed_keys=removed_keys
+    )
     if refuse_unreadable_shared_lockfile(deploy_root, logger, user_scope=user_scope, targets=names):
         sys.exit(1)
     if not surviving_deps:

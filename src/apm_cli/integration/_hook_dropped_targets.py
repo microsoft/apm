@@ -161,22 +161,38 @@ def retire_removed_on_dropped_targets(
     from apm_cli.core.scope import get_apm_home
 
     from .hook_shared_scope import removed_markers
-    from .targets import KNOWN_TARGETS, scoped_profile_or_none
 
     if markers is None:
         markers = removed_markers(get_apm_home() if user_scope else project_root, survivors)
-    resolved = {getattr(target, "name", "") for target in resolved_targets or ()}
-    dropped = [
-        target
-        for name in _hi._MERGE_HOOK_TARGETS
-        if name not in resolved and name in KNOWN_TARGETS
-        if (target := scoped_profile_or_none(KNOWN_TARGETS[name], user_scope=user_scope))
-    ]
-    for target in dropped if markers else ():
-        _retire_proven(result, project_root, target, frozenset(markers))
+    markers = frozenset(markers)
+    for target in dropped_hook_targets(project_root, resolved_targets, markers, user_scope):
+        _retire_proven(result, project_root, target, markers)
     for line in result.get("kept_notices", []) if logger is not None else ():
         logger.warning(line)  # each unproven entry named once (R161a)
     return result
+
+
+def dropped_hook_targets(project_root: Path, resolved_targets, markers, user_scope: bool) -> list:
+    """Merged-hook targets outside *resolved_targets* whose config holds an entry of *markers*.
+
+    The one answer to which dropped targets a removal retires entries on
+    (R149): the retirement acts on them, and uninstall's pre-mutation
+    preflight judges the same configs, so neither touches a config the other
+    never saw.
+    """
+    from .targets import KNOWN_TARGETS, scoped_profile_or_none
+
+    markers = frozenset(markers or ())
+    if not markers:
+        return []
+    resolved = {getattr(target, "name", "") for target in resolved_targets or ()}
+    return [
+        target
+        for name, config in _hi._MERGE_HOOK_TARGETS.items()
+        if name not in resolved and name in KNOWN_TARGETS
+        if (target := scoped_profile_or_none(KNOWN_TARGETS[name], user_scope=user_scope))
+        if _holds_markers(project_root / target.root_dir / config.config_filename, config, markers)
+    ]
 
 
 def _retire_proven(result: dict, project_root: Path, target, markers: frozenset[str]) -> None:
@@ -194,10 +210,8 @@ def _retire_proven(result: dict, project_root: Path, target, markers: frozenset[
 
     config = _hi._MERGE_HOOK_TARGETS[target.name]
     json_path = project_root / target.root_dir / config.config_filename
-    # Only a config the removed package wrote into: never a FIFO, a link or another
-    # target's file the cleanup does not touch (R139).
-    if not _holds_markers(json_path, config, markers):
-        return
+    # dropped_hook_targets passed only a config the removed package wrote into:
+    # never a FIFO, a link or another target's file the cleanup does not touch (R139).
     shared_keep = retirement_keep(target, json_path, markers)
     stats: dict = {"errors": 0, "files_removed": 0}
     if shared_keep is None:  # the other scope's lockfile is unreadable: refuse (#5595)
