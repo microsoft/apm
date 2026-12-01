@@ -634,16 +634,22 @@ def _script_path(project_root: Path, value: str, targets: Any) -> tuple[Path, Pa
 
 
 def _remove_unedited(
-    project_root: Path, rows: Collection[str], recorded: dict[str, str], targets: Any
+    project_root: Path,
+    rows: Collection[str],
+    recorded: dict[str, str],
+    targets: Any,
+    linked: set[str] | None = None,
 ) -> set[str]:
     """Remove deployed hook scripts whose bytes still match the lock; edits are kept.
 
     Returns the rows whose file could not be removed, including a present file
-    whose path is refused; their claims must stay.
+    whose path is refused; their claims must stay. A script a user link
+    replaced is left in place and added to *linked*: the link is the user's.
     """
     from apm_cli.integration import write_seam
     from apm_cli.integration.base_integrator import BaseIntegrator
     from apm_cli.utils.content_hash import compute_file_hash
+    from apm_cli.utils.path_security import has_symlink_component
 
     removed: dict[Path, list[Path]] = {}
     failed: set[str] = set()
@@ -652,9 +658,15 @@ def _remove_unedited(
         if found is None:
             spelled = Path(value) if Path(value).is_absolute() else project_root / value
             if os.path.lexists(spelled):
-                failed.add(value)
+                through_link = os.path.islink(spelled) or has_symlink_component(
+                    project_root, spelled
+                )
+                (linked if through_link and linked is not None else failed).add(value)
             continue
         path, root = found
+        if linked is not None and os.path.islink(path):
+            linked.add(value)  # a user link in a scope that admits links (-g)
+            continue
         if not path.is_file():
             continue
         try:
@@ -770,8 +782,11 @@ def retire_bundle_hooks(
         # retained claim stay until the config itself can be removed.
         rows -= scripts
     else:
-        undeleted = _remove_unedited(project_root, scripts, recorded, targets)
+        linked: set[str] = set()
+        undeleted = _remove_unedited(project_root, scripts, recorded, targets, linked)
         rows -= undeleted
+        for value in sorted(linked):  # the user's link: named once, its claim dropped
+            _warn_kept(diagnostics, logger, slug, linked_script_note(project_root, value, slug))
     rows -= {value for value in rows if _relative_value(value, project_root) in kept | retained}
     if rows and lock_dir is not None:
         _drop_lock_rows(lock_dir, rows)
@@ -786,6 +801,26 @@ def retire_bundle_hooks(
         elif logger is not None:
             logger.warning(message)
     return BundleHookRetirement(True, failed_paths)
+
+
+def linked_script_note(project_root: Path, value: str, slug: str) -> str:
+    """The one line naming a bundle hook script a user link replaced (#5667)."""
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    shown = printable_ascii_text(_relative_value(value, project_root))
+    return kept_note(
+        f"hook script {shown} of local bundle '{printable_ascii_text(slug)}'",
+        "a user link replaced the hook script, so APM left the link and its target in place",
+        "Remove the link, or reinstall the bundle to restore its script.",
+    )
+
+
+def _warn_kept(diagnostics: Any, logger: Any, slug: str, message: str) -> None:
+    if diagnostics is not None:
+        diagnostics.warn(message=message, package=slug)
+    elif logger is not None:
+        logger.warning(message)
 
 
 def local_bundle_paths(lock_dir: Path | None) -> frozenset[str]:

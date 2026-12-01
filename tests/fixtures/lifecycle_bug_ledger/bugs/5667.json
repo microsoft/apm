@@ -1,7 +1,7 @@
 {
   "issue": 5667,
   "fixed_in": "Unreleased",
-  "summary": "Retiring a local bundle's hooks deleted every per-file hook config with no content check, losing the user's edits on reinstall without hooks, uninstall and trust revocation. A config is now removed only while its bytes match its recorded hash: a reinstall keeps an edited one with its claim and names it, uninstall refuses in preflight, and a revocation moves it aside to .apm/disabled-hooks/ so it never runs and is never deleted. On a revocation, a merged hook entry the user edited that runs the bundle's scripts is moved out of its shared config to .apm/disabled-hooks/ as JSON and named once.",
+  "summary": "Retiring a local bundle's hooks deleted every per-file hook config with no content check, losing the user's edits on reinstall without hooks, uninstall and trust revocation. A config is now removed only while its bytes match its recorded hash: a reinstall keeps an edited one with its claim and names it, uninstall refuses in preflight, and a revocation moves it aside to .apm/disabled-hooks/ so it never runs and is never deleted. On a revocation, a merged hook entry the user edited that runs the bundle's scripts is moved out of its shared config to .apm/disabled-hooks/ as JSON and named once. A bundle hook script a user link replaced is left in place and named once with its remedy.",
   "failure_modes": [
     "cleanup",
     "ownership"
@@ -18,6 +18,7 @@
     "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_user_scope_revocation_with_apm_home_at_home",
     "tests/integration/test_local_bundle_merged_entry_revocation_lifecycle.py::test_withdrawn_approval_leaves_no_active_bundle_hook",
     "tests/integration/test_local_bundle_merged_entry_revocation_lifecycle.py::test_only_entries_resolving_to_the_bundle_script_move",
-    "tests/integration/test_local_bundle_merged_entry_revocation_lifecycle.py::test_restore_remedy_restores_the_entry_and_a_later_aside_keeps_the_first"
+    "tests/integration/test_local_bundle_merged_entry_revocation_lifecycle.py::test_restore_remedy_restores_the_entry_and_a_later_aside_keeps_the_first",
+    "tests/integration/test_local_bundle_merged_entry_revocation_lifecycle.py::test_a_user_link_replacing_the_hook_script_is_named_once"
   ]
 }
