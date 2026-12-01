@@ -738,7 +738,7 @@ def test_operations_beside_a_users_skill_keep_its_bytes(lifecycle_world, deploye
 
 _HOOK = ".github/hooks/p-exec-session.json"
 # The cleanup owner names a kept edit exactly once, with its remedy (R137b).
-_EDIT_KEPT = rf"Skipped removing\s+{re.escape(_HOOK)}:\s+file\s+has\s+been\s+edited"
+_EDIT_KEPT = rf"Kept\s+{re.escape(_HOOK)}:\s+it\s+has\s+been\s+edited"
 _CANVAS = ".github/extensions/p-canvas/extension.mjs"
 _LSP = ".github/lsp.json"
 _EXEC = ("p-exec", "p-canvas", "p-lsp")

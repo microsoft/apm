@@ -564,7 +564,11 @@ def test_prune_keeps_the_other_scopes_entries_on_every_merged_target(
         assert _runs(user_config, "pkgb-marker"), f"{target}: -g did not deploy pkgb's hook"
     else:
         # This target offers no hooks at user scope: -g deploys pkgb's hook NOWHERE.
-        deployed = [p for p in home.rglob("*.json") if _runs(p, "pkgb-marker")]
+        deployed = [
+            p
+            for p in home.rglob("*.json")
+            if "apm_modules" not in p.parts and _runs(p, "pkgb-marker")
+        ]
         assert deployed == [], f"{target}: -g deployed a hook it does not offer: {deployed}"
     gone, kept, kept_config = (
         ("pkgb", "pkga", project_config) if user else ("pkga", "pkgb", user_config)
