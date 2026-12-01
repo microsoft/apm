@@ -152,7 +152,7 @@ def render_drift_text(
 
     unedited = unedited_modified_paths(findings, lockfile, project_root)
     exportable = exportable_edit_paths(findings, lockfile, unedited=unedited)
-    if exportable:
+    if exportable and not _user_scope(project_root):  # export-patch reads the project lock
         overwritten = sum(1 for path in exportable if not install_keeps_edit(path))
         hint = local_edit_hint(len(exportable), overwritten=overwritten)
         lines.append(f"  {STATUS_SYMBOLS['info']} {hint}")

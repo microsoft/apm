@@ -1709,6 +1709,17 @@ def test_frozen_install_refuses_an_edited_managed_hook_entry(
     assert audit.returncode == 1, audit.stdout + audit.stderr
     assert _remedies(result) == _remedies(audit), output + audit.stdout + audit.stderr
 
+    if user:
+        # R191: export-patch reads the project lock, so no user-scope command offers it.
+        assert "export-patch" not in output + audit.stdout + audit.stderr
+    else:
+        # R191 Step 9: the offered export-patch runs read-only and writes the patch.
+        out = tmp_path / "patches"
+        exported = shared.apm("export-patch", "-o", str(out), expect=None)
+        assert exported.returncode == 0, exported.stdout + exported.stderr
+        assert sorted(out.glob("*.patch")), exported.stdout + exported.stderr
+        assert _audit_state(shared) == before, "export-patch changed state"
+
     # Step 9: the printed remedy converges; frozen and audit then agree on success.
     remedy = ("install", "-g") if user else ("install",)
     shared.apm(*remedy)

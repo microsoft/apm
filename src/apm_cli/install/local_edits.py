@@ -300,12 +300,11 @@ def edited_hook_refusal(deploy_root: Path, targets, user_scope: bool):
     edited = owned_hook_entry_drift(deploy_root, list(targets))
     if not edited:
         return None
-    from apm_cli.core.remediation import RESYNC_DEPLOYED
+    from apm_cli.core.remediation import either_sentence
     from apm_cli.install.errors import FrozenInstallError
 
-    # Moving a shared config aside would drop the other scope's entries: reinstall restores.
-    resync = RESYNC_DEPLOYED.with_command("apm install -g") if user_scope else RESYNC_DEPLOYED
-    advice = resync.sentence()
+    # The one scope-aware owner of edited-file remedies, as audit renders them (R191).
+    advice = either_sentence(*edited_file_remediations(user_scope=user_scope))
     return FrozenInstallError(
         "--frozen: an APM-managed hook entry was edited or removed.",
         reasons=[
