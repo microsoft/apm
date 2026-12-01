@@ -1,0 +1,74 @@
+name: QL fail-before
+
+# QL verifier (never merged). #5643 red-first for the QL private ruling (hides_forbidden_body git-only + host-aware remedy):
+# parent side = 8c73482e src + candidate tests; head side = candidate 673c9a0b (not yet on the PR).
+
+on:
+  push:
+    branches: ['ql-fb/**']
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: '3.12'
+  QL_TESTS: "tests/unit/core/test_rest_forbidden_keeps_authenticated_retry.py tests/unit/deps/test_github_listing_probe.py tests/unit/cache/test_reachability_auth_wording.py tests/unit/install/phases/test_cleanup_phase.py"
+
+jobs:
+  run:
+    name: QL ${{ matrix.side }} (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: parent
+            ref: ''
+          - side: head
+            ref: 673c9a0b06af7c4bea8b7a11fc63a3cad85f4e7a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: Shell runtimes
+        run: if [ -f scripts/ci-apt-install.sh ]; then bash scripts/ci-apt-install.sh fish zsh; fi
+      - name: Install dependencies
+        run: |
+          uv sync --frozen --extra dev
+          # Probe-only: a test that blocks at the parent (e.g. reading a FIFO) must fail, not hang the job.
+          uv pip install --python .venv/bin/python pytest-timeout
+      - name: Record checkout
+        run: git rev-parse HEAD | tee checkout-sha.txt
+      - name: Run the PR's changed test modules
+        env:
+          APM_E2E_TESTS: "1"
+        run: |
+          export APM_BINARY_PATH="$GITHUB_WORKSPACE/.venv/bin/apm"
+          set +e
+          uv run --frozen --no-sync --extra dev python -m pytest -p no:cacheprovider -q -rfEs \
+            --continue-on-collection-errors -n 4 --dist loadgroup --timeout 300 \
+            --junitxml=junit.xml $QL_TESTS
+          echo "$?" > pytest-exit.txt
+          echo "pytest exit $(cat pytest-exit.txt)"
+          exit 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ql-${{ matrix.side }}
+          path: |
+            junit.xml
+            pytest-exit.txt
+            checkout-sha.txt
+          retention-days: 14

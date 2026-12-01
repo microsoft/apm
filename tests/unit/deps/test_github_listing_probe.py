@@ -29,6 +29,52 @@ _GIT_403 = (
 )
 
 
+def _rest_status_403() -> RuntimeError:
+    """A REST error with its own status and no body (validation, the commits API)."""
+    error = RuntimeError("GitHub API returned HTTP 403: Forbidden")
+    error.status_code = 403
+    return error
+
+
+@pytest.mark.parametrize(
+    ("host", "remedy"),
+    [
+        (
+            "github.com",
+            "Set APM_GITHUB_AUTH_FIRST=1 to authenticate GitHub requests up front "
+            "(recommended for batch and CI runs), or retry after the rate limit resets.",
+        ),
+        (
+            "acme.ghe.com",
+            "Provide a token for acme.ghe.com (GITHUB_APM_PAT, GITHUB_TOKEN, GH_TOKEN, or a "
+            "git credential helper) if the repository needs access, or retry after the rate "
+            "limit resets.",
+        ),
+        (
+            "ghes.example.com",
+            "Provide a token for ghes.example.com (GITHUB_APM_PAT, GITHUB_TOKEN, GH_TOKEN, or a "
+            "git credential helper) if the repository needs access, or retry after the rate "
+            "limit resets.",
+        ),
+    ],
+    ids=["github", "ghe-cloud", "ghes"],
+)
+def test_a_refused_listing_names_the_remedy_of_its_own_host(
+    monkeypatch: pytest.MonkeyPatch, host: str, remedy: str
+) -> None:
+    """APM_GITHUB_AUTH_FIRST changes github.com only; GHE hosts get their own remedy."""
+    from apm_cli.core.listing_route import ListingThrottledError
+
+    if host == "ghes.example.com":
+        monkeypatch.setenv("GITHUB_HOST", host)
+    else:
+        monkeypatch.delenv("GITHUB_HOST", raising=False)
+    message = str(ListingThrottledError(ListingProbe.THROTTLED, host, "acme/rules"))
+
+    assert message.endswith(remedy)
+    assert message.count("APM_GITHUB_AUTH_FIRST") == (1 if host == "github.com" else 0)
+
+
 def _git_error(stderr: str) -> subprocess.CalledProcessError:
     return subprocess.CalledProcessError(128, ["git", "ls-remote"], stderr=stderr)
 
@@ -136,8 +182,20 @@ def test_a_probe_without_an_owner_and_repo_sends_nothing(wire: SimpleNamespace) 
         (_git_error("fatal: unable to access 'https://github.com/team-403/r.git/': x\n"), False),
         (requests.HTTPError("403", response=_answer(403)), False),
         (listing_throttle_error(ListingProbe.THROTTLED, "github.com"), False),
+        (_rest_status_403(), False),
+        (RuntimeError("fatal: The requested URL returned error: 403"), False),
     ],
-    ids=["git-403", "http-403", "git-401", "throttle-text", "403-in-url", "http-response", "typed"],
+    ids=[
+        "git-403",
+        "http-403",
+        "git-401",
+        "throttle-text",
+        "403-in-url",
+        "http-response",
+        "typed",
+        "rest-status",
+        "not-a-git-child",
+    ],
 )
 def test_only_a_git_403_without_its_body_needs_the_probe(error: object, hidden: bool) -> None:
     assert hides_forbidden_body(error) is hidden
