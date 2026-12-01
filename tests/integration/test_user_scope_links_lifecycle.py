@@ -1504,3 +1504,28 @@ def test_project_cleanup_refuses_a_link_below_the_root_before_any_change(
     assert skill.is_symlink()
     for name, data in state.items():
         assert (world.project / name).read_bytes() == data, name
+
+
+def test_user_scope_reinstall_removes_a_dropped_file_through_a_user_owned_link(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R-5720-install-pin: install -g's own stale cleanup removes through the user-owned
+    link below a root it wrote through (#5598): the dropped file goes from the link's
+    target, the user's own file there stays, the link stays, rc 0."""
+    world, package, dotfiles = _linked_skills_world(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    write(package / ".apm" / "skills" / "s" / "ref.md", "ref\n")
+    world.apm("install", "-g", cwd=home)
+    assert (dotfiles / "s" / "ref.md").is_file()
+    (dotfiles / "s" / "mine.md").write_text("mine\n", encoding="utf-8")
+    (package / ".apm" / "skills" / "s" / "ref.md").unlink()
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
+    assert not (dotfiles / "s" / "ref.md").exists(), text
+    assert (dotfiles / "s" / "mine.md").read_text(encoding="utf-8") == "mine\n"
+    assert (dotfiles / "s" / "SKILL.md").is_file()
+    assert (home / ".claude" / "skills").is_symlink()
+    assert "Refusing" not in text, text

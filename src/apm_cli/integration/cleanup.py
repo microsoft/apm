@@ -1386,6 +1386,15 @@ def remove_stale_deployed_files(
         :meth:`CommandLogger.stale_cleanup` /
         :meth:`InstallLogger.orphan_cleanup`).
     """
+    stale_paths = list(stale_paths)
+    if user_scope:
+        # R-5720-install-pin: install/update -g remove through the user-owned links
+        # below a root they wrote through, judged and pinned before the first delete.
+        from apm_cli.utils.path_security import pin_user_links_before_changes
+
+        pin_user_links_before_changes(
+            project_root / path for path in stale_paths if not Path(path).is_absolute()
+        )
     result = CleanupResult(user_scope=user_scope)
     # Callers may key hashes with native Windows separators; lookups are POSIX.
     recorded_hashes = {

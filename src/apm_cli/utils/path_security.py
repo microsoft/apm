@@ -666,7 +666,7 @@ def pin_user_links_before_changes(paths: Iterable[Path]) -> str | None:
             listing = _child_links(str(candidate.parent), listings)
             if listing is None or candidate.name not in listing[0]:
                 break  # missing: nothing below it to remove through
-            if candidate.name not in listing[1]:
+            if candidate.name not in listing[1] or (pins is not None and text in pins):
                 continue
             allowed, key = _judged_link(text, roots)
             if not allowed or key is None:
@@ -742,13 +742,16 @@ def link_below_root_refusal(root: Path, rel_paths: Iterable[str]) -> str | None:
                 break
             if part not in listing[1]:
                 continue
+            from apm_cli.utils.diagnostics import printable_ascii_text
+
             shown = relative_posix(current, Path(root)) or text
             try:
                 pointer = os.readlink(text)
             except OSError:
                 pointer = "?"
+            named = printable_ascii_text(f"{shown} -> {pointer}")
             return (
-                f"Refusing to remove through the link {shown} -> {pointer}: replace it "
+                f"Refusing to remove through the link {named}: replace it "
                 "with a regular directory or remove it, then retry."
             )
     return None
