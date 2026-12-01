@@ -41,6 +41,7 @@ def _state(root: Path) -> dict:
 def _skill(w: World, text: str):
     d = w.pkgdir / ".apm/skills/s"
     d.mkdir(parents=True, exist_ok=True)
+    (w.pkgdir / "apm.yml").write_text("name: pkga\nversion: 1.0.0\n")
     (d / "SKILL.md").write_text(f"---\nname: s\ndescription: {text}\n---\n{text}\n")
     (d / "notes.md").write_text(f"{text} notes\n")
 
@@ -149,6 +150,8 @@ def test_HK48J_cycle_shapes(tmp_path, shape):
     w.hooked()
     w.manifest()
     before = sorted(os.listdir(w.home))
+    links = {p: os.readlink(p) for p in (w.home / ".claude", w.home / "a", w.home / "b", w.home / ".cursor/hooks.json")
+             if p.is_symlink()}
     r = w.install()
     named = [ln for ln in r.text.splitlines() if ("[!]" in ln or "[x]" in ln or "+-" in ln) and
              (".claude" in ln or ".cursor" in ln or "cycle" in ln.lower() or "loop" in ln.lower())]
@@ -157,5 +160,6 @@ def test_HK48J_cycle_shapes(tmp_path, shape):
              full=r.text[-3000:], rcv=rv.rc, fullv=rv.text[-3000:])
     assert not r.hang and "RecursionError" not in r.text and "Traceback" not in r.text, r.tail()
     assert r.rc == 1, f"expected rc 1, got {r.rc}\n" + r.tail()
-    assert sorted(os.listdir(w.home)) == before or set(os.listdir(w.home)) - set(before) <= {".apm"}, "wrote into HOME"
+    assert set(os.listdir(w.home)) - set(before) <= {".apm", ".apm-local", ".cache"}, "wrote into HOME"
+    assert {p: os.readlink(p) for p in links if p.is_symlink()} == links, "a cycling link was changed or removed"
     assert named, "the cycling link is not named\n" + r.tail()
