@@ -9,6 +9,7 @@ Exit codes:
     2 -- warnings only (no critical)
 """
 
+import contextlib
 import dataclasses
 import functools
 import os
@@ -36,6 +37,7 @@ from ..utils.console import (
     _get_console,
     _rich_echo,
     _rich_error,
+    _rich_info,
     _rich_success,
     _rich_warning,
     ascii_safe,
@@ -624,6 +626,8 @@ def _render_ci_results(ci_result: "CIAuditResult") -> None:
     console = _get_console()
     for check in ci_result.checks:
         _render_coverage(check.coverage, CommandLogger("audit"))
+        for note in check.notes:
+            _rich_info(printable_ascii_text(note), symbol="info")
 
     if console:
         try:
@@ -811,6 +815,27 @@ def _echo_replay_summary(verbose: bool) -> None:
         )
 
 
+@contextlib.contextmanager
+def _json_error_envelope(output_format: str):
+    """In ``--format json`` an unexpected error is a JSON document on stdout, exit 1 (I6).
+
+    The top-level handler would print plain text with an empty stdout, which no
+    JSON consumer can parse. Click's own exits and usage errors pass through.
+    """
+    try:
+        yield
+    except (click.exceptions.Exit, click.ClickException, KeyboardInterrupt):
+        raise
+    except Exception as exc:
+        if output_format != "json":
+            raise
+        import json
+
+        error = {"code": type(exc).__name__, "message": printable_ascii_text(str(exc))}
+        click.echo(json.dumps({"ok": False, "errors": [error]}, indent=2))
+        sys.exit(1)
+
+
 def _audit_ci_gate(
     cfg: _AuditConfig,
     policy_source: str | None,
@@ -962,6 +987,7 @@ def _audit_ci_gate(
                             + (" (enforcement: warn)" if not check.passed else ""),
                             details=check.details,
                             warned=not check.passed,
+                            notes=check.notes,
                         )
                     )
 
@@ -978,7 +1004,11 @@ def _audit_ci_gate(
                 lockfile = LockFile.read(lockfile_path)
             except UnsupportedLockfileVersionError:
                 lockfile = None  # the lockfile-exists check already failed with both remedies
-            if lockfile is not None:
+            # A lockfile the gate already failed (R140) is not read for drift.
+            lock_failed = any(
+                c.name == "lockfile-exists" and not c.passed for c in ci_result.checks
+            )
+            if lockfile is not None and not lock_failed:
                 if prepared_replay_error is not None:
                     drift_check = replay_failure_check(
                         "drift", prepared_replay_error, label="drift replay failed"
@@ -1698,7 +1728,8 @@ def audit(  # noqa: PLR0913 -- Click handler
         0  Clean, info-only findings, or drift-only (advisory) in bare
            audit, or successful strip
         1  Critical findings detected, or --ci with violations
-           (including drift in --ci mode)
+           (including drift in --ci mode), or an unexpected error
+           (with --format json: a JSON error document on stdout)
         2  Warning-only findings (suspicious but not critical), or
            usage error (mutually exclusive flags)
         3  Configuration or infrastructure error (experimental feature
@@ -1721,6 +1752,11 @@ def audit(  # noqa: PLR0913 -- Click handler
         apm audit --external sarif --external-sarif r.sarif  # Any SARIF
     """
     project_root = Path.cwd()
+    from ..core.scope import is_user_workspace
+    from ..integration.targets import user_scope_link_policy
+
+    # A user-scope audit reads through the links -g writes through, as -g does (#5578).
+    ctx.with_resource(user_scope_link_policy(is_user_workspace(project_root)))
     if not file_path:
         # Lockfile-backed audits refuse a format this APM cannot read; --ci also
         # refuses to certify fields a newer APM wrote that it does not know (#5549).
@@ -1763,7 +1799,8 @@ def audit(  # noqa: PLR0913 -- Click handler
                 "Run external scanners in bare 'apm audit' mode."
             )
 
-        _audit_ci_gate(cfg, policy_source, no_cache, no_policy, no_fail_fast, no_drift)
+        with _json_error_envelope(output_format):
+            _audit_ci_gate(cfg, policy_source, no_cache, no_policy, no_fail_fast, no_drift)
         return  # _audit_ci_gate calls sys.exit; return guards against fall-through
 
     # -- External scanners are an additive, opt-in content-scan source.
@@ -1790,15 +1827,16 @@ def audit(  # noqa: PLR0913 -- Click handler
     if not file_path:
         _reject_invalid_manifest(project_root, logger)
 
-    _audit_content_scan(
-        cfg,
-        package,
-        file_path,
-        strip,
-        dry_run,
-        no_drift,
-        external,
-        external_sarif,
-        external_llm,
-        external_args,
-    )
+    with _json_error_envelope(output_format):
+        _audit_content_scan(
+            cfg,
+            package,
+            file_path,
+            strip,
+            dry_run,
+            no_drift,
+            external,
+            external_sarif,
+            external_llm,
+            external_args,
+        )

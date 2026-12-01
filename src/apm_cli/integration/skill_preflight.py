@@ -23,7 +23,7 @@ from apm_cli.integration.skill_adoption import (
 from apm_cli.integration.skill_support import skill_dir_has_content
 from apm_cli.models.dependency.subsets import skill_subset_filter_tokens, skill_subset_selects_all
 from apm_cli.utils.diagnostics import DiagnosticCollector, printable_ascii_text
-from apm_cli.utils.paths import relative_to
+from apm_cli.utils.paths import relative_to, resolve_path
 
 if TYPE_CHECKING:
     from apm_cli.install.deployable_source_plan import DeployableSourcePlan
@@ -77,6 +77,7 @@ def planned_skill_files(
     project_root: Path,
     source_plan: DeployableSourcePlan | None,
     skill_pairing: SkillTargetSelection | None = None,
+    skill_targets: Sequence[TargetProfile] | None = None,
 ) -> dict[Path, Path]:
     """Map each source file a promoted skill deploys for *target* to its destination.
 
@@ -86,6 +87,8 @@ def planned_skill_files(
     ``.apm/skills/<name>`` mirror is keyed too: in-package links resolve there.
     Unknown plans, native skills and executables yield no entry (the caller
     keeps its fallback), so the map never names a file deployment skips.
+    *skill_targets* are the targets skill deployment receives: a skills root
+    shared by several of them deploys the union of their paired skills.
     """
     from apm_cli.integration.skill_bundle_routes import promoted_skill_name
     from apm_cli.integration.skill_integrator import SkillIntegrator
@@ -98,27 +101,45 @@ def planned_skill_files(
     selection = selected_skill_sources(package_info)
     if selection.route not in ("bundle", "subskills"):
         return {}
+
+    def root_of(profile: TargetProfile) -> Path:
+        if selection.route == "bundle":
+            return project_root / profile.skills_rel_root
+        return SkillIntegrator._target_skills_root(profile, project_root)
+
+    skills_root = root_of(target)
+    sharing: tuple[str, ...] = (target.name,)
+    if skill_pairing is not None and skill_targets:
+        # Group targets by shared skills root, as skill deployment does. Only a
+        # per-target pairing differs across them, so skip the resolves otherwise.
+        sharing = SkillIntegrator._skill_root_target_names(skill_targets, root_of).get(
+            skills_root.resolve(), sharing
+        )
     # The effective pairing deployment receives, not the raw dependency one.
     name_filter = SkillIntegrator._paired_name_filter(
-        source_plan.selected_skill_names, skill_pairing, (target.name,)
-    )
-    skills_root = (
-        project_root / target.skills_rel_root
-        if selection.route == "bundle"
-        else SkillIntegrator._target_skills_root(target, project_root)
+        source_plan.selected_skill_names, skill_pairing, sharing
     )
     mirror_root = resolve_path(package_info.install_path) / ".apm" / "skills"
     is_plugin = package_info.package_type is PackageType.MARKETPLACE_PLUGIN
     ignore = _build_deployable_copy_ignore(skip_bin=True, source_plan=source_plan)
     walker = BaseIntegrator()
     planned: dict[Path, Path] = {}
+    parents: dict[Path, Path] = {}
     for key, source in selection.children.items():
         if not (source / "SKILL.md").is_file():
             continue
         if name_filter is not None and source.name not in name_filter:
             continue
         destination = skills_root / promoted_skill_name(source.name)
-        source = source.resolve()
+        # Siblings share one resolved parent: one realpath walk per skills
+        # directory, not per skill; a linked skill still resolves itself.
+        if source.is_symlink():
+            source = source.resolve()
+        else:
+            parent = parents.get(source.parent)
+            if parent is None:
+                parent = parents[source.parent] = resolve_path(source.parent)
+            source = parent / source.name
         aliases = (source, mirror_root / key) if is_plugin else (source,)
         # The same admitted-member walk the skill copy performs.
         for member in walker.admitted_source_members(source, ignore):
@@ -340,7 +361,7 @@ def find_unmanaged_conflicts(
             if target.supports("skills"):
                 destination = integrator._target_skill_dir(target, project_root, name)
                 try:
-                    resolved = destination.resolve()
+                    resolved = resolve_path(destination)
                 except (OSError, RuntimeError):
                     # A link loop cannot be resolved; it is refused like any link (#5287).
                     refuse_symlinked_deploy(destination, project_root)
@@ -362,6 +383,8 @@ def find_unmanaged_conflicts(
                     ):
                         from apm_cli.utils.path_security import PathTraversalError
 
+                        # A refused link on the way names that link, not the leaf (R81).
+                        refuse_symlinked_deploy(path, project_root)
                         raise PathTraversalError(
                             f"Unsafe skill destination '{relative_target}'; refusing deployment."
                         )

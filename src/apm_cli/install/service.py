@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any
 
 from apm_cli.core import remediation
 from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_writer
+from apm_cli.install import verdict_record
 from apm_cli.install.frozen_selection import (
     _changed_selections,
     _outermost,  # noqa: F401 -- re-exported for install.frozen_withdrawal and tests
@@ -152,7 +153,7 @@ class InstallService:
     @staticmethod
     def frozen_disposition(source: Any) -> FrozenDisposition:
         """The single reader of an install context's ``frozen`` flag."""
-        return FrozenDisposition(replay=source.frozen is True)
+        return FrozenDisposition(replay=verdict_record.note_frozen(source.frozen is True))
 
     @staticmethod
     def frozen_replay_lockfile(source: Any) -> LockFile | None:
@@ -399,6 +400,7 @@ class InstallService:
             allow_insecure=request.allow_insecure,
             allow_insecure_hosts=request.allow_insecure_hosts,
             marketplace_provenance=request.marketplace_provenance,
+            retired_dep_keys=request.retired_dep_keys,
             protocol_pref=request.protocol_pref,
             allow_protocol_fallback=request.allow_protocol_fallback,
             no_policy=request.no_policy,
@@ -413,6 +415,7 @@ class InstallService:
             transaction=request.transaction,
             lsp_preflight=request.lsp_preflight,
             reconcile_services=request.reconcile_services,
+            named_install=request.named_install,
         )
 
     # -- Lifecycle script helpers ------------------------------------------
@@ -617,6 +620,7 @@ class InstallService:
             user_scope=is_user_scope(request.scope),
             one_off=request.trust_transitive_mcp,
             no_policy=request.no_policy,
+            migrate_user_legacy=not request.dry_run,  # a speculative preflight never migrates
         )
         reasons.extend(
             InstallService._frozen_mcp_reasons(
@@ -633,8 +637,10 @@ class InstallService:
 
         satisfied = satisfied and not reasons
         if not satisfied:
+            from apm_cli.install.frozen_mcp_drift import frozen_drift_headline
+
             raise FrozenInstallError(
-                "--frozen: apm.lock.yaml is out of sync with apm.yml.",
+                frozen_drift_headline(reasons),
                 reasons=reasons,
             )
         # A deny of a local bundle refuses before its LSP server is retired (RA-041).
@@ -825,8 +831,12 @@ class InstallService:
             include_dependency_mcp=include_dependency_mcp,
         )
         if reasons:
+            from apm_cli.install.frozen_mcp_drift import frozen_drift_headline
+
             raise FrozenInstallError(
-                "--frozen: restored MCP declarations differ from apm.lock.yaml.",
+                frozen_drift_headline(
+                    reasons, "--frozen: restored MCP declarations differ from apm.lock.yaml."
+                ),
                 reasons=reasons,
                 tip=(
                     "Tip: review the restored sources and lockfile before running "
@@ -923,7 +933,7 @@ class InstallService:
         from apm_cli.claude_plugins.registrar import native_deployed_drift
         from apm_cli.deps.lockfile import LockFile
         from apm_cli.install.errors import FrozenInstallError
-        from apm_cli.install.local_edits import edited_file_remediations
+        from apm_cli.install.local_edits import edited_hook_refusal, frozen_file_advice
         from apm_cli.policy.ci_checks import resolve_audit_scope, verify_deployed_file_hashes
         from apm_cli.policy.ci_checks import resolve_claim_targets as claims  # #5312
 
@@ -933,6 +943,8 @@ class InstallService:
             return
         deploy_root, user_scope, targets = resolve_audit_scope(lockfile_path.parent, committed)
         targets = claims(lockfile_path.parent, committed, user_scope=user_scope, targets=targets)
+        if not deployed and (refusal := edited_hook_refusal(deploy_root, targets, user_scope)):
+            raise refusal  # #5688: an edited managed hook entry, before any change
         drifted, unresolved = verify_deployed_file_hashes(deploy_root, committed, targets)
         if not deployed and drifted:
             # Stale APM output (receipt-proven) is replaced, then re-verified.
@@ -949,10 +961,8 @@ class InstallService:
                 f"{remediation.LOCAL_EDITS_EXPORT.clause()}, or move them aside."
             )
         else:
-            # Never destructive (RA-044): see install/local_edits.py.
-            from apm_cli.core.remediation import either_sentence
-
-            advice = either_sentence(*edited_file_remediations(user_scope=user_scope))
+            # Never destructive (RA-044); export-patch only for upstream edits (R191b).
+            advice = frozen_file_advice(drifted, committed, user_scope)
             tip = f"Tip: nothing was deployed. {advice}"
         raise FrozenInstallError(
             "--frozen: deployed files do not match the hashes recorded in apm.lock.yaml.",

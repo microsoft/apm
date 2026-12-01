@@ -8,6 +8,7 @@ governed roots, and telling a gate-retired hook owner from a local edit (RA-028)
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from shutil import rmtree
 
@@ -83,20 +84,40 @@ def _make_integrators():
     }
 
 
-def _walk_managed(root: Path, governed_roots: set[str]) -> dict[str, Path]:
-    """Return a mapping of project-relative posix paths to absolute paths."""
+def _walk_managed(
+    root: Path,
+    governed_roots: set[str],
+    *,
+    linked_configs: frozenset[str] = frozenset(),
+    follow: bool = False,
+) -> dict[str, Path]:
+    """Return a mapping of project-relative posix paths to absolute paths.
+
+    A merged hook config in *linked_configs* (absolute paths, a ``-g`` audit's own
+    ``<root>/<config>`` files) that is a link ``-g`` writes through is read through
+    it, as install wrote it (#5662 review); every other link is skipped. With
+    *follow* (a ``-g`` audit) a directory link ``-g`` writes through
+    (``~/.claude/skills`` into dotfiles) is descended too, under its logical path.
+    """
     out: dict[str, Path] = {}
     if not root.exists():
         return out
+
+    def managed(path: Path) -> bool:
+        if not path.is_symlink():
+            return path.is_file()
+        return os.path.abspath(path) in linked_configs and _permitted_user_link(path)
+
     for top in governed_roots:
         base = root / top
         if not base.exists():
             continue
-        if base.is_file() and not base.is_symlink():
-            out[top] = base
+        if base.is_file():
+            if managed(base):
+                out[top] = base
             continue
-        for p in base.rglob("*"):
-            if p.is_file() and not p.is_symlink():
+        for p in _walk_files(base, follow):
+            if managed(p):
                 rel = p.relative_to(root).as_posix()
                 out[rel] = p
     # AGENTS.md is a flat top-level file in some target layouts.
@@ -104,3 +125,161 @@ def _walk_managed(root: Path, governed_roots: set[str]) -> dict[str, Path]:
     if agents_md.is_file() and not agents_md.is_symlink():
         out["AGENTS.md"] = agents_md
     return out
+
+
+def _walk_files(base: Path, follow_user_dirs: bool):
+    """Every non-directory entry below *base*, spelled under *base* (logical paths).
+
+    A directory link is descended only with *follow_user_dirs* and only when
+    ``-g`` writes through it. A directory already on the current ancestor chain
+    is not entered again, so a link back to an ancestor ends that branch; a
+    sibling alias of the same directory is still walked under its own logical
+    path, so no recorded deployment path is dropped.
+    """
+    stack: list[tuple[Path, frozenset[tuple[int, int]]]] = [(base, frozenset())]
+    while stack:
+        directory, ancestors = stack.pop()
+        try:
+            info = os.stat(directory)
+            identity = (info.st_dev, info.st_ino)
+            if identity in ancestors:
+                continue
+            chain = ancestors | {identity}
+            entries = sorted(os.scandir(directory), key=lambda entry: entry.name)
+        except OSError:
+            continue
+        for entry in entries:
+            path = directory / entry.name
+            try:
+                if entry.is_dir(follow_symlinks=False) or (
+                    entry.is_symlink() and follow_user_dirs and _permitted_user_dir(path)
+                ):
+                    stack.append((path, chain))
+                    continue
+            except OSError:
+                continue
+            yield path
+
+
+def _permitted_user_dir(path: Path) -> bool:
+    """Whether a ``-g`` command writes through the directory link *path* (read-only check)."""
+    from apm_cli.utils.path_security import owned_link_target
+
+    target = owned_link_target(path)
+    return target is not None and target.is_dir()
+
+
+def merged_config_paths(root: Path, targets) -> frozenset[str]:
+    """Each target's merged hook config under *root*, the only links ``-g`` writes through.
+
+    Every other deployed file that is a link is refused by the integrators, so the
+    audit reports it as drift (I6), even one named like a config deeper in a root.
+    """
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+
+    return frozenset(
+        os.path.abspath(root / target.root_dir / _MERGE_HOOK_TARGETS[target.name].config_filename)
+        for target in targets or ()
+        if getattr(target, "name", None) in _MERGE_HOOK_TARGETS
+    )
+
+
+def _permitted_user_link(path: Path) -> bool:
+    """Whether a ``-g`` command writes through the file link *path* (read-only check)."""
+    from apm_cli.utils.path_security import owned_link_target
+
+    target = owned_link_target(path)
+    return target is not None and target.is_file()
+
+
+def own_scope(pair: tuple[bytes, ...], targets, rel: str, project_root: Path) -> tuple:
+    """Canonical hook projections without the other sharing scope's entries (#5658)."""
+    from apm_cli.integration.hook_shared_scope import own_scope_hook_entries
+
+    def one(raw: bytes) -> bytes:
+        entries = own_scope_hook_entries(json.loads(raw), targets, rel, project_root)
+        return json.dumps(entries, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+    return tuple(one(side) for side in pair)
+
+
+def own_hook_entries_remain(project_root: Path, rel: str, spec, targets) -> bool:
+    """Whether this scope still owns entries in a merged hook config replay leaves empty.
+
+    Unreadable or non-hook JSON is user-owned (#3924); entries the other scope
+    sharing the config owns are not this scope's (#5658).
+    """
+    from apm_cli.integration.hook_ownership import project_apm_owned_hook_entries
+    from apm_cli.utils.normalization import _normalize
+
+    sidecar = project_root / spec[0]
+    try:
+        raw = _normalize(sidecar.read_bytes()) if sidecar.is_file() else b"{}"
+        (rows,) = own_scope((raw,), targets, spec[0], project_root)
+        own = project_apm_owned_hook_entries(
+            _normalize((project_root / rel).read_bytes()), rows, spec[1]
+        )
+    except (OSError, ValueError, TypeError):
+        return False
+    return own != b"{}"
+
+
+def _owned_rows(raw: bytes) -> dict[str, list[str]]:
+    """Each event's owned entries as canonical JSON, in order (audit compares order too).
+
+    The sidecar records rows in the config's order after ``canonical_hook_order``,
+    so a reordered managed entry is an edit for frozen install as for audit.
+    """
+    parsed = json.loads(raw)
+    return {
+        event: [json.dumps(entry, sort_keys=True) for entry in rows]
+        for event, rows in parsed.items()
+        if isinstance(rows, list) and rows
+    }
+
+
+def _unmatched_markers(recorded: dict, live: dict) -> list[str]:
+    """The ``_apm_source`` markers of recorded entries the live config no longer holds."""
+    from collections import Counter
+
+    markers: set[str] = set()
+    for event, rows in recorded.items():
+        for row in (Counter(rows) - Counter(live.get(event, []))).elements():
+            marker = json.loads(row).get("_apm_source")
+            if isinstance(marker, str):
+                markers.add(marker)
+    return sorted(markers)
+
+
+def owned_hook_entry_drift(deploy_root: Path, targets) -> list[tuple[str, list[str]]]:
+    """Merged hook configs where an entry this scope recorded is edited or gone (#5688).
+
+    The ownership sidecar records each APM-written entry; an entry the user
+    edited no longer matches its row. The other sharing scope's entries are
+    filtered from both sides (#5658), so each scope judges only its own.
+    Returns each such config with the markers of its unmatched recorded entries.
+    """
+    from apm_cli.install.manifest_reconcile import merge_hook_config_projection_specs
+    from apm_cli.integration.hook_ownership import (
+        canonicalize_hook_sidecar,
+        project_apm_owned_hook_entries,
+    )
+    from apm_cli.utils.normalization import _normalize
+
+    edited: list[tuple[str, list[str]]] = []
+    for rel, (sidecar_rel, key) in sorted(merge_hook_config_projection_specs(targets).items()):
+        sidecar, config = deploy_root / sidecar_rel, deploy_root / rel
+        if not sidecar.is_file():
+            continue
+        try:
+            # This scope's rows only, before the duplicate check (#5658).
+            raw = canonicalize_hook_sidecar(_normalize(sidecar.read_bytes()))
+            (rows,) = own_scope((raw,), targets, sidecar_rel, deploy_root)
+            live = _normalize(config.read_bytes()) if config.is_file() else None
+            present = project_apm_owned_hook_entries(live, rows, key) if live else b"{}"
+            recorded, live_rows = _owned_rows(rows), _owned_rows(present)
+            if recorded != live_rows:
+                edited.append((rel, _unmatched_markers(recorded, live_rows)))
+        except (OSError, ValueError, TypeError):
+            edited.append((rel, []))
+    return edited

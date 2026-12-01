@@ -54,6 +54,8 @@ REASON_DENIED = "denied"
 REASON_DEFINITION_CHANGED = "definition-changed"
 REASON_UNTRUSTED_TRANSITIVE = "untrusted-transitive"
 REASON_POLICY_TRANSITIVE = "policy-transitive"
+# The two ways out of an org mcp.trust_transitive refusal, shared by every message.
+TRUST_TRANSITIVE_FIX = "add them to mcp.allow or set mcp.trust_transitive: true"
 REASON_UNAPPROVED = "unapproved-executables"
 # A native plugin's executable surface points into APM-owned paths that the
 # plugin pin does not cover (root ``.apm/`` or ``apm.yml``).
@@ -104,6 +106,14 @@ class Admission:
     detail: str | None = None
     # The whole-plugin pin that admitted a native plugin; deploy re-checks it.
     pin: str | None = None
+
+
+def trust_transitive_summary(count: int) -> str:
+    """The audit headline for *count* transitive servers outside ``mcp.allow``."""
+    return (
+        f"{count} transitive MCP server(s) not in mcp.allow while mcp.trust_transitive "
+        f"is false; {TRUST_TRANSITIVE_FIX}"
+    )
 
 
 def _names(package_keys: tuple[str, ...]) -> set[str]:
@@ -1401,6 +1411,82 @@ def has_any_pins(allow: dict[str, Any]) -> bool:
         and any(isinstance(value, dict) or key == PLUGIN_GRANT_KEY for key, value in entry.items())
         for entry in allow.values()
     )
+
+
+def approval_keys_to_retire(manifest: Any, owned: Iterable[str], kept: Iterable[str]) -> list[str]:
+    """The ``executables.allow`` keys an uninstalled package owns exactly (#5694).
+
+    *owned* are its identities: the declaration spelling and the locked approval
+    keys ``apm approve`` writes (``locked_dependency_approval_keys``); *kept* are
+    those of every package that stays installed. A key matches an identity,
+    optionally pinned to content (``<key>@sha256:...``) or version-blind; one a
+    kept package also matches stays, and every other key is untouched.
+    """
+    from apm_cli.security.executables import _strip_version
+
+    executables = manifest.get("executables") if isinstance(manifest, dict) else None
+    allow = executables.get("allow") if isinstance(executables, dict) else None
+    if not isinstance(allow, dict):
+        return []
+
+    def names(key: str) -> set[str]:
+        base = key.split("@sha256:", 1)[0]
+        return {base, _strip_version(base)}
+
+    gone, stays = set(owned), set(kept)
+    return [
+        key
+        for key in allow
+        if isinstance(key, str) and names(key) & gone and not names(key) & stays
+    ]
+
+
+def retire_approvals(manifest: Any, keys: Iterable[str]) -> None:
+    """Remove *keys* from ``executables.allow``; the block itself always stays.
+
+    An ``executables`` block, even an empty one, keeps the project's executable
+    gate on, so a reinstalled package still needs approval.
+    """
+    executables = manifest.get("executables") if isinstance(manifest, dict) else None
+    allow = executables.get("allow") if isinstance(executables, dict) else None
+    if not isinstance(allow, dict):
+        return
+    for key in keys:
+        allow.pop(key, None)
+
+
+def uninstall_approval_keys(
+    manifest: Any, dropped: list, removed: list, surviving: list, lockfile: Any, removed_keys: set
+) -> list[str]:
+    """The ``executables.allow`` keys ``apm uninstall`` retires with *removed* (#5694).
+
+    A removed package owns its declaration spelling and the locked approval keys of
+    its lock rows (*removed_keys*); a surviving declaration, a dropped one whose
+    package stays installed, and every other lock row keep theirs.
+    """
+    from apm_cli.models.dependency.selection import manifest_declarations_of
+    from apm_cli.security.executables import locked_dependency_approval_keys
+
+    gone = list(manifest_declarations_of(dropped, removed))
+    owned = {spec for spec in gone if isinstance(spec, str)}
+    kept = {spec for spec in [*surviving, *dropped] if isinstance(spec, str) and spec not in gone}
+    for row in lockfile.get_all_dependencies() if lockfile else ():
+        target = owned if row.get_unique_key() in removed_keys else kept
+        target.update(locked_dependency_approval_keys(row))
+    return approval_keys_to_retire(manifest, owned, kept)
+
+
+def planned_uninstall_approval_keys(
+    manifest: Any, removed: list, lockfile: Any, removed_keys: set
+) -> list[str]:
+    """The keys ``apm uninstall --dry-run`` names for *removed*, read from *manifest* (#5694)."""
+    from apm_cli.models.dependency.selection import manifest_declarations_of
+
+    sections = ("dependencies", "devDependencies")
+    declared = [d for s in sections for d in ((manifest.get(s) or {}).get("apm") or [])]
+    dropped = list(manifest_declarations_of(declared, removed))
+    surviving = [declaration for declaration in declared if declaration not in dropped]
+    return uninstall_approval_keys(manifest, dropped, removed, surviving, lockfile, removed_keys)
 
 
 # Env keys whose literal value changes what code loads; always shown in full.

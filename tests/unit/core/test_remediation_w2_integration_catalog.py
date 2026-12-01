@@ -48,10 +48,17 @@ COMPONENT_ONLY: dict[str, str] = {
     "cowork-skills-dir-undetected": _COWORK,
     "hook-config-unreadable": "same dropped-target cleanup as hook-sidecar-unreadable, which "
     "is executed",
+    "hook-config-not-regular": "executed as printed by "
+    "test_hook_config_special_file_lifecycle (remove the FIFO or directory, rerun apm install)",
     "hook-event-malformed": "executed as printed by "
     "test_install_malformed_deployed_hook_event_lifecycle (fix the event, rerun apm install)",
     "hook-path-escapes-package": _SOURCE,
+    "hook-shared-lockfile-unreadable": "full sentence asserted by "
+    "test_unreadable_other_scope_lockfile_refuses_and_changes_nothing; the manual step "
+    "(fix the lockfile) comes before the command",
     "hook-plugin-root-unresolved": _SOURCE,
+    "hook-script-shell-expansion": _SOURCE,
+    "hook-script-unverifiable": _SOURCE,
     "instruction-frontmatter-rejected": _SOURCE,
     "local-file-unmanaged": "install renders file and skill skips through the diagnostics "
     "summary; the canvas collision needs a published canvas extension",
@@ -62,6 +69,9 @@ COMPONENT_ONLY: dict[str, str] = {
     "mcp-package-manifest-missing": "needs an MCP-only package whose cached manifest vanished "
     "outside the cold-cache restore path",
     "mcp-registry-alternative": _NETWORK,
+    "project-hook-file-unreadable": "executed as printed by "
+    "test_an_unreadable_root_hook_file_falls_back_to_the_wipe_and_says_so (fix the file, "
+    "rerun apm install, the project's entries are restored)",
     "skill-conflict-unmanaged": "needs an unmanaged skill that differs from the package copy; "
     "the rename is the manual step",
     "skill-selection-declared-unmatched": "needs a transitive package whose own apm.yml "

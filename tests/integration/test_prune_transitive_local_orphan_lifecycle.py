@@ -18,6 +18,7 @@ needed by ``a``.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 import unicodedata
@@ -27,6 +28,7 @@ import pytest
 
 from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.integration.cleanup_verdict import kept_file_line
 from apm_cli.utils.content_hash import compute_file_hash
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, lock_bytes, tree_digest
@@ -184,17 +186,23 @@ def test_prune_removes_transitive_local_orphan_and_keeps_shared_dependency(
 def test_prune_keeps_an_edited_file_of_the_orphan_and_names_it(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Cell 2: a user-edited file of e is kept with a diagnostic; e's row still goes."""
+    """Cell 2: a user-edited file of e is kept with a diagnostic; e's row still goes.
+
+    R132r G2: keeping an edited orphan file is housekeeping (class 3), so prune
+    exits 0 and names the file exactly once, as one [!] line with a remedy.
+    """
     world = _world(tmp_path, apm_binary_path)
     edited = world.project / _E_SKILL / "SKILL.md"
     edited.write_text(edited.read_text(encoding="utf-8") + "\nmine\n", encoding="utf-8")
     edited_bytes = edited.read_bytes()
 
-    pruned = _output(world.apm("prune"))
+    result = world.apm("prune")
+    pruned = _output(result)
 
-    assert (
-        f"Skipped removing {_E_SKILL}/SKILL.md: file has been edited since APM deployed it"
-    ) in pruned, pruned
+    assert result.returncode == 0, pruned
+    line = kept_file_line(f"{_E_SKILL}/SKILL.md", "edited")  # the one owner (R143)
+    assert len(re.findall(r"\[!\] (?:\[[^\]]*\] )?" + re.escape(line), pruned)) == 1, pruned
+    assert pruned.count(f"{_E_SKILL}/SKILL.md") == 1, pruned
     assert edited.read_bytes() == edited_bytes
     assert "_local/e" not in _rows(world)
     assert (world.project / _F_SKILL / "SKILL.md").is_file()
@@ -373,6 +381,48 @@ def test_install_and_prune_keep_one_row_per_folded_directory(
     assert "_local/e" not in rows, sorted(rows)
     assert len(_lock_rows_named(world, "f")) == 1, sorted(rows)
     assert (world.project / _F_SKILL / "SKILL.md").is_file()
+
+
+@pytest.mark.windows_compat
+@pytest.mark.parametrize(
+    ("z_spells_f", "a_spells_f"),
+    [
+        pytest.param("F-Pkg", "f-pkg", id="case-respelling"),
+        pytest.param(f"f{_NFC}", f"f{_NFD}", id="nfc-respelling"),
+    ],
+)
+def test_a_respelled_diamond_records_the_ranked_parents_edge(
+    tmp_path: Path, apm_binary_path: Path, z_spells_f: str, a_spells_f: str
+) -> None:
+    """#5457: parents at different directory depths spell the shared dir differently.
+
+    z (listed first) declares ``../../shared/<z spelling>`` and a declares
+    ``../shared/<a spelling>``; on a folding volume they are one node, ranked to a.
+    Its row takes a's edge, so ``declaring_parent`` names the ``resolved_by``
+    parent and ``install --frozen`` accepts the lock as written.
+    """
+    if not _fs_folds(z_spells_f, a_spells_f, tmp_path):
+        pytest.skip("this filesystem keeps both spellings distinct")
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    _skill_package(vendor / "shared" / z_spells_f, "f")
+    _skill_package(vendor / "deep" / "z", "z", (f"../../shared/{z_spells_f}",))
+    _skill_package(vendor / "a", "a", (f"../shared/{a_spells_f}",))
+    _manifest(world, ["./vendor/deep/z", "./vendor/a"])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    installed = lock_bytes(world.project)
+
+    frozen = world.apm("install", "--frozen", expect=None)
+
+    rows = _rows(world)
+    [f_row] = [row for row in rows.values() if row.get("name") == "f"]
+    parent = rows[f_row["resolved_by"]]
+    assert f_row["resolved_by"].endswith("/a"), f_row
+    assert f_row["declaring_parent"] == parent["local_path"], (f_row, parent)
+    assert f_row["local_path"] == f"../shared/{a_spells_f}", f_row
+    assert frozen.returncode == 0, _output(frozen)
+    assert lock_bytes(world.project) == installed
 
 
 def _lock_rows_named(world: ReplayWorld, name: str) -> list[str]:

@@ -28,7 +28,11 @@ _RESOLVER = "src/apm_cli/deps/apm_resolver.py"
 _TREE_BUILDER = "APMDependencyResolver.build_dependency_tree"
 _RECORD = "_record_edge_selection"
 # Deploy entry points that must receive the pairing from the effective-selection owner.
-_PAIRED_CALLS = ("integrate_package_primitives", "integrate_package_skill")
+_PAIRED_CALLS = (
+    "integrate_package_primitives",
+    "integrate_package_skill",
+    "prepare_package_deployment",
+)
 _PAIRING_KEYWORD = "skill_pairing"
 
 
@@ -169,6 +173,16 @@ def check_selection_merge(provider: FactsProvider) -> tuple[Violation, ...]:
     return tuple(failures)
 
 
+def _is_root_local_deploy(node: ast.Call) -> bool:
+    """The project's own primitives (package_name="_local") have no dependency edge to pair."""
+    return any(
+        keyword.arg == "package_name"
+        and isinstance(keyword.value, ast.Constant)
+        and keyword.value.value == "_local"
+        for keyword in node.keywords
+    )
+
+
 def _unpaired_deploy_calls(provider: FactsProvider) -> list[Violation]:
     """Report deploy calls that omit ``skill_pairing=`` (req-rs-018).
 
@@ -195,6 +209,8 @@ def _unpaired_deploy_calls(provider: FactsProvider) -> list[Violation]:
                 if name not in _PAIRED_CALLS:
                     continue
                 if any(keyword.arg == _PAIRING_KEYWORD for keyword in node.keywords):
+                    continue
+                if _is_root_local_deploy(node):
                     continue
                 failures.append(
                     Violation(

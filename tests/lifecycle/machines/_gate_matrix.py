@@ -283,6 +283,12 @@ class GateMatrix(StepRunner):
             state.declared = [p for p in state.declared if p not in named]
             state.exec_deployed -= set(named)
             state.revoked -= set(named)
+            if self.scope == "project":
+                # R126 (#5694): the package's own apm.yml allow entry goes with it (a
+                # deny stays, and so does the executables block, so the gate stays on).
+                for package in named:
+                    if state.decisions.get(package) == "allowed":
+                        del state.decisions[package]
         if verb == "approve":
             # A project approval writes apm.yml's executables block, which opts the
             # project into the gate; a user approval (APM_HOME/config.json) never
@@ -565,6 +571,9 @@ def replay_project_matrix(machine: GateMatrix) -> None:
     machine.run("approve", "approve", packages=exec_and_mixed)
     machine.probes("install", "mcp-install")
     machine.run("uninstall", "uninstall", packages=("p-lsp",))
+    # The reinstall is withheld until p-lsp is approved again (#5694).
+    machine.run("install", "install", packages=("p-lsp",))
+    machine.run("approve", "approve", packages=("p-lsp",))
     machine.run("install", "install", packages=("p-lsp",))
     machine.marketplace("add")
     # revoked-after-deploy: deny what is deployed; the plain files of p-mixed stay.

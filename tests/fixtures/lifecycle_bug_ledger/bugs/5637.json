@@ -1,0 +1,16 @@
+{
+  "issue": 5637,
+  "fixed_in": "Unreleased",
+  "summary": "The shared-config scope classification (#5595) read a backslash (Windows) hook command as scope-neutral, so uninstall in one scope kept that scope's own entry in ~/.claude/settings.json. The classifier now normalises path separators before deciding which scope an entry belongs to.",
+  "failure_modes": [
+    "cleanup",
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/unit/integration/test_hook_shared_scope_forms.py::test_a_user_rendering_is_user_scoped",
+    "tests/unit/integration/test_hook_shared_scope_forms.py::test_each_scope_retires_only_its_own_rendering"
+  ]
+}

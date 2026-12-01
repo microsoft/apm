@@ -140,8 +140,12 @@ mode no longer gets MCP servers; use the Copilot harness.
   `~/.github/`; hook script commands (`~/.copilot/hooks/`) resolve from any
   working directory (see the per-harness `$HOME` rule in
   [Hooks and commands](../../producer/write-primitives/#hooks-and-commands)).
-- **Global compile.** `apm compile -g` can also render global instructions to
-  `~/.copilot/AGENTS.md` for root-context readers that honor `AGENTS.md`.
+- **Global compile.** `apm compile -g` writes no Copilot root file: Copilot
+  reads user-scope instructions from `~/.copilot/instructions/`, not
+  `~/.copilot/AGENTS.md`. `apm compile -g --clean` removes an unchanged
+  APM-generated `~/.copilot/AGENTS.md` left by earlier versions; hand-authored
+  or edited copies, and a copy whose directory `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`
+  lists, are kept.
 - **Prompt harness limitation.** In VS Code, only Local harness sessions load
   `.github/prompts/` files; the Copilot harness and Copilot CLI do not. See
   [VS Code prompt files](https://code.visualstudio.com/docs/agent-customization/prompt-files).
@@ -167,7 +171,7 @@ Claude Code.
   - agents: `.claude/agents/<name>.md`
   - commands: `.claude/commands/<name>.md`
   - skills: `.claude/skills/<name>/SKILL.md`
-  - hooks: merged into `.claude/settings.json`
+  - hooks: merged into `.claude/settings.json`. Only events the [Claude Code hooks reference](https://code.claude.com/docs/en/hooks) documents are written; an unknown PascalCase event (for example `PreToolUseX`) is left out for Claude Code with one warning naming the package and event, and entries the package already deployed under that name stay.
 - **Compile output.** Root and nested `AGENTS.md`, plus a `CLAUDE.md`
   beside each that imports `@AGENTS.md`. A Claude-only compile omits
   instructions already under `.claude/rules/`. A hand-authored root
@@ -242,9 +246,9 @@ Google Antigravity CLI (`agy`), successor to Gemini CLI.
 - **Deploy directory.** `.agents/` (project scope); `~/.gemini/config/` (user scope, skills only, deployed to `~/.gemini/config/skills/` where the Antigravity App, CLI and IDE read them; instructions and hooks are project-scope only; user MCP goes to `~/.gemini/config/mcp_config.json`). Skills an earlier APM release recorded under `~/.gemini/antigravity-cli/skills/` are removed on the next `apm install -g --target antigravity`; files APM did not record there are left untouched.
 - **Supported primitives.** instructions, skills, hooks, mcp.
 - **File conventions.**
-  - instructions: `.agents/rules/<name>.md` (formatted natively with `trigger: glob` and `globs` frontmatter mapped from the package `applyTo` patterns)
+  - instructions: `.agents/rules/<name>.md` (formatted natively with `trigger: glob` and `globs` frontmatter mapped from the package `applyTo` patterns; no `applyTo`, or exactly one universal `**` or `**/*`, renders `trigger: always_on` with no `globs`)
   - skills: `.agents/skills/<name>/SKILL.md`
-  - hooks: `.agents/hooks.json` (Antigravity's native schema: `PreToolUse`/`PostToolUse`/`PreInvocation`/`PostInvocation`/`Stop`)
+  - <a id="antigravity-hooks"></a>hooks: `.agents/hooks.json` (Antigravity's native schema: `PreToolUse`/`PostToolUse`/`PreInvocation`/`PostInvocation`/`Stop`). Commands are written relative to `.agents/` (`./hooks/<pkg>/...`), the folder that holds `hooks.json`. `PreToolUse`/`PostToolUse` matchers are translated to [Antigravity tool names](https://antigravity.google/docs/hooks): `Bash` -> `run_command`, `Read` -> `view_file`, `Write` -> `write_to_file`, `Edit` -> `replace_file_content|multi_replace_file_content`, `MultiEdit` -> `multi_replace_file_content`, `LS` -> `list_dir`, `Grep` -> `grep_search`, `WebFetch` -> `read_url_content`, `WebSearch` -> `search_web`, `Task` -> `invoke_subagent`. Documented Antigravity tool names, the documented `browser_.*` pattern, `*`, `.*` and an empty matcher pass through. A hook entry whose matcher has no documented Antigravity tool (for example `NotebookEdit`, `Glob`, `mcp__.*` or `run_.*`) is not supported by Antigravity: APM leaves only that entry out of `.agents/hooks.json` and prints one warning naming the package, hook file, event and matcher. The package's other entries and primitives, and every other target, still deploy, and the install succeeds. A hook entry that is a bare string instead of an object is skipped the same way, here and on every other hook target.
   - mcp: `.agents/mcp_config.json` (project; `mcpServers` key) or `~/.gemini/config/mcp_config.json` (user)
 - **Compile output.** `AGENTS.md`. Supports compilation deduplication: if `.agents/rules/` exists and contains at least one deployed instruction rule file (for the discovered `.apm/instructions/*.instructions.md` set), those instructions are omitted from `AGENTS.md` to avoid duplicate context.
 

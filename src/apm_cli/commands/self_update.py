@@ -19,6 +19,7 @@ from apm_cli.core.remediation import (
     CLI_BINARY_OUTDATED,
     CLI_INSTALLER_UNREACHABLE,
 )
+from apm_cli.utils import executable_exclusion as _exclusion
 from apm_cli.utils import git_env
 
 from ..bootstrap_mirror import (
@@ -82,7 +83,9 @@ def _get_update_installer_url(
     uses its exact tag on public GitHub or a custom ``GITHUB_URL``. Without a
     resolved release, existing aka.ms and ``main`` fallbacks are preserved.
     """
-    github_url = os.environ.get("GITHUB_URL", _DEFAULT_GITHUB_URL).rstrip("/")
+    from ..core.host_providers import configured_github_url
+
+    github_url = configured_github_url()
     apm_repo = os.environ.get("APM_REPO", _DEFAULT_APM_REPO)
     script_name = "install.ps1" if _is_windows_platform() else "install.sh"
 
@@ -153,7 +156,11 @@ def _get_installer_run_command(script_path: str) -> list[str]:
             "pwsh"
         )
         if not powershell_path:
-            raise FileNotFoundError("PowerShell executable not found in PATH")
+            raise FileNotFoundError(
+                _exclusion.not_found_message(
+                    "PowerShell executable not found in PATH", "powershell", "pwsh"
+                )
+            )
         return [powershell_path, "-ExecutionPolicy", "Bypass", "-File", script_path]
 
     shell_path = git_env.trusted_executable("bash")
@@ -161,8 +168,23 @@ def _get_installer_run_command(script_path: str) -> list[str]:
         if os.path.exists("/bin/bash"):
             shell_path = "/bin/bash"
         else:
-            raise FileNotFoundError("bash executable not found; cannot run installer script")
+            raise FileNotFoundError(
+                _exclusion.not_found_message(
+                    "bash executable not found; cannot run installer script", "bash"
+                )
+            )
     return [shell_path, script_path]
+
+
+def _configured_github_url_or_exit(logger: CommandLogger) -> str:
+    """The normalised GITHUB_URL ("" when unset); an invalid one exits 1 before any request (R119)."""
+    from ..core.host_providers import InvalidGitHubUrlError, configured_github_url
+
+    try:
+        return configured_github_url(default="")
+    except InvalidGitHubUrlError as exc:
+        logger.error(str(exc))
+        sys.exit(1)
 
 
 def _get_effective_self_update_channel() -> str:
@@ -198,6 +220,10 @@ def _build_self_update_installer_env(
 
     # APM authored the installer: what it calls resolves outside the project.
     env = git_env.trusted_path_environment(external_process_env())
+    if env.get("GITHUB_URL", "").strip():
+        from ..core.host_providers import parse_github_url
+
+        env["GITHUB_URL"] = parse_github_url(env["GITHUB_URL"])  # the URL APM resolved
     install_dir = get_self_update_install_dir()
     if install_dir and _ENV_INSTALL_DIR not in env:
         env[_ENV_INSTALL_DIR] = install_dir
@@ -274,7 +300,7 @@ def self_update(check: bool) -> None:
         logger.progress(f"Current version: {current_version}")
         logger.start("Checking for updates...")
 
-        _github_url = os.environ.get("GITHUB_URL", "").rstrip("/")
+        _github_url = _configured_github_url_or_exit(logger)
         if _github_url and _github_url != _DEFAULT_GITHUB_URL:
             logger.progress(f"GITHUB_URL override active -- using host: {_github_url!r}")
         _release_metadata_url = get_release_metadata_url()

@@ -1,0 +1,18 @@
+{
+  "issue": 5577,
+  "fixed_in": "Unreleased",
+  "summary": "A hook entry given as a bare string (for example \"${CLAUDE_PLUGIN_ROOT}/scripts/check.sh\") was copied verbatim into native hook configs with the variable unexpanded, or failed the whole install on Cursor and Copilot; on every hook target it is now skipped with one warning naming the package, hook file, event and entry, and sibling entries still deploy.",
+  "failure_modes": [
+    "routing",
+    "outcome"
+  ],
+  "properties": [
+    "hooks.untranslatable_fail_closed",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_file_routing.py::test_bare_string_hook_entry_is_never_written_to_any_target",
+    "tests/unit/integration/test_hook_configured_routing.py::test_bare_string_hook_entry_is_skipped_only_for_that_entry",
+    "tests/unit/integration/test_hook_configured_routing.py::test_no_target_config_holds_an_unexpanded_plugin_root"
+  ]
+}

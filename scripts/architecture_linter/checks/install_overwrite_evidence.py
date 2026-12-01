@@ -62,12 +62,10 @@ _UNGATED_EXECUTABLE_WRITES = {
     "src/apm_cli/integration/hook_integrator.py": {
         # Merged hook entries in a shared settings file (the sidecar is
         # written by hook_ownership.write_hook_sidecar, #5009).
+        # ``json_path`` is the config itself, or at -g the user's link to it,
+        # written through so the journal keys the link and its target (#5578, #5713).
         "HookIntegrator._integrate_merged_hooks": frozenset(
             {("write_text_if_changed", "json_path")}
-        ),
-        # Removing APM entries from a shared settings file.
-        "HookIntegrator._clean_apm_source_from_json": frozenset(
-            {("atomic_write_text", "json_path")}
         ),
         # Exactly this one call (#5181): the cleaned JSON replaces the config through
         # write_seam.atomic_write_text inside provenance.recorded_config_write, whose

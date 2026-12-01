@@ -6,7 +6,6 @@ https://code.visualstudio.com/docs/copilot/chat/mcp-servers
 """
 
 import hashlib
-import json
 import re
 from pathlib import Path
 from typing import ClassVar
@@ -79,18 +78,18 @@ class VSCodeClientAdapter(MCPClientAdapter):
         """VS Code keys every entry by its full declared reference, never a short name."""
         return server_name or server_url
 
+    def peek_config_path(self):
+        """The ``.vscode/mcp.json`` path, without creating ``.vscode``."""
+        return str(self.project_root / ".vscode" / "mcp.json")
+
     def get_config_path(self, logger=None):
         """Get the path to the VSCode MCP configuration file in the repository.
 
         Returns:
             str: Path to the .vscode/mcp.json file.
         """
-        # Use the resolved project root, which may be explicitly provided
-        repo_root = self.project_root
-
-        # Path to .vscode/mcp.json in the repository
-        vscode_dir = repo_root / ".vscode"
-        mcp_config_path = vscode_dir / "mcp.json"
+        mcp_config_path = Path(self.peek_config_path())
+        vscode_dir = mcp_config_path.parent
 
         # Create the .vscode directory if it doesn't exist
         try:
@@ -130,14 +129,19 @@ class VSCodeClientAdapter(MCPClientAdapter):
         """
         config_path = self.get_config_path(logger=logger)
 
+        def report(error: Exception) -> None:
+            # A read error the shared reader turns into {} still reaches the logger;
+            # a parse refusal is named by the reader itself (#5596).
+            (logger or library_logger()).error(f"Error reading VSCode MCP configuration: {error}")
+
         try:
-            try:
-                with open(config_path, encoding="utf-8") as f:
-                    return json.load(f)
-            except (FileNotFoundError, json.JSONDecodeError):
-                return {}
+            from ...integration.user_config_reader import read_user_json_view
+
+            return read_user_json_view(
+                Path(config_path), None if self.user_scope else self.project_root, report
+            )
         except Exception as e:
-            (logger or library_logger()).error(f"Error reading VSCode MCP configuration: {e}")
+            report(e)
             return {}
 
     def configure_mcp_server(

@@ -26,10 +26,13 @@ from apm_cli.install.phases.lockfile_cache_pins import (
     sync_cache_pin_markers_from_disk,
     sync_cache_pin_markers_from_existing,
 )
+from apm_cli.install.phases.lockfile_commit_guard import fail_install_on_refusal as _refused
+from apm_cli.install.phases.lockfile_commit_guard import refuse_throttle_unresolved_rows
 from apm_cli.install.phases.lockfile_deploy_records import (
     stage_deployed_file,
     stage_package_records,
 )
+from apm_cli.install.phases.lockfile_rekey import with_portable_local_keys
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
@@ -91,11 +94,7 @@ class LockfileBuilder:
     ``build_and_save()`` is the single entry point -- it creates the
     lockfile from ``ctx.installed_packages``, attaches per-dependency
     metadata, selectively merges entries from a prior lockfile, and
-    writes when the semantic content has changed.
-
-    Each ``_attach_*`` / ``_merge_*`` helper mirrors one inline block
-    that previously lived inside ``_install_apm_dependencies``; the
-    logic is verbatim to preserve behaviour.
+    writes when the semantic content has changed (no indeterminate no-commit row, #5552).
     """
 
     def __init__(self, ctx: InstallContext) -> None:
@@ -172,6 +171,7 @@ class LockfileBuilder:
                 promote_content_hashes,
             )
 
+            refuse_throttle_unresolved_rows(self.ctx)
             lockfile = _LF.from_installed_packages(
                 self.ctx.installed_packages, self.ctx.dependency_graph
             )
@@ -253,6 +253,7 @@ class LockfileBuilder:
             sync_cache_pin_markers(self.ctx, lockfile)
         except Exception as e:
             self._handle_failure(e)
+            _refused(e)  # a refusal fails the install transaction (#5579)
 
     # -- private helpers (verbatim from original inline block) ----------
 
@@ -289,11 +290,7 @@ class LockfileBuilder:
 
     def _orphan_decision(self):
         """Ask the orphan owner which previous rows a full install retires."""
-        from apm_cli.install.orphans import (
-            DeploymentClaims,
-            OrphanOperation,
-            decide_orphan_removal,
-        )
+        from apm_cli.install.orphans import DeploymentClaims, OrphanOperation, decide_orphan_removal
 
         return decide_orphan_removal(
             operation=OrphanOperation.INSTALL,
@@ -304,6 +301,7 @@ class LockfileBuilder:
             intended=self.ctx.intended_dep_keys or set(),
             materialized=None,
             reachability=None,
+            retired_roots=(),
             deployment_claims=DeploymentClaims(
                 live_files=frozenset(),
                 retained=getattr(self.ctx, "orphan_cleanup_retained", {}),
@@ -313,16 +311,15 @@ class LockfileBuilder:
     def _attach_deployed_files(self, lockfile: LockFile) -> None:
         """Attach per-dependency deployed-file manifests, unioning targets.
 
-        Reconciliation is **target-scoped**, mirroring the symmetry that
-        on-disk stale cleanup already has (``phases/cleanup.py``). Entries a
-        prior install recorded for OTHER targets are preserved rather than
-        clobbered, so a multi-target deploy keeps every target's files in the
-        committed lockfile and they stay covered by the audit gates (issue
-        #1716). See :mod:`apm_cli.install.manifest_reconcile`.
+        Reconciliation is **target-scoped**, like on-disk stale cleanup: entries
+        recorded for OTHER targets are preserved, so a multi-target deploy keeps
+        every target's files in the committed lockfile, covered by the audit
+        gates (#1716). See :mod:`apm_cli.install.manifest_reconcile`.
         """
         from apm_cli.install.manifest_reconcile import reconcile_deployed_block
         from apm_cli.install.phases.cleanup import deployment_evidence, kept_prior_values
         from apm_cli.install.phases.targets import declared_target_profiles
+        from apm_cli.install.target_governance import hook_script_dir
 
         existing = self.ctx.existing_lockfile
         prior_ledger = None
@@ -427,6 +424,7 @@ class LockfileBuilder:
                 owner=dep_key,
                 include_ledger=True,
                 apply_disk_deletion=not lockfile_only,
+                script_dir=hook_script_dir(lockfile.dependencies[dep_key]),
                 user_scope=is_user_scope(getattr(self.ctx, "scope", None)),
                 completed_reintegration=completed,
                 retained_values=frozenset(kept_prior_values(self.ctx, prior_files)),
@@ -789,7 +787,7 @@ class LockfileBuilder:
 
     def _maybe_merge_partial(self, lockfile: LockFile, lockfile_path: Path, _LF: type) -> LockFile:
         if self.ctx.only_packages:
-            existing = _LF.read(lockfile_path)
+            existing = with_portable_local_keys(_LF.read(lockfile_path), self.ctx.source_root)
             if existing:
                 from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
 
@@ -942,13 +940,10 @@ class LockfileBuilder:
             self.ctx.logger.error(_lock_msg)
 
     def _reconcile_dropped_merge_hook_targets(self) -> None:
-        """Clean merge-hook JSON/sidecar state for targets dropped from ``targets:``.
+        """Clean merge-hook state for targets dropped from ``targets:`` (best-effort).
 
-        Best-effort, matching ``sync_cache_pin_markers_from_existing``'s own
-        convention: a failure here must never abort the install. Internal
-        malformed-state handling already fails closed and warns (see
-        ``HookIntegrator.reconcile_dropped_targets``); this wrapper only
-        guards against an unexpected exception escaping that call.
+        An unexpected exception never aborts the install; a config the owner
+        refused to parse is kept and fails it by name (#5596).
         """
         try:
             from apm_cli.core.scope import InstallScope
@@ -959,7 +954,7 @@ class LockfileBuilder:
 
             declared = declared_target_profiles(self.ctx)
             is_user = getattr(self.ctx, "scope", None) is InstallScope.USER
-            reconcile_dropped_merge_hook_targets(
+            stats = reconcile_dropped_merge_hook_targets(
                 self.ctx.project_root,
                 active_targets=self.ctx.targets,
                 declared_targets=declared,
@@ -968,6 +963,9 @@ class LockfileBuilder:
         except Exception as exc:
             if self.ctx.logger:
                 self.ctx.logger.verbose_detail(f"Dropped-target hook reconciliation skipped: {exc}")
+            return
+        for refusal in stats.get("refusals", []):
+            self.ctx.diagnostics.warn(refusal)
 
     def _reconcile_target_deployed_files(self, lockfile: LockFile | None) -> None:
         """Apply the canonical file contraction owner to the final lockfile."""

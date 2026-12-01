@@ -69,7 +69,9 @@ def _info(host: str, kind: str, port: int | None = None) -> HostInfo:
     """Build a HostInfo directly."""
     if kind == "github":
         api_base = "https://api.github.com"
-    elif kind in {"ghe_cloud", "ghes"}:
+    elif kind == "ghe_cloud":
+        api_base = f"https://api.{host}"
+    elif kind == "ghes":
         api_base = f"https://{host}/api/v3"
     elif kind == "ado":
         api_base = "https://dev.azure.com"
@@ -176,7 +178,7 @@ class TestGitHubFamilyApiUrls:
     def test_commits_api_ghe_cloud(self):
         backend = GHECloudBackend(host_info=_info("octo.ghe.com", "ghe_cloud"))
         url = backend.build_commits_api_url(_dep_ref(host="octo.ghe.com"), "main")
-        assert url == "https://octo.ghe.com/api/v3/repos/owner/repo/commits/main"
+        assert url == "https://api.octo.ghe.com/repos/owner/repo/commits/main"
 
     def test_commits_api_ghes(self):
         backend = GHESBackend(host_info=_info("git.acme.com", "ghes"))
@@ -379,3 +381,41 @@ class TestBackendDispatch:
     def test_backend_for_host_with_port(self):
         backend = backend_for_host("bitbucket.example.com", self.resolver, port=7999)
         assert backend.host_info.port == 7999
+
+
+_COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+
+@pytest.mark.parametrize(
+    ("kind", "body", "expected"),
+    (
+        ("gitlab", '{"id": "' + _COMMIT + '", "short_id": "0123456"}', _COMMIT),
+        ("gitlab", '{"id": "' + _COMMIT.upper() + '"}', _COMMIT),
+        ("gitlab", '{"id": "0123456"}', None),
+        ("gitlab", '{"id": "' + "z" * 40 + '"}', None),
+        ("gitlab", '{"short_id": "0123456"}', None),
+        ("gitlab", '[{"id": "' + _COMMIT + '"}]', None),
+        ("gitlab", "<html>not json</html>", None),
+        ("gitlab", _COMMIT, None),
+        ("github", _COMMIT, _COMMIT),
+        ("github", '{"id": "' + _COMMIT + '"}', None),
+    ),
+    ids=(
+        "gitlab-id",
+        "gitlab-upper",
+        "gitlab-short",
+        "gitlab-non-hex",
+        "gitlab-missing",
+        "gitlab-list",
+        "gitlab-non-json",
+        "gitlab-bare",
+        "github-bare",
+        "github-json",
+    ),
+)
+def test_commits_api_sha_reads_each_backends_answer(kind: str, body: str, expected) -> None:
+    """#5552: GitLab names the commit in a JSON ``id``; GitHub answers the bare SHA."""
+    from apm_cli.deps.host_backends import commits_api_sha
+
+    backend = types.SimpleNamespace(kind=kind)
+    assert commits_api_sha(backend, body) == expected

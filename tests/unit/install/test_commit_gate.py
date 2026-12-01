@@ -452,7 +452,11 @@ def test_the_merged_mcp_check_collects_silently_and_enforces_once(
     user_scope = scope is InstallScope.USER
     # Copilot loads "c" natively and Claude loads "x": the active runtime decides.
     servers = {"c": _server("c", {"copilot"}), "x": _server("x", {"claude"})}
-    current_view = SimpleNamespace(brought_in_by={"x": "acme/p"}, omissions={}) if view else None
+    current_view = (
+        SimpleNamespace(brought_in_by={"x": "acme/p"}, omissions={}, kept_root_names={"k"})
+        if view
+        else None
+    )
     prepared.return_value = SimpleNamespace(
         dependencies=list(servers.values()), current_view=current_view
     )
@@ -500,6 +504,8 @@ def test_the_merged_mcp_check_collects_silently_and_enforces_once(
     silent = kwargs["logger"]
     assert silent.verbose is False and silent.anything("x", y=1) is None
     assert ctx.preview_mcp_dependencies == tuple(servers.values())
+    # The preview keeps exactly the root servers the named install keeps (#5555).
+    assert ctx.preview_mcp_kept_roots == (frozenset({"k"}) if view else frozenset())
     assert ctx.mcp_policy_enforced is True
 
     if runtime is None:

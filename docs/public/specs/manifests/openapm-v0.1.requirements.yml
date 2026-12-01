@@ -170,7 +170,7 @@ requirements:
     keyword: MUST
     section: "5.2"
     conformance_class: consumer
-    notes: "full-SHA manifest pins must match resolved_commit during conformance audit"
+    notes: "full-SHA manifest pins must match resolved_commit during conformance audit; every git entry not routed through a registry proxy carries resolved_commit or the operation exits non-zero naming the dependency without rewriting the lockfile; a rate-limit fallback listing goes only to the dependency Git origin host and obtains or presents no credential because of the rate limit (one only after the listing's own authentication challenge)"
   - id: req-lk-004
     keyword: MUST
     section: "5.4"

@@ -50,7 +50,7 @@ from apm_cli.models.dependency.subsets import (
     skill_subset_filter_tokens,
     skill_subset_selects_all,
 )
-from apm_cli.utils.paths import relative_to
+from apm_cli.utils.paths import relative_to, resolve_path
 
 __all__ = [
     "SkillIntegrationResult",
@@ -564,7 +564,7 @@ class SkillIntegrator(BaseIntegrator):
         plan = self._skill_source_plan
         if plan is not None and plan.skill_discovery_complete is True:
             source_root = plan.source_root
-            physical_root = destination.parent.resolve()
+            physical_root = resolve_path(destination.parent)
             self._skill_completed_roots.setdefault(physical_root, set()).add(
                 relative_to(source, source_root).as_posix()
             )
@@ -981,7 +981,7 @@ class SkillIntegrator(BaseIntegrator):
                     managed_files is not None and rel_path.replace("\\", "/") in managed_files
                 ) or (
                     rewriter._ownership_snapshots is not None
-                    and target.resolve() in rewriter._native_skill_session_owners
+                    and resolve_path(target) in rewriter._native_skill_session_owners
                 )
                 prev_owner = (owned_by or {}).get(sub_name)
                 is_self_overwrite = self_owned(prev_owner, parent_name, rewriter, target)
@@ -1029,10 +1029,10 @@ class SkillIntegrator(BaseIntegrator):
             )
             if not copied:
                 continue
-            rewriter._native_skill_session_owners[target.resolve()] = parent_name
+            rewriter._native_skill_session_owners[resolve_path(target)] = parent_name
             promoted += target in rewriter._skill_changed_dirs
             if unchanged and not is_managed and not is_self_overwrite:
-                rewriter._skill_adopted.setdefault(target_skills_root.resolve(), set()).add(
+                rewriter._skill_adopted.setdefault(resolve_path(target_skills_root), set()).add(
                     sub_name
                 )
             if target / "SKILL.md" in copied:
@@ -1922,7 +1922,6 @@ class SkillIntegrator(BaseIntegrator):
             target_root_dir = project_root / target.root_dir
             if not target.auto_create and not target_root_dir.is_dir():
                 continue
-
             skill_base = project_root / target.skills_rel_root / skill_name
             rel_prefix = f"{target.skills_rel_root}/{skill_name}"
             deployed.extend(self._deploy_bin_files(bin_dir, skill_base, rel_prefix, force, logger))
@@ -1931,7 +1930,6 @@ class SkillIntegrator(BaseIntegrator):
             )
             if manifest is not None:
                 deployed.append(manifest)
-
         # Trust-posture warning: when bin/ is deployed without explicit
         # --trust-bin consent, surface a prominent warning so the user
         # knows executables are on Claude Code's PATH.
@@ -1941,7 +1939,6 @@ class SkillIntegrator(BaseIntegrator):
                 f"Plugin '{canonical}' adds executables to Claude Code's PATH. "
                 "Pass --trust-bin to allow, or --no-trust-bin to skip bin/ deployment.",
             )
-
         return deployed, None
 
     def _deploy_bin_files(
@@ -2027,18 +2024,15 @@ class SkillIntegrator(BaseIntegrator):
             src_hash = hashlib.sha256(src_file.read_bytes()).hexdigest()
             dst_hash = hashlib.sha256(dest_file.read_bytes()).hexdigest()
             skip_copy = src_hash == dst_hash
-
         if not skip_copy:
             write_seam.copy2(src_file, dest_file)
             self.note_rendered_write(dest_file)
-
         if make_executable and os.name == "posix":
             # User-only (0o700-style): set the exact deploy mode so group,
             # other, and special bits never survive from the source package.
             # Runs for both fresh copies and idempotent re-installs so files
             # previously deployed by older APM versions are hardened in-place.
             write_seam.chmod(dest_file, stat.S_IRWXU)
-
         if not skip_copy and logger:
             logger.progress(f"deployed {src_file.name} -> {rel_label}", symbol="check")
 
@@ -2062,7 +2056,6 @@ class SkillIntegrator(BaseIntegrator):
         from apm_cli.integration.targets import KNOWN_TARGETS
 
         source = targets if targets is not None else list(KNOWN_TARGETS.values())
-
         # Build the set of valid skill prefixes from targets
         skill_prefixes: list[str] = []
         for t in source:
@@ -2076,7 +2069,6 @@ class SkillIntegrator(BaseIntegrator):
                     skill_prefixes.append(COWORK_LOCKFILE_PREFIX)
                 continue
             skill_prefixes.append(f"{t.skills_rel_root}/")
-
         if managed_files is not None:
             cleanup = remove_synced_files(
                 managed_files,
@@ -2087,8 +2079,11 @@ class SkillIntegrator(BaseIntegrator):
                 evidence=evidence,
                 receipt_retirements=removed_paths,
             )
-            return {"files_removed": len(cleanup.deleted), "errors": len(cleanup.failed)}
-
+            return {
+                "files_removed": len(cleanup.deleted),
+                "errors": len(cleanup.failed),
+                "refused_links": len(cleanup.refused_links),
+            }
         # Without lockfile ownership nothing proves which skill directories
         # APM deployed, so legacy cleanup removes nothing.
         from apm_cli.utils.console import _rich_info

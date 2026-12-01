@@ -698,8 +698,8 @@ def check_mcp_ownership_migration(provider: FactsProvider) -> tuple[Violation, .
             "delete_emptied_config",
         ),
         (
-            "src/apm_cli/integration/hook_integrator.py",
-            "_clean_apm_source_from_json",
+            "src/apm_cli/integration/hook_source_cleanup.py",
+            "clean_source_entries",
             "remove_emptied_hook_file",
         ),
         (

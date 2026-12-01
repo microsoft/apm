@@ -244,6 +244,8 @@ class APMDependencyResolver:
         self._update_refs = update_refs
         self._update_keys = update_keys
         self._scoped_rechecked: set[str] = set()
+        # Marketplace resolution warnings, shown through the install logger (#5635).
+        self._marketplace_warnings: list[str] = []
         self._existing_lockfile = existing_lockfile
         self._reference_resolver = reference_resolver
         self._frozen = frozen
@@ -692,7 +694,7 @@ class APMDependencyResolver:
             dep_ref.marketplace_name,
             version_spec=dep_ref.marketplace_version_spec,
             auth_resolver=self._auth_resolver,
-            warning_handler=_logger.warning,
+            warning_handler=self._marketplace_warnings.append,
             # An update accepts a changed ref for the plugins it selects; an
             # unselected plugin keeps its locked ref, and a catalog read for
             # locked server metadata does not choose the download, so neither
@@ -1210,6 +1212,7 @@ class APMDependencyResolver:
 
         self._propagate_production(tree)
         self._apply_edge_selections(tree)
+        tree.resolution_warnings.extend(dict.fromkeys(self._marketplace_warnings))
         return tree
 
     def _propagate_production(self, tree: DependencyTree) -> None:
@@ -1306,7 +1309,9 @@ class APMDependencyResolver:
         )
         edge = self._edge_refs.get((node.dependency_ref.get_unique_key(), id(chosen)))
         if edge is not None:
-            node.dependency_ref = with_declaring_edge(node.dependency_ref, edge)
+            node.dependency_ref = with_declaring_edge(
+                node.dependency_ref, edge, node.parent, chosen
+            )
         if chosen is node.parent:
             return
         node.parent = chosen

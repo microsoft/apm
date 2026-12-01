@@ -617,10 +617,21 @@ def test_install_after_device_only_root_change_succeeds_and_rebinds(
     assert data["root_identity"] == [30, 257]
     assert data.get("root_birth_time") == birth_time
 
+    # #5611: a recreated root (another inode) whose recorded file was edited is refused.
     current["stat"] = root_stat(31, 258)
-    with pytest.raises(RuntimeError, match="installation binding does not match"):
+    deployed = Path(next(iter(data["destinations"].values())))
+    original = deployed.read_bytes()
+    deployed.write_bytes(original + b"\nlocal edit\n")
+    with pytest.raises(RuntimeError, match="appears to have been recreated"):
         _install(fixture)
     assert json.loads(receipt.read_text(encoding="utf-8")) == data
+    assert deployed.read_bytes() == original + b"\nlocal edit\n"
+
+    # Every recorded file holding its bytes proves the root: install rebinds it.
+    deployed.write_bytes(original)
+    recreated = _install(fixture)
+    assert recreated.exit_code == 0
+    assert json.loads(receipt.read_text(encoding="utf-8"))["root_identity"] == [31, 258]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows root identity is not rebound")

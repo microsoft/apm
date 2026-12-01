@@ -15,7 +15,7 @@ Two scopes, because the two signals need different ones:
 
 from __future__ import annotations
 
-import json
+import errno
 import tomllib
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -28,8 +28,9 @@ from ..integration.hook_bundle import is_deployed_hook_module_metadata
 from ..integration.hook_integrator import native_hook_config
 from ..integration.hook_native_formats import HookContentEntry, inspect_native_hooks
 from ..integration.targets import TargetProfile
+from ..integration.user_config_reader import parse_strict_json
 from ..security.content_scanner import ContentScanner, ScanFinding, pointer_location
-from ..utils.path_security import open_regular_file
+from ..utils.path_security import followed_user_link, open_regular_file
 from .primitive_discovery import (
     PrimitiveSurface,
     iter_surface_files,
@@ -173,9 +174,17 @@ def _regular_bytes(path: Path) -> bytes:
     """The bytes of *path*; ``OSError`` unless it is a regular file that is not a link.
 
     A FIFO or device at a deployed path reads as not a primitive and never
-    blocks (#5280).
+    blocks (#5280). Under a ``-g`` audit, a link ``-g`` writes through (a
+    stow-style merged hook config) is read as install wrote it; its target must
+    itself be a regular file.
     """
-    with open_regular_file(path) as handle:
+    try:
+        with open_regular_file(path) as handle:
+            return handle.read()
+    except OSError as exc:
+        if exc.errno != errno.ELOOP or not followed_user_link(path):
+            raise
+    with open_regular_file(path, follow_links=True) as handle:
         return handle.read()
 
 
@@ -192,8 +201,10 @@ def _content_entries(
     if surface.kind == "hooks":
         config = native_hook_config(surface.target)
         # Untranslated newlines: the canonical deployed-file hash alone normalizes them.
-        text = _regular_bytes(path).decode("utf-8")
-        document = json.loads(text, object_pairs_hook=_reject_duplicate_keys)
+        raw = _regular_bytes(path)
+        text = raw.decode("utf-8")
+        # A user-owned merged config may start with a BOM; parse it as merge does (#5596).
+        document = parse_strict_json(raw, path, object_pairs_hook=_reject_duplicate_keys)
         if is_deployed_hook_module_metadata(
             path, text, target_name=surface.target, recorded_hash=recorded_hash
         ):
@@ -372,8 +383,12 @@ def _mark_owned_hook_entries(
     if not surface.shared or surface.kind != "hooks" or config is None:
         return result
     from ..integration.hook_ownership import apm_owned_hook_entry_pointers
+    from ..integration.hook_shared_scope import edited_owned_entry_pointers
 
-    owned = apm_owned_hook_entry_pointers(path, config.event_container_key)
+    # An edited APM entry is still APM's, never untracked (R151).
+    owned = apm_owned_hook_entry_pointers(
+        path, config.event_container_key
+    ) | edited_owned_entry_pointers(path, config.event_container_key)
     if not owned:
         return result
     return replace(

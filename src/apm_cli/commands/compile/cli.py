@@ -422,6 +422,7 @@ def _handle_global_flag(dry_run: bool, logger: CommandLogger, *, clean: bool = F
     import yaml
 
     from ...compilation import compile_user_root_contexts
+    from ...compilation.user_root_context import COPILOT_CUSTOM_INSTRUCTIONS_DIRS
     from ...core.errors import TargetResolutionError
     from ...core.scope import InstallScope, get_apm_dir
     from ...models.manifest_io import InvalidManifestError
@@ -533,6 +534,12 @@ def _handle_global_flag(dry_run: bool, logger: CommandLogger, *, clean: bool = F
             logger.verbose_detail(f"{tname}: skipped (no global instructions)")
         elif status == "skipped-native-rules":
             logger.verbose_detail(f"{tname}: skipped (instructions already in native rules)")
+        elif status == "skipped-env-reader":
+            logger.info(
+                f"{tname}: kept {display_path} because {COPILOT_CUSTOM_INSTRUCTIONS_DIRS} "
+                "lists its directory, so Copilot CLI reads it.",
+                symbol="info",
+            )
         elif status == "skipped-redundant":
             logger.info(
                 f"{tname}: retained redundant {display_path}. "
@@ -546,8 +553,8 @@ def _handle_global_flag(dry_run: bool, logger: CommandLogger, *, clean: bool = F
                 else "symlink"
             )
             logger.warning(
-                f"{tname}: retained {display_path} ({reason}). "
-                "Review and rename or remove it manually before regenerating."
+                f"{tname}: kept {display_path} ({reason}); APM never overwrites or "
+                "deletes it. Rename or remove it yourself if you no longer need it."
             )
         elif status in {"removed", "would-remove"}:
             removed_count += 1
@@ -1413,14 +1420,17 @@ def _run_compilation(  # noqa: PLR0912 -- one flow per compile mode
 
     if result.success and not dry_run:
         from ...install.manifest_reconcile import reconcile_project_deployed_state
+        from ...utils.diagnostics import DiagnosticCollector
 
+        reconciled = DiagnosticCollector(verbose=verbose)
         reconcile_project_deployed_state(
             Path(_src).resolve(),
             explicit_target=target,
             deploy_root=Path(".").resolve(),
             lock_root=Path(".").resolve(),
-            verbose=verbose,
+            diagnostics=reconciled,
         )
+        reconciled.render_summary()
 
     perf_stats.render_summary(logger, project_root=str(_src))
 
@@ -1625,6 +1635,10 @@ def compile(  # noqa: PLR0913 -- Click handler
     # Must be checked before --watch / --root guards so we return early.
     if global_:
         from click.core import ParameterSource
+
+        from ...integration.targets import user_scope_link_policy
+
+        ctx.with_resource(user_scope_link_policy(True))
 
         allowed_with_global = {"global_", "dry_run", "verbose", "clean"}
         flag_names = {

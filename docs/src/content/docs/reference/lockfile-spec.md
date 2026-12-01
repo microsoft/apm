@@ -302,7 +302,7 @@ on the next lockfile write. No new fields are added for this.
 | `port` | int | no | Non-standard SSH/HTTPS port. Validated to `1..65535` on read. |
 | `registry_prefix` | string | no | URL path prefix when resolved through a registry proxy (e.g. `artifactory/github`). |
 | `resolved_ref` | string | no | The user-supplied ref from `apm.yml` (`main`, `v1.2.0`, a SHA). |
-| `resolved_commit` | string | no | Exact 40-char commit SHA installed. The pin. |
+| `resolved_commit` | string | no | Exact 40-char commit SHA installed. The pin. Every Git-sourced row carries it: when no API or `git ls-remote` names the commit, the install exits non-zero instead of writing the row. Artifactory-routed rows are the one exclusion. |
 | `name` | string | no | Package name as declared in the dependency's own `apm.yml` at resolution time. For `package_type: claude_skill`, the name comes from `SKILL.md` frontmatter with the directory name as fallback. **SELF-ASSERTED** author-claim metadata -- NOT integrity-verified and MUST NOT be used for trust decisions or identity keying. Cross-reference `repo_url` + `resolved_commit` (or `resolved_hash`) for ordinary provenance. [Replacement entries](#root-source-replacement-evidence-candidate) instead use `replacement.source` with the selected commit or content hash; `repo_url` retains original ownership. Omitted when absent. |
 | `version` | string | no | Resolved package version. For registry entries: the exact version selected from the registry for reinstall; `resolved_hash` remains the integrity anchor. For Git-semver selections, including marketplace object-form `version`, this is the selected semver recorded with `constraint` and `resolved_tag`. Otherwise Git/local entries carry the dependency's `apm.yml` version as display/inventory metadata, or `unknown` for `package_type: claude_skill` without `apm.yml`. Replay uses `resolved_ref`/`resolved_commit`, not inventory versions. Inventory metadata is **SELF-ASSERTED**; see `name` above. |
 | `virtual_path` | string | no | Subpath inside the repo for virtual packages (monorepo subpaths). |
@@ -351,7 +351,19 @@ fields are persisted.
 Lockfile dependency keys keep `github.com` implicit for migration stability:
 existing `github.com` entries remain keyed as `owner/repo`. Local dependencies
 use `local_path` directly. Virtual dependencies append `virtual_path` to the
-base repo key. Entries for non-default hosts prefix the key with the lowercased
+base repo key. A local package declared by another local package is keyed
+`local:<anchored_local_path>`: its directory relative to the project root, with
+`../` for a sibling in the same Git repository (a monorepo), so clones at
+different paths write the same lockfile. A project in no repository (a
+home-directory `~/.git` does not count) also records `../` when the project and
+the package share a parent directory other than `/`, a drive root, or your home
+directory or its parents, as with `/work/app` and `/work/lib` or `~/work/app`
+and `~/work/lib`.
+Otherwise the path is absolute: a package in another repository, or sharing only
+`/`, a drive root, your home directory or one of its parents, or on another
+drive. Lockfiles written before this rule
+keep working with `--frozen`; the next `apm install` re-keys those rows in
+place, keeping their owners. Entries for non-default hosts prefix the key with the lowercased
 host (`host/owner/repo`), so `github.com/team/skills` and
 `gitea.myorg.com/team/skills` can coexist without overwriting each other, and
 host casing cannot create duplicate keys. A non-default `port` names another

@@ -236,9 +236,20 @@ def _written_by_apm(entry: object, expected: dict) -> bool:
 
 
 def _cleanup_failed(
-    runtime: str, spec: _LSPTargetSpec, user_scope: bool, exc: Exception, fail: bool
+    runtime: str,
+    spec: _LSPTargetSpec,
+    user_scope: bool,
+    exc: Exception,
+    fail: bool,
+    *,
+    logger=None,
+    stale: builtins.set | None = None,
 ) -> None:
-    """Log a failed target cleanup; raise the actionable refusal when it must not pass."""
+    """Log a failed target cleanup; raise the actionable refusal when it must not pass.
+
+    A link the cleanup refuses (a ``-g`` link where no link is followed, as on
+    Windows) keeps the stale servers; they are named once, never left silently (I7).
+    """
     label = spec.label(user_scope=user_scope)
     _log.debug("Failed to clean stale LSP servers from %s", label, exc_info=True)
     if fail:
@@ -248,6 +259,18 @@ def _cleanup_failed(
             f"LSP cleanup failed for target '{runtime}' at {label}: {exc}. "
             "Review the path and permissions, then retry."
         ) from exc
+    if logger is not None and stale and isinstance(exc, PathTraversalError):
+        from apm_cli.core.remediation import kept_note
+        from apm_cli.utils.diagnostics import printable_ascii_text
+
+        names = printable_ascii_text(", ".join(sorted(stale)))
+        logger.warning(
+            kept_note(
+                f"stale LSP servers ({names}) in {printable_ascii_text(label)}",
+                "APM does not write through a linked path there",
+                "Remove them by hand if they are no longer needed.",
+            )
+        )
 
 
 def _report_removed(logger, runtime: str, label: str, removed: list[str], *, user_scope: bool):
@@ -1309,8 +1332,14 @@ class LSPIntegrator:
         owned_keys.update(key for key, value in spec.created_defaults if config.get(key) == value)
         if servers_key is not None:
             owned_keys.add(servers_key)
-        if not servers and owned_keys and set(config) <= owned_keys:
-            write_seam.unlink(plan.config_path)
+        from apm_cli.integration.config_file_provenance import delete_emptied_config
+
+        emptied = not servers and bool(owned_keys) and set(config) <= owned_keys
+        # plan.config_path is the resolved file; the provenance owner judges the
+        # path as configured, so a -g user link (or a file behind one) is never
+        # deleted for lack of a record that APM created it (S113, R158).
+        logical = spec.path(project_root, user_scope=user_scope)
+        if emptied and delete_emptied_config(logical, root=logical.parent, empty=True):
             for directory in spec.cleanup_empty_dirs(project_root, user_scope=user_scope):
                 try:
                     write_seam.rmdir(directory)
@@ -1384,7 +1413,15 @@ class LSPIntegrator:
                     plugin_roots=plugin_roots,
                 )
             except Exception as exc:
-                _cleanup_failed(runtime, spec, user_scope, exc, fail_on_write_error)
+                _cleanup_failed(
+                    runtime,
+                    spec,
+                    user_scope,
+                    exc,
+                    fail_on_write_error,
+                    logger=logger,
+                    stale=stale_names,
+                )
                 continue
             if plan is not None:
                 plans.append((runtime, spec, plan))
