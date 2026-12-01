@@ -31,6 +31,8 @@ def _read_config_json(path: Path) -> Any:
         with open_regular_file(Path(os.path.realpath(path))) as handle:
             document = parse_strict_json(handle.read(), path)
     except FileNotFoundError:
+        if os.path.islink(path):
+            raise  # a dangling link may hold APM's entries: unreadable, so owned (fail closed)
         return None
     if not isinstance(document, dict):  # '[]' or 'null': unreadable, so owned (fail closed)
         raise ValueError(f"{path} is not a JSON object")

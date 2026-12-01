@@ -226,19 +226,16 @@ def _holds_apm_hook_entries(project_root: Path, target) -> bool:
 def _refuse_unreadable_pruned_hooks(project_root: Path, targets, pruned_keys, logger) -> None:
     """Exit 1, naming each config once, when one holding pruned entries cannot be read."""
     from ..core.remediation import PRUNE_HOOK_CONFIG_REFUSED
-    from ..integration.hook_ownership import lock_hook_markers, refused_uninstall_hook_configs
+    from ..integration.hook_ownership import refused_uninstall_hook_configs
     from .uninstall.recorded_targets import stop_refused_uninstall
 
-    lockfile = LockFile.read(get_lockfile_path(project_root))
-    unreadable = refused_uninstall_hook_configs(
-        project_root, targets, lock_hook_markers(lockfile, pruned_keys)
-    )
-    if unreadable:
-        step = PRUNE_HOOK_CONFIG_REFUSED.sentence()  # on each line: one line per item (R171c)
+    unparseable: list[str] = []  # the parse owner's own line names that config once (#5609)
+    unreadable = refused_uninstall_hook_configs(project_root, targets, unparseable)
+    if unparseable or unreadable:  # uninstall's block: each config named once, one remedy
         stop_refused_uninstall(
             logger,
-            [f"Preserved managed hook path: {shown}. {step}" for shown in unreadable],
-            None,
+            [*unparseable, *(f"Preserved managed hook path: {shown}" for shown in unreadable)],
+            PRUNE_HOOK_CONFIG_REFUSED.sentence(),
             command="Prune",
         )
 

@@ -253,7 +253,7 @@ def refused_uninstall_hook_configs(
             continue
         box = _MERGE_HOOK_TARGETS[target.name].event_container_key  # 'hooks: []' named (QL)
         try:
-            read_cleanup_hook_configs(
+            _read_config_past_its_sidecar(
                 json_path, sidecar, root, user_scope=user_scope, container=box
             )
         except UnparseableUserConfigError as exc:
@@ -270,6 +270,24 @@ def refused_uninstall_hook_configs(
             special = os.path.exists(json_path) and not os.path.isfile(json_path)
             named.append(f"{shown}: it is not a regular file" if special else shown)
     return named
+
+
+def _read_config_past_its_sidecar(
+    json_path: Path, sidecar: Path, root: Path, *, user_scope: bool, container: str
+):
+    """Read *json_path* as cleanup does; a corrupt APM sidecar alone is no refusal (R-kept).
+
+    Cleanup keeps the entries it cannot prove and names that sidecar once, so a
+    preflight never asks the user to repair APM's own record first (QL ruling).
+    """
+    try:
+        read_cleanup_hook_configs(
+            json_path, sidecar, root, user_scope=user_scope, container=container
+        )
+    except OSError as exc:
+        if getattr(exc, "sidecar", None) is None:
+            raise
+        read_cleanup_hook_configs(json_path, None, root, user_scope=user_scope, container=container)
 
 
 def merge_config_target(json_path: Path, *, user_scope: bool) -> Path:
