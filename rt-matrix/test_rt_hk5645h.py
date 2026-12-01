@@ -253,3 +253,44 @@ def test_HK45H_T_mid_pipeline_failure_full_rollback(tmp_path, scope):
     if r.rc == 0:
         pytest.skip("N/A: the directory config did not fail the install at this ref")
     assert not changed, f"a failed install left partial state: {changed}\n" + r.tail()
+
+
+def _bindings(s: Shared, needle: str) -> list[tuple[str, str]]:
+    doc = json.loads((read_bytes(_cfg(s, "claude")) or b"{}").decode("utf-8-sig") or "{}")
+    out = []
+    for event, rows in (doc.get("hooks") or {}).items():
+        for row in rows:
+            if needle in json.dumps(row.get("hooks", [])):
+                out.append((event, row.get("matcher", "")))
+    return sorted(out)
+
+
+@pytest.mark.parametrize("phase", ["uninstall", "drop"])
+@pytest.mark.parametrize("updater", ["project", "user"])
+@pytest.mark.parametrize("change", ["matcher", "event"])
+def test_HK45H_T4_full_binding_keep(tmp_path, change, updater, phase):
+    """#5659: both scopes ship 'echo t4' on PreToolUse/Bash; the updater moves it (same command) to matcher Read
+    or event PostToolUse; the other scope retires. Exactly the updater's binding remains; no obsolete entry."""
+    tok = _tok(f"T4-{change}-{updater}-{phase}")
+    cmd = f"echo t4-{tok}"
+    s = _both(tmp_path, tok, {"type": "command", "command": cmd})
+    other = "user" if updater == "project" else "project"
+    moved = s.w.iso.root / "moved" / "pkga"
+    (moved / "hooks").mkdir(parents=True)
+    (moved / ".apm/skills/s").mkdir(parents=True)
+    (moved / "apm.yml").write_text("name: pkga\nversion: 1.1.0\n")
+    (moved / ".apm/skills/s/SKILL.md").write_text("---\nname: s\ndescription: a\n---\nb\n")
+    event, matcher = ("PreToolUse", "Read") if change == "matcher" else ("PostToolUse", "Bash")
+    (moved / "hooks/hooks.json").write_text(json.dumps(
+        {"hooks": {event: [{"matcher": matcher, "hooks": [{"type": "command", "command": cmd}]}]}}))
+    s.manifest(updater, [str(moved)])
+    ru = s.install(updater)
+    mid = _bindings(s, cmd)
+    r = s.uninstall(other) if phase == "uninstall" else s.drop(other)
+    end = _bindings(s, cmd)
+    evidence(f"5645h/T4/{change}/{updater}/{phase}", PROMISE, "gate", rcu=ru.rc, rc=r.rc, hang=r.hang, mid=mid,
+             end=end, warns=r.warns()[:3])
+    assert ru.rc == 0, ru.tail()
+    assert (event, matcher) in mid, f"setup: the updater's new binding not deployed: {mid}\n" + ru.tail()
+    assert not r.hang and r.rc == 0, r.tail()
+    assert end == [(event, matcher)], f"#5659: expected only the updater's binding, got {end}\n" + r.tail()
