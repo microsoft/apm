@@ -224,4 +224,45 @@ def test_HK54_combined_xy_r130_dl1_dl2_one_world(tmp_path):
     assert any("cmbY" in c for c in mid) and any("cmbX" in c for c in mid), f"X->Y mid-state wrong: {mid}"
     assert any("cmbG" in c for c in end), f"dl1/dl2: the -g-only entry was lost: {end}"
     assert any("cmbX" in c for c in end), f"dl2/R130: the -g scope's X was lost: {end}"
-    assert not any("cmbY" in c or "cmbH" in c for c in end), f"retired project entries leaked: {end}"
+    kept_named = [w for v in steps.values() for w in v.warns() if w.startswith("[!] Kept hook entry")]
+    for tag in ("cmbY", "cmbH"):
+        if any(tag in c for c in end):  # R130 fail-closed keep is allowed only when named once
+            assert sum(tag in w for w in kept_named) == 1, f"{tag} kept without exactly one R130 note: {kept_named}"
+    assert steps["p4_dl2"].rc in (0, 1), steps["p4_dl2"].tail()
+
+
+def _all_cfgs(w):
+    from hk_harness import CFG
+    out = {t: w.base / c for t, c in CFG.items()}
+    if w.scope == "user":
+        out["windsurf"] = w.base / ".codeium/windsurf/hooks.json"
+    return out
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_HK54_R149_removal_retires_everywhere(tmp_path, scope):
+    """A dep's entries recorded on a target the manifest no longer selects: uninstall still retires every
+    entry carrying its marker on every target, with no dangling script reference."""
+    for trio in (("claude", "cursor", "windsurf"), ("claude", "gemini", "windsurf")):
+        w = World(tmp_path / "-".join(trio), scope, targets=trio)
+        w.hooked()
+        w.manifest()
+        r0 = w.install()
+        if r0.rc == 0:
+            break
+    assert r0.rc == 0, r0.tail()
+    cfgs = _all_cfgs(w)
+    before = {t: (read_bytes(p) or b"").count(b"pkga") for t, p in cfgs.items()}
+    w.targets = trio[:2]
+    w.manifest()
+    r = w.uninstall()
+    after = {t: (read_bytes(p) or b"").count(b"pkga") for t, p in cfgs.items()}
+    scripts = sorted(str(p) for root in {".claude", ".cursor", ".gemini", ".windsurf", ".codeium"}
+                     for p in (w.base / root).rglob("pkga.py"))
+    evidence(f"5654/R149/{scope}/{'+'.join(trio)}", "P-OWN-install-scope-authority", "gate", rc=r.rc,
+             hang=r.hang, before=before, after=after, scripts=scripts[:4], warns=r.warns()[:3])
+    assert not r.hang and "Traceback" not in r.text, r.tail()
+    assert before.get(trio[2], 0) > 0, f"setup: nothing recorded on {trio[2]}: {before}"
+    left = {t: n for t, n in after.items() if n}
+    assert not left, f"R149: entries with the dep's marker remain on {left}\n" + r.tail()
+    assert not scripts, f"R149: dangling/leaked scripts: {scripts}\n" + r.tail()

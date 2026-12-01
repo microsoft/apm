@@ -291,6 +291,7 @@ def test_HK56_dep_marker_collides_with_root_marker(tmp_path, retire):
     r0 = w.install()
     assert r0.rc == 0, r0.tail()
     before = _cmds(w.cfg())
+    evidence(f"5656/collide-setup/{retire}", P_OWN, "info", rc=r0.rc, before=before, warns=r0.warns()[:4])
     if retire == "dep":
         r = w.apm("uninstall", str(dep))
         want_gone, want_kept = f"dep-{tok}", f"own{tok}"
