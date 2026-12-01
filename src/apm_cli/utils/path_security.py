@@ -432,9 +432,17 @@ class PinnedDirs:
             return None  # not a directory: the path operation reports it
         _refuse_unjudged_link(candidate, roots)
         try:
-            return os.open(name, _DIR_FLAGS, dir_fd=parent)
+            judged = os.stat(name, dir_fd=parent)  # the target the verdict judged
+            fd = os.open(name, _DIR_FLAGS, dir_fd=parent)
         except OSError:
             return None
+        # One fstat binds the open to the verdict: a link retargeted between the two
+        # never pins its new target; the path operation's own walk judges it (R-198u).
+        opened = os.fstat(fd)
+        if (opened.st_dev, opened.st_ino) != (judged.st_dev, judged.st_ino):
+            os.close(fd)
+            return None
+        return fd
 
     def _final_present(self, fd: int, text: str, name: str, roots: tuple[str, ...]) -> bool:
         """Whether the final component is there, after the walk's verdict on a link."""
