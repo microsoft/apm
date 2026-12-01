@@ -18,6 +18,8 @@
     "tests/unit/test_deployment_materialization_receipts.py::test_another_profiles_mcp_config_is_read_only_as_a_singly_linked_regular_file",
     "tests/lifecycle/scenarios/test_mcp_server_table_shape.py::test_uninstall_refuses_a_list_server_table_by_name",
     "tests/unit/install/test_mcp_write_receipts.py::test_an_array_server_table_is_never_retired_through",
-    "tests/unit/install/test_mcp_write_receipts.py::test_a_fifo_swapped_in_after_the_file_check_is_refused_without_blocking"
+    "tests/unit/install/test_mcp_write_receipts.py::test_a_fifo_swapped_in_after_the_file_check_is_refused_without_blocking",
+    "tests/unit/install/test_mcp_write_receipts.py::test_an_adapter_reads_a_list_server_table_as_no_entries",
+    "tests/unit/install/test_mcp_write_receipts.py::test_the_detector_reads_a_non_object_server_table_as_no_servers"
   ]
 }

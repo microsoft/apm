@@ -308,7 +308,10 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         if not self._supports_runtime_env_substitution:
             return None
         key = self.determine_config_key(server_url, server_name, server_info)
-        previous = (self.get_current_config().get(self.mcp_servers_key) or {}).get(key)
+        from ...core.conflict_detector import object_server_table
+
+        current = self.get_current_config()
+        previous = (object_server_table(current, self.mcp_servers_key) or {}).get(key)
         return previous if isinstance(previous, dict) else None
 
     def _record_env_diagnostics(self, config_key, server_config, previously_baked):
@@ -364,7 +367,9 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         """Explain a preserved entry where apm.yml has references or APM writes a path."""
         if self._is_user_scope():
             return None
-        servers = self.get_current_config().get(self.mcp_servers_key) or {}
+        from ...core.conflict_detector import object_server_table
+
+        servers = object_server_table(self.get_current_config(), self.mcp_servers_key) or {}
         # Self-defined servers keep their declared name as the key (#3493);
         # registry servers use the historical short key.
         native = servers.get(name, servers.get(self.determine_config_key(name, None)))

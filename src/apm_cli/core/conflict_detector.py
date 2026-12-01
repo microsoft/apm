@@ -6,6 +6,19 @@ from typing import Any
 from ..adapters.client.base import MCPClientAdapter
 
 
+def object_server_table(config: Any, key: str) -> dict[str, Any] | None:
+    """A copy of *config*'s MCP server table; None when that table is not an object.
+
+    The one "object server table" rule (#5653): a missing or null table holds
+    no servers, and a list (for example ``[[name, entry]]``) is never coerced
+    into entries -- it proves, removes and names nothing.
+    """
+    table = config.get(key) if isinstance(config, Mapping) else None
+    if table is None:
+        return {}
+    return dict(table) if isinstance(table, Mapping) else None
+
+
 class MCPConflictDetector:
     """Handles detection and resolution of MCP server configuration conflicts."""
 
@@ -121,10 +134,9 @@ class MCPConflictDetector:
         key = self.adapter.mcp_servers_key
         if not key:
             return {}
-        table = existing_config.get(key, {}) or {}
-        if not isinstance(table, Mapping):
+        servers = object_server_table(existing_config, key)
+        if servers is None:
             return None
-        servers: dict[str, Any] = dict(table)
 
         if key == "mcp_servers":
             # Codex TOML quirk: handle ``mcp_servers."name"`` flat keys in

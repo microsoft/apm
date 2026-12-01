@@ -271,7 +271,9 @@ class CopilotClientAdapter(MCPClientAdapter):
             current = self.get_current_config()
         except Exception:
             return set(), False
-        servers = current.get(self.mcp_servers_key) or {}
+        from ...core.conflict_detector import object_server_table
+
+        servers = object_server_table(current, self.mcp_servers_key) or {}
         # Match the same key resolution rule used below.
         if server_name:
             key = server_name

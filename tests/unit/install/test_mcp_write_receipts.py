@@ -1244,3 +1244,21 @@ def test_the_detector_reads_a_non_object_server_table_as_no_servers(project: Pat
 
     assert detector.server_table() is None
     assert detector.get_existing_server_configs() == {}
+
+
+@pytest.mark.parametrize("runtime", ["copilot", "claude"])
+def test_an_adapter_reads_a_list_server_table_as_no_entries(project: Path, runtime: str) -> None:
+    """#5653: adapter reads share the owner rule; a list neither crashes nor yields entries."""
+    from apm_cli.factory import ClientFactory
+
+    client = ClientFactory.create_client(runtime, project_root=project, user_scope=False)
+    config = Path(client.get_config_path())
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps({"mcpServers": [[SERVER, ENTRY]]}) + "\n")
+    before = config.read_bytes()
+
+    if runtime == "copilot":
+        assert client._collect_previously_baked_keys(SERVER, SERVER) == (set(), False)
+    else:
+        assert client.native_conflict_guidance(SERVER, ENTRY) is None
+    assert config.read_bytes() == before
