@@ -2229,7 +2229,13 @@ def _set_bundle_hash(project: Path, path: str, digest: str | None) -> None:
 def test_bundle_reinstall_over_an_unrecorded_hash_is_no_integrity_refusal(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """R140 (i): an ABSENT bundle hash (an older lock) is unprovable, never a corrupt lock."""
+    """R140 (i): an ABSENT bundle hash (an older lock) is unprovable, never a corrupt lock.
+
+    The reinstall ships the same skill bytes, so the file is re-proved by the
+    bytes this install renders: one outcome, exit 0 with NO Kept line, and the
+    claim is kept with its hash recorded again. (An unprovable file the bundle
+    no longer ships is #5604's single Kept line.)
+    """
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     _producer, bundle, key = _packed_bundle(world, tmp_path)
     consumer = _approved_consumer(world, "unrecorded-hash-consumer", key)
@@ -2239,9 +2245,13 @@ def test_bundle_reinstall_over_an_unrecorded_hash_is_no_integrity_refusal(
     result = world.apm(consumer, "install", str(bundle))
 
     text = output(result)
+    assert result.returncode == 0, text
     assert "canonical sha256" not in text and "local_deployed_file_hashes" not in text, text
+    assert [line for line in text.splitlines() if "[!] Kept" in line] == [], text
     assert (consumer / _SKILL).is_file()
-    assert _SKILL in world.lock(consumer)["local_deployed_files"]
+    lock = world.lock(consumer)
+    assert _SKILL in lock["local_deployed_files"]
+    assert re.fullmatch(r"sha256:[0-9a-f]{64}", lock["local_deployed_file_hashes"][_SKILL])
 
 
 def test_bundle_install_refuses_a_malformed_recorded_hash_before_any_change(
