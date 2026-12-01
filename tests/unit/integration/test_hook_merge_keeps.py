@@ -40,3 +40,33 @@ def test_an_unreadable_merged_config_keeps_every_claimed_script(tmp_path: Path) 
     held = kept_script_claims(tmp_path, target, "p", {"p"}, set(scripts))
 
     assert sorted(held.target_paths) == sorted(tmp_path / script for script in scripts)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash .claude/hooks/p/scripts/p.sh",
+        '"C:\\proj\\.claude\\hooks\\p\\scripts\\p.sh"',  # a Windows spelling (#5708 review)
+    ],
+    ids=["posix", "windows"],
+)
+def test_a_former_twin_holds_the_script_it_runs_in_any_spelling(
+    tmp_path: Path, command: str
+) -> None:
+    """R189c: uninstall keeps an unclaimed user entry running a removed script, names it
+    once and holds that script, whatever separators the command spells it with."""
+    import json
+
+    from apm_cli.integration.hook_merge_keeps import name_former_twins
+
+    config = tmp_path / ".claude" / "settings.json"
+    config.parent.mkdir(parents=True)
+    twin = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+    config.write_text(json.dumps({"hooks": {"PreToolUse": [twin]}}), encoding="utf-8")
+    script = ".claude/hooks/p/scripts/p.sh"
+    named: list[str] = []
+
+    held = name_former_twins(tmp_path, [KNOWN_TARGETS["claude"]], {script}, named.append)
+
+    assert held == {script}
+    assert len(named) == 1 and "a script of the removed package" in named[0], named
