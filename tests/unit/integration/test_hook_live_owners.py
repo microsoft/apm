@@ -31,9 +31,8 @@ class _Row:
 
 
 def _live(tmp_path: Path, *rows: tuple[str, str]):
-    return owner_identities(
-        [(tmp_path / "apm.lock.yaml", [(c, _Row(c, leaf)) for c, leaf in rows])]
-    )
+    found = {c: _Row(c, leaf) for c, leaf in rows}
+    return owner_identities({tmp_path / "apm.lock.yaml": (found, frozenset(found))})
 
 
 def test_canonical_and_legacy_spellings_of_one_package_prove_one_entry(tmp_path: Path) -> None:

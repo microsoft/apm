@@ -1749,8 +1749,10 @@ def edited_entries_left_by_removal(
                 for pair in kept_unproven_entries(hooks, {}, {name}, scripts)
                 if pair not in reported
             ]
-            if kept:
-                state = _record_state(json_path, sidecar, unreadable)
+            state = _record_state(json_path, sidecar, unreadable)
+            # A record APM removed itself, for a config the lock no longer claims, is
+            # not lost evidence: the entry is the user's, named once, not refused (R133).
+            if kept and not (refusing and state == "is missing" and shown not in removed_files):
                 notices += (
                     _unrecorded_refusal(kept, name, shown, target.root_dir, state)
                     if refusing
