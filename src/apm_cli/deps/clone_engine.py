@@ -113,6 +113,46 @@ def _rich_warning(message: str, *, symbol: str = "warning") -> None:
     _gd._rich_warning(message, symbol=symbol)
 
 
+def _run_clone_action(
+    clone_action: Callable[[str, dict[str, str], Path], None],
+    url: str,
+    env: dict[str, str],
+    target: Path,
+) -> None:
+    """Run one Git action; retry once after a same-host move or a failed connection.
+
+    Neither retry changes transport or credentials.
+    """
+    try:
+        clone_action(url, env, target)
+    except (git_command_error(), subprocess.CalledProcessError) as exc:
+        moved = _credential_origin_move(url, env, exc)
+        if moved is not None:
+            # A credentialed request moved on its own host (a renamed
+            # repository): once, at the new URL. Another host raises.
+            clone_action(moved, env, target)
+            return
+        if not _is_connect_failure(exc, url):
+            raise
+        _debug("HTTPS connection failed; retrying the same Git action once in 1s")
+        # Clone callbacks own partial-target cleanup; fetch callbacks
+        # retain the existing bare repository. Never delete here.
+        _retry_sleep(1)
+        clone_action(url, env, target)
+
+
+def _credential_origin_move(url: str, env: dict[str, str], exc: BaseException) -> str | None:
+    """The same-host URL a credentialed git request moved to (see utils.git_credential_origin)."""
+    from ..utils.git_credential_origin import moved_on_credential_origin
+    from ..utils.git_env import git_network_env, git_subprocess_error_text
+
+    if urlsplit(url).scheme.lower() not in ("http", "https"):
+        return None
+    return moved_on_credential_origin(
+        url, git_subprocess_error_text(exc), lambda moved: git_network_env(moved, env)
+    )
+
+
 class _DownloaderContext(Protocol):
     """The slice of the downloader the clone engine needs."""
 
@@ -196,17 +236,7 @@ class CloneEngine:
         is_ado = bool(dep_ref and dep_ref.is_azure_devops())
 
         def _clone(url: str, env: dict[str, str], target: Path) -> None:
-            """Retry one failed connection without changing transport or credentials."""
-            try:
-                clone_action(url, env, target)
-            except (git_command_error(), subprocess.CalledProcessError) as exc:
-                if not _is_connect_failure(exc, url):
-                    raise
-                _debug("HTTPS connection failed; retrying the same Git action once in 1s")
-                # Clone callbacks own partial-target cleanup; fetch callbacks
-                # retain the existing bare repository. Never delete here.
-                _retry_sleep(1)
-                clone_action(url, env, target)
+            _run_clone_action(clone_action, url, env, target)
 
         dep_host = dep_ref.host if dep_ref else None
         is_github = is_github_hostname(dep_host) if dep_host else True

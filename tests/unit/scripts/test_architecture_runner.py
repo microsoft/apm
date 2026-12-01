@@ -620,6 +620,7 @@ contracts-tooling-linter-cache-content-key
 contracts-tooling-linter-cache-parse-once
 contracts-tooling-local-identity
 contracts-tooling-local-path-anchor
+contracts-tooling-lock-commit-backstop
 contracts-tooling-lockfile-generator-gate
 contracts-tooling-lockfile-generator-stamp
 contracts-tooling-lockfile-read
@@ -866,6 +867,7 @@ transport-platform-egress-route-policy
 transport-platform-external-executable-owner
 transport-platform-git-cache-identity
 transport-platform-git-child-environment
+transport-platform-git-credential-origin
 transport-platform-git-semver-preflight
 transport-platform-github-api-base-owner
 transport-platform-github-credential-class

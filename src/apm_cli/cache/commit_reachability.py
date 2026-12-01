@@ -458,6 +458,14 @@ def _url_only_env(env) -> dict[str, str]:
     return scrubbed
 
 
+def _listed_this_run(downloader, dep_ref, commit: str) -> bool:
+    """Whether this run's commit-resolution listing of *dep_ref*'s origin named *commit*."""
+    from ..deps.git_reference_resolver import listed_origin_commits
+
+    protocol_pref = getattr(downloader, "_protocol_pref", None)
+    return commit.lower() in listed_origin_commits(dep_ref, protocol_pref)
+
+
 def admit_pinned_commit(downloader, dep_ref, sha: str | None, resolved=None) -> None:
     """Admit a dependency's commit before any cache, bare or clone fetch.
 
@@ -485,7 +493,9 @@ def admit_pinned_commit(downloader, dep_ref, sha: str | None, resolved=None) -> 
         return
     # A hex-like name may have been expanded by the hosting service's commits API,
     # which observes no Git destination: its commit is verified where Git fetches.
-    if fresh_tip and not hex_name:
+    # A tip this run's ref listing of the same origin named is fresh too, so one
+    # run lists one origin once (#5552).
+    if not hex_name and (fresh_tip or _listed_this_run(downloader, dep_ref, commit)):
         _record_tip(downloader, dep_ref, commit)
         return
     _require_at_origin(downloader, dep_ref, commit.lower())
@@ -760,6 +770,7 @@ def admit_ref_commit(downloader, dep_ref, ref: str) -> tuple[str, str | None]:
         CommitNotReachableError: The ref names no origin branch or tag, its
             commit is not admitted, or it cannot be resolved.
     """
+    from ..deps.github_rate_limit import CommitResolutionThrottledError
     from ..deps.tiered_ref_resolver import _ABBREVIATED_COMMIT_RE, _exact_ref_queries
 
     full = len(ref) in (40, 64) and bool(_COMMIT_RE.match(ref))
@@ -787,6 +798,8 @@ def admit_ref_commit(downloader, dep_ref, ref: str) -> tuple[str, str | None]:
         for query in _exact_ref_queries(ref):
             try:
                 sha = downloader._resolve_commit_sha_for_ref(dep_ref, query)
+            except CommitResolutionThrottledError:
+                raise
             except Exception:
                 sha = None
             if sha and len(sha) == 40 and _COMMIT_RE.match(sha):
@@ -1083,6 +1096,7 @@ def _reached_by_refs(
     """
     from ..utils.file_ops import robust_rmtree
     from ..utils.git_config_memo import invalidate as invalidate_git_config
+    from ..utils.git_credential_origin import run_moved_once
     from ..utils.git_env import get_git_executable, git_network_env, run_git_text
     from .cached_repo import cached_repo_env, cached_repo_is_trusted, inert_git_args
     from .git_cache import _safe_git_args, _sanitize_url
@@ -1118,21 +1132,34 @@ def _reached_by_refs(
                     stdin=subprocess.DEVNULL,
                     check=True,
                 )
-            run_git_text(
-                [*git, "config", "remote.origin.url", url],
-                capture_output=True,
-                env=child_env,
-                stdin=subprocess.DEVNULL,
-                check=True,
-            )
-            invalidate_git_config(repo)
-            run_git_text(
-                [*git, "fetch", "-q", "--filter=tree:0", "--prune", "origin", *_REACH_REFSPECS],
-                capture_output=True,
-                timeout=600,
-                env=child_env,
-                stdin=subprocess.DEVNULL,
-                check=True,
+
+            def _fetch(remote_url: str) -> dict[str, str]:
+                fetch_env = (
+                    child_env
+                    if remote_url == url
+                    else cached_repo_env(git_network_env(remote_url, env, git_dir=repo), repo)
+                )
+                run_git_text(
+                    [*git, "config", "remote.origin.url", remote_url],
+                    capture_output=True,
+                    env=fetch_env,
+                    stdin=subprocess.DEVNULL,
+                    check=True,
+                )
+                invalidate_git_config(repo)
+                run_git_text(
+                    [*git, "fetch", "-q", "--filter=tree:0", "--prune", "origin", *_REACH_REFSPECS],
+                    capture_output=True,
+                    timeout=600,
+                    env=fetch_env,
+                    stdin=subprocess.DEVNULL,
+                    check=True,
+                )
+                return fetch_env
+
+            # A credentialed move on the same host is fetched once at its new URL.
+            child_env = run_moved_once(
+                _fetch, url, lambda moved: git_network_env(moved, env, git_dir=repo)
             )
             _drop_promisor(git, child_env)
             invalidate_git_config(repo)

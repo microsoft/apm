@@ -1175,7 +1175,7 @@ class DownloadDelegate:
                         response,
                         is_github_host=True,
                     )
-                throttle = github_throttle_error(response, host)
+                throttle = github_throttle_error(response, host, read_body=True)
                 if throttle is not None:
                     raise throttle
                 last_response = response
@@ -1391,7 +1391,7 @@ class DownloadDelegate:
         except requests.exceptions.HTTPError as e:
             status = e.response.status_code if e.response is not None else "unknown"
             if is_github_host and e.response is not None:
-                throttle = github_throttle_error(e.response, host)
+                throttle = github_throttle_error(e.response, host, read_body=True)
                 if throttle is not None:
                     raise throttle from e
             if status == 404:
@@ -1466,7 +1466,7 @@ class DownloadDelegate:
                         return self._extract_contents_api_payload(response, is_github_host)
                     except requests.exceptions.HTTPError as fe:
                         if is_github_host and fe.response is not None:
-                            throttle = github_throttle_error(fe.response, host)
+                            throttle = github_throttle_error(fe.response, host, read_body=True)
                             if throttle is not None:
                                 raise throttle from fe
                         status = fe.response.status_code if fe.response is not None else "unknown"

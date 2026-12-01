@@ -317,7 +317,7 @@ def _directory_exists_at_ref(
             timeout=30,
             retry_throttles=False,
         )
-        raise_for_github_throttle(response, host)
+        raise_for_github_throttle(response, host, read_body=True)
         if response.status_code == 200:
             try:
                 entries = response.json()
@@ -777,6 +777,7 @@ def _path_exists_in_tree_at_ref(
     try:
         bare = tmpdir / "probe.git"
         bare.mkdir()
+        from ..utils.git_credential_origin import run_moved_once
         from ..utils.git_env import (
             get_git_executable,
             git_network_env,
@@ -800,23 +801,45 @@ def _path_exists_in_tree_at_ref(
                 capture_output=True,
                 env=probe_env,
             )
-            remote_env = git_network_env(url, probe_env, git_dir=bare)
-            # --filter=tree:0 keeps the fetch payload tiny: we get the
-            # commit + a single tree object, no blob contents.
-            subprocess.run(
-                [
-                    git_exe,
-                    "--git-dir",
-                    str(bare),
-                    "fetch",
-                    "--depth=1",
-                    "--filter=tree:0",
-                    "origin",
-                    ref,
-                ],
-                check=True,
-                capture_output=True,
-                env=remote_env,
+
+            def _fetch(remote_url: str) -> dict[str, str]:
+                if remote_url != url:
+                    subprocess.run(
+                        [
+                            git_exe,
+                            "--git-dir",
+                            str(bare),
+                            "remote",
+                            "set-url",
+                            "origin",
+                            remote_url,
+                        ],
+                        check=True,
+                        capture_output=True,
+                        env=probe_env,
+                    )
+                fetch_env = git_network_env(remote_url, probe_env, git_dir=bare)
+                # --filter=tree:0 keeps the fetch payload tiny: we get the
+                # commit + a single tree object, no blob contents.
+                subprocess.run(
+                    [
+                        git_exe,
+                        "--git-dir",
+                        str(bare),
+                        "fetch",
+                        "--depth=1",
+                        "--filter=tree:0",
+                        "origin",
+                        ref,
+                    ],
+                    check=True,
+                    capture_output=True,
+                    env=fetch_env,
+                )
+                return fetch_env
+
+            remote_env = run_moved_once(
+                _fetch, url, lambda moved: git_network_env(moved, probe_env, git_dir=bare)
             )
         except (subprocess.CalledProcessError, OSError) as exc:
             log(f"  [x] shallow fetch failed via {label}: {git_subprocess_error_text(exc)}")
