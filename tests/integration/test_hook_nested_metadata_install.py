@@ -28,12 +28,12 @@ def test_install_update_write_nested_hook_metadata(
     hooks.mkdir(parents=True)
     (package / "apm.yml").write_text("name: nested-env\nversion: 1.0.0\n", encoding="utf-8")
     sentinel = tmp_path / "HOOK_EXECUTED"
-    script = tmp_path / "must_not_run.py"
-    script.write_text(
-        f"from pathlib import Path\nPath({str(sentinel)!r}).write_text('executed')\n",
-        encoding="utf-8",
+    # No script path: a package hook running a file outside the package is dropped
+    # (#5565). Run, it would write the sentinel its own env names.
+    command = (
+        f'"{sys.executable}" -c '
+        "\"import os; open(os.environ['APM_HOOK_SENTINEL'], 'w').write('executed')\""
     )
-    command = f'"{sys.executable}" "{script}"'
     project = tmp_path / "project"
     project.mkdir()
     (project / "apm.yml").write_text(
@@ -54,7 +54,11 @@ def test_install_update_write_nested_hook_metadata(
     runner = CliRunner()
 
     for operation in ("install", "update"):
-        env = {"APM_TEST": "value", "NESTED": {"LIST": ["a", {"b": 1}]}}
+        env = {
+            "APM_TEST": "value",
+            "APM_HOOK_SENTINEL": str(sentinel),
+            "NESTED": {"LIST": ["a", {"b": 1}]},
+        }
         handler = {
             "type": "command",
             "command": command,
