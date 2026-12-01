@@ -224,9 +224,9 @@ def _assert_sharded_linux_lanes(workflow: dict) -> None:
             "${{ needs.integration-plan.outputs." + plan_key + "_count }}"
         )
         assert job["strategy"]["fail-fast"] is False
-        assert job["timeout-minutes"] == 30
+        assert job["timeout-minutes"] == 55
         step = workflow_step(job, "Run integration tests (Unix)")
-        assert step["timeout-minutes"] == 25
+        assert step["timeout-minutes"] == 50
         args = re.findall(r"\$\{\{.*?\}\}|\S+", step["env"]["PYTEST_EXTRA_ARGS"])
         assert args[:2] == ["-p", "scripts.ci_sharding"]
         assert not any(arg in ("--shard-count", "--shard-index") for arg in args)
