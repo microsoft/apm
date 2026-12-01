@@ -1,0 +1,28 @@
+{
+  "issue": 5635,
+  "fixed_in": "Unreleased",
+  "summary": "A marketplace remote source with a falsy non-string path (0, false, [], {}) installed the repository root or failed with an unnamed AttributeError, and audit read paths its own way; one validator, shared by audit, now refuses non-string, control-character and dot-segment paths by name with exit 1, collapses a//b to one lock key, treats a blank path as absent with one warning and honours the legacy github subdir.",
+  "failure_modes": [
+    "reference"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_marketplace_source_path_validation_lifecycle.py::test_a_blank_field_warns_once_on_the_console_from_apm_yml_and_update",
+    "tests/integration/test_marketplace_source_path_validation_lifecycle.py::test_a_v0392_root_lock_for_a_legacy_subdir_entry_switches_on_reinstall",
+    "tests/integration/test_marketplace_source_path_validation_lifecycle.py::test_blank_source_path_installs_the_root_with_one_warning",
+    "tests/integration/test_marketplace_source_path_validation_lifecycle.py::test_empty_segment_collapses_to_one_lock_key",
+    "tests/integration/test_marketplace_source_path_validation_lifecycle.py::test_malformed_source_path_is_refused_by_name",
+    "tests/integration/test_marketplace_source_path_validation_lifecycle.py::test_valid_legacy_subdirectory_still_installs",
+    "tests/unit/marketplace/test_marketplace_audit_install_parity.py::test_audit_and_install_agree_on_the_source_path",
+    "tests/unit/marketplace/test_marketplace_resolver.py::TestOneRemoteSourcePathValidator::test_a_blank_field_is_named_once",
+    "tests/unit/marketplace/test_marketplace_resolver.py::TestOneRemoteSourcePathValidator::test_blank_path_is_absent_like_v0392",
+    "tests/unit/marketplace/test_marketplace_resolver.py::TestOneRemoteSourcePathValidator::test_legacy_ambiguous_segment_is_refused",
+    "tests/unit/marketplace/test_marketplace_resolver.py::TestOneRemoteSourcePathValidator::test_legacy_empty_segment_collapses_to_one_lock_key",
+    "tests/unit/marketplace/test_marketplace_resolver.py::TestOneRemoteSourcePathValidator::test_legacy_falsy_non_string_path_is_refused_by_name",
+    "tests/unit/marketplace/test_marketplace_resolver.py::TestOneRemoteSourcePathValidator::test_legacy_github_subdir_is_honoured",
+    "tests/unit/marketplace/test_marketplace_resolver.py::TestOneRemoteSourcePathValidator::test_packed_empty_segment_collapses_to_one_lock_key",
+    "tests/unit/marketplace/test_marketplace_resolver.py::TestOneRemoteSourcePathValidator::test_packed_falsy_non_string_path_is_refused_by_name"
+  ]
+}

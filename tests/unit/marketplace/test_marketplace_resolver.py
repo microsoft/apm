@@ -1,6 +1,7 @@
 """Tests for marketplace resolver -- regex and source type resolution."""
 
 from types import SimpleNamespace
+from typing import ClassVar
 from unittest.mock import Mock, patch
 from urllib.parse import urlparse
 
@@ -271,8 +272,8 @@ class TestUrlSourcePath:
 
     @pytest.mark.parametrize(
         "path",
-        ["packages//tool", "packages/\x00tool", "packages/tool\n", "packages/\x7ftool"],
-        ids=["empty-segment", "nul", "newline", "del"],
+        ["packages/%2e%2e/tool", "packages/\x00tool", "packages/tool\n", "packages/\x7ftool"],
+        ids=["percent-dot", "nul", "newline", "del"],
     )
     def test_url_source_path_with_an_ambiguous_segment_is_refused(self, path):
         url = "https://gitlab.example.com/acme/mono.git"
@@ -280,6 +281,13 @@ class TestUrlSourcePath:
             self._packed(url=url, path=path, sha=self.SHA)
         with pytest.raises(ValueError, match="url source path"):
             _resolve_url_source({"url": url, "path": path})
+
+    @pytest.mark.parametrize("path", ["packages//tool", "packages/tool", "/packages//tool/"])
+    def test_url_source_empty_segments_collapse_to_one_lock_key(self, path):
+        """Regent ruling (#5635): ``a//b`` is ``a/b``, accepted, one canonical key."""
+        url = "https://gitlab.example.com/acme/mono.git"
+        assert self._packed(url=url, path=path, sha=self.SHA).virtual_path == "packages/tool"
+        assert _resolve_url_source({"url": url, "path": path}) == "acme/mono/packages/tool"
 
     def test_github_source_reads_subdir_before_path(self):
         plugin = MarketplacePlugin(
@@ -2586,3 +2594,125 @@ class TestMarketplaceRegisteredRefPropagation:
         assert dep.reference == "v2.0.0"
         assert result.canonical.endswith("#v2.0.0")
         assert "feat/my-feature" not in result.canonical
+
+
+class TestOneRemoteSourcePathValidator:
+    """#5635: one validator refuses malformed remote source paths on every route."""
+
+    SHA = "0123456789abcdef0123456789abcdef01234567"
+    FALSY: ClassVar[list] = [0, False, [], {}]
+    LEGACY: ClassVar[dict] = {
+        "github": {"source": "github", "repo": "acme/mono"},
+        "git-subdir": {"source": "git-subdir", "repo": "acme/mono"},
+        "gitlab": {"source": "gitlab", "repo": "acme/mono"},
+    }
+    PACKED: ClassVar[dict] = {
+        "github": {"source": "github", "repo": "gitlab.example.com/acme/mono"},
+        "git-subdir": {"source": "git-subdir", "url": "https://gitlab.example.com/acme/mono"},
+        "gitlab": {"source": "gitlab", "repo": "gitlab.example.com/acme/mono"},
+        "url": {"source": "url", "url": "https://gitlab.example.com/acme/mono.git"},
+    }
+
+    @staticmethod
+    def _key(source: dict) -> str:
+        return "path" if source["source"] in ("github", "url") else "subdir"
+
+    @pytest.mark.parametrize("value", FALSY, ids=repr)
+    @pytest.mark.parametrize("kind", PACKED.keys())
+    def test_packed_falsy_non_string_path_is_refused_by_name(self, kind, value):
+        source = {**self.PACKED[kind], self._key(self.PACKED[kind]): value, "sha": self.SHA}
+        plugin = MarketplacePlugin(name="demo", source=source)
+        with pytest.raises(
+            ValueError, match=r"Plugin 'demo' has an invalid .* must be a non-empty"
+        ):
+            _dependency_reference_from_packed_source(plugin)
+
+    @pytest.mark.parametrize("value", FALSY, ids=repr)
+    @pytest.mark.parametrize("kind", LEGACY.keys())
+    def test_legacy_falsy_non_string_path_is_refused_by_name(self, kind, value):
+        source = {**self.LEGACY[kind], self._key(self.LEGACY[kind]): value}
+        plugin = MarketplacePlugin(name="demo", source=source)
+        with pytest.raises(
+            ValueError, match=r"Plugin 'demo' has an invalid .* must be a non-empty"
+        ):
+            resolve_plugin_source(plugin)
+        with pytest.raises(ValueError, match="Plugin 'demo' has an invalid"):
+            _extract_in_repo_path_and_ref(plugin)
+
+    @pytest.mark.parametrize("value", ["", "   ", " \t "], ids=["blank", "spaces", "tab"])
+    @pytest.mark.parametrize("kind", LEGACY.keys())
+    def test_blank_path_is_absent_like_v0392(self, kind, value):
+        """Regent ruling: v0.39.2 installed the root for a blank path; it still does."""
+        legacy = MarketplacePlugin(
+            name="demo", source={**self.LEGACY[kind], self._key(self.LEGACY[kind]): value}
+        )
+        assert resolve_plugin_source(legacy) == "acme/mono"
+        assert _extract_in_repo_path_and_ref(legacy) == (None, None)
+        packed = {**self.PACKED[kind], self._key(self.PACKED[kind]): value, "sha": self.SHA}
+        absent = {**self.PACKED[kind], "sha": self.SHA}
+        reference = _dependency_reference_from_packed_source(
+            MarketplacePlugin(name="demo", source=packed)
+        )
+        expected = _dependency_reference_from_packed_source(
+            MarketplacePlugin(name="demo", source=absent)
+        )
+        assert (reference.repo_url, reference.virtual_path) == (expected.repo_url, None)
+
+    def test_a_blank_field_is_named_once(self):
+        from apm_cli.marketplace import resolver
+
+        plugin = MarketplacePlugin(
+            name="demo", source={"source": "gitlab", "repo": "acme/mono", "subdir": " ", "path": ""}
+        )
+        warnings: list[str] = []
+        resolver._warn_blank_source_fields(plugin, warnings.append)
+        assert warnings == [
+            "Plugin 'demo' has a blank gitlab source 'subdir' and 'path'; it is ignored "
+            "and the repository root is installed. Remove it, or set the plugin's "
+            "subdirectory."
+        ]
+
+    @pytest.mark.parametrize("path", ["packages/%2e%2e/x", "packages/./tool", "packages/../../x"])
+    @pytest.mark.parametrize("kind", LEGACY.keys())
+    def test_legacy_ambiguous_segment_is_refused(self, kind, path):
+        source = {**self.LEGACY[kind], self._key(self.LEGACY[kind]): path}
+        plugin = MarketplacePlugin(name="demo", source=source)
+        with pytest.raises(ValueError, match="Plugin 'demo' has an invalid"):
+            resolve_plugin_source(plugin)
+        with pytest.raises(ValueError, match="Plugin 'demo' has an invalid"):
+            _extract_in_repo_path_and_ref(plugin)
+
+    @pytest.mark.parametrize("kind", LEGACY.keys())
+    def test_legacy_empty_segment_collapses_to_one_lock_key(self, kind):
+        """Regent ruling: ``packages//tool`` installed before and still does, as one key."""
+        source = {**self.LEGACY[kind], self._key(self.LEGACY[kind]): "packages//tool"}
+        plugin = MarketplacePlugin(name="demo", source=source)
+        assert resolve_plugin_source(plugin) == "acme/mono/packages/tool"
+        assert _extract_in_repo_path_and_ref(plugin) == ("packages/tool", None)
+
+    @pytest.mark.parametrize("kind", PACKED.keys())
+    def test_packed_empty_segment_collapses_to_one_lock_key(self, kind):
+        source = {**self.PACKED[kind], self._key(self.PACKED[kind]): "packages//tool"}
+        plugin = MarketplacePlugin(name="demo", source={**source, "sha": self.SHA})
+        assert _dependency_reference_from_packed_source(plugin).virtual_path == "packages/tool"
+
+    def test_legacy_github_subdir_is_honoured(self):
+        """The documented legacy ``subdir`` field names the subdirectory, not the root."""
+        source = {"source": "github", "repo": "acme/mono", "subdir": "packages/tool"}
+        plugin = MarketplacePlugin(name="demo", source=source)
+        assert resolve_plugin_source(plugin) == "acme/mono/packages/tool"
+
+    @pytest.mark.parametrize("kind", LEGACY.keys())
+    def test_legacy_valid_subdirectory_still_resolves(self, kind):
+        source = {**self.LEGACY[kind], self._key(self.LEGACY[kind]): "/packages/tool/"}
+        plugin = MarketplacePlugin(name="demo", source=source)
+        assert resolve_plugin_source(plugin) == "acme/mono/packages/tool"
+        assert _extract_in_repo_path_and_ref(plugin) == ("packages/tool", None)
+
+    @pytest.mark.parametrize("value", [None, ""])
+    @pytest.mark.parametrize("kind", LEGACY.keys())
+    def test_legacy_absent_path_is_the_repository_root(self, kind, value):
+        source = {**self.LEGACY[kind], self._key(self.LEGACY[kind]): value}
+        plugin = MarketplacePlugin(name="demo", source=source)
+        assert resolve_plugin_source(plugin) == "acme/mono"
+        assert _extract_in_repo_path_and_ref(plugin) == (None, None)
