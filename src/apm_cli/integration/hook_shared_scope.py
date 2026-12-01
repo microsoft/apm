@@ -1066,11 +1066,10 @@ def other_scope_deploys_config(deploy_root: Path, target, json_path: Path) -> bo
         return False
     owner = other_scope_owner(target, json_path, user_scope=user_scope)
     # An empty lock deploys nothing into the file (QL N2 bar; b8cc9018 ed4b2caa). Its
-    # root-local markers are always present, so they never decide alone.
-    recorded = owner.recorded_targets or ()
-    return owner is not NO_SHARED_OWNER and bool(
-        owner.unreadable or owner.claims_file or getattr(target, "name", None) in recorded
-    )
+    # root-local markers are always present and a recorded target with no dependency
+    # or root-local row deploys nothing, so only a claimed file (or an unreadable lock,
+    # fail closed) decides; other_scope_owner already kept only scopes for this target.
+    return owner is not NO_SHARED_OWNER and bool(owner.unreadable or owner.claims_file)
 
 
 def edited_owned_entry_pointers(config_path: Path, event_container_key: str) -> frozenset[str]:
