@@ -64,7 +64,8 @@ def _script_words(event: str, entry: dict) -> set[str]:
     from apm_cli.integration.hook_ownership import _entry_commands
 
     words: set[str] = set()
-    for command in _entry_commands(event, entry):
+    # A Windows path survives tokenizing, compared with "/" separators (#5602 review).
+    for command in (raw.replace("\\", "/") for raw in _entry_commands(event, entry)):
         try:
             parts = shlex.split(command)
         except ValueError:

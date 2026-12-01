@@ -231,13 +231,12 @@ def sidecar_records_nothing(sidecar_path: Path) -> bool:
         return False
 
 
-def refused_uninstall_hook_configs(
-    project_root: Path, targets: Any, markers: set[str]
-) -> list[str]:
-    """Merged hook configs whose cleanup of *markers*' entries would be refused (#5593).
+def refused_uninstall_hook_configs(project_root: Path, targets: Any) -> list[str]:
+    """Merged hook configs uninstall's hook sync would refuse to read (#5593, #5602 review).
 
-    Only a config whose sidecar records one of *markers* (a package being removed)
-    or cannot be read is judged; read-only, so a dry run refuses the same way.
+    The sync reads every config whose sidecar records an owner (a survivor's too)
+    or cannot be read; one recording nothing it skips. Read-only, so a dry run
+    refuses the same way.
     Each refusal is named lexically: ``~/`` only below HOME at user scope,
     an external root's absolute path otherwise.
     """
@@ -250,7 +249,7 @@ def refused_uninstall_hook_configs(
             owners = set(_sidecar_owners(sidecar)[1])
         except (OSError, ValueError):
             owners = None
-        if owners is not None and not owners & markers:
+        if owners is not None and not owners:
             continue
         try:
             read_cleanup_hook_configs(json_path, sidecar, root, user_scope=user_scope)

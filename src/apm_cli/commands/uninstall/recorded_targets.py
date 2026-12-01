@@ -151,9 +151,7 @@ def refuse_refused_hook_cleanup(
         return scoped_uninstall_remedy(entry, packages, user_scope=user_scope, trust_lockfile=trust)
 
     targets = uninstall_hook_targets(deploy_root, manifest_path, lockfile, user_scope=user_scope)
-    refused = refused_uninstall_hook_configs(
-        deploy_root, targets, lock_hook_markers(lockfile, removed_keys)
-    )
+    refused = refused_uninstall_hook_configs(deploy_root, targets)
     if refused:
         stop_refused_uninstall(
             logger,
