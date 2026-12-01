@@ -3276,3 +3276,38 @@ def test_link_resolution_memos_never_carry_a_verdict_across_roots(
     }
     assert "resolved" not in units["plain"], units
     assert units["linked"]["resolved"] == os.path.realpath(tmp_path / "dotfiles" / "s.md")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+def test_live_rollback_never_writes_through_a_repointed_link(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """#5648: -g wrote s/SKILL.md through ~/.claude/skills, then the link was re-pointed
+    before the install failed. Live rollback writes nothing into the new target, keeps
+    the unit named and the pre-install copies retained."""
+    from apm_cli.install.deploy_snapshot import DeployJournal
+    from apm_cli.utils.path_security import following_user_links
+
+    project = tmp_path / "home"
+    (project / ".claude").mkdir(parents=True)
+    dotfiles, other = tmp_path / "dotfiles", tmp_path / "other"
+    for root, body in ((dotfiles, b"v1\n"), (other, b"sentinel\n")):
+        (root / "s").mkdir(parents=True)
+        (root / "s" / "SKILL.md").write_bytes(body)
+    link = project / ".claude" / "skills"
+    link.symlink_to(dotfiles, target_is_directory=True)
+    skill = link / "s" / "SKILL.md"
+    journal = DeployJournal(apm_home / "install-snapshots", root=project)
+    with following_user_links([project / ".claude"]):
+        journal.record(skill)
+        skill.write_bytes(b"v2\n")
+        journal.after_write(skill)
+        link.unlink()
+        link.symlink_to(other, target_is_directory=True)
+        issues = journal.restore()
+
+    reasons = {str(path): reason for path, reason in issues}
+    assert "now points elsewhere" in reasons[str(skill)], issues
+    assert (other / "s" / "SKILL.md").read_bytes() == b"sentinel\n"
+    assert (dotfiles / "s" / "SKILL.md").read_bytes() == b"v2\n"
+    assert journal.store is not None and journal.store.exists()

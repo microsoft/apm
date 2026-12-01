@@ -463,7 +463,7 @@ def _unsafe_hook_config(target, project_root: Path) -> str | None:
     from apm_cli.integration.hook_bundle import hook_cleanup_root
     from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
     from apm_cli.integration.hook_ownership import project_hook_config, target_user_scope
-    from apm_cli.utils.path_security import has_symlink_component
+    from apm_cli.utils.path_security import followed_user_link, has_symlink_component
 
     config = _MERGE_HOOK_TARGETS.get(target.name)
     if config is None:
@@ -477,8 +477,10 @@ def _unsafe_hook_config(target, project_root: Path) -> str | None:
             regular = json_path.resolve(strict=True).is_file()
         except (OSError, RuntimeError):
             regular = False
-        if not regular:  # never read through a link to a FIFO, device or nothing
-            return portable_relpath(json_path, project_root)
+        # Never through a link to a FIFO, device or nothing, nor one -g does not follow
+        # (into a package, apm_modules or APM's cache, or another user's).
+        if not regular or not followed_user_link(json_path):
+            return f"{target.root_dir}/{config.config_filename}"  # the path as configured
     checked = json_path if project else json_path.parent
     for path in (checked, json_path.parent / _APM_HOOKS_SIDECAR):
         if root is None or not path.is_relative_to(root) or has_symlink_component(root, path):

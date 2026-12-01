@@ -907,3 +907,38 @@ def test_user_scope_refuses_a_link_cycle(tmp_path: Path, apm_binary_path: Path, 
         "loop: point it at a real directory or file, or remove it, then retry."
     )
     assert text.count(refusal) == 1, text  # R81a: the link, that it loops, the way out
+
+
+@pytest.mark.parametrize("destination", ["package-source", "apm-modules"])
+def test_orphan_retirement_never_writes_through_a_config_link_into_a_package_or_apm_tree(
+    tmp_path: Path, apm_binary_path: Path, destination: str
+) -> None:
+    """#5648 review: -g dropped p from the manifest while ~/.claude/settings.json is a
+    user-owned link into a package's source or an apm_modules tree. Orphan retirement
+    never rewrites that file: the bytes and the link stay, and the config is named."""
+    world, _package = _user_world(tmp_path, apm_binary_path, "claude")
+    home = world.isolated.home
+    (home / ".claude").mkdir()
+    world.apm("install", "-g", cwd=home)
+    settings = home / ".claude" / "settings.json"
+    assert "p.sh" in settings.read_text(encoding="utf-8"), "the hook did not deploy"
+    if destination == "package-source":
+        holder = world.isolated.package_root / "q"
+        write(holder / "apm.yml", "name: q\nversion: 1.0.0\n")
+    else:
+        holder = world.isolated.config_root / "apm_modules" / "copy"
+        holder.mkdir(parents=True)
+    target = holder / "settings.json"
+    settings.rename(target)
+    os.symlink(target, settings)
+    kept = target.read_bytes()
+    manifest = load_yaml(world.isolated.config_root / "apm.yml")
+    manifest["dependencies"] = {"apm": []}
+    dump_yaml(manifest, world.isolated.config_root / "apm.yml")
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert target.read_bytes() == kept, text
+    assert settings.is_symlink() and os.readlink(settings) == str(target)
+    assert "hook entries in .claude/settings.json" in text, text
