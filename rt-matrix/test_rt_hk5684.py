@@ -120,7 +120,12 @@ def test_HK84_duplicate_records_never_touch_user_twin(tmp_path, variant, op, tar
                  v2_cmd_recorded=_sd.count("--v2"), lock_hook_lines=[ln.strip() for ln in _lk.splitlines() if "hooks" in ln][:8])
         assert r_re.rc == 0 and _count(cfg, "pkga.py") >= 2, "reinstall dropped the twin\n" + r_re.tail()
         w.pkg([CMD + " --v2"], version="1.1.0")
+        _scr = [p for p in (w.base).rglob("pkga.py") if "hooks/pkga" in str(p) and "apm_modules" not in str(p)]
+        _sb = {str(p): p.read_bytes() for p in _scr}
         r = w.uninstall()
+        script_held = bool(_sb) and all(__import__("pathlib").Path(k).is_file() and __import__("pathlib").Path(k).read_bytes() == v
+                                        for k, v in _sb.items())
+        cleaned_script = any("pkga.py" in ln and ln.strip().startswith("-") for ln in r.text.splitlines())
     else:
         w.manifest(deps=[])
         r = w.apm("prune")
@@ -148,7 +153,8 @@ def test_HK84_duplicate_records_never_touch_user_twin(tmp_path, variant, op, tar
         assert r.rc == 0 or op == "prune", f"{op} failed (rc {r.rc})\n" + r.tail()
         assert in_cfg == 1, f"expected exactly the user twin to remain, got {in_cfg}\n" + r.tail()
     if op == "seq":
-        assert named, "the surviving user twin is not named on uninstall\n" + r.tail()
+        assert script_held and not cleaned_script, "the twin's script was deleted or listed as cleaned\n" + r.tail()
+        assert len(named) == 1, f"the surviving user twin must be named once: {named}\n" + r.tail()
 
 
 @pytest.mark.parametrize("scope", ["project", "user"])
