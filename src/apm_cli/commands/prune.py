@@ -83,13 +83,13 @@ def _orphan_decision(
     )
 
 
-def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger, decision=None) -> bool:
+def pruned_hooks_preflight_refused(apm_package, project_root: Path, logger) -> bool:
     """Refuse before any change when a merged hook config prune would rewrite is linked (#5587).
 
     Prune's hook reconciliation runs after the lock commit, so a link it must
     refuse would leave a partial prune; the refusal comes first instead. The
     caller runs it only when :func:`_prune_may_rewrite_hooks` says this prune can
-    rewrite one (R132r); *decision* is the pre-pass decision.
+    rewrite one (R132r).
     """
     from ..integration.hook_ownership import refused_hook_config_links
     from ..integration.hook_shared_scope import refuse_unreadable_shared_lockfile
@@ -308,7 +308,7 @@ def prune(ctx, dry_run):
         if (
             not dry_run
             and _prune_may_rewrite_hooks(apm_package, early[1], early[2], early_ledger)
-            and pruned_hooks_preflight_refused(apm_package, Path.cwd(), logger, early[1])
+            and pruned_hooks_preflight_refused(apm_package, Path.cwd(), logger)
         ):
             sys.exit(1)
 
