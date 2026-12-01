@@ -304,8 +304,11 @@ def edited_hook_refusal(deploy_root: Path, targets, user_scope: bool):
 
     # The one scope-aware owner of the entry-level remedy, as audit renders it (R191).
     advice = " ".join(
-        merged_entry_remediation(rel, ", ".join(markers) or "edited", deploy_root, user_scope)
-        for rel, markers in edited
+        # The reason line names the config; the remedy refers back to it (I9: named once).
+        merged_entry_remediation(
+            "that file", ", ".join(markers) or "edited", deploy_root, user_scope
+        )
+        for _rel, markers in edited
     )
     return FrozenInstallError(
         "--frozen: an APM-managed hook entry was edited or removed.",
