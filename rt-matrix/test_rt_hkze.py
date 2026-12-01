@@ -235,9 +235,10 @@ def test_HKZL_linked_parent_dir(tmp_path, op, sc, var):
                zmark=_zmark_cmds(w), o=r.text[-1500:])
     _z(rec)
     assert not r.hang and "Traceback" not in r.text, r.tail()
-    asides = [p for root in (w.base / ".apm/disabled-hooks", _state(w) / "disabled-hooks") if root.is_dir()
-              for p in root.rglob("*") if p.is_file() and "x.sh" in p.name]
+    asides = sorted({p.resolve() for root in (w.base / ".apm/disabled-hooks", _state(w) / "disabled-hooks") if root.is_dir()
+                     for p in root.rglob("*") if p.is_file() and "x.sh" in p.name})
     rec.update(asides=len(asides), aside_same=[read_bytes(p) == snap.get(script.name) for p in asides][:2])
+    _z(dict(rec, phase="post"))
     assert rec["link"], "the user's link was replaced\n" + r.tail()
     if sc == "user" and var == "plain":
         assert r.rc == 0 and not rec["zmark"], r.tail()  # #5578: unedited script retired through a user-owned link
@@ -315,8 +316,8 @@ def test_HKZR_per_file_config_edge(tmp_path, op, sc, kind):
     _manifest(w, {}, "copilot")
     r = (w.apm("install", "--no-policy", *w.flag, str(b), env=env) if op == "x" else
          w.apm("install", "--no-policy", *w.flag, env=env))
-    asides = [p for root in (w.base / ".apm/disabled-hooks", Path(w.env.get("APM_HOME") or w.mroot) / "disabled-hooks")
-              if root.is_dir() for p in root.rglob("*") if p.is_file() and cfg.name in p.name]
+    asides = sorted({p.resolve() for root in (w.base / ".apm/disabled-hooks", Path(w.env.get("APM_HOME") or w.mroot) / "disabled-hooks")
+                     if root.is_dir() for p in root.rglob("*") if p.is_file() and cfg.name in p.name})
     lock_txt = (read_bytes(lock) or b"").decode("utf-8", "replace")
     named_aside = [ln.strip()[:220] for ln in r.text.splitlines() if asides and asides[0].name in ln]
     rec.update(rc=r.rc, n_aside=len(asides), aside_same=[read_bytes(p) == edited for p in asides][:2],
