@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from ..core.auth_chain import AdoAuthChainExhaustedError
 from ..core.auth_outcome import (
+    AuthOutcomeKind,
     RepositoryNotFoundError,
     classify_auth_outcome,
     is_repository_not_found,
@@ -358,7 +359,7 @@ def _diagnostic_reason(exc: BaseException) -> str:
 
 
 def _git_answer_is_challenge(exc: BaseException, host_kind: str) -> bool:
-    """Whether git's own answer to the listing was an auth challenge.
+    """Whether git's own answer to the listing was an auth challenge or a not-found.
 
     The listing wraps git's failure (with auth advice) in a RuntimeError, and
     git's error may have been raised while an earlier commits-API refusal was
@@ -372,12 +373,21 @@ def _git_answer_is_challenge(exc: BaseException, host_kind: str) -> bool:
         answer.__cause__ = answer.__context__ = None
     except Exception:
         return False
-    return classify_auth_outcome(host_kind=host_kind, error=answer).is_auth_failure
+    outcome = classify_auth_outcome(host_kind=host_kind, error=answer, credential_presented=True)
+    # A challenge, or git's own "repository not found" (missing or private alike).
+    return outcome.is_auth_failure or outcome.kind is AuthOutcomeKind.NOT_FOUND
 
 
-def _inaccessible_remedy(dep_ref: DependencyReference, exc: BaseException) -> str | None:
+def _inaccessible_remedy(
+    dep_ref: DependencyReference, exc: BaseException, auth_resolver, *, ssh: bool
+) -> str | None:
     """The one "not found or not accessible" reason when the listing could not see
-    the repository (AUTH D1 2(d)); wording from the shared remedy owner."""
+    the repository (AUTH D1 2(d)); wording from the shared remedy owner.
+
+    "Without a credential" only when APM presented none: the dependency's handle
+    (peeked, never resolved) holds no token. SSH routes and generic hosts let
+    git's own keys or helpers answer, so they keep "with the credentials tried".
+    """
     from ..core.host_providers import classify_host_provider
     from ..core.token_manager import inaccessible_repository_message
 
@@ -387,7 +397,13 @@ def _inaccessible_remedy(dep_ref: DependencyReference, exc: BaseException) -> st
         exc, provider.kind
     ):
         return None
-    return inaccessible_repository_message(dep_ref.repo_url, host, dep_ref.host_type)
+    presented = ssh or provider.kind == "generic"
+    if not presented:
+        ctx = auth_resolver.credential_for_dep(dep_ref).peek()
+        presented = bool(ctx is not None and ctx.token)
+    return inaccessible_repository_message(
+        dep_ref.repo_url, host, dep_ref.host_type, credential_presented=presented
+    )
 
 
 class GitReferenceResolver:
@@ -1101,7 +1117,12 @@ class GitReferenceResolver:
             if isinstance(exc, GitCredentialOriginError):
                 self._record_unresolved(dep_ref, reason)
             else:
-                inaccessible = _inaccessible_remedy(dep_ref, exc)
+                inaccessible = _inaccessible_remedy(
+                    dep_ref,
+                    exc,
+                    self._host.auth_resolver,
+                    ssh=initial_transport_scheme(dep_ref, self._host._protocol_pref) == "ssh",
+                )
                 self._record_unresolved(
                     dep_ref, inaccessible or f"{remedy} (git ls-remote: {reason})"
                 )
