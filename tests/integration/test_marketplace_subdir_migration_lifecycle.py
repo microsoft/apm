@@ -181,8 +181,11 @@ def test_update_migration_is_a_fixed_point(tmp_path: Path, apm_binary_path: Path
     """I2: after the migrating update, a second update changes no byte and names nothing."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     project, _ = _stale_root(world)
-    world.apm(project, "update", "--yes")
+    first = world.apm(project, "update", "--yes")
     _assert_migrated(world, project)
+    # R173(e): no raw logger line; green once #5689 (#5687) routes the cache discard
+    # through the console owner.
+    assert "WARNING apm_cli" not in output(first), output(first)
     settled = _state(project)
 
     again = world.apm(project, "update", "--yes", expect=None)
@@ -444,7 +447,10 @@ def test_an_edited_root_file_is_kept_when_the_update_migrates(
             assert all(path.startswith(retained) for path in files), (rows, text)
     assert any(rel.endswith("/tool-skill/SKILL.md") for rel in _skills(project)), text
     assert (project / edited).read_text(encoding="utf-8") == "my own notes\n", text
-    assert text.count(edited) == 1, text  # named once, with the ownership owner's remedy
+    # The remediation owner names the kept file once, with its remedy. The cleanup
+    # owner's two "Skipped removing" detail lines are pre-existing (any orphan cleanup).
+    kept = _one_line(text, f"Kept user-edited file {edited}")
+    assert "delete manually if no longer needed" in kept, text
 
 
 def test_a_failed_migrating_update_restores_apm_yml_and_the_lock(

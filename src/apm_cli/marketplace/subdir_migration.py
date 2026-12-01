@@ -494,7 +494,9 @@ def note_stale_roots(ctx: Any, *, frozen_disposition: Any) -> None:
     if logger is None:
         return
     if not any(
-        row.marketplace_plugin_name and row.discovered_via and not row.virtual_path
+        getattr(row, "marketplace_plugin_name", None)
+        and getattr(row, "discovered_via", None)
+        and not getattr(row, "virtual_path", None)
         for row in lockfile.dependencies.values()
     ):
         return  # no locked marketplace root: no catalog read
