@@ -842,3 +842,85 @@ def test_an_unrelated_linked_config_does_not_block_uninstall(
     assert config.is_symlink() and os.readlink(config) == pointer
     assert outside.read_bytes() == kept
     assert str(package.root) not in (consumer.root / "apm.yml").read_text(encoding="utf-8")
+
+
+def _state_digest(root: Path) -> dict[str, object]:
+    """Every path under *root*: a file's bytes, a link's pointer, else its file type."""
+    import stat as _stat
+
+    digest: dict[str, object] = {}
+    for path in sorted(root.rglob("*")):
+        mode = path.lstat().st_mode
+        rel = path.relative_to(root).as_posix()
+        if _stat.S_ISLNK(mode):
+            digest[rel] = ("link", os.readlink(path))
+        elif _stat.S_ISREG(mode):
+            digest[rel] = path.read_bytes()
+        else:
+            digest[rel] = ("type", _stat.S_IFMT(mode))
+    return digest
+
+
+@pytest.mark.parametrize("kind", ["fifo", "linked", "unparseable"])
+def test_uninstall_refuses_an_unreadable_config_on_a_dropped_target(
+    tmp_path: Path, apm_binary_path: Path, kind: str
+) -> None:
+    """R1 (QL, binary twin of the CliRunner cell in test_hook_wipe_target_scope_e2e.py):
+    codex is dropped from targets: while its config, which the sidecar says holds the
+    removed package's entry, is a FIFO, a link or not JSON. Uninstall refuses through
+    the one preflight owner: exit 1, the config on one line, one refusal line, and
+    every path in the project (apm.yml, lock, config, scripts) unchanged."""
+    if kind == "fifo" and not hasattr(os, "mkfifo"):
+        pytest.skip("FIFOs need POSIX")
+    import yaml
+
+    isolated = IsolatedApmEnvironment.create(tmp_path / "r1", base_env=dict(os.environ))
+    environment = isolated.subprocess_env()
+    sources = LocalPackageFactory(isolated.package_root)
+    package = sources.create("hooked", targets=("claude", "codex"))
+    command = {"type": "command", "command": "bash ./scripts/gate.sh"}
+    sources.add_hook(
+        package, "gate", {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [command]}]}}
+    )
+    script = package.root / ".apm" / "hooks" / "scripts" / "gate.sh"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    consumer = LocalPackageFactory(isolated.work_root).create(
+        "consumer", dependencies=({"path": str(package.root)},), targets=("claude", "codex")
+    )
+    for name in ("claude", "codex"):
+        (consumer.root / KNOWN_TARGETS[name].root_dir).mkdir(parents=True, exist_ok=True)
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    installed = runner.run(_INSTALL, scenario_id="install", cwd=consumer.root, env=environment)
+    assert installed.returncode == 0, _describe(installed)
+    config = consumer.root / ".codex" / "hooks.json"
+    assert b"gate.sh" in config.read_bytes(), _describe(installed)
+    manifest = consumer.root / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["targets"] = ["claude"]  # codex is dropped; its config still holds the entry
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    if kind == "unparseable":
+        config.write_text("{not json", encoding="utf-8")
+    else:
+        real = isolated.root / "outside-hooks.json"
+        real.write_bytes(config.read_bytes())
+        config.unlink()
+        if kind == "fifo":
+            os.mkfifo(config)
+        else:
+            config.symlink_to(real)
+    before = _state_digest(consumer.root)
+
+    result = runner.run(
+        ("uninstall", str(package.root)),
+        scenario_id="uninstall",
+        cwd=consumer.root,
+        env=environment,
+    )
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, _describe(result)
+    lines = (result.stdout + result.stderr).splitlines()
+    assert len([line for line in lines if ".codex/hooks.json" in line]) == 1, text
+    assert text.count("Uninstall refused before any change.") == 1, text
+    assert _state_digest(consumer.root) == before, _describe(result)
