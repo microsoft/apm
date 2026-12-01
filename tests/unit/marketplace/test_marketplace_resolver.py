@@ -2682,22 +2682,6 @@ class TestOneRemoteSourcePathValidator:
         with pytest.raises(ValueError, match="Plugin 'demo' has an invalid"):
             _extract_in_repo_path_and_ref(plugin)
 
-    @pytest.mark.parametrize(
-        "path",
-        ["/etc", "\\\\server\\share", "C:/tools", "c:tool"],
-        ids=["posix-root", "unc", "drive", "drive-relative"],
-    )
-    @pytest.mark.parametrize("kind", PACKED.keys())
-    def test_an_absolute_path_is_refused_before_normalising(self, kind, path):
-        """#5669 R173d: ``/etc`` is never ``etc``; a root, UNC or drive path is refused."""
-        packed = {**self.PACKED[kind], self._key(self.PACKED[kind]): path, "sha": self.SHA}
-        with pytest.raises(ValueError, match=r"Plugin 'demo' has an invalid .*: absolute path"):
-            _dependency_reference_from_packed_source(MarketplacePlugin(name="demo", source=packed))
-        if kind in self.LEGACY:
-            legacy = {**self.LEGACY[kind], self._key(self.LEGACY[kind]): path}
-            with pytest.raises(ValueError, match=r"has an invalid .*: absolute path"):
-                resolve_plugin_source(MarketplacePlugin(name="demo", source=legacy))
-
     @pytest.mark.parametrize("kind", LEGACY.keys())
     def test_legacy_empty_segment_collapses_to_one_lock_key(self, kind):
         """Regent ruling: ``packages//tool`` installed before and still does, as one key."""

@@ -549,9 +549,8 @@ def test_a_url_source_naming_another_repository_keeps_the_root_with_one_remedy(
         "./packages/tool",
         "packages/tool\x07",
         "packages/tool\nx: y",
-        "/etc",
     ],
-    ids=["traversal", "pct-traversal", "dot-segment", "bel", "newline", "absolute"],
+    ids=["traversal", "pct-traversal", "dot-segment", "bel", "newline"],
 )
 def test_a_refused_catalog_subdir_is_one_x_line_and_writes_nothing(
     tmp_path: Path, apm_binary_path: Path, subdir: str
@@ -561,9 +560,6 @@ def test_a_refused_catalog_subdir_is_one_x_line_and_writes_nothing(
     ``Error:``; apm.yml and the lock are byte-identical."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     project, repository = _stale_root(world, "refused")
-    if subdir == "/etc":  # a real etc/ package: "/etc" must never become "etc"
-        etc = repository.worktree / "etc"
-        write(etc / "apm.yml", "name: etc\nversion: 1.0.0\ndescription: etc\n")
     _to_subdir(world, repository, subdir=subdir)
     before = (project / "apm.yml").read_bytes(), (project / "apm.lock.yaml").read_bytes()
 
@@ -595,7 +591,7 @@ def test_a_subdir_that_fails_to_install_is_named_once_and_writes_nothing(
     """RT R173d-bis: a valid directory named ``packages/*alias`` either migrates to exactly
     that path or ends with ONE ``[x]`` naming tool@mk, the value and the remedy (never
     only the generic resolve failure); apm.yml and the lock are then byte-identical.
-    The absolute ``/etc`` is refused by the validator (the F4 cell)."""
+    A leading ``/`` is repository-relative (v0.39.2), pinned by the ``/etc`` cell."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     project, repository = _stale_root(world, "uninstallable")
     present = repository.worktree / subdir
@@ -650,3 +646,25 @@ def test_an_invalid_catalog_entry_fails_a_named_update_of_another_package_by_nam
     assert _RESTORED_REMEDY in line, text
     after = (project / "apm.yml").read_bytes(), (project / "apm.lock.yaml").read_bytes()
     assert after == before, text
+
+
+def test_a_leading_slash_subdir_migrates_to_the_repository_relative_path(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """AUD (R173d retracted): v0.39.2 strips a leading ``/`` (``path.strip("/")`` at
+    7c7f7993), so the catalog's ``/etc`` is the repository's ``etc`` directory. The
+    update migrates to exactly ``path: etc``, never ``/etc``, and names it once."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    project, repository = _stale_root(world, "leading-slash")
+    etc = repository.worktree / "etc"
+    write(etc / "apm.yml", "name: etc\nversion: 1.0.0\ndescription: etc\n")
+    write(etc / ".apm" / "skills" / "etc-skill" / "SKILL.md", skill_md("etc-skill"))
+    _to_subdir(world, repository, subdir="/etc")
+
+    result = world.apm(project, "update", "--yes", expect=None)
+
+    text = output(result)
+    assert result.returncode == 0, text
+    line = _one_line(text, "Migrating tool@mk")
+    assert line.endswith(f"{_ROOT_KEY} -> {_ROOT_KEY}/etc"), text
+    _assert_migrated_to(world, project, "etc")  # path: "etc", never "/etc"
