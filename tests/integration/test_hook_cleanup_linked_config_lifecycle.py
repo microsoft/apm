@@ -302,7 +302,8 @@ def test_an_unreadable_hook_config_refuses_uninstall_before_any_change(
     )
     assert removed.returncode == 0, _describe(removed)
     assert str(package.root) not in (consumer.root / "apm.yml").read_text(encoding="utf-8")
-    assert b"echo pkg" not in config.read_bytes()
+    # APM created the config for this one entry, so a full removal retires the file.
+    assert not config.exists() or b"echo pkg" not in config.read_bytes()
 
 
 @pytest.mark.parametrize("broken", ["apm-hooks.json", "settings.json"])
@@ -370,7 +371,9 @@ def test_a_schema_invalid_manifest_is_refused_before_any_change(
     )
     assert removed.returncode == 0, _describe(removed)
     assert str(package.root) not in manifest.read_text(encoding="utf-8")
-    assert "echo pkg" not in _commands(consumer.root / ".claude" / "settings.json")
+    config = consumer.root / ".claude" / "settings.json"
+    # APM created the config for this one entry, so a full removal retires the file.
+    assert not config.exists() or "echo pkg" not in _commands(config)
 
 
 def test_an_unrelated_linked_config_does_not_block_uninstall(
