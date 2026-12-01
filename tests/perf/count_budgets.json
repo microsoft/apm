@@ -669,9 +669,9 @@
         "pr": "#5598"
       },
       "fs.stat_calls": {
-        "budget": 9318,
-        "measured": 8874,
-        "reason": "QL R198 bar: v0.39.2 7c7f7993 plain -g stat x 1.05 holds for the linked journey too; 50 skills, one local package, install -g with ~/.claude a link the user owns to ~/dotfiles/claude; #5598 head 364e58ec, CI probe run 46600867021, max of 2 runs",
+        "budget": 9122,
+        "measured": 8687,
+        "reason": "QL R198 bar: v0.39.2 7c7f7993 plain -g stat (8687) x 1.05; the linked journey measured 8874 at #5598 364e58ec (CI probe run 46600867021, max of 2 runs)",
         "pr": "#5598"
       },
       "http.connects": {

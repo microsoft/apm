@@ -195,11 +195,28 @@ def _user_owned_link(link: Path) -> bool:
         return False
 
 
+def _on_root_path(text: str, roots: Iterable[str]) -> bool:
+    """Whether the absolute *text* is a root, below one, or between HOME and one (R193)."""
+    for root in roots:
+        stem = root.rstrip(os.sep)
+        if text == root or text.startswith(stem + os.sep):
+            return True
+        if stem.startswith(text.rstrip(os.sep) + os.sep) and _strictly_below_home(text):
+            return True
+    return False
+
+
+def _strictly_below_home(text: str) -> bool:
+    home = os.path.abspath(Path.home()).rstrip(os.sep)
+    return text.startswith(home + os.sep)
+
+
 def followed_user_link(link: Path) -> bool:
     """Whether *link* is one a user-scope command writes through (#5578).
 
-    It lies at or below an active harness root and :func:`user_owned_link`
-    holds: the user owns the link, every hop and the target, which is a
+    It lies at or below an active harness root, or between HOME and one (a
+    dotfiles ``~/.config`` above ``~/.config/opencode``, R193), and
+    :func:`user_owned_link` holds: the user owns the link, every hop and the target, which is a
     directory or a regular file. A dangling link, a loop, a FIFO, a device or
     anything another user owns is never followed, so it stays refused.
     """
@@ -207,7 +224,7 @@ def followed_user_link(link: Path) -> bool:
     if not roots:
         return False
     text = os.path.abspath(link)
-    if not any(text == root or text.startswith(root.rstrip(os.sep) + os.sep) for root in roots):
+    if not _on_root_path(text, roots):
         return False
     if os.path.basename(text) in APM_OWN_STATE_NAMES:
         return False
@@ -313,15 +330,15 @@ def _walk_foreign_link(current: Path, roots: tuple[str, ...], home: str) -> Path
     """:func:`foreign_user_link`'s walk: one ``lstat`` per component under HOME."""
     for candidate in reversed((current, *current.parents)):
         text = str(candidate)
-        under_root = any(text == r or text.startswith(r.rstrip(os.sep) + os.sep) for r in roots)
-        if not under_root and not text.startswith(home):
+        on_root_path = _on_root_path(text, roots)
+        if not on_root_path and not text.startswith(home):
             continue
         try:
             info = os.lstat(text)
         except OSError:
             return None  # the walk stops at the first missing component
         if S_ISLNK(info.st_mode) and not (
-            followed_user_link(candidate) if under_root else user_owned_link(candidate)
+            followed_user_link(candidate) if on_root_path else user_owned_link(candidate)
         ):
             return candidate
     return None
@@ -376,12 +393,12 @@ def user_link_logical_path(path: Path) -> Path | None:
 def _logical_name(text: str, roots: tuple[str, ...]) -> Path | None:
     """:func:`user_link_logical_path` of the absolute *text*, memoized per path.
 
-    Only a link at or below a root is ever followed, so the walk stops at the
-    root, and a path inherits its directory's spelling (cost: one listing per
+    Only a link on a root's path (at or below it, or between HOME and it) is
+    ever followed, so the walk stops there, and a path inherits its directory's spelling (cost: one listing per
     directory per command, not a stat per component per file). A name is not
     a write decision: every write still checks its own path (TOCTOU).
     """
-    if not any(text == r or text.startswith(r.rstrip(os.sep) + os.sep) for r in roots):
+    if not _on_root_path(text, roots):
         return None
     from apm_cli.core.invocation_memo import invocation_memo
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 from dataclasses import dataclass
 from pathlib import Path
@@ -656,4 +657,89 @@ def test_uninstall_g_names_a_foreign_parent_link_once(
         "symlinked path component: .config."
     )
     assert refusals == 1, output
+    assert link.is_symlink() and os.readlink(link) == str(destination)
+
+
+# The parent link and the file APM writes below it, per nested -g root.
+_NESTED_SKILL_DIRS = {
+    "opencode": (".config", ".config/opencode/skills/demo/SKILL.md"),
+    "antigravity": (".gemini", ".gemini/config/skills/demo/SKILL.md"),
+    "windsurf": (".codeium", ".codeium/windsurf/workflows/demo.md"),
+}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+@pytest.mark.parametrize("target", sorted(_NESTED_SKILL_DIRS))
+def test_install_and_uninstall_g_write_through_a_parent_link_the_user_owns(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """R193 (#5578): a dotfiles-managed parent of a nested -g root (~/.config,
+    ~/.gemini, ~/.codeium) is a link the user owns. install -g delivers the skill once
+    into the link's target and keeps the link; uninstall -g removes only APM's skill
+    and leaves the user's own file. No raw containment error is shown."""
+    parent, written_rel = _NESTED_SKILL_DIRS[target]
+    scenario = _scenario(tmp_path, apm_binary_path)
+    _write_root(scenario, [])
+    factory = LocalPackageFactory(scenario.isolated.package_root)
+    package = factory.create(f"{target}-skill", targets=(target,))
+    factory.add_skill(package, "demo", "---\nname: demo\ndescription: Demo\n---\n# Demo\n")
+    factory.add_command(package, "demo", "---\ndescription: Demo\n---\nRun the demo.\n")
+    home = scenario.isolated.home
+    destination = scenario.isolated.work_root / f"dotfiles{parent}"
+    (destination / "mine").mkdir(parents=True)
+    (destination / "mine" / "keep.txt").write_text("mine\n", encoding="utf-8")
+    link = home / parent
+    if link.exists():
+        shutil.rmtree(link)
+    link.symlink_to(destination, target_is_directory=True)
+    written = destination / Path(written_rel).relative_to(parent)
+
+    installed = scenario.run("install", "-g", str(package.root), "--target", target, "--no-policy")
+
+    output = " ".join((installed.stdout + installed.stderr).split())
+    assert installed.returncode == 0, output
+    assert "Cannot verify containment" not in output, output
+    assert "symlinked path component" not in output, output
+    assert link.is_symlink() and os.readlink(link) == str(destination)
+    assert written.is_file(), output  # delivered into the link's target
+
+    removed = scenario.run("uninstall", "-g", str(package.root))
+
+    output = " ".join((removed.stdout + removed.stderr).split())
+    assert removed.returncode == 0, output
+    assert not written.exists(), output
+    assert (destination / "mine" / "keep.txt").read_text(encoding="utf-8") == "mine\n"
+    assert link.is_symlink() and os.readlink(link) == str(destination)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_compile_g_writes_through_a_config_link_the_user_owns(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R193 (#5578): with ~/.config a link the user owns, compile -g writes
+    ~/.config/opencode/AGENTS.md into the link's target, once, and keeps the link."""
+    scenario = _scenario(tmp_path, apm_binary_path)
+    _write_root(scenario, [])
+    home = scenario.isolated.home
+    destination = scenario.isolated.work_root / "dotfiles.config"
+    destination.mkdir()
+    link = home / ".config"
+    if link.exists():
+        shutil.rmtree(link)
+    link.symlink_to(destination, target_is_directory=True)
+    factory = LocalPackageFactory(scenario.isolated.package_root)
+    package = factory.create("oc-rules", targets=("opencode",))
+    factory.add_instruction(package, "style", "---\ndescription: Style\n---\n# Style\nOC-STYLE\n")
+    installed = scenario.run(
+        "install", "-g", str(package.root), "--target", "opencode", "--no-policy"
+    )
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+
+    result = scenario.run("compile", "-g")
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, output
+    agents = destination / "opencode" / "AGENTS.md"
+    assert agents.is_file(), output
+    assert agents.read_text(encoding="utf-8").count("OC-STYLE") == 1, output
     assert link.is_symlink() and os.readlink(link) == str(destination)
