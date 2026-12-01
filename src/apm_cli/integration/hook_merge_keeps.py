@@ -123,9 +123,19 @@ def retained_records(hooks: dict, sidecar: dict, exclude=frozenset()) -> dict:
     edits = [
         (event, entry)
         for event, entry in kept_unproven_entries(hooks, sidecar, owners)
-        if _content_key(entry) not in proving_any
+        if _content_key(entry) not in proving_any and _edited_copy(event, entry, sidecar, owners)
     ]
     return edited_records(hooks, sidecar, owners, edits) if owners else {}
+
+
+def _edited_copy(event: str, entry: dict, sidecar: dict, owners) -> bool:
+    """Whether *entry* is an edited copy of an *owners* record in its slot (S27, one owner)."""
+    from apm_cli.integration.hook_shared_scope import edited_copy_of
+
+    return any(
+        owned_by(record, owners) and edited_copy_of(event, entry, record)
+        for record in sidecar.get(event) or ()
+    )
 
 
 def sidecar_with_retained(hooks: dict, retained: dict) -> dict:
@@ -157,7 +167,6 @@ def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:
     """
     from apm_cli.integration.hook_ownership import (
         _content_key,
-        _same_slot,
         kept_unproven_entries,
     )
 
@@ -176,14 +185,12 @@ def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:
         for record in records
         if owned_by(record, markers) and _KEPT not in record
     }
+    # An edited copy only (the provenance owner shared with audit and uninstall, S27):
+    # a user's own entry in the slot is never claimed or called edited.
     kept = [
         (event, entry)
         for event, entry in candidates
-        if _content_key(entry) not in proving
-        and any(
-            owned_by(record, markers) and _same_slot(record, entry, event)
-            for record in retained.get(event, ())
-        )
+        if _content_key(entry) not in proving and _edited_copy(event, entry, retained, markers)
     ]
     return MergeKeeps(kept, retained, hooks, frozenset(markers))
 

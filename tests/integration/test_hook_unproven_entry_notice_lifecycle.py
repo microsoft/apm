@@ -1190,3 +1190,31 @@ def test_a_users_own_entry_in_a_deleted_entrys_slot_never_blocks_uninstall(
         assert result.returncode == 1, text
         assert text.count("APM cannot prove it wrote it") == 1, text
         assert (cell.base / ".claude" / "hooks" / "p" / "scripts" / "p.sh").is_file()
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+@pytest.mark.parametrize("target", ["claude", "cursor"])
+def test_reinstall_never_calls_a_users_own_entry_in_apms_slot_edited(
+    tmp_path: Path, apm_binary_path: Path, target: str, scope: str
+) -> None:
+    """S27 (QL, one provenance owner): the user deletes p's entry and adds their own in the
+    same slot. It runs nothing p deployed, so reinstall never calls it an edited APM entry,
+    never claims it in apm-hooks.json, and leaves it byte-identical."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    hooks = doc["hooks"]
+    (event,) = [e for e, rows in hooks.items() if "p.sh" in json.dumps(rows)]
+    rows = hooks[event]
+    (apm,) = [r for r in rows if "p.sh" in json.dumps(r)]
+    mine = json.loads(json.dumps(apm).replace("p.sh", "mine.sh").replace("hooks/p/", "tools/"))
+    hooks[event] = [r for r in rows if r is not apm] + [mine]
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+    result = cell.apm("install")
+
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert "edited" not in text, text
+    after = json.loads(cell.config.read_text(encoding="utf-8"))["hooks"][event]
+    assert mine in after, after  # byte-identical (JSON-equal) and kept
+    assert "_apm_kept" not in cell.sidecar.read_text(encoding="utf-8")
