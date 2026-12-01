@@ -46,6 +46,20 @@ _CRED_FILL_PATCH = patch(
 )
 
 
+_GH_CLI_PATCH = patch(
+    "apm_cli.core.token_manager.GitHubTokenManager.resolve_credential_from_gh_cli",
+    return_value=None,
+)
+_ANON_CHALLENGE = (
+    b"error: unable to read askpass response from '/tmp/apm-askpass-x1y2/no-answer'\n"
+    b"fatal: could not read Username for 'https://github.com': terminal prompts disabled\n"
+)
+_REPO_NOT_FOUND = (
+    b"remote: Repository not found.\n"
+    b"fatal: repository 'https://github.com/user/repo.git/' not found\n"
+)
+
+
 @trust_checkout_contents()
 class TestGitHubPackageDownloader:
     """Test cases for GitHubPackageDownloader."""
@@ -283,22 +297,21 @@ class TestGitHubPackageDownloader:
             ref_name="main",
         )
 
-        # Hermetic: no ambient token (CI exports GITHUB_APM_PAT), no credential
-        # helper, and no network; the by-commit fetch is answered like an
-        # anonymous github.com challenge.
+        # Hermetic: no ambient token (CI exports GITHUB_APM_PAT), no gh or
+        # credential helper, and no network; the by-commit fetch is answered
+        # like an anonymous github.com challenge.
+        fetches = []
+
         def _git(cmd, *args, **kwargs):
             if "fetch" in cmd:
-                raise subprocess.CalledProcessError(
-                    128,
-                    cmd,
-                    stderr=b"fatal: could not read Username for 'https://github.com': "
-                    b"terminal prompts disabled",
-                )
+                fetches.append(cmd)
+                raise subprocess.CalledProcessError(128, cmd, stderr=_ANON_CHALLENGE)
             return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
         with (
             patch.dict(os.environ, {}, clear=True),
             _CRED_FILL_PATCH,
+            _GH_CLI_PATCH,
             patch("apm_cli.deps.bare_cache.subprocess.run", side_effect=_git),
         ):
             downloader = GitHubPackageDownloader()
@@ -307,6 +320,66 @@ class TestGitHubPackageDownloader:
                 # found (or not accessible) on its host, not a transport failure.
                 with pytest.raises(RuntimeError, match=r"user/repo.* not found on github\.com"):
                     downloader.download_package("user/repo#main", target_path)
+        assert len(fetches) == 1
+
+    def test_a_present_token_on_a_missing_repository_names_not_found(self):
+        """AUTH D1: anonymous 401, the PAT retry gets "Repository not found": one
+        not-found-or-not-accessible message, no transport or askpass noise."""
+        target_path = self.temp_dir / "test_package"
+        resolved = ResolvedReference(
+            original_ref="user/repo#main",
+            ref_type=GitReferenceType.BRANCH,
+            resolved_commit="abc123",
+            ref_name="main",
+        )
+        fetch_envs = []
+
+        def _git(cmd, *args, **kwargs):
+            if "fetch" not in cmd:
+                return subprocess.CompletedProcess(cmd, 0, b"", b"")
+            fetch_envs.append((cmd, kwargs.get("env") or {}))
+            stderr = _ANON_CHALLENGE if len(fetch_envs) == 1 else _REPO_NOT_FOUND
+            raise subprocess.CalledProcessError(128, cmd, stderr=stderr)
+
+        with (
+            patch.dict(os.environ, {"GITHUB_APM_PAT": "fake-pat-5672"}, clear=True),
+            _CRED_FILL_PATCH,
+            _GH_CLI_PATCH,
+            patch("apm_cli.deps.bare_cache.subprocess.run", side_effect=_git),
+        ):
+            downloader = GitHubPackageDownloader()
+            with (
+                patch.object(downloader, "resolve_git_reference", return_value=resolved),
+                pytest.raises(RuntimeError) as raised,
+            ):
+                downloader.download_package("user/repo#main", target_path)
+
+        message = str(raised.value)
+        # One canonical not-found report (build_not_found_message), naming the
+        # credential source that was tried, never its value.
+        assert message.count("not found on github.com") == 1
+        assert "credential tried: GITHUB_APM_PAT" in message
+        assert "fake-pat-5672" not in message
+        assert "--allow-protocol-fallback" not in message
+        assert "askpass" not in message
+        assert "apm-askpass-" not in message
+        assert len(fetch_envs) == 2
+        anon_cmd, anon_env = fetch_envs[0]
+        anon_wire = " ".join([*anon_cmd, *(f"{k}={v}" for k, v in anon_env.items())])
+        assert "fake-pat-5672" not in anon_wire
+        assert "authorization" not in anon_wire.lower()
+
+    def test_an_authenticated_failure_never_quotes_the_askpass_line(self):
+        """QL (c): "Last error:" never names APM's askpass temp path."""
+        from apm_cli.utils.git_env import git_subprocess_error_text
+
+        exc = subprocess.CalledProcessError(128, ["git", "fetch"], stderr=_ANON_CHALLENGE)
+        text = git_subprocess_error_text(exc)
+        assert "askpass" not in text
+        assert "/tmp/" not in text
+        assert text == (
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+        )
 
     def test_download_package_invalid_repo_ref(self):
         """Test package download with invalid repository reference."""
