@@ -58,11 +58,12 @@ def test_HK62_frozen_refuses_edited_managed_entry(tmp_path, target, scope, edit)
     after = tree_bytes_home(w)
     changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
     rel = str(cfg.relative_to(w.base))
-    named = [ln for ln in r.warns() if rel in ln or cfg.name in ln]
+    named = [ln.strip() for ln in r.text.splitlines() if rel in ln]
+    remedy = [ln.strip() for ln in r.text.splitlines() if "apm install" in ln or "export-patch" in ln]
     au = w.apm("audit", *w.flag)
     au_named = [ln.strip() for ln in au.text.splitlines() if rel in ln or cfg.name in ln]
     evidence(f"5662/{target}/{scope}/{edit}", P, "gate", rc=r.rc, hang=r.hang, changed=changed[:5],
-             named=named[:3], warns=r.warns()[:4], audit_rc=au.rc, audit_named=au_named[:3])
+             named=named[:3], remedy=remedy[:3], full=r.text[-1500:], audit_full=au.text[-1200:], warns=r.warns()[:4], audit_rc=au.rc, audit_named=au_named[:3])
     assert not r.hang and "Traceback" not in r.text, r.tail()
     if edit == "none":
         assert r.rc == 0, "control: an unedited entry under --frozen must pass\n" + r.tail()
@@ -71,6 +72,9 @@ def test_HK62_frozen_refuses_edited_managed_entry(tmp_path, target, scope, edit)
     assert r.rc == 1, f"--frozen with an edited managed entry must refuse (exit 1), got {r.rc}\n" + r.tail()
     assert not changed, f"the refusal wrote: {changed}\n" + r.tail()
     assert len(named) == 1, f"the drift must be named once, got {len(named)}: {r.warns()}\n" + r.tail()
-    assert any(k in named[0].lower() for k in ("run ", "restore", "remove", "re-run", "rerun", "then", "without --frozen")), \
-        f"no remedy on the refusal line: {named[0]}"
+    if scope == "user":
+        assert any("apm install -g" in ln for ln in remedy), f"-g remedy must say 'apm install -g': {remedy}\n" + r.tail()
+        assert not any("export-patch" in ln for ln in remedy), f"-g remedy offers a project-only command: {remedy}"
+    else:
+        assert remedy and not any("apm install -g" in ln for ln in remedy), f"project remedy wrong: {remedy}\n" + r.tail()
     assert au_named, "apm audit does not name the same drift\n" + au.tail()
