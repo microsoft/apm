@@ -310,6 +310,24 @@ def _respell(sidecar: Path, rel: str, spelled: str) -> None:
     sidecar.write_text(json.dumps(data), encoding="utf-8")
 
 
+def _spellings(sidecar: Path, config: Path) -> list[str]:
+    """Every spelling of *config* the per-file approval records name."""
+    if not sidecar.is_file():
+        return []
+    data = json.loads(sidecar.read_text(encoding="utf-8"))
+    return [
+        value
+        for records in data.values()
+        if isinstance(records, list)
+        for record in records
+        if isinstance(record, dict)
+        for files in record.values()
+        if isinstance(files, list)
+        for value in files
+        if isinstance(value, str) and value.endswith(config.name)
+    ]
+
+
 def test_a_config_recorded_in_two_spellings_moves_once(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -351,6 +369,12 @@ def test_user_scope_revocation_with_apm_home_at_home(tmp_path: Path, apm_binary_
     hooks_root = home / ".copilot" / "hooks"
     (config,) = hooks_root.glob("*.json")
     rel = _rel(home, config)
+    # Each store records the config in one spelling: the lock row deploy-relative,
+    # the -g approval record absolute (by design); the state joins them by path.
+    sidecar = home / ".copilot" / "apm-hooks.json"
+    assert _spellings(sidecar, config) == [config.as_posix()]
+    assert config.as_posix() not in _claims(world, home)
+    assert _claims(world, home).count(rel) == 1
     config.write_bytes(config.read_bytes() + _EDIT.encode())
     edited = config.read_bytes()
     manifest = load_yaml(home / "apm.yml")
@@ -369,6 +393,8 @@ def test_user_scope_revocation_with_apm_home_at_home(tmp_path: Path, apm_binary_
     assert not (home / ".apm" / "disabled-hooks").exists(), "the aside left $APM_HOME"
     assert _named(text, f"Moved hook config {rel} ") == 1, text
     assert text.count("apm install -g <bundle>") == 1, text
+    assert _spellings(sidecar, config) == [], "the revoked config kept its approval record"
+    assert rel not in _claims(world, home), "the revoked config kept its lock claim"
     before = tree_bytes(home / ".copilot")
     rerun = _squeezed(world.apm(cwd, "install", "-g"))
     assert "Moved hook config" not in rerun, rerun
