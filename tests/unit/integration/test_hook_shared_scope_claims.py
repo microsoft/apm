@@ -133,12 +133,94 @@ def test_an_unreadable_other_lock_keeps_every_package_file(shared_home: Path) ->
     assert left == [set(), set(), set()]
 
 
-def test_an_unreadable_other_lock_keeps_only_files_it_could_own_and_names_them_once(
-    shared_home: Path,
+def _broken_other_lock(home: Path, *, user_scope: bool) -> None:
+    """The other scope's lock: user scope's in APM_HOME, or the HOME project's."""
+    lock = home / "apm.lock.yaml" if user_scope else home / ".apm" / "apm.lock.yaml"
+    lock.write_text("version: [broken\n", encoding="utf-8")
+
+
+def _inverted_scope_paths(user_scope: bool) -> dict[str, list[str]]:
+    """Per target, sample files below every root the OTHER scope deploys to (owner table)."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    paths: dict[str, list[str]] = {}
+    for name, profile in sorted(KNOWN_TARGETS.items()):
+        other = profile.for_scope(user_scope=not user_scope)
+        root = getattr(other, "root_dir", None)
+        if not root or Path(str(root)).is_absolute():
+            continue
+        root = str(root).rstrip("/")
+        paths[name] = [f"{root}/hooks/p/scripts/run.sh", f"{root}/settings.json", f"{root}/x/"]
+    return paths
+
+
+def _wrongly_cleaned(left: set[str], user_scope: bool) -> list[str]:
+    """Every other-scope path a cleanup result would delete (the completeness oracle)."""
+    return sorted(
+        path
+        for paths in _inverted_scope_paths(user_scope).values()
+        for path in paths
+        if path in left
+    )
+
+
+_NEVER_DEPLOYED = "zz-no-target-root/file.txt"
+
+
+@pytest.mark.parametrize("user_scope", [False, True], ids=["home-project", "user"])
+def test_an_unreadable_other_lock_keeps_every_path_the_other_scope_can_deploy(
+    shared_home: Path, monkeypatch: pytest.MonkeyPatch, user_scope: bool
 ) -> None:
+    """Completeness (QL): for EVERY KNOWN_TARGETS entry, any file below a root the other
+    scope deploys to is kept while its lock is unreadable; only a path below no target
+    root is cleaned."""
+    from apm_cli.integration.targets import USER_ROOT_ENV_VARS
+
+    for variable in USER_ROOT_ENV_VARS.values():
+        monkeypatch.delenv(variable, raising=False)
+    _broken_other_lock(shared_home, user_scope=user_scope)
+    candidates = {p for paths in _inverted_scope_paths(user_scope).values() for p in paths}
+    assert len(_inverted_scope_paths(user_scope)) >= 10, "the owner table lost its targets"
+
+    with invocation_scope():
+        left = hook_shared_scope.drop_other_scope_files(
+            candidates | {_NEVER_DEPLOYED}, shared_home, user_scope=user_scope
+        )
+
+    assert _wrongly_cleaned(left, user_scope) == []
+    assert left == {_NEVER_DEPLOYED}
+
+
+def test_the_completeness_oracle_catches_a_widened_cleanable_set() -> None:
+    """Negative control (QL): a cleanup that also deletes below one shared root (.claude)
+    turns the completeness oracle red, so the cell above cannot pass vacuously."""
+    widened = {path for path in _inverted_scope_paths(False)["claude"]}
+
+    assert _wrongly_cleaned(widened, False) == sorted(widened)
+
+
+def test_a_moved_user_root_still_keeps_files_below_its_default(
+    shared_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUD (a): after CODEX_HOME moves, files the user scope deployed below the default
+    ~/.codex are still kept while its lock is unreadable."""
+    from apm_cli.integration.targets import USER_ROOT_ENV_VARS
+
+    monkeypatch.setenv(USER_ROOT_ENV_VARS["codex"], str(shared_home / ".codex-moved"))
+    _broken_other_lock(shared_home, user_scope=False)
+    old = ".codex/hooks/p/scripts/run.sh"
+    new = ".codex-moved/hooks/p/scripts/run.sh"
+
+    with invocation_scope():
+        left = hook_shared_scope.drop_other_scope_files({old, new}, shared_home, user_scope=False)
+
+    assert left == set()
+
+
+def test_an_unreadable_other_lock_names_its_kept_files_once(shared_home: Path) -> None:
     """Fail closed only where the other scope deploys (I7): a project-only root is cleaned,
-    a shared root is kept and named in ONE line per command."""
-    (shared_home / ".apm" / "apm.lock.yaml").write_text("version: [broken\n", encoding="utf-8")
+    a shared root is kept and named in ONE kept line per command, with the repair step."""
+    _broken_other_lock(shared_home, user_scope=False)
     shared_file = ".claude/hooks/p/scripts/run.sh"  # user scope deploys below .claude/
     project_only = ".github/hooks/p.json"  # user-scope Copilot deploys below .copilot/
 

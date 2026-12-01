@@ -247,7 +247,7 @@ def drop_other_scope_files(managed_files, project_root: Path, *, user_scope: boo
     lock_root = _other_scope_root(user_scope=user_scope)
     claims = _other_scope_claims(lock_root)
     if claims is _UNREADABLE:
-        roots = _other_scope_roots(user_scope=user_scope)
+        roots = other_scope_roots(user_scope=user_scope)
         kept = {path for path in managed_files if any(_below(path, root) for root in roots)}
         _name_kept_for_unreadable(kept, lock_root, user_scope=user_scope)
         return managed_files - kept
@@ -260,8 +260,14 @@ def _below(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip("/") + "/")
 
 
-def _other_scope_roots(*, user_scope: bool) -> frozenset[str]:
-    """The HOME-relative roots the other scope deploys to (the caller's scope inverted)."""
+def other_scope_roots(*, user_scope: bool) -> frozenset[str]:
+    """The HOME-relative roots the other install scope may deploy to (the caller's inverted).
+
+    From the KNOWN_TARGETS owner table: each target's root for the other scope
+    as this environment resolves it AND, at user scope, its default root, so a
+    file deployed before a root variable (CODEX_HOME, COPILOT_HOME, ...) moved is
+    still the other scope's (fail closed).
+    """
     from apm_cli.integration.targets import KNOWN_TARGETS
 
     roots = set()
@@ -270,14 +276,17 @@ def _other_scope_roots(*, user_scope: bool) -> frozenset[str]:
             other = profile.for_scope(user_scope=not user_scope)
         except Exception:
             other = None
-        if other is not None and other.root_dir:
-            roots.add(str(other.root_dir).replace("\\", "/"))
+        candidates = [getattr(other, "root_dir", None)]
+        if not user_scope and getattr(profile, "user_supported", True):
+            candidates.append(profile.user_root_dir or profile.root_dir)  # default user root
+        roots.update(str(root).replace("\\", "/") for root in candidates if root)
     return frozenset(roots)
 
 
 def _name_kept_for_unreadable(kept: set, lock_root: Path, *, user_scope: bool) -> None:
     """One [!] line per command naming files kept for an unreadable other-scope lock."""
     from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.core.remediation import SHARED_SCOPE_LOCKFILE_UNREADABLE, kept_note
     from apm_cli.utils.console import _rich_warning
     from apm_cli.utils.diagnostics import printable_ascii_text
 
@@ -289,13 +298,18 @@ def _name_kept_for_unreadable(kept: set, lock_root: Path, *, user_scope: bool) -
         if key in memo:
             return
         memo[key] = True
-    shown = ", ".join(printable_ascii_text(path) for path in sorted(kept)[:3])
-    more = f" and {len(kept) - 3} more" if len(kept) > 3 else ""
-    repair = "apm install" if user_scope else "apm install -g"
+    # Every file is named: this command drops its record, so only the user can retire them.
+    shown = ", ".join(printable_ascii_text(path) for path in sorted(kept))
+    lockfile = printable_ascii_text(os.path.join(key, "apm.lock.yaml"))
+    remedy = SHARED_SCOPE_LOCKFILE_UNREADABLE.bind(lockfile=lockfile)
+    # The other scope repairs its own lockfile: -g for user scope, plain for HOME.
+    remedy = remedy if user_scope else remedy.with_command("apm install -g")
     _rich_warning(
-        f"Kept {len(kept)} deployed file(s) the other install scope may still use: "
-        f"{shown}{more}. Its lockfile in {printable_ascii_text(key)} is unreadable; "
-        f"repair it with '{repair}', then rerun to clean them.",
+        kept_note(
+            f"{len(kept)} deployed file(s) the other install scope may still use ({shown})",
+            f"its lockfile {lockfile} is unreadable",
+            remedy.sentence() + " Then delete any of these files no install scope uses.",
+        ),
         symbol="warning",
     )
 
