@@ -1,0 +1,52 @@
+name: QL R198 B2 perf measure
+# Probe only (never merged): measure the 50-skill count-budget journeys with the
+# harness at this branch and src/ from each side's SHA.
+on:
+  push:
+    branches: ['ql-fb/r198-b2perf']
+permissions:
+  contents: read
+jobs:
+  measure:
+    name: R198 ${{ matrix.side }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: v0.39.2
+            sha: 7c7f799310c4
+          - side: b2-5600
+            sha: 34227132400a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Overlay src from ${{ matrix.side }}
+        run: |
+          git log -1 --format='HARNESS %H'
+          full=$(git rev-parse "${{ matrix.sha }}")
+          git checkout "$full" -- src
+          echo "SRC-FROM $full"
+          git ls-tree "$full" src | sha1sum | sed 's/^/SRC-TREE /'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - run: uv sync --frozen --extra dev
+      - name: Measure
+        env:
+          APM_E2E_TESTS: "1"
+          APM_PERF_COUNT_BUDGETS_MEASURE: "1"
+        run: |
+          set +e
+          for i in 1 2 3; do
+            uv run --frozen --no-sync --extra dev python -m pytest -p no:cacheprovider -q -n 0 \
+              tests/integration/test_perf_count_budgets.py -k skill_journey 2>&1 \
+              | grep -o 'MEASURED {.*}' | sed "s/^/RUN$i side=${{ matrix.side }} /"
+          done
+          exit 0
