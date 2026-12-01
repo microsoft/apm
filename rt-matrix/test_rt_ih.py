@@ -7,6 +7,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+from pathlib import Path
 
 import pytest
 from test_rt5541 import P, out
@@ -229,10 +230,11 @@ def test_IH_N4_mcp_only_package_not_claimed(tmp_path, user_hook):
     sidecar = p.proj / ".claude" / "apm-hooks.json"
     if sidecar.exists():
         sidecar.unlink()
-    before = st.read_bytes() if st.exists() else None
+    hook_before = _user_entries(st, USER_CMD) if user_hook else None
     res = p.apm("uninstall", "../../packages/mcponly")
     text = res.stdout + res.stderr
     after_hook = _user_entries(st, USER_CMD) if user_hook else None
+    lock_rows = []
     print("EVIDENCE " + json.dumps({"cell": f"IH-N4-mcp-{'userhook' if user_hook else 'plain'}", "install_exit": first.returncode,
                                     "mcp_deployed_to": deployed, "exit": res.returncode,
                                     "user_hook_after": after_hook if after_hook is None else len(after_hook),
@@ -243,4 +245,69 @@ def test_IH_N4_mcp_only_package_not_claimed(tmp_path, user_hook):
     assert "Traceback" not in text, text[-800:]
     assert res.returncode == 0, "MCP-only package uninstall refused (hook config claimed)\n" + text[-600:]
     if user_hook:
-        assert after_hook and len(after_hook) == 1, "user hook changed by an MCP-only uninstall"
+        assert after_hook and after_hook == hook_before, "user hook changed by an MCP-only uninstall"
+
+
+@pytest.mark.parametrize("scope", ["project", "global"])
+def test_IH_N4_hooks_dropped_mcp_kept(tmp_path, scope):
+    """pkga v1 ships a hook AND an MCP server; the user keeps a byte-identical twin of the hook; v2 drops the hook but
+    keeps the MCP server (the row's exec_status stays deployed for the server). APM retires its entry and the
+    sidecar; uninstall must not claim the hook config for the MCP executable: rc 0, twin kept, named once, its script
+    byte-identical (no dangling script)."""
+    p = P(tmp_path)
+    mcp = ("dependencies:\n  mcp:\n    - name: rt-local-server\n      registry: false\n      transport: stdio\n"
+           "      command: /bin/echo\n      args: [\"hi\"]\n")
+    d = p.pkg("pkga", {"PreToolUse": [("Bash", "hooks/scripts/guard.py")]})
+    (d / "apm.yml").write_text("name: pkga\nversion: 1.0.0\n" + mcp, encoding="utf-8")
+    g = ("-g",) if scope == "global" else ()
+    base = p.iso.home if g else p.proj
+    mroot = p.iso.config_root if g else p.proj
+    dep = str(p.pk / "pkga") if g else "../../packages/pkga"
+    p.manifest([dep], targets=("claude",), root=mroot)
+    (base / ".claude").mkdir(parents=True, exist_ok=True)
+    first = p.install(*g, "--trust-transitive-mcp", cwd=base)
+    st = base / ".claude" / "settings.json"
+    doc = json.loads(st.read_text()) if st.exists() else {}
+    hits = _find(doc)
+    if first.returncode != 0 or not hits:
+        pytest.skip("LIMITATION: v1 did not deploy: " + out(first)[-300:])
+    lst, i = hits[0]
+    lst.append(copy.deepcopy(lst[i]))  # the user's byte-identical twin
+    st.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    d = p.pkg("pkga", None, version="1.1.0")
+    (d / "apm.yml").write_text("name: pkga\nversion: 1.1.0\n" + mcp, encoding="utf-8")
+    drop = p.install(*g, "--trust-transitive-mcp", cwd=base)
+    lock_p = mroot / "apm.lock.yaml"
+    import yaml as _y
+    rows = (_y.safe_load(lock_p.read_text()) or {}).get("dependencies", []) if lock_p.exists() else []
+    exec_status = [r.get("exec_status") for r in rows]
+    twin_before = [json.dumps(e, sort_keys=True) for e in _find_entries(st)]
+    scripts = {}
+    for e in _find_entries(st):
+        for h in e.get("hooks", []):
+            c = h.get("command", "")
+            path = c.split('"')[1] if '"' in c else c.split()[-1]
+            path = path.replace("${CLAUDE_PROJECT_DIR}", str(p.proj)).replace("$HOME", str(p.iso.home))
+            scripts[path] = Path(path).read_bytes() if Path(path).exists() else None
+    res = p.apm("uninstall", *g, dep, cwd=base)
+    text = res.stdout + res.stderr
+    twin_after = [json.dumps(e, sort_keys=True) for e in _find_entries(st)]
+    named = [ln for ln in text.splitlines() if ln.lstrip().startswith(("[!]", "[x]")) and "guard.py" in ln]
+    dangling = [k for k, v in scripts.items() if v is None or not Path(k).exists() or Path(k).read_bytes() != v]
+    print("EVIDENCE " + json.dumps({"cell": f"IH-N4-dropkeepmcp-{scope}", "drop_exit": drop.returncode, "exec_status": exec_status,
+                                    "sidecar": (base / ".claude" / "apm-hooks.json").exists(), "exit": res.returncode,
+                                    "twins_before": len(twin_before), "identical": twin_after == twin_before, "named": len(named),
+                                    "dangling_or_changed": dangling, "lines": [n.strip()[:220] for n in named][:2]}))
+    assert drop.returncode == 0, out(drop)
+    assert "Traceback" not in text, text[-800:]
+    assert res.returncode == 0, "the MCP executable claimed the hook config: uninstall refused\n" + text[-600:]
+    assert twin_before and twin_after == twin_before, "user twin changed"
+    assert len(named) == 1, f"expected the kept twin named once, got {len(named)}"
+    assert not dangling, f"kept entry runs a missing/changed script: {dangling}"
+
+
+def _find_entries(cfg):
+    if not cfg.exists():
+        return []
+    doc = json.loads(cfg.read_text(encoding="utf-8"))
+    return [e for e in doc.get("hooks", {}).get("PreToolUse", []) if "guard.py" in json.dumps(e)]
