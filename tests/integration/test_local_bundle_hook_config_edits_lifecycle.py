@@ -1,0 +1,224 @@
+"""APMLifecycle: retiring a local bundle never deletes an edited per-file hook config (#5667).
+
+PROMISE: P-OWN-local-bundle-hook-trust, P-LAW-ownership.preserve_unowned -- a
+per-file hook config (Copilot's ``.github/hooks/<bundle>.json``) is removed on
+retirement only while its bytes match the hash the lockfile records for it.
+A reinstall whose bundle ships no hooks keeps an edited config with its claim
+and names it once (exit 0); ``apm uninstall`` of the bundle refuses before any
+change (exit 1); a trust revocation moves an edited config aside, byte-identical
+and not executable, into the project's ``.apm/disabled-hooks/`` and names it,
+so it never runs and is never deleted (source: #5667 apm-scope:v1 record v2).
+CELL: OP=install|uninstall SRC=local-bundle PRIM=hooks(per-file) SCOPE=project
+TGT=copilot CHANGE=edited|unedited GATE=approved|revoked
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+from apm_cli.bundle.local_bundle import detect_local_bundle
+from apm_cli.security.executables import local_bundle_approval_key
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.integration._marketplace_pack_kit import (
+    MarketplacePackWorld,
+    output,
+    skill_md,
+    tree_bytes,
+    write,
+)
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.promise(
+        "P-OWN-local-bundle-hook-trust",
+        "P-LAW-ownership.preserve_unowned",
+        "P-INV-I1",
+        "P-INV-I7",
+    ),
+]
+
+_EDIT = "\n"  # a trailing newline: the user's bytes, still a valid hook config
+
+
+def _producer(world: MarketplacePackWorld) -> Path:
+    root = world.isolated.work_root / "hookpkg"
+    write(
+        root / "apm.yml",
+        "name: hookpkg\nversion: 1.0.0\ndescription: h\nlicense: MIT\ntargets: [copilot]\n"
+        "dependencies:\n  apm: []\n",
+    )
+    write(root / ".apm" / "skills" / "hs" / "SKILL.md", skill_md("hs"))
+    hook = {
+        "hooks": {
+            "PreToolUse": [
+                {"matcher": "Bash", "hooks": [{"type": "command", "command": "./scripts/x.sh"}]}
+            ]
+        }
+    }
+    write(root / ".apm" / "hooks" / "hooks.json", json.dumps(hook))
+    write(root / ".apm" / "hooks" / "scripts" / "x.sh", "#!/bin/sh\necho h\n").chmod(0o755)
+    return root
+
+
+def _pack(world: MarketplacePackWorld, producer: Path, tmp_path: Path, version: str):
+    manifest = re.sub(r"version: \S+", f"version: {version}", (producer / "apm.yml").read_text())
+    write(producer / "apm.yml", manifest)
+    world.apm(producer, "install", "--no-policy")
+    world.apm(producer, "pack", "-o", str(tmp_path / "out"))
+    bundle = tmp_path / "out" / f"hookpkg-{version}"
+    info = detect_local_bundle(bundle)
+    key = local_bundle_approval_key(
+        info.package_id, str(info.plugin_json.get("version") or ""), info.source_dir, info.lockfile
+    )
+    return bundle, key
+
+
+def _allow(project: Path, *keys: str) -> None:
+    manifest = load_yaml(project / "apm.yml")
+    manifest["executables"] = {"allow": {key: {"hooks": True} for key in keys}}
+    dump_yaml(manifest, project / "apm.yml")
+
+
+def _installed(world: MarketplacePackWorld, tmp_path: Path, name: str):
+    """An approved Copilot consumer of the hooked bundle: (consumer, producer, bundle, key)."""
+    producer = _producer(world)
+    bundle, key = _pack(world, producer, tmp_path, "1.0.0")
+    consumer = world.consumer(name, targets=("copilot",))
+    _allow(consumer, key)
+    world.apm(consumer, "install", str(bundle))
+    return consumer, producer, bundle, key
+
+
+def _config(project: Path) -> Path:
+    (path,) = (project / ".github" / "hooks").glob("*.json")
+    return path
+
+
+def _rel(project: Path, path: Path) -> str:
+    return path.relative_to(project).as_posix()
+
+
+def _claims(world: MarketplacePackWorld, project: Path) -> list[str]:
+    return sorted(
+        p for p in world.lock(project).get("local_deployed_files") or [] if "/hooks/" in p
+    )
+
+
+def _squeezed(result) -> str:
+    """The command's output with wrapping undone (a long [!] line may wrap)."""
+    return " ".join(output(result).split())
+
+
+def _named(text: str, lead: str) -> int:
+    """How many [!] lines (optionally package-prefixed) start with *lead*."""
+    return len(re.findall(r"\[!\] (?:\[[^\]]+\] )?" + re.escape(lead), text))
+
+
+def _scripts(project: Path) -> list[Path]:
+    hooks = project / ".github" / "hooks"
+    return sorted(hooks.rglob("x.sh")) if hooks.is_dir() else []
+
+
+@pytest.mark.parametrize("change", ["edited", "unedited"])
+def test_reinstall_without_hooks_keeps_an_edited_config(
+    tmp_path: Path, apm_binary_path: Path, change: str
+) -> None:
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    consumer, producer, _bundle, _key = _installed(world, tmp_path, "drop")
+    config = _config(consumer)
+    rel = _rel(consumer, config)
+    assert rel in _claims(world, consumer)
+    assert _scripts(consumer), "the bundle's script did not deploy"
+    if change == "edited":
+        config.write_bytes(config.read_bytes() + _EDIT.encode())
+    edited = config.read_bytes()
+
+    shutil.rmtree(producer / ".apm" / "hooks")
+    hookless, _ = _pack(world, producer, tmp_path, "1.0.1")
+    text = _squeezed(world.apm(consumer, "install", str(hookless)))
+
+    if change == "edited":
+        assert config.read_bytes() == edited, "the edited config was not kept byte-identical"
+        assert _named(text, f"Kept hook config {rel} ") == 1, text
+        assert text.count(f"Kept hook config {rel} ") == 1, text
+        assert "remove it yourself if you no longer need it" in text, text
+        assert rel in _claims(world, consumer), "the kept config lost its claim"
+        # The config and the script it runs stay together.
+        assert _scripts(consumer), "a kept config runs a deleted script"
+    else:
+        assert not config.exists(), "an unedited config was not retired"
+        assert "Kept hook config" not in text, text
+        assert rel not in _claims(world, consumer)
+        assert not _scripts(consumer)
+    # I2: a rerun names the kept config again and changes nothing.
+    before = tree_bytes(consumer)
+    world.apm(consumer, "install", str(hookless))
+    assert tree_bytes(consumer) == before
+
+
+def test_uninstall_refuses_an_edited_config(tmp_path: Path, apm_binary_path: Path) -> None:
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    consumer, _producer, bundle, _key = _installed(world, tmp_path, "uninstall")
+    config = _config(consumer)
+    rel = _rel(consumer, config)
+    config.write_bytes(config.read_bytes() + _EDIT.encode())
+    before = tree_bytes(consumer)
+
+    text = _squeezed(world.apm(consumer, "uninstall", str(bundle), expect=1))
+
+    assert tree_bytes(consumer) == before, "the refused uninstall changed files"
+    assert text.count(rel) == 1, text
+
+
+@pytest.mark.parametrize("change", ["edited", "unedited"])
+def test_revocation_moves_an_edited_config_aside(
+    tmp_path: Path, apm_binary_path: Path, change: str
+) -> None:
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    consumer, _producer, bundle, key = _installed(world, tmp_path, "revoke")
+    config = _config(consumer)
+    rel = _rel(consumer, config)
+    shipped = config.read_bytes()
+    if change == "edited":
+        config.write_bytes(shipped + _EDIT.encode())
+    edited = config.read_bytes()
+
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["executables"] = {}  # revoke the approval
+    dump_yaml(manifest, consumer / "apm.yml")
+    text = _squeezed(world.apm(consumer, "install"))
+
+    # Gate monotonicity: the config no longer runs from its active path.
+    assert not config.exists(), "a revoked config is still active"
+    aside_root = consumer / ".apm" / "disabled-hooks"
+    asides = sorted(aside_root.rglob("*.disabled")) if aside_root.is_dir() else []
+    if change == "edited":
+        (aside,) = asides
+        assert aside.read_bytes() == edited, "the moved-aside bytes differ"
+        assert aside.name == f"{config.name}.disabled"
+        assert aside.parent.as_posix().endswith(Path(rel).parent.as_posix())
+        if sys.platform != "win32":
+            assert aside.stat().st_mode & 0o111 == 0, "the moved-aside copy is executable"
+        assert _named(text, f"Moved edited hook config {rel} ") == 1, text
+        assert text.count(f"Moved edited hook config {rel} ") == 1, text
+        assert _rel(consumer, aside) in text, text
+        assert "approve the bundle again" in text, text
+    else:
+        assert asides == [], "an unedited config was moved aside instead of retired"
+        assert "Moved edited hook config" not in text, text
+    assert rel not in _claims(world, consumer)
+
+    # Re-approve and reinstall: the bundle's config deploys again, as shipped.
+    _allow(consumer, key)
+    world.apm(consumer, "install", str(bundle))
+    assert _config(consumer).read_bytes() == shipped
+    assert rel in _claims(world, consumer)
