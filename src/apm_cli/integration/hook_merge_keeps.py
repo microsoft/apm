@@ -189,14 +189,15 @@ def name_merge_kept_entries(
     if target is None or not isinstance(hooks, dict):
         return
     scripts = f"{hook_scripts_parent(config.target_key, target.root_dir)}{name}/"
-    # Exact script files this package claims: its lock rows, or this run's deployments.
-    claimed = {
+    # Exact script files this package claims (lock rows, or this run's deployments);
+    # scanned only when a twin exists, so a healthy merge never walks managed_files.
+    claimed = _has_twin(hooks, marker) and {
         path
         for path in (*map(str, managed_files or ()), *portable_relpaths(deployed, project_root))
         if path.startswith(scripts)
     }
     if claimed:
-        _adopt_identical_twins(hooks, marker, claimed)
+        _adopt_identical_twins(hooks, marker, claimed, project_root)
     if diagnostics is None or not _holds_unmarked(hooks):
         return  # a full adoption keeps nothing: silent
     json_path = project_root / target.root_dir / config.config_filename
@@ -213,16 +214,40 @@ def name_merge_kept_entries(
         diagnostics.warn(line)
 
 
-def _adopt_identical_twins(hooks: dict, marker: str, claimed: set[str]) -> int:
-    def body(entry: dict) -> str:
-        return json.dumps({k: v for k, v in entry.items() if k != "_apm_source"})
+def _claimed_script_pattern(claimed: set[str], root: Path) -> re.Pattern[str]:
+    """A claimed script as APM renders it: a whole token, optionally rooted.
+
+    The path starts a token (start, whitespace, a quote or ``=``), optionally
+    after ``./``, ``~/``, a root variable (``${CLAUDE_PROJECT_DIR}/``,
+    ``$HOME/``) or this scope's absolute root; any other leading segment
+    (``../``, ``evil/``, ``x``) and any trailing character are not it.
+    """
+    rooted = rf"(?:\./|~/|\$\{{?[A-Za-z_][A-Za-z0-9_]*\}}?/|{re.escape(root.as_posix())}/)?"
+    paths = "|".join(re.escape(path) for path in sorted(claimed))
+    return re.compile(rf"(?:^|(?<=[\s\"'=])){rooted}(?:{paths})(?![\w./-])")
+
+
+def _body(entry: dict) -> str:
+    return json.dumps({k: v for k, v in entry.items() if k != "_apm_source"})
+
+
+def _has_twin(hooks: dict, marker: str) -> bool:
+    """Whether an unmarked entry is byte-identical to one this merge renders (O(entries))."""
+    for entries in hooks.values():
+        if not isinstance(entries, list):
+            continue
+        dicts = [e for e in entries if isinstance(e, dict)]
+        fresh = {_body(e) for e in dicts if e.get("_apm_source") == marker}
+        if fresh and any("_apm_source" not in e and _body(e) in fresh for e in dicts):
+            return True
+    return False
+
+
+def _adopt_identical_twins(hooks: dict, marker: str, claimed: set[str], root: Path) -> int:
+    pattern = _claimed_script_pattern(claimed, root)
 
     def runs_claimed(event: str, entry: dict) -> bool:
-        return any(
-            re.search(re.escape(path) + r"(?![\w./-])", command)
-            for command in _ho._entry_commands(event, entry)
-            for path in claimed
-        )
+        return any(pattern.search(command) for command in _ho._entry_commands(event, entry))
 
     adopted = 0
     for event, entries in hooks.items():
@@ -235,7 +260,7 @@ def _adopt_identical_twins(hooks: dict, marker: str, claimed: set[str]) -> int:
                     for e in entries
                     if isinstance(e, dict)
                     and "_apm_source" not in e
-                    and body(e) == body(fresh)
+                    and _body(e) == _body(fresh)
                     and runs_claimed(event, e)
                 ),
                 None,
