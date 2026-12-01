@@ -516,6 +516,50 @@ def test_unknown_claude_event_never_retires_the_deployed_entries(lifecycle_world
     scenario.finish()
 
 
+_USER_STOP = [{"hooks": [{"type": "command", "command": "mine"}]}]
+
+
+def _older_unknown_event_entry(claude: Path) -> None:
+    """The owned PreToolUseX entry an older APM wrote, beside the user's own Stop entry."""
+    settings = json.loads((claude / "settings.json").read_text(encoding="utf-8"))
+    sidecar = json.loads((claude / "apm-hooks.json").read_text(encoding="utf-8"))
+    settings["hooks"]["PreToolUseX"] = [dict(settings["hooks"]["PreToolUse"][0])]
+    settings["hooks"]["Stop"] = _USER_STOP
+    sidecar["PreToolUseX"] = [dict(sidecar["PreToolUse"][0])]
+    (claude / "settings.json").write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+    (claude / "apm-hooks.json").write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("op", ["install", "uninstall"])
+def test_an_owned_unknown_event_entry_the_package_no_longer_ships_is_retired(
+    lifecycle_world, op
+) -> None:
+    """G1 (R132b, QL): an owned entry under an event the package no longer declares is
+    retired as S1 by install (a) and by uninstall of its package (b): exit 0, no Kept or
+    [!] line, no preflight refusal, and the user's Stop entry is byte-identical."""
+    use_policy(lifecycle_world, "allow")
+    root = _hook_package(lifecycle_world, "f-g1", {"PreToolUse": [_GUARD]})
+    scenario = _approved_scenario(lifecycle_world, "f-g1", root, ("claude",))
+    assert scenario.run("install").result.returncode == 0
+    claude = lifecycle_world.project / ".claude"
+    _older_unknown_event_entry(claude)
+    scenario.source_moved()
+
+    step = scenario.run("install" if op == "install" else "uninstall f-g1")
+
+    assert step.result.returncode == 0, step.output
+    text = " ".join(step.output.split())
+    assert "Kept" not in text and "[!] Hook entry" not in text, text
+    assert "refus" not in text.lower(), text
+    hooks = json.loads((claude / "settings.json").read_text(encoding="utf-8"))["hooks"]
+    assert hooks["Stop"] == _USER_STOP and "PreToolUseX" not in hooks, hooks
+    assert ("PreToolUse" in hooks) == (op == "install"), hooks
+    sidecar = claude / "apm-hooks.json"
+    rows = json.loads(sidecar.read_text(encoding="utf-8")) if sidecar.exists() else {}
+    assert "PreToolUseX" not in rows, rows
+    scenario.finish()
+
+
 def test_an_edited_unapproved_hook_source_retires_its_entries(lifecycle_world) -> None:
     """Sibling of the re-approve cell (QL): when the package's hook source changes and
     is NOT re-approved, the content-bound approval no longer admits it, so install

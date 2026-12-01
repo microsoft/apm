@@ -109,7 +109,9 @@ def _tree(project: Path) -> dict[str, bytes]:
     }
 
 
-@pytest.mark.parametrize("state", ["edited", "unprovable", "deleted", "malformed"])
+@pytest.mark.parametrize(
+    "state", ["edited", "unprovable", "unprovable-edited", "deleted", "malformed"]
+)
 @pytest.mark.parametrize("target", sorted(_CELLS))
 def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
     tmp_path: Path, apm_binary_path: Path, target: str, state: str
@@ -144,9 +146,9 @@ def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
     assert len(scripts) == 1, (scripts, _describe(first))
     rel = scripts[0]
     script = project / rel
-    if state == "edited":
+    if state in ("edited", "unprovable-edited"):
         script.write_text(_SCRIPT + "echo my-own-step\n", encoding="ascii")
-    elif state in ("unprovable", "malformed"):
+    if state in ("unprovable", "unprovable-edited", "malformed"):
         # R140 (i) unprovable: the hash key is truly ABSENT (an older lock); (ii)
         # malformed: a present, non-canonical hash, which the lock's integrity
         # check refuses (#5602).
@@ -160,7 +162,7 @@ def test_a_kept_user_edited_hook_script_is_named_and_stays_claimed(
             del lock["local_deployed_file_hashes"][rel]
             text = yaml.safe_dump(lock)
         lock_path.write_text(text, encoding="utf-8")
-    else:
+    if state == "deleted":
         script.unlink()
     tree = _tree(project)
     before = LifecycleStateSnapshot.capture(project, targets=(target,))

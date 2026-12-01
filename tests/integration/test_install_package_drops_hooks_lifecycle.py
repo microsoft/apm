@@ -532,7 +532,12 @@ def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
         owner_line = r"\[!\] (?:\[[^\]]+\] )?Kept " + re.escape(rel) + ":"
         assert len(re.findall(owner_line, text)) == 1, text  # R132r: one [!] line
         assert text.count(rel) == 1 and "Skipped removing" not in text, text
-        remedy = "Delete it manually" if state == "edited-legacy" else "Delete or restore it"
-        assert remedy in text, text  # the line carries a remedy
+        named = re.search(owner_line + r"(.*?)(?= \[[!xi+*>]\] |$)", text)
+        remedy = (
+            "Delete it manually if you no longer need it."
+            if state == "edited-legacy"
+            else "Delete or restore it, then rerun install to finish cleanup."
+        )
+        assert named is not None and remedy in named.group(1), text  # on the named line
     # The kept script's claim is unchanged, for retry or review (I1).
     assert _lock_paths(world).get(rel) == "antigravity"
