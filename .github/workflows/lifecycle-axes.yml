@@ -47,7 +47,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: lifecycle-axes-${{ github.ref }}-${{ inputs.code_ref }}
+  group: lifecycle-axes-${{ github.run_id }}
   cancel-in-progress: false
 
 env:
