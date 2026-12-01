@@ -847,7 +847,20 @@ def test_drop_with_an_unreadable_config_keeps_entries_and_scripts(
 
     assert result.returncode == 0, _text(result)
     subject = f"Kept hook entries of p in {cell.shown}: the file could not be read or rewritten"
-    _assert_named_once(result, subject, "the next install retires the entries and their scripts.")
+    if broken == "eacces":
+        _assert_named_once(
+            result, subject, "the next install retires the entries and their scripts."
+        )
+    else:
+        # R189d: the parse refusal names the malformed config once, instead of R171b's line.
+        text = _text(result)
+        assert text.count("Refusing to change ") == 1, text
+        start = text.index("Refusing to change ")
+        refusal = text[start:].split("[", 1)[0]
+        assert "[!]" in text[max(0, start - 40) : start], text
+        assert cell.config.name in refusal and ": it is not valid JSON (" in refusal, text
+        assert "APM left the file unchanged." in refusal, text
+        assert "Kept hook entries of p" not in text, text
     if broken_bytes is not None:
         assert cell.config.read_bytes() == broken_bytes
     assert _claimed_scripts(cell) == scripts
