@@ -602,27 +602,28 @@ def first_symlink_component(base_dir: Path, path: Path) -> Path | None:
     return None
 
 
-def open_regular_file(path: Path) -> BinaryIO:
+class NotRegularFileError(OSError):
+    """Raised by :func:`open_regular_file` for a FIFO, socket, device or directory."""
+
+
+def open_regular_file(path: Path, *, follow_links: bool = False) -> BinaryIO:
     """Open *path* for binary reading only as a regular file.
 
-    Never through a final-component link and never blocking: the file is
-    opened non-blocking, then judged on the opened descriptor, so a FIFO or
-    device raises ``OSError`` instead of waiting for a writer. Where
-    ``O_NOFOLLOW`` is unavailable (Windows) a link is refused by ``lstat``
-    first.
+    Never blocking: the file is opened non-blocking, then judged on the
+    opened descriptor, so a FIFO or device raises ``NotRegularFileError``
+    instead of waiting for a writer. Unless *follow_links*, never through a
+    final-component link; where ``O_NOFOLLOW`` is unavailable (Windows) a
+    link is refused by ``lstat`` first. With *follow_links* the file a link
+    points at must itself be regular.
     """
-    if not hasattr(os, "O_NOFOLLOW") and _existing_link(Path(path)):
+    if not follow_links and not hasattr(os, "O_NOFOLLOW") and _existing_link(Path(path)):
         raise OSError(errno.ELOOP, "refusing to read through a link", str(path))
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_NONBLOCK", 0)
-        | getattr(os, "O_BINARY", 0)
-    )
+    nofollow = 0 if follow_links else getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     descriptor = os.open(path, flags)
     try:
         if not S_ISREG(os.fstat(descriptor).st_mode):
-            raise OSError(errno.EINVAL, "not a regular file", str(path))
+            raise NotRegularFileError(errno.EINVAL, "not a regular file", str(path))
         return os.fdopen(descriptor, "rb")
     except BaseException:
         os.close(descriptor)

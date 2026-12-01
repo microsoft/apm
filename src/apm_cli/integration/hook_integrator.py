@@ -57,6 +57,7 @@ from apm_cli.integration.hook_command_paths import (
 from apm_cli.integration.hook_command_warnings import warn_unresolved_plugin_root
 from apm_cli.integration.hook_cursor_preflight import preflight_cursor_hooks
 from apm_cli.integration.hook_file_routing import hook_package_label
+from apm_cli.integration.hook_merge_kept import name_merge_kept_entries
 from apm_cli.integration.hook_native_formats import (
     _legacy_hook_entries,
     _to_antigravity_hook_entries,
@@ -79,6 +80,7 @@ from apm_cli.integration.hook_ownership import (
     local_bundle_hook_source_marker,
     merge_config_target,
     read_cleanup_hook_configs,
+    read_merge_sidecar,
     read_merged_hook_config,
     remove_emptied_hook_file,
     remove_hook_sidecar,
@@ -319,7 +321,7 @@ def _emit_hook_event_diagnostics(
             f"Target expects {expected_casing} (e.g. {example}). "
             f"Rename events to match the {expected_casing} convention, then reinstall."
         )
-        _log.warning(
+        _log.debug(  # named above by _rich_warning (#5642)
             "target %s: hook event casing mismatch (no mapping): %s",
             target_key,
             ", ".join(safe_mismatched),
@@ -1234,7 +1236,9 @@ class HookIntegrator(BaseIntegrator):
         )
         hook_files = hook_sources.descriptors_for(config.target_key)
         if not hook_files:  # An earlier release's entries must not outlive it (#5541).
-            return retire_unshipped_hooks(self, package_info, project_root, target, diagnostics)
+            return retire_unshipped_hooks(
+                self, package_info, project_root, target, diagnostics, managed_files
+            )
         if config.target_key == "claude":  # write-boundary re-check, as for Cursor
             require_claude_native_events(
                 hook_files, self._parse_hook_json, _HOOK_EVENT_MAP, hook_package_label(package_info)
@@ -1288,20 +1292,7 @@ class HookIntegrator(BaseIntegrator):
         sidecar_path = target_dir / _APM_HOOKS_SIDECAR
         sidecar_data: dict = {}
         if config.schema_strict and sidecar_path.exists():
-            try:
-                with open(sidecar_path, encoding="utf-8") as f:
-                    _raw = json.load(f)
-                if isinstance(_raw, dict):
-                    sidecar_data = _raw
-                else:
-                    _log.warning(
-                        "Sidecar file %s contains non-dict JSON; treating as empty.",
-                        sidecar_path,
-                    )
-                    sidecar_data = {}
-            except (json.JSONDecodeError, OSError) as exc:
-                _log.warning("Failed to read sidecar %s: %s; treating as empty.", sidecar_path, exc)
-                sidecar_data = {}
+            sidecar_data = read_merge_sidecar(sidecar_path)
 
             # Re-inject _apm_source from sidecar into matching in-memory entries
             if sidecar_data and container in json_config:
@@ -1497,7 +1488,7 @@ class HookIntegrator(BaseIntegrator):
                     f"Hook file {rel_hook} contributed no entries to "
                     f"{config.target_key} settings; skipped."
                 )
-                _log.warning(
+                _log.debug(  # named above by _rich_warning (#5642)
                     "Hook file %s contributed no entries to %s settings "
                     "(all events empty or non-list); skipping.",
                     hook_file,
@@ -1523,6 +1514,10 @@ class HookIntegrator(BaseIntegrator):
             scripts_adopted += copy_result.files_adopted
 
         drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)
+        name_merge_kept_entries(  # adopt an exact twin, name the rest once (#5642)
+            json_config[container], source_marker, owned_markers, package_name, config,
+            target, project_root, managed_files, target_paths, user_scope, diagnostics,
+        )  # fmt: skip
         canonical_hook_order(json_config[container])
         # Shared configs are cleaned by ownership, never file-level deletion.
         write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)

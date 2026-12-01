@@ -69,7 +69,7 @@ owned harness deployments using the protections below, removes its entry from
 `apm.lock.yaml`, and cleans up empty parent directories. A deployed file is
 deleted only with evidence that APM wrote its current bytes: a local deployment
 receipt, or byte equality with the locked version's render, taken before the
-package directory is removed. Files without evidence are kept with a warning.
+package directory is removed. Files without evidence are kept and each is named once in a `[!]` line with a next step; prune still exits 0.
 The orphan's MCP and LSP server entries go in the same run, through the same
 cleanup `apm uninstall` uses: only entries the lockfile records as APM-owned
 are removed, and user-authored entries stay. If an LSP config cannot be
