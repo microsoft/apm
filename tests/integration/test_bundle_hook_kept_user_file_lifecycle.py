@@ -384,7 +384,7 @@ def test_prune_refuses_a_linked_hook_config_holding_a_bundle_entry(
     assert pruned.returncode == 1, _describe(pruned)
     assert text.count(f"Refusing to rewrite a linked hook config: {rel}") == 1, text
     assert text.count("Prune stopped") == 1, text
-    assert "Traceback" not in text, text
+    assert "Traceback" not in text and "fix the file permissions" not in text, text
     assert config.is_symlink() and os.readlink(config) == str(outside)
     after = (_tree(project), (project / "apm.lock.yaml").read_bytes(), outside.read_bytes())
     assert after == before, _describe(pruned)
