@@ -24,7 +24,6 @@ import pytest
 
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, tree_digest
-from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -88,13 +87,6 @@ def test_user_scope_mcp_writes_through_a_linked_config(
     world.apm("install", "-g", cwd=home)  # I2: converged, still through the link
     assert link.is_symlink() and os.readlink(link) == pointer
     assert real.read_bytes() == before
-
-
-_DECLARATION_DROPPED = KnownFailure(
-    "#5625",
-    "a refused uninstall still drops the package's declaration and lock row",
-    r"state changed after a refused uninstall",
-)
 
 
 def test_project_scope_refuses_a_linked_mcp_config(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -212,7 +204,6 @@ _PROJECT_CONFIGS = {
 }
 
 
-@_DECLARATION_DROPPED.mark()
 @pytest.mark.parametrize("harness", sorted(_PROJECT_CONFIGS))
 def test_project_scope_mcp_cleanup_refuses_a_linked_config(
     tmp_path: Path, apm_binary_path: Path, harness: str
@@ -245,6 +236,16 @@ def test_project_scope_mcp_cleanup_refuses_a_linked_config(
     assert tree_digest(world.project) == project_before, (
         f"state changed after a refused uninstall: {output}"
     )
+
+    # #5625: once the link is a regular file again, the same uninstall completes.
+    config.unlink()
+    config.write_bytes(before)
+    retried = world.apm("uninstall", str(package))
+    retried_out = " ".join((retried.stdout + retried.stderr).split())
+    assert str(package) not in (world.project / "apm.yml").read_text(encoding="utf-8"), retried_out
+    lock = world.project / "apm.lock.yaml"
+    assert not lock.exists() or "mcp-pkg" not in lock.read_text(encoding="utf-8"), retried_out
+    assert not config.exists() or _KEEP not in config.read_text(encoding="utf-8"), retried_out
 
 
 def _linked_harness_dir(home: Path, relative: str, content: str) -> tuple[Path, Path, str]:
@@ -367,3 +368,82 @@ def test_user_scope_mcp_refuses_an_external_home_link_another_user_owns(
     text = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 1, text
     assert external.is_symlink() and (foreign / name).read_bytes() == before, text
+
+
+def test_project_uninstall_keeps_a_server_another_package_still_declares(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5625 review: a linked config is no refusal when the server does not become stale.
+
+    A and B both declare the server; uninstalling A leaves it to B, so cleanup
+    would not touch the linked config and the preflight must not refuse.
+    """
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    first = world.isolated.package_root / "mcp-a"
+    _mcp_package(first, [_KEEP])
+    second = world.isolated.package_root / "mcp-b"
+    second.mkdir(parents=True)
+    dump_yaml(
+        {"name": "mcp-b", "version": "1.0.0", "dependencies": {"mcp": [_mcp_server(_KEEP)]}},
+        second / "apm.yml",
+    )
+    dump_yaml(
+        {
+            "name": "me",
+            "version": "1.0.0",
+            "targets": ["cursor"],
+            "dependencies": {"apm": [str(first), str(second)]},
+        },
+        world.project / "apm.yml",
+    )
+    (world.project / ".cursor").mkdir()
+    world.apm("install", "--trust-transitive-mcp")
+    config = world.project / ".cursor" / "mcp.json"
+    assert _KEEP in config.read_text(encoding="utf-8")
+    real = world.isolated.work_root / "dotfiles" / config.name
+    real.parent.mkdir(parents=True)
+    real.write_bytes(config.read_bytes())
+    config.unlink()
+    os.symlink(real, config)
+    pointer, before = os.readlink(config), real.read_bytes()
+
+    world.apm("uninstall", str(first))
+
+    assert config.is_symlink() and os.readlink(config) == pointer
+    assert real.read_bytes() == before
+    assert str(second) in (world.project / "apm.yml").read_text(encoding="utf-8")
+
+
+def test_project_uninstall_refuses_a_linked_config_when_the_installed_manifest_is_gone(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5625 review: an unreadable installed apm.yml fails closed, never a missed refusal.
+
+    Without the package's declaration APM cannot tell which servers go stale, so
+    the linked config is refused before the manifest entry is removed.
+    """
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    package = world.isolated.package_root / "mcp-pkg"
+    _mcp_package(package, [_KEEP])
+    _package_manifest(world.project, "cursor", package)
+    (world.project / ".cursor").mkdir()
+    world.apm("install", "--trust-transitive-mcp")
+    config = world.project / ".cursor" / "mcp.json"
+    real = world.isolated.work_root / "dotfiles" / config.name
+    real.parent.mkdir(parents=True)
+    real.write_bytes(config.read_bytes())
+    config.unlink()
+    os.symlink(real, config)
+    (installed,) = sorted((world.project / "apm_modules").rglob("apm.yml"))
+    installed.unlink()
+    pointer, before = os.readlink(config), real.read_bytes()
+    project_before = tree_digest(world.project)
+
+    result = world.apm("uninstall", str(package), expect=None)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    assert config.is_symlink() and os.readlink(config) == pointer, output
+    assert real.read_bytes() == before, output
+    assert output.count(f".cursor/mcp.json -> {pointer}") == 1, output
+    assert tree_digest(world.project) == project_before, output
