@@ -2416,3 +2416,37 @@ def test_mcp_config_consistency_has_no_package_manifest_traversal() -> None:
     )
 
     assert all(token not in source for token in forbidden)
+
+
+def test_a_lost_bundle_content_hash_is_a_named_failed_check_with_valid_json(tmp_path, monkeypatch):
+    """#5653 G9: a local-bundle row with no content_hash beside a legacy hash is a
+    refused ledger record; ``audit --ci`` reports it, never a raw exception."""
+    import json
+
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.core.deployment_state import require_local_bundle_hash
+
+    def lost_content_hash(_lock):
+        require_local_bundle_hash(".claude/skills/s0/SKILL.md", None)
+
+    monkeypatch.setattr(DeploymentLedgerCodec, "local_bundle_paths", lost_content_hash)
+    _write_apm_yml(tmp_path, deps=["owner/repo"])
+    _write_lockfile(
+        tmp_path,
+        textwrap.dedent("""\
+            lockfile_version: '1'
+            generated_at: '2025-01-01T00:00:00Z'
+            dependencies:
+              - repo_url: owner/repo
+                resolved_ref: main
+        """),
+    )
+
+    result = run_baseline_checks(tmp_path)
+
+    assert not result.passed
+    [failed] = result.failed_checks
+    assert failed.name == "lockfile-exists"
+    assert "has an invalid deployment record" in failed.message
+    assert ".claude/skills/s0/SKILL.md" in failed.message
+    assert json.loads(json.dumps(result.to_json()))["passed"] is False

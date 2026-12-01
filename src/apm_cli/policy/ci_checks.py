@@ -74,6 +74,18 @@ def _read_audited_lock(lockfile_path: Path) -> tuple[Any, CheckResult | None]:
             message=str(exc),
             remediations=getattr(exc, "remediations", ()),
         )
+    except ValueError as exc:
+        # Any other record the ledger refuses (a lost content_hash beside a legacy
+        # hash) is a named, failed check, never a raw exception (#5653 G9).
+        from ..core.remediation import LOCKFILE_UNREADABLE
+
+        remedy = LOCKFILE_UNREADABLE.bind(lockfile=lockfile_path.name)
+        return None, CheckResult(
+            name="lockfile-exists",
+            passed=False,
+            message=f"{lockfile_path.name} has an invalid deployment record: {exc}",
+            remediations=(remedy,),
+        )
 
 
 def _check_lockfile_exists(
