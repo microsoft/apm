@@ -1104,3 +1104,33 @@ def test_drop_with_an_unreadable_config_keeps_entries_and_scripts(
     if lock_before is not None:
         assert lock.read_bytes() == lock_before
     assert "Kept " not in _text(again), _text(again)
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_a_former_version_twin_keeps_its_script_through_uninstall(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """R189c union (#5602 x #5684): the user's copy of p's v1 entry, after p v1.1 is
+    reinstalled, never refuses uninstall; one owner names it once and holds its script."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", scope)
+    twin = _add_twin(cell)
+    hook_file = cell.package / ".apm" / "hooks" / "p.json"
+    hook_file.write_text(
+        hook_file.read_text(encoding="utf-8").replace("p.sh", "p.sh v1.1"), encoding="utf-8"
+    )
+    cell.apm("install")
+    (script,) = (cell.config.parent / "hooks").rglob("p.sh")
+    script_bytes = script.read_bytes()
+
+    result = cell.world.apm(
+        *(("uninstall", "-g", cell.spec) if cell.user else ("uninstall", cell.spec)),
+        cwd=cell.world.isolated.home if cell.user else None,
+        expect=None,
+    )
+
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert "Cannot remove" not in text, text
+    assert text.count("that runs a script of the removed package") == 1, text  # one owner
+    assert json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"] == [twin]
+    assert script.read_bytes() == script_bytes, "the script the twin runs was removed"
