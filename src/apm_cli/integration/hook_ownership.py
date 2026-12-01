@@ -1651,11 +1651,11 @@ def edited_entries_left_by_removal(
     package's entry APM cannot prove stays: edited past its record, or its
     record lost while it runs a deployed script (*removed_files*).
     """
+    from apm_cli.integration import hook_shared_scope as shared_scope
     from apm_cli.integration.hook_bundle import hook_cleanup_root
     from apm_cli.integration.hook_command_paths import hook_scripts_parent
     from apm_cli.integration.hook_exact_twin import never_refused
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
-    from apm_cli.integration.hook_shared_scope import NO_SHARED_OWNER, other_scope_owner
 
     keep: set[str] = set()
     for locked in lockfile.get_all_dependencies() if lockfile is not None else ():
@@ -1704,11 +1704,10 @@ def edited_entries_left_by_removal(
                 if users is not None:
                     users += _user_entry_notice(own, owner, shown)
                 kept = [pair for pair in kept if pair not in own]
-            if (  # R143a: another scope deploys THIS config, not merely has a lock
+            if (  # R143a (N2): the other scope has a lock AND deploys THIS config
                 kept
                 and refusing
-                and other_scope_owner(target, json_path, user_scope=user_scope)
-                is not NO_SHARED_OWNER
+                and shared_scope.other_scope_deploys_config(project_root, target, json_path)
             ):
                 continue  # R143a: cleanup keeps it and names an entry-level step, rc 0
             if kept:

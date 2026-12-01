@@ -306,3 +306,54 @@ def test_uninstall_refuses_an_edited_entry_under_a_legacy_leaf_marker(
     cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
 
     _assert_uninstall_refused(cell, f"Cannot remove a hook entry in {cell.shown} that matches ")
+
+
+def _user_script_spelled(cell: _Scoped, spelling: str) -> str:
+    """p's deployed script as a -g command spells it, re-spelled with *spelling* for HOME."""
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    command = doc["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    script = next(word for word in shlex.split(command) if word.endswith("/p.sh"))
+    home = str(cell.world.isolated.home)
+    for prefix in ("${HOME}", "$HOME", "~", home):
+        if script.startswith(prefix + "/"):
+            return {"tilde": "~", "home-var": "$HOME"}[spelling] + script[len(prefix) :]
+    raise AssertionError(f"p's -g script is not below HOME: {command}")
+
+
+@pytest.mark.parametrize("spelling", ["tilde", "home-var"])
+def test_a_user_scope_edit_running_p_script_refuses_however_home_is_spelled(
+    tmp_path: Path, apm_binary_path: Path, spelling: str
+) -> None:
+    """N1 at -g (#5717 RT 46640251949): an edited -g entry that still runs p's deployed
+    script, spelled with ~ or $HOME under another interpreter path, is p's edited entry
+    (one provenance owner, resolved like R135): uninstall -g refuses before any change,
+    names it once, and the retry after the fix completes."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "user")
+    script = _user_script_spelled(cell, spelling)
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    entry = doc["hooks"]["PreToolUse"][0]
+    entry["hooks"][0]["command"] = f"/bin/bash {script} --edited"
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+    _assert_uninstall_refused(cell, f"Cannot remove a hook entry in {cell.shown} that matches ")
+
+
+def test_a_user_scope_users_own_script_beside_p_is_kept_and_named(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """N1 at -g negative: the user's own '/bin/bash ~/my-hook.sh' in p's slot shares only
+    the interpreter path: uninstall -g exits 0, removes p's proven entry, keeps the user's
+    byte-identical and names it once."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "user")
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": "/bin/bash ~/my-hook.sh"}]}
+    doc["hooks"]["PreToolUse"].append(mine)
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+    result = _uninstall(cell)
+
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert "Cannot remove" not in text and "Uninstall stopped" not in text, text
+    assert text.count(f"Kept a hook entry in {cell.shown}") == 1, text
+    assert json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"] == [mine]

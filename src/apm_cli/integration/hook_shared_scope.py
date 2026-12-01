@@ -1050,6 +1050,22 @@ def shares_home_config(deploy_root: Path, *, user_scope: bool) -> bool:
     return lockfile is not None
 
 
+def other_scope_deploys_config(deploy_root: Path, target, json_path: Path) -> bool:
+    """Whether the other install scope has a lockfile AND deploys *json_path* (R143a, N2).
+
+    A HOME-rooted project and ``-g`` share the config only when the other scope
+    exists (a lockfile, readable or not: :func:`shares_home_config`) and its
+    projection covers this config (:func:`other_scope_owner`). With no other
+    lockfile nothing is shared, so an edited entry is refused (R94b).
+    """
+    from apm_cli.integration.hook_ownership import target_user_scope
+
+    user_scope = target_user_scope(target)
+    return shares_home_config(deploy_root, user_scope=user_scope) and (
+        other_scope_owner(target, json_path, user_scope=user_scope) is not NO_SHARED_OWNER
+    )
+
+
 def edited_owned_entry_pointers(config_path: Path, event_container_key: str) -> frozenset[str]:
     """JSON pointers of config entries that are edited copies of APM-owned rows (R151).
 
