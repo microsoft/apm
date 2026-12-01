@@ -448,6 +448,7 @@ def _retire_bundle_hooks(
         diagnostics=diagnostics,
         logger=logger,
         revoked=revoked,
+        user_scope=user_scope,
     )
     if not retired.failed_paths:
         return bool(retired)

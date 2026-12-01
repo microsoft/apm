@@ -13,7 +13,6 @@ to re-render), so it is moved aside on every path, never kept active (R156).
 from __future__ import annotations
 
 import contextlib
-import os
 import time
 from collections.abc import Collection
 from pathlib import Path
@@ -76,38 +75,49 @@ def _user_scope(project_root: Path, lock_dir: Path | None) -> bool:
     return lock_dir is not None and Path(lock_dir).resolve() != Path(project_root).resolve()
 
 
-def disabled_hooks_root(project_root: Path, lock_dir: Path | None) -> Path:
-    """APM's state directory for set-aside hook configs: project or user ``.apm``."""
-    if _user_scope(project_root, lock_dir):
+def disabled_hooks_root(
+    project_root: Path, lock_dir: Path | None, user_scope: bool | None = None
+) -> Path:
+    """APM's state directory for set-aside hook configs: project or user ``.apm``.
+
+    *user_scope* comes from the caller's scope; ``None`` infers it from where the
+    lockfile lives, which cannot tell the scopes apart when ``APM_HOME`` is ``$HOME``.
+    """
+    if _user_scope(project_root, lock_dir) if user_scope is None else user_scope:
         return Path(lock_dir) / DISABLED_HOOKS_DIR  # the user scope's APM home is its .apm
     return Path(project_root) / ".apm" / DISABLED_HOOKS_DIR
 
 
 def move_aside(
-    project_root: Path, path: Path, value: str, *, lock_dir: Path | None, stamp: str | None = None
+    project_root: Path,
+    path: Path,
+    value: str,
+    *,
+    lock_dir: Path | None,
+    stamp: str | None = None,
+    user_scope: bool | None = None,
 ) -> Path:
     """Move a config out of its active path, byte-identical and not executable.
 
     The destination is under APM's state directory and must not cross a link
     (#5174): a linked ``.apm`` or component raises ``SymlinkedDeployError`` and
     nothing moves. A rename keeps the move atomic; a cross-device move copies
-    and then unlinks. A same-second stamp never overwrites an earlier move.
+    and then unlinks. Each move gets its own stamp directory, created
+    exclusively, so an earlier move is never overwritten.
     """
     from apm_cli.install.deployed_paths import refuse_symlinked_deploy
     from apm_cli.integration import write_seam
 
     rel = _relative(value, project_root).lstrip("/")
-    root = disabled_hooks_root(project_root, lock_dir)
+    user = _user_scope(project_root, lock_dir) if user_scope is None else user_scope
+    root = disabled_hooks_root(project_root, lock_dir, user)
     # Project scope checks every component below the project (.apm included);
     # user scope, every component below the APM home (itself may be a dotfiles link).
-    base = Path(lock_dir) if _user_scope(project_root, lock_dir) else Path(project_root)
+    base = Path(lock_dir) if user and lock_dir is not None else Path(project_root)
     stamp = stamp or time.strftime("%Y%m%dT%H%M%S")
-    aside = root / stamp / f"{rel}{DISABLED_SUFFIX}"
-    for n in range(1, 100):
-        if not os.path.lexists(aside):
-            break
-        aside = root / f"{stamp}-{n}" / f"{rel}{DISABLED_SUFFIX}"
-    refuse_symlinked_deploy(aside, base)
+    refuse_symlinked_deploy(root / stamp, base)
+    folder = _exclusive_dir(root, stamp)
+    aside = folder / f"{rel}{DISABLED_SUFFIX}"
     write_seam.mkdir(aside.parent, parents=True, exist_ok=True)
     refuse_symlinked_deploy(aside, base)
     try:
@@ -117,6 +127,21 @@ def move_aside(
         write_seam.unlink(path)
     write_seam.chmod(aside, 0o600)
     return aside
+
+
+def _exclusive_dir(root: Path, stamp: str) -> Path:
+    """Create and return a fresh ``<stamp>[-n]`` directory; never reuse one."""
+    from apm_cli.integration import write_seam
+
+    write_seam.mkdir(root, parents=True, exist_ok=True)
+    for n in range(10_000):
+        folder = root / (stamp if n == 0 else f"{stamp}-{n}")
+        try:
+            write_seam.mkdir(folder)  # exist_ok=False: an existing directory is skipped
+        except FileExistsError:
+            continue
+        return folder
+    raise FileExistsError(f"no free set-aside directory under {root} for {stamp}")
 
 
 def moved_aside_notice(
@@ -192,7 +217,9 @@ def settle_edited_configs(
         recorded,
         lambda value: contained_bundle_path(project_root, value, prefixes),
     )
-    user_scope = _user_scope(project_root, lock_dir)
+    diagnostics, logger, *scoped = report
+    user_scope = scoped[0] if scoped and scoped[0] is not None else None
+    user_scope = _user_scope(project_root, lock_dir) if user_scope is None else user_scope
     retained: set[str] = set()
     unmoved: set[str] = set()
     notices: list[str] = []
@@ -205,7 +232,7 @@ def settle_edited_configs(
         why = admitted if revoked else "no recorded hash proves it unedited"
         path = contained_bundle_path(project_root, value, prefixes)
         try:
-            aside = move_aside(project_root, path, value, lock_dir=lock_dir)
+            aside = move_aside(project_root, path, value, lock_dir=lock_dir, user_scope=user_scope)
         except SymlinkedDeployError as exc:
             unmoved.add(value)
             notices.append(f"Cannot move hook config {_relative(value, project_root)} aside: {exc}")
@@ -218,7 +245,6 @@ def settle_edited_configs(
                 project_root, value, aside, slug, why, revoked=revoked, user_scope=user_scope
             )
         )
-    diagnostics, logger = report
     for notice in notices:
         if diagnostics is not None:
             diagnostics.warn(message=notice, package=slug)
