@@ -195,15 +195,32 @@ def get_deploy_root(scope: InstallScope) -> Path:
 
 def is_user_workspace(workspace_root: Path) -> bool:
     """Whether *workspace_root* is the user metadata workspace (``$APM_HOME``), even at HOME."""
-    return workspace_root.resolve() == get_apm_dir(InstallScope.USER).resolve()
+    return workspace_root.resolve() == _resolved_once(get_apm_dir(InstallScope.USER))
 
 
 def get_workspace_deploy_root(workspace_root: Path) -> Path:
     """Return the live deployment root for an APM metadata workspace."""
     resolved = workspace_root.resolve()
-    if resolved == get_apm_dir(InstallScope.USER).resolve():
-        return get_deploy_root(InstallScope.USER).resolve()
+    if resolved == _resolved_once(get_apm_dir(InstallScope.USER)):
+        return _resolved_once(get_deploy_root(InstallScope.USER))
     return resolved
+
+
+def _resolved_once(path: Path) -> Path:
+    """*path* (``$APM_HOME`` or ``$HOME``) resolved once per command, keyed by its spelling (S8).
+
+    Every scope check compares against these two roots; outside a command it
+    resolves on each call, exactly as before.
+    """
+    from .invocation_memo import invocation_memo
+
+    memo = invocation_memo("scope-resolved-roots")
+    if memo is None:
+        return path.resolve()
+    key = str(path)
+    if key not in memo:
+        memo[key] = path.resolve()
+    return memo[key]
 
 
 def get_apm_dir(scope: InstallScope) -> Path:
