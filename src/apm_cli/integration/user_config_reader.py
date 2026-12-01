@@ -161,7 +161,8 @@ def read_user_json_view(
 
     Callers only list or compare entries, so an unparseable file reads as
     holding none, but it is named once per run instead of silently (#5596).
-    *on_error* also sees every read or parse error (an adapter's own log).
+    *on_error* sees a read error (an adapter's own log); a parse refusal is named
+    here only, so no second line repeats it (I9).
     """
     try:
         return read_user_json(
@@ -169,12 +170,12 @@ def read_user_json_view(
         )
     except FileNotFoundError:
         return {}
-    except (OSError, UnparseableUserConfigError) as exc:
+    except UnparseableUserConfigError as exc:
+        next_step = "Until you fix the file, APM reads it as holding no MCP servers."
+        warn_unparseable_once(exc, path, next_step)
+    except OSError as exc:
         if on_error is not None:
             on_error(exc)
-        if isinstance(exc, UnparseableUserConfigError):
-            next_step = "Until you fix the file, APM reads it as holding no MCP servers."
-            warn_unparseable_once(exc, path, next_step)
     return {}
 
 
