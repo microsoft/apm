@@ -563,10 +563,13 @@ class TestGitSubprocessEnv:
             env = git_subprocess_env()
             assert env["GIT_CONFIG_GLOBAL"] == "/etc/gitconfig"
 
-    def test_preserves_ssh_askpass(self) -> None:
+    def test_replaces_an_inherited_ssh_askpass(self) -> None:
+        """An inherited askpass could answer a prompt: the non-answering one replaces it."""
+        from apm_cli.utils.git_env import non_answering_askpass
+
         with patch.dict(os.environ, {"SSH_ASKPASS": "/usr/lib/ssh/ssh-askpass"}):
             env = git_subprocess_env()
-            assert env["SSH_ASKPASS"] == "/usr/lib/ssh/ssh-askpass"
+            assert env["SSH_ASKPASS"] == non_answering_askpass()
 
     def test_preserves_git_terminal_prompt(self) -> None:
         with patch.dict(os.environ, {"GIT_TERMINAL_PROMPT": "0"}):

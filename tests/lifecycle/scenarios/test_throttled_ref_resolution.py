@@ -136,6 +136,34 @@ def _install(world):
     return driver.run(world, "install --target copilot")
 
 
+def _tree(root: Path) -> dict[str, bytes | None]:
+    if not root.is_dir():
+        return {}
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes() if path.is_file() else None
+        for path in sorted(root.rglob("*"))
+    }
+
+
+def test_the_non_answering_askpass_is_never_durable_state(lifecycle_world) -> None:
+    """I5 (#5643, AUTH D1 v1.5): a dry run leaves APM_HOME and HOME byte-identical, and
+    no command, even one whose git children went to the network, leaves an askpass
+    anywhere in the world: it lives in one private temporary directory per process."""
+    world = lifecycle_world
+    _Repo(world)
+    _project(world)
+    apm_home = Path(world.env["APM_HOME"])
+    before = (_tree(apm_home), _tree(world.home))
+
+    preview = driver.run(world, "install --target copilot --dry-run")
+
+    assert preview.returncode == 0, _out(preview)
+    assert (_tree(apm_home), _tree(world.home)) == before
+    result = _install(world)
+    assert result.returncode == 0, _out(result)
+    assert [path for path in world.root.rglob("*askpass*")] == []
+
+
 @pytest.mark.parametrize("throttle", THROTTLES.values(), ids=THROTTLES.keys())
 def test_throttled_unpinned_file_locks_the_served_commit(lifecycle_world, throttle) -> None:
     """Row A: throttle + ls-remote ok -> exit 0, the row locks the served HEAD."""

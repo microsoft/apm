@@ -45,8 +45,6 @@ from .git_env_support import (
     _is_scope_sensitive_network_config,
     _run_git_config,
     _url_origin,
-    askpass_is_private,
-    askpass_state_dir,
     git_long_paths_args,  # noqa: F401
     write_no_answer_askpass,
 )
@@ -495,30 +493,22 @@ def non_answering_askpass() -> str:
     fails with "could not read Username". Never empty: Windows drops an
     empty variable and git would fall back to ``core.askPass``. The script is
     a shell script (``.cmd`` on Windows), never ``sys.executable`` (the apm
-    binary under PyInstaller). It lives in APM's own 0700 state directory,
-    written once per process and again if it goes missing or stops being
-    private; a private temporary directory is the fallback.
+    binary under PyInstaller). It lives in one private (0700) directory per
+    process, outside every project and APM's durable state (no command, not
+    even a dry run, writes it there), verified before first use and removed
+    at exit. A script that vanishes fails closed: git cannot run it and asks
+    nothing.
     """
     global _NO_ANSWER_ASKPASS
     with _NO_ANSWER_LOCK:
-        if _NO_ANSWER_ASKPASS is None or not askpass_is_private(_NO_ANSWER_ASKPASS):
-            _NO_ANSWER_ASKPASS = _create_no_answer_askpass()
+        if _NO_ANSWER_ASKPASS is None:
+            import atexit
+            import tempfile
+
+            directory = tempfile.mkdtemp(prefix="apm-askpass-")
+            atexit.register(shutil.rmtree, directory, True)
+            _NO_ANSWER_ASKPASS = write_no_answer_askpass(directory, fresh=True)
         return _NO_ANSWER_ASKPASS
-
-
-def _create_no_answer_askpass() -> str:
-    directory = askpass_state_dir()
-    if directory is not None:
-        try:
-            return write_no_answer_askpass(directory)
-        except OSError:
-            pass
-    import atexit
-    import tempfile
-
-    directory = tempfile.mkdtemp(prefix="apm-askpass-")
-    atexit.register(shutil.rmtree, directory, True)
-    return write_no_answer_askpass(directory)
 
 
 def set_non_answering_prompts(env: dict[str, str]) -> None:
@@ -562,8 +552,13 @@ def git_subprocess_env(overrides: dict[str, object] | None = None) -> dict[str, 
     }
     env["GIT_TRACE_REDACT"] = "1"
     if "GIT_ASKPASS" in env or "SSH_ASKPASS" in env:
-        # Never an answering askpass ("echo", or one inherited): R177c.
-        env["GIT_ASKPASS"] = env["SSH_ASKPASS"] = non_answering_askpass()
+        # Never an answering askpass ("echo", or one inherited): R177c. With no
+        # terminal prompt too: git falls back to /dev/tty if the askpass cannot run.
+        # APM's own askpass is left as it is, so an env that dropped GIT_ASKPASS on
+        # purpose (native helpers) does not get it back.
+        ours = non_answering_askpass()
+        if any(env.get(name, ours) != ours for name in ("GIT_ASKPASS", "SSH_ASKPASS")):
+            set_non_answering_prompts(env)
     return env
 
 

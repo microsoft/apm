@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import urllib.parse
 from types import SimpleNamespace
@@ -26,6 +27,13 @@ _GIT_403 = (
     "Cloning into '/tmp/x'...\n"
     "fatal: unable to access 'https://github.com/o/r.git/': "
     "The requested URL returned error: 403\n"
+)
+
+
+_REACH_AUTH = re.compile(
+    r"Cannot verify that commit (?P<sha>[0-9a-f]{40}) of (?P<url>\S+) is reachable from a "
+    r"branch or tag: (?P<host>\S+) requires authentication and no credential was "
+    r"accepted\. Provide a token for (?P<named>\S+) \((?P<sources>[^)]*)\), then re-run\."
 )
 
 
@@ -229,36 +237,63 @@ def test_a_hidden_403_on_the_reachability_listing_names_the_throttle(
 
 
 @pytest.mark.parametrize(
-    ("url", "stderr", "remedy"),
+    ("url", "stderr", "sources"),
     [
         (
             "https://github.com/o/r.git",
             "fatal: could not read Username for 'https://github.com': terminal prompts disabled\n",
-            "Provide a token for github.com (GITHUB_APM_PAT or a git credential helper)",
+            "GITHUB_APM_PAT, GITHUB_TOKEN, GH_TOKEN, or a git credential helper",
         ),
         (
-            "https://gitlab.example.com/o/r.git",
-            "fatal: Authentication failed for 'https://gitlab.example.com/o/r.git/'\n",
-            "Provide a token for gitlab.example.com (a git credential helper)",
+            "https://gitlab.com/o/r.git",
+            "fatal: Authentication failed for 'https://gitlab.com/o/r.git/'\n",
+            "GITLAB_APM_PAT, GITLAB_TOKEN, or a git credential helper",
+        ),
+        (
+            "https://git.example.com/o/r.git",
+            "fatal: Authentication failed for 'https://git.example.com/o/r.git/'\n",
+            "a git credential helper",
         ),
     ],
-    ids=["github-401", "gitlab-401"],
+    ids=["github-401", "gitlab-401", "generic-401"],
 )
 def test_a_challenged_reachability_check_is_named_as_auth_not_network(
-    wire: SimpleNamespace, url: str, stderr: str, remedy: str
+    wire: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, url: str, stderr: str, sources: str
 ) -> None:
     """RT F-LF1: a private origin's 401 with no credential is an auth condition, worded
-    once with its remedy; the anonymous request is never repeated with a credential."""
+    once with the host's own token variables (from the precedence owner); naming them
+    resolves nothing: 0 resolve, 0 gh, 0 credential fill, 0 requests."""
     from apm_cli.cache.commit_reachability import _unreachable_cause
+    from apm_cli.core.auth import AuthResolver
+    from apm_cli.core.token_manager import GitHubTokenManager
 
+    calls: list[str] = []
+    for owner, name in (
+        (AuthResolver, "resolve"),
+        (GitHubTokenManager, "resolve_credential_from_git"),
+        (GitHubTokenManager, "resolve_git_helper_credential"),
+        (GitHubTokenManager, "resolve_credential_from_gh_cli"),
+        (GitHubTokenManager, "get_token_for_purpose"),
+    ):
+        monkeypatch.setattr(
+            owner, name, lambda *_a, _name=name, **_k: calls.append(_name), raising=True
+        )
     sha = "c" * 40
 
     message = _unreachable_cause(sha, url, url, _git_error(stderr), {})
 
-    assert message is not None
-    assert f"Cannot verify that commit {sha} of {url} is reachable" in message
-    assert message.count(remedy) == 1
-    assert "network access" not in message
+    parsed = _REACH_AUTH.fullmatch(message or "")
+    assert parsed is not None, message
+    expected, reported = urllib.parse.urlsplit(url), urllib.parse.urlsplit(parsed["url"])
+    assert (reported.scheme, reported.hostname, reported.path) == (
+        expected.scheme,
+        expected.hostname,
+        expected.path,
+    )
+    assert parsed["sha"] == sha
+    assert parsed["host"] == parsed["named"] == expected.hostname
+    assert parsed["sources"] == sources
+    assert calls == []
     assert wire.sent == []
 
 
