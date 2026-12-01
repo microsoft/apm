@@ -246,6 +246,37 @@ def test_install_never_rewrites_a_linked_hook_config(tmp_path: Path, apm_binary_
     assert "_local/h" in (outside / "apm-hooks.json").read_text(encoding="utf-8")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_a_linked_hook_config_keeps_the_scripts_its_entries_run(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5685 review (R171b): undeclaring a package whose settings.json is now a link keeps
+    its entry in the linked file, so the script that entry runs stays on disk and claimed."""
+    from apm_cli.deps.lockfile import LockFile
+
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _script_hook_package(world.project / "vendor" / "h", "h")
+    (world.project / ".claude").mkdir()
+    _manifest(world, ["h"])
+    world.apm("install")
+    settings = world.project / ".claude" / "settings.json"
+    outside = tmp_path / "outside-settings.json"
+    settings.rename(outside)
+    os.symlink(outside, settings)
+    external = outside.read_bytes()
+    scripts = _residue(world, ".claude/hooks", "h.sh")
+    assert scripts, "no deployed script"
+
+    _manifest(world, [])
+    world.apm("install", expect=None)
+
+    assert outside.read_bytes() == external
+    assert _residue(world, ".claude/hooks", "h.sh") == scripts
+    lock = LockFile.read(world.project / "apm.lock.yaml")
+    claimed = {p for dep in lock.dependencies.values() for p in dep.deployed_files}
+    assert set(scripts) <= claimed, claimed
+
+
 @pytest.mark.skipif(
     sys.platform == "win32" or os.geteuid() == 0, reason="needs an unwritable directory"
 )

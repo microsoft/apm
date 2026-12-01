@@ -539,9 +539,12 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency, kept_scripts: set[str]
     project_root = ctx.project_root
     safe = []
     unsafe = []
+    linked = []
     for target in targets:
         path = _unsafe_hook_config(target, project_root)
         (unsafe if path else safe).append(path or target)
+        if path:
+            linked.append(target)
     key = dependency.get_unique_key()
     claims = []
     for target in safe:
@@ -554,6 +557,9 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency, kept_scripts: set[str]
     kept_scripts.update(
         _held_scripts(project_root, safe, script_root, marker, dependency.deployed_files)
     )
+    # A config APM will not read or rewrite keeps its entries, so it keeps every
+    # script of this package they may run, as an unreadable one does (R171b).
+    kept_scripts.update(_linked_config_scripts(linked, script_root, dependency.deployed_files))
     for name, claim in claims:
         # Per target: a config that failed keeps its old sidecar, others keep theirs (R134).
         if claim and name not in stats["failed_targets"]:
@@ -570,6 +576,19 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency, kept_scripts: set[str]
     # An edited entry keeps its claim, and its lock row with it, so the next
     # install names it again until it is removed or restored (R134).
     return not failed and not kept_scripts and not any(claim for _name, claim in claims)
+
+
+def _linked_config_scripts(targets, script_root, deployed) -> set[str]:
+    """The deployed scripts of *script_root* under each of *targets*' hook-scripts dirs."""
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+
+    prefixes = tuple(
+        f"{hook_scripts_parent(_MERGE_HOOK_TARGETS[t.name].target_key, t.root_dir)}{script_root}/"
+        for t in targets
+        if t.name in _MERGE_HOOK_TARGETS
+    )
+    return {str(path) for path in deployed or () if prefixes and str(path).startswith(prefixes)}
 
 
 def _held_scripts(project_root: Path, targets, script_root, marker, deployed, preview=False):
