@@ -1118,7 +1118,7 @@ def validate_resolved_git_url_rewrite(
     if source_host and target_is_network and source_host != target_host:
         raise GitUrlRewriteError(
             "cross-host",
-            "Git remote must not rewrite to a different network host",
+            f"Git remote must not rewrite to a different network host ({target_host})",
         )
 
 

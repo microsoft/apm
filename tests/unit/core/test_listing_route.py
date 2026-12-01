@@ -198,12 +198,14 @@ def test_the_probe_asks_the_mirror_a_rewrite_sends_git_to() -> None:
     with (
         patch(_REWRITE, side_effect=_mirrored),
         patch(_PROBE, return_value=ListingProbe.THROTTLED) as probe_listing,
-        pytest.raises(GitHubThrottleError),
+        pytest.raises(GitHubThrottleError) as error,
     ):
         _run("github.com", listing)
 
     assert probe_listing.call_args.args[0] == f"{_MIRROR}/{_PATH}.git"
     assert listing.tokens == [None]
+    assert "mirror.example.test" in str(error.value), "the refusing mirror is named"
+    assert "APM_GITHUB_AUTH_FIRST" not in str(error.value)
 
 
 def test_a_mirror_challenge_never_unlocks_the_rewritten_hosts_credential() -> None:
@@ -219,7 +221,10 @@ def test_a_mirror_challenge_never_unlocks_the_rewritten_hosts_credential() -> No
     ):
         resolver.try_with_fallback("github.com", listing, path=_PATH, unauth_first=True)
 
-    assert str(error.value).startswith(f"{_PATH}: mirror.example.test, which git uses for ")
+    message = str(error.value)
+    assert message.startswith(f"{_PATH}: mirror.example.test, which git uses for github.com")
+    assert "the github.com credential was not sent to it" in message
+    assert message.count("Configure a git credential helper for mirror.example.test") == 1
     assert _resolutions(manager) == 0
     assert listing.tokens == [None]
 
