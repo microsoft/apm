@@ -274,8 +274,12 @@ def test_SM_moved_ref_missing(tmp_path):
     res = world.apm(project, "update", "--yes", expect=None)
     after = _files(base)
     _evidence("SM-moved-ref", res, before, after, base)
-    if res.returncode != 0:
-        _assert_unchanged(res, before, after, "moved-ref")
+    # QL F2 ruling (class 3): kept, named once, exit 0.
+    assert res.returncode == 0, f"F2 class 3 expects exit 0, got {res.returncode}: {_text(res)[-400:]}"
+    _assert_unchanged(res, before, after, "moved-ref")
+    assert "Migrating tool@mk" not in _text(res), "migrated at another ref"
+    lines = _entry_lines(_text(res))
+    assert len(lines) == 1 and lines[0].lstrip().startswith("[!]"), f"expected one [!] line naming the entry: {lines}"
 
 
 def test_SM_subdir_absent_at_ref(tmp_path):
