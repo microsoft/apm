@@ -1309,8 +1309,14 @@ class LSPIntegrator:
         owned_keys.update(key for key, value in spec.created_defaults if config.get(key) == value)
         if servers_key is not None:
             owned_keys.add(servers_key)
-        if not servers and owned_keys and set(config) <= owned_keys:
-            write_seam.unlink(plan.config_path)
+        from apm_cli.integration.config_file_provenance import delete_emptied_config
+
+        emptied = not servers and bool(owned_keys) and set(config) <= owned_keys
+        # plan.config_path is the resolved file; the provenance owner judges the
+        # path as configured, so a -g user link (or a file behind one) is never
+        # deleted for lack of a record that APM created it (S113, R158).
+        logical = spec.path(project_root, user_scope=user_scope)
+        if emptied and delete_emptied_config(logical, root=logical.parent, empty=True):
             for directory in spec.cleanup_empty_dirs(project_root, user_scope=user_scope):
                 try:
                     write_seam.rmdir(directory)
