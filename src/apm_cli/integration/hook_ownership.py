@@ -255,15 +255,15 @@ def refused_uninstall_hook_configs(
             if unparseable is not None:
                 unparseable.append(str(exc))
         except (OSError, ValueError):
-            # A non-regular config (a directory or FIFO, or a link to one) is named in
-            # the same block before any change (#5593): this lane has no separate
-            # special-config preflight, so it is never skipped here.
             if not json_path.is_relative_to(project_root):
-                named.append(json_path.as_posix())
+                shown = json_path.as_posix()
             elif user_scope:
-                named.append(f"~/{json_path.relative_to(project_root).as_posix()}")
+                shown = f"~/{json_path.relative_to(project_root).as_posix()}"
             else:
-                named.append(_shown_link(project_root, root, json_path))
+                shown = _shown_link(project_root, root, json_path)
+            # The one preflight owner names a FIFO, socket or device with its reason (R1).
+            special = os.path.exists(json_path) and not os.path.isfile(json_path)
+            named.append(f"{shown}: it is not a regular file" if special else shown)
     return named
 
 

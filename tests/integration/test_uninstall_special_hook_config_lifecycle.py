@@ -15,6 +15,7 @@ CELL: OP=uninstall SCOPE={project,home-root} PRIM=hook(merged) FTYPE=fifo
 from __future__ import annotations
 
 import os
+import re
 import stat
 import sys
 from pathlib import Path
@@ -46,7 +47,10 @@ pytestmark = [
     ),
 ]
 
-_REFUSAL = "Refusing to clean hooks from a config that is not a regular file"
+# R1 (QL, R126 rebind): one preflight owner (refuse_refused_hook_cleanup) names the config
+# with its reason in its one refusal block.
+_REFUSAL = ": it is not a regular file"
+_REFUSED = "Uninstall refused before any change."
 
 
 def _state(world) -> dict[str, dict]:
@@ -59,8 +63,10 @@ def _state(world) -> dict[str, dict]:
 
 
 def _named_once(result, config: Path) -> bool:
+    """The config named once, with its reason, in the one block; one refusal line."""
     text = " ".join((result.stdout + result.stderr).split())
-    return text.count(_REFUSAL) == 1 and config.name in text
+    line = re.findall(r"Preserved managed hook path: (\S+): it is not a regular file", text)
+    return len(line) == 1 and line[0].endswith(config.name) and text.count(_REFUSED) == 1
 
 
 def _cleans(result, target: str) -> bool:
