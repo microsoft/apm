@@ -26,6 +26,7 @@ test_hook_target_contraction_reconciliation.py``.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -317,3 +318,42 @@ class TestReconcileDroppedTargetsMalformedNative:
 
         assert stats == {"files_removed": 1, "errors": 0}
         assert not native.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize("owner", ["user", "foreign"])
+def test_a_g_dropped_config_behind_a_user_file_link_is_named_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, owner: str
+) -> None:
+    """I7: at -g the retirement never writes through a config link, so the removed
+    package's entry stays there; a user's link is named once with the entry-level step,
+    and nothing is written. Another user's link is refused where it is written instead."""
+    from apm_cli.integration._hook_dropped_targets import retire_removed_on_dropped_targets
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    home = tmp_path / "home"
+    claude = home / ".claude"
+    claude.mkdir(parents=True)
+    referent = home / "dotfiles" / "settings.json"
+    referent.parent.mkdir()
+    entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo b"}]}
+    referent.write_text(json.dumps({"hooks": {"PreToolUse": [entry]}}), encoding="utf-8")
+    (claude / "settings.json").symlink_to(referent)
+    _write_json(claude / "apm-hooks.json", {"PreToolUse": [{**entry, "_apm_source": "acme/b"}]})
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    if owner == "foreign":
+        monkeypatch.setenv("APM_TEST_FOREIGN_OWNED", str(claude / "settings.json"))
+    before = (referent.read_bytes(), os.readlink(claude / "settings.json"))
+    codex = KNOWN_TARGETS["codex"].for_scope(user_scope=True)
+
+    result = retire_removed_on_dropped_targets(
+        {}, home, None, [codex], user_scope=True, markers=frozenset({"acme/b"})
+    )
+
+    named = [line for line in result.get("kept_notices", []) if ".claude/settings.json" in line]
+    assert len(named) == (1 if owner == "user" else 0), result
+    if named:
+        assert "Remove the entries of acme/b in .claude/settings.json yourself" in named[0]
+    assert (referent.read_bytes(), os.readlink(claude / "settings.json")) == before

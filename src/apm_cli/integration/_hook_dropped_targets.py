@@ -169,6 +169,10 @@ def retire_removed_on_dropped_targets(
     markers = frozenset(markers)
     for target in dropped_hook_targets(project_root, resolved_targets, markers, user_scope):
         _retire_proven(result, project_root, target, markers)
+    if user_scope:
+        result.setdefault("kept_notices", []).extend(
+            _linked_config_keeps(project_root, resolved_targets, markers)
+        )
     for line in result.get("kept_notices", []) if logger is not None else ():
         logger.warning(line)  # each unproven entry named once (R161a)
     return result
@@ -230,6 +234,55 @@ def held_dropped_target_scripts(
                 if isinstance(entry, dict) and _marked_key(entry) in unproven:
                     held |= {script for script in scripts if _runs_any(event, entry, {script})}
     return held
+
+
+def _linked_config_keeps(project_root: Path, resolved_targets, markers: frozenset[str]) -> list:
+    """One kept line per dropped -g config that is a user's file link holding a removed entry.
+
+    The retirement never writes through such a link (it judges only a regular
+    config, R139), so the removed package's entry stays there; it is named
+    once with the entry-level remedy instead of being left silently (I7).
+    """
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.utils.diagnostics import printable_ascii_text
+    from apm_cli.utils.path_security import owned_link_target
+
+    from .hook_ownership import read_hook_object
+    from .targets import KNOWN_TARGETS, scoped_profile_or_none
+
+    resolved = {getattr(target, "name", "") for target in resolved_targets or ()}
+    lines = []
+    for name, config in _hi._MERGE_HOOK_TARGETS.items() if markers else ():
+        if name in resolved or name not in KNOWN_TARGETS:
+            continue
+        target = scoped_profile_or_none(KNOWN_TARGETS[name], user_scope=True)
+        json_path = project_root / target.root_dir / config.config_filename if target else None
+        if json_path is None or not json_path.is_symlink():
+            continue
+        referent = owned_link_target(json_path)
+        if referent is None or not referent.is_file():
+            continue  # another user's link is refused where it is written, never named here
+        try:
+            sidecar = read_hook_object(json_path.parent / _hi._APM_HOOKS_SIDECAR, regular_only=True)
+        except (OSError, ValueError, TypeError):
+            continue
+        owners = sorted(
+            {
+                entry["_apm_source"]
+                for entries in (sidecar.values() if isinstance(sidecar, dict) else ())
+                for entry in (entries if isinstance(entries, list) else ())
+                if isinstance(entry, dict) and entry.get("_apm_source") in markers
+            }
+        )
+        if owners:
+            shown = f"{target.root_dir}/{config.config_filename}"
+            reason = "it is a link, and removing a package never writes through one"
+            step = (
+                f"Remove the entries of {printable_ascii_text(', '.join(owners))} "
+                f"in {shown} yourself; keep the file."
+            )
+            lines.append(kept_note(shown, reason, step))
+    return lines
 
 
 def _retire_proven(result: dict, project_root: Path, target, markers: frozenset[str]) -> None:
