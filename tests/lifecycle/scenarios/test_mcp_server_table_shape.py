@@ -4,12 +4,19 @@ PROMISE: P-LAW-ownership.preserve_unowned -- APM removes an MCP entry only
 when the entry it reads is exactly the one it wrote; a server table that is a
 list (``[[name, entry]]``) is not an object, so nothing in it is APM's to remove
 (source: src/apm_cli/core/conflict_detector.py MCPConflictDetector.server_table).
-PROMISE: P-LAW-outcome.status_matches_state -- the kept entry is named once,
-and the command's exit is pinned.
+PROMISE: P-LAW-outcome.status_matches_state -- uninstall refuses the table by
+name once with its remedy and exits 1, the shipped class-1 contract for an MCP
+config APM cannot read (v0.39.2 7c7f7993 adapters/client/base.py:644-654;
+the MCP cleanup refusal at integration/mcp_integrator.py:436).
+PROMISE: P-LAW-transaction.failed_command_preserves_state -- the config bytes
+and the MCP write evidence are unchanged; apm.yml and the lockfile are
+unchanged too once #5593 (a refused uninstall still drops the declaration)
+is fixed.
 
-Before the fix the conflict detector coerced the list back into a mapping, so
-the cleanup proof matched the recorded fingerprint and uninstall rewrote the
-user's config.
+Observed at a55a638d and at this head (fail-before run 46561285877): the
+cleanup refuses the list, so no coerced entry is removed through it; the
+detector's object-table rule (MCPConflictDetector.server_table) keeps the
+receipt proof on the same rule.
 
 CELL: OP=uninstall SRC=local-path PRIM=mcp SCOPE=user TGT=copilot
       DEPLOYED=mcp-entry-recorded CONFIG=server-table-is-a-list
@@ -23,6 +30,7 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle import driver
+from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.world import use_policy
 from tests.utils.local_package import LocalPackageFactory
 
@@ -30,8 +38,20 @@ pytestmark = [
     pytest.mark.e2e,
     pytest.mark.lifecycle_smoke,
     pytest.mark.requires_apm_binary,
-    pytest.mark.promise("P-LAW-ownership.preserve_unowned", "P-LAW-outcome.status_matches_state"),
+    pytest.mark.promise(
+        "P-LAW-ownership.preserve_unowned",
+        "P-LAW-outcome.status_matches_state",
+        "P-LAW-transaction.failed_command_preserves_state",
+    ),
 ]
+
+_DECLARATION_DROPPED = KnownFailure(
+    "#5593",
+    "a refused uninstall still drops the package's declaration and lock row",
+    r"state changed after a refused uninstall",
+)
+_REFUSAL = "Copilot CLI config mcpServers must be a mapping"
+_REMEDY = "Fix the reported target configs, then run 'apm install'"
 
 _SERVER = "o-mcp-mcp"
 _DECLARATION = {
@@ -47,7 +67,8 @@ def _out(result) -> str:
     return f"{result.stdout}\n{result.stderr}"
 
 
-def test_uninstall_keeps_an_entry_in_a_list_server_table(lifecycle_world) -> None:
+@_DECLARATION_DROPPED.mark()
+def test_uninstall_refuses_a_list_server_table_by_name(lifecycle_world) -> None:
     world = lifecycle_world
     use_policy(world, "allow")
     package = LocalPackageFactory(world.root / "owned").create(
@@ -64,15 +85,20 @@ def test_uninstall_keeps_an_entry_in_a_list_server_table(lifecycle_world) -> Non
     (evidence,) = world.apm_home.glob("deployment-receipts/mcp/*.json")
     (config,) = {Path(w["config"]) for w in json.loads(evidence.read_text("utf-8"))["writes"]}
     data = json.loads(config.read_text("utf-8"))
-    entry = data["mcpServers"][_SERVER]
-    data["mcpServers"] = [[_SERVER, entry]]
+    data["mcpServers"] = [[_SERVER, data["mcpServers"][_SERVER]]]
     config.write_text(json.dumps(data, indent=2) + "\n", "utf-8")
-    before = config.read_bytes()
+    owned = (config, evidence)
+    declared = (world.apm_home / "apm.yml", world.apm_home / "apm.lock.yaml")
+    before = {path: path.read_bytes() for path in (*owned, *declared)}
 
     result = driver.run(world, ["uninstall", spec], scope="user")
 
     output = _out(result)
-    assert result.returncode == 0, output
-    assert config.read_bytes() == before, "uninstall rewrote a config it cannot prove"
-    assert output.count(f"Kept MCP server '{_SERVER}'") == 1, output
-    assert output.count(config.name) >= 1, output
+    assert result.returncode == 1, output
+    assert output.count(_REFUSAL) == 1, output
+    assert output.count(_REMEDY) == 1, output
+    assert {path: path.read_bytes() for path in owned} == {path: before[path] for path in owned}
+    after = {path: path.read_bytes() if path.exists() else None for path in declared}
+    assert after == {path: before[path] for path in declared}, (
+        "state changed after a refused uninstall"
+    )

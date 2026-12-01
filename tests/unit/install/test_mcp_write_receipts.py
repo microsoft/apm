@@ -1135,8 +1135,8 @@ def test_a_recreated_root_whose_selected_config_is_a_fifo_is_refused_without_blo
     assert _config(project).is_fifo()
 
 
-def test_an_array_server_table_is_kept_not_retired(project: Path) -> None:
-    """#5653: a list the detector once coerced into the entry proves nothing at cleanup."""
+def test_an_array_server_table_is_never_retired_through(project: Path) -> None:
+    """#5653: a list never coerces into the entry APM wrote, so nothing is removed from it."""
     _install_write(project, _Logger())
     _config(project).write_text(json.dumps({"mcpServers": [[SERVER, ENTRY]]}) + "\n")
     before = _config(project).read_bytes()
@@ -1146,8 +1146,6 @@ def test_an_array_server_table_is_kept_not_retired(project: Path) -> None:
 
     assert _config(project).read_bytes() == before
     assert not logger.removed
-    assert len(logger.warnings) == 1
-    assert f"Kept MCP server '{SERVER}'" in logger.warnings[0]
 
 
 def test_a_fifo_swapped_in_after_the_file_check_is_refused_without_blocking(
@@ -1239,7 +1237,9 @@ def test_the_detector_reads_a_non_object_server_table_as_no_servers(project: Pat
     from apm_cli.factory import ClientFactory
 
     client = ClientFactory.create_client("copilot", project_root=project, user_scope=False)
-    _config(project).write_text(json.dumps({"mcpServers": [[SERVER, ENTRY]]}) + "\n")
+    config = Path(client.get_config_path())
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps({"mcpServers": [[SERVER, ENTRY]]}) + "\n")
     detector = MCPConflictDetector(client)
 
     assert detector.server_table() is None
