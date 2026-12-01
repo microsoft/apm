@@ -175,7 +175,9 @@ def _judge(
     if current is None:
         return None
     same_repo = (
-        current.repo_url == row.repo_url
+        # The canonical identity: GitHub's casing is presentation-only, and the
+        # lock row is already canonical (#5676 review); host and port stay exact.
+        current.canonical_repo_url == row.canonical_repo_url
         and _host(current.host) == _host(row.host)
         and getattr(current, "port", None) == getattr(row, "port", None)  # another server
     )
@@ -287,17 +289,19 @@ def _git_mapping_url(value: str, parsed: DependencyReference, subdir: str) -> st
     so the ``--ssh`` / ``APM_GIT_PROTOCOL`` preference still picks it (#5676
     review, AUTH). The mapping must fetch exactly as the scalar did.
     """
-    git = value.partition("#")[0]
+    git = value.partition("#")[0]  # the fragment carries the ref and any @alias
     mapping = {"git": git, "path": subdir}
     if parsed.reference:
         mapping["ref"] = parsed.reference
+    if parsed.alias:
+        mapping["alias"] = parsed.alias  # the placement apm_modules/<alias> keeps (#5676)
     try:
         migrated = DependencyReference.parse_from_dict(mapping)
     except (TypeError, ValueError) as exc:
         raise SubdirMigrationError(
             f"Cannot migrate {value} to a git mapping ({exc}). No manifest changes were written."
         ) from exc
-    if _transport(migrated) != _transport(parsed):
+    if _transport(migrated) != _transport(parsed) or migrated.alias != parsed.alias:
         raise SubdirMigrationError(
             f"Migrating {value} would change how it is fetched. No manifest changes were written."
         )
@@ -396,6 +400,8 @@ def _rewrite_one(lines: list[str], migration: SubdirMigration) -> list[str]:
     ]
     if parsed.reference:
         rewritten.append(f"{pad}ref: {_scalar(parsed.reference)}{end}")
+    if parsed.alias:
+        rewritten.append(f"{pad}alias: {_scalar(parsed.alias)}{end}")
     rewritten[-1] = rewritten[-1][: -len(end)] + newline
     return [*lines[:index], *rewritten, *lines[index + 1 :]]
 

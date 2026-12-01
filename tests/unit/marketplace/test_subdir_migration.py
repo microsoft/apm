@@ -37,6 +37,7 @@ def _row(**fields) -> SimpleNamespace:
     }
     namespace = SimpleNamespace(**row)
     namespace.get_unique_key = lambda: f"{namespace.host}/{namespace.repo_url}"
+    namespace.canonical_repo_url = namespace.repo_url  # a lock row is already canonical
     return namespace
 
 
@@ -66,6 +67,35 @@ def test_a_provenance_root_row_whose_catalog_names_a_subdir_of_the_same_repo_mig
     assert migration.summary() == (
         f"Migrating tool@mk to the catalog's subdirectory: {_KEY} -> {_KEY}/packages/tool"
     )
+
+
+def test_a_github_catalog_entry_in_another_case_migrates_its_canonical_root():
+    """#5676 review (red at ea78711e: Acme/Market was another repository): the lock row
+    is canonical (acme/market) and GitHub casing is presentation-only, so the catalog's
+    Acme/Market subdirectory migrates the root; host and port still compare exactly."""
+    from apm_cli.deps.lockfile import LockedDependency
+
+    row = LockedDependency(
+        repo_url="acme/market",
+        host="github.com",
+        resolved_commit="a" * 40,
+        discovered_via="mk",
+        marketplace_plugin_name="tool",
+    )
+    catalog = DependencyReference.parse_from_dict(
+        {"git": "https://github.com/Acme/Market", "path": "packages/tool"}
+    )
+    lock = SimpleNamespace(dependencies={row.get_unique_key(): row})
+    declared = [DependencyReference.parse("acme/market")]
+    assert declared[0].get_unique_key() == row.get_unique_key()
+    warnings: list[str] = []
+
+    planned = plan_subdir_migrations(
+        lock, declared, warn=warnings.append, catalog_reference=lambda *_: catalog
+    )
+
+    assert [m.subdir for m in planned] == ["packages/tool"], warnings
+    assert warnings == []
 
 
 @pytest.mark.parametrize(
@@ -476,6 +506,35 @@ def test_a_shorthand_scalar_keeps_the_ssh_preference():
     selector = TransportSelector(insteadof_resolver=NoOpInsteadOfResolver())
     plan = selector.select(migrated, cli_pref=ProtocolPreference.SSH)
     assert plan.attempts[0].scheme == "ssh", plan.attempts
+
+
+@pytest.mark.parametrize(
+    ("scalar", "git"),
+    [
+        (
+            "ssh://git@git.example.invalid/acme/market.git#main@my-tool",
+            "ssh://git@git.example.invalid/acme/market.git",
+        ),
+        (
+            "git@git.example.invalid:acme/market.git#main@my-tool",
+            "git@git.example.invalid:acme/market.git",
+        ),
+    ],
+    ids=["ssh", "scp-like"],
+)
+def test_a_scalar_alias_survives_the_migration(scalar, git):
+    """#5676 review (red at ea78711e: the alias was dropped with the fragment): the
+    mapping names the same apm_modules placement as the scalar did."""
+    from apm_cli.utils.yaml_io import load_yaml_str
+
+    declared = DependencyReference.parse(scalar)
+    assert declared.alias == "my-tool"
+    text = f"dependencies:\n  apm:\n    - {scalar}\n"
+    rewritten = rewrite_manifest_text(text, [_migration(declared.get_unique_key())])
+
+    entry = load_yaml_str(rewritten)["dependencies"]["apm"][0]
+    assert entry["git"] == git and entry["alias"] == "my-tool", entry
+    assert DependencyReference.parse_from_dict(entry).alias == "my-tool"
 
 
 def test_a_same_port_scalar_root_migrates():
