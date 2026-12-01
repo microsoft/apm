@@ -1,4 +1,4 @@
-"""Two install scopes that share one merged hook config own their entries apart (#5595).
+"""Two install scopes that share one merged hook config own their entries apart (#5595, #5658).
 
 PROMISE: P-LAW-ownership.preserve_unowned -- a project rooted at the home
 directory and user scope (``-g``) both merge hooks into
@@ -6,7 +6,7 @@ directory and user scope (``-g``) both merge hooks into
 entries that scope's lockfile owns; the other scope's entries, its manifest and
 lockfile stay byte-identical, and the shared file is never deleted while the
 other scope still has entries in it (source: #5595 apm-scope:v1 record).
-CELL: OP=uninstall|prune|install-orphan SRC=local PRIM=hook(merged) SCOPE=project@HOME x user
+CELL: OP=uninstall|prune|install-orphan|audit SRC=local PRIM=hook(merged) SCOPE=project@HOME x user
 ORDER=project-first|user-first TGT=claude|codex|gemini|cursor|antigravity
 """
 
@@ -620,3 +620,70 @@ def test_prune_of_an_orphan_with_a_corrupt_sidecar_keeps_it_and_names_it_once(
     assert "Traceback" not in text, text
     assert shared.entries("pkga") == entries, "the unprovable entry was removed"
     assert shared.sidecar.read_bytes() == sidecar_bytes
+
+
+# -- audit (#5658) ---------------------------------------------------------------
+
+_AUDITS = {False: ("audit", "--ci", "--no-policy"), True: ("audit", "--ci", "--no-policy", "-g")}
+
+
+def _edit_entries(shared: SharedWorld, name: str) -> None:
+    """Hand-edit *name*'s entries in the shared config, as a user would."""
+    config = json.loads(shared.config.read_text(encoding="utf-8"))
+    for entry in config["hooks"]["PreToolUse"]:
+        if f"{name}.sh" in json.dumps(entry):
+            for hook in entry["hooks"]:
+                hook["command"] += " --edited"
+    shared.config.write_text(json.dumps(config, indent=2), encoding="utf-8")
+
+
+@pytest.mark.parametrize("order", _ORDERS)
+def test_each_scopes_audit_passes_beside_the_other_scopes_entries(
+    tmp_path: Path, apm_binary_path: Path, order: str
+) -> None:
+    """apm audit --ci and apm audit --ci -g each judge only their own scope's entries."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.install(order)
+    assert shared.entries("pkga") and shared.entries("pkgb")
+    before = shared.config.read_bytes(), shared.sidecar.read_bytes()
+
+    for user in (False, True):
+        result = shared.apm(*_AUDITS[user], expect=None)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    assert (shared.config.read_bytes(), shared.sidecar.read_bytes()) == before
+
+
+@pytest.mark.parametrize("edited", ["project", "user"])
+@pytest.mark.parametrize("order", _ORDERS)
+def test_an_edit_to_one_scopes_entry_fails_only_that_scopes_audit(
+    tmp_path: Path, apm_binary_path: Path, order: str, edited: str
+) -> None:
+    """Editing pkga's (project) or pkgb's (-g) entry is reported by that scope's audit alone."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.install(order)
+    user = edited == "user"
+    _edit_entries(shared, "pkgb" if user else "pkga")
+
+    own = shared.apm(*_AUDITS[user], expect=None)
+    other = shared.apm(*_AUDITS[not user], expect=None)
+
+    assert own.returncode == 1, own.stdout + own.stderr
+    assert "settings.json" in own.stdout + own.stderr
+    assert other.returncode == 0, other.stdout + other.stderr
+
+
+@pytest.mark.parametrize("user", [False, True], ids=["project-without-hooks", "user-without-hooks"])
+def test_a_scope_without_hooks_passes_audit_beside_the_other_scopes_entries(
+    tmp_path: Path, apm_binary_path: Path, user: bool
+) -> None:
+    """A scope whose replay deploys no hooks does not own the other scope's entries."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared.install("project-first")
+    shared.drop_from_manifest(user=user)
+    shared.apm(*(("install", "-g") if user else ("prune",)))
+    kept = "pkga" if user else "pkgb"
+    assert shared.entries(kept) and not shared.entries("pkgb" if user else "pkga")
+
+    result = shared.apm(*_AUDITS[user], expect=None)
+    assert result.returncode == 0, result.stdout + result.stderr

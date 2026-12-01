@@ -308,6 +308,42 @@ def other_scope_owner(target, json_path: Path, *, user_scope: bool) -> SharedSco
     )
 
 
+def own_scope_hook_projection(projection: bytes, targets, rel: str, config_path: Path) -> bytes:
+    """*projection* without the entries the other scope sharing *config_path* owns (#5658).
+
+    Audit compares one scope's rendering against a merged config two scopes
+    share; the other scope's entries are judged by the same owner uninstall
+    and prune keep them by (:meth:`SharedScopeOwner.keeps`), so each scope's
+    audit judges only its own entries.
+    """
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.integration.hook_ownership import target_user_scope
+
+    target = next(
+        (
+            candidate
+            for candidate in targets
+            if (config := _MERGE_HOOK_TARGETS.get(getattr(candidate, "name", ""))) is not None
+            and f"{str(getattr(candidate, 'root_dir', '')).rstrip('/')}/{config.config_filename}"
+            == rel
+        ),
+        None,
+    )
+    if target is None:
+        return projection
+    owner = other_scope_owner(target, config_path, user_scope=target_user_scope(target))
+    if not owner.markers:
+        return projection
+    entries = json.loads(projection)
+    kept = {
+        event: [entry for entry in rows if not owner.keeps(entry)]
+        for event, rows in entries.items()
+    }
+    return json.dumps(
+        {event: rows for event, rows in kept.items() if rows}, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+
+
 def retirement_keep(target, json_path: Path, markers: frozenset[str]):
     """The entries a package-scoped retirement in *json_path* must keep (#5595).
 
