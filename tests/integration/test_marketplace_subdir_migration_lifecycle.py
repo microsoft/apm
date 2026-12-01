@@ -588,9 +588,10 @@ def test_a_refused_catalog_subdir_is_one_x_line_and_writes_nothing(
 def test_a_subdir_that_fails_to_install_is_named_once_and_writes_nothing(
     tmp_path: Path, apm_binary_path: Path, subdir: str
 ) -> None:
-    """RT R173d-bis: a valid directory named ``packages/*alias`` either migrates to exactly
-    that path or ends with ONE ``[x]`` naming tool@mk, the value and the remedy (never
-    only the generic resolve failure); apm.yml and the lock are then byte-identical.
+    """RT R173d-bis (QL LC2): a directory named ``packages/*alias`` cannot be installed
+    (v0.39.2 and head: the cached copy fails verification), so the update ends with
+    exit 1 and ONE ``[x]`` naming tool@mk, the value and the remedy, never only the
+    generic failure; apm.yml and the lock are byte-identical.
     A leading ``/`` is repository-relative (v0.39.2), pinned by the ``/etc`` cell."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     project, repository = _stale_root(world, "uninstallable")
@@ -603,9 +604,7 @@ def test_a_subdir_that_fails_to_install_is_named_once_and_writes_nothing(
     result = world.apm(project, "update", "--yes", expect=None)
 
     text = output(result)
-    if result.returncode == 0:  # a valid directory may migrate; then exactly that path
-        _assert_migrated_to(world, project, subdir)
-        return
+    assert result.returncode == 1, text
     line = _one_line(text, "for tool@mk: the update failed")
     assert line.lstrip().startswith("[x]") and _RESTORED_REMEDY in line, text
     assert json.dumps(subdir) in line, text
