@@ -3238,3 +3238,32 @@ def test_a_repointed_directory_link_is_never_replayed_through(
     assert (other / "s" / "SKILL.md").read_bytes() == b"sentinel\n"
     assert (dotfiles / "s" / "SKILL.md").read_bytes() == b"v2\n"
     assert kept.value.store.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize("first", ["plain", "linked"])
+def test_link_resolution_memos_never_carry_a_verdict_across_roots(
+    tmp_path: Path, first: str
+) -> None:
+    """#5648 (LC): in ONE command, root A has no link and root B's .claude/skills is a
+    link. B's unit records where it resolved, A's never does, in either order."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.deploy_replay_state import link_fields
+    from apm_cli.utils.path_security import following_user_links
+
+    roots = {"plain": tmp_path / "a", "linked": tmp_path / "b"}
+    (roots["plain"] / ".claude" / "skills").mkdir(parents=True)
+    (tmp_path / "dotfiles").mkdir()
+    (roots["linked"] / ".claude").mkdir(parents=True)
+    (roots["linked"] / ".claude" / "skills").symlink_to(tmp_path / "dotfiles")
+    order = [first, "linked" if first == "plain" else "plain"]
+    fields = {}
+    with invocation_scope(), following_user_links([r / ".claude" for r in roots.values()]):
+        for name in order:
+            unit = SimpleNamespace(path=roots[name] / ".claude" / "skills" / "s.md", link=None)
+            fields[name] = link_fields([], unit, "root", tmp_path / "apm", roots[name])
+
+    assert "resolved" not in fields["plain"], fields
+    assert fields["linked"]["resolved"] == os.path.realpath(tmp_path / "dotfiles" / "s.md")
