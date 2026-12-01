@@ -675,17 +675,18 @@ def test_bundle_kept_script_note_names_path_owner_and_remedy(
 
 
 @pytest.mark.parametrize("reason", ["edited", "unprovable"])
-def test_bundle_kept_script_line_has_one_owner(reason: str) -> None:
-    """R143: the bundle path renders through kept_file_line, never its own wording."""
+def test_bundle_kept_script_line_has_one_owner(
+    reason: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R143: the printed bundle line is kept_file_line's, never a wording of its own."""
     from apm_cli.core import remediation
     from apm_cli.install.local_bundle_hook_scripts import note_kept_script
     from apm_cli.integration.cleanup_verdict import kept_file_line
-
-    seen: list[str] = []
+    from apm_cli.utils.console import _rich_warning
 
     class _Logger:
         def warning(self, message: str) -> None:
-            seen.append(message)
+            _rich_warning(message, symbol="warning")
 
     note_kept_script(".agents/hooks/agy/x.sh", "agy", _Logger(), None, reason)
 
@@ -693,7 +694,8 @@ def test_bundle_kept_script_line_has_one_owner(reason: str) -> None:
     owned = kept_file_line(
         ".agents/hooks/agy/x.sh", verdict, owner="local bundle 'agy'", claim_kept=True
     )
-    assert seen == [owned], seen
+    printed = " ".join(capsys.readouterr().out.split())
+    assert printed == f"[!] {owned}", printed
     assert not hasattr(remediation, "kept_edited_file_note")  # no second renderer
 
 
