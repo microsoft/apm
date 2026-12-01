@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -3129,12 +3130,9 @@ def test_an_unreplayable_link_keeps_the_journal_named_and_restores_no_sibling(
     assert text.count("cannot be replayed safely; nothing was restored:") == 1, text
     named = [line for line in errors if line.startswith("  .claude/settings.json: ")]
     assert len(named) == 1 and "now points elsewhere" in named[0], text  # once (I9)
-    kept = [line for line in errors if line.startswith("The journal is kept at ")]
-    assert len(kept) == 1, text
-    assert Path(kept[0].removeprefix("The journal is kept at ").split(". ")[0]).is_dir(), text
-    assert (
-        text.count("Restore or remove the listed paths by hand, then run the command again.") == 1
-    )
+    kept = re.findall(r'run "rm -r ([^"]+)" and run the command again', text)
+    assert len(kept) == 1, text  # the kept journal and the way out, once
+    assert Path(kept[0]).is_dir(), text
     assert sibling.read_bytes() == b"killed\n"  # provable, yet not restored alone
 
 

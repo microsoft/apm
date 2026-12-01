@@ -1010,7 +1010,7 @@ def test_a_claude_only_g_install_ignores_an_unusable_cursor_config_link(
     pointer = os.readlink(link)
     before = None if kind == "fifo" else referent.read_bytes()
 
-    result = world.apm("install", "-g", cwd=home)
+    result = world.apm("install", "-g", "--target", "claude", cwd=home)
 
     text = " ".join((result.stdout + result.stderr).split())
     assert "p.sh" in (home / ".claude" / "settings.json").read_text(encoding="utf-8"), text

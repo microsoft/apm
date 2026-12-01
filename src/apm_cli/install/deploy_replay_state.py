@@ -96,9 +96,6 @@ _REPOINTED = (
 )
 
 
-REPOINTED = _REPOINTED
-
-
 class LinkRepointed(PathTraversalError):
     """A journaled path now resolves through a link pointing elsewhere: never followed."""
 
@@ -322,6 +319,13 @@ def require_same_resolution(line: Mapping[str, Any], path: Path, root: Path) -> 
         recorded = os.path.normpath(os.path.join(os.path.realpath(root), str(line.get("path"))))
     if os.path.realpath(path) != recorded:
         raise LinkRepointed(_REPOINTED)
+
+
+def unvouched_link_reason(path: Path, metadata: bool) -> str:
+    """Why a journaled link replay cannot settle is kept: re-pointed, or not vouched for."""
+    if not metadata and path.is_symlink():  # the same link, now pointing elsewhere (I9)
+        return _REPOINTED
+    return "the deployment ledger cannot vouch for a symbolic link"
 
 
 def settle_link(path: Path, line: Mapping[str, Any], metadata: bool) -> None:
