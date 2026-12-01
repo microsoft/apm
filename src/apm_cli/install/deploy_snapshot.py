@@ -595,6 +595,8 @@ def _validate_unit(
         _check_receipt(rel, path, kind)
     if kind == "symlink":
         _links.settle_link(path, line, metadata)  # a -g link, unchanged: nothing to restore
+        if not metadata and path.is_symlink():  # the same link, now pointing elsewhere
+            raise _Unproven(rel, _links.REPOINTED)
         raise _Unproven(rel, "the deployment ledger cannot vouch for a symbolic link")
     if kind == "absent":
         if not metadata and (rel in ledger or any(k.startswith(f"{rel}/") for k in ledger)):
@@ -902,7 +904,9 @@ def _validated(
         except _links.LinkSettled:
             continue
         except _Unproven as exc:
-            issues.append(exc.issue)
+            # A link and the file reached through it are one path: named once (I9).
+            if all(exc.issue[0] != named for named, _reason in issues):
+                issues.append(exc.issue)
             continue
         except (TypeError, ValueError, AttributeError, KeyError):
             issues.append((str(store), "journal manifest holds a malformed unit"))

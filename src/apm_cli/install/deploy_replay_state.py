@@ -96,6 +96,9 @@ _REPOINTED = (
 )
 
 
+REPOINTED = _REPOINTED
+
+
 class LinkRepointed(PathTraversalError):
     """A journaled path now resolves through a link pointing elsewhere: never followed."""
 
