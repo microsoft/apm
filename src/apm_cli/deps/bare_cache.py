@@ -985,7 +985,7 @@ def build_no_credential_message(
 
     del auth_resolver  # the remedy names sources only; nothing is resolved
     return inaccessible_repository_message(
-        repo_url_base, host, dep_ref.host_type if dep_ref else None
+        repo_url_base, host, dep_ref.host_type if dep_ref else None, credential_presented=False
     )
 
 

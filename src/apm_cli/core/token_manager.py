@@ -692,7 +692,9 @@ def credential_sources_hint(purpose: str) -> str:
     return f"{', '.join(names[:-1])}, or {names[-1]}"
 
 
-def inaccessible_repository_message(repo: str, host: str, host_type: str | None = None) -> str:
+def inaccessible_repository_message(
+    repo: str, host: str, host_type: str | None = None, *, credential_presented: bool = True
+) -> str:
     """The one "not found or not accessible" failure for a repository (AUTH D1 2(d)).
 
     Anonymously, and with a credential that cannot see it, a missing and a
@@ -710,8 +712,9 @@ def inaccessible_repository_message(repo: str, host: str, host_type: str | None 
     names.append("a git credential helper")
     sources = " or ".join(names) if len(names) < 3 else f"{', '.join(names[:-1])}, or {names[-1]}"
     return (
-        f"Repository {repo} was not found on {name}, or it is not accessible with the "
-        f"credentials tried. Check the name; for a private repository, provide a "
+        f"Repository {repo} was not found on {name}, or it is not accessible "
+        + ("with the credentials tried" if credential_presented else "without a credential")
+        + ". Check the name; for a private repository, provide a "
         f"credential for {name} ({sources})."
     )
 

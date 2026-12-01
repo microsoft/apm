@@ -703,7 +703,11 @@ def test_a_github_package_with_no_credential_sends_none_and_says_not_accessible(
     assert isinstance(outcome, RuntimeError)
     message = str(outcome)
     # One remedy owner for the clone and the listing (QL R132r / R185h).
-    assert message == inaccessible_repository_message("acme/private", "github.com")
+    assert message == inaccessible_repository_message(
+        "acme/private", "github.com", credential_presented=False
+    )
+    assert "without a credential" in message
+    assert "credentials tried" not in message  # nothing was presented (AUTH nit)
     assert message.count("a git credential helper") == 1
     assert message.count("gh auth login") == 1
     assert "via plain HTTPS" not in message
