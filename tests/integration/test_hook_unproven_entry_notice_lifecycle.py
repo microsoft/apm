@@ -473,3 +473,54 @@ def test_an_unrecorded_entry_in_the_removed_owners_slot_still_refuses(
     assert "k's former PreToolUse/Bash" in text and "mine.sh" in text, text
     assert "p.sh" not in text, text
     assert cell.config.read_bytes() == before
+
+
+def _env_hook_package(root: Path, name: str) -> None:
+    """A hook run through a shared interpreter word (/usr/bin/env), as p and k both do."""
+    _hook_package(root, name)
+    hook = root / ".apm" / "hooks" / f"{name}.json"
+    text = hook.read_text(encoding="utf-8").replace('"bash ./', '"/usr/bin/env bash ./')
+    hook.write_text(text, encoding="utf-8")
+
+
+def _drop_records(sidecar: Path, needle: str) -> None:
+    doc = json.loads(sidecar.read_text(encoding="utf-8"))
+    for event, rows in doc.items():
+        if isinstance(rows, list):
+            doc[event] = [row for row in rows if needle not in json.dumps(row)]
+    sidecar.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+
+def test_a_shared_interpreter_word_never_narrows_an_unrecorded_owner(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R179 (AUD): no record of k is left (S4), k's edited entry still runs k.sh, and p's
+    record in the same slot shares only /usr/bin/env with it. A shared interpreter is not
+    another owner's script: uninstalling k refuses (exit 1), names the entry once, and
+    leaves the config and k.sh in place, never a hook running a deleted script."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    cell = _Scoped(world, "claude", False, world.project / "vendor" / "p", "./vendor/p")
+    _env_hook_package(cell.package, "p")
+    _env_hook_package(world.project / "vendor" / "k", "k")
+    cell.config.parent.mkdir(parents=True, exist_ok=True)
+    cell.manifest(["./vendor/p", "./vendor/k"])
+    cell.apm("install")
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    for row in doc["hooks"]["PreToolUse"]:
+        for handler in row["hooks"]:
+            if "k.sh" in handler["command"]:
+                handler["command"] += " --strict"
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    _drop_records(cell.config.parent / "apm-hooks.json", "k.sh")
+    scripts = sorted(cell.config.parent.rglob("k.sh"))
+    assert scripts, "k's script was not deployed"
+    before = cell.config.read_bytes()
+
+    result = cell.world.apm("uninstall", "./vendor/k", expect=None)
+
+    text = _text(result)
+    assert result.returncode == 1, text
+    assert text.count("Cannot remove") == 1, text
+    assert "k.sh" in text and "p.sh" not in text, text
+    assert cell.config.read_bytes() == before
+    assert all(path.is_file() for path in scripts), "a script a kept entry runs was deleted"

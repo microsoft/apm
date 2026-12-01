@@ -32,3 +32,37 @@ _SIDECAR = {"PreToolUse": [_entry(_P, "_local/p"), _entry(_K, "_local/k")]}
 )
 def test_runs_another_owners_script(command: str, markers: set[str], expected: bool) -> None:
     assert runs_another_owners_script("PreToolUse", _entry(command), _SIDECAR, markers) is expected
+
+
+_ENV_P = '/usr/bin/env bash "$CLAUDE_PROJECT_DIR/.claude/hooks/p/scripts/p.sh"'
+_ENV_K = '/usr/bin/env bash "$CLAUDE_PROJECT_DIR/.claude/hooks/k/scripts/k.sh"'
+
+
+@pytest.mark.parametrize(
+    ("command", "sidecar"),
+    [
+        pytest.param(
+            _ENV_K + " --strict",
+            {"PreToolUse": [_entry(_ENV_P, "_local/p")]},
+            id="s4-shared-interpreter",
+        ),
+        pytest.param(
+            "/usr/bin/env bash ./tools/mine.sh",
+            {"PreToolUse": [_entry(_ENV_P, "_local/p"), _entry(_ENV_K, "_local/k")]},
+            id="only-the-interpreter-is-shared",
+        ),
+        pytest.param(
+            _ENV_K + " --strict",
+            {"PreToolUse": [_entry(_ENV_P, "_local/p"), _entry(_ENV_K, "_local/k")]},
+            id="runs-the-removed-owners-script",
+        ),
+        pytest.param(_P.replace("p.sh", "p.sh.bak"), _SIDECAR, id="bak-lookalike"),
+        pytest.param(_P.replace("$CLAUDE_PROJECT_DIR/", "../"), _SIDECAR, id="parent-lookalike"),
+        pytest.param(_P.replace("p.sh", "p"), _SIDECAR, id="prefix-lookalike"),
+        pytest.param(_P + " --strict", {"PreToolUse": [_entry(_P, "_local/p")]}, id="s4-never"),
+    ],
+)
+def test_weak_evidence_never_narrows_the_removed_owners_candidates(command, sidecar) -> None:
+    """AUD R179: only a deployed hook script another owner records counts, never in S4."""
+    entry = _entry(command)
+    assert runs_another_owners_script("PreToolUse", entry, sidecar, {"_local/k"}) is False
