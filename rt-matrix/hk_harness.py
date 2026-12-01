@@ -100,6 +100,8 @@ class World:
         for v in ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILDKITE", "GITLAB_CI"):
             self.env.pop(v, None)  # a CI runner would switch install to implicit --frozen
         self.env["PYTHONFAULTHANDLER"] = "1"
+        if os.environ.get("RT_APM_SRC"):  # local runs: the apm under test, ahead of the venv's own install
+            self.env["PYTHONPATH"] = os.pathsep.join(x for x in (os.environ["RT_APM_SRC"], self.env.get("PYTHONPATH", "")) if x)
         self.scope, self.targets = scope, tuple(targets)
         self.home = self.iso.home
         self.dot = self.iso.root / "dotfiles"

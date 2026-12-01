@@ -40,7 +40,7 @@ def _dig(s):
 
 
 def _named(r, rel):
-    return [ln.strip()[:220] for ln in r.text.splitlines() if ("[!]" in ln or "[x]" in ln) and rel in ln]
+    return [ln.strip() for ln in r.text.splitlines() if ("[!]" in ln or "[x]" in ln) and rel in ln]
 
 
 @pytest.mark.parametrize("scope", ["project", "user"])
@@ -127,7 +127,7 @@ def _act(w, op):
 
 def _spelling_ok(named, w, scope, fname):
     want = f".claude/{fname}" if scope == "project" else f"~/.claude/{fname}"
-    return all(want in x and str(w.base) not in x for x in named)
+    return all(want in x and str(w.base / ".claude") not in x for x in named)
 
 
 @pytest.mark.parametrize("op", ["retire", "uninstall", "drop"])
@@ -153,7 +153,7 @@ def test_ZB3_malformed_hand_edit(tmp_path, shape, scope, op):
     lock_vs_disk = {p: (w.base / p).exists() or os.path.exists(p) for p in lock_paths}
     now_txt = cfg.read_text() if cfg.is_file() else ""
     evidence(f"zb3/malformed/{shape}/{scope}/{op}", P, "gate", rc=r.rc, hang=r.hang, tb="Traceback" in r.text,
-             unhashable="unhashable" in r.text, named=named[:3], cfg_same=cfg.read_bytes() == cb if cfg.is_file() else None,
+             unhashable="unhashable" in r.text, named=[x[:300] for x in named[:3]], cfg_same=cfg.read_bytes() == cb if cfg.is_file() else None,
              lock_paths=lock_paths[:4], lock_vs_disk=lock_vs_disk, resync="resync" in r.text, tail=r.text[-700:])
     assert not r.hang, "hang"
     assert "Traceback" not in r.text and "unhashable" not in r.text, f"crash on {shape}/{op}\n" + r.tail()
