@@ -95,9 +95,12 @@ repositories, so APM goes straight to credentials. Write the host in the
 reference: `apm install contoso.ghe.com/platform/review-skills`.
 
 **GitHub Enterprise Server**: APM goes straight to credentials, resolving
-them once per repository before the first request. Make shorthand resolve to
-your server with `default_host:` in `apm.yml` (committed) or `GITHUB_HOST`
-(per machine), and write `github.com/owner/repo` for packages on GitHub:
+them once per repository before the first request. The one exception is the
+raw `owner/repo` check used when a package string does not parse, which tries
+anonymously first and sends a credential only on a challenge. Make shorthand
+resolve to your server with `default_host:` in `apm.yml` (committed) or
+`GITHUB_HOST` (per machine), and write `github.com/owner/repo` for packages on
+GitHub:
 
 ```diff title="apm.yml"
 +default_host: github.contoso.com
