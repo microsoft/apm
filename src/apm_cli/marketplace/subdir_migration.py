@@ -261,6 +261,50 @@ def _matches(value: str, key: str) -> bool:
 
 
 _NULL_PATHS = frozenset({"", "null", "~", "Null", "NULL"})
+# A block-mapping item starts with a plain key and ": " (or ":" at the end); a
+# scalar URL's colons (scheme, port, scp-like host) never do (#5676 review).
+_MAPPING_KEY = re.compile(r"^[A-Za-z_][\w-]*\s*:(?:\s|$)")
+# A URL that names its transport (scheme://, or scp-like user@host:path).
+_EXPLICIT_TRANSPORT = re.compile(r"^[a-z][a-z0-9+.-]*://|^[^/@\s]+@[^:/\s]+:", re.IGNORECASE)
+
+
+def _transport(dependency: DependencyReference) -> tuple:
+    """Everything that decides how and as whom a dependency is fetched."""
+    return (
+        dependency.explicit_scheme,
+        dependency.ssh_user,
+        dependency.host,
+        dependency.port,
+        dependency.is_insecure,
+        dependency.repo_url,
+        dependency.reference,
+    )
+
+
+def _git_mapping_url(value: str, parsed: DependencyReference, subdir: str) -> str:
+    """The ``git:`` value for a migrated scalar, keeping its transport byte-for-byte.
+
+    A URL that names its transport (``ssh://``, ``https://host:8443``, scp-like
+    ``git@host:o/r``) is kept as declared, minus its ``#ref``: scheme, user,
+    host, port and path decide authentication (#5676 review). A shorthand has
+    no transport to keep. The mapping must fetch exactly as the scalar did.
+    """
+    explicit = _EXPLICIT_TRANSPORT.match(value) is not None
+    git = value.partition("#")[0] if explicit else parsed.to_github_url()
+    mapping = {"git": git, "path": subdir}
+    if parsed.reference:
+        mapping["ref"] = parsed.reference
+    try:
+        migrated = DependencyReference.parse_from_dict(mapping)
+    except (TypeError, ValueError) as exc:
+        raise SubdirMigrationError(
+            f"Cannot migrate {value} to a git mapping ({exc}). No manifest changes were written."
+        ) from exc
+    if explicit and _transport(migrated) != _transport(parsed):
+        raise SubdirMigrationError(
+            f"Migrating {value} would change how it is fetched. No manifest changes were written."
+        )
+    return git
 
 
 def _first_key(body: str) -> tuple[int, str]:
@@ -308,11 +352,7 @@ def _rewrite_one(lines: list[str], migration: SubdirMigration) -> list[str]:
         if stripped.startswith("#"):
             continue
         item = stripped[2:].lstrip() if stripped.startswith("- ") else None
-        if (
-            item is not None
-            and not item.startswith(("git:", "path:", "{"))
-            and ":" not in (_entry_value(item).split("://", 1)[-1])
-        ):
+        if item is not None and not item.startswith("{") and not _MAPPING_KEY.match(item):
             if _matches(_entry_value(item), migration.old_key):
                 hits.append((index, "scalar", item))
             continue
@@ -353,7 +393,7 @@ def _rewrite_one(lines: list[str], migration: SubdirMigration) -> list[str]:
     pad = " " * (dash + 2)
     end = newline or chr(10)
     rewritten = [
-        f"{' ' * dash}- git: {_scalar(parsed.to_github_url())}"
+        f"{' ' * dash}- git: {_scalar(_git_mapping_url(value, parsed, migration.subdir))}"
         f"{comment.group(0) if comment else ''}{end}",
         f"{pad}path: {_scalar(migration.subdir)}{end}",
     ]
@@ -451,8 +491,13 @@ def read_manifest_text(manifest_path: Path) -> str:
 
 
 def _write(manifest_path: Path, text: str) -> None:
+    from ..install.transaction import journal_manifest_write
     from ..utils.atomic_io import atomic_write_text
 
+    # Under the live install transaction the pre-migration apm.yml stays on disk
+    # until the lock commits, so a kill never leaves it ahead of the lock (#5676).
+    if journal_manifest_write(manifest_path, text):
+        return
     target = _written_path(manifest_path)
     atomic_write_text(
         target,

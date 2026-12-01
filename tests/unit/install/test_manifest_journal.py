@@ -301,3 +301,94 @@ def test_a_dangling_link_bootstrap_removes_the_created_file_not_the_link(
     assert os.readlink(workspace / "apm.yml") == "created.yml"
     assert not (workspace / "created.yml").exists()
     assert not journal.path.exists()
+
+
+_ROOT_MANIFEST = (
+    b"name: proj\nversion: 1.0.0\ndependencies:\n  apm:\n    - git.example.invalid/acme/market\n"
+)
+
+
+def _subdir_migration():
+    from apm_cli.marketplace.subdir_migration import SubdirMigration
+
+    return SubdirMigration(
+        old_key="git.example.invalid/acme/market",
+        subdir="packages/tool",
+        plugin="tool",
+        marketplace="mk",
+        locked_commit=None,
+    )
+
+
+def _live_update(workspace: Path):
+    from apm_cli.install.transaction import InstallTransaction
+
+    return InstallTransaction(
+        manifest_path=workspace / "apm.yml",
+        apm_modules_dir=workspace / "apm_modules",
+        validation=None,
+        logger=None,
+    )
+
+
+def test_a_migration_written_under_a_live_update_is_restored_after_a_kill(
+    workspace: Path,
+) -> None:
+    """#5676 review (G6, red at 9e507644: no record, apm.yml stayed migrated): the
+    migrating update's apm.yml write goes through the transaction's journal, so a kill
+    before the lock commits leaves a record the next entry replays."""
+    from apm_cli.marketplace.subdir_migration import rewrite_manifest
+
+    manifest = workspace / "apm.yml"
+    manifest.write_bytes(_ROOT_MANIFEST)
+    transaction = _live_update(workspace)
+    try:
+        rewrite_manifest(manifest, [_subdir_migration()])
+        assert b'path: "packages/tool"' in manifest.read_bytes()
+        # killed here: the lock never committed; the next entry replays the record
+        logger = MagicMock()
+        replay_abandoned_manifest(workspace, logger, manifest)
+        assert manifest.read_bytes() == _ROOT_MANIFEST
+    finally:
+        transaction.rollback()
+    assert manifest.read_bytes() == _ROOT_MANIFEST
+
+
+def test_a_failed_migrating_update_rolls_back_through_a_linked_manifest(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """#5676 review (R105, red at 9e507644: rollback replaced the link with a regular
+    file and the referent stayed migrated): the full rollback sequence keeps the link
+    and restores the file it names."""
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.marketplace.subdir_migration import (
+        lock_bytes,
+        read_manifest_text,
+        restore_manifest,
+        rewrite_manifest,
+    )
+
+    referent = tmp_path / "dotfiles" / "apm.yml"
+    referent.parent.mkdir()
+    referent.write_bytes(_ROOT_MANIFEST)
+    manifest = workspace / "apm.yml"
+    manifest.unlink()
+    manifest.symlink_to(referent)
+    pointer = os.readlink(manifest)
+    original = read_manifest_text(manifest)
+    lock_before = lock_bytes(get_lockfile_path(workspace))
+    transaction = _live_update(workspace)
+
+    rewrite_manifest(manifest, [_subdir_migration()])
+    assert b'path: "packages/tool"' in referent.read_bytes()
+    transaction.rollback()  # the pipeline's rollback, then the update's own restore
+    restore_manifest(
+        manifest,
+        original,
+        lock_path=get_lockfile_path(workspace),
+        lock_before=lock_before,
+        new_keys=[_subdir_migration().new_key],
+    )
+
+    assert manifest.is_symlink() and os.readlink(manifest) == pointer
+    assert referent.read_bytes() == _ROOT_MANIFEST

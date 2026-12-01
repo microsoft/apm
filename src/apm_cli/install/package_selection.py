@@ -209,29 +209,25 @@ def previous_selected_subtree_keys(
     """
     from apm_cli.install.orphans import OrphanOperation, decide_orphan_removal
 
-    unreached = frozenset(
-        key
-        for key in retired
-        if complete_dep_keys is not None
-        and key not in complete_dep_keys
-        and key in lockfile.dependencies
-    )
-    resolved = None if complete_dep_keys is None else {*complete_dep_keys, *unreached}
+    retired_roots = frozenset(key for key in retired if key in lockfile.dependencies)
+    # The orphan owner decides the retired roots with their descendants, so its
+    # replacement veto keeps a root whose descendant it keeps (#5676 review).
     decision = decide_orphan_removal(
         operation=OrphanOperation.TARGETED_INSTALL,
         roots=[
             *selected_removal_roots(packages, declarations, lockfile),
-            *(lockfile.dependencies[key].to_dependency_ref() for key in unreached),
+            *(lockfile.dependencies[key].to_dependency_ref() for key in sorted(retired_roots)),
         ],
         candidate_universe=lockfile,
         installed_paths=None,
-        resolved_keys=resolved,
+        resolved_keys=complete_dep_keys,
         intended=None,
         materialized=None,
         reachability=None,
         deployment_claims=None,
+        retired_roots=retired_roots,
     )
-    return decision.candidate_keys | unreached, decision.rescued_keys - unreached
+    return decision.candidate_keys, decision.rescued_keys
 
 
 def selected_dependency_keys(

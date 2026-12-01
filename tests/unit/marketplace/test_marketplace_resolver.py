@@ -2658,6 +2658,24 @@ class TestOneRemoteSourcePathValidator:
         )
         assert (reference.repo_url, reference.virtual_path) == (expected.repo_url, None)
 
+    @pytest.mark.parametrize(
+        ("subdir", "path", "selected"),
+        [("packages/tool", "", "packages/tool"), (" ", "packages/tool", "packages/tool")],
+        ids=["blank-path", "blank-subdir"],
+    )
+    def test_a_blank_field_names_the_subdirectory_actually_installed(self, subdir, path, selected):
+        """#5676 review: the warning names the effective subdirectory, not the root."""
+        from apm_cli.marketplace import resolver
+
+        source = {"source": "gitlab", "repo": "acme/mono", "subdir": subdir, "path": path}
+        plugin = MarketplacePlugin(name="demo", source=source)
+        warnings: list[str] = []
+        resolver._warn_blank_source_fields(plugin, warnings.append)
+        assert len(warnings) == 1, warnings
+        assert f"ignored and subdirectory '{selected}' is installed." in warnings[0]
+        assert "repository root" not in warnings[0]
+        assert resolve_plugin_source(plugin) == f"acme/mono/{selected}"
+
     def test_a_blank_field_is_named_once(self):
         from apm_cli.marketplace import resolver
 
@@ -2672,9 +2690,13 @@ class TestOneRemoteSourcePathValidator:
             "subdirectory."
         ]
 
-    @pytest.mark.parametrize("path", ["packages/%2e%2e/x", "packages/./tool", "packages/../../x"])
+    @pytest.mark.parametrize(
+        "path", ["packages/%2e%2e/x", "packages/./tool", "packages/../../x", ".", "./", "/./"]
+    )
     @pytest.mark.parametrize("kind", LEGACY.keys())
     def test_legacy_ambiguous_segment_is_refused(self, kind, path):
+        """A dot-only path is refused like any dot segment, as v0.39.2's legacy routes did
+        (#5676 review: it silently selected the repository root)."""
         source = {**self.LEGACY[kind], self._key(self.LEGACY[kind]): path}
         plugin = MarketplacePlugin(name="demo", source=source)
         with pytest.raises(ValueError, match="Plugin 'demo' has an invalid"):

@@ -201,13 +201,23 @@ class ManifestJournal:
             [_digest(v.encode("utf-8")) for v in dict.fromkeys((lf, lf.replace("\n", os.linesep)))]
         )
 
-    def publish(self, text: str) -> None:
-        """Name *text*, then replace the manifest (a link's referent) with it in one rename."""
+    def publish(self, text: str, *, exact: bool = False) -> None:
+        """Name *text*, then replace the manifest (a link's referent) with it in one rename.
+
+        *exact* keeps *text*'s line endings byte for byte (a CRLF apm.yml stays CRLF).
+        """
         from apm_cli.utils.atomic_io import atomic_write_text, umask_file_mode
 
         self.expect(text)
+        if exact:
+            self._add([_digest(text.encode("utf-8"))])
         target = _resolved(self.manifest_path)  # renaming onto a link would replace the link
-        atomic_write_text(target, text, new_file_mode=umask_file_mode(target))
+        atomic_write_text(
+            target,
+            text,
+            new_file_mode=umask_file_mode(target),
+            normalize_line_endings=not exact,
+        )
 
     def seal(self) -> None:
         """Record the manifest this attempt wrote, so replay may undo exactly it."""

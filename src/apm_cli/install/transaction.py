@@ -193,7 +193,11 @@ def _maybe_rollback_manifest(
             return
         if manifest_path.exists() and manifest_path.read_bytes() == snapshot:
             return
-        _restore_manifest_from_snapshot(manifest_path, snapshot)
+        # A linked apm.yml stays a link: its referent gets the bytes (R105, #5676).
+        target = (
+            Path(os.path.realpath(manifest_path)) if manifest_path.is_symlink() else manifest_path
+        )
+        _restore_manifest_from_snapshot(target, snapshot)
         if logger is not None:
             logger.progress("apm.yml restored to its previous state.")
     except Exception as exc:
@@ -404,6 +408,7 @@ class InstallTransaction:
             else None
         )
         self._manifest_journal: ManifestJournal | None = None
+        self._rolled_back = False
         try:
             if self._workspace_lock is not None and recover_deploys:
                 # Under the lifecycle lock, before this attempt reads or changes anything.
@@ -429,8 +434,9 @@ class InstallTransaction:
         self._materialization_moves: tuple[tuple[Path, Path, tuple[Path, ...]], ...] = ()
         self.committed = False
         self._completed = False
-        self._rolled_back = False
         self._deploy_evidence: StagedEvidence = ([], [])
+        if self._workspace_lock is not None:
+            _ACTIVE.append(self)
 
     @property
     def resolution(self) -> ResolutionStagingSession:
@@ -453,6 +459,24 @@ class InstallTransaction:
         self._manifest_journal = ManifestJournal(
             self.manifest_path, workspace, self._manifest_snapshot, packages, options
         )
+
+    def journal_manifest_write(self, text: str) -> bool:
+        """Publish *text* as apm.yml under this attempt's crash journal (#5454, #5676).
+
+        A command that rewrites apm.yml after consent (``apm update`` migrating
+        a marketplace root) keeps the pre-attempt bytes on disk until the lock
+        commits, and rollback restores them. Returns ``False`` without the
+        lifecycle lock, where nothing can be journaled.
+        """
+        if self._manifest_journal is None and not self._rolled_back:
+            self._journal_manifest([], ([], []))
+        if self._manifest_journal is None:
+            return False
+        self._manifest_journal.publish(text, exact=True)
+        self._manifest_journal.seal()
+        if self.committed:
+            self._settle_manifest_journal()
+        return True
 
     def publish_manifest(self, text: str) -> None:
         """Publish a bootstrapped apm.yml: journaled and atomic under an add (#5454)."""
@@ -925,8 +949,27 @@ class InstallTransaction:
 
     def _release_workspace_lock(self) -> None:
         """Release this transaction's nested lifecycle acquisition once."""
+        if self in _ACTIVE:
+            _ACTIVE.remove(self)
         if self._workspace_lock_finalizer is not None:
             self._workspace_lock_finalizer()
+
+
+# Transactions holding the lifecycle lock in this process, innermost last.
+_ACTIVE: list[InstallTransaction] = []
+
+
+def journal_manifest_write(manifest_path: Path, text: str) -> bool:
+    """Publish *text* to *manifest_path* through the live transaction that owns it.
+
+    ``False`` when no transaction holding the lifecycle lock owns that apm.yml:
+    the caller writes it itself, as before (#5676).
+    """
+    path = Path(os.path.abspath(manifest_path))
+    for transaction in reversed(_ACTIVE):
+        if Path(os.path.abspath(transaction.manifest_path)) == path:
+            return transaction.journal_manifest_write(text)
+    return False
 
 
 def resolution_for_context(ctx: Any) -> ResolutionStagingSession:

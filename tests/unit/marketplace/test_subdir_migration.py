@@ -408,6 +408,64 @@ def test_a_scalar_entry_becomes_git_path_ref_and_keeps_its_comment():
     )
 
 
+def _migration(key: str) -> SubdirMigration:
+    return SubdirMigration(
+        old_key=key, subdir="packages/tool", plugin="tool", marketplace="mk", locked_commit=None
+    )
+
+
+@pytest.mark.parametrize(
+    ("scalar", "git", "ref"),
+    [
+        (
+            "ssh://git@git.example.invalid:2222/acme/market.git#v1",
+            "ssh://git@git.example.invalid:2222/acme/market.git",
+            "v1",
+        ),
+        (
+            "ssh://alice@git.example.invalid/acme/market#main",
+            "ssh://alice@git.example.invalid/acme/market",
+            "main",
+        ),
+        (
+            "git@git.example.invalid:acme/market.git#main",
+            "git@git.example.invalid:acme/market.git",
+            "main",
+        ),
+    ],
+    ids=["ssh-port", "ssh-user", "scp-like"],
+)
+def test_a_transport_scalar_keeps_its_transport_byte_for_byte(scalar, git, ref):
+    """#5676 review (AUTH bar): an ssh:// or scp-like scalar never becomes an HTTPS
+    mapping. Scheme, user, host, port, path and ref are kept, so the fetch and its
+    auth route are unchanged (red at 9e507644: the git line was https://...)."""
+    from apm_cli.utils.yaml_io import load_yaml_str
+
+    declared = DependencyReference.parse(scalar)
+    text = f"dependencies:\n  apm:\n    - {scalar}\n"
+    rewritten = rewrite_manifest_text(text, [_migration(declared.get_unique_key())])
+
+    entry = load_yaml_str(rewritten)["dependencies"]["apm"][0]
+    assert entry == {"git": git, "path": "packages/tool", "ref": ref}
+    migrated = DependencyReference.parse_from_dict(entry)
+    for field in ("explicit_scheme", "ssh_user", "host", "port", "repo_url", "reference"):
+        assert getattr(migrated, field) == getattr(declared, field), field
+    assert "https://" not in rewritten
+
+
+def test_a_same_port_scalar_root_migrates():
+    """#5676 review: a scalar URL with an explicit port is a scalar, not a YAML mapping,
+    so the writer finds it once (red at 9e507644: zero matches, update aborted)."""
+    scalar = "https://git.example.invalid:8443/acme/market"
+    key = DependencyReference.parse(scalar).get_unique_key()
+
+    rewritten = rewrite_manifest_text(f"dependencies:\n  apm:\n    - {scalar}\n", [_migration(key)])
+
+    assert rewritten == (
+        f'dependencies:\n  apm:\n    - git: "{scalar}"\n      path: "packages/tool"\n'
+    )
+
+
 @pytest.mark.parametrize("subdir", ["tools/tool #x", "tools/a: b", "tools/!tag", "tools/&x"])
 def test_a_hostile_subdir_is_quoted_and_reparses_exactly(subdir):
     """R3: YAML-significant characters stay data; the re-parsed delta is exactly old -> new."""
