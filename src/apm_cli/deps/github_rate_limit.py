@@ -204,11 +204,13 @@ def _probe(url: str) -> tuple[ListingProbe, str | None]:
             ) as response,
         ):
             status = response.status_code
-            if status == 401 or response.headers.get("WWW-Authenticate") is not None:
+            if status == 401:
                 return ListingProbe.CHALLENGE, None  # this URL's own challenge
             throttle = github_throttle_error(response, "", read_body=True)
-            if throttle is not None:
+            if throttle is not None:  # a throttle never unlocks a credential (D1(a))
                 return ListingProbe.THROTTLED, throttle.throttle.signal
+            if response.headers.get("WWW-Authenticate") is not None:
+                return ListingProbe.CHALLENGE, None
             if 200 <= status < 300:
                 return ListingProbe.OPEN, None
             return ListingProbe.UNKNOWN, None

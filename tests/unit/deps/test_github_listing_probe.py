@@ -304,3 +304,20 @@ def test_the_reachability_probe_asks_the_url_git_contacts(
     assert urllib.parse.urlsplit(request.url).path == "/mirror/r.git/info/refs"
     assert "Authorization" not in request.headers
     assert message is not None and message.count("APM_GITHUB_AUTH_FIRST") == 1
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        _answer(403, {"WWW-Authenticate": 'Basic realm="GitHub"', "X-RateLimit-Remaining": "0"}),
+        _answer(429, {"WWW-Authenticate": 'Basic realm="GitHub"'}),
+    ],
+    ids=["403-remaining-zero", "429"],
+)
+def test_a_throttle_with_an_auth_header_stays_a_throttle(
+    wire: SimpleNamespace, answer: object
+) -> None:
+    """D1(a): a rate-limit answer never unlocks a credential, even with WWW-Authenticate."""
+    wire.answer = answer
+
+    assert probe_listing("github.com", None, "o/r") is ListingProbe.THROTTLED
