@@ -14,6 +14,7 @@
     "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_drop_keeps_only_the_script_a_kept_entry_runs",
     "tests/integration/test_hook_unproven_entry_notice_lifecycle.py::test_a_v0392_lock_retires_antigravitys_dropped_hook_scripts",
     "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_antigravity_hook_scripts_are_owned_and_swept",
-    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_antigravity_sweep_keeps_a_script_apm_cannot_prove"
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_antigravity_sweep_keeps_a_script_apm_cannot_prove",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_v0392_lock_retires_an_aliased_packages_antigravity_scripts"
   ]
 }
