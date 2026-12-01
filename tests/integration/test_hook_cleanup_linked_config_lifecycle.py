@@ -277,7 +277,16 @@ def test_a_non_object_hook_file_is_refused_by_name(
         text = " ".join((result.stdout + result.stderr).split())
         assert result.returncode == 1, _describe(result)
         assert "Traceback" not in text, text
-        assert "Preserved managed hook path: .claude/settings.json" in text, text
+        if broken == "settings.json":  # the user config's parse owner names it (R126, #5609)
+            refusal = (
+                "Refusing to change .claude/settings.json: it is not a JSON object "
+                "(root: found an array). APM left the file unchanged. Fix or remove "
+                ".claude/settings.json, then re-run."
+            )
+            assert text.count(refusal) == 1, text
+            assert "Preserved managed hook path" not in text, text
+        else:  # APM's own record: the file is kept and named
+            assert "Preserved managed hook path: .claude/settings.json" in text, text
         assert _tree(consumer.root) == tree, _describe(result)
 
 
