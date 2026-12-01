@@ -858,24 +858,13 @@ def dependency_hook_source_marker(dependency_ref) -> str:
 def verified_apm_hook_files(project_root: Path, lock) -> frozenset[str]:
     """Return the merged hook configs and sidecars APM provably owns (#5277).
 
-    ``unmanaged_files`` counts these as managed. Its guarantee is
-    attestation by committed records: a committer who can forge the lock or
-    the apm.yml approval can already add a ``deployed_files`` row, so content
-    is not re-bound here. A config and its ``apm-hooks.json`` sidecar count
-    only while ownership verifies:
-
-    - both are regular files reached through no link (a FIFO never blocks);
-    - both parse as strict JSON objects;
-    - every sidecar entry's ``_apm_source`` names a dependency *lock*
-      records, or a local bundle whose exact approval key apm.yml grants
-      ``hooks: true`` (and does not deny);
-    - each event of the config's hooks container holds exactly the sidecar's
-      entries, and no event the sidecar lacks (a user-authored hook leaves the
-      shared file unmanaged).
-
-    Keys outside the hooks container (a merged ``settings.json`` holds other
-    settings) are covered at file granularity. Anything else stays unmanaged
-    (fail closed).
+    ``unmanaged_files`` counts these as managed, attested by committed records
+    (content is not re-bound). A config and its ``apm-hooks.json`` count only
+    while both are regular, unlinked, strict JSON objects; every sidecar
+    ``_apm_source`` names a locked dependency or a local bundle apm.yml grants
+    ``hooks: true``; and each hooks event holds exactly the sidecar's entries.
+    Keys outside the hooks container count at file granularity; anything else
+    stays unmanaged (fail closed).
     """
     from apm_cli.install.manifest_reconcile import merge_hook_config_projection_specs
     from apm_cli.integration.targets import KNOWN_TARGETS
@@ -1481,13 +1470,9 @@ def retire_unshipped_hooks(
 ):
     """Retire a package's merged entries for *target* once it ships no hooks there (#5541).
 
-    Left in place, they keep running a script this install deletes. The
-    uninstall owner removes only entries carrying the package's marker. Only
-    a config whose ``apm-hooks.json`` sidecar records the package is
-    rewritten, so a package that never shipped hooks costs one sidecar open.
-    An entry still in the config that APM cannot prove it wrote (edited, or
-    with no readable record) stays, named with its current command (#5559).
-    Returns the empty integration result of a package without hooks.
+    Only entries carrying the package's marker go, and only from a config whose
+    sidecar records it (one sidecar open otherwise). An unproven entry stays,
+    named with its current command (#5559). Returns an empty integration result.
     """
     from apm_cli.core.remediation import kept_note
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS, HookIntegrationResult
