@@ -113,6 +113,11 @@ def test_HK84_duplicate_records_never_touch_user_twin(tmp_path, variant, op, tar
     elif op == "seq":
         w.pkg([CMD + " --v2"], version="1.1.0")
         r_re = w.install()
+        _sd = (read_bytes(side) or b"").decode("utf-8", "replace")
+        _lk = (read_bytes(w.base / "apm.lock.yaml") or b"").decode("utf-8", "replace")
+        evidence(f"5684/seqdump/{variant}/{target}", P, "info", sidecar=_sd[-2500:],
+                 v1_cmd_recorded=sum(1 for ln in _sd.splitlines() if "pkga.py" in ln and "--v2" not in ln),
+                 v2_cmd_recorded=_sd.count("--v2"), lock_hook_lines=[ln.strip() for ln in _lk.splitlines() if "hooks" in ln][:8])
         assert r_re.rc == 0 and _count(cfg, "pkga.py") >= 2, "reinstall dropped the twin\n" + r_re.tail()
         w.pkg([CMD + " --v2"], version="1.1.0")
         r = w.uninstall()

@@ -188,7 +188,22 @@ def _path_of(w, cmd):
     return __import__("pathlib").Path(c.split('"')[0].split()[0])
 
 
-MATCHER = ("u_subst", "u_backtick", "u_hardlink", "u_copy", "u_bashc", "u_env")
+MATCHER = ("u_subst", "u_backtick", "u_hardlink", "u_copy", "u_bashc", "u_env", "u_eval", "u_sh", "u_dot",
+           "u_symlink", "u_exec", "u_echo", "u_cat", "u_case")
+
+
+def _zmark_cmds(w):
+    env = dict(w.env, CLAUDE_PROJECT_DIR=str(w.base))
+    hits = []
+    for cfg in _cfgs(w, "claude"):
+        for c in _cmds_of(cfg):
+            try:
+                p = subprocess.run(["bash", "-c", c], cwd=w.base, env=env, capture_output=True, text=True, timeout=30)
+            except subprocess.TimeoutExpired:
+                continue
+            if "ZMARK" in p.stdout + p.stderr:
+                hits.append(c.replace(str(w.base), "<B>").replace(str(w.home), "<H>")[-90:])
+    return hits
 
 
 @pytest.mark.parametrize("kind", ["user_entry", "lookalike", "link_script", *MATCHER])
@@ -242,9 +257,21 @@ def test_HKZ_probe(tmp_path, kind, sc, op):
             c.chmod(0o755)
             ucmd = str(c)
             watch[str(c)] = c.read_bytes()
+        elif kind == "u_symlink":
+            sl = udir / "sl.sh"
+            sl.symlink_to(script)
+            ucmd = str(sl)
+        elif kind == "u_case":
+            cs = script.parent / script.name.upper()
+            cs.write_text("#!/bin/sh\necho USERCASE\n")
+            cs.chmod(0o755)
+            watch[str(cs)] = cs.read_bytes()
+            ucmd = str(cs)
         else:
             ucmd = {"u_subst": f'echo "$(printf %s {S})"', "u_backtick": f"echo `printf %s {S}`",
-                    "u_bashc": f"bash -c '{S}'", "u_env": f"FOO=1 {S}"}[kind]
+                    "u_bashc": f"bash -c '{S}'", "u_env": f"FOO=1 {S}", "u_eval": f'eval "{S}"',
+                    "u_sh": f"sh {S}", "u_dot": f". {S}", "u_exec": f"exec {S}", "u_echo": f"echo {S}",
+                    "u_cat": f"cat {S}"}[kind]
         rec["ucmd"] = ucmd.replace(str(w.base), "<B>")
         doc["hooks"].setdefault("PostToolUse", []).append(
             {"matcher": "Edit", "hooks": [{"type": "command", "command": ucmd}]})
@@ -263,6 +290,7 @@ def test_HKZ_probe(tmp_path, kind, sc, op):
     r = w.install(str(b)) if op == "x" else (w.install() if op == "i" else
                                              (w.apm("update", *w.flag) if op == "u" else w.apm("prune")))
     ran = _run_all(w)
+    rec["zmark_cmds"] = _zmark_cmds(w)
     try:
         now = json.loads(cfg.read_text())
     except ValueError:
