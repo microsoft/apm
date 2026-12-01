@@ -941,7 +941,8 @@ def _parses(config: str | None) -> bool:
     try:
         if not path.is_file():
             return True
-        text = path.read_text(encoding="utf-8")
+        # A leading BOM is valid input; a BOM-only file is blank, as the adapters read it (#5596).
+        text = path.read_text(encoding="utf-8").removeprefix("\ufeff")
         if not text.strip():
             return True
         if path.suffix == ".toml":
@@ -953,7 +954,7 @@ def _parses(config: str | None) -> bool:
 
             load_yaml_str(text)
         elif path.suffix == ".json":
-            json.loads(text.removeprefix("\ufeff"))  # a BOM is valid input (#5596)
+            json.loads(text)
     except Exception:
         return False
     return True

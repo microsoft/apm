@@ -307,6 +307,11 @@ _USER_CONFIG_RAW_PARSERS = frozenset(
     }
 )
 _USER_CONFIG_PARSER_MODULES = frozenset({"json", "tomlkit", "tomllib"})
+# Functions that may parse only the named formats: the audit reader parses TOML
+# primitives itself, but its hook branch must go through the owner (#5596).
+_USER_CONFIG_PARSE_ONLY = {
+    ("src/apm_cli/security/file_scanner.py", "_content_entries"): frozenset({"tomllib.loads"}),
+}
 _USER_CONFIG_RAW_PARSE_ALLOWED = frozenset(
     {
         # Re-parses APM's own serialized output before writing it.
@@ -319,8 +324,6 @@ _USER_CONFIG_RAW_PARSE_ALLOWED = frozenset(
         ("src/apm_cli/integration/hook_bundle.py", "is_deployed_hook_module_metadata"),
         ("src/apm_cli/integration/hook_bundle.py", "_hook_module_type"),
         ("src/apm_cli/integration/hook_source_selection.py", "_parse_hook_json"),
-        # Package-deployed TOML primitives (prompt fields), never a merged user config.
-        ("src/apm_cli/security/file_scanner.py", "_content_entries"),
     }
 )
 
@@ -718,7 +721,7 @@ def _raw_user_config_parses(
             parser = (
                 _parser_called(node.func, modules, functions) if isinstance(node, ast.Call) else ""
             )
-            if parser:
+            if parser and parser not in _USER_CONFIG_PARSE_ONLY.get((path, qualname), ()):
                 yield violation(
                     rule_id,
                     path,
