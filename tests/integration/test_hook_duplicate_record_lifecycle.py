@@ -103,11 +103,16 @@ def test_a_user_twin_survives_reinstall_and_uninstall(
     assert [j for _, j in after if "--strict" in j] == edited, after
     sidecar = cell.sidecar.read_text(encoding="utf-8")
     assert (_records(cell), _records(cell, kept=True)) == (1, 1), sidecar
-    assert _text(again).count("Kept an edited hook entry") == 1, _text(again)  # R134
+    # R134: only the edited APM entry is named; the user's twin gives 0 lines (R94 S5).
+    assert _text(again).count("Kept ") == 1, _text(again)
+    assert _text(again).count("Kept an edited hook entry") == 1, _text(again)
 
     removed = cell.apm("uninstall", cell.spec)
 
     assert removed.returncode == 0, _text(removed)
+    # Retirement names what is left running p's script: the edit and (rule F, #5599)
+    # the twin, each once; neither is removed.
+    assert _text(removed).count("Kept a hook entry in") == 2, _text(removed)
     left = _entries(cell)
     assert left.count((event, entry)) == 1, left  # only APM's entry is retired
     assert [j for _, j in left if "--strict" in j] == edited, left
