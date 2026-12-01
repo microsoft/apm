@@ -321,7 +321,8 @@ def test_HKZR_per_file_config_edge(tmp_path, op, sc, kind):
     lock_txt = (read_bytes(lock) or b"").decode("utf-8", "replace")
     named_aside = [ln.strip()[:220] for ln in r.text.splitlines() if asides and asides[0].name in ln]
     rec.update(rc=r.rc, n_aside=len(asides), aside_same=[read_bytes(p) == edited for p in asides][:2],
-               cfg_exists=cfg.exists(), claim_left=cfg.name in lock_txt, named=len(named_aside),
+               cfg_exists=cfg.exists(), claim_left=cfg.name in lock_txt,
+               lock_lines=[ln.strip()[:160] for ln in lock_txt.splitlines() if cfg.name in ln][:6], named=len(named_aside),
                incomplete=[ln.strip()[:200] for ln in r.text.splitlines() if "incomplete" in ln.lower()][:2],
                ran="ZMARK" in _run_all(w, "copilot"), warns=r.warns()[:4], o=r.text[-2000:])
     _z(rec)
