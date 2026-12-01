@@ -363,10 +363,11 @@ def shared_edited_entry_lines(
     (it no longer matches its record), and the next step is about that entry,
     never about the shared file the other scope still uses (R143a).
     """
+    from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.core.scope import get_apm_home
 
     from .cleanup_verdict import kept_file_line
-    from .hook_ownership import _target_view, kept_unproven_entries, target_user_scope
+    from .hook_ownership import _content_key, _target_view, kept_unproven_entries, target_user_scope
     from .hook_shared_scope import NO_SHARED_OWNER, other_scope_owner, removed_markers
 
     if markers is None:
@@ -391,7 +392,10 @@ def shared_edited_entry_lines(
                 if isinstance(record, dict) and record.get("_apm_source") in markers
             }
         )
-        if recorded and kept_unproven_entries(hooks, sidecar, set(markers)):
+        kept = kept_unproven_entries(hooks, sidecar, set(markers))
+        if named := invocation_memo("hook-former-twins"):  # the twin owner named these (I9)
+            kept = [(e, item) for e, item in kept if (shown, e, _content_key(item)) not in named]
+        if recorded and kept:
             lines.append(
                 kept_file_line(shown, "edited", predicted=predicted, shared_entry=recorded[0])
             )
