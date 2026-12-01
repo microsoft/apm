@@ -381,10 +381,12 @@ def test_uninstall_after_a_package_dropped_its_hooks_keeps_the_user_twin_named(
     names it once, and exits 0 with the package gone from the lock."""
     world = _scripted_world(tmp_path, apm_binary_path)
     _respell(world, spellings)
-    _drop_and_uninstall(world)
+    _assert_drop_then_uninstall_keeps_the_twin(world)
 
 
-def _drop_and_uninstall(world: _World, *, exec_status: str | None = None) -> None:
+def _assert_drop_then_uninstall_keeps_the_twin(
+    world: _World, *, exec_status: str | None = None
+) -> None:
     (entry,) = _script_entries(world)
     doc = json.loads(world.config.read_text(encoding="utf-8"))
     doc["hooks"]["PreToolUse"].append(json.loads(entry))
@@ -424,7 +426,7 @@ def test_a_package_that_dropped_its_hooks_but_keeps_an_mcp_server_leaves_the_twi
     data = load_yaml(root)
     data["executables"] = {"allow": {world.specs["a"]: {"hooks": True, "mcp": True}}}
     dump_yaml(data, root)
-    _drop_and_uninstall(world, exec_status="deployed")
+    _assert_drop_then_uninstall_keeps_the_twin(world, exec_status="deployed")
 
 
 def _remote_scripted_world(tmp_path: Path, apm_binary_path: Path) -> _World:
