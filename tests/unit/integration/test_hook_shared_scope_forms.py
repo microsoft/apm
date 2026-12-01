@@ -10,9 +10,12 @@ other scope still ships it (owner: integration/hook_shared_scope.py).
 from __future__ import annotations
 
 import json
+import os
+import signal
 
 import pytest
 
+from apm_cli.hook_contract import HOOK_COMMAND_KEYS
 from apm_cli.integration.hook_shared_scope import (
     SharedScopeOwner,
     _covered,
@@ -184,3 +187,36 @@ def test_a_shipped_command_matches_whatever_its_json_escaping(
     )
     assert owner.keeps(_entry(command)) is True
     assert owner.unverified(_entry(command)) is False
+
+
+@pytest.mark.parametrize("key", HOOK_COMMAND_KEYS)
+def test_every_canonical_command_key_counts_as_shipped(tmp_path, key: str) -> None:
+    """T2: a source declaring its command under any canonical key ships that command."""
+    other = tmp_path / "other" / "pkga"
+    hooks = {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", key: "echo k"}]}]}
+    (other / ".apm" / "hooks").mkdir(parents=True)
+    (other / ".apm" / "hooks" / "p.json").write_text(json.dumps({"hooks": hooks}), encoding="utf-8")
+    owner = SharedScopeOwner(
+        markers=frozenset({"pkga"}), root_dir=".claude", sources=(("pkga", other),)
+    )
+    assert owner.keeps(_entry("echo k")) is True
+    assert owner.keeps(_entry("echo other")) is False
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+def test_a_fifo_hook_file_is_unknown_without_blocking(tmp_path) -> None:
+    """T3: a FIFO named like a hook file is never opened: the source is unknown (kept)."""
+    other = tmp_path / "other" / "pkga"
+    (other / ".apm" / "hooks").mkdir(parents=True)
+    os.mkfifo(other / ".apm" / "hooks" / "p.json")
+    owner = SharedScopeOwner(
+        markers=frozenset({"pkga"}), root_dir=".claude", sources=(("pkga", other),)
+    )
+    previous = signal.signal(signal.SIGALRM, lambda *_: pytest.fail("blocked on a FIFO"))
+    signal.alarm(10)
+    try:
+        assert owner.keeps(_entry("echo k")) is True
+        assert owner.unverified(_entry("echo k")) is True
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)

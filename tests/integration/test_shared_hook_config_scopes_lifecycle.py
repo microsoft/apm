@@ -826,3 +826,82 @@ def test_a_dropped_target_keep_is_named_as_kept_not_as_an_unreadable_config(
     assert "Reinstall the package" in output, output  # the remedy
     assert "unreadable or malformed" not in output and "unreadable config" not in output, output
     assert shared.config.read_bytes() == config_before
+
+
+@pytest.mark.parametrize("kind", ["malformed", "dangling"])
+@pytest.mark.parametrize("installing", ["project", "user"])
+def test_install_refuses_while_the_other_scopes_lockfile_is_unreadable(
+    tmp_path: Path, apm_binary_path: Path, installing: str, kind: str
+) -> None:
+    """T1 (R130 class 2, state unknown): install in one scope while the other scope's
+    lockfile is unreadable never touches the shared config: it refuses before any write,
+    names the lockfile once with a remedy, exits 1 and changes nothing."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    shared._manifest(shared.user_dir, "user", shared.pkga)
+    shared.install("project-first")
+    installing_user = installing == "user"
+    other_lock = (shared.home if installing_user else shared.user_dir) / "apm.lock.yaml"
+    if kind == "malformed":
+        other_lock.write_text("lockfile_version: [unterminated\n", encoding="utf-8")
+    else:
+        other_lock.unlink()
+        os.symlink(shared.home / "moved-away.lock.yaml", other_lock)
+    # The installing scope changes something, so a merge would rewrite the shared config.
+    _hook_package(shared.pkgb, "pkgb")
+    directory = shared.user_dir if installing_user else shared.home
+    shared._manifest(directory, "user" if installing_user else "home", shared.pkgb)
+    hooks_dir = shared.config.parent / "hooks"
+    watched = [
+        shared.config,
+        shared.sidecar,
+        *(p for p in sorted(hooks_dir.rglob("*")) if p.is_file()),
+        *(d / n for d in (shared.home, shared.user_dir) for n in ("apm.yml", "apm.lock.yaml")),
+    ]
+
+    def state() -> dict:
+        return {
+            p: ("link", os.readlink(p))
+            if p.is_symlink()
+            else (p.read_bytes() if p.exists() else None)
+            for p in watched
+        }
+
+    before = state()
+
+    args = ("install", "-g") if installing_user else ("install",)
+    result = shared.world.apm(*args, cwd=shared.home, expect=None)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert state() == before, "a refused install changed state"
+    assert output.count(str(other_lock)) == 1, output
+    assert "nothing was changed" in output and "aside" in output, output  # remedy
+
+
+def _bash_key_package(root: Path, command: str) -> None:
+    write(root / "apm.yml", "name: pkgd\nversion: 1.0.0\n")
+    hooks = {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "bash": command}]}]}
+    write(root / ".apm" / "hooks" / "pkgd.json", json.dumps({"hooks": hooks}))
+
+
+@pytest.mark.parametrize("retiring", ["project", "user"])
+def test_an_inline_bash_key_copy_the_other_scope_ships_is_kept(
+    tmp_path: Path, apm_binary_path: Path, retiring: str
+) -> None:
+    """T2 (data loss): a source declaring its command under "bash" still ships it, so the
+    other scope's identical inline entry stays when one scope uninstalls (exit 0)."""
+    shared = SharedWorld(tmp_path, apm_binary_path)
+    pkgd = shared.world.isolated.package_root / "pkgd"
+    _bash_key_package(pkgd, "echo pkgd-b")
+    shared._manifest(shared.home, "home", pkgd)
+    shared._manifest(shared.user_dir, "user", pkgd)
+    shared.install("project-first")
+    entries = shared.entries_matching("pkgd-b")
+    assert entries, "the bash-key hook was not deployed"
+    retiring_user = retiring == "user"
+    other_before = shared.scope_state(user=not retiring_user)
+
+    shared.apm(*(("uninstall", "-g") if retiring_user else ("uninstall",)), str(pkgd))
+
+    assert shared.entries_matching("pkgd-b") == entries, "the other scope's entry was removed"
+    assert shared.scope_state(user=not retiring_user) == other_before
