@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 import os
 import shutil
 import stat
@@ -142,6 +143,10 @@ def test_ZB3_malformed_hand_edit(tmp_path, shape, scope, op):
         pytest.skip(f"N/A: setup rc {r0.rc}")
     _mangle(cfg, shape)
     cb = cfg.read_bytes()
+    side = w.sidecar()
+    sb = read_bytes(side)
+    scripts = {str(p): p.read_bytes() for p in w.base.rglob("*") if p.is_file() and "hooks/pkga/" in str(p)
+               and "apm_modules" not in str(p)}
     r = _act(w, op)
     named = _named(r, "settings.json")
     lock_paths = _lock_paths(w)
@@ -174,7 +179,17 @@ def test_ZB3_malformed_hand_edit(tmp_path, shape, scope, op):
         if op == "uninstall":
             assert r.rc == 1 and len(named) == 1 and "found an array" in named[0], f"C1: {named}\n" + r.tail()
         if op == "retire":
-            assert r.rc == 0 and not named, f"C1 retire: rc {r.rc} named {named}"
+            assert r.rc == 0 and len(named) == 1 and "found an array" in named[0], f"C1 retire: rc {r.rc} named {named}"
+            assert cfg.read_bytes() == cb, "C1 retire changed the config"
+    if op == "retire" and shape in ("src_int", "src_dict", "hooks_list"):
+        lp = set(_lock_paths(w))
+        held = {k: read_bytes(Path(k)) == v for k, v in scripts.items()}
+        rel = {k: os.path.relpath(k, w.base) for k in scripts}
+        in_lock = {rel[k]: rel[k] in lp for k in scripts}
+        evidence(f"zb3/a11/{shape}/{scope}", P, "gate", held=held, in_lock=in_lock, side_same=read_bytes(side) == sb)
+        assert scripts and all(held.values()), f"A11: hook scripts deleted/changed on a kept retire: {held}"
+        assert all(in_lock.values()), f"A11: kept scripts dropped from apm.lock.yaml: {in_lock}"
+        assert read_bytes(side) == sb, "A11: apm-hooks.json changed on a kept retire"
 
 
 @pytest.mark.parametrize("op", ["retire", "uninstall", "drop"])
