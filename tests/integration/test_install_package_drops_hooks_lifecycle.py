@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.integration.cleanup_verdict import KEPT_FILE_NEXT_STEP
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
@@ -524,6 +525,39 @@ def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
         # logger's second line into this one and rebinds the text pin.
         owner_line = r"\[!\] (?:\[[^\]]+\] )?(?:Skipped removing|Kept) " + re.escape(rel) + ":"
         assert len(re.findall(owner_line, text)) == 1, text  # R132r: one [!] line
-        assert "Delete it manually" in text, text  # the line carries a remedy
+        assert KEPT_FILE_NEXT_STEP in text, text  # the line carries the R143 remedy
     # The kept script's claim is unchanged, for retry or review (I1).
     assert _lock_paths(world).get(rel) == "antigravity"
+
+
+def test_a_sweep_never_rekeys_a_legacy_row_outside_its_own_script_dir(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R187 / R195: p's record also holds a legacy row under .agents/hooks/q/ (another
+    package's script dir). p's sweep re-keys only p's own dir, so that row stays legacy
+    and its file stays, even though its hash matches (red under a re-key-any-legacy rule)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    (world.project / ".agents").mkdir()
+    _hook_package(world.project / "vendor" / "p", "p", matcher="Bash")
+    _manifest(world, ["./vendor/p"], ["./vendor/p"], ("antigravity",))
+    world.apm("install")
+    own = ".agents/hooks/p/scripts/p.sh"
+    other = ".agents/hooks/q/scripts/q.sh"
+    write(world.project / other, (world.project / own).read_text(encoding="utf-8"))
+    lock_path = world.project / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
+    (dep,) = [d for d in lock["dependencies"] if own in (d.get("deployed_files") or [])]
+    digest = dep["deployed_file_hashes"][own]
+    dep["deployed_files"] = sorted([*dep["deployed_files"], other])
+    dep["deployed_file_hashes"][other] = digest
+    (row,) = [r for r in lock["deployments"] if r["value"] == own]
+    lock["deployments"].append({**row, "target": "legacy", "value": other})
+    dump_yaml(lock, lock_path)
+    assert _lock_paths(world).get(other) == "legacy"
+
+    _drop_hooks(world.project / "vendor" / "p")
+    world.apm("install")
+
+    assert not (world.project / own).exists()  # p's own script is swept
+    assert (world.project / other).is_file()  # the row outside p's dir is not re-keyed
+    assert _lock_paths(world).get(other) == "legacy"
