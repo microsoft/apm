@@ -276,6 +276,7 @@ def name_merge_kept_entries(
         _adopt_identical_twins(hooks, marker, pattern)
     if diagnostics is None or not _holds_unmarked(hooks):
         return  # a full adoption keeps nothing: silent
+    _name_unrecorded_twins(hooks, marker, markers, json_path, target, config, diagnostics)
     lines = _ho.unrecorded_entry_notices(
         json_path,
         hook_cleanup_root(target, project_root),
@@ -359,6 +360,51 @@ def _claimed_script_pattern(
 
 def _body(entry: dict) -> str:
     return json.dumps({k: v for k, v in entry.items() if k != "_apm_source"})
+
+
+def _name_unrecorded_twins(hooks, marker, markers, json_path, target, config, diagnostics):
+    """Name a kept twin of a fresh entry that no record covers, beside recorded ones (R163).
+
+    A readable record of the package blocks adoption, so an unmarked entry
+    byte-identical to one this merge writes is kept. When no record holds its
+    content (a partial record), nothing else names it: one R133 file-level
+    line, once per config per command. A twin of a recorded entry is the
+    user's own copy and stays silent.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    if not _recorded(json_path, markers):
+        return  # no readable record: the R133 owner names the config
+    try:
+        sidecar = _ho._sidecar_owners(json_path.parent / "apm-hooks.json")[0]
+    except (OSError, ValueError, TypeError):
+        return  # unreadable: the R133 owner names it
+    recorded = {
+        _ho._content_key(record)
+        for records in sidecar.values()
+        if isinstance(records, list)
+        for record in records
+        if isinstance(record, dict) and record.get("_apm_source") in markers
+    }
+    twins = []
+    for event, entries in hooks.items():
+        dicts = [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
+        fresh = {_body(e) for e in dicts if e.get("_apm_source") == marker}
+        twins += [
+            (event, e)
+            for e in dicts
+            if "_apm_source" not in e and _body(e) in fresh and _ho._content_key(e) not in recorded
+        ]
+    if not twins:
+        return
+    shown = f"{target.root_dir}/{config.config_filename}"
+    named = invocation_memo("hook-unrecorded-files")
+    if named is not None:
+        if shown in named:
+            return
+        named[shown] = True
+    for line in _ho._unrecorded_notice(twins, shown, target.root_dir, "has no record of it"):
+        diagnostics.warn(line)
 
 
 def _recorded(json_path: Path, markers) -> bool:

@@ -10,7 +10,7 @@ record still proves one entry only: audit agrees, and the next merge writes it
 once (source: #5681 apm-scope:v1 record).
 CELL: OP={install(same version), uninstall, audit --ci} PRIM=hook(merged)
 SCOPE={project,user} TGT=_MERGE_HOOK_TARGETS PROV={user-edited + user twin,
-legacy duplicate record}.
+legacy duplicate record, partial record (a twin no record covers is kept and named)}.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+from tests.integration._install_audit_replay_kit import write
 from tests.integration.test_hook_unproven_entry_notice_lifecycle import _Scoped
 
 pytestmark = [
@@ -134,3 +135,35 @@ def test_a_legacy_duplicate_record_proves_one_entry(tmp_path: Path, apm_binary_p
     assert cell.config.read_bytes() == config  # one entry, re-deployed in place
     sidecar = cell.sidecar.read_text(encoding="utf-8")
     assert (_records(cell), _records(cell, kept=True)) == (1, 0), sidecar
+
+
+def test_a_twin_no_record_covers_is_kept_and_named(tmp_path: Path, apm_binary_path: Path) -> None:
+    """Partial record: the sidecar proves some of p's entries, so nothing is adopted;
+    a twin of a fresh entry that no record covers is kept and named once (R163, R133)."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    stop = {"hooks": [{"type": "command", "command": "bash ./scripts/p.sh stop"}]}
+    hooks = json.loads((cell.package / ".apm" / "hooks" / "p.json").read_text(encoding="utf-8"))
+    hooks["hooks"]["Stop"] = [stop]
+    write(cell.package / ".apm" / "hooks" / "p.json", json.dumps(hooks))
+    cell.apm("install")
+    stop_entry = [j for e, j in _entries(cell) if e == "Stop"]
+    assert len(stop_entry) == 1, _entries(cell)
+    sidecar = json.loads(cell.sidecar.read_text(encoding="utf-8"))
+    sidecar.pop("Stop")  # the record of p's PreToolUse entry stays, Stop's is gone
+    cell.sidecar.write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
+
+    result = cell.apm("install")
+
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert text.count(f"[!] Kept the hook entries in {cell.shown}: ") == 1, text
+    assert "apm-hooks.json has no record of it" in text, text
+    after = _entries(cell)
+    assert after.count(("Stop", stop_entry[0])) == 2, after  # kept beside the fresh one
+    assert len([j for e, j in after if e == "PreToolUse"]) == 1, after  # proven, once
+    settled = cell.config.read_bytes()
+
+    rerun = cell.apm("install")  # the record now covers the twin's content: the user's copy
+
+    assert rerun.returncode == 0 and "Kept " not in _text(rerun), _text(rerun)
+    assert cell.config.read_bytes() == settled

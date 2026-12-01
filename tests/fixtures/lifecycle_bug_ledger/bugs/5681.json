@@ -10,6 +10,7 @@
   ],
   "regression_tests": [
     "tests/integration/test_hook_duplicate_record_lifecycle.py::test_a_user_twin_survives_reinstall_and_uninstall",
-    "tests/integration/test_hook_duplicate_record_lifecycle.py::test_a_legacy_duplicate_record_proves_one_entry"
+    "tests/integration/test_hook_duplicate_record_lifecycle.py::test_a_legacy_duplicate_record_proves_one_entry",
+    "tests/integration/test_hook_duplicate_record_lifecycle.py::test_a_twin_no_record_covers_is_kept_and_named"
   ]
 }
