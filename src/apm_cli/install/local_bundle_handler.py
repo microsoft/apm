@@ -529,12 +529,13 @@ def _refuse_corrupt_bundle_hashes(global_: bool, logger) -> None:
     from ..deps.lockfile import LockFile, get_lockfile_path
     from .errors import InstallFailureAlreadyRendered
 
+    lock_path = get_lockfile_path(_bundle_lock_root(global_))
     try:
-        lockfile = LockFile.read(get_lockfile_path(_bundle_lock_root(global_)))
+        lockfile = LockFile.read(lock_path)
         if lockfile is not None:
             DeploymentLedgerCodec.local_bundle_paths(lockfile)
     except MalformedBundleHashError as exc:
-        logger.error(str(exc))
+        logger.error(exc.at(lock_path))
         raise InstallFailureAlreadyRendered("corrupt local bundle hash") from None
 
 

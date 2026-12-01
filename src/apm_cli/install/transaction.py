@@ -15,6 +15,7 @@ from apm_cli.cache.commit_reachability import open_verdict_stage
 from apm_cli.core.scope import manifest_file
 from apm_cli.install.locking import acquire_lifecycle_lock
 from apm_cli.install.manifest_journal import (
+    manifest_link_identity,
     register_manifest_owner,
 )
 from apm_cli.install.manifest_journal import (  # noqa: F401 -- historical import path
@@ -372,6 +373,7 @@ class InstallTransaction:
                 self._replay_abandoned_deploys()
             self._manifest_existed = manifest_path.exists()
             self._manifest_snapshot = manifest_path.read_bytes() if self._manifest_existed else None
+            self._manifest_link = manifest_link_identity(manifest_path)
             self._resolution = ResolutionStagingSession(apm_modules_dir)
             # Marketplace ref pins resolved by this attempt; written on commit only.
             self._ref_pins = open_ref_pin_stage(accept_changes=accept_ref_changes)
@@ -920,6 +922,7 @@ class InstallTransaction:
             self._manifest_snapshot,
             self._logger,
             self._manifest_existed,
+            link=getattr(self, "_manifest_link", None),
         )
 
     def _release_workspace_lock(self) -> None:

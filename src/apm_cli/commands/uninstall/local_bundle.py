@@ -242,7 +242,7 @@ def _refuse_unsafe_cleanup(bundle_scope: _BundleScope, *, logger: Any, dry_run: 
         )
         sys.exit(1)
     lock_path = get_lockfile_path(bundle_scope.lock_dir)
-    _refuse_corrupt_bundle_hash(LockFile.read(lock_path), logger)
+    _refuse_corrupt_bundle_hash(LockFile.read(lock_path), lock_path, logger)
     if dry_run:
         return
     refuse_lockfile_before_mutation(
@@ -252,7 +252,7 @@ def _refuse_unsafe_cleanup(bundle_scope: _BundleScope, *, logger: Any, dry_run: 
     )
 
 
-def _refuse_corrupt_bundle_hash(lockfile: Any, logger: Any) -> None:
+def _refuse_corrupt_bundle_hash(lockfile: Any, lock_path: Path, logger: Any) -> None:
     """A malformed recorded bundle hash refuses before any change, as on install (R140)."""
     from ...core.deployment_ledger import DeploymentLedgerCodec
     from ...core.deployment_state import MalformedBundleHashError
@@ -261,7 +261,7 @@ def _refuse_corrupt_bundle_hash(lockfile: Any, logger: Any) -> None:
         if lockfile is not None:
             DeploymentLedgerCodec.local_bundle_paths(lockfile)
     except MalformedBundleHashError as exc:
-        logger.error(str(exc))
+        logger.error(exc.at(lock_path))
         sys.exit(1)
 
 

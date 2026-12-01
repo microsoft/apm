@@ -271,6 +271,15 @@ def _resolved(path: Path) -> Path:
     return Path(os.path.realpath(path)) if path.is_symlink() else path
 
 
+def manifest_link_identity(path: Path) -> tuple[str | None, str | None]:
+    """``(link text, referent)`` of *path*, or ``(None, None)`` for a plain file.
+
+    Taken with the snapshot, so a rollback can tell the link was re-pointed.
+    """
+    link = _link_text(path)
+    return link, (str(_resolved(path)) if link is not None else None)
+
+
 def _strings(value: Any) -> bool:
     return isinstance(value, list) and all(isinstance(v, str) for v in value)
 
@@ -483,8 +492,15 @@ def rollback_manifest(
     snapshot: bytes | None,
     logger: Any,
     manifest_existed: bool | None = None,
+    link: tuple[str | None, str | None] | None = None,
 ) -> None:
-    """Best-effort restore or removal of the attempt's manifest."""
+    """Best-effort restore or removal of the attempt's manifest.
+
+    *link* is :func:`manifest_link_identity` at snapshot time. A link re-pointed
+    since then is never followed: its new referent stays byte-identical and
+    the snapshot is kept as recovery data (#5707), as replay does with
+    :func:`_same_link`.
+    """
     if manifest_existed is None:
         manifest_existed = snapshot is not None or manifest_path.exists()
     if not manifest_existed:
@@ -504,6 +520,9 @@ def rollback_manifest(
     try:
         if snapshot is None:
             return
+        if link is not None and manifest_link_identity(manifest_path) != link:
+            _keep_unrestored_snapshot(manifest_path, snapshot, logger)
+            return
         if manifest_path.exists() and manifest_path.read_bytes() == snapshot:
             return
         restore_manifest_from_snapshot(manifest_path, snapshot)  # a link stays a link
@@ -514,6 +533,21 @@ def rollback_manifest(
             logger.warning(
                 f"Failed to restore apm.yml: {exc}. Inspect the recovery data before retrying."
             )
+
+
+def _keep_unrestored_snapshot(manifest_path: Path, snapshot: bytes, logger: Any) -> None:
+    """Keep *snapshot* beside the link, which now names another file: never restore through it."""
+    fd, kept = tempfile.mkstemp(prefix="apm-yml-before-install-", dir=str(manifest_path.parent))
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(snapshot)
+    if logger is not None:
+        from apm_cli.utils.diagnostics import printable_ascii_text
+
+        logger.warning(
+            f"{manifest_path.name} now links to a different file than when this install "
+            f"started, so it was not restored. "
+            f"Its previous content is kept at {printable_ascii_text(kept)}."
+        )
 
 
 # Transactions holding the lifecycle lock in this process, innermost last; held
