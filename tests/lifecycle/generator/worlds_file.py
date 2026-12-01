@@ -183,6 +183,22 @@ def _sidecar_expect(cell: Mapping[str, str]) -> Expected | None:
     return Expected(None, 0, "sidecar-missing-named-iff-lock-claim", ruling="R133")
 
 
+# QL 01:30 (R115 extended to bundle-install, classed by the v0.39.2 column): v0.39.2
+# keeps the edited per-file hook silently on a bundle install (exit 0, run
+# 46541823196, ax-3d5c9c8b9d), so the ruled outcome is class 3: exit 0, the
+# edited file byte-unchanged and named once by a [!] diagnostic with a remedy.
+BUNDLE_KEPT_RULING = "R132r-b/class3"
+
+
+def _kept_bundle_file(cell: Mapping[str, str]) -> bool:
+    return (
+        cell["OP"] == BUNDLE_OP
+        and cell["PROV"] == "user-edited"
+        and cell["PHASE"] != "cleanup"
+        and not merged_config(cell["TGT"])
+    )
+
+
 def _kept_file_update(cell: Mapping[str, str]) -> bool:
     """R115: a local package UPDATED while its per-file hook file was user-edited."""
     return (
@@ -202,6 +218,8 @@ def _prov_expect(cell: Mapping[str, str]) -> Expected:
         return Expected(None, 0, "compile-hook-state-unchanged", ruling="R106-6(v)")
     if _kept_file_update(cell):
         return Expected("integrate", 1, "update-keeps-edited-file", ruling="R115", partial=True)
+    if _kept_bundle_file(cell):
+        return Expected(None, 0, "bundle-keeps-edited-file-named-once", ruling=BUNDLE_KEPT_RULING)
     family = "uninstall" if op == "uninstall" else "write"
     klass = "unprovable" if prov in UNPROVABLE else "proven"
     if family == "uninstall" and prov == "none":
@@ -262,7 +280,7 @@ def _cache_expect(phase: str) -> Expected:
 def expect(cell: Mapping[str, str]) -> Expected:
     """The ruled outcome of one AX row's file part."""
     base = _prov_expect(cell)
-    if base.ruling in ("R132r-a", "R132r-b", "R133"):
+    if base.ruling in ("R132r-a", "R132r-b", "R133", BUNDLE_KEPT_RULING):
         # The sidecar ruling decides the hook outcome; an obstacle that refuses
         # first (link, special, read-only, cache) is an alternative.
         shadow = _expect_over(cell, Expected(None, 0, "sidecar-shadow", ruling=base.ruling))
@@ -832,7 +850,11 @@ def _check_obstacle(world: FileWorld, result, effective: Expected | None) -> lis
     identity_promised = ftype in LINKS or ftype in SPECIALS
     if identity_promised and world.kind != "cache" and _lstat_key(path) != world.before_lstat:
         problems.append(f"obstacle object changed: {world.before_lstat} -> {_lstat_key(path)}")
-    wrote_through = result.returncode == 0 and "write-through" in world.expected.verdict
+    # R104: a user-scope hook link is written through, so its target changes by design.
+    wrote_through = result.returncode == 0 and (
+        "write-through" in world.expected.verdict
+        or (world.cell["SCOPE"] == "user" and ftype in LINKS and world.kind == "hook")
+    )
     if (
         world.outside is not None
         and not wrote_through
@@ -1026,6 +1048,23 @@ def _lock_claims(raw: bytes | None, name: str) -> bool:
 INCOMPLETE_CLEANUP = "managed hook cleanup is incomplete"
 
 
+def _check_kept_bundle_file(world: FileWorld, ctx: AxContext, before, after, result) -> list[str]:
+    """Class 3: the edited per-file hook is byte-unchanged and named once by [!]."""
+    root, _ = _state_root(world, ctx)
+    base = ctx.project if root == "project" else ctx.home
+    rel = world.hook_file.relative_to(base).as_posix()
+    problems = []
+    if before[root].get(rel) != after[root].get(rel):
+        problems.append(f"class 3: the edited hook file {rel} changed")
+    named = _warn_lines(result, world.hook_file.name)
+    if len(named) != 1:
+        problems.append(
+            f"class 3: {world.hook_file.name} must be named by exactly one [!] diagnostic "
+            f"with a remedy, found {[line.strip()[:120] for line in named]}"
+        )
+    return problems
+
+
 def _check_r93s(world: FileWorld, ctx: AxContext, before, after, result) -> list[str]:
     """R93s pin: exit 1, config bytes preserved, the incomplete-cleanup line once."""
     root, _ = _state_root(world, ctx)
@@ -1117,6 +1156,12 @@ def file_check(
             problems.append("R115(4): a network failure before integrate changed state")
     elif world.expected.partial and result.returncode != 0 and partial_matched:
         problems += _check_r115(world, ctx, before, after, result)
+    elif (
+        world.expected.ruling == BUNDLE_KEPT_RULING
+        and result.returncode == 0
+        and _is_mine(world, effective)
+    ):
+        problems += _check_kept_bundle_file(world, ctx, before, after, result)
     elif not world.squatter:
         problems += _check_hook_state(world, ctx, result)
         problems += _check_r133(world, ctx, before, after, result, effective)
