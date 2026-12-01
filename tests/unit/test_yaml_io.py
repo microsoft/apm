@@ -244,9 +244,13 @@ class TestLoadYamlRoundtrip:
         assert b"\r" not in raw
         assert b"# note\n" in raw
 
-    def test_a_kill_mid_rewrite_leaves_the_manifest_byte_identical(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("seam", ["staged-write", "publish"])
+    def test_a_kill_mid_rewrite_leaves_the_manifest_byte_identical(
+        self, tmp_path, monkeypatch, seam
+    ):
         """#5699 (RT-HK row iv): a process killed while apm.yml is rewritten (an
-        uninstall dropping a dependency and its approval) never leaves it torn."""
+        uninstall dropping a dependency and its approval) never leaves it torn:
+        killed inside the staged write, or before the rename publishes it."""
         import os
         import pathlib
 
@@ -256,21 +260,62 @@ class TestLoadYamlRoundtrip:
         data = load_yaml_roundtrip(p)
         data["dependencies"]["apm"] = ["a"]
 
+        def killed(*args, **kwargs):
+            raise SystemExit(137)
+
         def torn_write(self, text, *args, **kwargs):  # truncate, half the bytes, killed
             with open(self, "w", encoding="utf-8", newline="") as handle:
                 handle.write(text[: len(text) // 2])
             raise SystemExit(137)
 
-        def killed_publish(source, destination):  # the rename never happens
-            raise SystemExit(137)
+        real_fdopen = os.fdopen
+
+        def fdopen_killed_mid_write(fd, *args, **kwargs):
+            handle = real_fdopen(fd, *args, **kwargs)
+
+            def write(text):
+                handle.buffer.write(text[: len(text) // 2].encode("utf-8"))
+                handle.flush()
+                raise SystemExit(137)
+
+            handle.write = write
+            return handle
 
         monkeypatch.setattr(pathlib.Path, "write_text", torn_write)
-        monkeypatch.setattr(os, "replace", killed_publish)
+        if seam == "staged-write":
+            monkeypatch.setattr(os, "fdopen", fdopen_killed_mid_write)
+        else:
+            monkeypatch.setattr(os, "replace", killed)
         with pytest.raises(SystemExit):
             dump_yaml_roundtrip(data, p)
 
         assert p.read_bytes() == before
         assert sorted(child.name for child in tmp_path.iterdir()) == ["apm.yml"]
+
+    @pytest.mark.skipif(not hasattr(__import__("os"), "fchmod"), reason="POSIX modes")
+    def test_a_rewrite_keeps_the_manifest_mode(self, tmp_path):
+        """#5699: a new apm.yml gets the umask mode (not mkstemp's 0600); an existing
+        mode is kept; no mode probe is left behind."""
+        import os
+        import stat
+
+        old_umask = os.umask(0o022)
+        try:
+            new = tmp_path / "new" / "apm.yml"
+            new.parent.mkdir()
+            dump_yaml_roundtrip({"name": "demo"}, new)
+            private = tmp_path / "private" / "apm.yml"
+            private.parent.mkdir()
+            private.write_text("name: demo\n", encoding="utf-8")
+            private.chmod(0o600)
+            dump_yaml_roundtrip({"name": "demo", "version": "1.0.0"}, private)
+        finally:
+            os.umask(old_umask)
+
+        assert stat.S_IMODE(new.stat().st_mode) == 0o644
+        assert stat.S_IMODE(private.stat().st_mode) == 0o600
+        assert [c.name for c in new.parent.iterdir()] == ["apm.yml"]
+        assert [c.name for c in private.parent.iterdir()] == ["apm.yml"]
 
     def test_a_linked_manifest_is_rewritten_at_its_referent(self, tmp_path):
         """The atomic rewrite keeps a linked apm.yml a link (#5699)."""
