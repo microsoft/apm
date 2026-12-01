@@ -267,26 +267,60 @@ def test_an_anonymous_gitlab_file_download_resolves_no_credential() -> None:
     assert _resolutions(manager) == 0
 
 
-def test_a_challenged_gitlab_file_download_resolves_once_and_retries_with_the_token() -> None:
-    """The anonymous attempt is challenged (401): exactly 1 resolution, then a token attempt."""
-    from apm_cli.deps.git_file_transport import GitFileTransportError
-
-    dep = DependencyReference(
+def _gitlab_private_file() -> DependencyReference:
+    return DependencyReference(
         repo_url="acme/private",
         host="gitlab.com",
         virtual_path="prompts/p.prompt.md",
         is_virtual=True,
     )
+
+
+_URL = "https://gitlab.com/acme/private.git/"
+# An anonymous HTTPS git attempt that fails without an authentication challenge.
+_NOT_A_CHALLENGE = {
+    "dns": f"fatal: unable to access '{_URL}': Could not resolve host: gitlab.com",
+    "tls": f"fatal: unable to access '{_URL}': SSL certificate problem: self-signed certificate",
+    "timeout": f"fatal: unable to access '{_URL}': Failed to connect to gitlab.com port 443: "
+    "Connection timed out",
+    "http-500": f"fatal: unable to access '{_URL}': The requested URL returned error: 500",
+    "http-429": f"fatal: unable to access '{_URL}': The requested URL returned error: 429",
+}
+# The same origin challenged the anonymous attempt (AUTH challenge-only ruling).
+_CHALLENGE = {
+    "http-401": f"fatal: unable to access '{_URL}': The requested URL returned error: 401",
+    "could-not-read-username": "fatal: could not read Username for 'https://gitlab.com': "
+    "terminal prompts disabled",
+}
+# QL R185: GitLab answers an anonymous request for a private project with a 404.
+_MASKED_404 = (
+    "remote: The project you were looking for could not be found or you don't have "
+    f"permission to view it.\nfatal: repository '{_URL}' not found"
+)
+
+
+def _gitlab_download(anonymous_error: str, managed: bytes | str):
+    """Run download_gitlab_file; the anonymous attempt fails with *anonymous_error*.
+
+    *managed* is the token attempt's answer: bytes, or an error message.
+    Returns ``(outcome, attempt modes, resolutions)``.
+    """
+    from apm_cli.deps.git_file_transport import GitFileTransportError
+
     modes: list[str] = []
 
     def fetch(_self, _dep, _path, _ref, *, auth_mode: str, **_kwargs) -> bytes:
         modes.append(auth_mode)
         if auth_mode == "native":
-            raise GitFileTransportError(
-                "fatal: unable to access 'https://gitlab.com/acme/private.git/': "
-                "The requested URL returned error: 401"
-            )
-        return b"# private\n"
+            raise GitFileTransportError(anonymous_error)
+        if isinstance(managed, bytes):
+            return managed
+        raise GitFileTransportError(managed)
+
+    def rest(url, **kwargs):
+        response = MagicMock(status_code=404, headers={}, content=b"")
+        response.raise_for_status.side_effect = requests.exceptions.HTTPError(response=response)
+        return response
 
     resolver, manager = _resolver()
     with (
@@ -295,48 +329,82 @@ def test_a_challenged_gitlab_file_download_resolves_once_and_retries_with_the_to
             "apm_cli.deps.download_strategies.DownloadDelegate._download_gitlab_file_via_git",
             fetch,
         ),
+        patch("requests.get", side_effect=rest),
+        patch("requests.Session.get", side_effect=rest),
+        patch("apm_cli.deps.download_strategies._backoff_sleep"),
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
-        content = downloader._strategies.download_gitlab_file(dep, "prompts/p.prompt.md", "main")
+        try:
+            outcome: bytes | Exception = downloader._strategies.download_gitlab_file(
+                _gitlab_private_file(), "prompts/p.prompt.md", "main"
+            )
+        except RuntimeError as exc:
+            outcome = exc
+    return outcome, modes, _resolutions(manager)
 
-    assert content == b"# private\n"
+
+@pytest.mark.parametrize("failure", _NOT_A_CHALLENGE, ids=list(_NOT_A_CHALLENGE))
+def test_a_gitlab_failure_that_is_not_a_challenge_resolves_nothing(failure: str) -> None:
+    """Challenge-only: DNS, TLS, timeout, 5xx and 429 never resolve or send a credential."""
+    outcome, modes, resolutions = _gitlab_download(_NOT_A_CHALLENGE[failure], b"unused")
+
+    assert isinstance(outcome, RuntimeError)
+    assert "managed" not in modes
+    assert resolutions == 0
+
+
+@pytest.mark.parametrize("challenge", _CHALLENGE, ids=list(_CHALLENGE))
+def test_a_gitlab_challenge_resolves_once_then_retries_with_the_token(challenge: str) -> None:
+    outcome, modes, resolutions = _gitlab_download(_CHALLENGE[challenge], b"# private\n")
+
+    assert outcome == b"# private\n"
     assert modes[0] == "native" and modes[-1] == "managed"
-    assert _resolutions(manager) == 1
+    assert resolutions == 1
 
 
-def test_a_throttled_gitlab_file_download_resolves_nothing() -> None:
-    """D1: a rate-limited anonymous attempt never resolves or sends a credential."""
-    from apm_cli.deps.git_file_transport import GitFileTransportError
+def test_a_masked_404_on_a_private_gitlab_project_resolves_once_then_succeeds() -> None:
+    """QL R185: a 404 that may hide a private project is a challenge on GitLab."""
+    outcome, modes, resolutions = _gitlab_download(_MASKED_404, b"# private\n")
 
-    dep = DependencyReference(
-        repo_url="acme/widgets",
-        host="gitlab.com",
-        virtual_path="prompts/p.prompt.md",
-        is_virtual=True,
-    )
-    modes: list[str] = []
+    assert outcome == b"# private\n"
+    assert modes == ["native", "managed"]
+    assert resolutions == 1
 
-    def fetch(_self, _dep, _path, _ref, *, auth_mode: str, **_kwargs) -> bytes:
-        modes.append(auth_mode)
-        raise GitFileTransportError(
-            "fatal: unable to access 'https://gitlab.com/acme/widgets.git/': "
-            "The requested URL returned error: 429"
+
+def test_a_truly_missing_gitlab_project_resolves_once_then_fails_by_name() -> None:
+    """QL R185: still 404 with the credential: exactly 1 resolution, a named failure."""
+    outcome, modes, resolutions = _gitlab_download(_MASKED_404, _MASKED_404)
+
+    assert isinstance(outcome, RuntimeError)
+    assert "prompts/p.prompt.md" in str(outcome)
+    assert modes == ["native", "managed"]
+    assert resolutions == 1
+
+
+def test_an_azure_devops_not_found_unlocks_no_credential_fill() -> None:
+    """AUTH (R185): Azure DevOps is excluded; a not-found never reaches git credential fill."""
+    dep = DependencyReference.parse("dev.azure.com/org/project/_git/rules/rules/a.instructions.md")
+
+    def not_found(url: str, *_patterns: str, env: dict[str, str], options: tuple[str, ...]):
+        return MagicMock(
+            returncode=128,
+            stdout="",
+            stderr="remote: TF401019: The Git repository with name or identifier rules "
+            "does not exist or you do not have permissions for the operation you are "
+            "attempting.\nfatal: repository 'https://dev.azure.com/org/project/_git/rules/' "
+            "not found",
         )
 
     resolver, manager = _resolver()
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch(
-            "apm_cli.deps.download_strategies.DownloadDelegate._download_gitlab_file_via_git",
-            fetch,
-        ),
-        patch("requests.get", side_effect=requests.exceptions.ConnectionError("down")),
-        patch("requests.Session.get", side_effect=requests.exceptions.ConnectionError("down")),
-        patch("apm_cli.deps.download_strategies._backoff_sleep"),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=not_found),
+        patch("apm_cli.core.azure_cli.get_bearer_provider", return_value=_no_bearer()),
+        invocation_scope(),
     ):
-        downloader = GitHubPackageDownloader(auth_resolver=resolver)
-        with pytest.raises(RuntimeError):
-            downloader._strategies.download_gitlab_file(dep, "prompts/p.prompt.md", "main")
+        refs = GitHubPackageDownloader(auth_resolver=resolver)._refs
+        with pytest.raises(Exception):  # noqa: B017 - only the fills matter here
+            refs.memoized_remote_refs(dep)
 
-    assert "managed" not in modes
-    assert _resolutions(manager) == 0
+    assert manager.resolve_credential_from_git.call_count == 0
+    assert manager.resolve_git_helper_credential.call_count == 0
