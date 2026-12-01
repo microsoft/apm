@@ -220,26 +220,33 @@ def test_the_foreign_owner_seam_never_grants_ownership(
 
 
 def test_each_link_is_judged_once_per_command(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Cost: a -g install writing many files under one followed link walks that
-    link's chain once per command, not once per file (#5648 AUD)."""
+    """Cost (#5648 AUD): a -g install writing many files under one followed link walks
+    that link's chain once per command, not once per file. The real owner decides; a
+    later seam flip on the same, unmoved link is not re-walked within the command
+    (ownership changes need root), while the next command walks it again."""
     from apm_cli.core.invocation_memo import invocation_scope
-    from apm_cli.utils import path_security
 
-    calls: list[str] = []
-    real = path_security._owner_uid
-    monkeypatch.setattr(
-        path_security,
-        "_owner_uid",
-        lambda path, *, follow: calls.append(path) or real(path, follow=follow),
-    )
+    link = home / ".claude"
+    with invocation_scope(), following_user_links([link]):
+        assert first_symlink_component(home, link / "f0.md") is None
+        monkeypatch.setenv("APM_TEST_FOREIGN_OWNED", str(link))
+        for index in range(1, 50):
+            assert first_symlink_component(home, link / f"f{index}.md") is None
+    with invocation_scope(), following_user_links([link]):
+        assert first_symlink_component(home, link / "f0.md") == link
 
-    def write_files(count: int) -> int:
-        calls.clear()
-        with invocation_scope(), following_user_links([home / ".claude"]):
-            for index in range(count):
-                assert first_symlink_component(home, home / ".claude" / f"f{index}.md") is None
-        return len(calls)
 
-    one = write_files(1)
-    assert one > 0
-    assert write_files(50) == one
+def test_a_link_repointed_mid_command_is_judged_afresh(home: Path, tmp_path: Path) -> None:
+    """R117 / #5648 AUD (TOCTOU): the verdict is keyed by where the link points now, so a
+    link re-pointed into a package mid-command is refused, not served a stale verdict."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    package = tmp_path / "pkg"
+    (package / "claude").mkdir(parents=True)
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+    link = home / ".claude"
+    with invocation_scope(), following_user_links([link]):
+        assert first_symlink_component(home, link / "a.md") is None
+        link.unlink()
+        link.symlink_to(package / "claude", target_is_directory=True)
+        assert first_symlink_component(home, link / "b.md") == link

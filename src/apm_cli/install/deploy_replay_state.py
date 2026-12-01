@@ -7,7 +7,9 @@ and never sealed.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import os
+from collections.abc import Callable, Iterable, Mapping
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.install.deploy_state import ABSENT as _ABSENT
@@ -78,3 +80,83 @@ def _dir_holds_apm_state(unit: _Replay, current: Mapping[str, Any], whole: Any) 
         if entries[rel].startswith("dir:") and any(a.startswith(f"{rel}/") for a in accounted):
             accounted.add(rel)
     return accounted == set(entries)
+
+
+# -- Units reached through a -g user link (#5578) ----------------------------
+# A -g write through a config link the user owns journals the link (kind
+# "symlink") and then its target, which may lie outside HOME and APM home. The
+# target is persisted relative to that link (base "link", "link" holding the
+# link's recorded text), so replay restores it only through the same link.
+
+
+class LinkSettled(Exception):
+    """A journaled link still reads as recorded: replay has nothing to restore there."""
+
+
+def followed_link_base(
+    units: Iterable[Any], path: Path, relative: Callable[[Path], tuple[str, str]]
+) -> tuple[str, str, str] | None:
+    """``("link", <link path under the root>, <link text>)`` when *path* is a journaled link's target."""
+    real = os.path.realpath(path)
+    for unit in units:
+        if unit.kind != "symlink" or os.path.realpath(unit.path) != real:
+            continue
+        base, rel = relative(unit.path)
+        if base == "root" and not os.path.isabs(rel):
+            return "link", rel, unit.link
+    return None
+
+
+def link_unit_target(line: Mapping[str, Any], root: Path, inside: Callable[[Any, Path], Path]):
+    """The file a ``base: link`` unit restores: the target of the same link, still the user's.
+
+    The link must sit where it was, read exactly as journaled, have no linked
+    parent below the root, and remain one ``-g`` writes through (the user owns
+    it, its hops and its target, and it reaches no APM or package tree).
+    """
+    from apm_cli.utils.path_security import (
+        PathTraversalError,
+        has_symlink_component,
+        owned_link_target,
+    )
+
+    link = inside(line.get("path"), root)
+    recorded = line.get("link")
+    if (
+        line.get("ancestors")
+        or not isinstance(recorded, str)
+        or has_symlink_component(root, link.parent)
+        or not link.is_symlink()
+        or os.readlink(link) != recorded
+    ):
+        raise PathTraversalError("a journaled link changed since the interrupted install")
+    target = owned_link_target(link)
+    if target is None:
+        raise PathTraversalError("a journaled link is no longer one -g writes through")
+    return target
+
+
+def link_unchanged(path: Path, line: Mapping[str, Any]) -> bool:
+    """Whether the journaled link *path* still reads exactly as recorded."""
+    recorded = line.get("link")
+    return isinstance(recorded, str) and path.is_symlink() and os.readlink(path) == recorded
+
+
+def via_or_absolute(units: Iterable[Any], path: Path, relative) -> tuple[str, str]:
+    """A path under neither journal base: relative to the journaled link it is the target of."""
+    via = followed_link_base(units, path, relative)
+    return via[:2] if via else ("root", str(path))
+
+
+def unit_link(units: Iterable[Any], unit: Any, base: str, relative) -> str | None:
+    """The ``link`` field of a unit's line: its own link text, or the link it is reached by."""
+    if base != "link":
+        return unit.link
+    via = followed_link_base(units, unit.path, relative)
+    return via[2] if via else None
+
+
+def settle_link(path: Path, line: Mapping[str, Any], metadata: bool) -> None:
+    """Raise :class:`LinkSettled` when a journaled deploy-root link still reads as recorded."""
+    if not metadata and link_unchanged(path, line):
+        raise LinkSettled

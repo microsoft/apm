@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from apm_cli.install.deployed_paths import user_link_relpath
 from apm_cli.integration import write_seam
 from apm_cli.integration.hook_bundle import copy_deployed_hook_bundle
 from apm_cli.integration.hook_integrator import (
@@ -128,7 +129,10 @@ def _write_kiro_hook_docs(
                 )
                 target_path = hooks_dir / target_filename
                 ensure_path_within(target_path, hooks_dir)
-                rel_path = portable_relpath(target_path, project_root)
+                # A -g write through a linked ~/.kiro keys by the path the user spelled (#5578).
+                rel_path = user_link_relpath(target_path, project_root) or portable_relpath(
+                    target_path, project_root
+                )
                 rendered = json.dumps(doc, indent=2) + "\n"
 
                 if target_path.exists() and target_path.read_text(encoding="utf-8") == rendered:

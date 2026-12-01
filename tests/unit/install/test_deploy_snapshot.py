@@ -3024,3 +3024,61 @@ def test_rollback_restores_a_user_link_target_written_through(
 
     assert (claude / "settings.json").is_symlink()
     assert real.read_bytes() == b'{"user": 1}\n'
+
+
+def _killed_write_through_user_link(tmp_path: Path, apm_home: Path) -> tuple[Path, Path, Path]:
+    """A -g install wrote through ~/.claude/settings.json -> a file outside HOME and APM
+    home, as the write seam journals it (the link, then its target), and died."""
+    from apm_cli.install.deploy_snapshot import DeployJournal
+    from apm_cli.integration.config_file_provenance import recorded_config_write
+
+    project = tmp_path / "home"
+    (project / ".claude").mkdir(parents=True)
+    real = tmp_path / "dotfiles" / "settings.json"
+    real.parent.mkdir()
+    real.write_bytes(_USER_MCP)
+    link = project / ".claude" / "settings.json"
+    link.symlink_to(real)
+    journal = DeployJournal(apm_home / "install-snapshots", root=project)
+    journal.record(link)
+    journal.record(Path(os.path.realpath(link)))
+    with recorded_config_write(link, manifest_root=project):
+        real.write_bytes(_APM_MCP)
+    journal.after_write(link)
+    journal.after_write(Path(os.path.realpath(link)))
+    return project, link, real
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+def test_a_killed_write_through_a_user_link_is_replayed_into_its_target(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """#5578 (Copilot on #5674, write_seam.py:190): the target outside HOME and APM home is
+    journaled relative to the link, so the next install restores it; the link stays."""
+    project, link, real = _killed_write_through_user_link(tmp_path, apm_home)
+    pointer = os.readlink(link)
+
+    outcome = _replay(apm_home, project)
+
+    assert outcome.restored == 1
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert real.read_bytes() == _USER_MCP
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+def test_a_repointed_link_keeps_the_journal_and_its_new_target(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """The link was repointed after the kill: replay never follows it, keeps the journal."""
+    from apm_cli.install.deploy_snapshot import JournalReplayError
+
+    project, link, real = _killed_write_through_user_link(tmp_path, apm_home)
+    other = tmp_path / "other.json"
+    other.write_bytes(b"{}\n")
+    link.unlink()
+    link.symlink_to(other)
+
+    with pytest.raises(JournalReplayError):
+        _replay(apm_home, project)
+
+    assert other.read_bytes() == b"{}\n" and real.read_bytes() == _APM_MCP

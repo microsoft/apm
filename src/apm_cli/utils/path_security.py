@@ -110,7 +110,7 @@ def _expansion_links_owned(path: str, uid: int, budget: list[int]) -> bool:
     return True
 
 
-def _per_command(name: str, key: str, compute):
+def _per_command(name: str, key: object, compute):
     """*compute()* once per *key* per command (an invocation memo), else every call.
 
     A ``-g`` install asks about the same few harness links for every file it
@@ -136,7 +136,8 @@ def user_owned_link(link: Path) -> bool:
     a directory or a regular file; anything foreign or special is refused.
     Judged once per link per command.
     """
-    key = os.path.abspath(link)
+    # Keyed by where the link points now: a link re-pointed mid-command is judged afresh.
+    key = (os.path.abspath(link), os.path.realpath(link))
     return _per_command("path-security-user-owned-link", key, lambda: _user_owned_link(link))
 
 
@@ -192,6 +193,19 @@ def followed_user_link(link: Path) -> bool:
     return user_owned_link(Path(text)) and not _reaches_apm_or_package_source(text)
 
 
+def owned_link_target(link: Path) -> Path | None:
+    """The file or directory a ``-g`` write reaches through *link*, or ``None`` (#5578).
+
+    As :func:`followed_user_link` judges it without an active command: the
+    user owns the link, every hop and the target, and it reaches no APM or
+    package tree. Used to replay a journaled write through the same link.
+    """
+    text = os.path.abspath(link)
+    if not user_owned_link(Path(text)) or _reaches_apm_or_package_source(text):
+        return None
+    return Path(os.path.realpath(text))
+
+
 def _reaches_apm_or_package_source(link: str) -> bool:
     """Whether *link* resolves into APM's home or cache, an ``apm_modules`` tree or a package.
 
@@ -200,7 +214,8 @@ def _reaches_apm_or_package_source(link: str) -> bool:
     package is any directory below HOME (HOME itself excluded: a project may
     be rooted there) that holds an ``apm.yml``.
     """
-    return _per_command("path-security-apm-source", link, lambda: _apm_or_package_source(link))
+    key = (link, os.path.realpath(link))
+    return _per_command("path-security-apm-source", key, lambda: _apm_or_package_source(link))
 
 
 def _apm_or_package_source(link: str) -> bool:
@@ -342,7 +357,7 @@ def symlinked_deploy_refusal(link: str, root: Path | None = None) -> str:
         if root and _USER_LINK_ROOTS.get()
         else None
     )
-    if found is not None:
+    if found is not None and found.name != "apm_modules":  # R153: an apm.yml was found
         remedy = (
             f"It resolves into the APM package at {printable_ascii_text(str(found))}: point "
             f"{shown} at a directory without an apm.yml, or install at project scope (without -g)."
