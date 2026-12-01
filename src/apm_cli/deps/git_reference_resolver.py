@@ -220,6 +220,10 @@ _LISTING_MEMO = "commit-resolution-listings"
 # The identity of every listing APM sends no credential with (anonymous
 # REST fallback, git with credential helpers only, SSH keys): one entry.
 _NO_CREDENTIAL = "none"
+# A baseline listing whose credential is not known yet: resolving it only to
+# key the memo would defeat lazy resolution (#5672), so the entry is keyed by
+# the credential that produces it.
+_PENDING = "pending"
 # Shape tag of a memoized listing: branches, tags and the HEAD symref (#5560).
 _HEAD_LISTING = "symref"
 
@@ -1075,9 +1079,40 @@ class GitReferenceResolver:
             return _NO_CREDENTIAL, public_first
         if public_first:
             return _NO_CREDENTIAL, True
-        token = host._resolve_dep_token(dep_ref)
-        identity = _token_identity(token) if token else _NO_CREDENTIAL
-        return identity, bool(dep_ref.is_azure_devops())
+        generic = getattr(host, "_is_generic_dependency_host", None)
+        if generic is not None and generic(dep_ref) is True:
+            # Generic hosts never get an APM token; git's own helpers answer.
+            return _NO_CREDENTIAL, False
+        # Never resolve only to key the memo (#5672): a credential the auth
+        # cache already holds names the entry; otherwise the listing's own
+        # producer does.
+        known = self._dep_token_identity_if_cached(dep_ref)
+        if known is None:
+            return _PENDING, True
+        return known, bool(dep_ref.is_azure_devops())
+
+    def _dep_token_identity_if_cached(self, dep_ref: DependencyReference) -> str | None:
+        """Identity of the credential ``resolve_for_dep`` would return, only if already cached.
+
+        Mirrors ``AuthResolver.resolve_for_dep``'s scope (the path only for an
+        auth-first github.com dependency) and reads it through
+        ``has_cached_resolution``, so it never resolves anything new.
+        """
+        auth = self._host.auth_resolver
+        host = dep_ref.host or default_host()
+        try:
+            kind = auth.classify_host(host, port=dep_ref.port, host_type=dep_ref.host_type).kind
+            path = (
+                dep_ref.repo_url if kind == "github" and auth._github_auth_first_enabled() else None
+            )
+            scope = {"port": dep_ref.port, "host_type": dep_ref.host_type, "path": path}
+            org = dependency_repository_owner(dep_ref)
+            if auth.has_cached_resolution(host, org, **scope) is not True:
+                return None
+            token = getattr(auth.resolve(host, org, **scope), "token", None)
+        except Exception:
+            return None
+        return _token_identity(token) if token else _NO_CREDENTIAL
 
     def _chain_token_identity(self, dep_ref: DependencyReference) -> str | None:
         """Identity of the token the public anonymous-first chain escalates to, if already known.
@@ -1135,26 +1170,33 @@ class GitReferenceResolver:
         # is part of the key, so a plain listing is never served from here.
         origin = (*_listing_origin(dep_ref, self._host._protocol_pref), _HEAD_LISTING)
         identity, chained = self._credential_identity(dep_ref, attempt)
+        public_chain = chained and identity == _NO_CREDENTIAL
         key = (*origin, identity)
         free_key = (*origin, _NO_CREDENTIAL)
         memo = invocation_memo(_LISTING_MEMO)
         listings = self._listings if memo is None else memo
 
         def candidates() -> list[tuple]:
+            # A pending identity is named as soon as the auth cache holds it
+            # (another lookup's listing resolved it): read, never resolve.
+            current = (
+                identity if identity != _PENDING else self._dep_token_identity_if_cached(dep_ref)
+            )
             found = []
             route = listings.get(("route", *origin))
             if route:
                 found.append((*origin, route))
-            found.append(key)
-            if chained:
-                if dep_ref.is_azure_devops():
-                    produced = listings.get(("chain", *origin, identity))
-                    if produced:
-                        found.append((*origin, produced))
-                elif attempt is None:
+            if current is not None:
+                found.append((*origin, current))
+            if chained and attempt is None:
+                if public_chain:
                     escalated = self._chain_token_identity(dep_ref)
                     if escalated:
                         found.append((*origin, escalated))
+                elif current is not None:
+                    produced = listings.get(("chain", *origin, current))
+                    if produced:
+                        found.append((*origin, produced))
             return found
 
         def cached_answer():
@@ -1202,8 +1244,13 @@ class GitReferenceResolver:
             listings.setdefault((*origin, producer), listed)
             if producer.startswith("ssh:"):
                 listings.setdefault(("route", *origin), producer)
-            if chained and dep_ref.is_azure_devops():
-                listings.setdefault(("chain", *origin, identity), producer)
+            # The listing has resolved what it needed: a pending identity is
+            # now in the auth cache and can alias its producer.
+            starting = (
+                identity if identity != _PENDING else self._dep_token_identity_if_cached(dep_ref)
+            )
+            if chained and starting is not None and starting != producer:
+                listings.setdefault(("chain", *origin, starting), producer)
             return listed
 
     # -- resolve (clone-and-introspect) --------------------------------
