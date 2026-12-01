@@ -652,13 +652,11 @@ def test_drop_keeps_only_the_script_a_kept_entry_runs(
     after = {Path(path).name for path in _claimed_files(cell)}
     assert "a.sh" in after and (cell.base / claimed["a.sh"]).is_file()
     assert "b.sh" not in cell.config.read_text(encoding="utf-8")
-    if "b.sh" in after:
-        # Only cleanup's evidence owner may keep it, by the rule that also keeps p.sh,
-        # which no entry runs; it is named, never kept silently by R94d.
-        assert "p.sh" in after, after
-        assert f"Kept {claimed['b.sh']}:" in _text(result), _text(result)
-    else:
-        assert not (cell.base / claimed["b.sh"]).exists()
+    # One end state on every merged target (antigravity's scripts were recorded
+    # unattributed and silently kept until .agents/hooks/ mapped to its target).
+    for retired in ("b.sh", "p.sh"):
+        assert retired not in after and not (cell.base / claimed[retired]).exists(), after
+        assert f"Kept {claimed[retired]}:" not in _text(result), _text(result)
 
 
 def test_orphan_keeps_exactly_the_scripts_a_kept_entry_runs(
