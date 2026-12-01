@@ -58,9 +58,15 @@ def _resolver() -> tuple[AuthResolver, MagicMock]:
     return AuthResolver(token_manager=manager), manager
 
 
+def _resolver_reads(method: MagicMock) -> int:
+    """Reads by AuthResolver; the downloader's construction-time env snapshot
+    (``get_token_for_purpose(purpose, env)``, v0.39.2 behaviour) is not a resolution."""
+    return sum(1 for c in method.call_args_list if len(c.args) < 2 and "env" not in c.kwargs)
+
+
 def _resolutions(manager: MagicMock) -> int:
     return (
-        manager.get_token_for_purpose.call_count
+        _resolver_reads(manager.get_token_for_purpose)
         + manager.resolve_credential_from_gh_cli.call_count
         + manager.resolve_credential_from_git.call_count
         + manager.resolve_git_helper_credential.call_count
@@ -236,11 +242,12 @@ def test_an_auth_only_origin_resolves_its_credential_once(host: str) -> None:
     share ONE resolution, made before the first request."""
     dep = _AUTH_ONLY[host]
     resolver, manager = _resolver()
+    bearer = _no_bearer()
     with (
         patch.dict(os.environ, {}, clear=True),
         _http(_SHA.encode()) as get,
         patch("apm_cli.utils.git_env.git_remote_refs", side_effect=_ls_remote),
-        patch("apm_cli.core.azure_cli.get_bearer_provider", return_value=_no_bearer()),
+        patch("apm_cli.core.azure_cli.get_bearer_provider", return_value=bearer),
         invocation_scope(),
     ):
         for _ in range(2):
@@ -248,7 +255,9 @@ def test_an_auth_only_origin_resolves_its_credential_once(host: str) -> None:
             assert downloader._resolve_commit_sha_for_ref(dep, "main") == _SHA
             assert downloader._refs.memoized_remote_refs(dep)
 
-    assert _resolutions(manager) == 1
+    # Azure DevOps resolve() reads ADO_APM_PAT from the environment, then probes
+    # the az bearer: one bearer probe is its one resolution.
+    assert _resolutions(manager) + bearer.is_available.call_count == 1
     if get.call_args_list:  # Azure DevOps has no commits API: the listing answers
         first = get.call_args_list[0].kwargs.get("headers") or {}
         assert "Authorization" in first, "an auth-only host never sends anonymously first"
@@ -413,7 +422,7 @@ def test_an_azure_devops_not_found_unlocks_no_credential_fill() -> None:
         invocation_scope(),
     ):
         refs = GitHubPackageDownloader(auth_resolver=resolver)._refs
-        with pytest.raises(Exception):  # noqa: B017 - only the fills matter here
+        with pytest.raises(RuntimeError):
             refs.memoized_remote_refs(dep)
 
     assert manager.resolve_credential_from_git.call_count == 0

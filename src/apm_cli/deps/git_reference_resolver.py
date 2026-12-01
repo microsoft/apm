@@ -735,7 +735,7 @@ class GitReferenceResolver:
             and not classify_auth_outcome(
                 host_kind="github",
                 error=e,
-                public_github_anonymous=True,
+                anonymous_leg=True,
             ).is_auth_failure
         ):
             error_msg += non_auth_failure_advice(e, dep_host or default_host())

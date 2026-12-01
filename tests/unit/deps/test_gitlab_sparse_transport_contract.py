@@ -287,7 +287,12 @@ def test_https_rest_preserves_headers_endpoint_and_ref(
 ) -> None:
     """P5/P7: an admitted HTTPS failure retains scoped REST compatibility."""
     monkeypatch.setenv("GITLAB_APM_PAT", _TOKEN)
-    attempts, api = _capture(downloader, [GitFileTransportError("unavailable")] * 2)
+    # A same-origin challenge escalates the anonymous attempt (#5672 challenge-only);
+    # the REST read then reuses that one credential.
+    challenge = GitFileTransportError(
+        "fatal: could not read Username for 'https://gitlab.com': terminal prompts disabled"
+    )
+    attempts, api = _capture(downloader, [challenge] * 4)
     dep = _dep("https://gitlab.com/group/sub/repo.git")
     assert downloader._download_github_file(dep, "agents/a b.md", "release/one") == b"REST"
     parsed = urlparse(api.call_args.args[0])
@@ -297,12 +302,17 @@ def test_https_rest_preserves_headers_endpoint_and_ref(
     )
     assert parse_qs(parsed.query) == {"ref": ["release/one"]}
     assert api.call_args.kwargs["headers"]["PRIVATE-TOKEN"] == _TOKEN
-    assert urlparse(attempts[0][0]).username is None
-    assert any(
-        value.startswith("Authorization: Basic ")
-        for key, value in attempts[0][1].items()
-        if key.startswith("GIT_CONFIG_VALUE_")
-    )
+
+    def basic_auth(env: dict[str, str]) -> bool:
+        return any(
+            value.startswith("Authorization: Basic ")
+            for key, value in env.items()
+            if key.startswith("GIT_CONFIG_VALUE_")
+        )
+
+    assert all(urlparse(remote).username is None for remote, _env, _ref in attempts)
+    assert not basic_auth(attempts[0][1]), "the first attempt is anonymous"
+    assert basic_auth(attempts[-1][1]), "the challenged origin gets the token in a header"
 
 
 def test_http_failure_has_no_rest(downloader: GitHubPackageDownloader) -> None:
