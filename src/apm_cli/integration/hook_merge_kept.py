@@ -50,7 +50,7 @@ def name_merge_kept_entries(
         if path.startswith(scripts)
     }
     if claimed:
-        _adopt_identical_twins(hooks, marker, claimed)
+        _adopt_identical_twins(hooks, marker, claimed, project_root)
     if diagnostics is None or not _holds_unmarked(hooks):
         return  # a full adoption keeps nothing: silent
     json_path = project_root / target.root_dir / config.config_filename
@@ -67,16 +67,27 @@ def name_merge_kept_entries(
         diagnostics.warn(line)
 
 
-def _adopt_identical_twins(hooks: dict, marker: str, claimed: set[str]) -> int:
+def _claimed_script_pattern(claimed: set[str], root: Path) -> re.Pattern[str]:
+    """A claimed script as APM renders it: a whole token, optionally rooted.
+
+    The path starts a token (start, whitespace, a quote or ``=``), optionally
+    after ``./``, ``~/``, a root variable (``${CLAUDE_PROJECT_DIR}/``,
+    ``$HOME/``) or this scope's absolute root; any other leading segment
+    (``../``, ``evil/``, ``x``) and any trailing character are not it.
+    """
+    rooted = rf"(?:\./|~/|\$\{{?[A-Za-z_][A-Za-z0-9_]*\}}?/|{re.escape(root.as_posix())}/)?"
+    paths = "|".join(re.escape(path) for path in sorted(claimed))
+    return re.compile(rf"(?:^|(?<=[\s\"'=])){rooted}(?:{paths})(?![\w./-])")
+
+
+def _adopt_identical_twins(hooks: dict, marker: str, claimed: set[str], root: Path) -> int:
     def body(entry: dict) -> str:
         return json.dumps({k: v for k, v in entry.items() if k != "_apm_source"})
 
+    pattern = _claimed_script_pattern(claimed, root)
+
     def runs_claimed(event: str, entry: dict) -> bool:
-        return any(
-            re.search(re.escape(path) + r"(?![\w./-])", command)
-            for command in _ho._entry_commands(event, entry)
-            for path in claimed
-        )
+        return any(pattern.search(command) for command in _ho._entry_commands(event, entry))
 
     adopted = 0
     for event, entries in hooks.items():

@@ -444,3 +444,31 @@ def test_twin_whose_own_script_is_unclaimed_is_not_adopted(
 
     rendered = cell.config.read_text(encoding="utf-8")
     assert rendered.count("p.sh") == 2, rendered  # not adopted: its own script is unclaimed
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash ../.claude/hooks/p/scripts/p.sh",  # (a) a ../ escape
+        "bash .claude/hooks/p/scripts/p.sh.bak",  # (b) a longer name
+        "bash x.claude/hooks/p/scripts/p.sh",  # (c) a prefixed segment
+        "bash evil/.claude/hooks/p/scripts/p.sh",  # (d) a foreign parent
+    ],
+)
+def test_twin_running_a_lookalike_path_is_not_adopted(
+    tmp_path: Path, apm_binary_path: Path, command: str
+) -> None:
+    """R135: only the claimed script as APM renders it adopts; a look-alike path never does."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    _ship(  # p.sh stays claimed through the real entry; the look-alike runs beside it
+        cell.package,
+        {"PreToolUse": _bash("bash ./scripts/p.sh"), "PostToolUse": _bash(command)},
+    )
+    cell.apm("install")
+    cell.sidecar.write_text("{not json", encoding="utf-8")
+
+    _assert_kept_named_once(cell.apm("install"), cell, "is unreadable")
+
+    rendered = cell.config.read_text(encoding="utf-8")
+    assert rendered.count(command.split(" ", 1)[1]) == 2, rendered  # kept beside the fresh one
+    _assert_silent_rerun(cell.apm("install"), cell, rendered)
