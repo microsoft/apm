@@ -1003,6 +1003,27 @@ BUNDLE_EXECUTABLES_ALLOW = _entry(
 LOCKFILE_UNMANAGED_PATHS = _entry(
     "lockfile-unmanaged-paths", "apm install", "repair it", then="retry"
 )
+UNINSTALL_HOOK_CONFIG_REFUSED = _entry(
+    "uninstall-hook-config-refused",
+    "apm uninstall {packages}",
+    "remove the packages and their hook entries",
+    before="replace the linked hook config with a regular file or repair it",
+)
+
+UNINSTALL_MCP_CONFIG_REFUSED = _entry(
+    "uninstall-mcp-config-refused",
+    "apm uninstall {packages}",
+    "remove the packages and their MCP servers",
+    before="replace the linked MCP config with a regular file",
+)
+
+UNINSTALL_HOOK_ENTRY_UNPROVEN = _entry(
+    "uninstall-hook-entry-unproven",
+    "apm uninstall {packages}",
+    "remove the packages",
+    before="restore or delete each hook entry or file named above",
+)
+
 UNINSTALL_NEW_TARGET_UNDEPLOYED = _entry(
     "uninstall-new-target-undeployed",
     "apm install",

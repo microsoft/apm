@@ -3286,3 +3286,111 @@ def test_a_repointed_directory_link_is_never_replayed_through(
     assert (other / "s" / "SKILL.md").read_bytes() == b"sentinel\n"
     assert (dotfiles / "s" / "SKILL.md").read_bytes() == b"v2\n"
     assert kept.value.store.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize("first", ["plain", "linked"])
+def test_link_resolution_memos_never_carry_a_verdict_across_roots(
+    tmp_path: Path, apm_home: Path, first: str
+) -> None:
+    """#5648 (LC): in ONE command, root A has no link and root B's .claude/skills is a
+    link. B's journal line records where it resolved, A's never does, in either order."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.deploy_snapshot import DeployJournal
+    from apm_cli.utils.path_security import following_user_links
+
+    roots = {"plain": tmp_path / "a", "linked": tmp_path / "b"}
+    (roots["plain"] / ".claude" / "skills").mkdir(parents=True)
+    (tmp_path / "dotfiles").mkdir()
+    (roots["linked"] / ".claude").mkdir(parents=True)
+    (roots["linked"] / ".claude" / "skills").symlink_to(tmp_path / "dotfiles")
+    journals = {}
+    with invocation_scope(), following_user_links([r / ".claude" for r in roots.values()]):
+        for name in [first, "linked" if first == "plain" else "plain"]:
+            journal = DeployJournal(apm_home / f"snapshots-{name}", root=roots[name])
+            skill = roots[name] / ".claude" / "skills" / "s.md"
+            journal.record(skill)
+            skill.write_bytes(b"v1\n")
+            journal.after_write(skill)
+            journals[name] = journal
+
+    persisted = {
+        name: (journal.store / "journal.jsonl").read_text(encoding="utf-8")
+        for name, journal in journals.items()
+    }
+    units = {
+        name: next(json.loads(line) for line in text.splitlines() if '"path"' in line)
+        for name, text in persisted.items()
+    }
+    assert "resolved" not in units["plain"], units
+    assert units["linked"]["resolved"] == os.path.realpath(tmp_path / "dotfiles" / "s.md")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+def test_live_rollback_never_writes_through_a_repointed_link(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """#5648: -g wrote s/SKILL.md through ~/.claude/skills, then the link was re-pointed
+    before the install failed. Live rollback writes nothing into the new target, keeps
+    the unit named and the pre-install copies retained."""
+    from apm_cli.install.deploy_snapshot import DeployJournal
+    from apm_cli.utils.path_security import following_user_links
+
+    project = tmp_path / "home"
+    (project / ".claude").mkdir(parents=True)
+    dotfiles, other = tmp_path / "dotfiles", tmp_path / "other"
+    for root, body in ((dotfiles, b"v1\n"), (other, b"sentinel\n")):
+        (root / "s").mkdir(parents=True)
+        (root / "s" / "SKILL.md").write_bytes(body)
+    link = project / ".claude" / "skills"
+    link.symlink_to(dotfiles, target_is_directory=True)
+    skill = link / "s" / "SKILL.md"
+    journal = DeployJournal(apm_home / "install-snapshots", root=project)
+    with following_user_links([project / ".claude"]):
+        journal.record(skill)
+        skill.write_bytes(b"v2\n")
+        journal.after_write(skill)
+        link.unlink()
+        link.symlink_to(other, target_is_directory=True)
+        issues = journal.restore()
+
+    reasons = {str(path): reason for path, reason in issues}
+    assert "now points elsewhere" in reasons[str(skill)], issues
+    assert (other / "s" / "SKILL.md").read_bytes() == b"sentinel\n"
+    assert (dotfiles / "s" / "SKILL.md").read_bytes() == b"v2\n"
+    assert journal.store is not None and journal.store.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the printed step is a POSIX shell command")
+def test_a_kept_journal_names_one_executable_next_step(tmp_path: Path, apm_home: Path) -> None:
+    """#5648: replay keeps a journal entry it cannot place (outside the root, reached by no
+    journaled link) and prints one next step. Running that step verbatim clears the kept
+    journal, and the next replay succeeds."""
+    import shlex
+    import shutil
+    from types import SimpleNamespace
+
+    from apm_cli.install.deploy_snapshot import DeployJournal, JournalReplayError
+    from apm_cli.install.transaction import _report_kept_journal
+
+    project = tmp_path / "home"
+    project.mkdir()
+    outside = tmp_path / "elsewhere" / "config.toml"
+    outside.parent.mkdir()
+    outside.write_text("x = 1\n", encoding="utf-8")
+    DeployJournal(apm_home / "install-snapshots", root=project).record(outside)
+    outside.write_text("x = 2\n", encoding="utf-8")  # the write a killed install left
+    with pytest.raises(JournalReplayError) as kept:
+        _replay(apm_home, project)
+    errors: list[str] = []
+    _report_kept_journal(kept.value, SimpleNamespace(error=errors.append))
+
+    remedy = errors[-1]
+    assert str(outside) in "\n".join(errors), errors
+    argv = shlex.split(remedy.split('"')[1])  # the one quoted step: rm -r <kept journal>
+    assert argv[:2] == ["rm", "-r"] and len(argv) == 3, remedy
+    assert remedy.endswith("run the command again."), remedy
+    shutil.rmtree(argv[2])  # what `rm -r` does, in process (tests/unit spawns nothing)
+    assert not kept.value.store.exists()
+    assert _replay(apm_home, project).restored == 0
+    assert outside.read_text(encoding="utf-8") == "x = 2\n"  # never replaced unproven

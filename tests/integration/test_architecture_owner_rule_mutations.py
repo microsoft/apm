@@ -248,6 +248,30 @@ def test_uninstall_lsp_target_selection_cannot_bypass_owner(
 
 
 @pytest.mark.parametrize(
+    "replacement",
+    [
+        pytest.param("    write_text_lf(target, text)\n", id="non-atomic-write"),
+        pytest.param(
+            "    atomic_write_text(target, text)\n    atomic_write_text(target, text)\n",
+            id="second-publish",
+        ),
+    ],
+)
+def test_manifest_rewrite_cannot_drop_the_atomic_publish(replacement: str) -> None:
+    """dump_yaml_roundtrip publishes apm.yml through exactly one atomic write (#5699)."""
+    rule = "contracts-tooling-project-yaml-write-delegation"
+    path = "src/apm_cli/utils/yaml_io.py"
+    original = "    atomic_write_text(target, text, new_file_mode=umask_file_mode(target))\n"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule for item in report.violations)
+
+
+@pytest.mark.parametrize(
     ("path", "original", "replacement"),
     [
         pytest.param(
@@ -369,6 +393,25 @@ def test_dependency_unique_key_cannot_drop_the_port(
     )
     assert report.failures == ()
     assert any(item.rule_id == rule for item in report.violations)
+
+
+def test_lock_commit_backstop_catches_a_lockfile_build_without_the_backstop() -> None:
+    """R63: the deletion mutant the single MutationCase no longer targets stays caught."""
+    path = "src/apm_cli/install/phases/lockfile.py"
+    original = "            refuse_throttle_unresolved_rows(self.ctx)\n"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "contracts-tooling-lock-commit-backstop"
+    clean = run_selected_rules(ROOT, (rule,))
+    assert not [item for item in clean.violations if item.rule_id == rule]
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, "")}
+    )
+    assert report.failures == ()
+    assert any(
+        item.rule_id == rule and "build_and_save must call the backstop" in item.message
+        for item in report.violations
+    )
 
 
 @pytest.mark.parametrize(
@@ -2347,6 +2390,18 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Local sources re-decide the user-scope anchor instead of calling the owner.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-lock-commit-backstop",
+        rule_id="contracts-tooling-lock-commit-backstop",
+        path="src/apm_cli/deps/git_reference_resolver.py",
+        old="        backend = backend_for(dep_ref, host.auth_resolver, fallback_host=target_host)\n",
+        new=(
+            "        backend = backend_for(dep_ref, host.auth_resolver, fallback_host=target_host)\n"
+            "        if not backend.is_github_family:\n"
+            "            return None\n"
+        ),
+        intent="A non-GitHub host's indeterminate commit is again locked without a commit (R63).",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-lockfile-generator-gate",
         rule_id="contracts-tooling-lockfile-generator-gate",
         path="src/apm_cli/commands/pack.py",
@@ -2701,6 +2756,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="An adapter reads raw stdio directly, writing ${CLAUDE_PLUGIN_ROOT} unrendered.",
     ),
     MutationCase(
+        guard_id="hooks-integrations-sidecar-rebuild-owner",
+        rule_id="mutation_writes.sidecar_rebuild_owner",
+        path="src/apm_cli/integration/hook_ownership.py",
+        old="sidecar_out = rebuilt(hooks, retained_records(hooks, sidecar_data, source_markers))",
+        new="sidecar_out = extract_apm_source_sidecar(hooks)",
+        intent="Cleanup rebuilds the sidecar itself and drops another owner's kept record (R179).",
+    ),
+    MutationCase(
         guard_id="hooks-integrations-user-hook-home-reference",
         rule_id="mutation_writes.user_hook_home_reference",
         path="src/apm_cli/integration/hook_integrator.py",
@@ -2923,8 +2986,12 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="install-deployment-gate-retirement",
         rule_id="install-deployment-gate-retirement",
-        path="src/apm_cli/commands/uninstall/engine.py",
-        old="        admission=McpAdmission.for_project(deploy_root, user_scope=user_scope),\n",
+        path="src/apm_cli/commands/uninstall/mcp_plan.py",
+        old=(
+            "        admission=McpAdmission.for_project(\n"
+            "            deploy_root, user_scope=user_scope, migrate_user_legacy=not preview\n"
+            "        ),\n"
+        ),
         new="        admission=McpAdmission.admit_all(),\n",
         intent="Uninstall keeps servers the gates no longer allow by admitting every recorded one.",
     ),
@@ -3004,8 +3071,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-local-bundle-hook-retirement",
         rule_id="install-deployment-local-bundle-hook-retirement",
         path="src/apm_cli/install/local_bundle_hooks.py",
-        old="        retire_merged_bundle_entries(project_root, targets, slug)\n",
-        new="        HookIntegrator().retire_local_bundle_hooks(slug, project_root, targets)\n",
+        old="        retire_merged_bundle_entries(project_root, targets, slug, current)\n",
+        new="        HookIntegrator().retire_local_bundle_hooks(slug, project_root, targets, current)\n",
         intent="A bundle reinstall retires merged hook entries outside the hook trust owner.",
     ),
     MutationCase(
@@ -3493,11 +3560,11 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-uninstall-absence-proof-binding",
         rule_id="install-deployment-uninstall-absence-proof",
         path="src/apm_cli/commands/uninstall/cli.py",
-        old="from .hook_absence import absence_proven, root_identity\n",
+        old="from .hook_absence import absence_proven, held_hook_scripts, root_identity\n",
         new=(
             "from os.path import exists as absence_proven\n"
             "\n"
-            "from .hook_absence import root_identity\n"
+            "from .hook_absence import held_hook_scripts, root_identity\n"
         ),
         intent="absence_proven is rebound to a plain path probe under the same spelling.",
     ),
@@ -4359,6 +4426,26 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old='    return ("--template=",)',
         new='    return ("--template=.git-templates",)',
         intent="Dependency clones load repository template configuration.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-git-credential-origin",
+        rule_id="transport-platform-git-credential-origin",
+        path="src/apm_cli/utils/git_env.py",
+        old="            retained.extend(((header_key, auth_fence.managed_header), _NO_REDIRECTS, scoped))",
+        new="            retained.append((header_key, auth_fence.managed_header))",
+        intent="A git env with an APM-managed credential follows redirects to other hosts again.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-git-credential-origin-routing",
+        rule_id="transport-platform-git-credential-origin",
+        path="src/apm_cli/marketplace/ref_resolver.py",
+        old=(
+            "            fetch = run_moved_once(\n"
+            "                _fetch, url, lambda moved: git_network_env(moved, env, git_dir=bare)\n"
+            "            )"
+        ),
+        new="            fetch = _fetch(url)",
+        intent="The marketplace commit probe runs git fetch directly, bypassing the owner.",
     ),
     MutationCase(
         guard_id="transport-platform-git-diagnostic-redaction",
@@ -5536,6 +5623,24 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         old="    return rebuild_retired_kinds(deployed, retired, dep.deployed_files)\n",
         new="    return tuple(sorted(retired))\n",
         intent="Retired kinds skip the deployment-evidence filter and name undeployed canvas.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-gate-retirement",
+        rule_id="install-deployment-gate-retirement",
+        path="src/apm_cli/commands/uninstall/recorded_targets.py",
+        old=(
+            "        plan = uninstall_mcp_plan(\n"
+            "            deploy_root, manifest_path, lockfile, removed_keys, user_scope=False\n"
+            "        )\n"
+            "        stale = plan.stale if plan is not None else frozenset()\n"
+        ),
+        new=(
+            "        from apm_cli.models.apm_package import APMPackage\n\n"
+            "        stale = MCPIntegrator.get_server_names(\n"
+            "            APMPackage.from_apm_yml(manifest_path).get_mcp_dependencies()\n"
+            "        )\n"
+        ),
+        intent="The uninstall preflight derives its own MCP set beside cleanup's plan (#5602).",
     ),
     MutationCase(
         guard_id="install-deployment-deploy-write-seam",

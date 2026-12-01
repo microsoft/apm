@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 
@@ -74,3 +75,208 @@ def cleanup_target_names(
     except Exception:
         return None
     return {target.name for target in lock_recorded_targets(targets, lockfile)[0]}
+
+
+def uninstall_hook_targets(
+    deploy_root: Path, manifest_path: Path, lockfile: Any, *, user_scope: bool
+) -> list[Any]:
+    """The targets whose merged hook configs uninstall cleans, as the engine resolves them."""
+    from apm_cli.integration.skill_layout import resolve_reintegration_targets
+    from apm_cli.models.apm_package import APMPackage
+
+    try:
+        declared = list(APMPackage.from_apm_yml(manifest_path).canonical_targets)
+    except Exception:
+        # An unparseable manifest skips integration cleanup entirely.
+        return []
+    targets = resolve_reintegration_targets(
+        deploy_root, user_scope=user_scope, explicit_target=declared or None
+    )
+    return lock_recorded_targets(targets, lockfile)[0]
+
+
+class _SurvivingRows:
+    """The lockfile as uninstall leaves it: every row but the removed ones."""
+
+    def __init__(self, lockfile: Any, removed_keys: Any) -> None:
+        self._rows = [
+            row
+            for key, row in (lockfile.dependencies.items() if lockfile is not None else ())
+            if key not in removed_keys
+        ]
+
+    def get_all_dependencies(self) -> list[Any]:
+        return list(self._rows)
+
+
+def stop_refused_uninstall(
+    logger: Any, lines: list[str], remedy: str, *, cleanup: str = "managed hook"
+) -> None:
+    """Name each refusal, say nothing changed, give the remedy, exit 1 (R42, R94b, #5625)."""
+    import sys
+
+    for line in lines:
+        logger.warning(line)
+    logger.warning(
+        f"Uninstall stopped: {cleanup} cleanup is incomplete; apm.yml, apm.lock.yaml "
+        "and deployed files were not changed."
+    )
+    logger.progress(remedy)
+    logger.error("Uninstall refused before any change.")
+    sys.exit(1)
+
+
+def scoped_uninstall_remedy(entry: Any, packages: str, *, user_scope: bool) -> str:
+    """*entry*'s sentence for retrying this uninstall in its own scope (``-g`` kept)."""
+    bound = entry.bind(packages=packages)
+    if user_scope:
+        bound = bound.with_command(f"apm uninstall -g {packages}")
+    return bound.sentence()
+
+
+def refuse_refused_hook_cleanup(
+    deploy_root: Path, manifest_path: Path, lockfile: Any, removed_keys: Any, logger: Any, **scope
+) -> None:
+    """Exit 1 before any change when hook cleanup would refuse or keep a removed package's hooks.
+
+    Uninstall would write apm.yml and drop lock rows before its hook sync met
+    a linked config (#5593), and would leave behind a hook entry or file it
+    cannot prove it wrote (R94b: edited, or unrecorded). Asked first, either
+    refusal changes nothing, so the package keeps its declaration and lock row
+    and a rerun retries; ``--dry-run`` reports the same refusal. *scope*
+    carries ``user_scope`` and ``packages``.
+    """
+    from apm_cli.core.remediation import (
+        UNINSTALL_HOOK_CONFIG_REFUSED,
+        UNINSTALL_HOOK_ENTRY_UNPROVEN,
+    )
+    from apm_cli.integration.hook_ownership import (
+        edited_entries_left_by_removal,
+        lock_hook_markers,
+        refused_uninstall_hook_configs,
+        unproven_hook_files,
+    )
+
+    user_scope = scope["user_scope"]
+    packages = " ".join(scope["packages"]) or "<package>"
+    kept = frozenset(scope.get("kept_paths") or ())
+
+    def remedy(entry: Any) -> str:
+        return scoped_uninstall_remedy(entry, packages, user_scope=user_scope)
+
+    targets = uninstall_hook_targets(deploy_root, manifest_path, lockfile, user_scope=user_scope)
+    refused = refused_uninstall_hook_configs(
+        deploy_root, targets, lock_hook_markers(lockfile, removed_keys)
+    )
+    if refused:
+        stop_refused_uninstall(
+            logger,
+            [f"Preserved managed hook path: {shown}" for shown in refused],
+            remedy(UNINSTALL_HOOK_CONFIG_REFUSED),
+        )
+    # Files a selected-profile uninstall keeps are never a reason to refuse (#5602 review).
+    removed_files = {
+        path
+        for key in removed_keys
+        if lockfile is not None and (row := lockfile.get_dependency(key)) is not None
+        for path in row.deployed_files
+        if path not in kept
+    }
+    left = (deploy_root, targets, _SurvivingRows(lockfile, removed_keys), removed_files)
+    owners = lock_hook_markers(lockfile, removed_keys)
+    unproven = edited_entries_left_by_removal(*left, refusing=True, owners=owners)
+    unproven += unproven_hook_files(deploy_root, lockfile, removed_keys, targets, kept=kept)
+    if unproven:
+        stop_refused_uninstall(logger, unproven, remedy(UNINSTALL_HOOK_ENTRY_UNPROVEN))
+    # Nothing refused: what cleanup still keeps is a user's twin, named once by the one
+    # owner that also holds the script it runs (R189 rule F, R189c; memoized per command).
+    from apm_cli.integration.hook_merge_keeps import name_former_twins
+
+    name_former_twins(deploy_root, targets, removed_files, logger.warning)
+    if not user_scope and (
+        linked := refused_uninstall_mcp_configs(deploy_root, lockfile, removed_keys, manifest_path)
+    ):
+        from apm_cli.core.remediation import UNINSTALL_MCP_CONFIG_REFUSED
+
+        stop_refused_uninstall(
+            logger,
+            [
+                f"Preserved MCP config {shown}: APM does not write MCP config through symlinks"
+                for shown in linked
+            ],
+            remedy(UNINSTALL_MCP_CONFIG_REFUSED),
+            cleanup="MCP config",
+        )
+
+
+def _project_mcp_config(deploy_root: Path, runtime: str) -> Path | None:
+    """The project-scope MCP config *runtime*'s cleanup rewrites, or ``None``."""
+    from apm_cli.factory import ClientFactory
+
+    if runtime == "vscode":
+        return deploy_root / ".vscode" / "mcp.json"
+    try:
+        client = ClientFactory.create_client(runtime, project_root=deploy_root, user_scope=False)
+        return Path(client.peek_config_path())
+    except (ValueError, OSError):
+        return None
+
+
+def refused_uninstall_mcp_configs(
+    deploy_root: Path, lockfile: Any, removed_keys: Any, manifest_path: Path
+) -> list[str]:
+    """Linked project MCP configs uninstall would clean a removed package's servers from (#5625).
+
+    Only runtimes whose recorded servers include one cleanup will remove are
+    judged, by the plan cleanup itself reads (:func:`uninstall_mcp_plan`; all
+    recorded runtimes when it cannot be read); configs outside the project and
+    user scope are out of scope.
+    Read-only: uninstall and its dry run refuse before any change.
+    """
+    from apm_cli.integration.hook_ownership import named_link
+    from apm_cli.utils.path_security import first_symlink_component
+
+    from .mcp_plan import uninstall_mcp_plan
+
+    try:  # the plan cleanup reads; unreadable state judges every runtime (fail closed)
+        plan = uninstall_mcp_plan(
+            deploy_root, manifest_path, lockfile, removed_keys, user_scope=False
+        )
+        stale = plan.stale if plan is not None else frozenset()
+    except Exception:
+        stale = None
+    named: list[str] = []
+    for runtime, servers in sorted(_cleanup_mcp_ownership(deploy_root, lockfile).items()):
+        if stale is not None and not stale & set(servers or ()):
+            continue
+        path = _project_mcp_config(deploy_root, runtime)
+        if path is None or not path.is_relative_to(deploy_root):
+            continue
+        try:  # a linked parent refuses as cleanup does, even with no config file in it
+            link = first_symlink_component(deploy_root, path)
+        except (OSError, ValueError):
+            link = path
+        if link is not None:
+            named.append(named_link(link, link.relative_to(deploy_root).as_posix()))
+    return list(dict.fromkeys(named))
+
+
+def _cleanup_mcp_ownership(deploy_root: Path, lockfile: Any) -> dict[str, set[str]]:
+    """Per-runtime MCP ownership exactly as uninstall cleanup resolves it.
+
+    A lock without ``mcp_target_servers`` adopts its exact legacy baseline
+    through ``resolve_mcp_target_servers`` (cleanup's owner), so a legacy lock
+    is judged too (#5625 review).
+    """
+    from apm_cli.install.mcp.ownership import resolve_mcp_target_servers
+
+    recorded = getattr(lockfile, "mcp_target_servers", None) or {}
+    recorded = recorded if isinstance(recorded, dict) else {}
+    return resolve_mcp_target_servers(
+        recorded_target_servers={runtime: set(names or ()) for runtime, names in recorded.items()},
+        ownership_present=bool(getattr(lockfile, "_mcp_target_servers_present", False)),
+        server_names=set(getattr(lockfile, "mcp_servers", None) or ()),
+        stored_configs=getattr(lockfile, "mcp_configs", None) or {},
+        project_root=deploy_root,
+        user_scope=False,
+    )

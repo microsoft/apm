@@ -1,0 +1,20 @@
+{
+  "issue": 5694,
+  "fixed_in": "Unreleased",
+  "summary": "apm uninstall removed a package from apm.yml but left its executables.allow approval, so a later install of the same package ran its hooks without a fresh review; uninstall now removes the package's own approval in the same apm.yml write, names it once, keeps every other key, and --dry-run names it without writing.",
+  "failure_modes": [
+    "cleanup",
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/integration/test_uninstall_retires_approval_lifecycle.py::test_a_reinstalled_package_needs_a_fresh_approval",
+    "tests/integration/test_uninstall_retires_approval_lifecycle.py::test_a_still_needed_package_keeps_its_approval",
+    "tests/integration/test_uninstall_retires_approval_lifecycle.py::test_uninstall_dry_run_names_the_approval_and_writes_nothing",
+    "tests/integration/test_uninstall_retires_approval_lifecycle.py::test_uninstall_removes_only_the_packages_own_approval",
+    "tests/integration/test_uninstall_retires_approval_lifecycle.py::test_user_scope_uninstall_retires_the_approval",
+    "tests/integration/test_uninstall_unproven_hook_refusal_lifecycle.py::test_a_users_twin_survives_uninstall"
+  ]
+}

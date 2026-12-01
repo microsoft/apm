@@ -65,6 +65,7 @@ _FORMAT = "apm-deploy-journal"
 _VERSION = 2  # 2 records modes (#5111); version 1 readers refuse it
 _KINDS = ("absent", "file", "dir", "symlink")
 _COPY_NAME = re.compile(r"[0-9]+")
+_CROSSES = "kept: a parent directory is a symbolic link"
 # APM-home metadata the journal may restore: deployment receipts, files only.
 _RECEIPT_KINDS = frozenset(_KINDS[:2])
 
@@ -78,6 +79,7 @@ class _Unit:
     copy: Path | None
     link: str | None
     absent_ancestors: tuple[Path, ...]
+    resolved: str | None = None  # where a -g write through a link landed (#5648)
 
 
 def _absent_ancestors(path: Path) -> tuple[Path, ...]:
@@ -238,7 +240,7 @@ class DeployJournal:
                     unit = _Unit(path, "file", copy, None, ancestors)
             self._persist(unit, expected, size)
             self._recorded[path] = len(self._units)
-            self._units.append(unit)
+            self._units.append(_links.resolved_unit(unit, self.root))
 
     def _unit_of(self, path: Path) -> tuple[int, str] | None:
         """``(unit index, path below the unit)`` of the unit that journals *path*."""
@@ -293,16 +295,15 @@ class DeployJournal:
         with self._lock:
             units = list(reversed(self._units))
         for unit in units:
-            if self._crosses_link(unit.path):
-                issues.append((unit.path, "kept: a parent directory is a symbolic link"))
+            kept = _links.repointed(unit) or (self._crosses_link(unit.path) and _CROSSES)
+            if kept:  # never written through a link re-pointed since the write (#5648)
+                issues.append((unit.path, kept))
                 continue
             try:
                 self._restore_unit(unit)
             except OSError as exc:
                 issues.append((unit.path, f"could not restore: {exc}"))
-        remove_empty_directories(
-            a for unit in units for a in unit.absent_ancestors if not self._crosses_link(a)
-        )
+        remove_empty_directories(_links.vacated_ancestors(units, self._crosses_link))
         if issues and self.store is not None:
             issues.append((self._retain(), "pre-install copies retained here for recovery"))
         else:

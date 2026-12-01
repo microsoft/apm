@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +21,94 @@ from apm_cli.hook_contract import (
 from apm_cli.utils.diagnostics import printable_ascii_text
 
 _ANTIGRAVITY_NESTED_EVENTS: frozenset[str] = frozenset({"PreToolUse", "PostToolUse"})
+
+# https://antigravity.google/docs/hooks ("Supported tools"): matcher targets.
+ANTIGRAVITY_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        "view_file",
+        "write_to_file",
+        "replace_file_content",
+        "multi_replace_file_content",
+        "list_dir",
+        "find_by_name",
+        "grep_search",
+        "search_web",
+        "read_url_content",
+        "run_command",
+        "manage_task",
+        "schedule",
+        "list_permissions",
+        "ask_permission",
+        "invoke_subagent",
+        "define_subagent",
+        "send_message",
+        "manage_subagents",
+        "ask_question",
+        "generate_image",
+    }
+)
+
+# Claude tool names mapped by APM to tools whose semantics the same doc documents.
+_ANTIGRAVITY_CLAUDE_TOOLS: dict[str, tuple[str, ...]] = {
+    "Bash": ("run_command",),
+    "Read": ("view_file",),
+    "Write": ("write_to_file",),
+    "Edit": ("replace_file_content", "multi_replace_file_content"),
+    "MultiEdit": ("multi_replace_file_content",),
+    "LS": ("list_dir",),
+    "Grep": ("grep_search",),
+    "WebFetch": ("read_url_content",),
+    "WebSearch": ("search_web",),
+    "Task": ("invoke_subagent",),
+}
+
+
+def _antigravity_matcher(matcher: str | None) -> str | None:
+    """Translate tool-name alternatives to Antigravity names; reject the rest (#5551)."""
+    if matcher is not None and not isinstance(matcher, str):
+        raise HookContractError("Antigravity matcher must be a string")
+    if matcher in (None, "", "*", ".*"):
+        return matcher
+    names: list[str] = []
+    for name in matcher.split("|"):
+        if name in ANTIGRAVITY_TOOL_NAMES:
+            names.append(name)
+        elif name in _ANTIGRAVITY_CLAUDE_TOOLS:
+            names.extend(_ANTIGRAVITY_CLAUDE_TOOLS[name])
+        else:
+            raise HookContractError(
+                f"Antigravity has no documented tool for hook matcher "
+                f"{printable_ascii_text(matcher)!r}; use literal alternatives of Claude tool "
+                f"names ({', '.join(sorted(_ANTIGRAVITY_CLAUDE_TOOLS))}) or Antigravity "
+                "tool names such as run_command (https://antigravity.google/docs/hooks)"
+            )
+    return "|".join(dict.fromkeys(names))
+
+
+def require_antigravity_matchers(
+    hook_files: list[Path],
+    parse_hook_json: Callable[[Path], dict | None],
+    event_map: dict[str, str],
+    package_label: str = "",
+) -> None:
+    """Refuse Antigravity output before any write when a matcher cannot be translated."""
+    for hook_file in hook_files:
+        data = parse_hook_json(hook_file)
+        hooks = data.get("hooks") if isinstance(data, dict) else None
+        if not isinstance(hooks, dict):
+            continue
+        for event, entries in hooks.items():
+            if not isinstance(entries, list):
+                continue
+            try:
+                _to_antigravity_hook_entries(entries, event_map.get(event, event))
+            except HookContractError as exc:
+                prefix = f"{printable_ascii_text(package_label)}: " if package_label else ""
+                raise HookContractError(
+                    f"{prefix}{printable_ascii_text(hook_file.name)}: {exc}. "
+                    ".agents/hooks.json was not changed"
+                ) from exc
+
 
 # https://cursor.com/docs/hooks (native events, not case-derived aliases).
 CURSOR_NATIVE_EVENTS = frozenset(
@@ -544,6 +632,14 @@ def _to_antigravity_hook_entries(entries: list, event_name: str) -> list:
     """Render portable bindings in Antigravity's event-dependent schema."""
     document = _entries_to_ir(entries, event_name)
     if event_name in _ANTIGRAVITY_NESTED_EVENTS:
+        document = HookDocument(
+            tuple(
+                binding
+                if "raw_entry" in binding.metadata
+                else replace(binding, matcher=_antigravity_matcher(binding.matcher))
+                for binding in document.bindings
+            )
+        )
         return _render_nested_document(
             document,
             timeout_milliseconds=False,

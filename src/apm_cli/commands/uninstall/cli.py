@@ -62,8 +62,9 @@ from .engine import (
     gate_retired_hook_survivors,
     manifest_dependency_entries,
     project_shrunk_selections,
+    retire_dropped_approvals,
 )
-from .hook_absence import absence_proven, root_identity
+from .hook_absence import absence_proven, held_hook_scripts, root_identity
 from .local_bundle import uninstall_selected_local_bundles
 from .local_reanchor import (
     _UNSAVED_LOCK,
@@ -586,6 +587,7 @@ def _preflight_uninstall_writes(
     lockfile,
     removed_keys,
     kept_paths=frozenset(),
+    packages=(),
 ):
     """Refuse before the first write; return the survivors' trust context (#4185).
 
@@ -596,6 +598,16 @@ def _preflight_uninstall_writes(
     from ...core.scope import InstallScope
     from ...security.executables import resolve_project_exec_allow_map
 
+    refusal_scope = {
+        "user_scope": scope is InstallScope.USER,
+        "packages": packages,
+        "kept_paths": kept_paths,
+    }
+    from .recorded_targets import refuse_refused_hook_cleanup
+
+    refuse_refused_hook_cleanup(  # dry run included (#5593)
+        deploy_root, manifest_path, lockfile, removed_keys, logger, **refusal_scope
+    )
     if dry_run:
         return (None, False)
     _refuse_unvalidated_paths(lockfile, removed_keys, deploy_root, scope, logger, kept_paths)
@@ -1571,6 +1583,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             lockfile=lockfile,
             removed_keys=removed_keys | builtins.set(projected_orphans) | profile_keys,
             kept_paths=profile_survivors,
+            packages=tuple(packages),
         )
         if not dry_run:
             staged_local_refreshes = _stage_shared_local_survivors(
@@ -1669,7 +1682,6 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
                 recorded_paths=recorded_deployed_paths(lockfile),
             )
             cleanup_keys = removed_keys | builtins.set(projected_orphans) | profile_keys
-            cleanup_outcome = SelectedCleanupOutcome()
             reconcile_target_deployed_files(
                 project_root=deploy_root,
                 lockfile=lockfile,
@@ -1679,10 +1691,11 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
                 evidence=deletion_evidence,
                 dependency_keys=cleanup_keys,
                 remove_selected_ownership=True,
-                selected_outcome=cleanup_outcome,
+                selected_outcome=(cleanup_outcome := SelectedCleanupOutcome()),
                 user_scope=scope is InstallScope.USER,
                 logger=logger,
-                preserved_selected_values=profile_survivors,
+                preserved_selected_values=profile_survivors  # + a user entry's script (R189c)
+                | held_hook_scripts(deploy_root, cleanup_targets, lockfile, cleanup_keys, logger),
             )
             _abort_if_retained_target_cleanup_paths(
                 cleanup_outcome, lockfile, lockfile_path, logger, consent_kept, deletion_evidence
@@ -1706,8 +1719,9 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             )
             return
 
-        # Step 4: Remove from apm.yml
+        # Step 4: Remove from apm.yml, with each dropped package's own approval (#5694)
         printed: builtins.set[str] = builtins.set()
+        dropped: list = []
         for section, declarations in (
             ("dependencies.apm", prod_deps),
             ("devDependencies.apm", dev_deps),
@@ -1716,12 +1730,15 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
                 declarations, [*packages_to_remove, *still_needed_packages]
             ):
                 declarations.remove(declaration)
+                dropped.append(declaration)
                 package_label = _dependency_public_label(declaration)
                 _progress_once(
                     logger, printed, f"Removed {package_label} from {section} in apm.yml"
                 )
         data["dependencies"]["apm"] = prod_deps
         data["devDependencies"]["apm"] = dev_deps
+        survivors = [*prod_deps, *dev_deps]
+        retire_dropped_approvals(data, dropped, packages_to_remove, survivors, logger, lockfile)
         # Drop empty devDependencies wrappers so the manifest stays clean
         # for projects that never used --dev.
         if not data["devDependencies"]["apm"]:

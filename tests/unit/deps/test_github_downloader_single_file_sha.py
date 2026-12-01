@@ -219,23 +219,31 @@ class TestShaResolutionFallback:
         rr = pkg_info.resolved_reference
         assert rr.resolved_commit is None
 
-    def test_unexpected_body_shape_swallowed(
+    def test_unexpected_body_shape_resolves_through_the_listing(
         self, tmp_path: Path, downloader: GitHubPackageDownloader
     ) -> None:
         # If the API returns a JSON blob (Accept negotiation failed for some
         # reason), we should NOT mistake the body for a SHA.
+        # R63 (regent 14:42): an unreadable answer falls back to the origin's
+        # listing; supersedes "swallowed to None".
         dep = _make_virtual_file_dep(ref=None)
+        sha = "0123456789abcdef0123456789abcdef01234567"
 
         with (
             patch.object(downloader._strategies, "resilient_get") as mock_get,
             patch.object(downloader._strategies, "download_github_file") as mock_dl,
+            patch(
+                "apm_cli.utils.git_env.git_remote_refs",
+                return_value=_ls_remote(f"{sha}\trefs/heads/main\n"),
+            ) as ls_remote,
         ):
             mock_get.return_value = _fake_response(200, '{"sha": "...."}')
             mock_dl.return_value = _file_content()
             pkg_info = downloader.download_virtual_file_package(dep, tmp_path / "vpkg")
 
         rr = pkg_info.resolved_reference
-        assert rr.resolved_commit is None
+        assert rr.resolved_commit == sha
+        assert ls_remote.call_count == 1
 
     def test_artifactory_dep_falls_back_to_ref_name_only(
         self, tmp_path: Path, downloader: GitHubPackageDownloader

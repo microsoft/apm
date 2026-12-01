@@ -147,13 +147,14 @@ def _create_target_dirs(
     """
     from apm_cli.utils.path_security import refuse_unusable_link
 
+    targets = [_t for _t in targets if _t.resolved_deploy_root is None]
+    # A linked root (or its merged hook config) that loops or resolves to nothing
+    # is refused and named, never created over (#5648). Every target is checked
+    # before any root is created, so a refusal leaves no directory behind.
+    for _t in targets:
+        refuse_unusable_link(project_root, _t.root_dir, _t.name)
     created: list[Path] = []
     for _t in targets:
-        if _t.resolved_deploy_root is not None:
-            continue
-        # A linked root (or its merged hook config) that loops or resolves to
-        # nothing is refused and named, never created over (#5648).
-        refuse_unusable_link(project_root, _t.root_dir, _t.name)
         if not _t.auto_create and not explicit:
             continue
         if _t.skills_only:

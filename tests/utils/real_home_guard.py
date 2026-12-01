@@ -10,15 +10,20 @@ The guard only reads: ``lstat``, ``scandir`` and a read-only ``open`` to hash
 the config files APM writes at each harness root. Below the subdirectories APM
 deploys into (skills, agents, ..., ~/.apm/apm_modules) every entry is stat-ed
 (mode, size, mtime_ns), so an in-place rewrite of a deployed file is caught;
-nothing there is read. A harness's own state (session logs, caches) is not
-walked. It never creates, writes or chmods anything, and its report names
-paths only, never file contents.
+nothing there is read. A deploy dir or entry that is a link (a dotfiles-managed
+``~/.claude/skills``) is also judged at its resolved real path, so a write
+through the link is caught. An adapter config outside the home
+(``$XDG_CONFIG_HOME``, ``%LOCALAPPDATA%``) is watched at its absolute path.
+A harness's own state (session logs, caches) is not walked. It never creates,
+writes or chmods anything, and its report names paths only, never file contents.
 """
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
+import stat
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
@@ -61,6 +66,24 @@ DEPLOY_DIRS = frozenset(
     }
 )
 
+
+def deploy_dir_names() -> frozenset[str]:
+    """DEPLOY_DIRS plus the first subdir of every target's primitive (one owner).
+
+    Kiro's ``steering`` and Windsurf's ``workflows`` come from
+    ``KNOWN_TARGETS``, so a new target's deploy dir is watched without an edit.
+    """
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    names = set(DEPLOY_DIRS)
+    for profile in KNOWN_TARGETS.values():
+        overrides = profile.user_primitive_overrides or {}
+        for mapping in (*profile.primitives.values(), *overrides.values()):
+            if mapping.subdir:
+                names.add(mapping.subdir.split("/")[0])
+    return frozenset(names)
+
+
 # Files and deploy dirs watched under one root only: ~/.apm/config.json is APM's own
 # config (apm_cli.config CONFIG_FILE), while ~/.copilot/config.json is CLI state.
 _ROOT_CONFIG_FILES = {".apm": frozenset({"config.json"})}
@@ -90,11 +113,27 @@ def harness_dirs() -> tuple[str, ...]:
 _STATE_FILE_SECTIONS = {".claude.json": "mcpServers"}
 
 
+def _watch_key(path: Path, scratch: Path) -> str | None:
+    """*path* home-relative when below the scratch HOME, absolute when outside it."""
+    if not path.is_absolute():
+        return None
+    for base in (scratch, scratch.resolve()):  # some adapters return a realpath
+        if path.is_relative_to(base):
+            relative = path.relative_to(base).as_posix()
+            return None if relative.startswith("project/") else relative  # project fallback
+    return str(path)
+
+
 def adapter_config_paths() -> tuple[str, ...]:
-    """Home-relative user-scope MCP config path of every client adapter (one owner).
+    """User-scope MCP config paths of every client adapter (one owner).
 
     Resolved against a throwaway HOME, so nothing real is touched and the paths
-    follow each adapter's own ``peek_config_path``.
+    follow each adapter's own ``peek_config_path`` (and ``get_legacy_config_path``,
+    which migration still rewrites). A path below that HOME is returned
+    home-relative; one an adapter roots outside it (``$XDG_CONFIG_HOME``,
+    ``%LOCALAPPDATA%``) is real wherever HOME points, so it is returned absolute.
+    ``MCP_REGISTRY_*`` is cleared meanwhile: a bad registry URL must not make an
+    adapter fail to construct and silently drop its paths from the watch.
     """
     import shutil
     import tempfile
@@ -102,7 +141,10 @@ def adapter_config_paths() -> tuple[str, ...]:
     from apm_cli.factory import ClientFactory
 
     scratch = Path(tempfile.mkdtemp(prefix="apm-guard-home-"))
-    saved = {key: os.environ.get(key) for key in ("HOME", "USERPROFILE")}
+    keys = ("HOME", "USERPROFILE", *(k for k in os.environ if k.startswith("MCP_REGISTRY")))
+    saved = {key: os.environ.get(key) for key in keys}
+    for key in keys:
+        os.environ.pop(key, None)
     os.environ["HOME"] = str(scratch)
     if os.name == "nt":
         os.environ["USERPROFILE"] = str(scratch)
@@ -113,15 +155,23 @@ def adapter_config_paths() -> tuple[str, ...]:
                 adapter = ClientFactory.create_client(
                     client, project_root=scratch / "project", user_scope=True
                 )
-                path = Path(adapter.peek_config_path() or "")
             except Exception:  # an adapter that cannot resolve here has no user file
                 continue
-            for base in (scratch, scratch.resolve()):  # some adapters return a realpath
-                if path.is_absolute() and path.is_relative_to(base):
-                    relative = path.relative_to(base).as_posix()
-                    if not relative.startswith("project/"):  # a project-scope fallback
-                        paths.add(relative)
-                    break
+            lookups = [adapter.peek_config_path]
+            legacy = getattr(adapter, "get_legacy_config_path", None)
+            if callable(legacy):
+                lookups.append(legacy)
+            for lookup in lookups:
+                # Each path is resolved on its own: one that cannot resolve (a
+                # relative XDG_DATA_HOME breaks only the legacy one) never drops
+                # the others from the watch.
+                try:
+                    value = lookup()
+                except Exception:
+                    continue
+                key = _watch_key(Path(value), scratch) if value else None
+                if key is not None:
+                    paths.add(key)
     finally:
         for key, value in saved.items():
             if value is None:
@@ -132,11 +182,35 @@ def adapter_config_paths() -> tuple[str, ...]:
     return tuple(sorted(paths))
 
 
+def _read_regular(path: str):
+    """Open *path* read-only and non-blocking, only as a regular file.
+
+    The guard's own read (no product helper): a link is judged at its resolved
+    target, as before, so a dotfiles-linked config is still hashed. The target
+    must be a regular file by ``stat`` before it is opened, and again on the
+    descriptor; it is opened ``O_NONBLOCK`` (and ``O_NOFOLLOW``: the resolved
+    path has no final link). A FIFO, socket or device raises ``OSError`` and is
+    recorded as unreadable; it is never opened blocking.
+    """
+    real = os.path.realpath(path)
+    if not stat.S_ISREG(os.stat(real).st_mode):
+        raise OSError(errno.EINVAL, "not a regular file", path)
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(real, flags | getattr(os, "O_BINARY", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", path)
+        return os.fdopen(descriptor, "rb")
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
 def _section_digest(path: str, section: str) -> str:
     import json
 
-    with open(path, encoding="utf-8") as handle:  # read-only
-        data = json.load(handle)
+    with _read_regular(path) as handle:  # read-only
+        data = json.loads(handle.read().decode("utf-8"))
     value = data.get(section) if isinstance(data, dict) else None
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
@@ -156,7 +230,7 @@ def _config_state(home: Path, relative: str) -> tuple | None:
 
 def _digest(path: str) -> str:
     sha = hashlib.sha256()
-    with open(path, "rb") as handle:  # read-only
+    with _read_regular(path) as handle:  # read-only
         for block in iter(lambda: handle.read(1 << 16), b""):
             sha.update(block)
     return sha.hexdigest()
@@ -179,11 +253,48 @@ def _entries(path: str) -> list[os.DirEntry] | None:
         return None
 
 
+def _linked_dir(path: str) -> str | None:
+    """The resolved real path of a link to a directory, else ``None``."""
+    if not os.path.islink(path):
+        return None
+    real = os.path.realpath(path)
+    return real if os.path.isdir(real) else None
+
+
+def _entry_state(path: str, info: os.stat_result) -> tuple[tuple, str | None]:
+    """An entry's lstat state; a link adds its text and its target's stat.
+
+    Returns the state and, for a link to a directory, the real path to walk,
+    so a write through any link (dotfiles-managed or not) shows.
+    """
+    state: tuple = ("entry", info.st_mode, info.st_size, info.st_mtime_ns)
+    if not stat.S_ISLNK(info.st_mode):
+        return state, None
+    try:
+        state += (os.readlink(path),)
+        real = os.path.realpath(path)
+        target = os.stat(real)
+    except OSError as exc:
+        return (*state, ("dangling", exc.errno)), None
+    if stat.S_ISDIR(target.st_mode):
+        return state, real
+    return (*state, (target.st_mode, target.st_size, target.st_mtime_ns)), None
+
+
 def _record_tree(snapshot: Snapshot, root: str, name: str) -> None:
-    """Stat every entry below a deploy dir (never following a link); no reads."""
-    pending, recorded = [(root, name)], 0
+    """Stat every entry below a deploy dir; no reads.
+
+    An entry is stat-ed itself, never through a link; a link is also judged at
+    its resolved real path: a directory is walked there (each real directory
+    once) and a file's stat is recorded, so a write through the link shows.
+    """
+    pending, recorded = [(os.path.realpath(root), name)], 0
+    walked: set[str] = set()
     while pending:
         path, label = pending.pop()
+        if path in walked:
+            continue
+        walked.add(path)
         entries = _entries(path)
         if entries is None:
             snapshot[label] = ("unreadable",)
@@ -201,16 +312,18 @@ def _record_tree(snapshot: Snapshot, root: str, name: str) -> None:
                 continue
             if entry.is_dir(follow_symlinks=False):
                 snapshot[child] = ("dir",)
-                pending.append((entry.path, child))
-            else:
-                snapshot[child] = ("entry", info.st_mode, info.st_size, info.st_mtime_ns)
+                pending.append((os.path.realpath(entry.path), child))
+                continue
+            snapshot[child], real = _entry_state(entry.path, info)
+            if real is not None:
+                pending.append((real, child))
 
 
 def take_snapshot(home: Path, dirs: Iterable[str], config_paths: Iterable[str] = ()) -> Snapshot:
     """Existence of each harness root, its config files and its deployed entries.
 
-    *config_paths* are home-relative files watched at any depth (each adapter's
-    user-scope MCP config).
+    *config_paths* are files watched at any depth (each adapter's user-scope MCP
+    config): home-relative, or absolute for one outside the home.
     """
     snapshot: Snapshot = {}
     for relative in config_paths:
@@ -227,7 +340,7 @@ def take_snapshot(home: Path, dirs: Iterable[str], config_paths: Iterable[str] =
             snapshot[relative] = ("unreadable",)
             continue
         config_files = CONFIG_FILES | _ROOT_CONFIG_FILES.get(relative, frozenset())
-        deploy_dirs = DEPLOY_DIRS | _ROOT_DEPLOY_DIRS.get(relative, frozenset())
+        deploy_dirs = deploy_dir_names() | _ROOT_DEPLOY_DIRS.get(relative, frozenset())
         for entry in entries:
             name = f"{relative}/{entry.name}"
             if name in snapshot:
@@ -237,19 +350,30 @@ def take_snapshot(home: Path, dirs: Iterable[str], config_paths: Iterable[str] =
             elif entry.name in deploy_dirs and entry.is_dir(follow_symlinks=False):
                 snapshot[name] = ("dir",)
                 _record_tree(snapshot, entry.path, name)
+            elif entry.name in deploy_dirs and _linked_dir(entry.path) is not None:
+                snapshot[name] = ("link", os.readlink(entry.path))
+                _record_tree(snapshot, entry.path, name)
+            elif entry.name in deploy_dirs:
+                # A regular file, a link to a file or a dangling link where a
+                # deploy dir would be: recorded, so a write through it shows.
+                try:
+                    snapshot[name], _ = _entry_state(entry.path, entry.stat(follow_symlinks=False))
+                except OSError as exc:
+                    snapshot[name] = ("unreadable", exc.errno)
     return snapshot
 
 
 def changes(before: Mapping[str, tuple], after: Mapping[str, tuple]) -> list[str]:
-    """Home-relative paths that appeared, disappeared or changed, with how."""
+    """Paths that appeared, disappeared or changed, with how (home-relative as ``~/``)."""
     found = []
     for path in sorted(set(before) | set(after)):
+        shown = path if os.path.isabs(path) else f"~/{path}"
         if path not in before:
-            found.append(f"~/{path} (created)")
+            found.append(f"{shown} (created)")
         elif path not in after:
-            found.append(f"~/{path} (removed)")
+            found.append(f"{shown} (removed)")
         elif before[path] != after[path]:
-            found.append(f"~/{path} (changed)")
+            found.append(f"{shown} (changed)")
     return found
 
 

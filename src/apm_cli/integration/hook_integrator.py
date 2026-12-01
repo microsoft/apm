@@ -71,6 +71,7 @@ from apm_cli.integration.hook_native_formats import (
     require_claude_native_events,
 )
 from apm_cli.integration.hook_ownership import (
+    EarlierBundleMarkers,
     LocalBundleMarkers,
     canonical_hook_order,
     clean_source_entries,
@@ -88,6 +89,7 @@ from apm_cli.integration.hook_ownership import (
     remove_emptied_hook_file,
     remove_hook_sidecar,
     retire_unshipped_hooks,
+    sidecar_records_nothing,
     target_user_scope,
     write_hook_sidecar,
 )
@@ -607,8 +609,9 @@ class HookIntegrator(BaseIntegrator):
             if home_reference is None:
                 return str(path)
             return home_reference.anchor(path, source_key, quote=path_quote)
-        if target != "claude":
-            return target_rel if path_quote else shell_literal_path(target_rel)
+        if target != "claude":  # Antigravity runs hooks from the .agents/hooks.json folder (#5551).
+            rel = f"./{target_rel.partition('/')[2]}" if target == "antigravity" else target_rel
+            return rel if path_quote else shell_literal_path(rel)
 
         if "$" in target_rel or "`" in target_rel:
             raise ValueError("Claude project hook paths cannot contain shell expansion characters")
@@ -697,8 +700,8 @@ class HookIntegrator(BaseIntegrator):
                 continue
             warn_unresolved_plugin_root(new_command, residual, package_label)
 
-        edits = []
-        for match in iter_relative_script_paths(new_command):
+        plugin_root_edits, edits = edits, []
+        for match in iter_relative_script_paths(new_command, plugin_root_edits):
             rel_ref = match.group(1)
             # Normalize to forward slashes for path resolution
             rel_path = rel_ref[2:].replace("\\", "/")
@@ -1750,9 +1753,14 @@ class HookIntegrator(BaseIntegrator):
         markers = frozenset({source_marker, *legacy_source_markers})
         return self._retire_source_markers(project_root, excluded_targets, markers, dry_run)
 
-    def retire_local_bundle_hooks(self, bundle_id: str, project_root: Path, targets):
-        """Remove one local bundle's merged hooks; its next install ships none (#3700)."""
-        return self._retire_source_markers(project_root, targets, LocalBundleMarkers(bundle_id))
+    def retire_local_bundle_hooks(
+        self, bundle_id: str, project_root: Path, targets, current: str | None = None
+    ):
+        """Remove one local bundle's merged hooks (#3700); entries under *current* stay."""
+        markers = LocalBundleMarkers(bundle_id)
+        if current is not None:
+            markers = EarlierBundleMarkers(bundle_id, current)
+        return self._retire_source_markers(project_root, targets, markers)
 
     def _retire_source_markers(
         self, project_root: Path, excluded_targets, source_markers: frozenset[str], dry_run=False
@@ -2015,4 +2023,6 @@ class HookIntegrator(BaseIntegrator):
             elif had_sidecar:
                 remove_hook_sidecar(sidecar_path)
         except (ValueError, OSError, TypeError) as exc:
+            if sidecar_path is not None and sidecar_records_nothing(sidecar_path):
+                return  # nothing APM-owned to clean: an unrelated config never blocks
             user_config.note_cleanup_failure(stats, exc, getattr(exc, "sidecar", json_path))

@@ -655,3 +655,40 @@ def test_install_g_writes_a_skill_through_a_skills_link_only_the_user_owns(
         assert result.returncode == 0, result.stdout + result.stderr
         assert any(name.startswith("demo/") for name in after), sorted(after)
         assert after["mine/SKILL.md"] == b"mine\n"
+
+
+def test_profile_uninstall_never_refuses_over_a_preserved_profiles_edited_script(
+    tmp_path: Path,
+) -> None:
+    """#5602 review: an edited hook script the selected-profile uninstall KEEPS is no refusal.
+
+    The R94b preflight judges only files this uninstall removes; the default
+    profile's edited script stays as the user left it.
+    """
+    env = _ProfileSkills(tmp_path, "home")
+    package = env.factory.create("profile-hooks", targets=("claude",))
+    hooks = package.root / ".apm" / "hooks"
+    (hooks / "scripts").mkdir(parents=True)
+    command = {"type": "command", "command": "bash ./scripts/x.sh"}
+    (hooks / "gate.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [command]}]}}),
+        encoding="utf-8",
+    )
+    (hooks / "scripts" / "x.sh").write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+    manifest = load_yaml(env.manifest_path)
+    manifest["executables"] = {"allow": {str(package.root): {"hooks": True}}}
+    dump_yaml(manifest, env.manifest_path)
+    env.run("install", env.default, package.root)
+    env.run("install", env.profile_b, package.root)
+    deployed = sorted(env.default.rglob("x.sh"))
+    assert len(deployed) == 1, sorted(
+        p.relative_to(env.default).as_posix() for p in env.default.rglob("*")
+    )
+    (kept,) = deployed
+    edited = kept.read_bytes() + b"echo mine\n"
+    kept.write_bytes(edited)
+
+    env.run("uninstall", env.profile_b, package.root)
+
+    assert kept.read_bytes() == edited
+    assert not list(env.profile_b.rglob("x.sh"))

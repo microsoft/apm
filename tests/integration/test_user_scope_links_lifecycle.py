@@ -25,7 +25,6 @@ from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, write
-from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -216,11 +215,34 @@ def test_user_scope_never_replaces_an_unusable_config_link(
     assert "Point the link at a regular file or remove it, then retry." in text, text
 
 
-_DECLARATION_DROPPED = KnownFailure(
-    "#5593",
-    "a refused uninstall still drops the package's declaration and lock row",
-    r"state changed after a refused uninstall",
-)
+def test_user_scope_refusal_creates_no_other_target_root(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5654 review: explicit -g targets [claude, cursor] with ~/.claude missing and a
+    dangling ~/.cursor link: the refusal of the link comes before any root is created,
+    so ~/.claude is not left behind and HOME is unchanged."""
+    world, _ = _user_world(tmp_path, apm_binary_path, "claude")
+    manifest = world.isolated.config_root / "apm.yml"
+    data = load_yaml(manifest)
+    data["targets"] = ["claude", "cursor"]
+    dump_yaml(data, manifest)
+    home = world.isolated.home
+    claude, cursor = home / _root("claude"), home / _root("cursor")
+    assert not os.path.lexists(claude)
+    os.symlink(home / "missing-cursor", cursor, target_is_directory=True)
+    pointer, before = os.readlink(cursor), _home_state(home)
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert not os.path.lexists(claude), "a target root was created before the refusal"
+    assert cursor.is_symlink() and os.readlink(cursor) == pointer
+    assert (
+        text.count(f"Refusing deployment through a symlinked path component: {_root('cursor')}")
+        == 1
+    ), text
+    assert _home_state(home) == before, text
 
 
 def _home_project(tmp_path: Path, apm_binary_path: Path) -> tuple[ReplayWorld, Path, Path, Path]:
@@ -253,7 +275,7 @@ def _home_project(tmp_path: Path, apm_binary_path: Path) -> tuple[ReplayWorld, P
     ("op", "code"),
     [
         ("install", 1),
-        pytest.param("uninstall", 1, marks=_DECLARATION_DROPPED.mark()),
+        ("uninstall", 1),
         ("prune", 1),
         ("update", 0),
     ],
@@ -289,26 +311,8 @@ def test_home_rooted_project_refuses_a_linked_config(
     assert _home_state(home) == before, f"state changed after a refused {op}: {text}"
 
 
-# The uninstall preflight refuses a link to a non-regular config before any
-# change (#5622), so those uninstall cells hold; the others still drop the
-# declaration first (#5593).
-_LINK_KIND_CELLS = [
-    pytest.param(
-        op,
-        kind,
-        id=f"{kind}-{op}",
-        marks=(
-            _DECLARATION_DROPPED.mark()
-            if op == "uninstall" and kind not in ("directory", "fifo")
-            else ()
-        ),
-    )
-    for kind in ("regular", "dangling", "directory", "fifo", "loop")
-    for op in ("install-drop", "uninstall")
-]
-
-
-@pytest.mark.parametrize(("op", "kind"), _LINK_KIND_CELLS)
+@pytest.mark.parametrize("op", ["install-drop", "uninstall"])
+@pytest.mark.parametrize("kind", ["regular", "dangling", "directory", "fifo", "loop"])
 def test_home_rooted_project_cleanup_refuses_every_link_kind(
     tmp_path: Path, apm_binary_path: Path, op: str, kind: str
 ) -> None:
@@ -634,6 +638,26 @@ def test_user_scope_install_refuses_a_target_chowned_to_nobody(
     assert link.is_symlink() and os.readlink(link) == pointer
     assert foreign.read_text(encoding="utf-8") == "{}\n" and foreign.stat().st_uid == owner, text
     assert f".claude/settings.json -> {pointer}" in text, text
+
+
+def test_home_rooted_project_noop_prune_ignores_an_unrelated_linked_config(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5602 review (R132r): a prune that removes nothing rewrites no hook config,
+    so a linked one is no reason to stop: exit 0, the link, its target and the
+    durable state unchanged."""
+    world, _package, link, real = _home_project(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    pointer, kept, before = os.readlink(link), real.read_bytes(), _home_state(home)
+
+    result = world.apm("prune", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert real.read_bytes() == kept
+    assert "Refusing to rewrite a linked hook config" not in text, text
+    assert _home_state(home) == before, f"state changed after a no-op prune: {text}"
 
 
 @pytest.mark.parametrize("inner", ["owned", "foreign"])
@@ -1001,3 +1025,39 @@ def test_a_claude_only_g_install_ignores_an_unusable_cursor_config_link(
     assert refused.returncode == 1, text
     assert text.count(".cursor/hooks.json") == 1, text  # named once (I9)
     assert link.is_symlink() and os.readlink(link) == pointer
+
+
+@pytest.mark.parametrize("destination", ["package-source", "apm-modules"])
+def test_orphan_retirement_never_writes_through_a_config_link_into_a_package_or_apm_tree(
+    tmp_path: Path, apm_binary_path: Path, destination: str
+) -> None:
+    """#5648 review: -g dropped p from the manifest while ~/.claude/settings.json is a
+    user-owned link into a package's source or an apm_modules tree. Orphan retirement
+    never rewrites that file: the bytes and the link stay, and the config is named."""
+    world, _package = _user_world(tmp_path, apm_binary_path, "claude")
+    home = world.isolated.home
+    (home / ".claude").mkdir()
+    world.apm("install", "-g", cwd=home)
+    settings = home / ".claude" / "settings.json"
+    assert "p.sh" in settings.read_text(encoding="utf-8"), "the hook did not deploy"
+    if destination == "package-source":
+        holder = world.isolated.package_root / "q"
+        write(holder / "apm.yml", "name: q\nversion: 1.0.0\n")
+    else:
+        holder = world.isolated.config_root / "apm_modules" / "copy"
+        holder.mkdir(parents=True)
+    target = holder / "settings.json"
+    settings.rename(target)
+    os.symlink(target, settings)
+    kept = target.read_bytes()
+    manifest = load_yaml(world.isolated.config_root / "apm.yml")
+    manifest["dependencies"] = {"apm": []}
+    dump_yaml(manifest, world.isolated.config_root / "apm.yml")
+
+    result = world.apm("install", "-g", cwd=home, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
+    assert target.read_bytes() == kept, text
+    assert settings.is_symlink() and os.readlink(settings) == str(target)
+    assert text.count("Kept hook entries in .claude/settings.json of ") == 1, text

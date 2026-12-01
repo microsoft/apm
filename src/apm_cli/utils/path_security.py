@@ -394,8 +394,9 @@ def _logical_name(text: str, roots: tuple[str, ...]) -> Path | None:
     """:func:`user_link_logical_path` of the absolute *text*, memoized per path.
 
     Only a link on a root's path (at or below it, or between HOME and it) is
-    ever followed, so the walk stops there, and a path inherits its directory's spelling (cost: one listing per
-    directory per command, not a stat per component per file). A name is not
+    ever followed, so the walk stops there, and a path inherits its
+    directory's spelling (cost: one listing per directory per command, not a
+    stat per component per file). A name is not
     a write decision: every write still checks its own path (TOCTOU).
     """
     if not _on_root_path(text, roots):

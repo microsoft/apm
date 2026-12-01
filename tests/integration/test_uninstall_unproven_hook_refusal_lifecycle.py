@@ -1,0 +1,237 @@
+"""Uninstall refuses, before any change, a hook entry it cannot prove it wrote (R94b, #5593).
+
+PROMISE: P-LAW-transaction.failed_command_preserves_state + P-LAW-ownership.preserve_unowned
+-- when a removed package's merged hook entry was edited (S2), its apm-hooks.json
+record is missing (S4), or a user's byte-identical twin carries no marker, uninstall
+refuses first: exit 1, one named line, and the config, sidecar, apm.yml and
+apm.lock.yaml byte-identical; once the user resolves it the same uninstall completes.
+CELL: OP=uninstall PRIM=hook(merged) SCOPE={project,user} TGT=_MERGE_HOOK_TARGETS
+STATE={edited (S2), record missing (S4), unmarked twin}
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+from apm_cli.utils.yaml_io import load_yaml
+from tests.integration._install_audit_replay_kit import ReplayWorld
+from tests.integration.test_hook_unproven_entry_notice_lifecycle import (
+    _CELLS,
+    _add_twin,
+    _hook_package,
+    _Scoped,
+    _text,
+)
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.promise(
+        "P-LAW-transaction.failed_command_preserves_state",
+        "P-LAW-ownership.preserve_unowned",
+        "P-INV-I7",
+        "P-INV-I8",
+    ),
+]
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
+
+
+def _uninstall_state(cell: _Scoped) -> tuple:
+    """apm.yml, apm.lock.yaml, the sidecar and every deployed file, byte for byte."""
+    config_root = cell.world.isolated.config_root if cell.user else cell.world.project
+    files = (cell.config, cell.sidecar, config_root / "apm.yml", config_root / "apm.lock.yaml")
+    return (
+        tuple(path.read_bytes() if path.exists() else None for path in files),
+        _tree(cell.config.parent),
+        _tree(config_root),
+    )
+
+
+def _uninstall(cell: _Scoped, *extra: str):
+    """``apm uninstall`` at the cell's scope, whatever its exit code."""
+    if cell.user:
+        return cell.world.apm(
+            "uninstall", "-g", cell.spec, *extra, cwd=cell.world.isolated.home, expect=None
+        )
+    return cell.world.apm("uninstall", cell.spec, *extra, expect=None)
+
+
+def _assert_uninstall_refused(cell: _Scoped, notice: str) -> None:
+    before = _uninstall_state(cell)
+
+    preview = _uninstall(cell, "--dry-run")
+    assert preview.returncode == 1, _text(preview)
+    assert _uninstall_state(cell) == before
+    result = _uninstall(cell)
+
+    text = _text(result)
+    assert result.returncode == 1, "uninstall did not refuse an unproven entry: " + text
+    assert text.count(notice) == 1 and "(command: " in text, text
+    assert "APM no longer manages it" not in text, text
+    assert "managed hook cleanup is incomplete" in text, text
+    # #5602 review: the printed retry keeps the cell's scope, so following it works.
+    retry = f"apm uninstall -g {cell.spec}" if cell.user else f"apm uninstall {cell.spec}"
+    assert f"then run '{retry}'" in text, text
+    assert _uninstall_state(cell) == before
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    doc[_MERGE_HOOK_TARGETS[cell.target].event_container_key] = {}
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    retried = _uninstall(cell)
+    assert retried.returncode == 0, _text(retried)
+
+
+@pytest.mark.parametrize(("target", "scope"), _CELLS)
+def test_uninstall_refuses_an_edited_entry(
+    tmp_path: Path, apm_binary_path: Path, target: str, scope: str
+) -> None:
+    """S2: refused before any change, named; rerun after the fix completes."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
+    cell.edit_entry()
+    _assert_uninstall_refused(cell, f"Cannot remove a hook entry in {cell.shown} that matches ")
+
+
+@pytest.mark.parametrize(("target", "scope"), _CELLS)
+def test_uninstall_refuses_an_entry_whose_ownership_record_is_deleted(
+    tmp_path: Path, apm_binary_path: Path, target: str, scope: str
+) -> None:
+    """S4: refused before any change, named; rerun after the fix completes."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
+    cell.sidecar.unlink()
+    _assert_uninstall_refused(
+        cell, f"Cannot remove a hook entry in {cell.shown} that runs p's former"
+    )
+
+
+def test_a_users_twin_survives_uninstall(tmp_path: Path, apm_binary_path: Path) -> None:
+    """R189 (v0.39.2 contract): the user's unmarked byte-identical twin is no refusal.
+
+    Uninstall completes (exit 0): only APM's proven copy goes, the twin stays
+    (R135, named once by rule F), and apm.yml and the lock lose p.
+    """
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    twin = _add_twin(cell)
+
+    result = _uninstall(cell)
+
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert "Cannot remove" not in text and "Uninstall stopped" not in text, text
+    assert (
+        text.count(
+            f"PreToolUse/Bash hook entry in {cell.shown} that runs a script of the removed package"
+        )
+        == 1
+    ), text  # named once (rule F, R189c owner)
+    remaining = json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+    assert remaining == [twin], text
+    manifest = load_yaml(cell.world.project / "apm.yml")
+    assert cell.spec not in ((manifest.get("dependencies") or {}).get("apm") or []), text
+    # #5694 (R126, an intended change from v0.39.2): p's own approval goes with it.
+    assert cell.spec not in ((manifest.get("executables") or {}).get("allow") or {}), manifest
+    assert text.count(f"Removed approval for {cell.spec} from executables.allow") == 1, text
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_a_users_twin_of_a_former_version_never_refuses_uninstall(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """R189c: S2 refuses only an entry a LIVE record claims and APM cannot prove.
+
+    The user copies p's v1 entry; p v1.1 is reinstalled, so the sidecar records
+    only v1.1's entry, which proves its own copy on disk. The v1 twin is then
+    claimed by no record: uninstall completes (exit 0), names the twin once
+    (rule F) and leaves it byte-identical.
+    """
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", scope)
+    twin = _add_twin(cell)
+    hook_file = cell.package / ".apm" / "hooks" / "p.json"
+    hook_file.write_text(
+        hook_file.read_text(encoding="utf-8").replace("p.sh", "p.sh v1.1"), encoding="utf-8"
+    )
+    cell.apm("install")
+    entries = json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+    assert entries.count(twin) == 1 and len(entries) == 2, entries
+    assert "v1.1" in cell.sidecar.read_text(encoding="utf-8")
+    assert json.dumps(twin["hooks"]) not in cell.sidecar.read_text(encoding="utf-8")  # no stale
+
+    result = _uninstall(cell)
+
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert "Cannot remove" not in text and "Uninstall stopped" not in text, text
+    assert (
+        text.count(
+            f"PreToolUse/Bash hook entry in {cell.shown} that runs a script of the removed package"
+        )
+        == 1
+    ), text  # named once (rule F, R189c owner)
+    remaining = json.loads(cell.config.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+    assert remaining == [twin], text
+    config_root = cell.world.isolated.config_root if cell.user else cell.world.project
+    manifest = load_yaml(config_root / "apm.yml")
+    assert cell.spec not in ((manifest.get("dependencies") or {}).get("apm") or []), text
+
+
+def test_a_users_own_entry_in_a_proven_slot_still_refuses(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R189c negative (R179, S2): an unmarked entry in p's slot that runs none of p's
+    scripts is not a twin: uninstall refuses it, named once, and changes nothing."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash ./tools/mine.sh"}]}
+    doc["hooks"]["PreToolUse"].append(mine)
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+    _assert_uninstall_refused(cell, f"Cannot remove a hook entry in {cell.shown} that matches ")
+
+
+def _legacy_leaf_markers(cell: _Scoped) -> None:
+    """Rewrite p's sidecar and config markers to the leaf name older installs wrote."""
+    for path in (cell.sidecar, cell.config):
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace('"_local/p"', '"p"'), encoding="utf-8")
+    assert '"p"' in cell.sidecar.read_text(encoding="utf-8"), "no marker was rewritten"
+
+
+@pytest.mark.parametrize("kind", ["script", "inline"])
+def test_uninstall_refuses_an_edited_entry_under_a_legacy_leaf_marker(
+    tmp_path: Path, apm_binary_path: Path, kind: str
+) -> None:
+    """#5602 AUD: an edited entry recorded under p's leaf marker is still p's, so removing p
+    refuses and names it as edited. An inline entry has no script fallback, so without the
+    leaf marker its uninstall would not refuse at all (class 1)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    cell = _Scoped(world, "claude", False, world.project / "vendor" / "p", "./vendor/p")
+    _hook_package(cell.package)
+    if kind == "inline":
+        hook = cell.package / ".apm" / "hooks" / "p.json"
+        hook.write_text(
+            hook.read_text(encoding="utf-8").replace("bash ./scripts/p.sh", "echo p-inline"),
+            encoding="utf-8",
+        )
+    cell.config.parent.mkdir(parents=True, exist_ok=True)
+    cell.manifest([cell.spec])
+    cell.apm("install")
+    _legacy_leaf_markers(cell)
+    needle = "p.sh" if kind == "script" else "p-inline"
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+    hooks = [hook for entry in doc["hooks"]["PreToolUse"] for hook in entry["hooks"]]
+    (edited,) = [hook for hook in hooks if needle in hook["command"]]
+    edited["command"] += " --strict"
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+    _assert_uninstall_refused(cell, f"Cannot remove a hook entry in {cell.shown} that matches ")

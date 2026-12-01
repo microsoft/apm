@@ -110,6 +110,19 @@ def test_install_retires_the_hooks_of_an_undeclared_dependency(
     ) == settled
 
 
+def _would_remove(stdout: str) -> set[str]:
+    """The paths a dry run lists under "Files that would be removed"."""
+    listed: set[str] = set()
+    lines = iter(stdout.splitlines())
+    for line in lines:
+        if "Files that would be removed" in line:
+            for item in lines:
+                if not item.strip().startswith("- "):
+                    break
+                listed.add(item.strip()[2:])
+    return listed
+
+
 def _locked(world: ReplayWorld, repo_url: str) -> bool:
     """Whether apm.lock.yaml holds a dependency row for *repo_url* (parsed, not grepped)."""
     from apm_cli.deps.lockfile import LockFile
@@ -260,6 +273,44 @@ def test_install_never_rewrites_a_linked_hook_config(tmp_path: Path, apm_binary_
     assert "_local/h" in (outside / "apm-hooks.json").read_text(encoding="utf-8")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_a_linked_hook_config_keeps_the_scripts_its_entries_run(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5685 review (R171b): undeclaring a package whose settings.json is now a link keeps
+    its entry in the linked file, so the script that entry runs stays on disk and claimed."""
+    from apm_cli.deps.lockfile import LockFile
+
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _script_hook_package(world.project / "vendor" / "h", "h")
+    (world.project / ".claude").mkdir()
+    _manifest(world, ["h"])
+    world.apm("install")
+    settings = world.project / ".claude" / "settings.json"
+    outside = tmp_path / "outside-settings.json"
+    settings.rename(outside)
+    os.symlink(outside, settings)
+    external = outside.read_bytes()
+    scripts = _residue(world, ".claude/hooks", "h.sh")
+    assert scripts, "no deployed script"
+
+    _manifest(world, [])
+    preview = world.apm("install", "--dry-run", expect=None)
+    before = {p.relative_to(world.project).as_posix() for p in world.project.rglob("*")}
+    world.apm("install", expect=None)
+    after = {p.relative_to(world.project).as_posix() for p in world.project.rglob("*")}
+
+    # The preview names exactly what the real run removes: the same keep decision.
+    assert _would_remove(preview.stdout) == {
+        path for path in before - after if path.startswith(".claude/")
+    }, preview.stdout
+    assert outside.read_bytes() == external
+    assert _residue(world, ".claude/hooks", "h.sh") == scripts
+    lock = LockFile.read(world.project / "apm.lock.yaml")
+    claimed = {p for dep in lock.dependencies.values() for p in dep.deployed_files}
+    assert set(scripts) <= claimed, claimed
+
+
 @pytest.mark.skipif(
     sys.platform == "win32" or os.geteuid() == 0, reason="needs an unwritable directory"
 )
@@ -352,3 +403,35 @@ def test_an_edited_entry_stays_claimed_when_a_sibling_target_fails(
     assert "h.sh" in sidecar, "the edited entry lost its claim"
     assert codex.read_text(encoding="utf-8") == "{not json\n"
     assert "_local/h" in (world.project / "apm.lock.yaml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("sidecar", ["missing", "corrupt"])
+def test_an_unreadable_hook_config_keeps_the_scripts_and_names_them_once(
+    tmp_path: Path, apm_binary_path: Path, sidecar: str
+) -> None:
+    """#5685 review (I7): a package that stops shipping hooks, under an unreadable
+    settings.json with no readable record, keeps its scripts, and install says so once
+    with the repair step: never a silent keep."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    package = world.project / "vendor" / "h"
+    _script_hook_package(package, "h")
+    write(package / ".apm" / "instructions" / "h.instructions.md", "---\n---\nKeep me.\n")
+    (world.project / ".claude").mkdir()
+    _manifest(world, ["h"])
+    world.apm("install")
+    scripts = [p for p in _residue(world, ".claude/hooks", "h.sh") if p.endswith(".sh")]
+    assert scripts, "no deployed script"
+
+    (package / ".apm" / "hooks" / "h.json").unlink()
+    (world.project / ".claude" / "settings.json").write_text("{ not json", encoding="utf-8")
+    record = world.project / ".claude" / "apm-hooks.json"
+    if sidecar == "missing":
+        record.unlink()
+    else:
+        record.write_text("{ not json", encoding="utf-8")
+    result = world.apm("install", expect=None)
+    out = " ".join((result.stdout + result.stderr).split())  # console wrapping aside
+
+    assert [p for p in _residue(world, ".claude/hooks", "h.sh") if p.endswith(".sh")] == scripts
+    assert out.count("hook scripts its entries may run in .claude/settings.json") == 1, out
+    assert "Make it a readable, valid regular file" in out, out

@@ -14,15 +14,17 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
 
 import pytest
 
+from apm_cli.integration.cleanup_verdict import KEPT_FILE_NEXT_STEP
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
-from apm_cli.utils.yaml_io import dump_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, lock_bytes, write
 
 pytestmark = [
@@ -39,7 +41,6 @@ pytestmark = [
     ),
 ]
 
-_TARGETS = sorted(_MERGE_HOOK_TARGETS)  # antigravity's scripts retire too (#5570)
 _USER_ENTRY = {"matcher": "Mine", "hooks": [{"type": "command", "command": "true"}]}
 _CLAUDE_FILES = (".claude/settings.json", ".claude/apm-hooks.json")
 
@@ -199,7 +200,7 @@ def test_install_retires_an_event_a_package_drops(tmp_path: Path, apm_binary_pat
     _assert_converged(world)
 
 
-@pytest.mark.parametrize("target", _TARGETS)
+@pytest.mark.parametrize("target", sorted(_MERGE_HOOK_TARGETS))
 def test_install_retires_hooks_in_every_merged_target(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
@@ -428,3 +429,189 @@ def test_home_rooted_project_cleanup_refuses_a_linked_config(
     assert f".claude/settings.json -> {os.readlink(link)}" in text, text
     assert "Preserved managed hook path:" in text, text
     assert "managed hook cleanup is incomplete" in text, text
+
+
+def _lock_paths(world: ReplayWorld) -> dict[str, str]:
+    """Every deployment row's path mapped to its recorded target."""
+    lock = load_yaml(world.project / "apm.lock.yaml") or {}
+    return {row["value"]: row.get("target") for row in lock.get("deployments") or []}
+
+
+@pytest.mark.parametrize("recorded", ["antigravity", "legacy"])
+def test_antigravity_hook_scripts_are_owned_and_swept(
+    tmp_path: Path, apm_binary_path: Path, recorded: str
+) -> None:
+    """#5570: the script is recorded under antigravity and goes when its package drops hooks."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    (world.project / ".agents").mkdir()
+    for name in ("p", "k"):
+        _hook_package(world.project / "vendor" / name, name, matcher="Bash")
+    deps = ["./vendor/p", "./vendor/k"]
+    _manifest(world, deps, deps, ("antigravity",))
+    world.apm("install")
+    user_file = write(world.project / ".agents" / "hooks" / "mine.sh", "#!/bin/sh\nexit 0\n")
+    script = ".agents/hooks/p/scripts/p.sh"
+    assert _lock_paths(world).get(script) == "antigravity"
+    if recorded == "legacy":  # a lock an earlier APM wrote
+        lock_path = world.project / "apm.lock.yaml"
+        lock_path.write_text(
+            lock_path.read_text(encoding="utf-8").replace(
+                f"target: antigravity\n  value: {script}\n", f"target: legacy\n  value: {script}\n"
+            ),
+            encoding="utf-8",
+        )
+        assert _lock_paths(world).get(script) == "legacy"
+
+    _drop_hooks(world.project / "vendor" / "p")
+    world.apm("install")
+
+    assert not (world.project / script).exists()
+    assert script not in _lock_paths(world)
+    assert (world.project / ".agents/hooks/k/scripts/k.sh").is_file()
+    assert _lock_paths(world).get(".agents/hooks/k/scripts/k.sh") == "antigravity"
+    assert user_file.is_file()
+    _assert_converged(world)
+    world.apm("audit", "--ci")
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        "edited",
+        "edited-legacy",
+        pytest.param(
+            "linked",
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="needs a symlink"),
+        ),
+    ],
+)
+def test_antigravity_sweep_keeps_a_script_apm_cannot_prove(
+    tmp_path: Path, apm_binary_path: Path, state: str
+) -> None:
+    """#5570 / S113: the sweep keeps an edited script, or a link and its target (#5541)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    (world.project / ".agents").mkdir()
+    _hook_package(world.project / "vendor" / "p", "p", matcher="Bash")
+    _manifest(world, ["./vendor/p"], ["./vendor/p"], ("antigravity",))
+    world.apm("install")
+    script = world.project / ".agents/hooks/p/scripts/p.sh"
+    rel = script.relative_to(world.project).as_posix()
+    outside = tmp_path / "mine.sh"
+    if state == "linked":
+        outside.write_text("#!/bin/sh\necho mine\n", encoding="utf-8")
+        script.unlink()
+        script.symlink_to(outside)
+    else:
+        script.write_text("#!/bin/sh\necho edited by me\n", encoding="utf-8")
+    if state == "edited-legacy":
+        lock_path = world.project / "apm.lock.yaml"
+        lock_path.write_text(
+            lock_path.read_text(encoding="utf-8").replace(
+                f"target: antigravity\n  value: {rel}\n", f"target: legacy\n  value: {rel}\n"
+            ),
+            encoding="utf-8",
+        )
+        assert _lock_paths(world).get(rel) == "legacy"
+
+    _drop_hooks(world.project / "vendor" / "p")
+    # R132r: retiring a script the package no longer ships is housekeeping: a kept
+    # one is named once with a remedy and the install exits 0.
+    result = world.apm("install")
+
+    lines = [line.strip() for line in (result.stdout + result.stderr).splitlines() if line.strip()]
+    assert len(lines) == len(set(lines)), lines  # I9: no repeated line
+    if state == "linked":
+        assert script.is_symlink() and os.path.samefile(os.readlink(script), outside)
+        assert outside.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
+    else:
+        assert script.read_text(encoding="utf-8") == "#!/bin/sh\necho edited by me\n"
+        # An edit APM cannot prove its own is kept and named.
+        text = " ".join((result.stdout + result.stderr).split())
+        assert rel in text, text
+        # R94b: the stale-cleanup owner names it exactly once (I9). #5604 folds the
+        # logger's second line into this one and rebinds the text pin.
+        owner_line = r"\[!\] (?:\[[^\]]+\] )?(?:Skipped removing|Kept) " + re.escape(rel) + ":"
+        assert len(re.findall(owner_line, text)) == 1, text  # R132r: one [!] line
+        assert KEPT_FILE_NEXT_STEP in text, text  # the line carries the R143 remedy
+    # The kept script's claim is unchanged, for retry or review (I1).
+    assert _lock_paths(world).get(rel) == "antigravity"
+
+
+def test_a_sweep_never_rekeys_a_legacy_row_outside_its_own_script_dir(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R187 / R195: p's record also holds a legacy row under .agents/hooks/q/ (another
+    package's script dir). p's sweep re-keys only p's own dir, so that row stays legacy
+    and its file stays, even though its hash matches (red under a re-key-any-legacy rule)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    (world.project / ".agents").mkdir()
+    _hook_package(world.project / "vendor" / "p", "p", matcher="Bash")
+    _manifest(world, ["./vendor/p"], ["./vendor/p"], ("antigravity",))
+    world.apm("install")
+    own = ".agents/hooks/p/scripts/p.sh"
+    other = ".agents/hooks/q/scripts/q.sh"
+    write(world.project / other, (world.project / own).read_text(encoding="utf-8"))
+    lock_path = world.project / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
+    (dep,) = [d for d in lock["dependencies"] if own in (d.get("deployed_files") or [])]
+    digest = dep["deployed_file_hashes"][own]
+    dep["deployed_files"] = sorted([*dep["deployed_files"], other])
+    dep["deployed_file_hashes"][other] = digest
+    (row,) = [r for r in lock["deployments"] if r["value"] == own]
+    lock["deployments"].append({**row, "target": "legacy", "value": other})
+    dump_yaml(lock, lock_path)
+    assert _lock_paths(world).get(other) == "legacy"
+
+    _drop_hooks(world.project / "vendor" / "p")
+    world.apm("install")
+
+    assert not (world.project / own).exists()  # p's own script is swept
+    assert (world.project / other).is_file()  # the row outside p's dir is not re-keyed
+    assert _lock_paths(world).get(other) == "legacy"
+
+
+def test_a_v0392_lock_retires_an_aliased_packages_antigravity_scripts(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R187 for an aliased dependency (#5660 review): hooks deploy under the alias
+    (.agents/hooks/renamed/), not the dependency key's leaf (p). With a v0.39.2 lock
+    recording them as "legacy", dropping p's hooks retires p's own scripts and its
+    uninstall completes; another package whose install dir is named p is untouched."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    (world.project / ".agents").mkdir()
+    _hook_package(world.project / "vendor" / "p", "p", matcher="Bash")
+    _hook_package(world.project / "other" / "p", "q", matcher="Read")
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": ["antigravity"],
+            "dependencies": {"apm": [{"path": "./vendor/p", "alias": "renamed"}, "./other/p"]},
+            "executables": {"allow": {key: {"hooks": True} for key in ("./vendor/p", "./other/p")}},
+        },
+        world.project / "apm.yml",
+    )
+    world.apm("install")
+    own = ".agents/hooks/renamed/scripts/p.sh"
+    other = ".agents/hooks/p/scripts/q.sh"
+    assert (world.project / own).is_file() and (world.project / other).is_file()
+    lock_path = world.project / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
+    for row in lock.get("deployments") or []:
+        if row["value"].startswith(".agents/hooks/"):
+            row["target"] = "legacy"  # the lock v0.39.2 wrote
+    dump_yaml(lock, lock_path)
+
+    _drop_hooks(world.project / "vendor" / "p")
+    world.apm("install")
+
+    rows = {r["value"]: r["target"] for r in load_yaml(lock_path).get("deployments") or []}
+    assert not (world.project / own).exists(), "the aliased package's own script stayed"
+    assert own not in rows, rows
+    assert (world.project / other).is_file() and other in rows, rows
+
+    result = world.apm("uninstall", "./vendor/p", expect=None)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (world.project / other).is_file()
+    assert not (world.project / ".agents" / "hooks" / "renamed").exists()

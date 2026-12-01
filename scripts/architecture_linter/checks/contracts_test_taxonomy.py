@@ -1540,7 +1540,8 @@ def check_project_yaml_write_delegation(provider: FactsProvider) -> tuple[Violat
     """Project YAML writers must delegate to the canonical text-write owner."""
     rule_id = _GUARD_PROJECT_YAML_WRITES
     contracts = (
-        (_FRONTMATTER_OWNER, "dump_yaml_roundtrip", "write_text_lf"),
+        # The apm.yml rewrite publishes atomically: a crash never tears it (#5699).
+        (_FRONTMATTER_OWNER, "dump_yaml_roundtrip", "atomic_write_text"),
         (_FRONTMATTER_OWNER, "write_yaml_text_atomic", "atomic_write_text"),
         (_REVISION_PINS, "apply_revision_pin_updates", "write_yaml_text_atomic"),
     )
