@@ -564,6 +564,7 @@ class _StatusServer:
         hits = self.hits = []
         self.redirect_map = {}
         self.proxy_hits = []
+        self.auth_hits = []
         self.rename_map = {}
         self.logical_name = {}
         outer = self
@@ -571,6 +572,15 @@ class _StatusServer:
         class H(BaseHTTPRequestHandler):
             def do_GET(self):
                 head = self.path.strip("/").split("/")[0]
+                outer.auth_hits.append((self.path, bool(self.headers.get("Authorization"))))
+                if head in ("403tbody", "403tsec"):  # a throttle BODY on git info/refs, no rate headers
+                    hits.append((__import__("time").time(), self.path))
+                    body = (b"You have exceeded a secondary rate limit. Please wait a few minutes before you try again.\n"
+                            if head == "403tsec" else b"API rate limit exceeded for 203.0.113.9.\n")
+                    self.send_response(403)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers(); self.wfile.write(body); return
                 if head == "proxy":  # same-origin target of a same-host redirect: forward to the git server
                     import urllib.request
                     parts = self.path.strip("/").split("/", 2)
@@ -775,7 +785,7 @@ class Scenario:
             self.http_log.unlink()
         shim_root = self.iso.root / f"shim{len(list(self.iso.root.glob('shim*')))}"
         status_hits = []
-        status_srv = (_StatusServer() if insteadof_fault or any(str(v).isdigit() or str(v).endswith(("same", "rename"))
+        status_srv = (_StatusServer() if insteadof_fault or any(str(v)[:1].isdigit() or str(v).endswith(("same", "rename"))
                                                                for v in (git_fault or {}).values())
                       else None)
         tls_kw = {"certfile": tls[0], "keyfile": tls[1]} if tls else {}
@@ -886,6 +896,7 @@ class Scenario:
             observations += [("status", h) for h in status_srv.hits]
             status_hits = list(status_srv.hits)
             proxy_hits = list(status_srv.proxy_hits)
+            git_auth_hits = list(status_srv.auth_hits)
             status_srv.close()
         ssh_events = [json.loads(x) for x in ssh_log.read_text().splitlines() if x] if ssh and ssh_log.exists() else []
         http = []
@@ -903,6 +914,7 @@ class Scenario:
         r.runs = ssh_events
         r.status_hits = status_hits
         r.proxy_hits = locals().get("proxy_hits", [])
+        r.git_auth_hits = locals().get("git_auth_hits", [])
         r.server_url = server.proxy_url
         r.deps = list(getattr(self, "_deps", []))
         r.env_used = {k: env.get(k) for k in ("APM_GITHUB_AUTH_FIRST", "GITHUB_HOST")}
