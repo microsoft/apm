@@ -207,9 +207,15 @@ def test_each_unique_physical_file_is_hashed_once(
         return real(path)
 
     monkeypatch.setattr(file_provenance, "compute_file_hash", counting)
+    lock = project / "apm.lock.yaml"
+    digest = compute_file_hash(project / AGENT)
+    lock.write_text(
+        lock.read_text(encoding="utf-8") + _row("codex", AGENT, digest, owner="."),
+        encoding="utf-8",
+    )
     _layer(project)
 
-    # SKILL.md is recorded for copilot and codex but hashed once.
+    # SKILL.md is recorded for two targets and the agent for two owners; each is hashed once.
     assert sorted(calls) == sorted(
         [project / f"{SKILL}/SKILL.md", project / f"{SKILL}/assets/guide.md", project / AGENT]
     )
