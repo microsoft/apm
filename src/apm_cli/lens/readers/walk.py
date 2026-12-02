@@ -103,6 +103,41 @@ def root_status(path: str, *, follow_user_link: bool) -> tuple[WalkStatus | None
     return None, ""
 
 
+_NOFOLLOW_DIR = getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+_FD_LISTING = os.name == "posix" and os.scandir in os.supports_fd and bool(_NOFOLLOW_DIR)
+
+
+def _list_dir(directory: str, *, below_root: bool) -> list[tuple[str, bool, bool, bool]]:
+    """``(name, is_link, is_dir, is_file)`` per entry, sorted by name.
+
+    Below the root, the directory is opened with ``O_NOFOLLOW`` and listed by
+    descriptor (POSIX), so a folder swapped for a link after it was listed is
+    refused instead of followed.
+    """
+    if below_root and _FD_LISTING:
+        descriptor = os.open(directory, os.O_RDONLY | _NOFOLLOW_DIR)
+        try:
+            with os.scandir(descriptor) as iterator:
+                return _entries(iterator)
+        finally:
+            os.close(descriptor)
+    with os.scandir(directory) as iterator:
+        return _entries(iterator)
+
+
+def _entries(iterator) -> list[tuple[str, bool, bool, bool]]:
+    rows = []
+    for child in iterator:
+        try:
+            is_link = child.is_symlink()
+            is_dir = not is_link and child.is_dir(follow_symlinks=False)
+            is_file = not is_link and child.is_file(follow_symlinks=False)
+        except OSError:
+            is_link, is_dir, is_file = False, False, False
+        rows.append((child.name, is_link, is_dir, is_file))
+    return sorted(rows)
+
+
 def walk(
     root: str,
     depth: int,
@@ -125,26 +160,20 @@ def walk(
     while pending:
         directory, prefix, level = pending.pop()
         try:
-            with os.scandir(directory) as iterator:
-                children = list(iterator)
+            children = _list_dir(directory, below_root=directory != root)
         except OSError as exc:
             if directory == root:
                 return WalkResult("unreadable", _os_reason(exc))
             partial = partial or f"{prefix}: {_os_reason(exc)}"
             continue
-        for child in sorted(children, key=lambda item: item.name):
+        for name, is_link, is_dir, is_file in children:
             if len(entries) >= max_entries:
                 return WalkResult("truncated", f"stopped at {max_entries} entries", tuple(entries))
-            rel = f"{prefix}/{child.name}" if prefix else child.name
-            try:
-                is_link = child.is_symlink()
-                is_dir = not is_link and child.is_dir(follow_symlinks=False)
-                is_file = not is_link and child.is_file(follow_symlinks=False)
-            except OSError:
-                is_link, is_dir, is_file = False, False, False
-            entries.append(WalkEntry(rel, child.name, is_dir, is_file, is_link))
-            if is_dir and level < depth and not (leaf is not None and leaf(child.path)):
-                pending.append((child.path, rel, level + 1))
+            rel = f"{prefix}/{name}" if prefix else name
+            entries.append(WalkEntry(rel, name, is_dir, is_file, is_link))
+            path = os.path.join(directory, name)
+            if is_dir and level < depth and not (leaf is not None and leaf(path)):
+                pending.append((path, rel, level + 1))
     if partial:
         return WalkResult("unreadable", f"partial: {partial}", tuple(entries))
     return WalkResult("read", "", tuple(entries))
@@ -165,7 +194,7 @@ def read_file(
     judged = _judge_file(path, follow_user_link=follow_user_link, root_owned=root_owned)
     if isinstance(judged, FileResult):
         return judged
-    return _read_regular(path, max_bytes, is_link=judged)
+    return _read_regular(path, max_bytes, is_link=judged, root_owned=root_owned)
 
 
 def _judge_file(path: str, *, follow_user_link: bool, root_owned: bool) -> FileResult | bool:
@@ -177,16 +206,30 @@ def _judge_file(path: str, *, follow_user_link: bool, root_owned: bool) -> FileR
     is_link = stat.S_ISLNK(st.st_mode)
     if is_link and not (follow_user_link and not root_owned and _owned(path)):
         return FileResult("unreadable", "link not followed", is_link=True)
-    if root_owned and os.name == "posix" and (st.st_uid != 0 or st.st_mode & stat.S_IWOTH):
-        return FileResult("unreadable", "not root-owned or world-writable")
+    if root_owned and _not_root_owned(st):
+        return FileResult("unreadable", _NOT_ROOT_OWNED)
     return is_link
 
 
-def _read_regular(path: str, max_bytes: int, *, is_link: bool) -> FileResult:
+_NOT_ROOT_OWNED = "not root-owned or world-writable"
+
+
+def _not_root_owned(st: os.stat_result) -> bool:
+    """POSIX only: on Windows the gate relies on the %ProgramFiles% ACLs (no uid)."""
+    return os.name == "posix" and (st.st_uid != 0 or bool(st.st_mode & stat.S_IWOTH))
+
+
+def _read_regular(
+    path: str, max_bytes: int, *, is_link: bool, root_owned: bool = False
+) -> FileResult:
     too_large = FileResult("unreadable", f"larger than {max_bytes} bytes", is_link=is_link)
     try:
         with _open_regular(path, follow_links=is_link) as handle:
-            if os.fstat(handle.fileno()).st_size > max_bytes:
+            opened = os.fstat(handle.fileno())
+            # Re-judged on the opened file: a swap after the lstat cannot pass the gate.
+            if root_owned and _not_root_owned(opened):
+                return FileResult("unreadable", _NOT_ROOT_OWNED, is_link=is_link)
+            if opened.st_size > max_bytes:
                 return too_large
             data = handle.read(max_bytes + 1)
     except OSError as exc:

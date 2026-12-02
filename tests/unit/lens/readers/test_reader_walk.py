@@ -160,3 +160,25 @@ def test_document_without_frontmatter_returns_none(tmp_path: Path) -> None:
     skill = tmp_path / "SKILL.md"
     skill.write_text("# title\n---\n", encoding="utf-8")
     assert read_frontmatter_block(str(skill)) is None
+
+
+@posix_only
+def test_root_owned_gate_is_rejudged_on_the_opened_file(tmp_path: Path, monkeypatch) -> None:
+    managed = tmp_path / "managed-settings.json"
+    managed.write_text("{}", encoding="utf-8")
+    verdicts = iter([False, True])
+    monkeypatch.setattr(walk_module, "_not_root_owned", lambda st: next(verdicts))
+    result = read_file(str(managed), 1024, root_owned=True)
+    assert (result.status, result.reason) == ("unreadable", "not root-owned or world-writable")
+
+
+@posix_only
+def test_folder_swapped_for_a_link_below_the_root_is_refused(tmp_path: Path) -> None:
+    real = tmp_path / "elsewhere"
+    real.mkdir()
+    (real / "secret").mkdir()
+    swapped = tmp_path / "swapped"
+    swapped.symlink_to(real)
+    with pytest.raises(OSError):
+        walk_module._list_dir(str(swapped), below_root=True)
+    assert [row[0] for row in walk_module._list_dir(str(real), below_root=True)] == ["secret"]

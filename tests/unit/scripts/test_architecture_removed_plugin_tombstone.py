@@ -44,6 +44,8 @@ def test_repository_is_clean() -> None:
         "def _revive(root):\n    return installed_plugins(root)\n",
         "def _revive(state):\n    return state.installed_plugins\n",
         "def _revive(state):\n    return getattr(state, 'installed_plugins')\n",
+        "_LOG = 'installed_plugins.jsonl'\n",
+        "def _revive(state):\n    return state.installed_plugins.json_x\n",
     ],
 )
 def test_removed_symbol_is_still_flagged(snippet: str) -> None:
