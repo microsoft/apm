@@ -67,7 +67,14 @@ TOOL_PROMPT = (
     "Call the MCP tool rh_probe_tool exactly once, then reply with the exact text it returned."
 )
 SCOPES = ("user", "project")
-HARNESSES = ("claude", "copilot")
+HARNESSES = ("claude", "copilot", "pi")
+# Pi (#2908): the oracle is Pi's own RPC `get_commands` listing; no model, no network.
+PI_ENVS = ("normal", "worktree")
+PI_PROMPT = "rh-pi-prompt"
+# Pi tags a resource loaded from a package in settings.json `packages` with
+# origin "package"; loose files load as "top-level". The native path is the
+# delivery (CEO native-first constraint, #2908 gate N).
+PI_NATIVE_ORIGIN = "package"
 # #1120: two packages whose native plugins share a skill (and command) name.
 # "distinct": different plugin names; "same": one plugin name from two packages.
 COLLISION_ENVS = ("collision-distinct", "collision-same")
@@ -162,6 +169,10 @@ class Cell:
         self.agent_plugin = harness == "copilot" and scope == "user"
         self.install_root = self.project
 
+    @property
+    def fixture(self) -> str:
+        return "agent-plugin" if self.agent_plugin else "claude-plugin"
+
     # -- process plumbing ---------------------------------------------------
 
     def base_env(self) -> dict[str, str]:
@@ -188,6 +199,9 @@ class Cell:
                 DISABLE_TELEMETRY="1",
                 DISABLE_ERROR_REPORTING="1",
             )
+        elif self.harness == "pi":
+            # No credential reaches Pi, and no startup network operation runs.
+            env["PI_OFFLINE"] = "1"
         else:
             # Pin the npm-installed version: never run a newer downloaded CLI.
             env["COPILOT_AUTO_UPDATE"] = "false"
@@ -201,16 +215,18 @@ class Cell:
         *,
         extra_env: dict[str, str] | None = None,
         timeout: int = 180,
+        stdin_text: str | None = None,
     ) -> subprocess.CompletedProcess:
         env = self.base_env()
         env.update(extra_env or {})
         started = time.monotonic()
+        feed = {"stdin": subprocess.DEVNULL} if stdin_text is None else {"input": stdin_text}
         try:
             proc = subprocess.run(  # noqa: S603 -- fixed argv, pinned harness
                 argv,
                 cwd=str(cwd),
                 env=env,
-                stdin=subprocess.DEVNULL,
+                **feed,
                 capture_output=True,
                 text=True,
                 timeout=timeout,
@@ -723,7 +739,7 @@ class Cell:
             "harness": self.harness,
             "env": self.env,
             "scope": self.scope,
-            "fixture": "agent-plugin" if self.agent_plugin else "claude-plugin",
+            "fixture": self.fixture,
             "harness_version": self.harness_version(),
             "verdict": verdict,
             "reason": reason,
@@ -960,7 +976,7 @@ class CollisionCell(Cell):
             "harness": self.harness,
             "env": self.env,
             "scope": self.scope,
-            "fixture": "agent-plugin" if self.agent_plugin else "claude-plugin",
+            "fixture": self.fixture,
             "harness_version": self.harness_version(),
             "verdict": verdict,
             "reason": reason,
@@ -970,6 +986,101 @@ class CollisionCell(Cell):
         }
         _json(self.root / "cell.json", result)
         return result
+
+
+class PiCell(Cell):
+    """#2908: does the real Pi CLI list the skill and prompt template apm deploys?
+
+    The fixture is a plain APM package (one skill, one command). After
+    ``apm install --target pi``, Pi's RPC ``get_commands`` (no model, no
+    credential, ``--offline``) must list ``skill:<skill>`` and the prompt at the
+    cell's scope, loaded from a Pi package (sourceInfo.origin). ``--approve``
+    grants Pi project trust for this run only; project skills and prompts sit
+    behind it.
+    """
+
+    fixture = "apm-package"
+
+    def write_fixture(self) -> Path:
+        source = self.root / "src" / PLUGIN
+        _write(source / "apm.yml", f"name: {PLUGIN}\nversion: 1.0.0\n")
+        _write(
+            source / ".apm" / "skills" / SKILL / "SKILL.md",
+            f"---\nname: {SKILL}\ndescription: RH_PROBE_SKILL marker skill\n---\n\nReply RH_PROBE.\n",
+        )
+        _write(
+            source / ".apm" / "prompts" / f"{PI_PROMPT}.prompt.md",
+            "---\ndescription: RH_PROBE_PROMPT marker prompt\n---\n\nReply RH_PROBE_PROMPT.\n",
+        )
+        return source
+
+    def seed_harness(self) -> None:
+        """Pi needs no seed: HOME is empty and trust comes from ``--approve``."""
+
+    def list_probes(self, cwd: Path) -> None:
+        argv = ["pi", "--mode", "rpc", "--no-session", "--offline", "--approve"]
+        request = json.dumps({"id": "rh", "type": "get_commands"}) + "\n"
+        proc = self.run("pi-get-commands", argv, cwd, timeout=90, stdin_text=request)
+        commands = []
+        for line in proc.stdout.splitlines():
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if record.get("id") == "rh" and record.get("type") == "response":
+                commands = (record.get("data") or {}).get("commands") or []
+        self.evidence["get_commands"] = [
+            {"name": c.get("name"), "source": c.get("source"), "sourceInfo": c.get("sourceInfo")}
+            for c in commands
+            if c.get("source") != "extension"
+        ]
+        self.evidence["get_commands_stderr"] = _tail(proc.stderr, 1500)
+        pi_list = self.run("list-pi", ["pi", "list"], cwd, timeout=90)
+        self.evidence["lists"] = {"pi_list": _tail(_ANSI.sub("", pi_list.stdout), 2500)}
+
+    def interactive(self, cwd: Path) -> None:
+        """The RPC listing in ``list_probes`` is Pi's own discovery; no TUI is needed."""
+
+    def _listed(self, name: str, kind: str) -> dict | None:
+        for command in self.evidence.get("get_commands", []):
+            info = command.get("sourceInfo") or {}
+            if (
+                command["name"] == name
+                and command["source"] == kind
+                and info.get("scope") == self.scope
+            ):
+                return info
+        return None
+
+    def signals(self) -> dict:
+        skill = self._listed(f"skill:{SKILL}", "skill")
+        prompt = self._listed(PI_PROMPT, "prompt")
+        found = [info for info in (skill, prompt) if info]
+        return {
+            "skill_listed": skill is not None,
+            "prompt_listed": prompt is not None,
+            "native_package": bool(found)
+            and all(info.get("origin") == PI_NATIVE_ORIGIN for info in found),
+        }
+
+    def verdict(self, sig: dict) -> tuple[str, str]:
+        error = self.evidence.get("apm_error")
+        if error:
+            lines = error.splitlines()
+            line = next((x for x in lines if x.startswith(("Error:", "[x]"))), lines[0])
+            reason = f"apm install: {lines[0].split(':')[0]}: {line[:160]}"
+            # The known bug (#2908): without the target, nothing reaches Pi.
+            # Drop this branch when the target lands and the cells flip to LOADS.
+            if "Unknown target 'pi'" in error:
+                return "DOES NOT LOAD", reason
+            return "ERROR", reason
+        listed = ", ".join(k for k, v in sig.items() if v) or "none"
+        if all(sig.values()):
+            return "LOADS", listed
+        missing = "missing: " + ", ".join(k for k, v in sig.items() if not v)
+        if sig["skill_listed"] or sig["prompt_listed"]:
+            return "PARTIAL", missing
+        return "DOES NOT LOAD", missing
 
 
 def secret_needles(token: str) -> tuple[list[bytes], list[bytes]]:
@@ -1067,9 +1178,14 @@ def main() -> int:
     if args.command == "summarize":
         sys.stdout.write(summarize(args.out))
         return 0
-    for env in args.env or ENVS:
+    if args.harness == "pi" and set(args.env or ()) - set(PI_ENVS):
+        parser.error(f"--harness pi supports --env {', '.join(PI_ENVS)}")
+    for env in args.env or (PI_ENVS if args.harness == "pi" else ENVS):
         for scope in args.scope or SCOPES:
-            kind = CollisionCell if env in COLLISION_ENVS else Cell
+            if args.harness == "pi":
+                kind = PiCell
+            else:
+                kind = CollisionCell if env in COLLISION_ENVS else Cell
             result = kind(args.out, args.harness, env, scope).execute()
             print(f"{result['cell']}: {result['verdict']} ({result['reason']})", flush=True)
     return 0

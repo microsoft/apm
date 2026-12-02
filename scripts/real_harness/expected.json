@@ -27,6 +27,10 @@
     "copilot-headless-user": {"verdict": "LOADS"},
     "copilot-normal-project": {"verdict": "LOADS"},
     "copilot-worktree-project": {"verdict": "LOADS"},
-    "copilot-headless-project": {"verdict": "LOADS"}
+    "copilot-headless-project": {"verdict": "LOADS"},
+    "pi-normal-project": {"verdict": "DOES NOT LOAD", "issue": 2908, "note": "red-first: apm has no pi target yet (Unknown target, exit 2); flips to LOADS when Pi lists the skill and prompt from an apm-generated Pi package"},
+    "pi-normal-user": {"verdict": "DOES NOT LOAD", "issue": 2908, "note": "red-first: apm has no pi target yet (Unknown target, exit 2); flips to LOADS when Pi lists the skill and prompt from an apm-generated Pi package"},
+    "pi-worktree-project": {"verdict": "DOES NOT LOAD", "issue": 2908, "note": "red-first: apm has no pi target yet (Unknown target, exit 2); flips to LOADS when Pi lists the skill and prompt from an apm-generated Pi package"},
+    "pi-worktree-user": {"verdict": "DOES NOT LOAD", "issue": 2908, "note": "red-first: apm has no pi target yet (Unknown target, exit 2); flips to LOADS when Pi lists the skill and prompt from an apm-generated Pi package"}
   }
 }

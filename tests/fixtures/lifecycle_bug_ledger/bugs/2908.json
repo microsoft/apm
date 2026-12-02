@@ -1,0 +1,19 @@
+{
+  "issue": 2908,
+  "fixed_in": "Unreleased",
+  "summary": "APM had no Pi coding agent target: `apm install --target pi` (or `targets: [pi]`) failed with Unknown target 'pi', so a package's skill and command could not reach Pi at project (.pi/) or user (~/.pi/agent/) scope; the target delivers them as one APM-generated Pi package registered in Pi's settings.json and removes it on uninstall.",
+  "failure_modes": [
+    "routing",
+    "cleanup",
+    "ownership"
+  ],
+  "properties": [
+    "routing.authorized_targets_only",
+    "ownership.preserve_unowned",
+    "idempotency.byte_stable"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_install_update_uninstall_through_one_pi_package",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_leaves_a_non_pi_target_untouched"
+  ]
+}
