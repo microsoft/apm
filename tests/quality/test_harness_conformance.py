@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import re
 import subprocess
 from pathlib import Path
 
@@ -295,6 +296,29 @@ def test_a_known_failing_row_cites_an_issue_and_is_counted_once() -> None:
         "HC-ALL-01|a|project: both required and known_failing",
         "HC-ALL-01|b|project: known_failing must cite '#<open issue>', not 'soon'",
     ]
+
+
+def test_every_known_failing_row_reaches_the_open_issue_gate() -> None:
+    from tests.quality.known_cell_issues import known_cells
+
+    rows = ratchet.load_ratchet().known_failing
+    assert rows, "precondition: the ratchet has known_failing rows"
+    gated = known_cells()
+    missing = {key: issue for key, issue in rows.items() if gated.get(f"harness:{key}") != issue}
+    assert not missing, f"known_failing rows the open-issue gate does not see: {missing}"
+
+
+def test_a_closed_issue_on_a_known_failing_row_fails_the_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mutation: mark the issue a known_failing row cites CLOSED while the row remains."""
+    from tests.quality import test_known_cells_cite_open_issues as gate
+
+    key, issue = next(iter(sorted(ratchet.load_ratchet().known_failing.items())))
+    snapshot = {**gate.load_snapshot(), issue.lstrip("#"): "CLOSED"}
+    monkeypatch.setattr(gate, "load_snapshot", lambda: snapshot)
+    with pytest.raises(AssertionError, match=r"harness:" + re.escape(key)):
+        gate.test_no_known_cell_cites_a_closed_issue()
 
 
 def test_an_unreachable_base_fails_under_ci(tmp_path: Path) -> None:
