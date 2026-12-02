@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.39.4] - 2026-12-02
+
+### Highlights
+
+- Links to a sibling skill, from skills, instructions, prompts and commands, now point at the deployed skill copy, not gitignored `apm_modules/`. (#5539, #5741)
+- `apm pack` keeps MCP passthrough keys such as `oauth`, and after `apm prune` it leaves out dependencies that are now dev-only. (#5735, #5780)
+
+### Breaking changes and upgrade notes
+
+- Run `apm install` once after upgrading so sibling-skill links are re-rendered; until then `apm audit` reports them as drift. (#5539, #5741)
+- Gemini and Codex MCP configurations now reference environment variables by name, so define those variables in the environment where you start the harness. (#5777)
+- A Codex MCP server whose environment entry references a differently named variable, or embeds one in text, is skipped with a warning; rename the key to match the variable. (#5777)
+
+### Changed
+
+- Native Claude install admits plugins with documented inert `plugin.json` fields such as `types`; only effect-bearing and unknown keys park. -- reported by @dangnhdev (closes #5732, #5734)
+
+### Fixed
+
+- Links to a sibling skill deployed in the same harness folder, from skills, instructions, prompts and commands, point at the deployed copy, not `apm_modules/`. -- by @Yshuro (closes #5531, #5539); reported by @tterazak-te (closes #5733, #5741)
+- `apm pack` keeps MCP passthrough keys such as `oauth` from `apm.yml` servers in the plugin bundle, as `apm install` does; secrets stay stripped. -- reported by @danbuchal-mom (closes #5730, #5735)
+- `apm pack` right after `apm prune` no longer ships a dependency now reachable only through dev dependencies; prune records it as dev-only. (closes #5776, #5780)
+- MCP: environment variables are written as references in the form each harness documents (Gemini, Codex) instead of resolved values; a Codex server whose env names a different variable is skipped with a warning; dependency values a harness would execute as a command are refused. (#5777)
+
+Full list of changes: https://github.com/microsoft/apm/compare/v0.39.3...v0.39.4
+
 ## [0.39.3] - 2026-12-01
 
 ### Highlights
