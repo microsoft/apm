@@ -550,13 +550,19 @@ def _compare_target(inv: Inventory, item_name: str) -> str | None:
     return None
 
 
+def _edited_location(item: Item) -> Location:
+    """The first location whose content differs, else the first location."""
+    return next(
+        (lc for lc in item.locations if lc.evidence.content == "modified"), item.locations[0]
+    )
+
+
 def _modified_hint(modified: list[Item], inv: Inventory, opts: RenderOptions) -> str | None:
     if not modified:
         return None
     if len(modified) == 1 and modified[0].locations:
         item = modified[0]
-        loc = next((lc for lc in item.locations if lc.evidence.content == "modified"), None)
-        path = _view_file_path(item, loc or item.locations[0], inv, opts)
+        path = _view_file_path(item, _edited_location(item), inv, opts)
         return f"Inspect the edit: apm view --file {path}"
     return "Inspect edits: apm list -v, then apm view --file <path>"
 
@@ -870,11 +876,10 @@ def _item_hints(
     modified = [i for i in items if is_apm(i) and i.state == "modified"]
     if len(modified) == 1 and modified[0].locations:
         item = modified[0]
+        loc = _edited_location(item)
         restore = RESTORE_EDITED.bind(subject="the edited file").sentence().rstrip(".")
         out.append(f"{restore}, or upstream your edit: {LOCAL_EDITS_EXPORT.command}")
-        out.append(
-            f"Full provenance: apm view --file {_view_file_path(item, item.locations[0], inv, opts)}"
-        )
+        out.append(f"Full provenance: apm view --file {_view_file_path(item, loc, inv, opts)}")
     missing = [i for i in items if is_apm(i) and i.state == "missing"]
     if missing:
         out.append(_missing_hint(len(missing)))

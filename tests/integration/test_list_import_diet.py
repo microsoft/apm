@@ -1,7 +1,8 @@
 """``apm list`` stays off the heavy import paths (report section 8, PERF-4).
 
 Runs the verb in a fresh interpreter and checks the modules it loaded: no
-GitPython, no integrator package members, no compilation, no tomlkit.
+GitPython, no other command module or ``commands._helpers``, no integrator
+package members, no compilation, no tomlkit.
 """
 
 from __future__ import annotations
@@ -19,7 +20,8 @@ _PROBE = (
     "from click.testing import CliRunner\n"
     "from apm_cli.cli import cli\n"
     "CliRunner().invoke(cli, ['list', '-f', 'json'])\n"
-    "heavy = ('git', 'apm_cli.integration.agent_integrator', 'apm_cli.integration.dispatch',\n"
+    "heavy = ('git', 'apm_cli.commands._helpers', 'apm_cli.commands.deps',\n"
+    "         'apm_cli.integration.agent_integrator', 'apm_cli.integration.dispatch',\n"
     "         'apm_cli.compilation', 'tomlkit')\n"
     "print(sorted(m for m in heavy if m in sys.modules))\n"
 )
