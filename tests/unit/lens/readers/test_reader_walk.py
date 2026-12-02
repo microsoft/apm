@@ -112,7 +112,11 @@ def test_linked_settings_file_in_a_project_is_not_followed(tmp_path: Path) -> No
     link = tmp_path / "settings.json"
     link.symlink_to(real)
     result = read_file(str(link), 1024)
-    assert (result.status, result.reason, result.is_link) == ("unreadable", "link not followed", True)
+    assert (result.status, result.reason, result.is_link) == (
+        "unreadable",
+        "link not followed",
+        True,
+    )
 
 
 def test_huge_unclosed_frontmatter_reads_at_most_the_cap(tmp_path: Path, monkeypatch) -> None:

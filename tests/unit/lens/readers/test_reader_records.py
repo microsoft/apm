@@ -100,7 +100,10 @@ def test_ruled_never_scan_paths_have_no_source_row() -> None:
             for other in READERS.values():
                 for source in other.sources:
                     assert not source.path_template.startswith(blocked), (record.target, blocked)
-                    assert not blocked.startswith(source.path_template + "/"), (record.target, blocked)
+                    assert not blocked.startswith(source.path_template + "/"), (
+                        record.target,
+                        blocked,
+                    )
 
 
 def test_unobservable_channels_carry_an_os_and_a_citation() -> None:

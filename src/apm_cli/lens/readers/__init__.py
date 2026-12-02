@@ -32,7 +32,12 @@ __all__ = [
 ]
 
 _DIR_FORMATS = frozenset({"skill-dirs", "md-files", "json-files", "record-dirs"})
-_TIER = {"org-file": "reads", "harness-plugin": "reads", "self-reported": "self-reported", "unrecorded": "reads"}
+_TIER = {
+    "org-file": "reads",
+    "harness-plugin": "reads",
+    "self-reported": "self-reported",
+    "unrecorded": "reads",
+}
 _OWNER = {"org-file": "org", "harness-plugin": "you"}
 
 
@@ -146,7 +151,9 @@ def tier_of(harness: str, path: str, scope: str, ctx: Any = None) -> str | None:
 
 def _order_rules(records: list[ReaderRecord]) -> dict[str, dict[str, dict[str, str]]]:
     return {
-        record.target: {rule.kind: {"url": rule.doc_url, "text": rule.text} for rule in record.order_rules}
+        record.target: {
+            rule.kind: {"url": rule.doc_url, "text": rule.text} for rule in record.order_rules
+        }
         for record in records
         if record.order_rules
     }
@@ -154,7 +161,15 @@ def _order_rules(records: list[ReaderRecord]) -> dict[str, dict[str, dict[str, s
 
 def _memo_key(source: ReaderSource, root: Root, harness: str) -> tuple:
     per_harness = harness if source.record_kind else None
-    return (_norm(root.path), source.format, source.keys, source.suffixes, source.depth, source.scope, per_harness)
+    return (
+        _norm(root.path),
+        source.format,
+        source.keys,
+        source.suffixes,
+        source.depth,
+        source.scope,
+        per_harness,
+    )
 
 
 def scan(ctx: Any) -> NativeScan:
@@ -198,7 +213,9 @@ def scan(ctx: Any) -> NativeScan:
                 if source.trust_gate and status == "read":
                     status = "trust-unknown"
                 coverage.append(
-                    model.CoverageCell(record.target, source.scope, root.where, status, read.reason, source.doc_url)
+                    model.CoverageCell(
+                        record.target, source.scope, root.where, status, read.reason, source.doc_url
+                    )
                 )
                 for obs in read.observations:
                     observations.setdefault((_norm(obs.path), obs.entry, obs.kind, obs.name), obs)
