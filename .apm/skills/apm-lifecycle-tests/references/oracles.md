@@ -66,6 +66,20 @@ row present or absent (parse YAML, do not grep text), egress log
 contains or lacks a host, exact exit code. Output text proves I6, I8,
 I9 and announcements; it is never the only proof of a durable promise.
 
+## Diagnostic oracles: exact message or structured field
+
+A diagnostic (a warning, refusal or skip line) is asserted as the exact
+product message, matched per line, ideally built from the owner's
+message constant or template; or as a structured field (`--json`, parsed
+YAML or TOML). Before trusting any regex, list what else in the output it
+can match: paths (`.agents/skills` contains `agents`), target lists
+(`Targets: claude, codex`), echoed input, file names. If anything else
+can match, the oracle is loose.
+
+Prove it: suppress or alter the product line (one-line mutation) and
+rerun. The cell must go red and no receipt may be issued. Record the
+command and result with the test.
+
 ## Anti-oracles (do not write; flag when found)
 
 - A string or ledger-field compare as the only assertion in a
@@ -75,6 +89,11 @@ I9 and announcements; it is never the only proof of a durable promise.
   non-ASCII table or a duplicated line expected in output). It must
   change together with the fix.
 - `mock.assert_called*()` as the only proof of a user-visible message.
+- A loose regex or substring over combined or flattened output as
+  the proof of a diagnostic, for example `\[!\].*\b{name}\b` or
+  `re.escape(target)` in `output_matches`: it also matches paths,
+  target lists and echoed input (S137: `.agents/skills` satisfied an
+  `agents` warning the product never printed).
 - A refusal (exit 2 on an unsupported flag combination) used as
   evidence for the success case.
 - A test that patches the owner it claims to verify.
