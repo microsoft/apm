@@ -664,6 +664,14 @@ PROMISES: tuple[Promise, ...] = (
         "no file; one diagnostic",
     ),
     Promise(
+        "HC-PLUGIN-01.dryrun",
+        "install --dry-run",
+        "install --dry-run reports the same per-dependency decision for an Agent Plugins dependency the target skips, beside an ordinary dependency, and changes no file.",
+        agent_plugin_refused,
+        "docs/src/content/docs/specs/openapm-v0.1.md#req-tg-011",
+        "plugin reported skipped; ordinary dep reported install; snapshot unchanged",
+    ),
+    Promise(
         "HC-PLUGIN-02",
         "install, uninstall",
         "A Claude-format plugin is natively activated through the target's documented settings keys.",

@@ -252,6 +252,51 @@ def test_baseline_growth_is_refused_even_when_base_sha_is_repointed() -> None:
     assert ratchet.baseline_growth(grown, base) == ["HC-ALL-01|b|project"]
 
 
+def test_known_failing_takes_only_cells_new_at_the_base() -> None:
+    """Compared with the base: known_failing never takes a cell the base required or
+    baselined (a demotion or a parked gap), only a new promise's or target's cells."""
+    commit = ratchet.resolve_base_commit()
+    if commit is None:
+        pytest.skip("outside CI and origin/main is not available")
+    base = ratchet.ratchet_at(commit)
+    if base is None:
+        pytest.skip(f"the base {commit[:12]} has no ratchet file yet")
+    grown = ratchet.known_failing_growth(ratchet.load_ratchet(), base)
+    assert not grown, f"known_failing took cells the base recorded: {grown[:10]}"
+
+
+def test_known_failing_growth_refuses_a_demotion_or_a_parked_gap() -> None:
+    """Mutation: a required cell and a baseline cell moved to known_failing are refused;
+    a cell new at the base is allowed."""
+    base = ratchet.Ratchet(
+        required={"HC-ALL-01|a|project": "tests/lifecycle/x.py::test_x"},
+        baseline={"HC-ALL-01|b|project": "#1"},
+    )
+    current = ratchet.Ratchet(
+        known_failing={
+            "HC-ALL-01|a|project": "#2",
+            "HC-ALL-01|b|project": "#2",
+            "HC-ALL-01|c|project": "#2",
+        }
+    )
+    assert ratchet.known_failing_growth(current, base) == [
+        "HC-ALL-01|a|project",
+        "HC-ALL-01|b|project",
+    ]
+
+
+def test_a_known_failing_row_cites_an_issue_and_is_counted_once() -> None:
+    cells = {"HC-ALL-01|a|project": None, "HC-ALL-01|b|project": None}
+    bad = ratchet.Ratchet(
+        required={"HC-ALL-01|a|project": "tests/lifecycle/x.py::test_x"},
+        known_failing={"HC-ALL-01|a|project": "#2", "HC-ALL-01|b|project": "soon"},
+    )
+    assert ratchet.cell_problems(bad, cells) == [
+        "HC-ALL-01|a|project: both required and known_failing",
+        "HC-ALL-01|b|project: known_failing must cite '#<open issue>', not 'soon'",
+    ]
+
+
 def test_an_unreachable_base_fails_under_ci(tmp_path: Path) -> None:
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     env = {"GITHUB_ACTIONS": "true", "GITHUB_BASE_REF": "main"}
