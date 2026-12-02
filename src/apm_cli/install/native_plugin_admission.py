@@ -153,12 +153,11 @@ def finalize_native_plugin(
 
     result["native_plugin"] = True
     queue_native_agent_plugin(ctx, package_name, package_info, diagnostics)
-    hosts = agent_plugin_host_names()
-    skipped = sorted({getattr(t, "name", t) for t in targets} - set(hosts))
+    # Only the hostless-target skip: the native owner reports its own outcome.
+    skipped = sorted({getattr(t, "name", t) for t in targets} - set(agent_plugin_host_names()))
     if skipped:
         diagnostics.warn(
-            f"Agent Plugin registered natively with {', '.join(hosts)} only; not deployed "
-            f"to {', '.join(skipped)} (no native Agent Plugins host).",
+            f"Agent Plugin not deployed to {', '.join(skipped)} (no native Agent Plugins host).",
             package=package_name,
         )
     return result

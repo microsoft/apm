@@ -365,9 +365,45 @@ def test_native_registration_names_targets_without_a_plugin_host(
         assert warnings == []
     else:
         assert warnings == [
-            "Agent Plugin registered natively with copilot only; not deployed to "
-            f"{skipped} (no native Agent Plugins host)."
+            f"Agent Plugin not deployed to {skipped} (no native Agent Plugins host)."
         ]
+
+
+def test_a_refused_plugin_is_never_reported_as_registered(tmp_path: Path) -> None:
+    """A plugin the Copilot owner refuses (unsafe name) is not claimed as registered."""
+    root = write_agent_plugin(tmp_path / "plugin", name="plugin")
+    ctx = SimpleNamespace(
+        exec_trust_ctx=build_exec_trust_context(policy=None, project_data={}),
+        package_exec_status={},
+        scope=InstallScope.PROJECT,
+        claude_native_plugins={},
+        native_rejected_names=set(),
+    )
+    package_info = _native_package_info(tmp_path / "base")
+    package_info.install_path = root
+    package_info.package = SimpleNamespace(
+        agent_plugin=SimpleNamespace(identity=SimpleNamespace(name="../escape"))
+    )
+    collector = DiagnosticCollector()
+
+    finalize_native_plugin(
+        {"native_plugin": False},
+        package_info,
+        "owner/plugin",
+        [SimpleNamespace(name=name) for name in ("pi", "copilot")],
+        hooks_approved=True,
+        mcp_approved=True,
+        bin_approved=True,
+        canvas_approved=True,
+        lsp_approved=True,
+        ctx=ctx,
+        diagnostics=collector,
+        logger=None,
+    )
+
+    warnings = [_flat(d.message) for d in collector._diagnostics]
+    assert any("not activated for GitHub Copilot" in w for w in warnings), warnings
+    assert not any("registered natively" in w for w in warnings), warnings
 
 
 def test_record_native_exec_status_folds_and_never_downgrades(tmp_path: Path) -> None:

@@ -335,8 +335,8 @@ Kiro IDE and CLI V3 target layout.
 
 [Pi](https://pi.dev) coding agent.
 
-- **Status.** Packed, not qualified: APM deploys to Pi's documented paths;
-  the check that a real Pi CLI loads them is not green yet.
+- **Status.** Qualified against Pi 1.6.0: a real Pi CLI lists the skills and
+  prompt templates APM deploys, at project and user scope.
 - **Detection.** `.pi/` directory. Included in `all`.
 - **Deploy directory.** `.pi/` and `.agents/` at project scope;
   `~/.pi/agent/` at user scope, or `$PI_CODING_AGENT_DIR` when set (absolute
