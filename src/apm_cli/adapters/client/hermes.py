@@ -281,11 +281,15 @@ class HermesClientAdapter(CopilotClientAdapter):
 
             config_key = self.determine_config_key(server_url, server_name, server_info)
             server_config = self._format_server_config(server_info, env_overrides, runtime_vars)
-            if server_config is None:  # refused (mcp_env_reference) or unsupported
-                return False
-            ok = self.update_config({config_key: server_config}, enabled=enabled)
-            if not ok:
-                library_logger().error(f"Failed to write MCP config for '{config_key}' to Hermes")
+            # None: refused (mcp_env_reference) or unsupported; nothing is written.
+            written = server_config is not None and self.update_config(
+                {config_key: server_config}, enabled=enabled
+            )
+            if not written:
+                if server_config is not None:
+                    library_logger().error(
+                        f"Failed to write MCP config for '{config_key}' to Hermes"
+                    )
                 return False
 
             # The integrator's install tree reports success once (#3994).
