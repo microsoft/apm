@@ -85,11 +85,11 @@ def warn_unsupported_primitives(
     targets: Any,
     ctx: InstallContext | None,
     diagnostics: DiagnosticCollector,
-    logger: InstallLogger | None,
 ) -> None:
     """Warn once for profiles that intentionally omit package primitives.
 
-    Instructions are not named for a target with a compile family: they
+    The warning goes through *diagnostics* only; the install summary renders
+    it once. Instructions are not named for a target with a compile family: they
     reach it through ``apm compile``.
     """
     limited_targets = [target for target in targets if target_warns_unsupported_primitives(target)]
@@ -121,7 +121,5 @@ def warn_unsupported_primitives(
             f"{target.name} target does not support these primitives; "
             f"{package_label} ({types_text}) will not deploy them"
         )
-        if logger:
-            logger.warning(message, symbol="warning")
         diagnostics.warn(message)
         ctx.cowork_nonsupported_warned = True

@@ -336,6 +336,7 @@ class TestAmendment6Warning:
 
         pkg_info = self._make_pkg_info(tmp_path, ["agents"])
         logger = MagicMock()
+        diagnostics = MagicMock()
         ctx = self._make_ctx()
 
         # Mock all integrators to avoid real dispatch
@@ -369,7 +370,7 @@ class TestAmendment6Warning:
                 tmp_path,
                 skill_subset=None,
                 targets=targets,
-                diagnostics=MagicMock(),
+                diagnostics=diagnostics,
                 package_name="test-pkg",
                 logger=logger,
                 ctx=ctx,
@@ -380,7 +381,7 @@ class TestAmendment6Warning:
             )
 
         # Warning should have fired
-        warning_calls = [c for c in logger.warning.call_args_list if "cowork" in str(c).lower()]
+        warning_calls = [c for c in diagnostics.warn.call_args_list if "cowork" in str(c).lower()]
         assert len(warning_calls) == 1
         assert ctx.cowork_nonsupported_warned is True
 
@@ -395,7 +396,7 @@ class TestAmendment6Warning:
                 tmp_path,
                 skill_subset=None,
                 targets=targets,
-                diagnostics=MagicMock(),
+                diagnostics=diagnostics,
                 package_name="test-pkg2",
                 logger=logger,
                 ctx=ctx,
@@ -405,7 +406,7 @@ class TestAmendment6Warning:
                 allow_executables=authorized_exec_map(AUTHORIZED_GATE_DISABLED),
             )
         warning_calls_after = [
-            c for c in logger.warning.call_args_list if "cowork" in str(c).lower()
+            c for c in diagnostics.warn.call_args_list if "cowork" in str(c).lower()
         ]
         assert len(warning_calls_after) == 1  # still just 1
 
@@ -421,6 +422,7 @@ class TestAmendment6Warning:
         # Package has only skills dir (no non-skill dirs)
         pkg_info = self._make_pkg_info(tmp_path, ["skills"])
         logger = MagicMock()
+        diagnostics = MagicMock()
         ctx = self._make_ctx()
 
         integrators = {
@@ -450,7 +452,7 @@ class TestAmendment6Warning:
                 tmp_path,
                 skill_subset=None,
                 targets=targets,
-                diagnostics=MagicMock(),
+                diagnostics=diagnostics,
                 logger=logger,
                 ctx=ctx,
                 integrators=_to_bundle(integrators),
@@ -458,7 +460,7 @@ class TestAmendment6Warning:
                 managed_files=None,
                 allow_executables=authorized_exec_map(AUTHORIZED_GATE_DISABLED),
             )
-        warning_calls = [c for c in logger.warning.call_args_list if "cowork" in str(c).lower()]
+        warning_calls = [c for c in diagnostics.warn.call_args_list if "cowork" in str(c).lower()]
         assert len(warning_calls) == 0
 
     def test_warning_does_not_fire_when_cowork_not_active(
@@ -472,6 +474,7 @@ class TestAmendment6Warning:
 
         pkg_info = self._make_pkg_info(tmp_path, ["agents"])
         logger = MagicMock()
+        diagnostics = MagicMock()
         ctx = self._make_ctx()
 
         integrators = {
@@ -501,7 +504,7 @@ class TestAmendment6Warning:
                 tmp_path,
                 skill_subset=None,
                 targets=targets,
-                diagnostics=MagicMock(),
+                diagnostics=diagnostics,
                 logger=logger,
                 ctx=ctx,
                 integrators=_to_bundle(integrators),
@@ -509,7 +512,7 @@ class TestAmendment6Warning:
                 managed_files=None,
                 allow_executables=authorized_exec_map(AUTHORIZED_GATE_DISABLED),
             )
-        warning_calls = [c for c in logger.warning.call_args_list if "cowork" in str(c).lower()]
+        warning_calls = [c for c in diagnostics.warn.call_args_list if "cowork" in str(c).lower()]
         assert len(warning_calls) == 0
 
     def test_warning_does_not_fire_when_ctx_is_none(
@@ -523,6 +526,7 @@ class TestAmendment6Warning:
 
         pkg_info = self._make_pkg_info(tmp_path, ["agents"])
         logger = MagicMock()
+        diagnostics = MagicMock()
 
         integrators = {
             k: MagicMock()
@@ -552,7 +556,7 @@ class TestAmendment6Warning:
                 tmp_path,
                 skill_subset=None,
                 targets=targets,
-                diagnostics=MagicMock(),
+                diagnostics=diagnostics,
                 logger=logger,
                 ctx=None,
                 integrators=_to_bundle(integrators),
@@ -573,6 +577,7 @@ class TestAmendment6Warning:
 
         pkg_info = self._make_pkg_info(tmp_path, ["agents"])
         logger = MagicMock()
+        diagnostics = MagicMock()
         ctx = self._make_ctx()
 
         integrators = {
@@ -602,7 +607,7 @@ class TestAmendment6Warning:
                 tmp_path,
                 skill_subset=None,
                 targets=targets,
-                diagnostics=MagicMock(),
+                diagnostics=diagnostics,
                 package_name="my-awesome-pkg",
                 logger=logger,
                 ctx=ctx,
@@ -611,15 +616,13 @@ class TestAmendment6Warning:
                 managed_files=None,
                 allow_executables=authorized_exec_map(AUTHORIZED_GATE_DISABLED),
             )
-        warning_calls = [c for c in logger.warning.call_args_list if "cowork" in str(c).lower()]
+        warning_calls = [c for c in diagnostics.warn.call_args_list if "cowork" in str(c).lower()]
         assert len(warning_calls) == 1
         msg = str(warning_calls[0])
         assert "my-awesome-pkg" in msg
         assert "agents" in msg
 
-    def test_warning_also_emitted_to_diagnostics_warn(
-        self, tmp_path: Path, inject_config: Any
-    ) -> None:
+    def test_warning_goes_to_diagnostics_only(self, tmp_path: Path, inject_config: Any) -> None:
         inject_config({"experimental": {"copilot_cowork": True}})
         from apm_cli.install.services import integrate_package_primitives
 
@@ -668,11 +671,10 @@ class TestAmendment6Warning:
                 allow_executables=authorized_exec_map(AUTHORIZED_GATE_DISABLED),
             )
 
-        # logger.warning should have been called once
+        # The install summary renders diagnostics; an inline line would repeat it.
         logger_warn_calls = [c for c in logger.warning.call_args_list if "cowork" in str(c).lower()]
-        assert len(logger_warn_calls) == 1
+        assert logger_warn_calls == []
 
-        # diagnostics.warn should also have been called once with same message
         diagnostics.warn.assert_called_once()
         diag_msg = diagnostics.warn.call_args[0][0]
         assert "cowork" in diag_msg
@@ -691,6 +693,7 @@ class TestAmendment6Warning:
         # Package has only prompts dir (no agents, instructions, hooks, etc.)
         pkg_info = self._make_pkg_info(tmp_path, ["prompts"])
         logger = MagicMock()
+        diagnostics = MagicMock()
         ctx = self._make_ctx()
 
         integrators = {
@@ -720,7 +723,7 @@ class TestAmendment6Warning:
                 tmp_path,
                 skill_subset=None,
                 targets=targets,
-                diagnostics=MagicMock(),
+                diagnostics=diagnostics,
                 package_name="prompts-only-pkg",
                 logger=logger,
                 ctx=ctx,
@@ -730,7 +733,7 @@ class TestAmendment6Warning:
                 allow_executables=authorized_exec_map(AUTHORIZED_GATE_DISABLED),
             )
 
-        warning_calls = [c for c in logger.warning.call_args_list if "cowork" in str(c).lower()]
+        warning_calls = [c for c in diagnostics.warn.call_args_list if "cowork" in str(c).lower()]
         assert len(warning_calls) == 1
         msg = str(warning_calls[0])
         assert "prompts" in msg
@@ -755,7 +758,9 @@ def test_unsupported_primitive_goldens_cover_every_flagged_target() -> None:
 
 
 @pytest.mark.parametrize("target_name", sorted(_UNSUPPORTED_PRIMITIVE_GOLDENS))
-def test_unsupported_primitive_warning_golden(tmp_path: Path, target_name: str) -> None:
+def test_unsupported_primitive_warning_golden_is_rendered_once(
+    tmp_path: Path, target_name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
     from apm_cli.install.target_warnings import warn_unsupported_primitives
     from apm_cli.utils.diagnostics import DiagnosticCollector
 
@@ -763,13 +768,16 @@ def test_unsupported_primitive_warning_golden(tmp_path: Path, target_name: str) 
     for sub in ("agents", "prompts", "instructions", "hooks", "skills"):
         (apm_dir / sub).mkdir(parents=True)
         (apm_dir / sub / "x.md").write_text("# x\n", encoding="utf-8")
-    pkg = MagicMock(install_path=tmp_path)
-    ctx = MagicMock(cowork_nonsupported_warned=False)
-    logger = MagicMock()
+    diagnostics = DiagnosticCollector()
 
     warn_unsupported_primitives(
-        pkg, "pkg", [KNOWN_TARGETS[target_name]], ctx, DiagnosticCollector(), logger
+        MagicMock(install_path=tmp_path),
+        "pkg",
+        [KNOWN_TARGETS[target_name]],
+        MagicMock(cowork_nonsupported_warned=False),
+        diagnostics,
     )
+    diagnostics.render_summary()
 
-    messages = [c.args[0] for c in logger.warning.call_args_list]
-    assert messages == [_UNSUPPORTED_PRIMITIVE_GOLDENS[target_name]]
+    out = " ".join(capsys.readouterr().out.split())
+    assert out.count(_UNSUPPORTED_PRIMITIVE_GOLDENS[target_name]) == 1, out

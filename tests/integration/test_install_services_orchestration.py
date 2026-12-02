@@ -384,7 +384,7 @@ class TestIntegratePackagePrimitives:
             )
 
         assert ctx.cowork_nonsupported_warned is True
-        logger.warning.assert_called_once()
+        logger.warning.assert_not_called()
         diagnostics.warn.assert_called_once()
         message = diagnostics.warn.call_args.args[0]
         assert "warning-pkg" in message

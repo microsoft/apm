@@ -345,7 +345,6 @@ def integrate_package_primitives(  # noqa: PLR0913
         projection_targets,
         ctx,
         diagnostics,
-        logger,
     )
 
     def _log_integration(msg):
