@@ -48,8 +48,8 @@ class NativeScan:
     items: tuple[Item, ...] = ()
     coverage: tuple[CoverageCell, ...] = ()
     not_visible: tuple[NotVisible, ...] = ()
-    detected: tuple[str, ...] = ()
     skipped: tuple[str, ...] = ()
+    order_rules: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -58,6 +58,7 @@ class _Readers:
 
     scan: Any = None
     harnesses_for: Any = None
+    tier_of: Any = None
     records: Mapping[str, Any] = field(default_factory=dict)
 
 
@@ -66,17 +67,11 @@ def _readers() -> _Readers:
         from . import readers as package  # type: ignore[attr-defined]
     except ImportError:
         return _Readers()
-    records: Mapping[str, Any] = {}
-    try:
-        from .readers.records import READERS  # type: ignore[import-not-found]
-
-        records = READERS
-    except ImportError:
-        pass
     return _Readers(
         scan=getattr(package, "scan", None),
         harnesses_for=getattr(package, "harnesses_for", None),
-        records=records,
+        tier_of=getattr(package, "tier_of", None),
+        records=getattr(package, "READERS", None) or {},
     )
 
 
@@ -144,50 +139,50 @@ def _not_checked(item: Item) -> Item:
 
 
 def _harness_refs(
-    path: str, scope: Scope, readers: _Readers, detected: frozenset[str]
+    path: str,
+    scope: Scope,
+    readers: _Readers,
+    scan_ctx: Mapping[str, Any],
+    detected: frozenset[str],
 ) -> tuple[HarnessRef, ...]:
     if readers.harnesses_for is None:
         return ()
     try:
-        names = readers.harnesses_for(path, scope) or ()
+        names = readers.harnesses_for(path, scope, scan_ctx) or ()
     except Exception:
         return ()
     return tuple(HarnessRef(harness=name, detected=name in detected) for name in sorted(names))
-
-
-def _with_harnesses(item: Item, readers: _Readers, detected: frozenset[str]) -> Item:
-    locations = tuple(
-        replace(location, harnesses=_harness_refs(location.path, item.scope, readers, detected))
-        for location in item.locations
-    )
-    return replace(item, locations=locations)
 
 
 def join(
     layers: Sequence[ApmLayer],
     scan: NativeScan,
     readers: _Readers | None = None,
-) -> tuple[list[Item], frozenset[str]]:
-    """Join APM and native items; return ``(items, detected harnesses)``."""
+    *,
+    scan_ctx: Mapping[str, Any] | None = None,
+    detected: Iterable[str] = (),
+) -> list[Item]:
+    """Join APM and native items, one location per physical path."""
     readers = readers or _Readers()
-    apm_targets = {
-        target
-        for layer in layers
-        for item in layer.items
-        for location in item.locations
-        for target in location.targets
-    }
-    detected = frozenset(scan.detected) | frozenset(
-        target for target in apm_targets if target in readers.records or not readers.records
-    )
+    seen_detected = frozenset(detected)
     apm_paths = sorted(
         {location.path for layer in layers for item in layer.items for location in item.locations},
         key=len,
     )
     unreadable = {layer.scope for layer in layers if layer.lock == "unreadable"}
-    items: list[Item] = [
-        _with_harnesses(item, readers, detected) for layer in layers for item in layer.items
-    ]
+    items: list[Item] = []
+    for layer in layers:
+        for item in layer.items:
+            locations = tuple(
+                replace(
+                    location,
+                    harnesses=_harness_refs(
+                        location.path, item.scope, readers, scan_ctx or {}, seen_detected
+                    ),
+                )
+                for location in item.locations
+            )
+            items.append(replace(item, locations=locations))
     seen: set[tuple[str, str | None]] = set()
     for native in scan.items:
         if native.source.layer in APM_LAYERS:
@@ -205,7 +200,41 @@ def join(
         if native.scope in unreadable:
             item = _not_checked(item)
         items.append(item)
-    return items, detected
+    return items
+
+
+# -- detection -------------------------------------------------------------------
+
+
+def detect(
+    ctx: Mapping[str, Any], layers: Sequence[ApmLayer], readers: _Readers
+) -> tuple[str, ...]:
+    """Harnesses detected here: a signal folder exists, apm.yml or the ledger targets it."""
+    from ..core.target_detection import detect_signals, read_manifest_target
+
+    found: set[str] = set()
+    scopes = set(ctx.get("scopes") or ())
+    cwd = ctx.get("cwd")
+    if cwd is not None and "project" in scopes:
+        found.update(signal.target for signal in detect_signals(Path(cwd)))
+        found.update(read_manifest_target(Path(cwd)) or ())
+    if "user" in scopes:
+        home = ctx.get("home") or os.path.expanduser("~")
+        found.update(signal.target for signal in detect_signals(Path(home)))
+    found.update(
+        target
+        for layer in layers
+        for item in layer.items
+        for location in item.locations
+        for target in location.targets
+    )
+    if readers.records:
+        found = {
+            name
+            for name in found
+            if name in readers.records and getattr(readers.records[name], "is_harness", True)
+        }
+    return tuple(sorted(found))
 
 
 # -- selection -------------------------------------------------------------------
@@ -229,12 +258,12 @@ def matches_name(item: Item, name: str) -> bool:
     return name.casefold() in _names_of(item)
 
 
-def _select_targets(item: Item, targets: frozenset[str]) -> Item | None:
+def _select_harnesses(item: Item, wanted: frozenset[str]) -> Item | None:
     kept = tuple(
         location
         for location in item.locations
-        if targets.intersection(ref.harness for ref in location.harnesses)
-        or targets.intersection(location.targets)
+        if wanted.intersection(ref.harness for ref in location.harnesses)
+        or wanted.intersection(location.targets)
     )
     if not kept:
         return None
@@ -250,15 +279,17 @@ def _restate(item: Item) -> Item:
     return replace(item, state=state)
 
 
-def select(items: Iterable[Item], *, targets: Sequence[str] | None, name: str | None) -> list[Item]:
+def select(
+    items: Iterable[Item], *, harnesses: Sequence[str] | None, name: str | None
+) -> list[Item]:
     """Apply ``--target`` and NAME before anything is summarised."""
     selected: list[Item] = []
-    wanted = frozenset(targets or ())
+    wanted = frozenset(harnesses or ())
     for item in items:
         if name is not None and not matches_name(item, name):
             continue
         if wanted:
-            narrowed = _select_targets(item, wanted)
+            narrowed = _select_harnesses(item, wanted)
             if narrowed is None:
                 continue
             item = narrowed
@@ -269,43 +300,77 @@ def select(items: Iterable[Item], *, targets: Sequence[str] | None, name: str | 
 # -- ORDER under one target ------------------------------------------------------
 
 
-def _rules_for(readers: _Readers, harness: str) -> dict[str, Any]:
+def _rule_for(readers: _Readers, harness: str, kind: str) -> Any:
     record = readers.records.get(harness)
-    rules = getattr(record, "order_rules", None) or ()
-    return {getattr(rule, "kind", None): rule for rule in rules}
-
-
-def _expand_root(template: str, scope_roots: Mapping[str, str]) -> str | None:
-    if template.startswith("~"):
-        home = scope_roots.get("user")
-        return os.path.normpath(home + template[1:]) if home else None
-    if os.path.isabs(template):
-        return os.path.normpath(template)
-    project = scope_roots.get("project")
-    return os.path.normpath(os.path.join(project, template)) if project else None
-
-
-def _rank(path: str, ranking: Sequence[str], scope_roots: Mapping[str, str]) -> int | None:
-    for index, template in enumerate(ranking):
-        root = _expand_root(template, scope_roots)
-        if root is not None and _under(path, [root]):
-            return index
+    for rule in getattr(record, "order_rules", None) or ():
+        if getattr(rule, "kind", None) == kind:
+            return rule
     return None
+
+
+def _copy_tier(
+    item: Item, harness: str, readers: _Readers, scan_ctx: Mapping[str, Any]
+) -> str | None:
+    """The ORDER tier of an observed copy; ``None`` when any location's tier is unknown."""
+    if readers.tier_of is None:
+        return None
+    tiers = set()
+    for location in item.locations:
+        if location.evidence.present == "no":
+            continue
+        try:
+            tier = readers.tier_of(harness, location.path, item.scope, scan_ctx)
+        except Exception:
+            return None
+        if tier is None:
+            return None
+        tiers.add(tier)
+    return tiers.pop() if len(tiers) == 1 else None
+
+
+def _copy_orders(
+    copies: Sequence[Item], rule: Any, harness: str, readers: _Readers, scan_ctx
+) -> list[tuple[str | None, int | None]]:
+    missing = [all(loc.evidence.present == "no" for loc in item.locations) for item in copies]
+    kind = getattr(rule, "rule", None)
+    if kind == "coexist":
+        return [(None, None) if gone else ("coexist", None) for gone in missing]
+    ranking = tuple(getattr(rule, "ranking", None) or ())
+    if kind != "ranked" or not ranking:
+        return [(None, None) if gone else ("unknown", None) for gone in missing]
+    positions: list[int | None] = []
+    for item, gone in zip(copies, missing, strict=True):
+        tier = None if gone else _copy_tier(item, harness, readers, scan_ctx)
+        positions.append(ranking.index(tier) if tier in ranking else None)
+    observed = [pos for pos, gone in zip(positions, missing, strict=True) if not gone]
+    if any(pos is None for pos in observed) or len(set(observed)) != len(observed):
+        tie = "coexist" if getattr(rule, "ties", None) == "coexist" else "unknown"
+        same_tier = None not in observed
+        word = tie if same_tier else "unknown"
+        return [(None, None) if gone else (word, None) for gone in missing]
+    order = sorted(observed)
+    result: list[tuple[str | None, int | None]] = []
+    for pos, gone in zip(positions, missing, strict=True):
+        if gone or pos is None:
+            result.append((None, None))
+            continue
+        rank = order.index(pos) + 1
+        result.append(("higher" if rank == 1 else "lower", rank))
+    return result
 
 
 def apply_order(
     items: Sequence[Item],
     target: str,
     readers: _Readers,
-    scope_roots: Mapping[str, str],
+    scan_ctx: Mapping[str, Any] | None = None,
 ) -> list[Item]:
     """Annotate same-name copies with the target's documented ORDER.
 
     ORDER reports the documented order of the observed copies, never what a
-    session picked: a missing copy is never ranked, and no rule, a tie rule
-    or a copy outside every ranked root gives ``unknown``.
+    session picked: a missing copy is never ranked; no rule, a tie within one
+    tier or a copy whose tier cannot be read gives ``unknown``.
     """
-    rules = _rules_for(readers, target)
     copies: dict[tuple[str, str], list[int]] = {}
     for index, item in enumerate(items):
         copies.setdefault((item.kind, item.name.casefold()), []).append(index)
@@ -313,79 +378,46 @@ def apply_order(
     for (kind, _name), indexes in copies.items():
         if len(indexes) < 2:
             continue
-        rule = rules.get(kind)
-        ranking = tuple(getattr(rule, "ranking", None) or ())
-        ties = getattr(rule, "ties", None) if rule is not None else None
+        rule = _rule_for(readers, target, kind)
         url = getattr(rule, "doc_url", None) if rule is not None else None
-        ranks: dict[int, int | None] = {}
-        for index in indexes:
-            item = items[index]
-            present = [loc for loc in item.locations if loc.evidence.present != "no"]
-            positions = [_rank(loc.path, ranking, scope_roots) for loc in present]
-            known = [position for position in positions if position is not None]
-            ranks[index] = (
-                min(known) if present and len(known) == len(positions) and ranking else None
-            )
-        ranked = sorted({rank for rank in ranks.values() if rank is not None})
-        all_ranked = all(rank is not None for rank in ranks.values())
-        distinct = len(ranked) == len([r for r in ranks.values() if r is not None])
-        for index in indexes:
-            item = items[index]
-            missing = all(loc.evidence.present == "no" for loc in item.locations)
-            if missing:
-                order, order_rank = None, None
-            elif ties == "coexist":
-                order, order_rank = "coexist", None
-            elif rule is None or ties not in {"first"} or not all_ranked or not distinct:
-                order, order_rank = "unknown", None
-            else:
-                order_rank = ranked.index(ranks[index]) + 1
-                order = "higher" if order_rank == 1 else "lower"
-            result[index] = _with_order(item, target, order, order_rank, url)
+        group = [items[index] for index in indexes]
+        orders = _copy_orders(group, rule, target, readers, scan_ctx or {})
+        for index, (order, rank) in zip(indexes, orders, strict=True):
+            result[index] = _with_order(items[index], target, order, rank, url)
     return result
 
 
 def _with_order(
     item: Item, target: str, order: str | None, order_rank: int | None, url: str | None
 ) -> Item:
-    locations = []
-    for location in item.locations:
-        refs = tuple(
-            replace(ref, order=order, order_rank=order_rank, rule_url=url)
-            if ref.harness == target
-            else ref
-            for ref in location.harnesses
+    locations = tuple(
+        replace(
+            location,
+            harnesses=tuple(
+                replace(ref, order=order, order_rank=order_rank, rule_url=url)
+                if ref.harness == target
+                else ref
+                for ref in location.harnesses
+            ),
         )
-        locations.append(replace(location, harnesses=refs))
-    return replace(item, locations=tuple(locations))
-
-
-def _order_rules_context(readers: _Readers, harnesses: Iterable[str]) -> dict[str, Any]:
-    context: dict[str, Any] = {}
-    for harness in harnesses:
-        rules = {
-            kind: {"url": getattr(rule, "doc_url", None), "text": getattr(rule, "text", None)}
-            for kind, rule in _rules_for(readers, harness).items()
-            if kind
-        }
-        if rules:
-            context[harness] = rules
-    return context
+        for location in item.locations
+    )
+    return replace(item, locations=locations)
 
 
 # -- build -----------------------------------------------------------------------
 
 
-def _scan(readers: _Readers, ctx: Mapping[str, Any]) -> NativeScan:
+def _scan(readers: _Readers, scan_ctx: Mapping[str, Any]) -> NativeScan:
     if readers.scan is None:
         return NativeScan()
-    result = readers.scan(dict(ctx))
+    result = readers.scan(dict(scan_ctx))
     return NativeScan(
         items=tuple(getattr(result, "items", ()) or ()),
         coverage=tuple(getattr(result, "coverage", ()) or ()),
         not_visible=tuple(getattr(result, "not_visible", ()) or ()),
-        detected=tuple(getattr(result, "detected", ()) or ()),
         skipped=tuple(getattr(result, "skipped", ()) or ()),
+        order_rules=dict(getattr(result, "order_rules", None) or {}),
     )
 
 
@@ -401,21 +433,27 @@ def _sort_key(item: Item) -> tuple:
 
 
 def build(ctx: Mapping[str, Any], *, readers: _Readers | None = None) -> Inventory:
-    """Observe the requested scopes and return the joined, selected inventory."""
+    """Observe the requested scopes and return the joined, selected inventory.
+
+    *ctx* keys: ``cwd`` (None under ``-g``), ``home``, ``scopes``,
+    ``scopes_not_read``, ``harnesses`` (the ``-t`` selection or None),
+    ``name`` and ``ci``.
+    """
     readers = readers if readers is not None else _readers()
     contexts = _scope_contexts(ctx)
     layers = [read_layer(scope_ctx) for scope_ctx in contexts]
-    scan = _scan(readers, ctx)
-    items, detected = join(layers, scan, readers)
-    targets = list(ctx.get("targets") or ()) or None
+    detected = detect(ctx, layers, readers)
+    chosen = list(ctx.get("harnesses") or ()) or None
+    scan_ctx = {**ctx, "harnesses": chosen or list(detected), "detected": list(detected)}
+    scan = _scan(readers, scan_ctx)
+    items = join(layers, scan, readers, scan_ctx=scan_ctx, detected=detected)
     name = ctx.get("name")
-    items = select(items, targets=targets, name=name)
-    single = targets[0] if targets and len(targets) == 1 else None
-    scope_roots = {scope_ctx.scope: str(scope_ctx.deploy_root) for scope_ctx in contexts}
+    items = select(items, harnesses=chosen, name=name)
+    single = chosen[0] if chosen and len(chosen) == 1 else None
     if single is not None:
-        items = apply_order(items, single, readers, scope_roots)
-    harnesses = tuple(sorted(detected))
+        items = apply_order(items, single, readers, scan_ctx)
     cwd = ctx.get("cwd")
+    has_manifest = _has_manifest(cwd)
     context: dict[str, Any] = {
         "roots": {
             "project": os.path.abspath(cwd) if cwd else None,
@@ -423,14 +461,16 @@ def build(ctx: Mapping[str, Any], *, readers: _Readers | None = None) -> Invento
         },
         "scopes": list(ctx.get("scopes") or ()),
         "scopes_not_read": list(ctx.get("scopes_not_read") or ()),
-        "harnesses": list(harnesses),
+        "harnesses": list(detected),
         "skipped": sorted(scan.skipped),
         "target": single,
         "name": name,
         "profiles_applied": [],
-        "has_manifest": _has_manifest(cwd),
-        "ancestor_manifest": _ancestor_manifest(cwd) if not _has_manifest(cwd) else None,
-        "order_rules": _order_rules_context(readers, harnesses),
+        "has_manifest": has_manifest,
+        "ancestor_manifest": None if has_manifest else _ancestor_manifest(cwd),
+        "order_rules": {
+            harness: rules for harness, rules in scan.order_rules.items() if harness in detected
+        },
     }
     coverage = tuple(cell for layer in layers for cell in layer.coverage) + scan.coverage
     return Inventory(
@@ -441,4 +481,4 @@ def build(ctx: Mapping[str, Any], *, readers: _Readers | None = None) -> Invento
     )
 
 
-__all__ = ["NativeScan", "apply_order", "build", "join", "matches_name", "select"]
+__all__ = ["NativeScan", "apply_order", "build", "detect", "join", "matches_name", "select"]

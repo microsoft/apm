@@ -68,22 +68,20 @@ def test_native_observation_of_an_apm_path_is_dropped_others_are_found() -> None
             _native("nested", f"{PROJECT}/.agents/skills/demo/inner"),
             _native("mine", f"{PROJECT}/.agents/skills/mine"),
         ),
-        detected=("codex",),
     )
 
-    items, detected = join([_layer(apm)], scan)
+    items = join([_layer(apm)], scan)
 
     assert [(item.name, item.source.layer, item.state) for item in items] == [
         ("demo", "apm-project", "ok"),
         ("mine", "unrecorded", "found"),
     ]
-    assert "codex" in detected
 
 
 def test_unreadable_lock_makes_native_items_not_checked() -> None:
     scan = NativeScan(items=(_native("mine", f"{PROJECT}/.agents/skills/mine"),))
 
-    items, _ = join([_layer(lock="unreadable")], scan)
+    items = join([_layer(lock="unreadable")], scan)
 
     (item,) = items
     assert (item.source.layer, item.source.owner, item.source.tier) == (
@@ -95,13 +93,10 @@ def test_unreadable_lock_makes_native_items_not_checked() -> None:
 
 
 def test_apm_locations_get_harnesses_from_the_reader_records() -> None:
-    readers = _Readers(
-        harnesses_for=lambda path, scope: ("cursor", "codex"),
-        records={"codex": object(), "cursor": object()},
-    )
-    scan = NativeScan(detected=("codex",))
+    readers = _Readers(harnesses_for=lambda path, scope, ctx: ("cursor", "codex"))
+    layer = _layer(_apm("demo", f"{PROJECT}/.agents/skills/demo"))
 
-    items, _ = join([_layer(_apm("demo", f"{PROJECT}/.agents/skills/demo"))], scan, readers)
+    items = join([layer], NativeScan(), readers, detected=("codex",))
 
     assert items[0].locations[0].harnesses == (
         HarnessRef(harness="codex", detected=True),
@@ -122,19 +117,19 @@ def test_target_selection_runs_before_the_state_is_summarised() -> None:
         locations=clean.locations + edited.locations,
     )
 
-    (selected,) = select([item], targets=["copilot"], name=None)
+    (selected,) = select([item], harnesses=["copilot"], name=None)
 
     assert selected.state == "ok"
     assert [location.path for location in selected.locations] == [f"{PROJECT}/.github/skills/demo"]
-    assert select([item], targets=["gemini"], name=None) == []
+    assert select([item], harnesses=["gemini"], name=None) == []
 
 
 @pytest.mark.parametrize("name", ["DEMO", "acme/tools", "Tools"])
 def test_name_matches_item_package_and_short_name_case_insensitively(name: str) -> None:
     item = _apm("demo", f"{PROJECT}/.agents/skills/demo")
 
-    assert select([item], targets=None, name=name) == [item]
-    assert select([item], targets=None, name="demos") == []
+    assert select([item], harnesses=None, name=name) == [item]
+    assert select([item], harnesses=None, name="demos") == []
 
 
 def _with_target(item: Item, harness: str) -> Item:
@@ -143,46 +138,51 @@ def _with_target(item: Item, harness: str) -> Item:
     return replace(item, locations=(replace(location, harnesses=(ref,)),))
 
 
+def _tier(harness: str, path: str, scope: str, ctx) -> str | None:
+    return {"project": "workspace", "user": "user"}[scope]
+
+
 def _order(items, rule) -> list[tuple[str | None, int | None]]:
-    readers = _Readers(records={"gemini": SimpleNamespace(order_rules=(rule,) if rule else ())})
-    ordered = apply_order(items, "gemini", readers, {"project": PROJECT, "user": HOME})
+    record = SimpleNamespace(order_rules=(rule,) if rule else ())
+    readers = _Readers(records={"gemini": record}, tier_of=_tier)
+    ordered = apply_order(items, "gemini", readers, {})
     return [
         (item.locations[0].harnesses[0].order, item.locations[0].harnesses[0].order_rank)
         for item in ordered
     ]
 
 
-def _copies(user_content: str = "matches") -> list[Item]:
+def _copies(project_content: str = "matches", user_scope: str = "user") -> list[Item]:
     return [
-        _with_target(_native("x", f"{HOME}/.agents/skills/x", scope="user"), "gemini"),
-        _with_target(_apm("x", f"{PROJECT}/.gemini/skills/x", content=user_content), "gemini"),
+        _with_target(_native("x", f"{HOME}/.agents/skills/x", scope=user_scope), "gemini"),
+        _with_target(_apm("x", f"{PROJECT}/.gemini/skills/x", content=project_content), "gemini"),
     ]
 
 
-def test_order_ranks_observed_copies_by_the_documented_rule() -> None:
-    rule = SimpleNamespace(
-        kind="skill",
-        ranking=(".gemini/skills", "~/.agents/skills"),
-        ties="first",
-        doc_url="https://example.invalid/skills",
+def _rule(rule: str, ranking=("workspace", "user"), ties: str = "unknown"):
+    return SimpleNamespace(
+        kind="skill", rule=rule, ranking=ranking, ties=ties, doc_url="https://example.invalid"
     )
 
-    assert _order(_copies(), rule) == [("lower", 2), ("higher", 1)]
+
+def test_order_ranks_observed_copies_by_the_documented_rule() -> None:
+    assert _order(_copies(), _rule("ranked")) == [("lower", 2), ("higher", 1)]
 
 
 def test_order_is_unknown_without_a_rule_and_coexist_when_documented() -> None:
-    coexist = SimpleNamespace(kind="skill", ranking=(), ties="coexist", doc_url="")
-
     assert _order(_copies(), None) == [("unknown", None), ("unknown", None)]
-    assert _order(_copies(), coexist) == [("coexist", None), ("coexist", None)]
+    assert _order(_copies(), _rule("coexist")) == [("coexist", None), ("coexist", None)]
+
+
+def test_copies_in_one_tier_tie_as_unknown() -> None:
+    assert _order(_copies(user_scope="project"), _rule("ranked")) == [
+        ("unknown", None),
+        ("unknown", None),
+    ]
 
 
 def test_a_missing_copy_is_never_ranked() -> None:
-    rule = SimpleNamespace(
-        kind="skill", ranking=(".gemini/skills", "~/.agents/skills"), ties="first", doc_url=""
-    )
-
-    assert _order(_copies(user_content="missing"), rule)[1] == (None, None)
+    assert _order(_copies(project_content="missing"), _rule("ranked"))[1] == (None, None)
 
 
 def test_build_carries_the_render_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -198,7 +198,7 @@ def test_build_carries_the_render_context(tmp_path: Path, monkeypatch: pytest.Mo
             "home": str(tmp_path / "home"),
             "scopes": ["project", "user", "system"],
             "scopes_not_read": [],
-            "targets": ["codex"],
+            "harnesses": ["codex"],
             "name": None,
             "ci": False,
         },
