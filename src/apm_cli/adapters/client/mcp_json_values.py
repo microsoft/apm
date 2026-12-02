@@ -30,13 +30,19 @@ class McpJsonSpec:
     allowed_keys: tuple[str, ...] = ()
     """Server keys the harness reads; others are not written (empty: all)."""
     interpolated_fields: tuple[str, ...] = ()
-    """Mapping fields whose string values the harness expands (empty: all)."""
+    """Fields whose string values the harness expands; empty means none."""
     exec_prefix: str | None = None
     """Value prefix the harness runs as a shell command: such a value is refused."""
     literal_dollar: str | None = None
     """Spelling of a literal ``$`` in interpolated fields (APM ``${VAR}`` kept)."""
     name_pattern: str | None = None
     """Full-match pattern a server name must satisfy."""
+
+    def __post_init__(self) -> None:
+        if (self.exec_prefix or self.literal_dollar) and not self.interpolated_fields:
+            raise ValueError(
+                "exec_prefix and literal_dollar apply to interpolated_fields; name them"
+            )
 
 
 def _interpolated(spec: McpJsonSpec, node: Any, path: str = "") -> Iterator[tuple[str, Any]]:
@@ -45,7 +51,12 @@ def _interpolated(spec: McpJsonSpec, node: Any, path: str = "") -> Iterator[tupl
         yield f"{path}.{node['name']}", node["value"]  # registry ``[{name, value}]`` form
     elif isinstance(node, Mapping):
         for key, value in node.items():
-            inside = f"{path}.{key}" if path else key * (key in spec.interpolated_fields)
+            if path:
+                inside = f"{path}.{key}"
+            elif key in spec.interpolated_fields:
+                inside = key
+            else:
+                inside = ""
             yield from _interpolated(spec, value, inside)
     elif isinstance(node, list):
         for value in node:
@@ -89,8 +100,16 @@ def encode_mcp_server(spec: McpJsonSpec, name: str, entry: Mapping[str, Any]):
     if reason:
         return None, reason
     for key in spec.interpolated_fields if spec.literal_dollar else ():
-        if isinstance(out.get(key), dict):
-            out[key] = {f: _escape(v, spec.literal_dollar) for f, v in out[key].items()}
+        value = out.get(key)
+        if isinstance(value, dict):
+            out[key] = {f: _escape(v, spec.literal_dollar) for f, v in value.items()}
+        elif isinstance(value, list):  # registry ``[{name, value}]`` form
+            out[key] = [
+                {**item, "value": _escape(item["value"], spec.literal_dollar)}
+                if isinstance(item, dict) and "value" in item
+                else item
+                for item in value
+            ]
     return out, None
 
 

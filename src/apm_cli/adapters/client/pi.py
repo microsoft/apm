@@ -32,6 +32,7 @@ class PiClientAdapter(KiroClientAdapter):
             evidence_url=spec.evidence_url,
         )
         attrs = {"target_name": name, "_client_label": spec.label, "mcp_json_spec": spec}
+        attrs["__module__"] = cls.__module__
         return type(cls.__name__, (cls,), {**attrs, "remote_shape": shape})
 
     def _get_kiro_root(self) -> Path:

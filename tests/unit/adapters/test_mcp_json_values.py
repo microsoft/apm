@@ -97,3 +97,70 @@ def test_updates_keep_every_other_server_and_warn_once_per_refusal() -> None:
         "Refused MCP server 'b.ad' for Harness",
     ]
     assert all(w.endswith("; nothing written for it") for w in warnings)
+
+
+@pytest.mark.parametrize("rule", [{"exec_prefix": "!"}, {"literal_dollar": "$$"}])
+def test_value_rules_without_interpolated_fields_are_rejected(rule) -> None:
+    """Empty interpolated_fields means none, so a value rule there would never run."""
+    with pytest.raises(ValueError, match="interpolated_fields"):
+        McpJsonSpec(**_BASE, **rule)
+
+
+def test_registry_list_form_is_escaped_and_judged() -> None:
+    entry = {
+        "command": "c",
+        "env": [{"name": "P", "value": "costs $5"}, {"name": "T", "value": "${T}"}],
+    }
+    encoded, why = encode_mcp_server(SHELL, "ok", entry)
+    assert why is None
+    assert encoded["env"] == [{"name": "P", "value": "costs $$5"}, {"name": "T", "value": "${T}"}]
+    refused, reason = encode_mcp_server(SHELL, "ok", {"env": [{"name": "X", "value": "!x"}]})
+    assert (refused, reason.split(" starts")[0]) == (None, "'env.X'")
+
+
+def _declared_adapters() -> list[str]:
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    return [p.mcp_json.adapter for p in KNOWN_TARGETS.values() if p.mcp_json is not None]
+
+
+def test_registry_declared_adapters_live_in_the_client_package_and_import() -> None:
+    """The factory imports each by string path, so it must exist where the build looks."""
+    import importlib
+
+    specs = _declared_adapters()
+    assert specs
+    for spec in specs:
+        module, _, attr = spec.partition(":")
+        assert module.startswith("apm_cli.adapters.client."), spec
+        assert isinstance(getattr(importlib.import_module(module), attr), type), spec
+
+
+def test_the_binary_build_freezes_every_client_adapter_module() -> None:
+    """PyInstaller cannot follow the factory's string imports; the spec collects the package."""
+    import ast
+    from pathlib import Path
+
+    spec = Path(__file__).resolve().parents[3] / "build" / "apm.spec"
+    collected = {
+        node.args[0].value
+        for node in ast.walk(ast.parse(spec.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "id", None) == "collect_submodules"
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+    }
+    assert "apm_cli.adapters.client" in collected
+
+
+def _declared_specs() -> list:
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    return [p.mcp_json for p in KNOWN_TARGETS.values() if p.mcp_json is not None]
+
+
+@pytest.mark.parametrize("spec", _declared_specs(), ids=lambda s: s.label)
+def test_every_declared_spec_keeps_the_proven_encoding_rules(spec) -> None:
+    """A data edit that switches off a rule the encoder tests prove fails here."""
+    fields = ("interpolated_fields", "exec_prefix", "literal_dollar", "name_pattern")
+    assert {f: getattr(spec, f) for f in fields} == {f: getattr(SHELL, f) for f in fields}
