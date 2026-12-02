@@ -444,11 +444,11 @@ def _agent_plugin_skill_name_for_hint(package_info, skill_subset) -> str | None:
     return plugin.components.skills[0].directory_name
 
 
-def agent_plugin_skip_package_key(dep_ref) -> str:
+def agent_plugin_skip_package_key(dep_ref, dep_key: str | None = None) -> str:
     """The package a target-exclusion diagnostic names, as install records it."""
     if dep_ref.is_local and dep_ref.local_path:
         return dep_ref.local_path
-    return dep_ref.get_unique_key()
+    return dep_key if dep_key is not None else dep_ref.get_unique_key()
 
 
 def agent_plugin_target_skip_message(
@@ -518,7 +518,7 @@ def _record_agent_plugin_target_skip(
     dep_key = materialization.dep_key
     deltas["installed"] = 0
     ctx.package_deployed_files[dep_key] = []
-    package_key = dep_ref.local_path if (dep_ref.is_local and dep_ref.local_path) else dep_key
+    package_key = agent_plugin_skip_package_key(dep_ref, dep_key)
     ctx.diagnostics.agent_plugin_target_excluded(
         _agent_plugin_target_skip_message(source, materialization, error),
         package=package_key,
