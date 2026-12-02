@@ -648,10 +648,21 @@ def test_pi_mcp_server_install_update_uninstall(lifecycle_world: World, scope: s
     assert _servers(config).get(MCP_SERVER, {}).get("args") == ["--stdio", "--v2"]
     _assert_user_kept(config, "update")
 
-    scene.apm("uninstall", scene.spec)
+    before_uninstall = ArtifactSnapshotSet.capture(roots)
+    uninstalled = scene.apm("uninstall", scene.spec)
     assert config.is_file(), "M5: uninstall deleted a file the user created"
-    assert json.loads(config.read_text(encoding="utf-8")) == USER_MCP, config.read_text()
+    document = json.loads(config.read_text(encoding="utf-8"))
+    assert document == USER_MCP, config.read_text()
     assert not scene.lock_rows(), "I1: uninstall kept the lock row"
+    root, _, rel = LAYOUT[scope].mcp.partition(":")
+    _receipt(
+        "HC-MCP-01",
+        scope,
+        before_uninstall,
+        ArtifactSnapshotSet.capture(roots),
+        uninstalled,
+        Evidence(exit=0, present={root: (rel,)}, expected=USER_MCP, observed=document),
+    )
 
 
 @pytest.mark.parametrize("scope", sorted(LAYOUT))
@@ -694,6 +705,7 @@ def test_pi_mcp_refuses_a_malformed_user_file(
     _seed(config, MALFORMED[kind])
     before = config.read_bytes()
 
+    pre = ArtifactSnapshotSet.capture(roots)
     result = _approved(scene, "install", scene.spec)
 
     output = " ".join(f"{result.stdout}\n{result.stderr}".split())
@@ -702,6 +714,15 @@ def test_pi_mcp_refuses_a_malformed_user_file(
     assert re.search(r"\[!\] Refusing to change \S*mcp\.json: it is not valid JSON", output), output
     assert "APM left the file unchanged" in output, output
     assert config.read_bytes() == before, "M4: a malformed mcp.json was rewritten"
+    root, _, rel = LAYOUT[scope].mcp.partition(":")
+    _receipt(
+        "HC-MCP-03",
+        scope,
+        pre,
+        ArtifactSnapshotSet.capture(roots),
+        result,
+        Evidence(exit=1, unchanged={root: (rel,)}),
+    )
 
 
 # -- MCP security (CTO: refuse, never neutralise) ---------------------------------
@@ -839,11 +860,14 @@ def test_pi_mcp_header_literal_dollar_is_escaped(lifecycle_world: World) -> None
     _assert_user_kept(config, "header-escape")
 
 
-def test_pi_mcp_skips_an_sse_server_and_writes_the_others(lifecycle_world: World) -> None:
+@pytest.mark.parametrize("scope", sorted(LAYOUT))
+def test_pi_mcp_skips_an_sse_server_and_writes_the_others(
+    lifecycle_world: World, scope: str
+) -> None:
     """Pi has no SSE transport: an SSE server is skipped with a [!] line naming it and
     Pi, nothing for it is written, and the package's stdio server is still written."""
-    scene, roots = _mcp_scene(lifecycle_world, "project")
-    config = _mcp_path(roots, "project")
+    scene, roots = _mcp_scene(lifecycle_world, scope)
+    config = _mcp_path(roots, scope)
     _seed(config)
     manifest = scene.package_root / "apm.yml"
     data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
@@ -855,6 +879,7 @@ def test_pi_mcp_skips_an_sse_server_and_writes_the_others(lifecycle_world: World
     }
     data["dependencies"]["mcp"] = [sse, data["dependencies"]["mcp"][0]]
     manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    pre = ArtifactSnapshotSet.capture(roots)
 
     result = _approved(scene, "install", scene.spec)
 
@@ -862,11 +887,25 @@ def test_pi_mcp_skips_an_sse_server_and_writes_the_others(lifecycle_world: World
     warnings = [
         b for b in status_blocks(f"{result.stdout}\n{result.stderr}") if b.startswith("[!]")
     ]
-    assert any("sse-srv" in b and "SSE" in b and "Pi" in b for b in warnings), warnings
+    named = [b for b in warnings if "sse-srv" in b and "SSE" in b and "Pi" in b]
+    assert len(named) == 1, warnings
     servers = _servers(config)
     assert "sse-srv" not in servers and "sse-srv" not in config.read_text(encoding="utf-8")
     assert servers.get(MCP_SERVER, {}).get("command") == INERT, servers
     _assert_user_kept(config, "sse")
+    lock = LockFile.read(scene.manifest_root / "apm.lock.yaml")
+    assert lock is not None, "no lockfile"
+    claimed = lock.mcp_target_servers.get(TARGET) or ()
+    assert MCP_SERVER in claimed and "sse-srv" not in claimed, f"pi MCP claims: {claimed}"
+    root, _, rel = LAYOUT[scope].mcp.partition(":")
+    _receipt(
+        "HC-MCP-04",
+        scope,
+        pre,
+        ArtifactSnapshotSet.capture(roots),
+        result,
+        Evidence(exit=0, present={root: (rel,)}, expected=1, observed=len(named)),
+    )
 
 
 def test_pi_mcp_leaves_a_non_pi_target_untouched(lifecycle_world: World) -> None:
