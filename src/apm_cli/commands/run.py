@@ -22,9 +22,18 @@ from ._helpers import (
 @click.argument("script_name", required=False)
 @click.option("--param", "-p", multiple=True, help="Parameter in format name=value")
 @click.option("--verbose", "-v", is_flag=True, help="Show detailed output")
+@click.option(
+    "--list",
+    "list_scripts",
+    is_flag=True,
+    help="List the scripts in apm.yml and exit (runs nothing)",
+)
 @click.pass_context
-def run(ctx, script_name, param, verbose):
+def run(ctx, script_name, param, verbose, list_scripts):
     """Run a script from apm.yml (uses 'start' script if no name specified)."""
+    if list_scripts:
+        _list_scripts(ctx, script_name, param)
+        return
     logger = CommandLogger("run", verbose=verbose)
     try:
         # If no script name specified, use 'start' script
@@ -89,6 +98,15 @@ def run(ctx, script_name, param, verbose):
     except Exception as e:
         logger.error(f"Error running script: {e}")
         sys.exit(1)
+
+
+def _list_scripts(ctx, script_name, param):
+    """Print the scripts in apm.yml with the 0.39 ``apm list`` renderer; run nothing."""
+    if script_name or param:
+        raise click.UsageError("--list takes no SCRIPT_NAME or --param")
+    from .list_cmd import list as scripts_table
+
+    ctx.invoke(scripts_table)
 
 
 @click.command(help="Preview a script's compiled prompt files")

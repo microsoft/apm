@@ -143,11 +143,11 @@ apm find --source .claude/skills/style-checker/SKILL.md
 To keep the change, `apm export-patch` writes it as a patch for the package's author. To discard
 it, move the file aside and rerun `apm install` (plain `apm install` keeps your edit). See [Inventory and drift](../enterprise/drift-detection/).
 
-## `apm list` does not show my packages
+## Where are my scripts and packages?
 
-**What you see:** `[!] No scripts found.`
+**What you see:** `apm list` does not show the scripts in `apm.yml` or your packages.
 
-`apm list` lists scripts from `apm.yml`. Packages are under `apm deps`:
+`apm run --list` lists the scripts in `apm.yml` and runs nothing. Packages are under `apm deps`:
 
 ```bash frame="terminal"
 apm deps list
