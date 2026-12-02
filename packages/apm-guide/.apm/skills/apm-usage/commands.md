@@ -570,9 +570,9 @@ Agent Plugins v1 packages register natively only with the effective `copilot`
 target today. If target exclusion leaves a non-dry-run install with no deployed package,
 `apm install` exits `1` and prints a recovery command such as
 `apm install kunchenguid/lavish-axi/skills/lavish#main --target codex`; mixed
-installs that deploy at least one other package still exit `0`. For this target
-exclusion, `--dry-run` succeeds as a preview without the per-package recovery
-diagnostic; it does not certify real install success.
+installs that deploy at least one other package still exit `0`. `--dry-run`
+reports the same decision: the excluded package shows as `-> skip` with the same
+recovery diagnostic, once. It exits `0` and does not certify real install success.
 
 Compatibility-only `.codex-plugin/plugin.json` bundles use
 `apm install -g <package> --target codex` with Codex CLI 0.163.0 or later on

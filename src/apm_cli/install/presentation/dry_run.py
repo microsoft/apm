@@ -42,14 +42,21 @@ def render_and_exit(
     selected_apm_dependencies = plan.selected_apm_dependencies if plan.should_install_apm else ()
 
     if selected_apm_dependencies:
-        logger.progress(f"APM dependencies ({plan.apm_dependency_count}):")
+        logger.progress(f"APM dependencies ({len(selected_apm_dependencies)}):")
         for dep in selected_apm_dependencies:
             action = (
-                "update"
+                "skip"
+                if plan.skips(dep) is not None
+                else "update"
                 if update or dep.get_identity() in plan.updated_apm_identities
                 else "install"
             )
             logger.progress(f"  - {dep.to_display_reference()} -> {action}")
+        # The diagnostic a real install records for each skipped package (#5781).
+        for dep in selected_apm_dependencies:
+            if (skip := plan.skips(dep)) is not None:
+                package_key, message = skip
+                logger.warning(f"  [!] [{package_key}] {message}", symbol=None)
 
     if plan.selected_mcp_dependencies:
         logger.progress(f"MCP dependencies ({plan.mcp_dependency_count}):")

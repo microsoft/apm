@@ -55,7 +55,7 @@ ALLOWLIST: dict[tuple[str, str], str] = {
     ): "matches legacy lockfile prefixes and the fixed .agents convergence destination",
     (
         "src/apm_cli/install/template.py",
-        "_agent_plugin_target_skip_message",
+        "agent_plugin_target_skip_message",
     ): "builds a remote dependency reference, not a filesystem path",
 }
 

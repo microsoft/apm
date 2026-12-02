@@ -3330,6 +3330,8 @@
     {
       "behavioral_tests": [
         "tests/spec_conformance/test_copilot_plugins_reqs.py::test_cache_only_replay_preserves_native_target_exclusion",
+        "tests/spec_conformance/test_copilot_plugins_reqs.py::test_dry_run_reports_the_same_target_exclusion_decision_as_install[claude]",
+        "tests/spec_conformance/test_copilot_plugins_reqs.py::test_dry_run_reports_the_same_target_exclusion_decision_as_install[codex]",
         "tests/spec_conformance/test_copilot_plugins_reqs.py::test_transitive_native_preview_preflight_preserves_state",
         "tests/spec_conformance/test_manifest_reqs.py::test_agent_plugin_target_exclusion_materializes_without_projection"
       ],
@@ -3338,9 +3340,11 @@
       "keyword": "MUST",
       "section": "8.5.5",
       "status": "active",
-      "test_count": 4,
+      "test_count": 6,
       "tests": [
         "tests/spec_conformance/test_copilot_plugins_reqs.py::test_cache_only_replay_preserves_native_target_exclusion",
+        "tests/spec_conformance/test_copilot_plugins_reqs.py::test_dry_run_reports_the_same_target_exclusion_decision_as_install[claude]",
+        "tests/spec_conformance/test_copilot_plugins_reqs.py::test_dry_run_reports_the_same_target_exclusion_decision_as_install[codex]",
         "tests/spec_conformance/test_copilot_plugins_reqs.py::test_transitive_native_preview_preflight_preserves_state",
         "tests/spec_conformance/test_manifest_reqs.py::test_agent_plugin_target_exclusion_materializes_without_projection",
         "tests/spec_conformance/test_manifest_reqs.py::test_agent_plugin_target_exclusion_stays_opaque_after_materialization"

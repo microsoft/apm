@@ -1872,8 +1872,6 @@ def _install_apm_packages(ctx, outcome):
             updated_packages=outcome.updated_packages if outcome is not None else (),
             preview=preview,
         )
-        logger.record_dry_run_incomplete(bool(prospective_plan.dependency_preview_errors))
-        logger.record_dry_run_apm_updates(len(prospective_plan.updated_apm_identities))
         _check_insecure_dependencies(
             prospective_plan.selected_apm_dependencies,
             ctx.allow_insecure,
@@ -1882,11 +1880,12 @@ def _install_apm_packages(ctx, outcome):
         from apm_cli.install.template import preflight_agent_plugin_dry_run
 
         if should_install_apm:
-            preflight_agent_plugin_dry_run(
-                ctx,
-                list(prospective_plan.selected_apm_dependencies),
-                apm_package=apm_package,
+            skips = preflight_agent_plugin_dry_run(
+                ctx, list(prospective_plan.selected_apm_dependencies), apm_package=apm_package
             )
+            prospective_plan = prospective_plan.with_agent_plugin_skips(skips)
+        logger.record_dry_run_incomplete(bool(prospective_plan.dependency_preview_errors))
+        logger.record_dry_run_apm_updates(prospective_plan.updated_apm_dependency_count)
         if preview is None:
             from apm_cli.install.pipeline_entry import preview_declared_policy
 
