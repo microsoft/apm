@@ -98,6 +98,15 @@ USER_ROOT_VARIABLES: dict[str, UserRootVariable] = {
         evidence_url="https://developers.openai.com/codex/config-advanced",
         verbatim=True,
     ),
+    "pi": UserRootVariable(
+        env_var="PI_CODING_AGENT_DIR",
+        default_dir=".pi/agent",
+        tool_label="Pi coding agent",
+        evidence_url=(
+            "https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/"
+            "packages/coding-agent/docs/configuration.md"
+        ),
+    ),
     "copilot": UserRootVariable(
         env_var="COPILOT_HOME",
         default_dir=".copilot",
@@ -519,6 +528,10 @@ class TargetProfile:
     Set only for targets that qualify under criteria A1 to A5; the native
     plugin layer derives its harness set from this field.
     """
+
+    trust_hint: str | None = None
+    """One ``[i]`` line a project-scope install prints when the harness loads
+    project files only after the user trusts the project."""
 
     hosts_agent_plugins: bool = False
     """Whether this target natively registers Agent Plugins v1 packages (OpenAPM 8.5.7)."""
@@ -1319,6 +1332,39 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         pack_cross_map=(
             (".github/skills/", ".agents/skills/"),
             (".github/agents/", ".opencode/agents/"),
+        ),
+    ),
+    # Pi coding agent (@earendil-works/pi-coding-agent) -- project config is
+    # .pi/, the agent dir is ~/.pi/agent ($PI_CODING_AGENT_DIR overrides it).
+    # Skills use the Agent Skills standard: .agents/skills/ at project scope
+    # (Pi reads it from the cwd up to the repo root), <agent-dir>/skills/ at
+    # user scope. Prompt templates share Claude commands' description /
+    # argument-hint frontmatter and $1/$@/$ARGUMENTS substitution, so the APM
+    # commands primitive reuses claude_command into .pi/prompts/. Instructions
+    # are compile-only (AGENTS.md). No agents, hooks or MCP. Project resources
+    # load only after Pi's project trust; APM never writes Pi's trust state.
+    # Ref (Pi v1.6.0, faac5858): packages/coding-agent/docs/{skills,
+    #   prompt-templates,configuration,security}.md
+    "pi": TargetProfile(
+        capability=TARGET_CAPABILITIES["pi"],
+        root_dir=".pi",
+        primitives={
+            "commands": PrimitiveMapping("prompts", ".md", "claude_command"),
+            "skills": PrimitiveMapping(
+                "skills", "/SKILL.md", "skill_standard", deploy_root=".agents"
+            ),
+        },
+        auto_create=False,
+        detect_by_dir=True,
+        user_supported=True,
+        user_root_dir=".pi/agent",
+        user_primitive_overrides={
+            "skills": PrimitiveMapping("skills", "/SKILL.md", "skill_standard"),
+        },
+        pack_cross_map=((".github/skills/", ".agents/skills/"),),
+        trust_hint=(
+            "Pi loads .agents/skills and .pi/prompts only after you trust this "
+            "project (pi --approve, or accept Pi's trust prompt)."
         ),
     ),
     # Windsurf/Cascade (now Devin Desktop) -- .windsurf/ is the workspace

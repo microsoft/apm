@@ -269,6 +269,12 @@ _TARGET_DETECTION: Mapping[str, TargetDetection] = MappingProxyType(
             detection_signals=(("dir", ".opencode"),),
             display_signal=".opencode/",
         ),
+        "pi": TargetDetection(
+            outputs_summary="AGENTS.md + .pi/prompts/ + .agents/skills/",
+            detect_root=("dir", ".pi"),
+            detection_signals=(("dir", ".pi"),),
+            display_signal=".pi/",
+        ),
         "windsurf": TargetDetection(
             outputs_summary="AGENTS.md + .windsurf/rules/ + .agents/skills/ + .windsurf/workflows/ + .windsurf/hooks.json",
             detect_root=("dir", ".windsurf"),
@@ -403,6 +409,13 @@ TARGET_CAPABILITIES: Mapping[str, TargetCapability] = _build_target_catalog(
             compile_family="agents",
         ),
         _capability(
+            "pi",
+            "Pi coding agent native .pi configuration",
+            in_all=True,
+            primitive_profile="pi",
+            compile_family="agents",
+        ),
+        _capability(
             "windsurf",
             "Windsurf native .windsurf and .agents configuration",
             in_all=True,
@@ -426,6 +439,7 @@ AUTO_DETECT_ORDER: tuple[str, ...] = (
     "windsurf",
     "kiro",
     "grok-build",
+    "pi",
 )
 """Folder auto-detection order; it fixes the "detected X and Y folders" text."""
 
@@ -439,6 +453,7 @@ SIGNAL_SCAN_ORDER: tuple[str, ...] = (
     "opencode",
     "windsurf",
     "kiro",
+    "pi",
 )
 """Order in which harness markers are scanned and listed."""
 
@@ -452,6 +467,7 @@ TARGET_DISPLAY_ORDER: tuple[str, ...] = (
     "opencode",
     "windsurf",
     "kiro",
+    "pi",
 )
 """Order of the ``apm targets`` table."""
 

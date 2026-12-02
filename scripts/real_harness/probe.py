@@ -1094,10 +1094,6 @@ class PiCell(Cell):
             lines = error.splitlines()
             line = next((x for x in lines if x.startswith(("Error:", "[x]"))), lines[0])
             reason = f"apm install: {lines[0].split(':')[0]}: {line[:160]}"
-            # The known bug (#2908): without the target, nothing reaches Pi.
-            # Drop this branch when the target lands and the cells flip to LOADS.
-            if "Unknown target 'pi'" in error:
-                return "DOES NOT LOAD", reason
             return "ERROR", reason
         listed = ", ".join(k for k, v in sig.items() if v) or "none"
         if all(sig.values()):
