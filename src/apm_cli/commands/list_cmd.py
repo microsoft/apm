@@ -170,7 +170,8 @@ def _run(name: str | None, targets: list[str], global_: bool, as_json: bool, ver
     from ..lens.ci_scope import is_ci
 
     cwd = Path.cwd()
-    home = Path(os.path.expanduser("~"))
+    # Resolved like Path.cwd(), so ~ shortening works when HOME is a symlink.
+    home = Path(os.path.realpath(os.path.expanduser("~")))
     ci = is_ci()
     ctx = build_context(cwd=cwd, home=home, global_=global_, ci=ci, targets=targets, name=name)
     inv = _with_defaults(_collect(ctx), ctx, cwd, targets)
