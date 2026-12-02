@@ -343,7 +343,9 @@ Kiro IDE and CLI V3 target layout.
   path).
 - **Supported primitives.** skills, commands (Pi prompt templates).
   Instructions compile into `AGENTS.md`. Agents, hooks, and MCP are not
-  supported in this release.
+  supported in this release: `apm install` names a package's skipped agents
+  and hooks in a `[!]` line, and reports `Skipped targets without MCP
+  support: pi` for MCP dependencies.
 - **File conventions.**
   - skills: `.agents/skills/<name>/SKILL.md` (project) or
     `~/.pi/agent/skills/<name>/SKILL.md` (user)

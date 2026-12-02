@@ -735,3 +735,35 @@ class TestAmendment6Warning:
         msg = str(warning_calls[0])
         assert "prompts" in msg
         assert "commands" not in msg
+
+
+@pytest.mark.parametrize(
+    ("target_name", "expected"),
+    [
+        # Prompts deploy as commands and instructions compile into AGENTS.md.
+        ("pi", "pi target does not support these primitives; pkg (agents, hooks)"),
+        ("copilot-cowork", "copilot-cowork target does not support these primitives; pkg"),
+    ],
+)
+def test_unsupported_primitive_warning_names_only_what_the_target_cannot_carry(
+    tmp_path: Path, target_name: str, expected: str
+) -> None:
+    from apm_cli.install.target_warnings import warn_unsupported_primitives
+    from apm_cli.utils.diagnostics import DiagnosticCollector
+
+    apm_dir = tmp_path / ".apm"
+    for sub in ("agents", "prompts", "instructions", "hooks", "skills"):
+        (apm_dir / sub).mkdir(parents=True)
+        (apm_dir / sub / "x.md").write_text("# x\n", encoding="utf-8")
+    pkg = MagicMock(install_path=tmp_path)
+    ctx = MagicMock(cowork_nonsupported_warned=False)
+    logger = MagicMock()
+
+    warn_unsupported_primitives(
+        pkg, "pkg", [KNOWN_TARGETS[target_name]], ctx, DiagnosticCollector(), logger
+    )
+
+    (message,) = [c.args[0] for c in logger.warning.call_args_list]
+    assert message.startswith(expected), message
+    if target_name == "copilot-cowork":
+        assert "(agents, hooks, instructions, prompts)" in message, message

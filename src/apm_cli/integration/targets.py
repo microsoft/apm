@@ -1350,6 +1350,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
             "Pi loads .agents/skills and .pi/prompts only after you trust this "
             "project (pi --approve, or accept Pi's trust prompt)."
         ),
+        warn_unsupported_primitives=True,
     ),
     # Windsurf/Cascade (now Devin Desktop) -- .windsurf/ is the workspace
     # config directory.
@@ -1463,6 +1464,15 @@ def target_warns_unsupported_primitives(target: object) -> bool:
     name = getattr(target, "name", None)
     profile = KNOWN_TARGETS.get(name) if isinstance(name, str) else None
     return bool(profile and profile.warn_unsupported_primitives)
+
+
+def target_compile_family(target: object) -> str | None:
+    """Return the compile family of a concrete or lightweight profile."""
+    if isinstance(target, TargetProfile):
+        return target.compile_family
+    name = getattr(target, "name", None)
+    profile = KNOWN_TARGETS.get(name) if isinstance(name, str) else None
+    return profile.compile_family if profile is not None else None
 
 
 def target_supports_primitive(target: object, primitive: str) -> bool:
