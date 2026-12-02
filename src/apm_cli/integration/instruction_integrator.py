@@ -410,6 +410,7 @@ class InstructionIntegrator(BaseIntegrator):
         *,
         force: bool = False,
         diagnostics=None,
+        skill_pairing=None,
     ) -> None:
         """Validate authorized instructions and prepare conversions before writes."""
         self._prepared_rule_plans.clear()
@@ -445,6 +446,15 @@ class InstructionIntegrator(BaseIntegrator):
         for target, mapping in eligible_targets:
             if not mapping.output_compare:
                 continue
+            # Rules render their links here: link this target's deployed skills.
+            self.init_link_resolver(
+                package_info,
+                project_root,
+                target=target,
+                source_plan=source_plan,
+                skill_pairing=skill_pairing,
+                skill_targets=targets,
+            )
             effective_root = mapping.deploy_root or target.root_dir
             deploy_dir = project_root / effective_root / mapping.subdir
             key = self._plan_key(
@@ -477,6 +487,8 @@ class InstructionIntegrator(BaseIntegrator):
         diagnostics=None,
         scope=None,
         source_plan=None,
+        skill_pairing=None,
+        skill_targets=None,
     ) -> IntegrationResult:
         """Integrate instructions for a single *target*.
 
@@ -500,7 +512,14 @@ class InstructionIntegrator(BaseIntegrator):
         if not target.auto_create and not (project_root / target.root_dir).is_dir():
             return IntegrationResult(0, 0, 0, [])
 
-        self.init_link_resolver(package_info, project_root)
+        self.init_link_resolver(
+            package_info,
+            project_root,
+            target=target,
+            source_plan=source_plan,
+            skill_pairing=skill_pairing,
+            skill_targets=skill_targets,
+        )
         package_path = Path(package_info.install_path)
         prepared_instructions = self._prepared_instructions.get(self._package_key(package_path))
         instruction_files = (

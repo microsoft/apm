@@ -273,6 +273,7 @@ def find_unmanaged_conflicts(
     managed_files: set[str] | None,
     force: bool = False,
     skip_bin: bool = False,
+    skill_pairing: SkillTargetSelection | None = None,
 ) -> tuple[SkillConflict, ...]:
     """Inspect admitted files without copying, claiming, or choosing a managed winner.
 
@@ -292,7 +293,7 @@ def find_unmanaged_conflicts(
         *((selection.native_root,) if selection.native_root is not None else ()),
         *selection.children.values(),
     ]
-    resolver_ready = False
+    resolvers: dict[Path, object] = {}
     managed = managed_files or set()
     conflicts: list[SkillConflict] = []
     collision_diagnostics = DiagnosticCollector()
@@ -401,9 +402,18 @@ def find_unmanaged_conflicts(
                         or session.baseline(path, targets) is not None
                     ):
                         continue
-                    if not resolver_ready:
-                        integrator.init_link_resolver(package_info, project_root)
-                        resolver_ready = True
+                    if destination.parent not in resolvers:
+                        # Render links as deployment does for this skills root (#5733).
+                        integrator.init_link_resolver(
+                            package_info,
+                            project_root,
+                            target=target,
+                            source_plan=source_plan,
+                            skill_pairing=skill_pairing,
+                            skill_targets=targets,
+                        )
+                        resolvers[destination.parent] = integrator.link_resolver
+                    integrator.link_resolver = resolvers[destination.parent]
                     identical = _matches_deployed_file(integrator, source, path, source_root)
                     if unmanaged and identical:
                         continue

@@ -1505,7 +1505,18 @@ class BaseIntegrator:
             ),
             current.base_dir,
         )
-        return renderer.resolve_links if renderer.link_resolver is not None else None
+        projected = renderer.link_resolver
+        if projected is None:
+            return None
+        if current.deployed_link_targets and current.package_root and projected.package_root:
+            # The earlier version linked the same deployed siblings (#5733).
+            old_root, new_root = current.package_root.resolve(), projected.package_root.resolve()
+            projected.deployed_link_targets = {
+                new_root / source.relative_to(old_root): deployed
+                for source, deployed in current.deployed_link_targets.items()
+                if source.is_relative_to(old_root)
+            }
+        return renderer.resolve_links
 
     def resolve_links(
         self,

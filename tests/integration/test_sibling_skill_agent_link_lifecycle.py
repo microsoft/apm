@@ -16,7 +16,7 @@ from __future__ import annotations
 import os
 import posixpath
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import pytest
@@ -315,15 +315,29 @@ _PAIRED = {
 }
 
 
-def _assert_converged(apm: Callable[..., CommandResult], project: Path) -> None:
-    """I2: a second install changes no bytes; I3: audit replay reports no drift."""
-    targets = ("copilot", "codex", "claude")
+def _assert_converged(
+    apm: Callable[..., CommandResult],
+    project: Path,
+    targets: tuple[str, ...],
+    deployed: Iterable[str],
+    *args: str,
+) -> None:
+    """I2: a second install changes no bytes; I3: audit replay reports no drift.
+
+    Without the lockfile the deployed files are unmanaged; install adopts
+    them as identical instead of refusing a false collision.
+    """
     before = LifecycleStateSnapshot.capture(project, targets=targets)
-    again = apm("install")
+    again = apm("install", *args)
     assert again.returncode == 0, _evidence(again)
     assert LifecycleStateSnapshot.capture(project, targets=targets) == before
     ci = apm("audit", "--ci")
     assert ci.returncode == 0, _evidence(ci)
+    rendered = {path: (project / path).read_bytes() for path in deployed}
+    (project / "apm.lock.yaml").unlink()
+    adopted = apm("install", *args)
+    assert adopted.returncode == 0, _evidence(adopted)
+    assert {path: (project / path).read_bytes() for path in rendered} == rendered
 
 
 @pytest.mark.parametrize(
@@ -362,7 +376,7 @@ def test_primitive_links_to_sibling_skill_resolve_on_a_fresh_clone(
     # One report per primitive that still links apm_modules.
     assert wrong == {}, wrong
 
-    _assert_converged(apm, project)
+    _assert_converged(apm, project, ("copilot", "codex", "claude"), expected)
 
     # A fresh clone: committed deployed files, no gitignored apm_modules.
     shutil.rmtree(project / "apm_modules")
@@ -412,12 +426,7 @@ def test_issue_5733_skill_to_skill_links_resolve_on_a_fresh_clone(
     assert _links(text, "shared reference") == ["../fixture-service/references/example.md"], text
     assert _links(text, "sibling skill") == ["../fixture-service/SKILL.md#identity"], text
 
-    before = LifecycleStateSnapshot.capture(project, targets=("copilot", "codex", "cursor"))
-    again = apm("install", "--only", "apm")
-    assert again.returncode == 0, _evidence(again)
-    assert LifecycleStateSnapshot.capture(project, targets=("copilot", "codex", "cursor")) == before
-    ci = apm("audit", "--ci")
-    assert ci.returncode == 0, _evidence(ci)
+    _assert_converged(apm, project, ("copilot", "codex", "cursor"), [deployed], "--only", "apm")
 
     shutil.rmtree(project / "apm_modules")
     audit = apm("audit")

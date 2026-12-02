@@ -156,7 +156,11 @@ def _write(path: Path, text: str) -> None:
 
 
 def _alpha(body: str) -> str:
-    return f"---\nname: alpha\ndescription: Alpha\n---\n{body} [tools](../beta/references/x.md).\n"
+    # The sibling link names the deployed copy (#5733); the docs link is rewritten.
+    return (
+        f"---\nname: alpha\ndescription: Alpha\n---\n{body} [tools](../beta/references/x.md)"
+        " and [docs](../../docs/tools.md).\n"
+    )
 
 
 def _bumped_clone(tmp_path: Path, apm_binary_path: Path) -> _BumpedClone:
@@ -169,6 +173,7 @@ def _bumped_clone(tmp_path: Path, apm_binary_path: Path) -> _BumpedClone:
     _write(source / "skills/alpha/SKILL.md", _alpha("Use"))
     _write(source / "skills/beta/SKILL.md", "---\nname: beta\ndescription: Beta\n---\nBeta.\n")
     _write(source / "skills/beta/references/x.md", "Tools.\n")
+    _write(source / "docs/tools.md", "Docs.\n")
     repository = repositories.create("skills-source", source_tree=source)
     v1 = repositories.commit(repository, message="v1")
     repositories.tag(repository, "v1", v1)
@@ -193,7 +198,8 @@ def _bumped_clone(tmp_path: Path, apm_binary_path: Path) -> _BumpedClone:
     first = runner.run(("install", "--no-policy"), cwd=project, env=env)
     assert first.returncode == 0, first.stdout + first.stderr
     rendered = (project / ".claude/skills/alpha/SKILL.md").read_text(encoding="ascii")
-    assert "](../beta/references/x.md)" not in rendered, "fixture must exercise link rendering"
+    assert "](../../docs/tools.md)" not in rendered, "fixture must exercise link rendering"
+    assert "[tools](../beta/references/x.md)" in rendered
     _git(project, env, "init", "--initial-branch=main")
     _git(project, env, "-c", "user.email=t@example.com", "-c", "user.name=T", "add", "--all")
     _git(project, env, "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "v1")
@@ -227,7 +233,8 @@ def test_ref_bump_on_fresh_clone_adopts_locked_output_and_fails_closed_on_edits(
     assert bumped.v2_sha in (clone / "apm.lock.yaml").read_text(encoding="utf-8")
     for root in _ROOTS:
         alpha = (clone / root / "alpha/SKILL.md").read_text(encoding="ascii")
-        assert "Now use [tools](" in alpha and "](../beta/references/x.md)" not in alpha
+        assert "Now use [tools](../beta/references/x.md)" in alpha
+        assert "](../../docs/tools.md)" not in alpha
     changed = {line[3:] for line in _git(clone, bumped.env, "status", "--porcelain").splitlines()}
     assert changed == {"apm.yml", "apm.lock.yaml", *(f"{r}/alpha/SKILL.md" for r in _ROOTS)}
 

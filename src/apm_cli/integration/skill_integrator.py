@@ -1081,6 +1081,41 @@ class SkillIntegrator(BaseIntegrator):
                 grouped.setdefault(skills_root(target).resolve(), []).append(target.name)
         return {root: tuple(names) for root, names in grouped.items()}
 
+    def _distinct_skill_roots(
+        self, package_info, project_root, targets, root_of, *, source_plan, skill_pairing, logger
+    ) -> Iterator[tuple[Path, bool, tuple[str, ...]]]:
+        """Yield ``(root, is_primary, target_names)`` once per distinct skills root.
+
+        Links in each root name the copies this install deploys there (#5733).
+        """
+        root_targets = self._skill_root_target_names(targets, root_of)
+        seen: set[Path] = set()
+        for target in targets:
+            if not target.supports("skills"):
+                continue
+            root = root_of(target)
+            resolved = root.resolve()
+            if resolved in seen:
+                if logger:
+                    logger.progress(
+                        f"{root} -- already deployed, skipping for {target.name}", symbol="info"
+                    )
+                continue
+            is_primary = not seen
+            seen.add(resolved)
+            if is_primary:
+                self._skill_primary_root = resolved
+            self.init_link_resolver(
+                package_info,
+                project_root,
+                target=target,
+                source_plan=source_plan,
+                skill_pairing=skill_pairing,
+                skill_targets=targets,
+            )
+            write_seam.mkdir(root, parents=True, exist_ok=True)
+            yield root, is_primary, root_targets[resolved]
+
     @staticmethod
     def _paired_name_filter(
         name_filter: "Set[str] | None",
@@ -1131,7 +1166,6 @@ class SkillIntegrator(BaseIntegrator):
 
         Respect explicit targets and skill subsets; return count and deployed paths.
         """
-        self.init_link_resolver(package_info, project_root)
         package_path = package_info.install_path
         sub_skills_dir = package_path / ".apm" / "skills"
         name_filter = (
@@ -1156,40 +1190,20 @@ class SkillIntegrator(BaseIntegrator):
         owned_by, _ = self._ownership_maps(lockfile_root or project_root)
         count = 0
         all_deployed: list[Path] = []
-        seen_skill_dirs: set[Path] = set()
-        primary_selected = False
         available_names = (
             frozenset(source_paths)
             if source_paths is not None
             else self._skill_names_in_directory(sub_skills_dir)
         )
-        root_targets = self._skill_root_target_names(
-            targets, lambda target: self._target_skills_root(target, project_root)
-        )
-
-        for target in targets:
-            if not target.supports("skills"):
-                continue
-
-            target_skills_root = self._target_skills_root(target, project_root)
-
-            # Dedup: skip if same resolved skills root already processed.
-            resolved_root = target_skills_root.resolve()
-            if resolved_root in seen_skill_dirs:
-                if logger:
-                    logger.progress(
-                        f"{target_skills_root} -- already deployed, skipping for {target.name}",
-                        symbol="info",
-                    )
-                continue
-            seen_skill_dirs.add(resolved_root)
-            is_primary = not primary_selected
-            primary_selected = True
-            if is_primary:
-                self._skill_primary_root = resolved_root
-
-            write_seam.mkdir(target_skills_root, parents=True, exist_ok=True)
-
+        for target_skills_root, is_primary, root_names in self._distinct_skill_roots(
+            package_info,
+            project_root,
+            targets,
+            lambda target: self._target_skills_root(target, project_root),
+            source_plan=source_plan,
+            skill_pairing=skill_pairing,
+            logger=logger,
+        ):
             n, deployed = self._promote_sub_skills(
                 sub_skills_dir,
                 target_skills_root,
@@ -1201,9 +1215,7 @@ class SkillIntegrator(BaseIntegrator):
                 force=force,
                 project_root=project_root,
                 logger=logger if is_primary else None,
-                name_filter=self._paired_name_filter(
-                    name_filter, skill_pairing, root_targets[resolved_root]
-                ),
+                name_filter=self._paired_name_filter(name_filter, skill_pairing, root_names),
                 link_rewriter=self,
                 skip_bin=skip_bin,
                 source_plan=source_plan,
@@ -1485,7 +1497,6 @@ class SkillIntegrator(BaseIntegrator):
         source_paths: dict[str, Path] | None = None,
     ) -> SkillIntegrationResult:
         """Promote admitted bundle skills using the shared file-level materializer."""
-        self.init_link_resolver(package_info, project_root)
         if targets is None:
             from apm_cli.integration.targets import active_targets
 
@@ -1504,8 +1515,6 @@ class SkillIntegrator(BaseIntegrator):
         total_promoted = 0
         all_deployed: list[Path] = []
         any_created = False
-        seen_skill_dirs: set[Path] = set()
-        primary_selected = False
         available_names = (
             frozenset(source_paths)
             if source_paths is not None
@@ -1518,33 +1527,15 @@ class SkillIntegrator(BaseIntegrator):
             if source_plan is not None
             else skill_subset_filter_tokens(skill_subset)
         )
-        root_targets = self._skill_root_target_names(
-            targets, lambda target: project_root / target.skills_rel_root
-        )
-
-        for target in targets:
-            if not target.supports("skills"):
-                continue
-
-            target_skills_root = project_root / target.skills_rel_root
-
-            # Dedup: skip if same resolved skills root already processed.
-            resolved_root = target_skills_root.resolve()
-            if resolved_root in seen_skill_dirs:
-                if logger:
-                    logger.progress(
-                        f"{target_skills_root} -- already deployed, skipping for {target.name}",
-                        symbol="info",
-                    )
-                continue
-            seen_skill_dirs.add(resolved_root)
-            is_primary = not primary_selected
-            primary_selected = True
-            if is_primary:
-                self._skill_primary_root = resolved_root
-
-            write_seam.mkdir(target_skills_root, parents=True, exist_ok=True)
-
+        for target_skills_root, is_primary, root_names in self._distinct_skill_roots(
+            package_info,
+            project_root,
+            targets,
+            lambda target: project_root / target.skills_rel_root,
+            source_plan=source_plan,
+            skill_pairing=skill_pairing,
+            logger=logger,
+        ):
             n, deployed = self._promote_sub_skills(
                 skills_dir,
                 target_skills_root,
@@ -1556,9 +1547,7 @@ class SkillIntegrator(BaseIntegrator):
                 force=force,
                 project_root=project_root,
                 logger=logger if is_primary else None,
-                name_filter=self._paired_name_filter(
-                    _name_filter, skill_pairing, root_targets[resolved_root]
-                ),
+                name_filter=self._paired_name_filter(_name_filter, skill_pairing, root_names),
                 link_rewriter=self,
                 skip_bin=skip_bin,
                 source_plan=source_plan,

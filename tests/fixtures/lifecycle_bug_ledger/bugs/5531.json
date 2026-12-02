@@ -1,0 +1,14 @@
+{
+  "issue": 5531,
+  "fixed_in": "Unreleased",
+  "summary": "An instruction, prompt or command that links to a sibling skill its own install deploys into the same harness folder now links to the committed deployed skill instead of gitignored apm_modules/, so a fresh clone has no broken links; a skill deployed only for another harness keeps the apm_modules link.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_sibling_skill_agent_link_lifecycle.py::test_primitive_links_to_sibling_skill_resolve_on_a_fresh_clone"
+  ]
+}
