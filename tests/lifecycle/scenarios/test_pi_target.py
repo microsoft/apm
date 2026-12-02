@@ -605,19 +605,31 @@ def test_pi_mcp_refuses_shell_exec_values_and_writes_nothing(
     assert hashlib.sha256(config.read_bytes()).hexdigest() == seed_hash, config.read_text()
 
 
-def test_pi_mcp_escapes_literal_dollars_and_keeps_placeholders(lifecycle_world: World) -> None:
-    """SECURITY: a literal "$" (braced or not) arrives as "$$"; APM ${VAR} passes through."""
+def test_pi_mcp_env_literals_become_placeholders(lifecycle_world: World) -> None:
+    """SECURITY (ruling: APM's secret posture): literal env values from apm.yml never
+    reach disk; each becomes a ${NAME} placeholder, and an APM ${VAR} is unchanged."""
     env = {"PRICE": "costs $5", "BARE": "a$HOME_LITERAL", "TOKEN": "${PI_KIT_TOKEN}"}
     result, config, name = _install_server(lifecycle_world, {"env": env})
 
     _assert_ok(result, "install")
-    written = _servers(config).get(name, {}).get("env")
-    assert written == {
-        "PRICE": "costs $$5",
-        "BARE": "a$$HOME_LITERAL",
-        "TOKEN": "${PI_KIT_TOKEN}",
-    }, written
-    _assert_user_kept(config, "escape")
+    text = config.read_text(encoding="utf-8")
+    assert "costs" not in text and "HOME_LITERAL" not in text, f"a literal reached disk: {text}"
+    written = json.loads(text)["mcpServers"][name].get("env")
+    assert written == {"PRICE": "${PRICE}", "BARE": "${BARE}", "TOKEN": "${PI_KIT_TOKEN}"}, written
+    _assert_user_kept(config, "env-placeholders")
+
+
+def test_pi_mcp_header_literal_dollar_is_escaped(lifecycle_world: World) -> None:
+    """SECURITY: Pi reads "$NAME" in a header as an env reference, so a literal "$"
+    is written as "$$"; an APM ${VAR} placeholder is written unescaped."""
+    headers = {"X-Price": "costs $5", "Authorization": "Bearer ${PI_KIT_TOKEN}"}
+    overrides = {"transport": "http", "url": "http://127.0.0.1:9/mcp", "headers": headers}
+    result, config, name = _install_server(lifecycle_world, overrides)
+
+    _assert_ok(result, "install")
+    written = json.loads(config.read_text(encoding="utf-8"))["mcpServers"][name].get("headers")
+    assert written == {"X-Price": "costs $$5", "Authorization": "Bearer ${PI_KIT_TOKEN}"}, written
+    _assert_user_kept(config, "header-escape")
 
 
 def test_pi_mcp_leaves_a_non_pi_target_untouched(lifecycle_world: World) -> None:
