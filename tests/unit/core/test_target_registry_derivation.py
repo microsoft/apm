@@ -141,6 +141,7 @@ _AGENTS_MD_TARGETS = [
 
 _DETECTIONS = {
     "": ("minimal", "no target folder found"),
+    "file:.claude": ("claude", "detected .claude/ folder"),
     ".github": ("vscode", "detected .github/ folder"),
     ".claude": ("claude", "detected .claude/ folder"),
     ".cursor": ("cursor", "detected .cursor/ folder"),

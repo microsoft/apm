@@ -410,7 +410,7 @@ def test_every_target_root_and_mcp_config_path_is_a_verdict_input(
 ) -> None:
     """Coverage (W3d R4): each file an MCP adapter names, in or out of the project, misses."""
     from apm_cli.factory import ClientFactory
-    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.integration.targets import KNOWN_TARGETS, static_target_roots
 
     user = project.parent / "user"
     for name in ("LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "HERMES_HOME"):
@@ -421,6 +421,7 @@ def test_every_target_root_and_mcp_config_path_is_a_verdict_input(
         if profile.root_dir.startswith(".") or profile.root_dir == "agent-data"
     }
     assert sorted(roots - set(verdict_record._GOVERNED_DIRS)) == []
+    assert sorted(static_target_roots() - set(verdict_record._GOVERNED_DIRS)) == []
     for runtime in sorted(ClientFactory.supported_clients()):
         adapter = ClientFactory.create_client(runtime, project_root=project, user_scope=False)
         path = Path(os.path.expanduser(str(adapter.get_config_path())))

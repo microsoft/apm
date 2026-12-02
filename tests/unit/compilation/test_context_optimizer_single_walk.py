@@ -349,6 +349,18 @@ class TestHiddenToolRootsInUnifiedWalk:
         assert "instructions" in dir_names
         assert "guide.md" in file_names
 
+    def test_grok_root_in_apply_to_traversed_by_unified_walk(self, tmp_path: Path) -> None:
+        """The registry's .grok root is a supported hidden tool tree (grok-build)."""
+        rules = tmp_path / ".grok" / "rules"
+        rules.mkdir(parents=True)
+        (rules / "style.md").touch()
+
+        optimizer = ContextOptimizer(base_dir=str(tmp_path))
+        optimizer.optimize_instruction_placement([_make_instruction(apply_to=".grok/**/*.md")])
+
+        assert "rules" in {p.name for p in optimizer._directory_cache}
+        assert "style.md" in {p.name for p in optimizer._file_list_cache}
+
     def test_unsupported_hidden_dir_pruned_from_both_caches(self, tmp_path: Path) -> None:
         """A hidden directory not in PLACEMENT_HIDDEN_TOOL_TREES is pruned."""
         hidden = tmp_path / ".secret"
