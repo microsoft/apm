@@ -404,13 +404,8 @@ def find_unmanaged_conflicts(
                         continue
                     if destination.parent not in resolvers:
                         # Render links as deployment does for this skills root (#5733).
-                        integrator.init_link_resolver(
-                            package_info,
-                            project_root,
-                            target=target,
-                            source_plan=source_plan,
-                            skill_pairing=skill_pairing,
-                            skill_targets=targets,
+                        integrator.init_target_link_resolver(
+                            package_info, project_root, target, source_plan, skill_pairing, targets
                         )
                         resolvers[destination.parent] = integrator.link_resolver
                     integrator.link_resolver = resolvers[destination.parent]

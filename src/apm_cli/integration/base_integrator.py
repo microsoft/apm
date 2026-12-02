@@ -6,6 +6,7 @@ import posixpath
 import re
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from copy import copy
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -1487,11 +1488,48 @@ class BaseIntegrator:
         except Exception:
             self.link_resolver = None
 
-    def projected_resolve_links(self, package_info) -> Callable[..., tuple] | None:
+    def init_target_link_resolver(
+        self, package_info, project_root: Path, target, source_plan, skill_pairing, skill_targets
+    ) -> None:
+        """Initialise the link resolver for one *target* of a dependency deploy.
+
+        The one entry the target-driven integrators share, so every primitive
+        links the siblings this install deploys for *target* (#5523, #5531).
+        """
+        self.init_link_resolver(
+            package_info,
+            project_root,
+            target=target,
+            source_plan=source_plan,
+            skill_pairing=skill_pairing,
+            skill_targets=skill_targets,
+        )
+
+    def legacy_resolve_links(self) -> Callable[..., tuple] | None:
+        """Render as APM did before #5733: sibling links keep the ``apm_modules`` link.
+
+        Lets adoption recognise output an earlier APM version wrote. Returns
+        ``None`` when the current resolver links no deployed sibling.
+        """
+        current = self.link_resolver
+        if current is None or not current.deployed_link_targets:
+            return None
+        renderer = BaseIntegrator()
+        renderer.link_resolver = copy(current)
+        renderer.link_resolver.deployed_link_targets = None
+        return renderer.resolve_links
+
+    def projected_resolve_links(
+        self, package_info, *, deployed_links: bool = False
+    ) -> Callable[..., tuple] | None:
         """Render another source of the current package into its deployment frame.
 
         Used to reproduce what an earlier version deployed at the same
-        location (#3625). Returns ``None`` without an initialized resolver.
+        location (#3625). With *deployed_links*, links to siblings this
+        install deploys name the deployed copy, as APM renders them since
+        #5733; without, they keep the ``apm_modules`` link earlier APM
+        versions wrote. Returns ``None`` without an initialized resolver, or
+        with *deployed_links* when this install deploys no linked sibling.
         """
         current = self.link_resolver
         if current is None or package_info is None:
@@ -1508,14 +1546,16 @@ class BaseIntegrator:
         projected = renderer.link_resolver
         if projected is None:
             return None
-        if current.deployed_link_targets and current.package_root and projected.package_root:
-            # The earlier version linked the same deployed siblings (#5733).
-            old_root, new_root = current.package_root.resolve(), projected.package_root.resolve()
-            projected.deployed_link_targets = {
-                new_root / source.relative_to(old_root): deployed
-                for source, deployed in current.deployed_link_targets.items()
-                if source.is_relative_to(old_root)
-            }
+        if not deployed_links:
+            return renderer.resolve_links
+        if not (current.deployed_link_targets and current.package_root and projected.package_root):
+            return None
+        old_root, new_root = current.package_root.resolve(), projected.package_root.resolve()
+        projected.deployed_link_targets = {
+            new_root / source.relative_to(old_root): deployed
+            for source, deployed in current.deployed_link_targets.items()
+            if source.is_relative_to(old_root)
+        }
         return renderer.resolve_links
 
     def resolve_links(

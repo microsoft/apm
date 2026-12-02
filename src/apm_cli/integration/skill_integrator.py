@@ -1105,13 +1105,8 @@ class SkillIntegrator(BaseIntegrator):
             seen.add(resolved)
             if is_primary:
                 self._skill_primary_root = resolved
-            self.init_link_resolver(
-                package_info,
-                project_root,
-                target=target,
-                source_plan=source_plan,
-                skill_pairing=skill_pairing,
-                skill_targets=targets,
+            self.init_target_link_resolver(
+                package_info, project_root, target, source_plan, skill_pairing, targets
             )
             write_seam.mkdir(root, parents=True, exist_ok=True)
             yield root, is_primary, root_targets[resolved]

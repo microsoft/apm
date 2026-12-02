@@ -268,13 +268,8 @@ class AgentIntegrator(BaseIntegrator):
         if not target.auto_create and not (project_root / target.root_dir).is_dir():
             return IntegrationResult(0, 0, 0, [])
 
-        self.init_link_resolver(
-            package_info,
-            project_root,
-            target=target,
-            source_plan=source_plan,
-            skill_pairing=skill_pairing,
-            skill_targets=skill_targets,
+        self.init_target_link_resolver(
+            package_info, project_root, target, source_plan, skill_pairing, skill_targets
         )
         agent_files = self.find_agent_files(
             package_info.install_path,

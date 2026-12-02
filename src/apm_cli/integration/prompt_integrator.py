@@ -327,13 +327,8 @@ class PromptIntegrator(BaseIntegrator):
             from apm_cli.integration.targets import KNOWN_TARGETS
 
             target = KNOWN_TARGETS["copilot"]
-        self.init_link_resolver(
-            package_info,
-            project_root,
-            target=target,
-            source_plan=source_plan,
-            skill_pairing=skill_pairing,
-            skill_targets=skill_targets,
+        self.init_target_link_resolver(
+            package_info, project_root, target, source_plan, skill_pairing, skill_targets
         )
         mapping = target.primitives.get("prompts")
         if mapping is None:

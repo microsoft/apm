@@ -634,13 +634,8 @@ class CommandIntegrator(BaseIntegrator):
         # file in the batch actually had dropped frontmatter keys.  This
         # avoids polluting the happy path on Cursor installs of packages
         # whose prompts only use the cross-tool subset.
-        self.init_link_resolver(
-            package_info,
-            project_root,
-            target=target,
-            source_plan=source_plan,
-            skill_pairing=skill_pairing,
-            skill_targets=skill_targets,
+        self.init_target_link_resolver(
+            package_info, project_root, target, source_plan, skill_pairing, skill_targets
         )
 
         commands_dir = target_root / mapping.subdir

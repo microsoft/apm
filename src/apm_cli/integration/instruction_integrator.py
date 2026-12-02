@@ -447,13 +447,8 @@ class InstructionIntegrator(BaseIntegrator):
             if not mapping.output_compare:
                 continue
             # Rules render their links here: link this target's deployed skills.
-            self.init_link_resolver(
-                package_info,
-                project_root,
-                target=target,
-                source_plan=source_plan,
-                skill_pairing=skill_pairing,
-                skill_targets=targets,
+            self.init_target_link_resolver(
+                package_info, project_root, target, source_plan, skill_pairing, targets
             )
             effective_root = mapping.deploy_root or target.root_dir
             deploy_dir = project_root / effective_root / mapping.subdir
@@ -512,13 +507,8 @@ class InstructionIntegrator(BaseIntegrator):
         if not target.auto_create and not (project_root / target.root_dir).is_dir():
             return IntegrationResult(0, 0, 0, [])
 
-        self.init_link_resolver(
-            package_info,
-            project_root,
-            target=target,
-            source_plan=source_plan,
-            skill_pairing=skill_pairing,
-            skill_targets=skill_targets,
+        self.init_target_link_resolver(
+            package_info, project_root, target, source_plan, skill_pairing, skill_targets
         )
         package_path = Path(package_info.install_path)
         prepared_instructions = self._prepared_instructions.get(self._package_key(package_path))

@@ -466,6 +466,10 @@ def _render_baselines(
         adoption_baselines, walk_source=integrator.walk_source_tree, owned=owned, trusted=trusted
     )
     adopted = compare(source, destination, ignore=ignore, resolve_links=integrator.resolve_links)
+    legacy = integrator.legacy_resolve_links()
+    if not adopted and legacy is not None:
+        # Output of an APM release before #5733 linked deployed siblings through apm_modules.
+        adopted = compare(source, destination, ignore=ignore, resolve_links=legacy)
     locked_sources: LockedSkillSources | None = session.locked_sources
     rebased = getattr(ignore, "rebased", None)
     if adopted or locked_sources is None or plan is None or owner is None or rebased is None:
@@ -478,14 +482,23 @@ def _render_baselines(
     locked_source = locked.source_root / relative if locked is not None else None
     if locked_source is None or locked_source.is_symlink() or not locked_source.is_dir():
         return {}
-    # Render as the earlier deployment did: locked links, current deployment frame.
-    resolve_links = integrator.projected_resolve_links(locked_sources.package(owner))
-    return compare(
-        locked_source,
-        destination,
-        ignore=rebased(locked),
-        resolve_links=resolve_links or integrator.resolve_links,
-    )
+    # Render as the earlier deployment did: locked links, current deployment
+    # frame, with sibling links in the earlier (apm_modules) or current form.
+    for deployed_links in (False, True):
+        resolve_links = integrator.projected_resolve_links(
+            locked_sources.package(owner), deployed_links=deployed_links
+        )
+        if deployed_links and resolve_links is None:
+            break
+        adopted = compare(
+            locked_source,
+            destination,
+            ignore=rebased(locked),
+            resolve_links=resolve_links or integrator.resolve_links,
+        )
+        if adopted:
+            break
+    return adopted
 
 
 _NON_SKILL_MEMBERS = frozenset({"bin", ".claude-plugin"})
