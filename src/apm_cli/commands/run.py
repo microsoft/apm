@@ -7,7 +7,7 @@ from pathlib import Path
 import click
 
 from ..core.command_logger import CommandLogger
-from ..utils.console import _rich_panel
+from ..utils.console import STATUS_SYMBOLS, _rich_panel
 from ._helpers import (
     HIGHLIGHT,
     RESET,
@@ -16,6 +16,78 @@ from ._helpers import (
     _list_available_scripts,
     _rich_blank_line,
 )
+
+# `apm run --list` (#5756): the scripts output `apm list` printed up to 0.39,
+# byte-for-byte. It only reads apm.yml; it never runs a script.
+_DEFAULT_SCRIPT = "start"
+_EXAMPLE_LINES = (
+    "scripts:",
+    '  start: "codex run main.prompt.md"',
+    '  fast: "llm prompt main.prompt.md -m github/gpt-4o-mini"',
+)
+
+
+def _show_no_scripts(logger: CommandLogger) -> None:
+    logger.warning("No scripts found.")
+    try:
+        _rich_panel(
+            "\n".join(_EXAMPLE_LINES) + " ",
+            title=f"{STATUS_SYMBOLS['info']} Add scripts to your apm.yml file",
+            style="blue",
+        )
+    except (ImportError, NameError):
+        logger.progress("Add scripts to your apm.yml file:")
+        for line in _EXAMPLE_LINES:
+            click.echo(line)
+
+
+def _marker(name: str, default_script: str | None) -> str:
+    return STATUS_SYMBOLS["default"] if name == default_script else "  "
+
+
+def _print_table(console, scripts: dict[str, str], default_script: str | None) -> None:
+    from apm_cli.utils.console import new_table
+
+    table = new_table(title=" Available Scripts", show_header=True, header_style="bold cyan")
+    table.add_column("", style="cyan", width=3)
+    table.add_column("Script", style="bold white", min_width=12)
+    table.add_column("Command", style="white")
+    for name, command in scripts.items():
+        table.add_row(_marker(name, default_script), name, command)
+    console.print(table)
+    if default_script:
+        info, default = STATUS_SYMBOLS["info"], STATUS_SYMBOLS["default"]
+        note = f"{info} {default} = default script (runs when no script name specified)"
+        console.print(f"\n[muted]{note}[/muted]")
+
+
+def _echo_plain(logger: CommandLogger, scripts: dict[str, str], default_script: str | None):
+    logger.progress("Available scripts:")
+    for name, command in scripts.items():
+        click.echo(f"  {_marker(name, default_script)} {HIGHLIGHT}{name}{RESET}: {command}")
+    if default_script:
+        click.echo(f"\n{STATUS_SYMBOLS['info']} {STATUS_SYMBOLS['default']} = default script")
+
+
+def _show_scripts(logger: CommandLogger) -> None:
+    """Print the scripts in the cwd's ``apm.yml``; exit 1 only on a read error."""
+    try:
+        scripts = _list_available_scripts()
+        if not scripts:
+            _show_no_scripts(logger)
+            return
+        default_script = _DEFAULT_SCRIPT if _DEFAULT_SCRIPT in scripts else None
+        console = _get_console()
+        if console:
+            try:
+                _print_table(console, scripts, default_script)
+                return
+            except Exception:
+                pass
+        _echo_plain(logger, scripts, default_script)
+    except Exception as e:
+        logger.error(f"Error listing scripts: {e}")
+        sys.exit(1)
 
 
 @click.command(help="Run a script with parameters (experimental)")
@@ -32,7 +104,7 @@ from ._helpers import (
 def run(ctx, script_name, param, verbose, list_scripts):
     """Run a script from apm.yml (uses 'start' script if no name specified)."""
     if list_scripts:
-        _list_scripts(ctx, script_name, param)
+        _list_scripts(script_name, param)
         return
     logger = CommandLogger("run", verbose=verbose)
     try:
@@ -100,13 +172,11 @@ def run(ctx, script_name, param, verbose, list_scripts):
         sys.exit(1)
 
 
-def _list_scripts(ctx, script_name, param):
-    """Print the scripts in apm.yml with the 0.39 ``apm list`` renderer; run nothing."""
+def _list_scripts(script_name, param):
+    """Print the scripts in apm.yml as 0.39 ``apm list`` did; run nothing."""
     if script_name or param:
         raise click.UsageError("--list takes no SCRIPT_NAME or --param")
-    from .list_cmd import list as scripts_table
-
-    ctx.invoke(scripts_table)
+    _show_scripts(CommandLogger("run"))
 
 
 @click.command(help="Preview a script's compiled prompt files")
