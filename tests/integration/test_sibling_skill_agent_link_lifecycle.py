@@ -13,6 +13,7 @@ DEPLOYED=apm_modules-{present,missing}
 
 from __future__ import annotations
 
+import hashlib
 import os
 import posixpath
 import shutil
@@ -197,7 +198,7 @@ def test_agent_link_to_sibling_skill_resolves_on_a_fresh_clone(
 
 def _run_world(
     tmp_path: Path, binary: Path, build: Callable[[Path], None]
-) -> tuple[Path, Callable[..., CommandResult]]:
+) -> tuple[Path, Callable[..., CommandResult], IsolatedApmEnvironment]:
     isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
     env = isolated.subprocess_env()
     runner = ApmLifecycleRunner((str(binary),), timeout_seconds=120)
@@ -210,7 +211,7 @@ def _run_world(
             assert stream.isascii(), _evidence(result)
         return result
 
-    return project, apm
+    return project, apm, isolated
 
 
 def _links(text: str, label: str) -> list[str]:
@@ -351,7 +352,7 @@ def _assert_converged(
 def test_primitive_links_to_sibling_skill_resolve_on_a_fresh_clone(
     tmp_path: Path, apm_binary_path: Path, build, expected: dict[str, str | None]
 ) -> None:
-    project, apm = _run_world(tmp_path, apm_binary_path, build)
+    project, apm, _ = _run_world(tmp_path, apm_binary_path, build)
     installed = apm("install")
     assert installed.returncode == 0, _evidence(installed)
 
@@ -417,7 +418,7 @@ def _issue_5733_world(project: Path) -> None:
 def test_issue_5733_skill_to_skill_links_resolve_on_a_fresh_clone(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    project, apm = _run_world(tmp_path, apm_binary_path, _issue_5733_world)
+    project, apm, _ = _run_world(tmp_path, apm_binary_path, _issue_5733_world)
     installed = apm("install", "--only", "apm")
     assert installed.returncode == 0, _evidence(installed)
     deployed = f"{KNOWN_TARGETS['agent-skills'].skills_rel_root}/fixture-system/SKILL.md"
@@ -434,3 +435,99 @@ def test_issue_5733_skill_to_skill_links_resolve_on_a_fresh_clone(
     for label in ("shared reference", "sibling skill"):
         for link in _links(text, label):
             assert _resolve(project, deployed, link).is_file(), link
+
+
+# The deployed #5733 skill tree as APM releases before the fix wrote it.
+_LEGACY = "apm_modules/_local/package/.apm/skills/fixture-service"
+_GUIDE = "fixture-system/references/guide.md"
+_PRE_FIX = {
+    "fixture-system/SKILL.md": (
+        "---\nname: fixture-system\ndescription: Checks relative links to a sibling skill.\n"
+        f"---\nUse the [shared reference](../../../{_LEGACY}/references/example.md).\n"
+        f"Use the [sibling skill](../../../{_LEGACY}/SKILL.md#identity).\n"
+    ),
+    _GUIDE: f"See the [sibling skill](../../../../{_LEGACY}/SKILL.md#identity).\n",
+}
+
+
+def _upgrade_world(project: Path) -> None:
+    """The #5733 fixture plus a second linking member, so a tree can mix forms."""
+    _issue_5733_world(project)
+    _write(
+        project / "package/.apm/skills" / _GUIDE,
+        "See the [sibling skill](../../fixture-service/SKILL.md#identity).\n",
+    )
+
+
+@pytest.mark.parametrize(
+    ("mode", "adopts"),
+    [
+        pytest.param("pre-fix", True, id="pre-fix-output"),
+        # Negative controls: each is refused and kept.
+        pytest.param("user-edited", False, id="user-edited-link"),
+        pytest.param("mixed", False, id="mixed-form-tree"),
+        pytest.param("unclaimed", False, id="unclaimed-identical-tree"),
+    ],
+)
+def test_upgrade_from_pre_fix_output_rerenders_sibling_links(
+    tmp_path: Path, apm_binary_path: Path, mode: str, adopts: bool
+) -> None:
+    """A committed pre-fix skill tree without receipts is adopted, then re-rendered.
+
+    Adoption needs every member to hold the exact bytes of ONE rendering of
+    the claimed source (pre-fix or deployed links); an edited link, a tree
+    mixing both forms, or a tree no lockfile claims is refused and kept.
+    """
+    project, apm, isolated = _run_world(tmp_path, apm_binary_path, _upgrade_world)
+    installed = apm("install", "--only", "apm")
+    assert installed.returncode == 0, _evidence(installed)
+    root = project / KNOWN_TARGETS["agent-skills"].skills_rel_root
+    current = {name: (root / name).read_bytes() for name in _PRE_FIX}
+    lock = project / "apm.lock.yaml"
+    lock_text = lock.read_text(encoding="utf-8")
+    for name, text in _PRE_FIX.items():
+        if mode == "mixed" and name == _GUIDE:
+            continue
+        (root / name).write_text(text, encoding="ascii")
+        legacy_hash = hashlib.sha256(text.encode("ascii")).hexdigest()
+        lock_text = lock_text.replace(hashlib.sha256(current[name]).hexdigest(), legacy_hash)
+    lock.write_text(lock_text, encoding="utf-8")
+    if mode == "unclaimed":
+        lock.unlink()
+    if mode == "user-edited":
+        skill = root / "fixture-system/SKILL.md"
+        skill.write_text(
+            _PRE_FIX["fixture-system/SKILL.md"].replace("shared reference", "edited reference"),
+            encoding="ascii",
+        )
+    # A fresh clone holds no deployment receipts.
+    for receipts in (isolated.home / ".apm").glob("deployment-receipts*"):
+        shutil.rmtree(receipts)
+    on_disk = {name: (root / name).read_bytes() for name in _PRE_FIX}
+
+    # I3: audit --ci and install --frozen agree that the tree must re-render.
+    ci = apm("audit", "--ci")
+    frozen = apm("install", "--frozen", "--only", "apm")
+    assert ci.returncode != 0 and frozen.returncode != 0, _evidence(ci) + _evidence(frozen)
+    assert {name: (root / name).read_bytes() for name in _PRE_FIX} == on_disk
+
+    lock_before = lock.read_bytes() if lock.exists() else None
+    upgraded = apm("install", "--only", "apm")
+    if not adopts:
+        refusal = (
+            "conflicts with unmanaged file"
+            if mode == "unclaimed"
+            else "no trustworthy local deployment baseline"
+        )
+        assert upgraded.returncode == 1, _evidence(upgraded)
+        assert refusal in upgraded.stderr, _evidence(upgraded)
+        # I7: the refused install keeps the tree and the lockfile.
+        assert {name: (root / name).read_bytes() for name in _PRE_FIX} == on_disk
+        assert (lock.read_bytes() if lock.exists() else None) == lock_before
+        return
+    # Decisive: install adopts the pre-fix tree and re-renders its links.
+    assert upgraded.returncode == 0, _evidence(upgraded)
+    assert {name: (root / name).read_bytes() for name in _PRE_FIX} == current
+    ci = apm("audit", "--ci")
+    frozen = apm("install", "--frozen", "--only", "apm")
+    assert (ci.returncode, frozen.returncode) == (0, 0), _evidence(ci) + _evidence(frozen)
