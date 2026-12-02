@@ -22,6 +22,7 @@
     "P-COMPAT-field-registry": "#5549 s3 promise 9: every field the lockfile writers emit is registered as additive or format-bound, and an unregistered field fails a test",
     "P-COMPAT-format-decides": "#5549 s3 promise 1: compatibility is decided by lockfile_version; if this APM reads that format every command runs, whatever apm_version says",
     "P-COMPAT-frozen-tips-name-no-frozen": "#5549 s4 and s5.A: the frozen out-of-sync remedies (frozen-lock-state-drift, frozen-selections-changed) name apm install --no-frozen, so the Renovate tip under CI=true never loops back to a frozen install",
+    "P-COMPAT-harness-conformance": "#3616 harness conformance contract: applicability of every harness promise is a pure registry function, and each APPLIES cell is required (receipted lifecycle witness) or baseline (owned by an issue); the baseline only shrinks",
     "P-COMPAT-never-overwrite-unreadable": "#5549 s3 promise 5 and s5.A: the LockFile.write backstop never overwrites a lockfile in a format or with values this APM cannot read, even when the caller skipped the read",
     "P-COMPAT-newer-writer-warns-once": "#5549 s3 promise 2: a lockfile written by a newer APM in a supported format prints exactly one [!] line per run, on stderr; exit code, stdout and resulting state are unchanged",
     "P-COMPAT-no-auto-download": "#5549 s3 promise 8 and s11: APM never downloads or switches APM versions by itself; a newer writer only advises apm self-update",
