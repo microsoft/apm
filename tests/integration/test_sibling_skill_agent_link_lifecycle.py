@@ -1,11 +1,13 @@
-"""APMLifecycle: an agent's link to a sibling skill survives a fresh clone (#5523).
+"""APMLifecycle: a primitive's link to a sibling skill survives a fresh clone.
 
-PROMISE: P-INV-I7 -- a deployed agent that links to a skill the same install
-deploys resolves to the committed deployed skill, not to gitignored
-apm_modules/, so a clone without apm_modules has no broken agent links
-(source: issue #5523)
-CELL: OP=install|audit SRC=local PRIM=agent+skill SRC_TYPE=plugin
-TGT=copilot+codex SCOPE=project SELECT={all, excludes-linked-skill}
+PROMISE: P-INV-I7 -- a deployed agent, skill, instruction, prompt or command
+that links to a file the same install deploys into the same harness folder
+resolves to the committed deployed copy, not to gitignored apm_modules/, so a
+clone without apm_modules has no broken links; every other in-package link
+keeps the apm_modules link (source: issues #5523, #5531, #5733)
+CELL: OP=install|audit SRC=local PRIM=agent|skill|instruction|prompt|command
+TGT=copilot+codex+claude+cursor+agent-skills SCOPE=project
+SELECT={all, excludes-linked-skill, per-target-pairing}
 DEPLOYED=apm_modules-{present,missing}
 """
 
@@ -14,6 +16,7 @@ from __future__ import annotations
 import os
 import posixpath
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -187,3 +190,238 @@ def test_agent_link_to_sibling_skill_resolves_on_a_fresh_clone(
             assert resolved.is_file(), (target, links[target])
     else:
         assert len(missing) == len(_AGENTS), _evidence(audit)
+
+
+# -- skills, instructions, prompts and commands (#5531, #5733) -------------
+
+
+def _run_world(
+    tmp_path: Path, binary: Path, build: Callable[[Path], None]
+) -> tuple[Path, Callable[..., CommandResult]]:
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(binary),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    build(project)
+
+    def apm(*args: str) -> CommandResult:
+        result = runner.run(args, cwd=project, env=env)
+        for stream in (result.stdout, result.stderr):
+            assert stream.isascii(), _evidence(result)
+        return result
+
+    return project, apm
+
+
+def _links(text: str, label: str) -> list[str]:
+    """Return every link target written as ``[label](...)`` in *text*."""
+    marker = f"[{label}]("
+    found = []
+    start = text.find(marker)
+    while start != -1:
+        begin = start + len(marker)
+        found.append(text[begin : text.index(")", begin)])
+        start = text.find(marker, begin)
+    return found
+
+
+def _resolve(project: Path, deployed: str, link: str) -> Path:
+    base = (project / deployed).parent.as_posix()
+    return Path(posixpath.normpath(posixpath.join(base, link.split("#")[0])))
+
+
+_SKILLS_ROOT = KNOWN_TARGETS["copilot"].skills_rel_root
+_CLAUDE_SKILLS = KNOWN_TARGETS["claude"].skills_rel_root
+_DEMO = "demo-skill/SKILL.md"
+_LINKS = "See [demo](../skills/demo-skill/SKILL.md#identity) and [notes](../../docs/notes.md).\n"
+
+
+def _primitives_package(pkg: Path) -> None:
+    """One package with a linked skill and every primitive that links to it."""
+    _write(pkg / "apm.yml", "name: pkg\nversion: 0.1.0\ndescription: Demo.\n")
+    _write(
+        pkg / ".apm/skills/demo-skill/SKILL.md",
+        "---\nname: demo-skill\ndescription: Demo skill.\n---\n# Identity\n",
+    )
+    _write(pkg / ".apm/skills/demo-skill/references/example.md", "# Example\n")
+    _write(
+        pkg / ".apm/skills/other-skill/SKILL.md",
+        "---\nname: other-skill\ndescription: Other skill.\n---\n"
+        "See [demo](../demo-skill/SKILL.md#identity) and "
+        "[example](../demo-skill/references/example.md).\n",
+    )
+    _write(
+        pkg / ".apm/instructions/style.instructions.md",
+        '---\napplyTo: "**"\ndescription: Style.\n---\n' + _LINKS,
+    )
+    _write(pkg / ".apm/prompts/review.prompt.md", "---\ndescription: Review.\n---\n" + _LINKS)
+    # A package file no primitive deploys keeps the apm_modules link.
+    _write(pkg / "docs/notes.md", "# Notes\n")
+
+
+_HEADER = "name: repro\nversion: 0.1.0\n"
+
+
+def _all_selected_world(project: Path) -> None:
+    _primitives_package(project / "pkg")
+    (project / ".claude").mkdir(parents=True)
+    _write(
+        project / "apm.yml",
+        _HEADER + "targets:\n  - copilot\n  - claude\ndependencies:\n  apm:\n    - path: ./pkg\n",
+    )
+
+
+def _paired_world(project: Path) -> None:
+    """Copilot pairs other-skill, Codex pairs demo-skill, Claude pairs other-skill.
+
+    Copilot and Codex share one skills root, so it deploys both skills (the
+    union); the Claude skills root holds only other-skill, so the Claude rule
+    and command keep the apm_modules link to demo-skill.
+    """
+    _primitives_package(project / "pkg")
+    (project / ".claude").mkdir(parents=True)
+    parents = {"pa": ("other-skill", "copilot"), "pb": ("demo-skill", "codex")}
+    parents["pc"] = ("other-skill", "claude")
+    for parent, (skill, target) in parents.items():
+        _write(
+            project / parent / "apm.yml",
+            f"name: {parent}\nversion: 0.1.0\ndependencies:\n  apm:\n"
+            f"    - path: ../pkg\n      skills: [{skill}]\n      targets: [{target}]\n",
+        )
+    _write(
+        project / "apm.yml",
+        _HEADER + "targets:\n  - copilot\n  - codex\n  - claude\n"
+        "dependencies:\n  apm:\n" + "".join(f"    - path: ./{p}\n" for p in parents),
+    )
+
+
+# Deployed file -> (link label, skills root it must resolve into or None for
+# the apm_modules fallback).
+_ALL_SELECTED = {
+    f"{_SKILLS_ROOT}/other-skill/SKILL.md": _SKILLS_ROOT,
+    f"{_CLAUDE_SKILLS}/other-skill/SKILL.md": _CLAUDE_SKILLS,
+    ".github/instructions/style.instructions.md": _SKILLS_ROOT,
+    ".github/prompts/review.prompt.md": _SKILLS_ROOT,
+    ".claude/rules/style.md": _CLAUDE_SKILLS,
+    ".claude/commands/review.md": _CLAUDE_SKILLS,
+}
+_PAIRED = {
+    f"{_SKILLS_ROOT}/other-skill/SKILL.md": _SKILLS_ROOT,
+    f"{_CLAUDE_SKILLS}/other-skill/SKILL.md": None,
+    ".github/instructions/style.instructions.md": _SKILLS_ROOT,
+    ".github/prompts/review.prompt.md": _SKILLS_ROOT,
+    ".claude/rules/style.md": None,
+    ".claude/commands/review.md": None,
+}
+
+
+def _assert_converged(apm: Callable[..., CommandResult], project: Path) -> None:
+    """I2: a second install changes no bytes; I3: audit replay reports no drift."""
+    targets = ("copilot", "codex", "claude")
+    before = LifecycleStateSnapshot.capture(project, targets=targets)
+    again = apm("install")
+    assert again.returncode == 0, _evidence(again)
+    assert LifecycleStateSnapshot.capture(project, targets=targets) == before
+    ci = apm("audit", "--ci")
+    assert ci.returncode == 0, _evidence(ci)
+
+
+@pytest.mark.parametrize(
+    ("build", "expected"),
+    [
+        pytest.param(_all_selected_world, _ALL_SELECTED, id="all-selected"),
+        # Union on the shared root; the Claude root lacks demo-skill.
+        pytest.param(_paired_world, _PAIRED, id="per-target-pairing"),
+    ],
+)
+def test_primitive_links_to_sibling_skill_resolve_on_a_fresh_clone(
+    tmp_path: Path, apm_binary_path: Path, build, expected: dict[str, str | None]
+) -> None:
+    project, apm = _run_world(tmp_path, apm_binary_path, build)
+    installed = apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+
+    links: dict[str, list[str]] = {}
+    wrong: dict[str, str] = {}
+    for deployed, skills_root in expected.items():
+        text = (project / deployed).read_text(encoding="utf-8")
+        demo = _links(text, "demo")
+        assert len(demo) == 1, (deployed, text)
+        assert demo[0].endswith("#identity"), (deployed, demo)
+        if skills_root is None:
+            # Negative control: the sibling is deployed only to another
+            # harness folder, so the link keeps today's apm_modules path.
+            assert "apm_modules/" in demo[0], (deployed, demo)
+        elif _resolve(project, deployed, demo[0]) != project / skills_root / _DEMO:
+            # Decisive: the link names the deployed copy in the same folder.
+            wrong[deployed] = demo[0]
+        for notes in _links(text, "notes"):
+            # A file no primitive deploys keeps the apm_modules link.
+            assert "apm_modules/" in notes, (deployed, notes)
+        links[deployed] = demo + _links(text, "example")
+    # One report per primitive that still links apm_modules.
+    assert wrong == {}, wrong
+
+    _assert_converged(apm, project)
+
+    # A fresh clone: committed deployed files, no gitignored apm_modules.
+    shutil.rmtree(project / "apm_modules")
+    for deployed, skills_root in expected.items():
+        for link in links[deployed]:
+            if skills_root is not None:
+                assert _resolve(project, deployed, link).is_file(), (deployed, link)
+
+
+def _issue_5733_world(project: Path) -> None:
+    """The exact fixture from the #5733 report."""
+    pkg = project / "package"
+    _write(
+        project / "apm.yml",
+        'name: skill-link-review-fixture\nversion: "0.1.0"\ntargets:\n'
+        "  - agent-skills\n  - codex\n  - cursor\n  - copilot\n"
+        "dependencies:\n  apm:\n    - path: ./package\n",
+    )
+    _write(
+        pkg / "apm.yml",
+        'name: sibling-skill-fixture\nversion: "0.1.0"\n'
+        "description: Local fixture for relative skill links.\nincludes: auto\n",
+    )
+    _write(
+        pkg / ".apm/skills/fixture-system/SKILL.md",
+        "---\nname: fixture-system\ndescription: Checks relative links to a sibling skill.\n"
+        "---\nUse the [shared reference](../fixture-service/references/example.md).\n"
+        "Use the [sibling skill](../fixture-service/SKILL.md#identity).\n",
+    )
+    _write(
+        pkg / ".apm/skills/fixture-service/SKILL.md",
+        "---\nname: fixture-service\ndescription: Stores a shared documentation reference.\n"
+        "---\n# Identity\n",
+    )
+    _write(pkg / ".apm/skills/fixture-service/references/example.md", "# Shared reference\n")
+
+
+def test_issue_5733_skill_to_skill_links_resolve_on_a_fresh_clone(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    project, apm = _run_world(tmp_path, apm_binary_path, _issue_5733_world)
+    installed = apm("install", "--only", "apm")
+    assert installed.returncode == 0, _evidence(installed)
+    deployed = f"{KNOWN_TARGETS['agent-skills'].skills_rel_root}/fixture-system/SKILL.md"
+    text = (project / deployed).read_text(encoding="utf-8")
+    # Decisive: the reporter's expected output, fragment kept.
+    assert _links(text, "shared reference") == ["../fixture-service/references/example.md"], text
+    assert _links(text, "sibling skill") == ["../fixture-service/SKILL.md#identity"], text
+
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot", "codex", "cursor"))
+    again = apm("install", "--only", "apm")
+    assert again.returncode == 0, _evidence(again)
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot", "codex", "cursor")) == before
+    ci = apm("audit", "--ci")
+    assert ci.returncode == 0, _evidence(ci)
+
+    shutil.rmtree(project / "apm_modules")
+    audit = apm("audit")
+    assert "links to apm_modules/" not in audit.stdout + audit.stderr, _evidence(audit)
+    for label in ("shared reference", "sibling skill"):
+        for link in _links(text, label):
+            assert _resolve(project, deployed, link).is_file(), link
