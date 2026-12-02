@@ -403,7 +403,6 @@ def integrate_package_primitives(  # noqa: PLR0913
             diagnostics=diagnostics,
             skill_pairing=skill_pairing,
             skill_targets=projection_targets,
-            skip_bin=_skip_bin,
         )
 
     _reconcile_excluded_targets()
@@ -543,7 +542,6 @@ def integrate_package_primitives(  # noqa: PLR0913
             if _prim_name in ("agents", "instructions", "prompts", "commands"):
                 _call_kwargs["skill_pairing"] = skill_pairing
                 _call_kwargs["skill_targets"] = projection_targets
-                _call_kwargs["skip_bin"] = _skip_bin
             if _prim_name == "canvas":
                 _call_kwargs["trust_canvas"] = True
                 _call_kwargs["is_first_party"] = is_first_party
