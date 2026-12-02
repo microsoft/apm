@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import ast
 import dataclasses
-import json
 import subprocess
 from pathlib import Path
 
@@ -181,25 +180,39 @@ def test_a_static_or_unit_witness_does_not_count() -> None:
     ]
 
 
-def _base_ratchet() -> ratchet.Ratchet | None:
-    base = ratchet.load_ratchet().base_sha
-    rel = ratchet.RATCHET_PATH.relative_to(_ROOT).as_posix()
-    for ref in (f"{base}:{rel}", f"origin/main:{rel}"):
-        shown = subprocess.run(
-            ["git", "show", ref], cwd=_ROOT, capture_output=True, text=True, check=False
-        )
-        if shown.returncode == 0:
-            data = json.loads(shown.stdout)
-            return ratchet.Ratchet(baseline=data.get("baseline", {}))
-    return None
-
-
 def test_the_baseline_only_shrinks() -> None:
-    base = _base_ratchet()
+    """Compared with the base the change applies to, never the ratchet's own base_sha.
+
+    Under CI an unreachable base raises; the only skip is a base commit without
+    the ratchet file (the change that adds it) or a local clone without origin/main.
+    """
+    commit = ratchet.resolve_base_commit()
+    if commit is None:
+        pytest.skip("outside CI and origin/main is not available")
+    base = ratchet.ratchet_at(commit)
     if base is None:
-        pytest.skip("no committed ratchet at the base commit yet")
-    grown = sorted(set(ratchet.load_ratchet().baseline) - set(base.baseline))
+        pytest.skip(f"the base {commit[:12]} has no ratchet file yet")
+    grown = ratchet.baseline_growth(ratchet.load_ratchet(), base)
     assert not grown, f"baseline grew; a new cell needs a required witness: {grown[:10]}"
+
+
+def test_baseline_growth_is_refused_even_when_base_sha_is_repointed() -> None:
+    """Mutation: grow the baseline and point base_sha at another commit; still refused."""
+    base = ratchet.Ratchet(baseline={"HC-ALL-01|a|project": "#1"})
+    grown = ratchet.Ratchet(
+        base_sha="0" * 40,
+        baseline={"HC-ALL-01|a|project": "#1", "HC-ALL-01|b|project": "#1"},
+    )
+    assert ratchet.baseline_growth(grown, base) == ["HC-ALL-01|b|project"]
+
+
+def test_an_unreachable_base_fails_under_ci(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    env = {"GITHUB_ACTIONS": "true", "GITHUB_BASE_REF": "main"}
+    with pytest.raises(ratchet.BaseUnavailableError):
+        ratchet.resolve_base_commit(tmp_path, env)
+    with pytest.raises(ratchet.BaseUnavailableError):
+        ratchet.ratchet_at("0" * 40, tmp_path)
 
 
 def test_an_exemption_is_allowed_only_as_a_feature_gap() -> None:

@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import ast
 import json
+import os
+import subprocess
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -111,6 +113,67 @@ def pending_witness_leaks(texts: Mapping[str, str]) -> list[str]:
         f"{item.id}|" for item in harness_contract.promises(status=harness_contract.PENDING_WITNESS)
     ]
     return sorted(name for name, text in texts.items() if any(p in text for p in prefixes))
+
+
+class BaseUnavailableError(RuntimeError):
+    """The comparison base of the shrink-only check cannot be resolved."""
+
+
+_BASE_REF = "refs/harness-ratchet/base"
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=False)
+
+
+def resolve_base_commit(root: Path = ROOT, env: Mapping[str, str] | None = None) -> str | None:
+    """The base the change is applied to; never a SHA the ratchet declares.
+
+    In CI (``GITHUB_ACTIONS``) it is fetched explicitly: the tip of the pull
+    request base branch (``GITHUB_BASE_REF``; the checkout is the merge commit
+    onto it), else the first parent of HEAD (a merge queue or push commit). An
+    unreachable base raises ``BaseUnavailableError``. Outside CI it is the
+    merge base of HEAD with ``origin/main``, or ``None`` when that is missing.
+    """
+    env = os.environ if env is None else env
+    if env.get("GITHUB_ACTIONS") != "true":
+        merge_base = _git(root, "merge-base", "HEAD", "origin/main")
+        return (merge_base.stdout.strip() or None) if merge_base.returncode == 0 else None
+    branch = env.get("GITHUB_BASE_REF", "")
+    if branch:
+        # A pull_request checkout is the merge commit of the PR onto this tip.
+        step = _git(
+            root, "fetch", "--no-tags", "--depth=1", "origin", f"+refs/heads/{branch}:{_BASE_REF}"
+        )
+        resolved = _git(root, "rev-parse", "--verify", _BASE_REF) if step.returncode == 0 else step
+    else:
+        # A merge queue or push commit: its first parent is the base.
+        head = _git(root, "rev-parse", "HEAD").stdout.strip()
+        step = _git(root, "fetch", "--no-tags", "--depth=2", "origin", head) if head else None
+        resolved = (
+            _git(root, "rev-parse", "--verify", "HEAD^1") if step and step.returncode == 0 else step
+        )
+    if resolved is None or resolved.returncode != 0 or not resolved.stdout.strip():
+        detail = resolved.stderr.strip() if resolved is not None else "no HEAD"
+        raise BaseUnavailableError(f"cannot resolve the ratchet base: {detail}")
+    return resolved.stdout.strip()
+
+
+def ratchet_at(commit: str, root: Path = ROOT) -> Ratchet | None:
+    """The committed ratchet at *commit*; ``None`` when that commit has no ratchet file."""
+    rel = RATCHET_PATH.relative_to(ROOT).as_posix()
+    shown = _git(root, "show", f"{commit}:{rel}")
+    if shown.returncode != 0:
+        if _git(root, "cat-file", "-e", f"{commit}^{{commit}}").returncode != 0:
+            raise BaseUnavailableError(f"base commit {commit} is not in the clone")
+        return None
+    data = json.loads(shown.stdout)
+    return Ratchet(base_sha=data.get("base_sha", ""), baseline=dict(data.get("baseline", {})))
+
+
+def baseline_growth(current: Ratchet, base: Ratchet) -> list[str]:
+    """Baseline cells the current ratchet adds over the base; ``base_sha`` is never consulted."""
+    return sorted(set(current.baseline) - set(base.baseline))
 
 
 def regenerate(ratchet: Ratchet, cells: Mapping[str, object], owner: str, base_sha: str) -> dict:
