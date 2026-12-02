@@ -130,13 +130,10 @@ def test_pack_ships_mcp_passthrough_keys_like_install(
     def pack() -> tuple[dict[str, bytes], str]:
         result = runner.run(("pack", "--force"), cwd=project, env=env)
         assert result.returncode == 0, result.stdout + result.stderr
-        files = {
-            rel: (bundle / rel).read_bytes()
-            for rel in (".mcp.json", ".claude-plugin/plugin.json")
-            if (bundle / rel).is_file()
-        }
+        files = {rel: (bundle / rel).read_bytes() for rel in (".mcp.json", "plugin.json")}
         return files, result.stdout + result.stderr
 
+    pack()  # The first pack also writes the project's .claude-plugin/plugin.json.
     before, before_output = pack()
     installed = runner.run(("install",), cwd=project, env=env)
     assert installed.returncode == 0, installed.stdout + installed.stderr
@@ -146,9 +143,8 @@ def test_pack_ships_mcp_passthrough_keys_like_install(
     expected = {"type": "http", "url": _URL, "oauth": _OAUTH_PUBLIC}
     shipped = json.loads(after[".mcp.json"])["mcpServers"]
     assert shipped == {"example": expected}
-    if ".claude-plugin/plugin.json" in after:
-        manifest = json.loads(after[".claude-plugin/plugin.json"])
-        assert manifest.get("mcpServers", {"example": expected}) == {"example": expected}
+    manifest = json.loads(project.joinpath(".claude-plugin/plugin.json").read_text("utf-8"))
+    assert manifest["mcpServers"] == {"example": expected}
     assert "Secrets withheld" in before_output
     assert "clientSecret" in before_output
     for path in bundle.rglob("*"):
