@@ -1,1 +1,0 @@
-- `apm plugin init --name` sets the plugin name for an in-place scaffold, replacing the removed `apm init --plugin --name`. -- by @AndresDvst (closes #4075, #PRNUM)
