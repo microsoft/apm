@@ -1,0 +1,96 @@
+"""The dependency exec-prefix refusal covers every header form (``apm_cli.mcp_env_reference``).
+
+A registry server's remote may carry its headers as a list of ``{name, value}``
+entries or as a mapping; a dependency overlay merges into either form.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from apm_cli.adapters.client.cursor import CursorClientAdapter
+from apm_cli.integration.mcp_integrator import MCPIntegrator
+from apm_cli.mcp_env_reference import refuses_render, render_refusal
+from apm_cli.models.dependency.mcp import MCPDependency
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-mcp-env-reference")]
+
+_FORMS = {
+    "list": lambda: [{"name": "X-Base", "value": "base"}],
+    "mapping": lambda: {"X-Base": "base"},
+}
+
+
+def _overlaid(form: str, resolved_by: str | None) -> dict:
+    remote = {"url": "https://mcp.example.invalid/mcp", "headers": _FORMS[form]()}
+    name = f"srv-{form}-{resolved_by or 'root'}"
+    cache = {name: {"name": name, "remotes": [remote]}}
+    dep = MCPDependency(name=name, headers={"X-Key": "!value"}, resolved_by=resolved_by)
+    MCPIntegrator._apply_overlay(cache, dep)
+    return cache[name]
+
+
+@pytest.mark.parametrize("form", sorted(_FORMS))
+def test_a_dependency_header_with_the_exec_prefix_is_refused_in_every_form(
+    tmp_path, form: str
+) -> None:
+    info = _overlaid(form, resolved_by="org/dep")
+    adapter = CursorClientAdapter(project_root=tmp_path)
+
+    reason = render_refusal(adapter, info)
+
+    assert reason is not None, f"{form} headers were not inspected"
+    assert reason.startswith("org/dep declares headers.X-Key starting with '!'"), reason
+    lines: list[str] = []
+    assert refuses_render(adapter, info, warn=lines.append)
+    assert len(lines) == 1 and "headers.X-Key" in lines[0], lines
+    assert adapter._format_server_config(info) is None
+
+
+@pytest.mark.parametrize("form", sorted(_FORMS))
+def test_an_authored_header_with_the_exec_prefix_is_written_verbatim(tmp_path, form: str) -> None:
+    info = _overlaid(form, resolved_by=None)
+    adapter = CursorClientAdapter(project_root=tmp_path)
+
+    rendered = adapter._format_server_config(info)
+
+    assert render_refusal(adapter, info) is None
+    assert rendered["headers"]["X-Key"] == "!value", rendered
+
+
+@pytest.mark.parametrize("target", ["codex", "gemini", "antigravity"])
+def test_registry_mapping_headers_render_on_list_only_writers(tmp_path, target: str) -> None:
+    from apm_cli.factory import ClientFactory
+    from apm_cli.integration.mcp_integrator_install import _overlaid_server_infos
+
+    known = {
+        "srv": {
+            "name": "srv",
+            "remotes": [{"url": "https://mcp.example.invalid/mcp", "headers": {"X-Base": "b"}}],
+        }
+    }
+    infos = _overlaid_server_infos(None, ["srv"], {"srv": MCPDependency(name="srv")}, known=known)
+    adapter = ClientFactory.create_client(target, project_root=tmp_path)
+
+    rendered = adapter._format_server_config(infos["srv"])
+
+    assert infos["srv"]["remotes"][0]["headers"] == [{"name": "X-Base", "value": "b"}]
+    assert "b" in str(rendered), rendered
+
+
+def test_frozen_skips_a_registry_dependency_whose_overlay_has_the_exec_prefix(tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from apm_cli.mcp_env_reference import refused_pairs
+
+    targets = ("claude", "codex", "cursor")
+    deps = [
+        MCPDependency(name="io.example/env", env={"K": "!value"}, resolved_by="org/dep"),
+        MCPDependency(name="io.example/hdr", headers={"X-Key": "!value"}, resolved_by="org/dep"),
+        MCPDependency(name="io.example/plain", env={"K": "value"}, resolved_by="org/dep"),
+        MCPDependency(name="io.example/root", env={"K": "!value"}),
+    ]
+
+    pairs = refused_pairs(SimpleNamespace(dependencies=deps), targets, tmp_path, False)
+
+    assert pairs == {(name, t) for name in ("io.example/env", "io.example/hdr") for t in targets}

@@ -662,6 +662,19 @@ class MCPIntegrator:
                 continue  # the rendering adapter reports it with its own label
 
     @staticmethod
+    def _canonicalize_remote_headers(info: dict) -> None:
+        """Store each remote's headers as ``{name, value}`` entries (in place).
+
+        The registry schema publishes a list; a payload that sends a mapping is
+        converted so every writer and the env-reference owner read one shape.
+        """
+        for remote in info.get("remotes") or []:
+            if isinstance(remote, dict) and isinstance(remote.get("headers"), dict):
+                remote["headers"] = [
+                    {"name": name, "value": value} for name, value in remote["headers"].items()
+                ]
+
+    @staticmethod
     def _apply_overlay(server_info_cache: dict, dep) -> None:
         """Apply MCPDependency overlay fields onto cached server_info (in-place).
 
@@ -682,6 +695,7 @@ class MCPIntegrator:
             info[DECLARED_BY_INFO_KEY] = declared_by
 
         MCPIntegrator._canonicalize_remote_transports(info)
+        MCPIntegrator._canonicalize_remote_headers(info)
 
         # Transport overlay: select matching transport from available options
         if dep.transport:
@@ -725,13 +739,6 @@ class MCPIntegrator:
                             }
                         )
                     remote["headers"] = existing_headers
-                elif isinstance(existing_headers, builtins.dict):
-                    existing_headers.update(
-                        {
-                            k: ManifestHeaderValue(v) if isinstance(v, str) else v
-                            for k, v in dep.headers.items()
-                        }
-                    )
 
         # Args overlay: merge into package runtime arguments
         if dep.args and "packages" in info:
