@@ -455,6 +455,7 @@ def test_bare_list_prints_inventory_and_one_scripts_notice(project):
         "[i] Scripts moved: 'apm run --list' shows the 2 scripts in apm.yml."
     ]
     assert result.stdout.splitlines()[4] == "Skills (5)"
+    assert _invoke("-v").stderr == ""
 
 
 def test_json_mode_is_one_document_without_notices(project):

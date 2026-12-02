@@ -182,7 +182,7 @@ def _run(name: str | None, targets: list[str], global_: bool, as_json: bool, ver
         _emit_json(render.json(shown))
         return status
 
-    if name is None and not global_:
+    if name is None and not targets and not global_ and not verbose:
         scripts = _script_count(cwd)
         if scripts:
             # Transition notice for 0.40 and 0.41 only (CEO ruling Q1).
