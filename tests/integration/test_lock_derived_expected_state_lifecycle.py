@@ -18,6 +18,7 @@ apm.lock.yaml and the locked sources do:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -155,12 +156,26 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="ascii")
 
 
-def _alpha(body: str) -> str:
-    return f"---\nname: alpha\ndescription: Alpha\n---\n{body} [tools](../beta/references/x.md).\n"
+def _alpha(body: str, sibling: str = "x.md") -> str:
+    # The sibling link names the deployed copy (#5733); the docs link is rewritten.
+    return (
+        f"---\nname: alpha\ndescription: Alpha\n---\n{body} [tools](../beta/references/{sibling})"
+        " and [docs](../../docs/tools.md).\n"
+    )
 
 
-def _bumped_clone(tmp_path: Path, apm_binary_path: Path) -> _BumpedClone:
-    """Commit v1 output, clone it fresh, evict receipts, and bump apm.yml to v2."""
+_GUIDE = "See [tools](../../beta/references/x.md).\n"
+# The guide as APM releases before #5733 rendered it under .claude/skills/alpha.
+_PRE_FIX_GUIDE = (
+    "See [tools](../../../../apm_modules/test/skills-source/skills/beta/references/x.md).\n"
+)
+
+
+def _bumped_clone(tmp_path: Path, apm_binary_path: Path, *, rename: bool = False) -> _BumpedClone:
+    """Commit v1 output, clone it fresh, evict receipts, and bump apm.yml to v2.
+
+    With *rename*, v2 renames the linked sibling file and updates the link.
+    """
     isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
     repositories = LocalGitRepositoryFactory(
         isolated.repository_root, env=isolated.subprocess_env()
@@ -169,10 +184,21 @@ def _bumped_clone(tmp_path: Path, apm_binary_path: Path) -> _BumpedClone:
     _write(source / "skills/alpha/SKILL.md", _alpha("Use"))
     _write(source / "skills/beta/SKILL.md", "---\nname: beta\ndescription: Beta\n---\nBeta.\n")
     _write(source / "skills/beta/references/x.md", "Tools.\n")
+    _write(source / "skills/alpha/references/guide.md", _GUIDE)
+    _write(source / "docs/tools.md", "Docs.\n")
     repository = repositories.create("skills-source", source_tree=source)
     v1 = repositories.commit(repository, message="v1")
     repositories.tag(repository, "v1", v1)
-    _write(repository.worktree / "skills/alpha/SKILL.md", _alpha("Now use"))
+    _write(
+        repository.worktree / "skills/alpha/SKILL.md",
+        _alpha("Now use", "y.md" if rename else "x.md"),
+    )
+    if rename:
+        references = repository.worktree / "skills/beta/references"
+        (references / "x.md").rename(references / "y.md")
+        _write(
+            repository.worktree / "skills/alpha/references/guide.md", _GUIDE.replace("x.md", "y.md")
+        )
     v2 = repositories.commit(repository, message="v2")
     repositories.tag(repository, "v2", v2)
     env = repositories.url_rewrite_subprocess_env(repository, _REMOTE)
@@ -193,7 +219,8 @@ def _bumped_clone(tmp_path: Path, apm_binary_path: Path) -> _BumpedClone:
     first = runner.run(("install", "--no-policy"), cwd=project, env=env)
     assert first.returncode == 0, first.stdout + first.stderr
     rendered = (project / ".claude/skills/alpha/SKILL.md").read_text(encoding="ascii")
-    assert "](../beta/references/x.md)" not in rendered, "fixture must exercise link rendering"
+    assert "](../../docs/tools.md)" not in rendered, "fixture must exercise link rendering"
+    assert "[tools](../beta/references/x.md)" in rendered
     _git(project, env, "init", "--initial-branch=main")
     _git(project, env, "-c", "user.email=t@example.com", "-c", "user.name=T", "add", "--all")
     _git(project, env, "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "v1")
@@ -227,7 +254,8 @@ def test_ref_bump_on_fresh_clone_adopts_locked_output_and_fails_closed_on_edits(
     assert bumped.v2_sha in (clone / "apm.lock.yaml").read_text(encoding="utf-8")
     for root in _ROOTS:
         alpha = (clone / root / "alpha/SKILL.md").read_text(encoding="ascii")
-        assert "Now use [tools](" in alpha and "](../beta/references/x.md)" not in alpha
+        assert "Now use [tools](../beta/references/x.md)" in alpha
+        assert "](../../docs/tools.md)" not in alpha
     changed = {line[3:] for line in _git(clone, bumped.env, "status", "--porcelain").splitlines()}
     assert changed == {"apm.yml", "apm.lock.yaml", *(f"{r}/alpha/SKILL.md" for r in _ROOTS)}
 
@@ -240,6 +268,75 @@ def test_ref_bump_on_fresh_clone_adopts_locked_output_and_fails_closed_on_edits(
     assert _REFUSAL in refusal
     assert edited.read_text(encoding="ascii") == "Local edits.\n"
     assert (edited_clone / "apm.lock.yaml").read_bytes() == lock_before
+
+
+def test_ref_bump_renaming_a_linked_sibling_on_fresh_clone_adopts_locked_output(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """v2 renames the sibling file v1 linked: committed v1 output is still adopted.
+
+    The earlier version is rendered with its own deployed-sibling map, so the
+    committed link to the sibling file v2 no longer ships is reproduced.
+    """
+    bumped = _bumped_clone(tmp_path, apm_binary_path, rename=True)
+    clone = bumped.clone
+    result = bumped.runner.run(("install", "--no-policy"), cwd=clone, env=bumped.env)
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, output
+    assert _REFUSAL not in output
+    for root in _ROOTS:
+        alpha = (clone / root / "alpha/SKILL.md").read_text(encoding="ascii")
+        assert "Now use [tools](../beta/references/y.md)" in alpha
+        assert (clone / root / "beta/references/y.md").is_file()
+        assert not (clone / root / "beta/references/x.md").exists()
+
+
+@pytest.mark.parametrize("mode", ["mixed-form", "unclaimed", "unpinned"])
+def test_ref_bump_on_fresh_clone_refuses_untrusted_committed_skill_output(
+    tmp_path: Path, apm_binary_path: Path, mode: str
+) -> None:
+    """Without one exact locked rendering of a claimed tree, a fresh clone refuses and keeps it.
+
+    mixed-form: one member in the pre-fix apm_modules link form, one in the
+    deployed form; unclaimed: no lockfile claims the tree; unpinned: the lock
+    has no immutable commit, so no locked source is rendered.
+    """
+    bumped = _bumped_clone(tmp_path, apm_binary_path)
+    clone = bumped.clone
+    lock = clone / "apm.lock.yaml"
+    guide = clone / ".claude/skills/alpha/references/guide.md"
+    if mode == "mixed-form":
+        lock.write_text(
+            lock.read_text(encoding="utf-8").replace(
+                hashlib.sha256(guide.read_bytes()).hexdigest(),
+                hashlib.sha256(_PRE_FIX_GUIDE.encode("ascii")).hexdigest(),
+            ),
+            encoding="utf-8",
+        )
+        guide.write_text(_PRE_FIX_GUIDE, encoding="ascii")
+    elif mode == "unclaimed":
+        lock.unlink()
+    else:
+        lock.write_text(
+            "".join(
+                line
+                for line in lock.read_text(encoding="utf-8").splitlines(keepends=True)
+                if not line.lstrip().startswith("resolved_commit:")
+            ),
+            encoding="utf-8",
+        )
+    alpha = clone / ".claude/skills/alpha/SKILL.md"
+    kept = {path: path.read_bytes() for path in (alpha, guide)}
+    lock_before = lock.read_bytes() if lock.exists() else None
+
+    result = bumped.runner.run(("install", "--no-policy"), cwd=clone, env=bumped.env)
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    refusal = "conflicts with unmanaged file" if mode == "unclaimed" else _REFUSAL
+    assert refusal in output, output
+    # I7: the refused install keeps the committed tree and the lockfile.
+    assert {path: path.read_bytes() for path in kept} == kept
+    assert (lock.read_bytes() if lock.exists() else None) == lock_before
 
 
 _ROOT = "${CLAUDE_PLUGIN_ROOT}"

@@ -10,6 +10,7 @@ Following KISS principle - simple, pragmatic implementation.
 
 import builtins
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
@@ -57,7 +58,7 @@ class LinkResolutionContext:
     # Resolved source file -> where this install deploys it (e.g. a sibling
     # skill under .agents/skills/). Wins over the apm_modules projection so
     # committed deployed files link to committed files (#5523).
-    deployed_link_targets: builtins.dict[Path, Path] | None = None
+    deployed_link_targets: Mapping[Path, Path] | None = None
 
 
 def is_external_url(path: str) -> bool:
@@ -104,7 +105,7 @@ class UnifiedLinkResolver:
         self.package_root: Path | None = None
         self.deployment_package_root: Path | None = None
         self.deployment_frame: tuple[Path, Path] | None = None
-        self.deployed_link_targets: builtins.dict[Path, Path] | None = None
+        self.deployed_link_targets: Mapping[Path, Path] | None = None
 
     def register_contexts(self, primitives) -> None:
         """Build registry of all available context files.

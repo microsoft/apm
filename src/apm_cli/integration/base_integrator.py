@@ -6,6 +6,7 @@ import posixpath
 import re
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from copy import copy
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -280,6 +281,8 @@ class BaseIntegrator:
     # How a path two packages deploy is settled, as this integrator applies it.
     # ``None`` = not declared: a caller predicting the final writer refuses.
     SHARED_PATH_RULE: str | None = None
+    # (target, skill_pairing, skill_targets) of the last target-aware resolver.
+    _link_scope: tuple | None = None
 
     def __init__(self):
         self.link_resolver: UnifiedLinkResolver | None = None
@@ -1418,6 +1421,7 @@ class BaseIntegrator:
         from apm_cli.utils.realpath import resolve_path
 
         self.link_resolver = UnifiedLinkResolver(project_root)
+        self._link_scope = (target, skill_pairing, skill_targets) if target is not None else None
         try:
             install_path = Path(package_info.install_path)
             project_root = Path(project_root)
@@ -1504,15 +1508,42 @@ class BaseIntegrator:
             skill_targets=skill_targets,
         )
 
-    def projected_resolve_links(self, package_info) -> Callable[..., tuple] | None:
+    def legacy_resolve_links(self) -> Callable[..., tuple] | None:
+        """Render as APM did before #5733: sibling links keep the ``apm_modules`` link.
+
+        Lets adoption recognise output an earlier APM version wrote. Returns
+        ``None`` when the current resolver links no deployed sibling.
+        """
+        current = self.link_resolver
+        if current is None or not current.deployed_link_targets:
+            return None
+        renderer = BaseIntegrator()
+        renderer.link_resolver = copy(current)
+        renderer.link_resolver.deployed_link_targets = None
+        return renderer.resolve_links
+
+    def projected_resolve_links(
+        self, package_info, *, deployed_links: bool = False, source_plan=None
+    ) -> Callable[..., tuple] | None:
         """Render another source of the current package into its deployment frame.
 
         Used to reproduce what an earlier version deployed at the same
-        location (#3625). Returns ``None`` without an initialized resolver.
+        location (#3625). With *deployed_links*, links to siblings this
+        install deploys name the deployed copy, as APM renders them since
+        #5733; without, they keep the ``apm_modules`` link earlier APM
+        versions wrote. The deployed links come from *source_plan*, the plan of
+        that other source, so a sibling the current version renamed or dropped
+        is still linked as the earlier version deployed it. Returns ``None``
+        without an initialized resolver, or with *deployed_links* when the
+        current resolver is not target-aware or no plan is given.
         """
         current = self.link_resolver
         if current is None or package_info is None:
             return None
+        scope = self._link_scope if deployed_links else None
+        if deployed_links and (scope is None or source_plan is None):
+            return None
+        target, skill_pairing, skill_targets = scope or (None, None, None)
         renderer = BaseIntegrator()
         renderer.init_link_resolver(
             replace(
@@ -1521,6 +1552,10 @@ class BaseIntegrator:
                 deployment_frame=current.deployment_frame,
             ),
             current.base_dir,
+            target=target,
+            source_plan=source_plan if deployed_links else None,
+            skill_pairing=skill_pairing,
+            skill_targets=skill_targets,
         )
         return renderer.resolve_links if renderer.link_resolver is not None else None
 

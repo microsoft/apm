@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import weakref
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal
 
 from apm_cli.core.remediation import SKILL_CONFLICT_UNMANAGED
@@ -74,7 +75,7 @@ def selected_skill_sources(package_info: PackageInfo) -> SkillSourceSelection:
 
 # Planned maps per live source plan: every primitive of one package asks for
 # the same target's map, so the skill trees are walked once per target.
-_PLANNED_BY_PLAN: dict[int, dict[tuple, dict[Path, Path]]] = {}
+_PLANNED_BY_PLAN: dict[int, dict[tuple, Mapping[Path, Path]]] = {}
 
 
 def planned_skill_files(
@@ -84,7 +85,7 @@ def planned_skill_files(
     source_plan: DeployableSourcePlan | None,
     skill_pairing: SkillTargetSelection | None = None,
     skill_targets: Sequence[TargetProfile] | None = None,
-) -> dict[Path, Path]:
+) -> Mapping[Path, Path]:
     """Map each source file a promoted skill deploys for *target* to its destination.
 
     Read-only; callers must not mutate the returned map. It is computed once
@@ -97,6 +98,7 @@ def planned_skill_files(
         _PLANNED_BY_PLAN[plan_key] = {}
         weakref.finalize(source_plan, _PLANNED_BY_PLAN.pop, plan_key, None)
     key = (
+        str(package_info.install_path),
         target.name,
         str(project_root),
         skill_pairing,
@@ -104,8 +106,11 @@ def planned_skill_files(
     )
     cached = _PLANNED_BY_PLAN[plan_key]
     if key not in cached:
-        cached[key] = _plan_skill_files(
-            package_info, target, project_root, source_plan, skill_pairing, skill_targets
+        # Read-only view: a caller that mutates the shared map fails loudly.
+        cached[key] = MappingProxyType(
+            _plan_skill_files(
+                package_info, target, project_root, source_plan, skill_pairing, skill_targets
+            )
         )
     return cached[key]
 
@@ -310,6 +315,7 @@ def find_unmanaged_conflicts(
     managed_files: set[str] | None,
     force: bool = False,
     skip_bin: bool = False,
+    skill_pairing: SkillTargetSelection | None = None,
 ) -> tuple[SkillConflict, ...]:
     """Inspect admitted files without copying, claiming, or choosing a managed winner.
 
@@ -329,7 +335,7 @@ def find_unmanaged_conflicts(
         *((selection.native_root,) if selection.native_root is not None else ()),
         *selection.children.values(),
     ]
-    resolver_ready = False
+    resolvers: dict[Path, tuple] = {}
     managed = managed_files or set()
     conflicts: list[SkillConflict] = []
     collision_diagnostics = DiagnosticCollector()
@@ -438,9 +444,16 @@ def find_unmanaged_conflicts(
                         or session.baseline(path, targets) is not None
                     ):
                         continue
-                    if not resolver_ready:
-                        integrator.init_link_resolver(package_info, project_root)
-                        resolver_ready = True
+                    if destination.parent not in resolvers:
+                        # Render links as deployment does for this skills root (#5733).
+                        integrator.init_target_link_resolver(
+                            package_info, project_root, target, source_plan, skill_pairing, targets
+                        )
+                        resolvers[destination.parent] = (
+                            integrator.link_resolver,
+                            integrator._link_scope,
+                        )
+                    integrator.link_resolver, integrator._link_scope = resolvers[destination.parent]
                     identical = _matches_deployed_file(integrator, source, path, source_root)
                     if unmanaged and identical:
                         continue

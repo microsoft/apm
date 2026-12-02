@@ -2515,7 +2515,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:8587900dd05ff28c05053c55a54b0dfb9e54310cb1c4ecb3404991226dfb6cfe
+  content_hash: sha256:4c595920d13ab597213da8d3f94b5377d1fefe27e81a30e24f0229fe624f286c
 - kind: project-relative
   target: copilot
   value: .agents/skills/docs-sync/assets/advisory-comment-template.md
@@ -3684,7 +3684,7 @@ local_deployed_file_hashes:
   .agents/skills/docs-impact-architect/SKILL.md: sha256:3bc13d5ac9e59b094573565ef5fd07cdbf355b6ba64235e399e2f72b2ba587c6
   .agents/skills/docs-impact-classifier/SKILL.md: sha256:3540bb7062835ba254d971be636a60763448aa6b7e0dd1b7624d959c9495e6c2
   .agents/skills/docs-impact-localizer/SKILL.md: sha256:1a46fb1da757ace60ed4bd80a308136a4c0e7ecd62447f1581a51664993dbe0e
-  .agents/skills/docs-sync/SKILL.md: sha256:8587900dd05ff28c05053c55a54b0dfb9e54310cb1c4ecb3404991226dfb6cfe
+  .agents/skills/docs-sync/SKILL.md: sha256:4c595920d13ab597213da8d3f94b5377d1fefe27e81a30e24f0229fe624f286c
   .agents/skills/docs-sync/assets/advisory-comment-template.md: sha256:14f23594a9ad139db5e41c684c01ef2fbc007c42b860ceb22b77b1175c1164c8
   .agents/skills/docs-sync/assets/classifier-return-schema.json: sha256:9e9fda0c39bfe684f367f4c89e69814d43a23e68c18a3603e9d212659c1a8689
   .agents/skills/docs-sync/assets/panelist-return-schema.json: sha256:6e661b1042e8475e15fcc943a290891f041509a903dfa770a6e0ef4bc793326d
