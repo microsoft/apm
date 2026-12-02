@@ -314,3 +314,22 @@ def test_apply_to_placement_walks_the_grok_root(tmp_path: Path) -> None:
     optimizer.optimize_instruction_placement([instruction])
 
     assert rules / "style.md" in optimizer._file_list_cache
+
+
+def test_default_governance_dirs_keep_the_pre_registry_list_and_add_pi() -> None:
+    """The unmanaged-files default scan order is user-visible; existing entries stay put."""
+    from apm_cli.core.target_catalog import GOVERNANCE_SCAN_ORDER
+    from apm_cli.integration.targets import KNOWN_TARGETS, default_governance_dirs
+
+    declaring = {name for name, p in KNOWN_TARGETS.items() if p.governance_dirs}
+    assert set(GOVERNANCE_SCAN_ORDER) == declaring
+    assert default_governance_dirs() == (
+        ".github/agents",
+        ".github/instructions",
+        ".github/hooks",
+        ".cursor/rules",
+        ".claude",
+        ".opencode",
+        ".kiro",
+        ".pi",
+    )

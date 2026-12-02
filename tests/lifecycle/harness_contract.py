@@ -240,10 +240,12 @@ def mcp_refuses_a_transport(profile: Any, scope: str) -> Result:
     return _na("the remote shape supports every transport")
 
 
-@predicate("root_dir", "pack_prefixes")
+@predicate("root_dir", "pack_prefixes", "governance_dirs")
 def governed_root(profile: Any, scope: str) -> Result:
     if scope != PROJECT:
         return _na("governed roots are project-scope")
+    if profile.governance_dirs:
+        return _OK
     return _OK if profile.primitives and profile.root_dir.startswith(".") else _na("no static root")
 
 

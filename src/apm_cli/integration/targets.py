@@ -31,6 +31,7 @@ from click import ClickException
 
 from apm_cli.core.remediation import AUDIT_TARGET_FLAG_DISABLED
 from apm_cli.core.target_catalog import (
+    GOVERNANCE_SCAN_ORDER,
     TARGET_CAPABILITIES,
     TargetCapability,
     expand_all,
@@ -534,6 +535,9 @@ class TargetProfile:
     pack_cross_map: tuple[tuple[str, str], ...] = ()
     """Pack-time ``(from, to)`` prefix equivalences for skills and agents (from ``.github/``)."""
 
+    governance_dirs: tuple[str, ...] = ()
+    """Project dirs the ``unmanaged_files`` policy scans by default."""
+
     @property
     def name(self) -> str:
         """Return the canonical native target name."""
@@ -909,6 +913,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
     "claude": TargetProfile(
         capability=TARGET_CAPABILITIES["claude"],
         root_dir=".claude",
+        governance_dirs=(".claude",),
         primitives={
             "instructions": PrimitiveMapping(
                 "rules",
@@ -974,6 +979,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
     "copilot": TargetProfile(
         capability=TARGET_CAPABILITIES["copilot"],
         root_dir=".github",
+        governance_dirs=(".github/agents", ".github/instructions", ".github/hooks"),
         primitives={
             "instructions": PrimitiveMapping(
                 "instructions", ".instructions.md", "github_instructions"
@@ -1078,6 +1084,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
     "cursor": TargetProfile(
         capability=TARGET_CAPABILITIES["cursor"],
         root_dir=".cursor",
+        governance_dirs=(".cursor/rules",),
         primitives={
             "instructions": PrimitiveMapping(
                 "rules",
@@ -1245,6 +1252,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
     "kiro": TargetProfile(
         capability=TARGET_CAPABILITIES["kiro"],
         root_dir=".kiro",
+        governance_dirs=(".kiro",),
         primitives={
             "agents": PrimitiveMapping("agents", ".md", "kiro_agent"),
             "instructions": PrimitiveMapping(
@@ -1298,6 +1306,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
     "opencode": TargetProfile(
         capability=TARGET_CAPABILITIES["opencode"],
         root_dir=".opencode",
+        governance_dirs=(".opencode",),
         primitives={
             "agents": PrimitiveMapping("agents", ".md", "opencode_agent"),
             "commands": PrimitiveMapping("commands", ".md", "opencode_command"),
@@ -1332,6 +1341,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
     "pi": TargetProfile(
         capability=TARGET_CAPABILITIES["pi"],
         root_dir=".pi",
+        governance_dirs=(".pi",),
         primitives={
             "commands": PrimitiveMapping("prompts", ".md", "claude_command"),
             "skills": PrimitiveMapping(
@@ -1464,6 +1474,11 @@ def target_warns_unsupported_primitives(target: object) -> bool:
     name = getattr(target, "name", None)
     profile = KNOWN_TARGETS.get(name) if isinstance(name, str) else None
     return bool(profile and profile.warn_unsupported_primitives)
+
+
+def default_governance_dirs() -> tuple[str, ...]:
+    """The default ``unmanaged_files`` directories, in :data:`GOVERNANCE_SCAN_ORDER`."""
+    return tuple(d for name in GOVERNANCE_SCAN_ORDER for d in KNOWN_TARGETS[name].governance_dirs)
 
 
 def target_compile_family(target: object) -> str | None:

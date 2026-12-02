@@ -471,6 +471,9 @@ TARGET_DISPLAY_ORDER: tuple[str, ...] = (
 )
 """Order of the ``apm targets`` table."""
 
+GOVERNANCE_SCAN_ORDER: tuple[str, ...] = ("copilot", "cursor", "claude", "opencode", "kiro", "pi")
+"""Order of the default ``unmanaged_files`` governance directories (scan and report order)."""
+
 
 def get_target_capability(name_or_alias: str) -> TargetCapability:
     """Return the capability selected by a canonical name or alias."""
