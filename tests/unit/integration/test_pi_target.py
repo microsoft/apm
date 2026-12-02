@@ -141,21 +141,35 @@ def test_apm_targets_lists_pi_with_its_signal(world) -> None:
     assert "pi" in active
 
 
-def test_pi_is_detected_only_from_its_own_dir(tmp_path: Path) -> None:
-    (tmp_path / ".agents" / "skills").mkdir(parents=True)
-
-    assert "pi" not in {p.name for p in active_targets(tmp_path, None)}
-
-    (tmp_path / ".pi").mkdir()
-
-    assert "pi" in {p.name for p in active_targets(tmp_path, None)}
+def _pi_status(output: str) -> str | None:
+    # Skip status lines (such as "[!] A new version...") before the JSON array.
+    start = next(i for i, line in enumerate(output.splitlines()) if line.strip() == "[")
+    rows = json.loads("\n".join(output.splitlines()[start:]))
+    return next((row["status"] for row in rows if row["target"] == "pi"), None)
 
 
-def test_pi_is_included_in_target_all(tmp_path: Path) -> None:
-    names = {p.name for p in active_targets(tmp_path, "all")}
+def test_pi_is_detected_only_from_its_own_dir(world) -> None:
+    (world.project / ".pi").rmdir()
+    (world.project / ".agents" / "skills").mkdir(parents=True)
 
-    assert "pi" in names
-    assert {"claude", "copilot"} <= names
+    shared_only = _apm("targets", "--json")
+
+    assert shared_only.exit_code == 0, shared_only.output
+    assert _pi_status(shared_only.output) == "inactive", shared_only.output
+
+    (world.project / ".pi").mkdir()
+    detected = _apm("targets", "--json")
+
+    assert detected.exit_code == 0, detected.output
+    assert _pi_status(detected.output) == "active", detected.output
+
+
+def test_pi_is_included_in_target_all(world) -> None:
+    result = _apm("install", str(world.package), "--target", "all")
+
+    assert result.exit_code == 0, result.output
+    assert (world.project / LAYOUT["project"]["prompt"]).is_file(), result.output
+    assert (world.project / ".claude").is_dir(), "sanity: all also reaches claude"
 
 
 # -- integrators: commands and skills at both scopes ---------------------------

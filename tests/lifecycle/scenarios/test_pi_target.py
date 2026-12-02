@@ -409,7 +409,7 @@ def _mcp_write_set(scope: str) -> tuple[str, ...]:
     return (*WRITE_SET["project"], "project:.pi/mcp.json")
 
 
-def _user_kept(config: Path, label: str) -> None:
+def _assert_user_kept(config: Path, label: str) -> None:
     """M1 + M2: every non-APM server and top-level key is json-equal to the seed."""
     document = json.loads(config.read_text(encoding="utf-8"))
     servers = document.get("mcpServers") or {}
@@ -428,7 +428,7 @@ def _approved(scene: PiWorld, *args: str):
     return driver.run(scene.world, ("install",), scope=scene.scope)
 
 
-def _ok(result, label: str) -> None:
+def _assert_ok(result, label: str) -> None:
     output = f"{result.stdout}\n{result.stderr}"
     assert result.returncode == 0 and "Parked" not in output, f"{label}:\n{output}"
 
@@ -446,9 +446,9 @@ def test_pi_mcp_server_install_update_uninstall(lifecycle_world: World, scope: s
     _seed(config)
     seeded = _all_files(roots)
 
-    _ok(_approved(scene, "install", scene.spec), "install")
+    _assert_ok(_approved(scene, "install", scene.spec), "install")
     assert _servers(config).get(MCP_SERVER, {}).get("command") == INERT, config.read_text()
-    _user_kept(config, "install")
+    _assert_user_kept(config, "install")
     installed = _all_files(roots)
     changed = {k for k in installed.keys() | seeded.keys() if installed.get(k) != seeded.get(k)}
     outside = sorted(p for p in changed if not _under(p, (*_mcp_write_set(scope), "apm-home:")))
@@ -464,9 +464,9 @@ def test_pi_mcp_server_install_update_uninstall(lifecycle_world: World, scope: s
     data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
     data["dependencies"]["mcp"][0]["args"] = ["--stdio", "--v2"]
     manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
-    _ok(_approved(scene, "update", "-y"), "update")
+    _assert_ok(_approved(scene, "update", "-y"), "update")
     assert _servers(config).get(MCP_SERVER, {}).get("args") == ["--stdio", "--v2"]
-    _user_kept(config, "update")
+    _assert_user_kept(config, "update")
 
     scene.apm("uninstall", scene.spec)
     assert config.is_file(), "M5: uninstall deleted a file the user created"
@@ -485,7 +485,7 @@ def test_pi_mcp_file_is_deleted_only_when_apm_created_it(
     if origin == "user-empty":
         _seed(config, '{"mcpServers": {}}\n')
 
-    _ok(_approved(scene, "install", scene.spec), "install")
+    _assert_ok(_approved(scene, "install", scene.spec), "install")
     assert MCP_SERVER in _servers(config)
     scene.apm("uninstall", scene.spec)
 
@@ -583,7 +583,7 @@ def test_pi_mcp_refuses_values_pi_would_execute_or_rename(
     text = config.read_text(encoding="utf-8")
     for value in ("!touch", "!cat", "PI_KIT_PATH", "pi-kit-mcp", "pi_kit_mcp"):
         assert value not in text, f"{value!r} reached .pi/mcp.json: {text}"
-    _user_kept(config, case)
+    _assert_user_kept(config, case)
 
 
 @pytest.mark.parametrize("scope", sorted(LAYOUT))
@@ -610,14 +610,14 @@ def test_pi_mcp_escapes_literal_dollars_and_keeps_placeholders(lifecycle_world: 
     env = {"PRICE": "costs $5", "BARE": "a$HOME_LITERAL", "TOKEN": "${PI_KIT_TOKEN}"}
     result, config, name = _install_server(lifecycle_world, {"env": env})
 
-    _ok(result, "install")
+    _assert_ok(result, "install")
     written = _servers(config).get(name, {}).get("env")
     assert written == {
         "PRICE": "costs $$5",
         "BARE": "a$$HOME_LITERAL",
         "TOKEN": "${PI_KIT_TOKEN}",
     }, written
-    _user_kept(config, "escape")
+    _assert_user_kept(config, "escape")
 
 
 def test_pi_mcp_leaves_a_non_pi_target_untouched(lifecycle_world: World) -> None:
@@ -625,7 +625,7 @@ def test_pi_mcp_leaves_a_non_pi_target_untouched(lifecycle_world: World) -> None
     scene, roots = _mcp_scene(lifecycle_world, "project")
     claude_mcp = lifecycle_world.project / ".mcp.json"
     scene.set_targets("claude")
-    _ok(_approved(scene, "install", scene.spec), "claude install")
+    _assert_ok(_approved(scene, "install", scene.spec), "claude install")
     assert MCP_SERVER in _servers(claude_mcp), "the control target configured nothing"
     assert not _mcp_path(roots, "project").exists(), "a claude-only install wrote Pi's mcp.json"
     before = claude_mcp.read_bytes()
