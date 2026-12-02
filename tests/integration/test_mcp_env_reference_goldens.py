@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [
@@ -101,7 +101,7 @@ def _harness_of(relative: str) -> str:
     return "other"
 
 
-def _install(tmp_path: Path, binary: Path, case: str) -> dict[str, str]:
+def _install(tmp_path: Path, binary: Path, case: str) -> tuple[CommandResult, dict[str, str]]:
     isolated = IsolatedApmEnvironment.create(tmp_path / case, base_env=dict(os.environ))
     home = isolated.home
     project = isolated.work_root / "consumer"
@@ -125,7 +125,6 @@ def _install(tmp_path: Path, binary: Path, case: str) -> dict[str, str]:
     env["HOME_VAR"] = HOST_VALUE
     runner = ApmLifecycleRunner((str(binary),), timeout_seconds=180)
     result = runner.run(("install", *_CASES[case]), cwd=project, env=env, scenario_id=case)
-    assert result.returncode == 0, result.stdout + result.stderr
     written: dict[str, str] = {}
     xdg = Path(env["XDG_CONFIG_HOME"])
     for root, label in ((project, "PROJECT"), (home, "HOME"), (xdg, "XDG")):
@@ -147,7 +146,7 @@ def _install(tmp_path: Path, binary: Path, case: str) -> dict[str, str]:
             ):
                 text = text.replace(real, token)
             written[f"{label}/{path.relative_to(root).as_posix()}"] = text
-    return written
+    return result, written
 
 
 def _encode(relative: str) -> str:
@@ -180,7 +179,8 @@ def _read_goldens(side: str, case: str) -> dict[str, str]:
 def test_written_mcp_configs_match_goldens(
     tmp_path: Path, apm_binary_path: Path, case: str
 ) -> None:
-    written = _install(tmp_path, apm_binary_path, case)
+    result, written = _install(tmp_path, apm_binary_path, case)
+    assert result.returncode == 0, result.stdout + result.stderr
     side = os.environ.get("APM_MCP_GOLDEN_WRITE")
     if side in ("parent", "head"):
         target = _golden_dir(side, case)
