@@ -27,13 +27,15 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
 from apm_cli.deps.lockfile import LockFile
-from apm_cli.integration.targets import KNOWN_TARGETS
+from apm_cli.integration.targets import KNOWN_TARGETS, USER_ROOT_VARIABLES
 from tests.lifecycle import driver
+from tests.lifecycle.oracles import Evidence, check_obligation
 from tests.lifecycle.scenarios._kit import changed_paths
 from tests.lifecycle.world import use_policy
 from tests.lifecycle.world.contract import World
@@ -57,6 +59,8 @@ pytestmark = [
 PACKAGE = "pi-kit"
 SKILL = "pi-kit-skill"
 COMMAND = "pi-kit-review"
+# The registry key this module exercises; every other path comes from its profile.
+TARGET = "pi"
 
 
 @dataclass(frozen=True)
@@ -283,9 +287,76 @@ def _assert_installed(scene: PiWorld, body: str) -> None:
         )
 
 
+def _receipt(promise: str, scope: str, before, after, result, evidence: Evidence) -> None:
+    """Credit harness contract cell ``<promise>|<TARGET>|<scope>`` once *evidence* holds."""
+    check_obligation(
+        f"{promise}|{TARGET}|{scope}",
+        strength="e2e-evidence",
+        before=before,
+        after=after,
+        result=result,
+        evidence=evidence,
+        scope=scope,
+    )
+
+
+def _deploy_root_id(scope: str) -> str:
+    """Snapshot root id of the scope's deploy root (see ``PiWorld.snapshot``)."""
+    return "home" if scope == "user" else "project"
+
+
+def _foreign_roots(scope: str) -> tuple[str, ...]:
+    """Every other registered target's root at *scope*, minus roots Pi deploys into."""
+    own = (LAYOUT[scope].skill, LAYOUT[scope].prompt)
+    roots = set()
+    for name, profile in KNOWN_TARGETS.items():
+        if name == TARGET:
+            continue
+        if scope == "project":
+            root = profile.root_dir
+        elif name in USER_ROOT_VARIABLES:
+            root = USER_ROOT_VARIABLES[name].default_dir
+        else:
+            root = profile.user_root_dir or profile.root_dir
+        root = (root or "").rstrip("/")
+        if root and not any(path == root or path.startswith(root + "/") for path in own):
+            roots.add(root)
+    return tuple(sorted(roots))
+
+
+FOREIGN_SENTINEL = "apm-foreign-sentinel.md"
+
+
+def _seed_foreign_roots(scene: PiWorld) -> tuple[str, ...]:
+    """Write one user file into every other target's root so an edit or delete shows."""
+    roots = _foreign_roots(scene.scope)
+    for root in roots:
+        sentinel = scene.deploy_root / root / FOREIGN_SENTINEL
+        sentinel.parent.mkdir(parents=True, exist_ok=True)
+        sentinel.write_text(f"user file in {root}\n", encoding="utf-8")
+    return roots
+
+
+def _files(snapshots: ArtifactSnapshotSet, root_id: str) -> set[str]:
+    return {e.relative_path for e in snapshots.snapshot(root_id).entries if e.kind == "file"}
+
+
+def _recorded_files(snapshots: ArtifactSnapshotSet, root_id: str, deployed: list[str]) -> set[str]:
+    """Files under the lock row's ``deployed_files`` entries (an entry may be a directory)."""
+    prefixes = [f.rstrip("/") for f in deployed]
+    return {
+        path
+        for path in _files(snapshots, root_id)
+        if any(path == p or path.startswith(p + "/") for p in prefixes)
+    }
+
+
 @pytest.mark.parametrize("scope", sorted(LAYOUT))
 def test_pi_install_update_uninstall_in_standard_dirs(lifecycle_world: World, scope: str) -> None:
     scene = _scene(lifecycle_world, scope)
+    foreign = _seed_foreign_roots(scene)
+    rid = _deploy_root_id(scope)
+    deployed = (scene.layout.skill, scene.layout.prompt)
     seeded = scene.snapshot()
 
     install = scene.apm("install", scene.spec)
@@ -293,22 +364,102 @@ def test_pi_install_update_uninstall_in_standard_dirs(lifecycle_world: World, sc
     _assert_installed(scene, "v1")
     outside = _outside_write_set(scope, changed_paths(seeded, installed))
     assert not outside, f"I5: writes outside the declared write set: {outside}"
+    _receipt(
+        "HC-DEPLOY-01.skills",
+        scope,
+        seeded,
+        installed,
+        install,
+        Evidence(exit=0, present={rid: (scene.layout.skill,)}),
+    )
+    _receipt(
+        "HC-ISOLATE-01",
+        scope,
+        seeded,
+        installed,
+        install,
+        Evidence(exit=0, present={rid: deployed}, unchanged={rid: foreign}),
+    )
     if scope == "project":
         hints = trust_hints(f"{install.stdout}\n{install.stderr}")
         assert len(hints) == 1, f"expected one [i] Pi trust hint, got {hints}\n{install.stdout}"
+        _receipt(
+            "HC-TRUST-01",
+            scope,
+            seeded,
+            installed,
+            install,
+            Evidence(
+                exit=0,
+                present={rid: deployed},
+                unchanged={rid: (scene.layout.settings,)},
+                expected=1,
+                observed=len(hints),
+            ),
+        )
 
-    scene.apm("install")
-    assert not changed_paths(installed, scene.snapshot()), "I2: a converged reinstall wrote bytes"
+    again = scene.apm("install")
+    converged = scene.snapshot()
+    assert not changed_paths(installed, converged), "I2: a converged reinstall wrote bytes"
+    _receipt(
+        "HC-DEPLOY-02",
+        scope,
+        installed,
+        converged,
+        again,
+        Evidence(exit=0, unchanged={rid: tuple(sorted({p.split("/")[0] for p in deployed}))}),
+    )
 
     _bump(scene.package_root)
-    scene.apm("update", "-y")
+    lock_path = scene.manifest_root / "apm.lock.yaml"
+    lock_before = lock_path.read_bytes()
+    bumped = scene.snapshot()
+    update = scene.apm("update", "-y")
+    updated = scene.snapshot()
     _assert_installed(scene, "v2")
-
-    scene.apm("uninstall", scene.spec)
-    assert not scene.lock_rows(), "I1: uninstall kept the lock row"
-    residue = sorted(
-        p for p in changed_paths(seeded, scene.snapshot()) if not _under(p, BOOKKEEPING)
+    rewritten = {f"{rid}:{path}" for path in deployed}
+    _receipt(
+        "HC-UPDATE-01",
+        scope,
+        bumped,
+        updated,
+        update,
+        Evidence(
+            exit=0,
+            present={rid: deployed},
+            expected={"rewritten": rewritten, "lock_rewritten": True},
+            observed={
+                "rewritten": rewritten & changed_paths(bumped, updated),
+                "lock_rewritten": lock_path.read_bytes() != lock_before,
+            },
+        ),
     )
+
+    recorded = _recorded_files(updated, rid, scene.lock_rows()[0].deployed_files or [])
+    assert set(deployed) <= recorded, f"I1: the lock row does not record {deployed}: {recorded}"
+    uninstall = scene.apm("uninstall", scene.spec)
+    removed_all = scene.snapshot()
+    assert not scene.lock_rows(), "I1: uninstall kept the lock row"
+    removed = {
+        path
+        for path in _files(updated, rid) - _files(removed_all, rid)
+        if not _under(f"{rid}:{path}", BOOKKEEPING)
+    }
+    _receipt(
+        "HC-UNINSTALL-01",
+        scope,
+        updated,
+        removed_all,
+        uninstall,
+        Evidence(
+            exit=0,
+            absent={rid: tuple(sorted(recorded))},
+            unchanged={rid: (*foreign, scene.layout.settings)},
+            expected=sorted(recorded),
+            observed=sorted(removed),
+        ),
+    )
+    residue = sorted(p for p in changed_paths(seeded, removed_all) if not _under(p, BOOKKEEPING))
     assert not residue, f"residue after uninstall: {residue}"
 
 
@@ -331,15 +482,28 @@ def test_pi_leaves_a_non_pi_target_untouched(lifecycle_world: World) -> None:
     before = scene.snapshot()
 
     scene.set_targets("claude", "pi")
-    scene.apm("install")
+    widen = scene.apm("install")
+    widened = scene.snapshot()
     _assert_installed(scene, "v1")
     others = {
         path
-        for path in changed_paths(before, scene.snapshot())
+        for path in changed_paths(before, widened)
         if path.startswith("project:")
         and path.split(":", 1)[1].split("/", 1)[0] in _other_target_roots()
     }
     assert not others, f"pi install changed another target's files: {sorted(others)}"
+    _receipt(
+        "HC-ISOLATE-01",
+        "project",
+        before,
+        widened,
+        widen,
+        Evidence(
+            exit=0,
+            present={"project": (scene.layout.skill, scene.layout.prompt)},
+            unchanged={"project": tuple(sorted(_other_target_roots()))},
+        ),
+    )
 
     scene.set_targets("claude")
     scene.apm("install")
@@ -395,6 +559,7 @@ def test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint(
     data.setdefault("dependencies", {})["apm"] = [f"./vendor/{AGENT_PLUGIN}"]
     (world.project / "apm.yml").write_text(yaml.safe_dump(data), encoding="utf-8")
     before = _all_files({"project": world.project, "home": world.home})
+    pre = ArtifactSnapshotSet.capture({"project": world.project, "home": world.home})
 
     result = driver.run(world, ("install",), scope="project")
 
@@ -411,6 +576,26 @@ def test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint(
         if key.startswith(("project:.pi/", "project:.agents/", "home:.pi/"))
     )
     assert deployed == [], f"an Agent Plugins package reached Pi: {deployed}"
+    diagnostics = [
+        b
+        for b in status_blocks(output)
+        if b.startswith("[!]") and "Agent Plugins" in " ".join(b.split())
+    ]
+    profile = KNOWN_TARGETS[TARGET]
+    _receipt(
+        "HC-PLUGIN-01.refuse",
+        "project",
+        pre,
+        ArtifactSnapshotSet.capture({"project": world.project, "home": world.home}),
+        result,
+        Evidence(
+            exit=1,
+            absent={"project": (f".agents/skills/{AGENT_PLUGIN_SKILL}/SKILL.md",)},
+            unchanged={"project": (profile.root_dir, ".agents"), "home": (profile.root_dir,)},
+            expected=1,
+            observed=len(diagnostics),
+        ),
+    )
 
     hint = re.search(r"use: apm (install \S+ --target pi)", flat)
     assert hint, f"no plain-skill hint printed\n{output}"
@@ -420,3 +605,118 @@ def test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint(
     assert followed.returncode == 0, f"{followed.stdout}\n{followed.stderr}"
     skill = world.project / ".agents" / "skills" / AGENT_PLUGIN_SKILL / "SKILL.md"
     assert skill.is_file(), "the printed hint did not install the skill for Pi"
+
+
+# -- Harness contract cells with no other Pi witness ----------------------------
+
+
+def test_pi_is_listed_by_targets_with_its_deploy_dir(lifecycle_world: World) -> None:
+    """HC-TARGETS-01: ``apm targets --json`` lists Pi as active with its profile's root."""
+    scene = _scene(lifecycle_world, "project")
+    before = scene.snapshot()
+
+    result = scene.apm("targets", "--json")
+
+    rows = {row["target"]: row for row in json.loads(result.stdout)}
+    assert TARGET in rows, f"apm targets does not list {TARGET}: {sorted(rows)}"
+    expected = {"status": "active", "deploy_dir": f"{KNOWN_TARGETS[TARGET].root_dir}/"}
+    _receipt(
+        "HC-TARGETS-01",
+        "project",
+        before,
+        scene.snapshot(),
+        result,
+        Evidence(
+            exit=0,
+            unchanged={"project": ("*",)},
+            expected=expected,
+            observed={key: rows[TARGET].get(key) for key in expected},
+        ),
+    )
+
+
+def test_pi_pack_bundle_installs_back_for_pi(lifecycle_world: World) -> None:
+    """HC-PACK-01: a packed bundle carries the skill and command, and installing it,
+    as the printed hint says, deploys both to Pi's dirs (skill Step 9)."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    producer_root = _author(world.root / "producer")
+    manifest = producer_root / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"] = {}
+    data["targets"] = [TARGET]
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    producer = SimpleNamespace(project=producer_root, env=world.env)
+
+    packed = driver.run(producer, ("pack", "-o", "build"))
+
+    pack_output = " ".join(f"{packed.stdout}\n{packed.stderr}".split())
+    assert packed.returncode == 0, pack_output
+    bundles = sorted((producer_root / "build").iterdir())
+    assert len(bundles) == 1, bundles
+    members = {p.relative_to(bundles[0]).as_posix() for p in bundles[0].rglob("*") if p.is_file()}
+    hint = re.search(r"apm (install \S+)", pack_output)
+    assert hint, f"pack printed no install hint: {pack_output}"
+    argv = hint.group(1).split()
+    # The hint is relative to the producer; the consumer runs it from its own project.
+    argv[1] = str((producer_root / argv[1]).resolve())
+
+    consumer = PiWorld(world, "project", producer_root)
+    consumer.set_targets(TARGET)
+    before = consumer.snapshot()
+    installed = consumer.apm(*argv)
+    after = consumer.snapshot()
+
+    layout = LAYOUT["project"]
+    wanted = {f"skills/{SKILL}/SKILL.md", f"commands/{COMMAND}.md"}
+    _receipt(
+        "HC-PACK-01",
+        "project",
+        before,
+        after,
+        installed,
+        Evidence(
+            exit=0,
+            present={"project": (layout.skill, layout.prompt)},
+            expected=wanted,
+            observed=wanted & members,
+        ),
+    )
+    assert "Use v1." in (world.project / layout.skill).read_text(encoding="utf-8")
+
+
+def test_pi_user_scope_honours_its_root_variable(lifecycle_world: World) -> None:
+    """HC-USER-01: with Pi's user-root variable set, install -g deploys under it, not
+    under the default user root, and never touches the project; uninstall -g clears it."""
+    scene = _scene(lifecycle_world, "user")
+    variable = USER_ROOT_VARIABLES[TARGET]
+    sandbox = lifecycle_world.root / PI_AGENT_ROOT
+    sandbox.mkdir()
+    lifecycle_world.env[variable.env_var] = str(sandbox)
+    roots = {"project": lifecycle_world.project, "home": lifecycle_world.home}
+    roots[PI_AGENT_ROOT] = sandbox
+    default = (LAYOUT["user"].skill, LAYOUT["user"].prompt)
+    under_variable = tuple(
+        PurePosixPath(path).relative_to(variable.default_dir).as_posix() for path in default
+    )
+    before = ArtifactSnapshotSet.capture(roots)
+
+    result = scene.apm("install", scene.spec)
+
+    after = ArtifactSnapshotSet.capture(roots)
+    _receipt(
+        "HC-USER-01",
+        "user",
+        before,
+        after,
+        result,
+        Evidence(
+            exit=0,
+            present={PI_AGENT_ROOT: under_variable},
+            absent={"home": default},
+            unchanged={"project": ("*",)},
+        ),
+    )
+    scene.apm("uninstall", scene.spec)
+    left = sorted(path for path in under_variable if (sandbox / path).exists())
+    assert not left, f"uninstall -g kept {left} under {variable.env_var}"
