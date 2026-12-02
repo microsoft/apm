@@ -135,6 +135,9 @@ def test_marketplace_list_never_creates_or_rewrites_the_registry(lifecycle_world
 
     # Control: listing an existing registry shows the entry and keeps its bytes.
     before, after, result = _step(replay, ("marketplace", "list"))
+    # The owner writes the table to stdout; check it before the obligation earns a receipt.
+    stdout = result.stdout.replace("\r\n", "\n")
+    assert re.search(_REGISTERED_ROW, stdout, re.M), f"no registered row:\n{stdout}"
     check_obligation(
         CELL,
         strength="e2e-evidence",
@@ -150,6 +153,4 @@ def test_marketplace_list_never_creates_or_rewrites_the_registry(lifecycle_world
             ascii_output=True,
         ),
     )
-    stdout = result.stdout.replace("\r\n", "\n")
-    assert re.search(_REGISTERED_ROW, stdout, re.M), f"no registered row:\n{stdout}"
     assert registry.read_bytes() == registered, "marketplace list rewrote the registry"
