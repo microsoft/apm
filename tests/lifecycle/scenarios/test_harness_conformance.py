@@ -361,8 +361,8 @@ def _detected_install_files(project: Path) -> list[str]:
 def test_hc_targets_01(lifecycle_world: World, target, scope) -> None:
     """``apm targets --json --all`` lists the target with a status and its deploy dir.
 
-    ``apm targets`` has no user-scope form: it reports the project deploy root for
-    every scope, so both cells compare the row with the registry's project root.
+    The promise is project-scope (``apm targets`` has no user-scope form), so the
+    row is compared with the registry's project root.
     """
     scene = Scene(lifecycle_world, target, scope, lifecycle_world.root)
     before = scene.snapshot()

@@ -39,6 +39,52 @@ def _cells() -> dict[str, tuple[str, str]]:
     return contract.harness_obligations()
 
 
+def _workflows_setting_discover(github: Path) -> list[str]:
+    """Workflow and action files under *github* that mention ``HC_DISCOVER`` at all."""
+    return sorted(
+        path.relative_to(github.parent).as_posix()
+        for pattern in ("*.yml", "*.yaml")
+        for path in github.rglob(pattern)
+        if "HC_DISCOVER" in path.read_text(encoding="utf-8")
+    )
+
+
+def test_no_ci_workflow_sets_hc_discover() -> None:
+    """HC_DISCOVER=1 widens the witness to every applicable cell; CI must run the gate."""
+    assert _workflows_setting_discover(_ROOT / ".github") == []
+
+
+def test_the_hc_discover_scan_sees_a_workflow_env(tmp_path: Path) -> None:
+    workflow = tmp_path / ".github" / "workflows" / "lifecycle.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text("env:\n  HC_DISCOVER: '1'\n", encoding="utf-8")
+    assert _workflows_setting_discover(tmp_path / ".github") == [".github/workflows/lifecycle.yml"]
+
+
+def test_a_promise_scope_restriction_is_uniform_and_cited() -> None:
+    """A promise-level scope restriction covers every target alike and names its source."""
+    restricted = [
+        p for p in contract.promises(status=contract.LIVE) if set(p.scopes) != set(contract.SCOPES)
+    ]
+    assert restricted, "no promise declares a scope restriction; the guard checks nothing"
+    for item in restricted:
+        assert item.scope_source.strip(), f"{item.id}: scope restriction without a citation"
+        for scope in set(contract.SCOPES) - set(item.scopes):
+            verdicts = {
+                name: contract.applies(item, profile, scope)[0]
+                for name, profile in KNOWN_TARGETS.items()
+            }
+            assert set(verdicts.values()) == {contract.Verdict.NOT_APPLICABLE}, (item.id, scope)
+
+
+def test_a_scope_restriction_without_a_citation_is_refused() -> None:
+    template = contract.promise("HC-TARGETS-01")
+    with pytest.raises(ValueError, match="scope_source citation"):
+        dataclasses.replace(template, scope_source="  ")
+    with pytest.raises(ValueError, match="must be a subset"):
+        dataclasses.replace(template, scopes=("galaxy",))
+
+
 def test_every_live_cell_has_a_known_verdict() -> None:
     unknown = {k: v for k, v in contract.verdicts().items() if v[0] is contract.Verdict.UNKNOWN}
     assert not unknown, f"UNKNOWN verdicts fail the contract: {sorted(unknown)[:10]}"
