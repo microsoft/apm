@@ -36,7 +36,8 @@ pytestmark = [
     pytest.mark.promise("P-OWN-orphan-package-selection", "P-INV-I7"),
 ]
 
-_FIXED_SEEDS = tuple(range(200))
+# 1057546234: a survivor left reachable only through dev keeps its dev flag (#5776).
+_FIXED_SEEDS = (*range(200), 1057546234)
 _CHUNK = 25
 _CHUNKS = len(_FIXED_SEEDS) // _CHUNK
 _PATCH_UPDATES = "apm_cli.commands._helpers.check_for_updates"
@@ -401,7 +402,9 @@ def test_prune_never_deletes_a_declared_package_on_generated_graphs(
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     monkeypatch.chdir(tmp_path)
-    seeds = list(_FIXED_SEEDS[chunk * _CHUNK : (chunk + 1) * _CHUNK])
+    # The last chunk also takes the pinned seeds past the even chunks.
+    end = (chunk + 1) * _CHUNK if chunk < _CHUNKS - 1 else None
+    seeds = list(_FIXED_SEEDS[chunk * _CHUNK : end])
     if chunk == _CHUNKS - 1:
         run_seed = random.SystemRandom().randrange(1_000_000, 2**31)
         print(f"generated-graph run seed: {run_seed}")
