@@ -53,6 +53,7 @@ def _instruction(marker: str) -> str:
         "---\n"
         f"# {marker}\n\n"
         "[nested guide](../../skills/linked/references/NestedGuide.md)\n"
+        "[mixed notes](../../skills/notes/MixedNotes.md)\n"
     )
 
 
@@ -63,6 +64,7 @@ def _agent(marker: str) -> str:
         "---\n"
         f"# {marker}\n\n"
         "[nested guide](../../skills/linked/references/NestedGuide.md)\n"
+        "[mixed notes](../../skills/notes/MixedNotes.md)\n"
     )
 
 
@@ -73,6 +75,7 @@ def _prompt(marker: str) -> str:
         "---\n"
         f"# {marker}\n\n"
         "[nested guide](../../skills/linked/references/NestedGuide.md)\n"
+        "[mixed notes](../../skills/notes/MixedNotes.md)\n"
     )
 
 
@@ -118,12 +121,17 @@ def _managed_markdown_with_links(project: LocalPackage) -> tuple[Path, ...]:
     return tuple(sorted(paths))
 
 
+_LABELED_LINK = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
+
+
 def _assert_all_managed_links_resolve(project: LocalPackage) -> tuple[Path, ...]:
     linked_files = _managed_markdown_with_links(project)
     assert linked_files
+    skill_roots = {KNOWN_TARGETS[name].skills_rel_root for name in _TARGETS}
     for generated in linked_files:
         content = generated.read_text(encoding="utf-8")
-        for raw_target in _MARKDOWN_LINK.findall(content):
+        labels = set()
+        for label, raw_target in _LABELED_LINK.findall(content):
             path_text = raw_target.split("#", 1)[0].split("?", 1)[0]
             assert path_text
             assert "\\" not in path_text
@@ -132,15 +140,19 @@ def _assert_all_managed_links_resolve(project: LocalPackage) -> tuple[Path, ...]
             resolved = (generated.parent / target).resolve()
             assert resolved.is_file(), f"{generated}: broken link {raw_target!r}"
             relative = resolved.relative_to(project.root.resolve())
-            parts = relative.parts
-            if "agents" in generated.relative_to(project.root).parts:
-                # #5523: an agent links the copy of the skill this install deploys.
-                skill_roots = {KNOWN_TARGETS[name].skills_rel_root for name in _TARGETS}
+            labels.add(label)
+            if label == "nested guide":
+                # #5523, #5531: every primitive links the skill copy this install deploys.
                 assert relative.parent.parent.as_posix() in {
                     f"{root}/linked" for root in skill_roots
-                }, relative
-            else:
-                assert parts[:3] == ("apm_modules", _OWNER, _CHILD_REPO)
+                }, (generated, relative)
+            elif label == "mixed notes":
+                # A file no primitive deploys keeps the mixed-case apm_modules link.
+                assert relative.parts[:3] == ("apm_modules", _OWNER, _CHILD_REPO), (
+                    generated,
+                    relative,
+                )
+        assert {"nested guide", "mixed notes"} <= labels, (generated, labels)
     return linked_files
 
 
@@ -170,6 +182,13 @@ def _author_packages(
         PurePosixPath("skills/linked/references/NestedGuide.md"),
         PurePosixPath("../SKILL.md"),
         label="skill source",
+    )
+    # A package file no primitive deploys keeps the mixed-case apm_modules link.
+    packages.add_relative_link(
+        child,
+        PurePosixPath("skills/notes/MixedNotes.md"),
+        PurePosixPath("../linked/SKILL.md"),
+        label="linked skill",
     )
 
     parent = packages.create(
@@ -269,7 +288,7 @@ def test_mixed_case_links_survive_install_update_audit_and_uninstall(
     ]
     _assert_all_managed_links_resolve(consumer)
 
-    # The stale casing lives in an apm_modules link (agents link deployed skills, #5523).
+    # The stale casing lives in an apm_modules link (deployed skills are linked directly).
     stale_managed = next(
         path for path in first_links if f"{_OWNER}/{_CHILD_REPO}" in path.read_text("utf-8")
     )

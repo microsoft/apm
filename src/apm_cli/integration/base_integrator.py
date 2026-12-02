@@ -281,6 +281,8 @@ class BaseIntegrator:
     # How a path two packages deploy is settled, as this integrator applies it.
     # ``None`` = not declared: a caller predicting the final writer refuses.
     SHARED_PATH_RULE: str | None = None
+    # (target, skill_pairing, skill_targets) of the last target-aware resolver.
+    _link_scope: tuple | None = None
 
     def __init__(self):
         self.link_resolver: UnifiedLinkResolver | None = None
@@ -1419,6 +1421,7 @@ class BaseIntegrator:
         from apm_cli.utils.realpath import resolve_path
 
         self.link_resolver = UnifiedLinkResolver(project_root)
+        self._link_scope = (target, skill_pairing, skill_targets) if target is not None else None
         try:
             install_path = Path(package_info.install_path)
             project_root = Path(project_root)
@@ -1520,7 +1523,7 @@ class BaseIntegrator:
         return renderer.resolve_links
 
     def projected_resolve_links(
-        self, package_info, *, deployed_links: bool = False
+        self, package_info, *, deployed_links: bool = False, source_plan=None
     ) -> Callable[..., tuple] | None:
         """Render another source of the current package into its deployment frame.
 
@@ -1528,12 +1531,19 @@ class BaseIntegrator:
         location (#3625). With *deployed_links*, links to siblings this
         install deploys name the deployed copy, as APM renders them since
         #5733; without, they keep the ``apm_modules`` link earlier APM
-        versions wrote. Returns ``None`` without an initialized resolver, or
-        with *deployed_links* when this install deploys no linked sibling.
+        versions wrote. The deployed links come from *source_plan*, the plan of
+        that other source, so a sibling the current version renamed or dropped
+        is still linked as the earlier version deployed it. Returns ``None``
+        without an initialized resolver, or with *deployed_links* when the
+        current resolver is not target-aware or no plan is given.
         """
         current = self.link_resolver
         if current is None or package_info is None:
             return None
+        scope = self._link_scope if deployed_links else None
+        if deployed_links and (scope is None or source_plan is None):
+            return None
+        target, skill_pairing, skill_targets = scope or (None, None, None)
         renderer = BaseIntegrator()
         renderer.init_link_resolver(
             replace(
@@ -1542,21 +1552,12 @@ class BaseIntegrator:
                 deployment_frame=current.deployment_frame,
             ),
             current.base_dir,
+            target=target,
+            source_plan=source_plan if deployed_links else None,
+            skill_pairing=skill_pairing,
+            skill_targets=skill_targets,
         )
-        projected = renderer.link_resolver
-        if projected is None:
-            return None
-        if not deployed_links:
-            return renderer.resolve_links
-        if not (current.deployed_link_targets and current.package_root and projected.package_root):
-            return None
-        old_root, new_root = current.package_root.resolve(), projected.package_root.resolve()
-        projected.deployed_link_targets = {
-            new_root / source.relative_to(old_root): deployed
-            for source, deployed in current.deployed_link_targets.items()
-            if source.is_relative_to(old_root)
-        }
-        return renderer.resolve_links
+        return renderer.resolve_links if renderer.link_resolver is not None else None
 
     def resolve_links(
         self,

@@ -1,7 +1,7 @@
 {
   "issue": 5733,
   "fixed_in": "Unreleased",
-  "summary": "A skill that links to a sibling skill (and its bundled files) deployed into the same skills folder now links to the deployed copy with its #fragment kept, instead of gitignored apm_modules/; reinstalling without a lockfile adopts the identical files instead of refusing a false collision. A ref bump on a fresh clone still adopts the committed sibling links. Committed pre-fix output without receipts is adopted and re-rendered by apm install; audit --ci and install --frozen agree on the drift.",
+  "summary": "A skill that links to a sibling skill (and its bundled files) deployed into the same skills folder now links to the deployed copy with its #fragment kept, instead of gitignored apm_modules/; reinstalling without a lockfile adopts the identical files instead of refusing a false collision. A ref bump on a fresh clone still adopts the committed sibling links, also when the new version renames the linked sibling file. Committed pre-fix output without receipts is adopted and re-rendered by apm install; audit --ci and install --frozen agree on the drift.",
   "failure_modes": [
     "outcome"
   ],
@@ -12,6 +12,7 @@
     "tests/integration/test_sibling_skill_agent_link_lifecycle.py::test_issue_5733_skill_to_skill_links_resolve_on_a_fresh_clone",
     "tests/integration/test_sibling_skill_agent_link_lifecycle.py::test_primitive_links_to_sibling_skill_resolve_on_a_fresh_clone",
     "tests/integration/test_lock_derived_expected_state_lifecycle.py::test_ref_bump_on_fresh_clone_adopts_locked_output_and_fails_closed_on_edits",
-    "tests/integration/test_sibling_skill_agent_link_lifecycle.py::test_upgrade_from_pre_fix_output_rerenders_sibling_links"
+    "tests/integration/test_sibling_skill_agent_link_lifecycle.py::test_upgrade_from_pre_fix_output_rerenders_sibling_links",
+    "tests/integration/test_lock_derived_expected_state_lifecycle.py::test_ref_bump_renaming_a_linked_sibling_on_fresh_clone_adopts_locked_output"
   ]
 }

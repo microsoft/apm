@@ -335,7 +335,7 @@ def find_unmanaged_conflicts(
         *((selection.native_root,) if selection.native_root is not None else ()),
         *selection.children.values(),
     ]
-    resolvers: dict[Path, object] = {}
+    resolvers: dict[Path, tuple] = {}
     managed = managed_files or set()
     conflicts: list[SkillConflict] = []
     collision_diagnostics = DiagnosticCollector()
@@ -449,8 +449,11 @@ def find_unmanaged_conflicts(
                         integrator.init_target_link_resolver(
                             package_info, project_root, target, source_plan, skill_pairing, targets
                         )
-                        resolvers[destination.parent] = integrator.link_resolver
-                    integrator.link_resolver = resolvers[destination.parent]
+                        resolvers[destination.parent] = (
+                            integrator.link_resolver,
+                            integrator._link_scope,
+                        )
+                    integrator.link_resolver, integrator._link_scope = resolvers[destination.parent]
                     identical = _matches_deployed_file(integrator, source, path, source_root)
                     if unmanaged and identical:
                         continue

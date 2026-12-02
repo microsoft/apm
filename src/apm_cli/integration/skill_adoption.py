@@ -486,7 +486,7 @@ def _render_baselines(
     # frame, with sibling links in the earlier (apm_modules) or current form.
     for deployed_links in (False, True):
         resolve_links = integrator.projected_resolve_links(
-            locked_sources.package(owner), deployed_links=deployed_links
+            locked_sources.package(owner), deployed_links=deployed_links, source_plan=locked
         )
         if deployed_links and resolve_links is None:
             break
