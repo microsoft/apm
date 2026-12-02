@@ -189,6 +189,24 @@ def test_an_args_placeholder_in_any_spelling_is_refused_before_render(
     assert "'args' holds a ${VAR} placeholder" in (render_refusal(client, info) or "")
 
 
+_DOCKER = {"registry_name": "docker", "name": "ghcr.io/x/img", "version": "1"}
+
+
+@pytest.mark.parametrize(("env", "refused"), [([{"name": "TOKEN"}], True), ([], False)])
+@pytest.mark.parametrize("target", _declaring_targets())
+def test_a_registry_launcher_is_judged_with_its_generated_args(
+    target: str, env: list, refused: bool
+) -> None:
+    """Docker env forwarding generates "-e TOKEN=${TOKEN}" in args: refused before render."""
+    from apm_cli.factory import ClientFactory
+    from apm_cli.mcp_env_reference import render_refusal
+
+    client = ClientFactory.create_client(target, project_root=None, user_scope=False)
+    info = {"name": "io.x/dock", "packages": [{**_DOCKER, "environment_variables": env}]}
+    reason = render_refusal(client, info) or ""
+    assert ("'args' holds a ${VAR} placeholder" in reason) is refused, reason
+
+
 @pytest.mark.parametrize("shape", sorted(_EXEC_VALUES))
 @pytest.mark.parametrize("target", _declaring_targets())
 def test_a_declared_value_the_harness_would_run_is_refused_before_render(

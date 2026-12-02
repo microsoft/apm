@@ -970,6 +970,33 @@ def test_pi_mcp_name_that_pi_treats_as_an_existing_server_is_refused(
     assert "tools-db" not in _pi_claims(scene), _pi_claims(scene)
 
 
+def test_pi_mcp_one_install_refuses_the_second_of_two_equivalent_names(
+    lifecycle_world: World,
+) -> None:
+    """Two servers of one install whose names differ only in "-" and "_": the first is
+    written and claimed, the second is skipped with a [!] line and never claimed."""
+    scene, roots = _mcp_scene(lifecycle_world, "project")
+    config = _mcp_path(roots, "project")
+    _seed(config)
+    manifest = scene.package_root / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    server = data["dependencies"]["mcp"][0]
+    data["dependencies"]["mcp"] = [
+        json.loads(json.dumps({**server, "name": name})) for name in ("tools-db", "tools_db")
+    ]
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+    result = _approved(scene, "install", scene.spec)
+
+    output = " ".join(f"{result.stdout}\n{result.stderr}".split())
+    assert result.returncode == 0, output
+    written = {n for n in _servers(config) if n in ("tools-db", "tools_db")}
+    claimed = {n for n in _pi_claims(scene) if n in ("tools-db", "tools_db")}
+    assert len(written) == 1 and claimed == written, (written, claimed, output)
+    (skipped,) = {"tools-db", "tools_db"} - written
+    assert f"Skipping MCP server '{skipped}'" in output, output
+
+
 @pytest.mark.parametrize("scope", sorted(LAYOUT))
 def test_pi_mcp_frozen_replay_skips_an_sse_server_again(lifecycle_world: World, scope: str) -> None:
     """An SSE server Pi skipped is not a claim the lockfile lacks: install --frozen

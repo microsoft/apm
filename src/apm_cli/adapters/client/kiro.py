@@ -117,6 +117,8 @@ class KiroClientAdapter(CopilotClientAdapter):
             if isinstance(r, dict)
         ]
         reason = declared_refusal(spec, row, name, stdio, {**server_info, "remotes": remotes})
+        if reason is None and not stdio and server_info.get("packages"):
+            reason = self._registry_package_refusal(spec, row, name, server_info)
         if reason is None and spec.name_equivalent:
             from ...core.conflict_detector import object_server_table
             from .mcp_json_values import name_collision
@@ -124,6 +126,19 @@ class KiroClientAdapter(CopilotClientAdapter):
             existing = object_server_table(self.get_current_config(), self.mcp_servers_key)
             reason = name_collision(spec, name, existing or {})
         return reason
+
+    def _registry_package_refusal(self, spec, row, name: str, server_info: dict) -> str | None:
+        """Judge a registry package's launcher as the formatter builds it (generated args)."""
+        from .mcp_json_values import encode_mcp_server
+
+        self._comparison_render_depth += 1
+        try:
+            launcher = self._format_kiro_server(server_info, {}, {})
+        except (TypeError, ValueError):
+            return None  # the install reports an unusable package itself
+        finally:
+            self._comparison_render_depth -= 1
+        return encode_mcp_server(spec, row, name, launcher)[1] if launcher else None
 
     def _format_server_config(
         self,
