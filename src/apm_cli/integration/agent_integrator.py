@@ -1441,7 +1441,10 @@ class AgentIntegrator(BaseIntegrator):
             fm, source, "Gemini", diagnostics, package_name
         )
         body, links_resolved = self.resolve_links(body, source, target)
-        return f"---\n{yaml_to_str(out_fm)}---\n{body}", links_resolved
+        # Gemini reads frontmatter with js-yaml (YAML 1.2), which turns plain
+        # 1e3 or 0o17 into numbers; quoted values stay strings.
+        fm_text = yaml_to_str(out_fm, quote_strings=True)
+        return f"---\n{fm_text}---\n{body}", links_resolved
 
     # DEPRECATED: use integrate_agents_for_target(KNOWN_TARGETS["copilot"], ...) instead.
     def integrate_package_agents(

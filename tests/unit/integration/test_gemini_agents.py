@@ -162,6 +162,45 @@ def test_gemini_agent_with_utf8_bom_deploys_without_bom(tmp_path: Path) -> None:
     assert diagnostics.by_category() == {}
 
 
+def test_gemini_agent_numeric_looking_strings_are_written_quoted(tmp_path: Path) -> None:
+    # PyYAML reads plain 1e3 and 0o17 as strings and writes them unquoted, but
+    # Gemini's js-yaml (YAML 1.2) reads them as numbers and rejects the agent
+    # ("Expected string, received number"). Every string value is quoted.
+    _write_agent(
+        tmp_path,
+        "1e3.agent.md",
+        "---\n"
+        "description: '0o17'\n"
+        "display_name: 1e-3\n"
+        "tools:\n- read_file\n"
+        "model: inherit\n"
+        "max_turns: 10\n"
+        "---\nBody\n",
+    )
+
+    result, diagnostics = _integrate(tmp_path)
+
+    assert result.files_integrated == 1
+    assert diagnostics.by_category() == {}
+    text = (tmp_path / ".gemini" / "agents" / "1e3.md").read_text(encoding="utf-8")
+    assert _frontmatter(text) == {
+        "name": "1e3",
+        "description": "0o17",
+        "tools": ["read_file"],
+        "model": "inherit",
+        "display_name": "1e-3",
+        "max_turns": 10,
+    }
+    header = re.match(r"^---\n(.*?)\n---\n", text, re.DOTALL).group(1)
+    root = yaml.compose(header)
+    for key, value in root.value:
+        assert key.style is None, key.value
+        scalars = value.value if isinstance(value, yaml.SequenceNode) else [value]
+        for scalar in scalars:
+            quoted = scalar.tag == "tag:yaml.org,2002:str"
+            assert (scalar.style == "'") is quoted, (key.value, scalar.value)
+
+
 def test_gemini_agent_infinite_temperature_is_kept(tmp_path: Path) -> None:
     # Gemini's z.number() accepts Infinity and rejects only NaN.
     _write_agent(tmp_path, "t.agent.md", "---\ndescription: d\ntemperature: .inf\n---\nB\n")
