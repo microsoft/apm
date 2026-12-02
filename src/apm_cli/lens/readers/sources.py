@@ -57,13 +57,19 @@ class ScanContext:
 
     @classmethod
     def from_ctx(cls, ctx: Mapping[str, Any] | Any) -> ScanContext:
-        get = ctx.get if isinstance(ctx, Mapping) else (lambda key, default=None: getattr(ctx, key, default))
+        get = (
+            ctx.get
+            if isinstance(ctx, Mapping)
+            else (lambda key, default=None: getattr(ctx, key, default))
+        )
         cwd = get("cwd")
         home = get("home") or os.path.expanduser("~")
         scopes = tuple(get("scopes") or ("project", "user", "system"))
         targets = get("targets")
         harnesses = get("harnesses")
-        names = tuple(targets) if targets else tuple(harnesses) if harnesses else tuple(sorted(READERS))
+        names = (
+            tuple(targets) if targets else tuple(harnesses) if harnesses else tuple(sorted(READERS))
+        )
         return cls(
             cwd=os.path.abspath(cwd) if cwd else None,
             home=os.path.abspath(home),
@@ -135,12 +141,20 @@ def _expand_prefix(template: str, ctx: ScanContext) -> str | None:
     return template
 
 
+def _posix(path: str) -> str:
+    return "/".join(path.split(os.sep))
+
+
+def _native(path: str) -> str:
+    return os.sep.join(path.split("/"))
+
+
 def _display_user(path: str, ctx: ScanContext) -> str:
     home = ctx.home.rstrip("/\\")
     if path == home:
         return "~"
     if path.startswith(home + os.sep) or path.startswith(home + "/"):
-        return "~/" + path[len(home) + 1 :].replace(os.sep, "/")
+        return "~/" + _posix(path[len(home) + 1 :])
     return path
 
 
@@ -171,25 +185,27 @@ def _ancestors(cwd: str, top: str | None) -> list[str]:
     return chain if current == top else [cwd]
 
 
-def resolve(source: ReaderSource, ctx: ScanContext, *, repo: str | None = None) -> list[Root] | None:
+def resolve(
+    source: ReaderSource, ctx: ScanContext, *, repo: str | None = None
+) -> list[Root] | None:
     """Physical roots of *source* for this context; ``None`` when not resolvable here."""
     if source.scope == "project":
         if ctx.cwd is None or source.anchor == "workspace":
             return None
-        relative = source.path_template.replace("/", os.sep)
+        relative = _native(source.path_template)
         if source.anchor == "repo":
             return [Root(os.path.join(repo, relative), source.path_template)] if repo else None
         bases = _ancestors(ctx.cwd, repo) if source.walk_up else [ctx.cwd]
         roots = []
         for base in bases:
             path = os.path.join(base, relative)
-            where = os.path.relpath(path, ctx.cwd).replace(os.sep, "/")
+            where = _posix(os.path.relpath(path, ctx.cwd))
             roots.append(Root(path, where))
         return roots
     if ctx.platform not in source.os:
         return None
     expanded = _expand_prefix(source.path_template, ctx)
-    if expanded is None:
+    if expanded is None or not os.path.isabs(expanded):
         return None
     path = os.path.normpath(expanded)
     where = _display_user(path, ctx) if source.scope == "user" else path
@@ -275,23 +291,39 @@ def _key_names(value: Any) -> list[str]:
     return sorted(name for name in (_clean(key, MAX_NAME) for key in value) if name)[:MAX_KEYS]
 
 
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*")
+_HOST = re.compile(r"[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\]")
+
+
 def url_origin(value: Any) -> str | None:
-    """``scheme://host[:port]`` of a URL (never user info, path or query), or ``None``."""
+    """``scheme://host[:port]`` of a URL (never user info, path or query), or ``None``.
+
+    Parsed by hand from the scheme and authority only: the rest of the URL is
+    never looked at, so nothing past the host can leak into the output.
+    """
     if not isinstance(value, str):
         return None
-    from urllib.parse import urlsplit
-
-    try:
-        parts = urlsplit(value.strip())
-        host, port = parts.hostname, parts.port
-    except ValueError:
+    scheme, separator, rest = value.strip().partition("://")
+    if not separator or not _SCHEME.fullmatch(scheme):
         return None
-    if not parts.scheme or not host or not re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*", parts.scheme):
+    authority = re.split(r"[/?#]", rest, maxsplit=1)[0].rpartition("@")[2]
+    host, port = authority, ""
+    if authority.startswith("["):
+        close = authority.find("]")
+        host, tail = authority[: close + 1], authority[close + 1 :]
+        if tail and not tail.startswith(":"):
+            return None
+        port = tail[1:]
+    elif ":" in authority:
+        host, _, port = authority.rpartition(":")
+    if (
+        not host
+        or not _HOST.fullmatch(host)
+        or (port and not (port.isdigit() and int(port) < 65536))
+    ):
         return None
-    if not re.fullmatch(r"[A-Za-z0-9.:\[\]-]+", host):
-        return None
-    origin = f"{parts.scheme.lower()}://{host}"
-    return f"{origin}:{port}" if port else origin
+    origin = f"{scheme.lower()}://{host.lower()}"
+    return f"{origin}:{int(port)}" if port else origin
 
 
 def mcp_shape(entry: Any) -> dict[str, Any]:
@@ -302,7 +334,13 @@ def mcp_shape(entry: Any) -> dict[str, Any]:
     command = entry.get("command")
     declared = entry.get("type") or entry.get("transport")
     declared = declared if isinstance(declared, str) else None
-    if url is not None or declared in ("http", "sse", "streamable-http", "streamableHttp", "remote"):
+    if url is not None or declared in (
+        "http",
+        "sse",
+        "streamable-http",
+        "streamableHttp",
+        "remote",
+    ):
         transport = declared if declared and declared not in ("remote",) else "http"
         headers = entry.get("headers", entry.get("http_headers"))
         return {
@@ -360,7 +398,9 @@ def _settings_observations(
     return observations
 
 
-def _plugin_record_observations(document: Any, source: ReaderSource, root: Root, harness: str) -> list[Observation]:
+def _plugin_record_observations(
+    document: Any, source: ReaderSource, root: Root, harness: str
+) -> list[Observation]:
     table = document.get("plugins") if isinstance(document, dict) else None
     if not isinstance(table, dict):
         raise ValueError("no plugins object")
@@ -411,7 +451,9 @@ def _self_reported(block: Any) -> tuple[dict[str, str] | None, str | None, str |
     return None, None, None
 
 
-def _skill_metadata(skill_md: str) -> tuple[str | None, dict[str, str] | None, str | None, str | None]:
+def _skill_metadata(
+    skill_md: str,
+) -> tuple[str | None, dict[str, str] | None, str | None, str | None]:
     block = read_frontmatter_block(skill_md)
     if block is None:
         return None, None, None, None
@@ -451,7 +493,9 @@ def _layer(source: ReaderSource) -> str:
     return "org-file" if source.scope == "system" else "unrecorded"
 
 
-def _base(source: ReaderSource, root: Root, kind: str, name: str, path: str, **extra: Any) -> Observation:
+def _base(
+    source: ReaderSource, root: Root, kind: str, name: str, path: str, **extra: Any
+) -> Observation:
     return Observation(
         kind=kind,
         name=name,
@@ -503,7 +547,7 @@ def _read_source(source: ReaderSource, root: Root, harness: str, ctx: ScanContex
     for entry in walked.entries:
         if entry.name in source.exclude or entry.name.startswith("."):
             continue
-        path = os.path.join(root.path, entry.rel.replace("/", os.sep))
+        path = os.path.join(root.path, _native(entry.rel))
         if fmt == "skill-dirs":
             observations.extend(_skill_observation(source, root, entry, path, ctx))
         elif fmt == "record-dirs":
@@ -530,7 +574,9 @@ def _read_source(source: ReaderSource, root: Root, harness: str, ctx: ScanContex
             name = _strip_suffix(entry.name, wanted)
             if name:
                 reason = "link not followed" if entry.is_link else None
-                observations.append(_base(source, root, kind, _clean(name, MAX_NAME) or "?", path, reason=reason))
+                observations.append(
+                    _base(source, root, kind, _clean(name, MAX_NAME) or "?", path, reason=reason)
+                )
     return SourceRead(walked.status, walked.reason, observations)
 
 

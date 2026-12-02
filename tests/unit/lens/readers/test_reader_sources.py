@@ -38,7 +38,13 @@ def _ctx(tmp_path: Path, **extra) -> ScanContext:
 
 
 def _source(**fields) -> ReaderSource:
-    defaults = {"scope": "project", "kind": "mcp", "path_template": ".mcp.json", "format": "json", "doc_url": URL}
+    defaults = {
+        "scope": "project",
+        "kind": "mcp",
+        "path_template": ".mcp.json",
+        "format": "json",
+        "doc_url": URL,
+    }
     defaults.update(fields)
     return ReaderSource(**defaults)
 
@@ -93,7 +99,9 @@ def test_url_origin_drops_user_info_path_and_query() -> None:
 
 
 def test_opencode_style_command_list_counts_arguments() -> None:
-    assert mcp_shape({"type": "local", "command": ["npx", "-y", "pkg"], "environment": {"A": "1"}}) == {
+    assert mcp_shape(
+        {"type": "local", "command": ["npx", "-y", "pkg"], "environment": {"A": "1"}}
+    ) == {
         "transport": "stdio",
         "arg_count": 2,
         "env_keys": ["A"],
@@ -102,9 +110,17 @@ def test_opencode_style_command_list_counts_arguments() -> None:
 
 def test_settings_file_reads_only_listed_keys(tmp_path: Path) -> None:
     (tmp_path / "proj" / ".claude").mkdir(parents=True)
-    document = {"enabledPlugins": {"a@m": True, "b@m": False}, "mcpServers": {"x": {}}, "permissions": CANARY}
-    (tmp_path / "proj" / ".claude" / "settings.json").write_text(json.dumps(document), encoding="utf-8")
-    source = _source(kind="settings", path_template=".claude/settings.json", keys=("enabledPlugins",))
+    document = {
+        "enabledPlugins": {"a@m": True, "b@m": False},
+        "mcpServers": {"x": {}},
+        "permissions": CANARY,
+    }
+    (tmp_path / "proj" / ".claude" / "settings.json").write_text(
+        json.dumps(document), encoding="utf-8"
+    )
+    source = _source(
+        kind="settings", path_template=".claude/settings.json", keys=("enabledPlugins",)
+    )
     read = _read(tmp_path, source)
     assert sorted((obs.kind, obs.name, obs.configured) for obs in read.observations) == [
         ("plugin", "a@m", "enabled"),
@@ -131,7 +147,9 @@ def test_jsonc_comments_and_trailing_commas() -> None:
 
 def test_dotted_mcp_key_reads_nested_table(tmp_path: Path) -> None:
     (tmp_path / "proj").mkdir()
-    (tmp_path / "proj" / "c.json").write_text(json.dumps({"mcp": {"servers": {"s": {}}}}), encoding="utf-8")
+    (tmp_path / "proj" / "c.json").write_text(
+        json.dumps({"mcp": {"servers": {"s": {}}}}), encoding="utf-8"
+    )
     read = _read(tmp_path, _source(path_template="c.json", keys=("mcp.servers",)))
     assert [(obs.name, obs.entry) for obs in read.observations] == [("s", "mcp.servers.s")]
 
@@ -139,7 +157,9 @@ def test_dotted_mcp_key_reads_nested_table(tmp_path: Path) -> None:
 def test_skill_dirs_list_only_folders_with_skill_md(tmp_path: Path) -> None:
     skills = tmp_path / "proj" / ".agents" / "skills"
     (skills / "real").mkdir(parents=True)
-    (skills / "real" / "SKILL.md").write_text("---\ndescription: does things\n---\n", encoding="utf-8")
+    (skills / "real" / "SKILL.md").write_text(
+        "---\ndescription: does things\n---\n", encoding="utf-8"
+    )
     (skills / "empty").mkdir()
     (skills / ".hidden").mkdir()
     source = _source(kind="skills", path_template=".agents/skills", format="skill-dirs")
@@ -152,7 +172,12 @@ def test_skill_dirs_list_only_folders_with_skill_md(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("metadata", "layer", "package", "where"),
     [
-        ({"github-repo": "https://github.com/octo/skills", "github-ref": "main"}, "self-reported", "octo/skills", ".agents/skills"),
+        (
+            {"github-repo": "https://github.com/octo/skills", "github-ref": "main"},
+            "self-reported",
+            "octo/skills",
+            ".agents/skills",
+        ),
         ({"github-repo": "not a repo; rm -rf"}, "self-reported", None, ".agents/skills"),
         ({"local-path": "/src/skills/x"}, "self-reported", None, "local: /src/skills/x"),
         ({"unrelated": "x"}, "unrecorded", None, ".agents/skills"),
@@ -172,8 +197,15 @@ def test_yaml_alias_bomb_frontmatter_finishes(tmp_path: Path) -> None:
     skill = tmp_path / "proj" / ".agents" / "skills" / "bomb"
     skill.mkdir(parents=True)
     rows = ['a: &a ["x","x","x","x","x","x","x","x","x"]']
-    rows += [f"{chr(98 + i)}: &{chr(98 + i)} [*{chr(97 + i)}]*9".replace("]*9", ",*" + chr(97 + i) + "]" * 1) for i in range(8)]
-    (skill / "SKILL.md").write_text("---\n" + "\n".join(rows) + "\ndescription: ok\n---\n", encoding="utf-8")
+    rows += [
+        f"{chr(98 + i)}: &{chr(98 + i)} [*{chr(97 + i)}]*9".replace(
+            "]*9", ",*" + chr(97 + i) + "]" * 1
+        )
+        for i in range(8)
+    ]
+    (skill / "SKILL.md").write_text(
+        "---\n" + "\n".join(rows) + "\ndescription: ok\n---\n", encoding="utf-8"
+    )
     source = _source(kind="skills", path_template=".agents/skills", format="skill-dirs")
     (obs,) = _read(tmp_path, source).observations
     assert obs.name == "bomb"
@@ -183,9 +215,18 @@ def test_record_dirs_list_plugins_at_their_depth(tmp_path: Path) -> None:
     base = tmp_path / "home" / "plugins"
     (base / "market" / "tool" / "files").mkdir(parents=True)
     (base / "_direct" / "solo").mkdir(parents=True)
-    source = _source(scope="user", kind="plugins", path_template="~/plugins", format="record-dirs", depth=2, record_kind="plugin")
+    source = _source(
+        scope="user",
+        kind="plugins",
+        path_template="~/plugins",
+        format="record-dirs",
+        depth=2,
+        record_kind="plugin",
+    )
     read = _read(tmp_path, source)
-    assert sorted((obs.name, obs.plugin_id, obs.record_kind, obs.layer) for obs in read.observations) == [
+    assert sorted(
+        (obs.name, obs.plugin_id, obs.record_kind, obs.layer) for obs in read.observations
+    ) == [
         ("solo", "_direct/solo", "h plugin", "harness-plugin"),
         ("tool", "market/tool", "h plugin", "harness-plugin"),
     ]
@@ -195,7 +236,13 @@ def test_plugin_install_record_lists_names_only(tmp_path: Path) -> None:
     (tmp_path / "home").mkdir()
     record = {"version": 2, "plugins": {"p@m": [{"installPath": CANARY, "scope": "user"}]}}
     (tmp_path / "home" / "installed.json").write_text(json.dumps(record), encoding="utf-8")
-    source = _source(scope="user", kind="plugins", path_template="~/installed.json", format="plugin-json", record_kind="plugin")
+    source = _source(
+        scope="user",
+        kind="plugins",
+        path_template="~/installed.json",
+        format="plugin-json",
+        record_kind="plugin",
+    )
     read = _read(tmp_path, source)
     assert CANARY not in repr(read.observations)
     assert [(obs.name, obs.record_kind) for obs in read.observations] == [("p@m", "h plugin")]
@@ -204,9 +251,13 @@ def test_plugin_install_record_lists_names_only(tmp_path: Path) -> None:
 def test_user_root_variable_overrides_default(tmp_path: Path) -> None:
     custom = tmp_path / "custom"
     ctx = _ctx(tmp_path, env={"CODEX_HOME": str(custom)})
-    source = _source(scope="user", path_template="${CODEX_HOME:-~/.codex}/config.toml", format="toml")
+    source = _source(
+        scope="user", path_template="${CODEX_HOME:-~/.codex}/config.toml", format="toml"
+    )
     (root,) = resolve(source, ctx)
-    assert root == Root(os.path.join(str(custom), "config.toml"), os.path.join(str(custom), "config.toml"))
+    assert root == Root(
+        os.path.join(str(custom), "config.toml"), os.path.join(str(custom), "config.toml")
+    )
     relative = _ctx(tmp_path, env={"CODEX_HOME": "relative/dir"})
     (root,) = resolve(source, relative)
     assert root.where == "~/.codex/config.toml"
@@ -215,7 +266,9 @@ def test_user_root_variable_overrides_default(tmp_path: Path) -> None:
 def test_system_rows_resolve_only_on_their_os(tmp_path: Path) -> None:
     source = _source(scope="system", path_template="/etc/x/y.json", os=("darwin",))
     assert resolve(source, _ctx(tmp_path, platform="linux")) is None
-    assert resolve(source, _ctx(tmp_path, platform="darwin")) == [Root("/etc/x/y.json", "/etc/x/y.json")]
+    assert resolve(source, _ctx(tmp_path, platform="darwin")) == [
+        Root("/etc/x/y.json", "/etc/x/y.json")
+    ]
 
 
 def test_walk_up_reads_each_ancestor_to_the_repo_root(tmp_path: Path) -> None:
@@ -224,26 +277,38 @@ def test_walk_up_reads_each_ancestor_to_the_repo_root(tmp_path: Path) -> None:
     sub = repo / "a" / "b"
     sub.mkdir(parents=True)
     ctx = _ctx(tmp_path, cwd=str(sub))
-    source = _source(kind="skills", path_template=".agents/skills", format="skill-dirs", walk_up=True)
+    source = _source(
+        kind="skills", path_template=".agents/skills", format="skill-dirs", walk_up=True
+    )
     roots = resolve(source, ctx, repo=str(repo))
-    assert [root.where for root in roots] == [".agents/skills", "../.agents/skills", "../../.agents/skills"]
+    assert [root.where for root in roots] == [
+        ".agents/skills",
+        "../.agents/skills",
+        "../../.agents/skills",
+    ]
 
 
 def test_shared_agents_skills_readers_come_from_records(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
+    os.mkdir(os.path.join(ctx.cwd, ".git"))
     expected = sorted(
         record.target
         for record in READERS.values()
         if record.is_harness
         and any(
-            source.scope == "project" and source.path_template == ".agents/skills" and source.anchor != "workspace"
+            source.scope == "project"
+            and source.path_template == ".agents/skills"
+            and source.anchor != "workspace"
             for source in record.sources
         )
     )
     path = os.path.join(ctx.cwd, ".agents", "skills", "s")
     assert list(harnesses_for(path, "project", ctx)) == expected
     assert "claude" not in expected
-    assert harnesses_for(os.path.join(ctx.cwd, ".claude", "agents", "a.md"), "project", ctx) == ("claude", "cursor")
+    assert harnesses_for(os.path.join(ctx.cwd, ".claude", "agents", "a.md"), "project", ctx) == (
+        "claude",
+        "cursor",
+    )
 
 
 def test_tier_of_names_the_ranked_tier(tmp_path: Path) -> None:
@@ -256,5 +321,9 @@ def test_tier_of_names_the_ranked_tier(tmp_path: Path) -> None:
     }
     for name, tier in tiers.items():
         if tier is not None:
-            ranked = [rule for rule in READERS[name].order_rules if rule.kind == "skill" and rule.rule == "ranked"]
+            ranked = [
+                rule
+                for rule in READERS[name].order_rules
+                if rule.kind == "skill" and rule.rule == "ranked"
+            ]
             assert all(tier in rule.ranking for rule in ranked), name

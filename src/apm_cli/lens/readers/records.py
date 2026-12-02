@@ -66,7 +66,7 @@ ITEM_KIND: Mapping[str, str] = MappingProxyType(
     {
         "skills": "skill",
         "agents": "agent",
-        "commands": "prompt",
+        "commands": "command",
         "prompts": "prompt",
         "workflows": "prompt",
         "rules": "instruction",
