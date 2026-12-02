@@ -510,13 +510,16 @@ _GLUE = str.maketrans(" ", "\x00")
 _UNGLUE = str.maketrans("\x00", " ")
 
 
-def _wrap(text: str) -> list[str]:
-    """Wrap a footer line at a fixed width (deterministic on every terminal)."""
+_NOTICE_PREFIXES = ("[i] ", "[!] ", "[>] ")
+
+
+def _wrap(text: str, width: int) -> list[str]:
+    """Wrap one notice for a terminal, continuation lines indented 4."""
     for phrase in _UNBREAKABLE:
         text = phrase.translate(_GLUE).join(text.split(phrase))
     wrapped = textwrap.wrap(
         text,
-        width=_FOOTER_WIDTH,
+        width=width,
         subsequent_indent="    ",
         break_long_words=False,
         break_on_hyphens=False,
@@ -524,8 +527,23 @@ def _wrap(text: str) -> list[str]:
     return [line.translate(_UNGLUE) for line in wrapped]
 
 
+def _wrap_notices(rendered: list[Line], width: int | None) -> list[Line]:
+    """On a terminal, wrap long notice lines; elsewhere one notice is one line."""
+    if not width:
+        return rendered
+    limit = max(min(width - 1, _FOOTER_WIDTH), 40)
+    out: list[Line] = []
+    for line in rendered:
+        text = line[0][0] if len(line) == 1 else ""
+        if text.startswith(_NOTICE_PREFIXES) and len(text) > limit:
+            out.extend(((part, line[0][1]),) for part in _wrap(text, limit))
+        else:
+            out.append(line)
+    return out
+
+
 def _info(text: str, style: str | None = None) -> list[Line]:
-    return [((line, style),) for line in _wrap(text)]
+    return [((text, style),)]
 
 
 def _view_file_path(item: Item, loc: Location, inv: Inventory, opts: RenderOptions) -> str:
@@ -676,16 +694,41 @@ def visibility_line(inv: Inventory, opts: RenderOptions) -> list[Line]:
     return _info(f"[i] {text}")
 
 
+# Coverage cells for lockfile rows APM recorded but cannot list (lens/apm_layers.py).
+_RECORDED_REASON = "recorded "
+_NOT_CONFINED_REASON = "recorded path outside or not confined"
+_SOURCE_WITHHELD = "(recorded path not shown)"
+
+
+def _not_confined(cell) -> bool:
+    return cell.reason.startswith(_NOT_CONFINED_REASON)
+
+
+def cell_source(cell, inv: Inventory, opts: RenderOptions) -> str:
+    """The display source of a coverage cell; a not-confined record is never echoed."""
+    if _not_confined(cell):
+        return _SOURCE_WITHHELD
+    return clean(display_path(cell.source, _roots(inv).get("project"), _home(inv, opts)))
+
+
 def unreadable_lines(inv: Inventory, opts: RenderOptions) -> list[Line]:
+    """One ``[!]`` line per unreadable file and per recorded row APM cannot list."""
     out: list[Line] = []
     for cell in inv.coverage:
-        if cell.status != "unreadable":
+        recorded = cell.reason.startswith(_RECORDED_REASON)
+        if cell.status != "unreadable" and not (cell.status == "unsupported" and recorded):
             continue
-        shown = display_path(cell.source, _roots(inv).get("project"), _home(inv, opts))
-        reason = f" ({clean(cell.reason)})" if cell.reason else ""
-        out.extend(
-            _info(f"[!] Could not read {clean(shown)}{reason}; its items are not listed", "yellow")
-        )
+        reason = clean(cell.reason)
+        if recorded and _not_confined(cell):
+            text = f"[!] Not listed: a {clean(cell.harness)} {cell.scope} record: {reason}"
+        elif recorded:
+            text = (
+                f"[!] Not listed: {cell_source(cell, inv, opts)} ({clean(cell.harness)}): {reason}"
+            )
+        else:
+            detail = f" ({reason})" if reason else ""
+            text = f"[!] Could not read {cell_source(cell, inv, opts)}{detail}; its items are not listed"
+        out.extend(_info(text, "yellow"))
     return out
 
 
@@ -700,8 +743,7 @@ def verbose_blocks(inv: Inventory, opts: RenderOptions) -> list[Line]:
                 clean(cell.harness),
                 cell.scope,
                 cell.status,
-                clean(display_path(cell.source, _roots(inv).get("project"), _home(inv, opts)))
-                + (f" ({clean(cell.reason)})" if cell.reason else ""),
+                cell_source(cell, inv, opts) + (f" ({clean(cell.reason)})" if cell.reason else ""),
             )
             for cell in inv.coverage
         ]
@@ -979,8 +1021,8 @@ def lines(inv: Inventory, opts: RenderOptions) -> list[Line]:
         match = match_name(inv, opts.name)
         if not match.found:
             return [((no_match_line(inv, opts.name), None),)]
-        return name_lines(match, inv, opts)
-    return inventory_lines(inv, opts)
+        return _wrap_notices(name_lines(match, inv, opts), opts.width)
+    return _wrap_notices(inventory_lines(inv, opts), opts.width)
 
 
 def plain(rendered: Iterable[Line]) -> str:
@@ -1083,7 +1125,7 @@ def item_json(item: Item) -> dict:
 def _context_json(inv: Inventory) -> dict:
     ctx = _ctx(inv)
     return {
-        "roots": dict(ctx.get("roots") or {}),
+        "roots": {k: v for k, v in (ctx.get("roots") or {}).items() if v is not None},
         "scopes": list(ctx.get("scopes") or []),
         "scopes_not_read": [dict(c) for c in ctx.get("scopes_not_read") or []],
         "harnesses": list(ctx.get("harnesses") or []),
@@ -1122,7 +1164,7 @@ def json(inv: Inventory, *, apm_version: str | None = None) -> dict:
                     {
                         "harness": c.harness,
                         "scope": c.scope,
-                        "source": c.source,
+                        "source": _SOURCE_WITHHELD if _not_confined(c) else c.source,
                         "status": c.status,
                         "reason": c.reason or None,
                         "doc_url": c.doc_url or None,
