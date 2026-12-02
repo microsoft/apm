@@ -1,0 +1,36 @@
+mcp_servers:
+  root-stdio:
+    command: node
+    args:
+    - s.js
+    env:
+      PRICE: costs $5
+      ROOT_TOKEN: root-literal-golden
+      HOME_VAR: host-env-sentinel-golden
+    enabled: true
+  root-renamed:
+    command: node
+    env:
+      REF: host-env-sentinel-golden
+    enabled: true
+  root-http:
+    url: https://mcp.example.test/root
+    headers:
+      Authorization: Bearer host-env-sentinel-golden
+    enabled: true
+  dep-stdio:
+    command: node
+    args:
+    - dep.js
+    - --level
+    - info
+    env:
+      DEP_API_TOKEN: dep-literal-golden
+      DEP_PLAIN: plain-value
+      HOME_VAR: host-env-sentinel-golden
+    enabled: true
+  dep-http:
+    url: https://mcp.example.test/dep
+    headers:
+      X-Key: host-env-sentinel-golden
+    enabled: true
