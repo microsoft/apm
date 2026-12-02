@@ -901,6 +901,8 @@ def _reader_sources(profile: Any, scope: str, kinds: frozenset[str]) -> tuple[An
 
 _SKILL_KINDS = frozenset({"skills"})
 _CONFIG_KINDS = frozenset({"settings", "mcp"})
+# Order rules name the item kind (singular), sources the directory kind.
+_ORDER_SKILL_KINDS = frozenset({"skill"})
 
 
 @predicate(REGISTRY_READER)
@@ -924,7 +926,7 @@ def has_unobservable(profile: Any, scope: str) -> Result:
 
 @predicate(REGISTRY_READER)
 def orders_skills(profile: Any, scope: str) -> Result:
-    if any(rule.kind in _SKILL_KINDS for rule in _reader_record(profile).order_rules):
+    if any(rule.kind in _ORDER_SKILL_KINDS for rule in _reader_record(profile).order_rules):
         return _OK
     return _na("the reader record documents no skills ORDER rule")
 

@@ -39,7 +39,7 @@
       "type": "object",
       "required": ["roots", "scopes", "scopes_not_read", "harnesses", "skipped", "target", "profiles_applied"],
       "properties": {
-        "roots": {"type": "object", "additionalProperties": {"type": "string"}},
+        "roots": {"type": "object", "description": "Scope -> root; null for a scope with no root in this run (no project root under -g).", "additionalProperties": {"type": ["string", "null"]}},
         "scopes": {"type": "array", "items": {"$ref": "#/$defs/scope"}},
         "scopes_not_read": {
           "type": "array",
