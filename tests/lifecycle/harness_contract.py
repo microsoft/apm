@@ -97,15 +97,24 @@ def _mcp_adapter(profile: Any) -> Any:
 
 
 def _native_plugin_harness(profile: Any) -> bool:
+    return bool(profile.native_plugin_settings)
+
+
+def _native_plugin_owner_agrees(profile: Any) -> bool:
     from apm_cli.native_plugins.scopes import HARNESSES
 
-    return profile.capability.name in HARNESSES
+    return (profile.capability.name in HARNESSES) == _native_plugin_harness(profile)
 
 
 def _agent_plugin_host(profile: Any) -> bool:
+    return bool(profile.hosts_agent_plugins)
+
+
+def _agent_plugin_owner_agrees(profile: Any) -> bool:
     from apm_cli.copilot_plugins.capability import resolve_native_registration_capability
 
-    return resolve_native_registration_capability((profile.capability.name,)).supported
+    admitted = resolve_native_registration_capability((profile.capability.name,)).supported
+    return admitted == _agent_plugin_host(profile)
 
 
 def _pack_format(profile: Any) -> bool:
@@ -169,11 +178,15 @@ def any_command_primitive(profile: Any, scope: str) -> Result:
     return _na("primitives lacks commands and prompts")
 
 
-@predicate("detect_by_dir", "auto_create")
+@predicate("detect_by_dir", "auto_create", "capability.detection")
 def detected_by_root(profile: Any, scope: str) -> Result:
     if scope != PROJECT:
         return _na("detection is project-scope")
-    return _OK if profile.detect_by_dir else _na("detect_by_dir is False")
+    detection = profile.capability.detection
+    signals = bool(detection and detection.detection_signals)
+    if signals != bool(profile.detect_by_dir):
+        return (Verdict.UNKNOWN, "detect_by_dir and capability.detection signals disagree")
+    return _OK if signals else _na("no detection signal (capability.detection)")
 
 
 @predicate("capability.in_all")
@@ -234,11 +247,16 @@ def governed_root(profile: Any, scope: str) -> Result:
     return _OK if profile.primitives and profile.root_dir.startswith(".") else _na("no static root")
 
 
-@predicate("pack_prefixes")
+@predicate("pack_prefixes", "pack_cross_map")
 def packs(profile: Any, scope: str) -> Result:
     if scope != PROJECT:
         return _na("pack is project-scope")
-    return _OK if profile.pack_prefixes else _na("pack_prefixes is empty")
+    if not profile.pack_prefixes:
+        mapped = "maps foreign bundle paths only" if profile.pack_cross_map else "no pack_cross_map"
+        return _na(f"pack_prefixes is empty; {mapped}")
+    if not profile.pack_cross_map:
+        return (Verdict.UNKNOWN, "pack_prefixes without a pack_cross_map")
+    return _OK
 
 
 @predicate("user_supported")
@@ -285,24 +303,28 @@ def trust_hint(profile: Any, scope: str) -> Result:
     return _OK if getattr(profile, "trust_hint", None) else _na("trust_hint is unset")
 
 
-@predicate(REGISTRY_NATIVE_PLUGIN_HARNESS)
+@predicate("native_plugin_settings", REGISTRY_NATIVE_PLUGIN_HARNESS)
 def native_plugin_harness(profile: Any, scope: str) -> Result:
-    return _OK if _native_plugin_harness(profile) else _na("not a native plugin harness")
+    if not _native_plugin_owner_agrees(profile):
+        return (Verdict.UNKNOWN, "native_plugin_settings and the native plugin owner disagree")
+    return _OK if _native_plugin_harness(profile) else _na("native_plugin_settings is unset")
 
 
-@predicate(REGISTRY_AGENT_PLUGIN_HOST)
+@predicate("hosts_agent_plugins", REGISTRY_AGENT_PLUGIN_HOST)
 def agent_plugin_host(profile: Any, scope: str) -> Result:
-    return _OK if _agent_plugin_host(profile) else _na("not an Agent Plugins host")
+    if not _agent_plugin_owner_agrees(profile):
+        return (Verdict.UNKNOWN, "hosts_agent_plugins and the admission owner disagree")
+    return _OK if _agent_plugin_host(profile) else _na("hosts_agent_plugins is False")
 
 
-@predicate(REGISTRY_AGENT_PLUGIN_HOST, *_PRIMITIVE_FIELDS)
+@predicate("hosts_agent_plugins", REGISTRY_AGENT_PLUGIN_HOST, *_PRIMITIVE_FIELDS)
 def agent_plugin_refused(profile: Any, scope: str) -> Result:
     if _agent_plugin_host(profile):
         return _na("an Agent Plugins host")
     return any_primitive(profile, scope)
 
 
-@predicate(REGISTRY_NATIVE_PLUGIN_HARNESS, *_PRIMITIVE_FIELDS)
+@predicate("native_plugin_settings", REGISTRY_NATIVE_PLUGIN_HARNESS, *_PRIMITIVE_FIELDS)
 def split_plugin(profile: Any, scope: str) -> Result:
     if scope == PROJECT and _native_plugin_harness(profile):
         return _na("a native plugin harness at project scope")
@@ -317,7 +339,7 @@ def _shares_root_with_a_native_harness(profile: Any, registry: Mapping[str, Any]
     )
 
 
-@predicate(REGISTRY_NATIVE_PLUGIN_HARNESS, *_PRIMITIVE_FIELDS)
+@predicate("native_plugin_settings", REGISTRY_NATIVE_PLUGIN_HARNESS, *_PRIMITIVE_FIELDS)
 def split_overlap(profile: Any, scope: str) -> Result:
     if scope != PROJECT or _native_plugin_harness(profile):
         return _na("not a split target at project scope")
@@ -328,7 +350,12 @@ def split_overlap(profile: Any, scope: str) -> Result:
     return _na("its skills root is not shared with a native plugin harness")
 
 
-@predicate(REGISTRY_AGENT_PLUGIN_HOST, REGISTRY_NATIVE_PLUGIN_HARNESS)
+@predicate(
+    "hosts_agent_plugins",
+    "native_plugin_settings",
+    REGISTRY_AGENT_PLUGIN_HOST,
+    REGISTRY_NATIVE_PLUGIN_HARNESS,
+)
 def plugin_route(profile: Any, scope: str) -> Result:
     if _agent_plugin_host(profile) or _native_plugin_harness(profile):
         return _OK
