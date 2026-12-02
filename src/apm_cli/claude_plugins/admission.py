@@ -28,7 +28,7 @@ from apm_cli.models.dependency.subsets import has_skill_selection
 from apm_cli.native_plugins.record import is_safe_plugin_name
 from apm_cli.native_plugins.scopes import CLAUDE, COPILOT, plugin_harnesses, record_harnesses
 from apm_cli.security.trust_fingerprint import native_plugin_fingerprint
-from apm_cli.utils.content_hash import compute_native_plugin_hash, in_native_plugin_files
+from apm_cli.utils.content_hash import compute_native_plugin_hash
 from apm_cli.utils.path_security import PathTraversalError, has_symlink_component
 
 
@@ -136,9 +136,11 @@ def pin_native_claude_source(root: Path) -> str:
 
 INERT, COMPONENT, CAPABILITY = "inert", "component", "capability"
 # Every Claude plugin.json field this route knows, by what it can do (#5701).
-# inert: descriptive data Claude loads no code from. component: a path inside
-# the plugin root, vetted for containment. capability: an effect this route
-# does not model, so the plugin parks. A key outside the registry parks too.
+# inert: a field Claude Code documents and runs nothing from; it validates
+# inert paths (icon, types) itself. component: a path inside the plugin root,
+# vetted for containment. capability: a key that makes Claude Code run or
+# change something org policy must control, so the plugin parks (#5732).
+# A key outside the registry parks too.
 MANIFEST_FIELD_CLASSES: dict[str, str] = {
     "$schema": INERT,  # a JSON Schema annotation Claude ignores
     "name": INERT,
@@ -154,13 +156,18 @@ MANIFEST_FIELD_CLASSES: dict[str, str] = {
     "supportUrl": INERT,
     "privacyPolicyUrl": INERT,
     "termsOfServiceUrl": INERT,
+    "icon": INERT,
+    "types": INERT,
+    "metadata": INERT,
+    "engines": INERT,
+    "network": INERT,
+    "defaultEnabled": INERT,
     "commands": COMPONENT,
     "agents": COMPONENT,
     "skills": COMPONENT,
     "hooks": COMPONENT,
     "mcpServers": COMPONENT,
     "lspServers": COMPONENT,
-    "icon": COMPONENT,
     "dependencies": CAPABILITY,
     "outputStyles": CAPABILITY,
     "settings": CAPABILITY,
@@ -168,13 +175,7 @@ MANIFEST_FIELD_CLASSES: dict[str, str] = {
     "workflows": CAPABILITY,
     "userConfig": CAPABILITY,
     "channels": CAPABILITY,
-    # Documented fields this route does not vet yet: fail closed, as before.
-    "metadata": CAPABILITY,
-    "defaultEnabled": CAPABILITY,
-    "engines": CAPABILITY,
-    "network": CAPABILITY,
-    "types": CAPABILITY,
-    "experimental": CAPABILITY,
+    "experimental": CAPABILITY,  # carries monitors
 }
 # Inert fields Claude reads only as text: any other JSON type parks.
 _STRING_ONLY_FIELDS = (
@@ -213,44 +214,6 @@ def _escaping_component_path(root: Path, manifest: dict[str, Any]) -> str | None
         for entry in value if isinstance(value, list) else [value]:
             if isinstance(entry, str) and not (root / entry).resolve().is_relative_to(resolved):
                 return f"manifest field '{field}' points outside the plugin ({entry})"
-    return None
-
-
-def _rooted(value: str) -> bool:
-    """A leading '/' or '\\', a drive or a UNC share on any OS, never a plugin path."""
-    from pathlib import PurePosixPath, PureWindowsPath
-
-    return bool(PurePosixPath(value).anchor or PureWindowsPath(value).anchor)
-
-
-def _icon_refusal(root: Path, manifest: dict[str, Any]) -> str | None:
-    """Name why ``icon`` is not a regular file inside the plugin root, else ``None``.
-
-    Claude reads the icon file and nothing else, so only a contained regular
-    file is inert: an absolute or escaping path, a link or a directory parks.
-    """
-    import stat
-
-    if "icon" not in manifest:
-        return None
-    icon = manifest["icon"]
-    field = f"manifest field 'icon' ({icon!r})"
-    if not isinstance(icon, str) or not icon or _rooted(icon):
-        return f"{field} must be a relative path to a file in the plugin"
-    path = root / icon
-    # ValueError: an embedded NUL; RuntimeError: a symlink loop (Python < 3.13).
-    try:
-        resolved = path.resolve()
-        if not resolved.is_relative_to(root.resolve()):
-            return f"{field} points outside the plugin"
-        mode = path.lstat().st_mode
-    except (OSError, ValueError, RuntimeError):
-        return f"{field} does not name a regular file in the plugin"
-    if stat.S_ISLNK(mode) or has_symlink_component(root, path):
-        return f"{field} is a symlink"
-    # The deployed copy carries only the native payload (no APM .apm/ or apm.yml).
-    if not stat.S_ISREG(mode) or not in_native_plugin_files(resolved.relative_to(root.resolve())):
-        return f"{field} does not name a regular file in the plugin"
     return None
 
 
@@ -511,9 +474,6 @@ def _intact_source(
             f"its plugin name {name!r} is missing or unsafe (letters, digits, '-', '_' and inner '.')",
             f"Ask the publisher to fix 'name' in .claude-plugin/plugin.json, {_EXCLUDE_CLAUDE}",
         )
-    icon = _icon_refusal(root, manifest)
-    if icon is not None:  # before the pin, which refuses any link without naming the field
-        return _Ineligible(icon, f"Ask the publisher to fix the manifest, {_EXCLUDE_CLAUDE}", name)
     try:
         fingerprint = fingerprint_native_claude_source(root, portable=portable)
     except ClaudeNativePluginError:
@@ -550,7 +510,7 @@ def _unsupported_capability(root: Path, manifest: dict[str, Any]) -> _Ineligible
     escaping = (
         f"manifest field '{malformed}' must be a string"
         if malformed is not None
-        else _escaping_component_path(root, manifest) or _icon_refusal(root, manifest)
+        else _escaping_component_path(root, manifest)
     )
     if escaping is not None:
         return _Ineligible(escaping, f"Ask the publisher to fix the manifest, {_EXCLUDE_CLAUDE}")

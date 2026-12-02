@@ -124,6 +124,11 @@ class _World:
             assert stream.isascii(), _evidence(result)
         return result
 
+    def approve(self, package: str) -> CommandResult:
+        flags = ("-g",) if self.scope == "user" else ()
+        cwd = self.cwd if self.scope == "user" else self.project
+        return self.runner.run(("approve", *flags, package), cwd=cwd, env=self.env)
+
     def native_root(self) -> Path | None:
         lock = yaml.safe_load((self.manifest.parent / "apm.lock.yaml").read_text("utf-8"))
         (row,) = [r for r in lock["dependencies"] if r.get("local_path") == str(self.plugin)]
@@ -167,10 +172,18 @@ def test_descriptive_manifest_fields_deploy_the_plugin_whole(
 def test_worktrunk_mod_with_types_deploys_the_plugin_whole(
     tmp_path: Path, apm_binary_path: Path, scope: str, target: str
 ) -> None:
-    """#5732: a mod's types path is inert, so the plugin is not parked for any harness."""
+    """#5732: a mod's types path is inert; only the exec-type gate on its hooks decides."""
     world = _World(tmp_path, apm_binary_path, scope, target)
     world.write_worktrunk()
-    installed = world.install(str(world.plugin))
+    gated = world.install(str(world.plugin))
+    output = " ".join((gated.stdout + gated.stderr).split())
+    assert "Parked native plugin" in output and ": not approved" in output, output
+    assert "ships types" not in output and world.native_root() is None, output
+
+    # The printed hint: approve the package, then install again.
+    approved = world.approve(str(world.plugin))
+    assert approved.returncode == 0, _evidence(approved)
+    installed = world.install()
     assert "Parked" not in installed.stdout + installed.stderr, _evidence(installed)
     root = world.native_root()
     assert root is not None, _evidence(installed)
@@ -185,9 +198,10 @@ def test_worktrunk_mod_with_types_deploys_the_plugin_whole(
         assert_unchanged(snapshot, ArtifactSnapshot.capture(path))
 
 
+# `dependencies` resolves as APM dependencies before admission (a network fetch):
+# its park is the unit cell test_declared_plugin_dependencies_park_with_one_diagnostic.
 _EFFECT_BEARING = {
     "channels": ({"channels": [{"server": "x"}]}, "it ships channels,"),
-    "dependencies": ({"dependencies": ["other"]}, "it declares plugin dependencies"),
     "experimental": ({"experimental": {"monitors": "./m.json"}}, "it ships experimental,"),
     "monitors": ({"monitors": "./monitors.json"}, "it ships monitors,"),
     "outputStyles": ({"outputStyles": "./styles"}, "it ships outputStyles,"),

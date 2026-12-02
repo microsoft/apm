@@ -145,8 +145,9 @@ dependencies:
 
 APM parks, with a warning that names the package and the next step, a plugin with
 a partial skill selection, symlinks, `monitors/` or `workflows/`, unknown manifest
-keys or capabilities, paths outside the plugin, or plugin `dependencies`. Descriptive
-manifest fields Claude Code accepts never park a plugin; see
+keys, effect-bearing keys such as `settings` or `userConfig`, component paths outside
+the plugin, or plugin `dependencies`. Other fields Claude Code documents, such as
+`icon` or a mod's `types`, never park a plugin; see
 [Plugin collection](../../reference/package-types/#plugin-collection-pluginjson).
 Other packages in the same install continue. Two plugins whose names match when
 case is ignored fail the install, naming both dependencies.
