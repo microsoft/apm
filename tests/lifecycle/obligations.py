@@ -250,14 +250,24 @@ def witness_failure(
 class ReceiptWitnessPlugin:
     """Session wiring for receipts plus the per-witness ratchet check."""
 
-    def __init__(self, catalog: Catalog, no_skip: Collection[str] | None = None) -> None:
+    def __init__(
+        self,
+        catalog: Catalog,
+        no_skip: Collection[str] | None = None,
+        known_failing: Mapping[str, str] | None = None,
+    ) -> None:
         self._catalog = catalog
         self._owns_default_directory = False
-        if no_skip is None:
+        if no_skip is None or known_failing is None:
             from tests.lifecycle.harness_ratchet import load_ratchet
 
-            no_skip = load_ratchet().required
+            ratchet = load_ratchet()
+            no_skip = ratchet.required if no_skip is None else no_skip
+            known_failing = (
+                ratchet.required_known_failing if known_failing is None else known_failing
+            )
         self._no_skip = frozenset(no_skip)
+        self._known_failing = dict(known_failing)
 
     def pytest_configure(self, config: pytest.Config) -> None:
         if not os.environ.get(receipts.DIRECTORY_ENV):
@@ -272,7 +282,7 @@ class ReceiptWitnessPlugin:
     def pytest_runtest_makereport(self, item: pytest.Item, call: pytest.CallInfo):
         outcome = yield
         report = outcome.get_result()
-        if report.skipped and call.when in ("setup", "call") and not _known_failure(item, report):
+        if report.skipped and call.when in ("setup", "call") and not self._ledgered(item, report):
             failure = skipped_witness_failure(
                 self._catalog, item.nodeid, _skip_reason(report), self._no_skip
             )
@@ -286,6 +296,14 @@ class ReceiptWitnessPlugin:
         if failure:
             report.outcome = "failed"
             report.longrepr = failure
+
+    def _ledgered(self, item: pytest.Item, report: pytest.TestReport) -> bool:
+        """A strict KnownFailure whose required cells all sit in the ledger with its issue."""
+        tracking = _known_failure_tracking(item, report)
+        if tracking is None:
+            return False
+        cells = [o.id for o in self._catalog.witnessed_by(item.nodeid) if o.id in self._no_skip]
+        return all(self._known_failing.get(cell) == tracking for cell in cells)
 
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
         if os.environ.get("PYTEST_XDIST_WORKER"):
@@ -304,24 +322,29 @@ class ReceiptWitnessPlugin:
         return any(self._catalog.witnessed_by(r.node) for r in receipts.load_session(merged))
 
 
-def _known_failure(item: pytest.Item, report: pytest.TestReport) -> bool:
-    """A strict expected failure of a tracked ``KnownFailure`` cell (tests/lifecycle/known.py).
+def _known_failure_tracking(item: pytest.Item, report: pytest.TestReport) -> str | None:
+    """The tracking issue of a strict ``KnownFailure`` expected failure, else ``None``.
 
-    Such a cell stays measured: its strict xfail fails when it passes or fails
-    for another reason, and tests/quality/test_known_cells_cite_open_issues.py
-    keeps its tracking issue open. A skip at any phase, a non-strict or untracked
-    xfail, or ``pytest.xfail()`` has none of that, so it never stands in for a
-    receipt of a required cell.
+    Only such an outcome may stand in for the receipt of a required cell, and only
+    when the ledger (``required_known_failing`` in
+    tests/quality/harness_conformance.json) lists the cell with that issue. The
+    strict mark fails an unexpected pass, the known-cell plugin fails a failure
+    outside the signature, and tests/quality/test_known_cells_cite_open_issues.py
+    keeps the issue open. A skip at any phase, a non-strict or untracked xfail and
+    ``pytest.xfail()`` never stand in for a receipt.
     """
     if not hasattr(report, "wasxfail"):
-        return False
+        return None
     mark = item.get_closest_marker("xfail")
-    return (
-        mark is not None
-        and mark.kwargs.get("strict") is True
-        and bool(mark.kwargs.get("match"))
-        and "kind" in mark.kwargs
-    )
+    if (
+        mark is None
+        or mark.kwargs.get("strict") is not True
+        or not mark.kwargs.get("match")
+        or "kind" not in mark.kwargs
+    ):
+        return None
+    # KnownFailure.label is "<tracking> <reason>" (tests/lifecycle/known.py).
+    return str(mark.kwargs.get("reason", "")).split(" ", 1)[0] or None
 
 
 def _skip_reason(report: pytest.TestReport) -> str:

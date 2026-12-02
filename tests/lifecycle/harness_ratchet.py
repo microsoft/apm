@@ -17,6 +17,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -37,6 +38,28 @@ class Ratchet:
     required: Mapping[str, str] = field(default_factory=dict)
     baseline: Mapping[str, str] = field(default_factory=dict)
     exemptions: Mapping[str, str] = field(default_factory=dict)
+    # Required cells whose witness may end as a strict KnownFailure xfail: cell ->
+    # the open issue the KnownFailure tracks. Reviewed, and shrink-only.
+    required_known_failing: Mapping[str, str] = field(default_factory=dict)
+    has_ledger: bool = True
+
+
+# The ledger cells the first ratchet with a ledger may carry (#5797): the
+# HC-UNSUP-01 cells whose earlier oracle matched incidental output. A base
+# without the ledger section compares against this set.
+BOOTSTRAP_KNOWN_FAILING: Mapping[str, str] = {
+    f"HC-UNSUP-01|{cell}": "#5797"
+    for cell in (
+        "agent-skills|project",
+        "agent-skills|user",
+        "antigravity|project",
+        "gemini|project",
+        "gemini|user",
+        "hermes|project",
+        "windsurf|project",
+        "windsurf|user",
+    )
+}
 
 
 def load_ratchet(path: Path = RATCHET_PATH) -> Ratchet:
@@ -48,6 +71,33 @@ def load_ratchet(path: Path = RATCHET_PATH) -> Ratchet:
         required=dict(data.get("required", {})),
         baseline=dict(data.get("baseline", {})),
         exemptions=dict(data.get("exemptions", {})),
+        required_known_failing=dict(data.get("required_known_failing", {})),
+    )
+
+
+def known_failing_problems(ratchet: Ratchet) -> list[str]:
+    """Ledger rows that are not required cells or that cite no issue."""
+    problems = [
+        f"{key}: in required_known_failing but not a required cell"
+        for key in sorted(set(ratchet.required_known_failing) - set(ratchet.required))
+    ]
+    problems += [
+        f"{key}: tracking {issue!r} is not '#<issue>'"
+        for key, issue in sorted(ratchet.required_known_failing.items())
+        if not re.fullmatch(r"#[1-9][0-9]*", issue)
+    ]
+    return problems
+
+
+def known_failing_growth(current: Ratchet, base: Ratchet | None) -> list[str]:
+    """Ledger rows the current ratchet adds over the base (or the bootstrap set)."""
+    allowed = (
+        base.required_known_failing
+        if base is not None and base.has_ledger
+        else BOOTSTRAP_KNOWN_FAILING
+    )
+    return sorted(
+        key for key, issue in current.required_known_failing.items() if allowed.get(key) != issue
     )
 
 
@@ -207,7 +257,12 @@ def ratchet_at(commit: str, root: Path = ROOT) -> Ratchet | None:
             raise BaseUnavailableError(f"base commit {commit} is not in the clone")
         return None
     data = json.loads(shown.stdout)
-    return Ratchet(base_sha=data.get("base_sha", ""), baseline=dict(data.get("baseline", {})))
+    return Ratchet(
+        base_sha=data.get("base_sha", ""),
+        baseline=dict(data.get("baseline", {})),
+        required_known_failing=dict(data.get("required_known_failing", {})),
+        has_ledger="required_known_failing" in data,
+    )
 
 
 def baseline_growth(current: Ratchet, base: Ratchet) -> list[str]:
@@ -225,10 +280,13 @@ def regenerate(ratchet: Ratchet, cells: Mapping[str, object], owner: str, base_s
         "description": (
             "Harness conformance ratchet (tests/lifecycle/harness_contract.py). required: "
             "cell -> lifecycle witness node whose OBLIGATION receipt covers it. baseline: "
-            "cell -> owning issue; it only shrinks. exemptions: promise -> feature issue."
+            "cell -> owning issue; it only shrinks. exemptions: promise -> feature issue. "
+            "required_known_failing: required cell -> open issue its strict KnownFailure "
+            "tracks; reviewed and shrink-only."
         ),
         "base_sha": base_sha,
         "exemptions": dict(sorted(ratchet.exemptions.items())),
+        "required_known_failing": dict(sorted(ratchet.required_known_failing.items())),
         "required": dict(sorted(required.items())),
         "baseline": baseline,
     }

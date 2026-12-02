@@ -323,6 +323,7 @@ import pytest
 from tests.lifecycle.known import KnownFailure
 
 KNOWN = KnownFailure("#5797", "tracked gap", r"no warning names")
+OTHER = KnownFailure("#5796", "another gap", r"no warning names")
 
 
 def test_witness():
@@ -343,6 +344,21 @@ def test_known():
     raise AssertionError("no warning names x")
 
 
+@OTHER.mark()
+def test_known_other_issue():
+    raise AssertionError("no warning names x")
+
+
+@KNOWN.mark()
+def test_known_off_signature():
+    raise AssertionError("a different failure")
+
+
+@KNOWN.mark()
+def test_known_passes():
+    pass
+
+
 @pytest.mark.xfail(reason="not strict")
 def test_lax_xfail():
     raise AssertionError("no warning names x")
@@ -358,88 +374,165 @@ def test_setup_skip():
 """
 
 
+_NODES = {
+    "skip": "test_witness",
+    "raw": "test_raw_xfail",
+    "known": "test_known",
+    "lax": "test_lax_xfail",
+    "imperative": "test_imperative_xfail",
+    "setup": "test_setup_skip",
+    "other": "test_known_other_issue",
+    "off": "test_known_off_signature",
+    "xpass": "test_known_passes",
+}
+_CELL = "HC-UNSUP-01|t|project"
+
+
 def _gate_run(
-    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, required: dict[str, str]
+    pytester: pytest.Pytester,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    *,
+    required: bool = True,
+    ledger: dict[str, str] | None = None,
 ) -> pytest.RunResult:
+    """Run one witness of the fixture module under ReceiptWitnessPlugin."""
     from tests.lifecycle import receipts
     from tests.lifecycle.obligations import Catalog, Obligation, ReceiptWitnessPlugin
 
     monkeypatch.setenv(receipts.DIRECTORY_ENV, str(pytester.path / "receipts"))
     monkeypatch.setenv(receipts.SESSION_ENV, "gate")
-
     pytester.makeini("[pytest]")
     module = pytester.makepyfile(_SKIPPING_WITNESS)
-    nodes = {
-        "skip": f"{module.name}::test_witness",
-        "raw": f"{module.name}::test_raw_xfail",
-        "known": f"{module.name}::test_known",
-        "lax": f"{module.name}::test_lax_xfail",
-        "imperative": f"{module.name}::test_imperative_xfail",
-        "setup": f"{module.name}::test_setup_skip",
-    }
+    node = f"{module.name}::{_NODES[kind]}"
+    cells = {_CELL: node} if required else {}
     catalog = Catalog(
         obligations={},
         required={},
         baseline={},
         lanes={},
         raw={},
-        generated={key: Obligation(key, strength="e2e") for key in required},
-        generated_required={key: nodes[kind] for key, kind in required.items()},
+        generated={key: Obligation(key, strength="e2e") for key in cells},
+        generated_required=cells,
     )
-    plugin = ReceiptWitnessPlugin(catalog, no_skip=required)
+    plugin = ReceiptWitnessPlugin(catalog, no_skip=cells, known_failing=ledger or {})
     return pytester.runpytest_inprocess(
-        "-q", "-o", "addopts=", "-p", "no:cacheprovider", plugins=[plugin]
+        "-q",
+        "-o",
+        "addopts=",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "tests.lifecycle.known",
+        node,
+        plugins=[plugin],
     )
+
+
+_LEDGER = {_CELL: "#5797"}
 
 
 def test_a_skipped_required_witness_fails_the_gate(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Mutation: a required cell whose witness skips fails, naming the cell and the reason."""
-    result = _gate_run(pytester, monkeypatch, {"HC-UNSUP-01|t|project": "skip"})
-    result.assert_outcomes(failed=1, skipped=2, xfailed=4)
-    result.stdout.fnmatch_lines(["*HC-UNSUP-01|t|project*"])
-    result.stdout.fnmatch_lines(["*N/A: the target carries every primitive*"])
+    result = _gate_run(pytester, monkeypatch, "skip", ledger=_LEDGER)
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*N/A: the target carries every primitive*", f"*{_CELL}*"])
 
 
-def test_a_skip_outside_required_cells_stays_a_skip(
-    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    result = _gate_run(pytester, monkeypatch, {})
-    result.assert_outcomes(skipped=3, xfailed=4)
-
-
-def test_an_untracked_xfail_of_a_required_witness_fails_the_gate(
-    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    result = _gate_run(pytester, monkeypatch, {"HC-ALL-01|t|project": "raw"})
-    result.assert_outcomes(failed=1, skipped=3, xfailed=3)
-    result.stdout.fnmatch_lines(["*HC-ALL-01|t|project*"])
-
-
-@pytest.mark.parametrize("kind", ["lax", "imperative"])
-def test_a_non_strict_or_run_time_xfail_of_a_required_witness_fails(
+@pytest.mark.parametrize("kind", ["skip", "setup", "raw", "lax", "imperative", "known"])
+def test_outcomes_of_nodes_witnessing_no_required_cell_are_untouched(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    """QL C1: a non-strict xfail mark or pytest.xfail() fails, naming the xfail reason."""
-    result = _gate_run(pytester, monkeypatch, {"HC-ALL-01|t|project": kind})
-    result.assert_outcomes(failed=1, skipped=3, xfailed=3)
-    result.stdout.fnmatch_lines(["*xfail:*", "*HC-ALL-01|t|project*"])
+    result = _gate_run(pytester, monkeypatch, kind, required=False)
+    assert result.ret == 0, result.stdout.str()
+
+
+def test_a_ledger_cell_with_a_strict_known_failure_on_its_open_issue_passes_the_gate(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = _gate_run(pytester, monkeypatch, "known", ledger=_LEDGER)
+    result.assert_outcomes(xfailed=1)
+
+
+def test_the_same_strict_known_failure_outside_the_ledger_fails(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = _gate_run(pytester, monkeypatch, "known", ledger={})
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*xfail:*", f"*{_CELL}*"])
+
+
+def test_a_tracking_mismatch_with_the_ledger_fails(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = _gate_run(pytester, monkeypatch, "other", ledger=_LEDGER)
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*#5796*", f"*{_CELL}*"])
+
+
+@pytest.mark.parametrize("kind", ["off", "xpass"])
+def test_a_ledger_cell_failing_off_signature_or_passing_fails(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """A failure outside the KnownFailure match, or a strict XPASS, is a failure."""
+    result = _gate_run(pytester, monkeypatch, kind, ledger=_LEDGER)
+    result.assert_outcomes(failed=1)
+
+
+@pytest.mark.parametrize("kind", ["lax", "imperative", "raw"])
+def test_a_non_strict_untracked_or_run_time_xfail_of_a_required_witness_fails(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """QL C1: a non-strict or untracked xfail mark, or pytest.xfail(), fails with its reason."""
+    result = _gate_run(pytester, monkeypatch, kind, ledger=_LEDGER)
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*xfail:*", f"*{_CELL}*"])
 
 
 def test_a_setup_phase_skip_of_a_required_witness_fails(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """QL C2: a skip in the setup phase (skipif) fails; pytest reports a setup failure as an error."""
-    result = _gate_run(pytester, monkeypatch, {"HC-ALL-01|t|project": "setup"})
-    result.assert_outcomes(errors=1, skipped=2, xfailed=4)
-    assert result.ret != 0
-    result.stdout.fnmatch_lines(["*skipped in setup*", "*HC-ALL-01|t|project*"])
+    """QL C2: a setup-phase skip (skipif) fails; pytest reports a setup failure as an error."""
+    result = _gate_run(pytester, monkeypatch, "setup", ledger=_LEDGER)
+    result.assert_outcomes(errors=1)
+    result.stdout.fnmatch_lines(["*skipped in setup*", f"*{_CELL}*"])
 
 
-def test_a_tracked_known_failure_of_a_required_witness_stays_measured(
-    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A KnownFailure (open issue, signature, strict) keeps its xfail; it is not a skip."""
-    result = _gate_run(pytester, monkeypatch, {"HC-UNSUP-01|t|project": "known"})
-    result.assert_outcomes(skipped=3, xfailed=4)
+def test_the_known_failing_ledger_rows_are_required_cells_with_an_issue() -> None:
+    assert ratchet.known_failing_problems(ratchet.load_ratchet()) == []
+
+
+def test_the_known_failing_ledger_only_shrinks() -> None:
+    """Compared with the base the change applies to; a base without the ledger uses the bootstrap set."""
+    commit = ratchet.resolve_base_commit()
+    base = ratchet.ratchet_at(commit) if commit else None
+    assert ratchet.known_failing_growth(ratchet.load_ratchet(), base) == []
+
+
+def test_known_failing_ledger_growth_is_refused() -> None:
+    """Mutation: a new ledger row, or a row re-keyed to another issue, is refused."""
+    base = ratchet.Ratchet(required_known_failing=dict(_LEDGER))
+    grown = ratchet.Ratchet(required_known_failing={**_LEDGER, "HC-ALL-01|t|user": "#5797"})
+    rekeyed = ratchet.Ratchet(required_known_failing={_CELL: "#5796"})
+    assert ratchet.known_failing_growth(grown, base) == ["HC-ALL-01|t|user"]
+    assert ratchet.known_failing_growth(rekeyed, base) == [_CELL]
+    unseeded = ratchet.Ratchet(has_ledger=False)
+    seeded = ratchet.Ratchet(required_known_failing=dict(ratchet.BOOTSTRAP_KNOWN_FAILING))
+    assert ratchet.known_failing_growth(seeded, unseeded) == []
+    assert ratchet.known_failing_growth(grown, unseeded) == ["HC-ALL-01|t|user", _CELL]
+
+
+def test_a_ledger_row_citing_a_closed_issue_is_refused() -> None:
+    """Mutation: the closed-issue gate covers the ledger, whose rows are known cells."""
+    from tests.quality import known_cell_issues
+
+    cells = known_cell_issues.known_cells()
+    ledger = {
+        f"harness:{cell}": issue
+        for cell, issue in ratchet.load_ratchet().required_known_failing.items()
+    }
+    assert ledger.items() <= cells.items()
+    states = {**known_cell_issues.load_snapshot(), "5797": "CLOSED"}
+    assert known_cell_issues.closed_cells(cells, states).keys() >= ledger.keys()
