@@ -65,11 +65,6 @@ class OpenCodeClientAdapter(CopilotClientAdapter):
     target_name: str = "opencode"
     mcp_servers_key: str = "mcp"
 
-    # OpenCode resolves {env:NAME} throughout config strings, including MCP
-    # environment, headers and command args (https://opencode.ai/docs/config/#env-vars).
-    # Keep referenced secrets out of generated configuration; see #3051.
-    _supports_runtime_env_substitution: bool = True
-
     def _format_runtime_env_placeholder(self, name: str) -> str:
         """Return OpenCode's native environment reference."""
         return _ENV_REF_TEMPLATE % name
@@ -300,6 +295,8 @@ class OpenCodeClientAdapter(CopilotClientAdapter):
             config_key = self.determine_config_key(server_url, server_name, server_info)
 
             server_config = self._format_server_config(server_info, env_overrides, runtime_vars)
+            if server_config is None:  # refused (mcp_env_reference) or unsupported
+                return False
             written = self.update_config(
                 {config_key: server_config},
                 enabled=opencode_enabled_value(server_info, enabled),

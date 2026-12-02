@@ -38,6 +38,7 @@ from apm_cli.install.frozen_selection import (
     frozen_selection_changes,
 )
 from apm_cli.install.request import InstallRequest
+from apm_cli.mcp_env_reference import refused_pairs
 from apm_cli.models.results import InstallDisposition
 
 if TYPE_CHECKING:
@@ -209,11 +210,9 @@ class InstallService:
         (*lsp_target_servers* maps each selected runtime to the servers it can
         express), so a server a target skips is never required to be owned there.
 
-        Returns the MCP ``(server, runtime)`` pairs that may be unclaimed only
-        because the runtime refuses the server's remote transport (never
-        claimed) and whose native config has no entry for it. The MCP stage
-        skips them once the registry payload confirms the refusal and raises
-        this same error otherwise.
+        Returns the MCP pairs unclaimed only because the runtime may refuse the
+        remote transport and has no native entry (the MCP stage confirms, else
+        raises). A pair ``mcp_env_reference`` refuses is never written or claimed.
         """
         from apm_cli.adapters.client._remote_shapes import may_refuse_remote
         from apm_cli.install.errors import frozen_unrecorded_reason
@@ -242,6 +241,7 @@ class InstallService:
                 )
         deferred: set[tuple[str, str]] = set()
         native = mcp_native_runtimes or {}
+        refused = refused_pairs(current_mcp, mcp_targets, project_root, user_scope)
         claims = [
             (
                 "MCP",
@@ -249,7 +249,7 @@ class InstallService:
                 {
                     name
                     for name in (mcp_target_servers or {}).get(target, mcp_servers)
-                    if target not in native.get(name, ())
+                    if target not in native.get(name, ()) and (name, target) not in refused
                 },
                 mcp_ownership,
             )

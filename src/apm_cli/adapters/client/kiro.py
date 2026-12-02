@@ -32,7 +32,6 @@ class KiroClientAdapter(CopilotClientAdapter):
     _client_label: str = "Kiro"
     target_name: str = "kiro"
     mcp_servers_key: str = "mcpServers"
-    _supports_runtime_env_substitution: bool = True
 
     def _get_kiro_root(self) -> Path:
         """Return the ``.kiro`` directory for the active scope."""
@@ -212,6 +211,8 @@ class KiroClientAdapter(CopilotClientAdapter):
             self._last_legacy_angle_vars = set()
 
             server_config = self._format_server_config(server_info, env_overrides, runtime_vars)
+            if server_config is None:  # refused (mcp_env_reference) or unsupported
+                return False
             if not enabled:
                 server_config["disabled"] = True
             # Integrator's install tree reports success once (#3994, #4089).

@@ -1,0 +1,47 @@
+{
+  "mcpServers": {
+    "root-stdio": {
+      "command": "node",
+      "env": {
+        "PRICE": "costs $5",
+        "ROOT_TOKEN": "root-literal-golden",
+        "HOME_VAR": "${HOME_VAR}"
+      },
+      "args": [
+        "s.js"
+      ]
+    },
+    "root-renamed": {
+      "command": "node",
+      "env": {
+        "REF": "${HOME_VAR}"
+      },
+      "args": []
+    },
+    "root-http": {
+      "httpUrl": "https://mcp.example.test/root",
+      "headers": {
+        "Authorization": "Bearer ${HOME_VAR}"
+      }
+    },
+    "dep-stdio": {
+      "command": "node",
+      "env": {
+        "DEP_API_TOKEN": "dep-literal-golden",
+        "DEP_PLAIN": "plain-value",
+        "HOME_VAR": "${HOME_VAR}"
+      },
+      "args": [
+        "dep.js",
+        "--level",
+        "info"
+      ]
+    },
+    "dep-http": {
+      "httpUrl": "https://mcp.example.test/dep",
+      "headers": {
+        "X-Key": "${HOME_VAR}"
+      }
+    }
+  }
+}

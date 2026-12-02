@@ -1340,6 +1340,86 @@ def _check_mcp_config_key_derivation(provider: FactsProvider) -> Iterable[Violat
     return tuple(findings)
 
 
+_MCP_ENV_OWNER = "src/apm_cli/mcp_env_reference.py"
+# Adapters that still read the host environment for an MCP value. They are the
+# legacy install-time resolution paths of RESOLVES_AT_INSTALL rows (and Codex's
+# comparison with entries an older release wrote); moving those reads into the
+# owner empties this list. A new adapter may not join it.
+_MCP_ENV_LEGACY_READERS = frozenset(
+    {
+        "src/apm_cli/adapters/client/base.py",
+        "src/apm_cli/adapters/client/claude.py",
+        "src/apm_cli/adapters/client/codex.py",
+        "src/apm_cli/adapters/client/copilot.py",
+        "src/apm_cli/adapters/client/intellij.py",
+    }
+)
+_MCP_ENV_SEAMS = (
+    ("src/apm_cli/integration/mcp_install_support.py", "refuses_render("),
+    ("src/apm_cli/install/mcp/collision_preflight.py", "render_refusal(client, info)"),
+    ("src/apm_cli/integration/mcp_integrator_install.py", "render_refusal(client, info)"),
+    ("src/apm_cli/install/service.py", "refused_pairs(current_mcp"),
+)
+
+
+def _check_mcp_env_reference_owner(provider: FactsProvider) -> Iterable[Violation]:
+    """MCP env encoding is decided by ``mcp_env_reference.py`` only."""
+    rule_id = "mutation_writes.mcp_env_reference_owner"
+    facts_by_path, failures = _read_required(
+        provider, rule_id, (_MCP_ENV_OWNER, _MCP_ADAPTER_BASE, *(p for p, _ in _MCP_ENV_SEAMS))
+    )
+    findings: list[Violation] = list(failures)
+    if failures:
+        return tuple(findings)
+    owner = facts_by_path[_MCP_ENV_OWNER]
+    for needle, message in (
+        ("ENV_REFERENCES: Mapping[tuple[str, str], EnvReference]", "owner must hold the table"),
+        ("def render_refusal(", "owner must decide refusals"),
+    ):
+        findings.extend(_require(_has_fixed(owner, needle), rule_id, _MCP_ENV_OWNER, message))
+    base = facts_by_path[_MCP_ADAPTER_BASE]
+    findings.extend(
+        _require(
+            _has_fixed(base, "_supports_runtime_env_substitution = RuntimeEnvSubstitution()")
+            and _has_fixed(base, "refuses_render(self, args[0]"),
+            rule_id,
+            _MCP_ADAPTER_BASE,
+            "base adapter must derive the substitution flag and refusals from the owner",
+        )
+    )
+    for path, needle in _MCP_ENV_SEAMS:
+        findings.extend(
+            _require(
+                _has_fixed(facts_by_path[path], needle),
+                rule_id,
+                path,
+                "pre-render seam must ask mcp_env_reference whether a server is refused",
+            )
+        )
+    adapters = _python_paths(provider, under=_ADAPTERS_CLIENT)
+    findings.extend(
+        _duplicate_scan(
+            provider,
+            rule_id=rule_id,
+            paths=[p for p in adapters if p != _MCP_ADAPTER_BASE],
+            pattern=r"^\s*(def\s+)?_supports_runtime_env_substitution\b",
+            message="the env reference row decides substitution; adapters must not declare it",
+            exempt=False,
+        )
+    )
+    findings.extend(
+        _duplicate_scan(
+            provider,
+            rule_id=rule_id,
+            paths=[p for p in adapters if p not in _MCP_ENV_LEGACY_READERS],
+            pattern=r"\bos\.(environ|getenv)\b",
+            message="adapters must not read the host environment to render an MCP value",
+            exempt=False,
+        )
+    )
+    return tuple(findings)
+
+
 RULES: tuple[Rule, ...] = (
     Rule(
         id="mutation_writes.mcp_config_key_derivation",
@@ -1382,6 +1462,13 @@ RULES: tuple[Rule, ...] = (
         guard_ids=("hooks-integrations-mcp-package-launcher",),
         description="MCP launcher selection and argv shape must route through MCPClientAdapter.",
         check=_check_mcp_package_launcher,
+    ),
+    Rule(
+        id="mutation_writes.mcp_env_reference_owner",
+        group=GROUP,
+        guard_ids=("hooks-integrations-mcp-env-reference-owner",),
+        description="MCP env encoding and refusals route through mcp_env_reference.py.",
+        check=_check_mcp_env_reference_owner,
     ),
     Rule(
         id="mutation_writes.mcp_passthrough_denylist",

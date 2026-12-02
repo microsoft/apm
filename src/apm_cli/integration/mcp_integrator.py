@@ -43,6 +43,10 @@ from apm_cli.integration.mcp_config_view import (
 )
 from apm_cli.integration.user_config_reader import parse_user_json, parse_user_toml
 from apm_cli.integration.write_seam import atomic_write_text, write_json_config
+from apm_cli.mcp_env_reference import (
+    DECLARED_BY_INFO_KEY,
+    declared_by_dependency,
+)
 from apm_cli.mcp_transport import canonical_remote_transport
 from apm_cli.models.dependency.mcp import ManifestHeaderValue
 from apm_cli.runtime.utils import find_runtime_binary
@@ -556,6 +560,7 @@ class MCPIntegrator:
         )
 
         root = plugin_root or plugin_root_of(dep)
+        declared_by = declared_by_dependency(dep)
 
         def absolute(value):
             return render_plugin_root(
@@ -566,6 +571,8 @@ class MCPIntegrator:
             "name": dep.name,
             "is_self_defined": True,
         }
+        if declared_by:
+            info[DECLARED_BY_INFO_KEY] = declared_by
         if root:
             info[PLUGIN_ROOT_INFO_KEY] = root
 
@@ -669,6 +676,10 @@ class MCPIntegrator:
 
         dep = with_absolute_plugin_root(dep, ("headers", "args", "env", "extra"))
         dep.apply_opencode_enabled(info)
+        declared_by = declared_by_dependency(dep)
+        info.pop(DECLARED_BY_INFO_KEY, None)
+        if declared_by:
+            info[DECLARED_BY_INFO_KEY] = declared_by
 
         MCPIntegrator._canonicalize_remote_transports(info)
 

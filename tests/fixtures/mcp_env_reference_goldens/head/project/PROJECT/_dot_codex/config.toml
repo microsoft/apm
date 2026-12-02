@@ -1,0 +1,27 @@
+[mcp_servers.root-stdio]
+command = "node"
+args = ["s.js"]
+env_vars = ["HOME_VAR"]
+
+[mcp_servers.root-stdio.env]
+PRICE = "costs $5"
+ROOT_TOKEN = "root-literal-golden"
+
+[mcp_servers.root-http]
+url = "https://mcp.example.test/root"
+bearer_token_env_var = "HOME_VAR"
+
+[mcp_servers.dep-stdio]
+command = "node"
+args = ["dep.js", "--level", "info"]
+env_vars = ["HOME_VAR"]
+
+[mcp_servers.dep-stdio.env]
+DEP_API_TOKEN = "dep-literal-golden"
+DEP_PLAIN = "plain-value"
+
+[mcp_servers.dep-http]
+url = "https://mcp.example.test/dep"
+
+[mcp_servers.dep-http.env_http_headers]
+X-Key = "HOME_VAR"

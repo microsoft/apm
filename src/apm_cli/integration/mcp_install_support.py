@@ -137,15 +137,19 @@ def _skip_unsupported_remote_transport(
         )
     except ValueError:
         return False
-    transport = unsupported_remote_transport(client, server_info)
-    if transport is None:
+    from apm_cli.mcp_env_reference import refuses_render
+
+    refused = refuses_render(client, server_info, warn=logger.warning)
+    transport = None if refused else unsupported_remote_transport(client, server_info)
+    if transport is None and not refused:
         if is_frozen_unrecorded_mcp_pair(name, runtime):
             from apm_cli.install.errors import frozen_unrecorded_reason
             from apm_cli.install.service import frozen_services_error
 
             raise frozen_services_error([frozen_unrecorded_reason("MCP", name, runtime)])
         return False
-    skip_unsupported_remote(client, name, transport, warn=logger.warning)
+    if transport is not None:
+        skip_unsupported_remote(client, name, transport, warn=logger.warning)
     retire_runtime_claim(
         client,
         runtime,
