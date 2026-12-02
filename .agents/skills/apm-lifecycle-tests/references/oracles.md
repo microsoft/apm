@@ -76,9 +76,19 @@ can match: paths (`.agents/skills` contains `agents`), target lists
 (`Targets: claude, codex`), echoed input, file names. If anything else
 can match, the oracle is loose.
 
-Prove it: suppress or alter the product line (one-line mutation) and
-rerun. The cell must go red and no receipt may be issued. Record the
-command and result with the test.
+Read the stream the owner writes to (stdout or stderr, not a merged
+blob), with CRLF normalized to LF, and match per line.
+
+Prove it with a mutation at the EMIT SITE: drop the line, or change one
+word where the product emits it, and rerun. The cell must go red and no
+receipt may be issued. Editing a shared message constant is NOT a proof,
+because it changes the product and the oracle together. Record it in
+the PR evidence row as `diagnostic-mutation: <file:line edit> -> <red
+assertion line>`.
+
+Scope: this applies to every new or edited diagnostic oracle. The
+existing `output_matches=` sites are reviewed in a separate sweep
+(S137), not rewritten opportunistically.
 
 ## Anti-oracles (do not write; flag when found)
 
