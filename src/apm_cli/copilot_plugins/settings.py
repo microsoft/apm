@@ -15,6 +15,8 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from apm_cli.native_plugins.settings import ENABLED_KEY
+
 
 class CopilotSettingsCollisionError(ValueError):
     """Raised when a settings key APM must own is held by someone else."""
@@ -63,7 +65,7 @@ def read_ledger(path: Path) -> RegistrationLedger:
     if not isinstance(loaded, dict):
         return RegistrationLedger(unreadable=True)
     settings_path = loaded.get("settingsPath")
-    enabled = loaded.get("enabledPlugins")
+    enabled = loaded.get(ENABLED_KEY)
     owners_raw = loaded.get("pluginOwners")
     owners = (
         {k: v for k, v in owners_raw.items() if isinstance(k, str) and isinstance(v, str)}

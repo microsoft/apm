@@ -513,6 +513,26 @@ class TargetProfile:
     warn_unsupported_primitives: bool = False
     """Warn when a package contains primitives omitted by this profile."""
 
+    native_plugin_settings: str | None = None
+    """Project settings file (relative) that natively activates plugins (OpenAPM 8.5.11).
+
+    Set only for targets that qualify under criteria A1 to A5; the native
+    plugin layer derives its harness set from this field.
+    """
+
+    hosts_agent_plugins: bool = False
+    """Whether this target natively registers Agent Plugins v1 packages (OpenAPM 8.5.7)."""
+
+    pack_cross_map: tuple[tuple[str, str], ...] = ()
+    """Pack-time ``(source prefix, target prefix)`` equivalences for skills and agents.
+
+    Only skills/ and agents/ are semantically identical across targets;
+    commands, instructions and hooks are target-specific and never mapped.
+    ``.github/`` is the canonical interop prefix (install always creates it),
+    so targets map FROM ``.github/``; Copilot maps FROM ``.claude/`` for
+    Claude-first projects. Read through ``bundle.lockfile_enrichment``.
+    """
+
     @property
     def name(self) -> str:
         """Return the canonical native target name."""
@@ -828,6 +848,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         user_supported=True,
         user_root_dir=".agents",
         generated_files=(),
+        pack_cross_map=((".github/skills/", ".agents/skills/"),),
     ),
     # Antigravity CLI (agy) -- Google's Gemini-derived agentic CLI.
     # Workspace config lives under the cross-tool .agents/ root (the same
@@ -909,6 +930,11 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
             evidence="https://code.claude.com/docs/en/hooks",
         ),
         hooks_config_display=".claude/settings.json",
+        native_plugin_settings=".claude/settings.json",
+        pack_cross_map=(
+            (".github/skills/", ".claude/skills/"),
+            (".github/agents/", ".claude/agents/"),
+        ),
     ),
     # Codex CLI: skills use the cross-tool .agents/ dir (agent skills standard),
     # agents are TOML under .codex/agents/, hooks merge into .codex/hooks.json.
@@ -934,6 +960,10 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         user_supported="partial",
         pack_prefixes=(".codex/", ".agents/"),
         hooks_config_display=".codex/hooks.json",
+        pack_cross_map=(
+            (".github/skills/", ".agents/skills/"),
+            (".github/agents/", ".codex/agents/"),
+        ),
     ),
     # Copilot (GitHub) -- at user scope, Copilot CLI reads ~/.copilot/
     # instead of ~/.github/. Copilot CLI supports modular, path-scoped
@@ -974,6 +1004,12 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
             evidence="https://docs.github.com/en/copilot/reference/hooks-reference",
         ),
         generated_files=("copilot-instructions.md",),
+        native_plugin_settings=".github/copilot/settings.json",
+        hosts_agent_plugins=True,
+        pack_cross_map=(
+            (".claude/skills/", ".github/skills/"),
+            (".claude/agents/", ".github/agents/"),
+        ),
     ),
     # GitHub Copilot desktop App -- experimental, user-scope only.
     # Prompts whose frontmatter carries workflow-shape keys (``interval``,
@@ -1074,6 +1110,10 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         user_supported=True,
         user_root_dir=".cursor",
         hooks_config_display=".cursor/hooks.json",
+        pack_cross_map=(
+            (".github/skills/", ".agents/skills/"),
+            (".github/agents/", ".cursor/agents/"),
+        ),
     ),
     # Gemini CLI -- ~/.gemini/ is the documented user-level config directory.
     # Instructions are compile-only (GEMINI.md) -- Gemini CLI does not read
@@ -1129,6 +1169,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         detect_by_dir=False,
         user_supported=True,
         user_root_dir="agent-data",
+        pack_cross_map=((".github/skills/", "agent-data/workflows/"),),
     ),
     # Grok Build -- project and user configuration live under .grok/.
     # Grok reads AGENTS.md for compiled project context and supports native
@@ -1147,6 +1188,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         detect_by_dir=True,
         user_supported=True,
         user_root_dir=".grok",
+        pack_cross_map=((".github/skills/", ".grok/skills/"), (".github/agents/", ".grok/agents/")),
     ),
     # Grok Cloud -- xAI docs verify project ``./.grok/skills/`` and user
     # ``~/.grok/skills/``.  Skills are the only deployed primitive.
@@ -1160,6 +1202,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         detect_by_dir=False,
         user_supported=True,
         user_root_dir=".grok",
+        pack_cross_map=((".github/skills/", ".grok/skills/"),),
     ),
     # Hermes agent (Nous Research) -- stable explicit-only. Hermes natively reads
     # the agentskills.io SKILL.md format and the AGENTS.md context-file
@@ -1183,6 +1226,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         detect_by_dir=False,
         user_supported=True,
         user_root_dir=".hermes",
+        pack_cross_map=((".github/skills/", ".agents/skills/"),),
     ),
     # Kiro IDE/CLI v3 -- spec-driven development editor.
     # Agents are Markdown files under .kiro/agents/; identity derives from
@@ -1246,6 +1290,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         detect_by_dir=False,
         user_supported=True,
         user_root_dir=".openclaw",
+        pack_cross_map=((".github/skills/", ".agents/skills/"),),
     ),
     # OpenCode -- at user scope, ~/.config/opencode/ supports skills, agents,
     # and commands.  OpenCode has no hooks concept, so "hooks" is excluded.
@@ -1271,6 +1316,10 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
             "skills": PrimitiveMapping("skills", "/SKILL.md", "skill_standard"),
         },
         include_scoped_in_user_root_context=True,
+        pack_cross_map=(
+            (".github/skills/", ".agents/skills/"),
+            (".github/agents/", ".opencode/agents/"),
+        ),
     ),
     # Windsurf/Cascade (now Devin Desktop) -- .windsurf/ is the workspace
     # config directory.
@@ -1318,8 +1367,34 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         unsupported_user_primitives=("instructions",),
         pack_prefixes=(".windsurf/", ".agents/"),
         hooks_config_display=".windsurf/hooks.json",
+        pack_cross_map=(
+            (".github/skills/", ".agents/skills/"),
+            (".github/agents/", ".windsurf/skills/"),
+        ),
     ),
 }
+
+
+def static_target_roots() -> frozenset[str]:
+    """Top-level directories profiles deploy under; runtime-resolved roots are excluded."""
+    return frozenset(
+        root.split("/")[0]
+        for profile in KNOWN_TARGETS.values()
+        if profile.user_root_resolver is None
+        for root in (
+            profile.root_dir,
+            *(
+                mapping.deploy_root
+                for mapping in profile.primitives.values()
+                if mapping.deploy_root
+            ),
+        )
+    )
+
+
+def agent_plugin_host_names() -> tuple[str, ...]:
+    """Targets that natively host Agent Plugins v1 packages, in registry order."""
+    return tuple(name for name, profile in KNOWN_TARGETS.items() if profile.hosts_agent_plugins)
 
 
 def encode_external_target_locator(target: object, path: Path) -> str | None:
@@ -1574,70 +1649,10 @@ def selected_user_profiles() -> dict[str, TargetProfile]:
 
 
 def user_scope_link_policy(user_scope: bool) -> AbstractContextManager[None]:
-    """Enter the declared scope's link policy for one command (#5578, #5587).
+    """Enter the declared scope's link policy for one command (#5578, #5587)."""
+    from apm_cli.integration.user_scope_links import enter_user_scope_link_policy
 
-    At user scope (``-g``) the links a user owns at or below each harness root
-    (a dotfiles-managed ``~/.claude``, ``~/.cursor``, or a link inside one)
-    are written through and kept. A harness root that is HOME itself
-    (``CLAUDE_CONFIG_DIR=$HOME``) contributes only its deployment
-    destinations, never HOME as a whole, so package sources under HOME keep
-    their link refusal. Project scope, including a project rooted at HOME,
-    keeps refusing every link.
-    """
-    import os
-    from contextlib import nullcontext, suppress
-
-    from apm_cli.utils.path_security import following_user_links
-
-    if not user_scope:
-        return nullcontext()
-    home = Path.home()
-    roots = []
-    for profile in KNOWN_TARGETS.values():
-        scoped = None
-        if profile.user_supported and profile.user_root_resolver is None:
-            try:
-                scoped = scoped_profile_or_none(profile, user_scope=True)
-            except PathTraversalError:
-                scoped = None
-        if scoped is not None:
-            roots.extend(_user_link_roots(home, scoped))
-            # A linked CODEX_HOME/COPILOT_HOME is followed as configured, by
-            # install and cleanup alike, under the same owner check (#5578).
-            with suppress(PathTraversalError):
-                configured = configured_user_root(profile.name)
-                configured = Path(os.path.normpath(configured)) if configured else None
-                if configured is not None and not home.is_relative_to(configured):
-                    roots.append(configured)
-    roots.extend(_user_files_outside_roots())
-    return following_user_links(roots)
-
-
-def _user_files_outside_roots() -> list[Path]:
-    """Harness configs no harness root holds (``~/.claude.json``); APM's own state never (R105)."""
-    from contextlib import suppress
-
-    from apm_cli.adapters.client.claude import ClaudeClientAdapter
-
-    files: list[Path] = []
-    with suppress(PathTraversalError):
-        files.append(ClaudeClientAdapter.resolve_user_claude_unresolved_path())
-    return files
-
-
-def _user_link_roots(home: Path, scoped: TargetProfile) -> list[Path]:
-    """The deployment destinations of *scoped* whose user links ``-g`` writes through."""
-    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
-
-    root = home / scoped.root_dir
-    if Path(posixpath.normpath(root.as_posix())) != home:
-        return [root]
-    names = {mapping.subdir.split("/")[0] for mapping in scoped.primitives.values()}
-    names |= {"hooks"}
-    merged = _MERGE_HOOK_TARGETS.get(scoped.name)
-    if merged is not None:
-        names.add(merged.config_filename)
-    return [home / name for name in sorted(names) if name and name != "."]
+    return enter_user_scope_link_policy(user_scope)
 
 
 def scoped_profile_or_none(profile: TargetProfile, *, user_scope: bool) -> TargetProfile | None:
