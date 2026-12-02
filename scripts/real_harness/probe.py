@@ -75,9 +75,15 @@ PI_PROMPT = "rh-pi-prompt"
 # session cwd (project) or to PI_CODING_AGENT_DIR (user). Pi's standard dirs
 # (docs/skills.md, docs/prompt-templates.md); APM writes no Pi package.
 PI_DIRS = {
-    "project": {"skill": f".agents/skills/{SKILL}/", "prompt": ".pi/prompts/"},
-    "user": {"skill": f"skills/{SKILL}/", "prompt": "prompts/"},
+    "project": {
+        "skill": f".agents/skills/{SKILL}/",
+        "prompt": ".pi/prompts/",
+        "mcp": ".pi/mcp.json",
+    },
+    "user": {"skill": f"skills/{SKILL}/", "prompt": "prompts/", "mcp": "mcp.json"},
 }
+# `pi mcp list --json` names the user scope "global".
+PI_MCP_SCOPES = {"project": "project", "user": "global"}
 # #1120: two packages whose native plugins share a skill (and command) name.
 # "distinct": different plugin names; "same": one plugin name from two packages.
 COLLISION_ENVS = ("collision-distinct", "collision-same")
@@ -992,14 +998,21 @@ class CollisionCell(Cell):
 
 
 class PiCell(Cell):
-    """#2908: does the real Pi CLI list the skill and prompt template apm deploys?
+    """#2908: does the real Pi CLI load the skill, prompt template and MCP server apm deploys?
 
-    The fixture is a plain APM package (one skill, one command). After
-    ``apm install --target pi``, Pi's RPC ``get_commands`` (no model, no
-    credential, ``--offline``) must list ``skill:<skill>`` and the prompt at the
-    cell's scope, loaded from Pi's standard dirs (``PI_DIRS``). ``--approve``
-    grants Pi project trust for this run only; apm must never write Pi's
-    ``trust.json``. User scope is sandboxed in ``PI_CODING_AGENT_DIR``.
+    The fixture is a plain APM package (one skill, one command, one stdio MCP
+    server: the local probe.js). After ``apm install --target pi``:
+
+    * Pi's RPC ``get_commands`` (no model, no credential, ``--offline``) must
+      list ``skill:<skill>`` and the prompt at the cell's scope, from Pi's
+      standard dirs (``PI_DIRS``); ``--approve`` grants project trust for that run;
+    * ``pi mcp list --json`` (no session, no model, no network) must list the
+      server from the scope's mcp.json, connected, with its tool, and the probe
+      marker must record Pi's own ``initialize`` and ``tools/list``. That command
+      has no ``--approve``: the probe saves a trust decision in the sandbox after
+      apm ran, since apm must never write Pi's ``trust.json``.
+
+    User scope is sandboxed in ``PI_CODING_AGENT_DIR``.
     """
 
     fixture = "apm-package"
@@ -1013,7 +1026,17 @@ class PiCell(Cell):
 
     def write_fixture(self) -> Path:
         source = self.root / "src" / PLUGIN
-        _write(source / "apm.yml", f"name: {PLUGIN}\nversion: 1.0.0\n")
+        probe_js = self.root / "mcp" / "probe.js"
+        _write(probe_js, _PROBE_JS)
+        server = {
+            "name": MCP,
+            "registry": False,
+            "transport": "stdio",
+            "command": "node",
+            "args": [str(probe_js), str(self.mcp_marker)],
+        }
+        manifest = {"name": PLUGIN, "version": "1.0.0", "dependencies": {"mcp": [server]}}
+        _write(source / "apm.yml", json.dumps(manifest, indent=2) + "\n")
         _write(
             source / ".apm" / "skills" / SKILL / "SKILL.md",
             f"---\nname: {SKILL}\ndescription: RH_PROBE_SKILL marker skill\n---\n\nReply RH_PROBE.\n",
@@ -1050,6 +1073,28 @@ class PiCell(Cell):
             if c.get("source") != "extension"
         ]
         self.evidence["get_commands_stderr"] = _tail(proc.stderr, 1500)
+        self.save_trust(cwd)
+        mcp = self.run("pi-mcp-list", ["pi", "mcp", "list", "--json"], cwd, timeout=90)
+        try:
+            listed = json.loads(mcp.stdout or "{}")
+        except ValueError:
+            listed = {}
+        self.evidence["mcp_list"] = {
+            "exit": mcp.returncode,
+            "servers": [
+                {k: server.get(k) for k in ("name", "scope", "source", "state", "tools", "error")}
+                for server in listed.get("servers") or []
+            ],
+            "note": listed.get("note"),
+            "stderr": _tail(mcp.stderr, 800),
+        }
+
+    def save_trust(self, cwd: Path) -> None:
+        """Pi's own saved trust decision for *cwd* (canonical path), written by the probe."""
+        trust = self.agent_dir / "trust.json"
+        data = json.loads(_read(trust) or "{}")
+        data[os.path.realpath(cwd)] = True
+        _json(trust, data)
 
     def interactive(self, cwd: Path) -> None:
         """The RPC listing in ``list_probes`` is Pi's own discovery; no TUI is needed."""
@@ -1067,12 +1112,27 @@ class PiCell(Cell):
             and os.path.realpath((command.get("sourceInfo") or {}).get("path", "")).startswith(want)
         ]
 
+    def _mcp_listed(self) -> bool:
+        base = self.run_dir() if self.scope == "project" else self.agent_dir
+        want = os.path.realpath(base / PI_DIRS[self.scope]["mcp"])
+        return any(
+            server["name"] == MCP
+            and server["scope"] == PI_MCP_SCOPES[self.scope]
+            and os.path.realpath(server.get("source") or "") == want
+            and server["state"] == "connected"
+            and "rh_probe_tool" in (server.get("tools") or [])
+            for server in self.evidence.get("mcp_list", {}).get("servers", [])
+        )
+
     def signals(self) -> dict:
         skills = self._listed(f"skill:{SKILL}", "skill")
         prompts = self._listed(PI_PROMPT, "prompt")
+        handshake = self.evidence.get("list_mcp_marker", _read(self.mcp_marker)).split()
         return {
             "skill_listed": len(skills) == 1,
             "prompt_listed": len(prompts) == 1,
+            "mcp_listed": self._mcp_listed(),
+            "mcp_handshake": "initialize" in handshake and "tools/list" in handshake,
             "no_trust_json": self.evidence.get("trust_json_after_apm") is False,
         }
 
@@ -1083,6 +1143,10 @@ class PiCell(Cell):
         skill = "---\nname: " + SKILL + "\ndescription: RH_PROBE_SKILL marker skill\n---\n\nx\n"
         _write(base / dirs["skill"] / "SKILL.md", skill)
         _write(base / dirs["prompt"] / f"{PI_PROMPT}.md", "---\ndescription: RH\n---\n\nx\n")
+        probe_js = self.root / "mcp" / "probe.js"
+        _write(probe_js, _PROBE_JS)
+        server = {"command": "node", "args": [str(probe_js), str(self.mcp_marker)]}
+        _json(base / dirs["mcp"], {"mcpServers": {MCP: server}})
         self.git("init", "-q")
         self.evidence["trust_json_after_apm"] = False
         self.list_probes(self.project)
@@ -1103,7 +1167,7 @@ class PiCell(Cell):
         if all(sig.values()):
             return "LOADS", listed
         missing = "missing: " + ", ".join(k for k, v in sig.items() if not v)
-        if sig["skill_listed"] or sig["prompt_listed"]:
+        if any(sig[k] for k in ("skill_listed", "prompt_listed", "mcp_listed")):
             return "PARTIAL", missing
         return "DOES NOT LOAD", missing
 

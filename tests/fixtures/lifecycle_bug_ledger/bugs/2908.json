@@ -14,6 +14,10 @@
   ],
   "regression_tests": [
     "tests/lifecycle/scenarios/test_pi_target.py::test_pi_install_update_uninstall_in_standard_dirs",
-    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_leaves_a_non_pi_target_untouched"
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_leaves_a_non_pi_target_untouched",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_server_install_update_uninstall",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_leaves_a_non_pi_target_untouched",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_env_values_never_reach_pi_as_shell_or_variable_syntax",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint"
   ]
 }

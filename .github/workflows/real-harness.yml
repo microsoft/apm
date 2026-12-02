@@ -196,7 +196,7 @@ jobs:
           cd "$RUNNER_TEMP/rh"
           shopt -s nullglob
           for path in */cell.json */logs */markers */home/.claude */home/.claude.json \
-              */home/.copilot/settings.json */pi-agent/skills */pi-agent/prompts \
+              */home/.copilot/settings.json */pi-agent/skills */pi-agent/prompts */pi-agent/mcp.json \
               */work/*/.pi */work/*/.agents/skills */work/*/.claude */work/*/.github \
               */work/*/apm.yml */work/*/apm.lock.yaml; do
             cp -r --parents "$path" "$RUNNER_TEMP/evidence/"
