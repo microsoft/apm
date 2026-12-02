@@ -26,6 +26,8 @@ pytestmark = [pytest.mark.unit, pytest.mark.promise("P-COMPAT-harness-conformanc
 
 RATCHET_TEST_SCOPE = "repository"
 
+pytest_plugins = ["pytester"]
+
 _ROOT = Path(__file__).resolve().parents[2]
 _CONTRACT_MODULES = (
     "tests/lifecycle/harness_contract.py",
@@ -298,3 +300,75 @@ def test_committed_artifacts_carry_no_cells_of_pending_witness_promises() -> Non
     assert ratchet.pending_witness_leaks(_tracked_texts()) == []
     sample = f"{pending[0].id}|t|project"
     assert ratchet.pending_witness_leaks({"x.json": sample}) == ["x.json"]
+
+
+def test_every_required_witness_node_is_collected() -> None:
+    current = ratchet.load_ratchet()
+    assert ratchet.uncollected_witnesses(current, ratchet.collected_witness_nodes()) == []
+
+
+def test_an_uncollected_witness_node_is_named() -> None:
+    """Mutation: a required witness parametrization that is no longer collected is refused."""
+    current = ratchet.load_ratchet()
+    key, node = next(iter(sorted(current.required.items())))
+    collected = ratchet.collected_witness_nodes() - {node}
+    assert ratchet.uncollected_witnesses(current, collected) == [
+        f"{key}: witness {node} is not collected"
+    ]
+
+
+_SKIPPING_WITNESS = """
+import pytest
+
+
+def test_witness():
+    pytest.skip("N/A: the target carries every primitive")
+
+
+def test_other():
+    pytest.skip("platform")
+"""
+
+
+def _gate_run(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, required: dict[str, str]
+) -> pytest.RunResult:
+    from tests.lifecycle import receipts
+    from tests.lifecycle.obligations import Catalog, Obligation, ReceiptWitnessPlugin
+
+    monkeypatch.setenv(receipts.DIRECTORY_ENV, str(pytester.path / "receipts"))
+    monkeypatch.setenv(receipts.SESSION_ENV, "gate")
+
+    pytester.makeini("[pytest]")
+    module = pytester.makepyfile(_SKIPPING_WITNESS)
+    node = f"{module.name}::test_witness"
+    catalog = Catalog(
+        obligations={},
+        required={},
+        baseline={},
+        lanes={},
+        raw={},
+        generated={key: Obligation(key, strength="e2e") for key in required},
+        generated_required={key: node for key in required},
+    )
+    plugin = ReceiptWitnessPlugin(catalog, no_skip=required)
+    return pytester.runpytest_inprocess(
+        "-q", "-o", "addopts=", "-p", "no:cacheprovider", plugins=[plugin]
+    )
+
+
+def test_a_skipped_required_witness_fails_the_gate(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutation: a required cell whose witness skips fails, naming the cell and the reason."""
+    result = _gate_run(pytester, monkeypatch, {"HC-UNSUP-01|t|project": "x"})
+    result.assert_outcomes(failed=1, skipped=1)
+    result.stdout.fnmatch_lines(["*HC-UNSUP-01|t|project*"])
+    result.stdout.fnmatch_lines(["*N/A: the target carries every primitive*"])
+
+
+def test_a_skip_outside_required_cells_stays_a_skip(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = _gate_run(pytester, monkeypatch, {})
+    result.assert_outcomes(skipped=2)

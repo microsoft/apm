@@ -107,6 +107,45 @@ def witness_problems(ratchet: Ratchet, root: Path = ROOT) -> list[str]:
     return problems
 
 
+def collected_witness_nodes(root: Path = ROOT) -> frozenset[str]:
+    """Node ids pytest collects from every module a required witness names."""
+    paths = sorted({node.partition("::")[0] for node in load_ratchet().required.values()})
+    if not paths:
+        return frozenset()
+    collected = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "--collect-only",
+            "-q",
+            "-p",
+            "no:xdist",
+            "-p",
+            "no:cacheprovider",
+            "-o",
+            "addopts=",
+            *paths,
+        ],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if collected.returncode not in (0, 5):
+        raise RuntimeError(f"witness collection failed:\n{collected.stdout}{collected.stderr}")
+    return frozenset(line.strip() for line in collected.stdout.splitlines() if "::" in line)
+
+
+def uncollected_witnesses(ratchet: Ratchet, collected: frozenset[str]) -> list[str]:
+    """Required cells whose witness node is not collected (renamed, unparametrized or removed)."""
+    return [
+        f"{key}: witness {node} is not collected"
+        for key, node in sorted(ratchet.required.items())
+        if node not in collected
+    ]
+
+
 def pending_witness_leaks(texts: Mapping[str, str]) -> list[str]:
     """Committed artifacts that carry a cell of a pending-witness promise."""
     prefixes = [

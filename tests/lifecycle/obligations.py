@@ -215,6 +215,25 @@ def uncovered(obligations: Iterable[Obligation], earned: Collection[receipts.Rec
     return [item.id for item in obligations if not any(item.covered_by(r) for r in earned)]
 
 
+def skipped_witness_failure(
+    catalog: Catalog, node: str, reason: str, no_skip: Collection[str]
+) -> str | None:
+    """Why a skipped *node* fails the ratchet: it witnesses cells that may never skip.
+
+    A required harness conformance cell must earn a passing receipt; a cell that
+    does not apply leaves through the contract (``applies()``), never through a
+    run-time skip.
+    """
+    cells = sorted(item.id for item in catalog.witnessed_by(node) if item.id in no_skip)
+    if not cells:
+        return None
+    return (
+        f"{node} is the witness of {len(cells)} required cell(s) and was skipped "
+        f"({reason or 'no reason given'}); a required cell needs a passing receipt:\n  "
+        + "\n  ".join(cells)
+    )
+
+
 def witness_failure(
     catalog: Catalog, node: str, earned: Collection[receipts.Receipt]
 ) -> str | None:
@@ -231,9 +250,14 @@ def witness_failure(
 class ReceiptWitnessPlugin:
     """Session wiring for receipts plus the per-witness ratchet check."""
 
-    def __init__(self, catalog: Catalog) -> None:
+    def __init__(self, catalog: Catalog, no_skip: Collection[str] | None = None) -> None:
         self._catalog = catalog
         self._owns_default_directory = False
+        if no_skip is None:
+            from tests.lifecycle.harness_ratchet import load_ratchet
+
+            no_skip = load_ratchet().required
+        self._no_skip = frozenset(no_skip)
 
     def pytest_configure(self, config: pytest.Config) -> None:
         if not os.environ.get(receipts.DIRECTORY_ENV):
@@ -248,6 +272,14 @@ class ReceiptWitnessPlugin:
     def pytest_runtest_makereport(self, item: pytest.Item, call: pytest.CallInfo):
         outcome = yield
         report = outcome.get_result()
+        if report.skipped and call.when in ("setup", "call"):
+            failure = skipped_witness_failure(
+                self._catalog, item.nodeid, _skip_reason(report), self._no_skip
+            )
+            if failure:
+                report.outcome = "failed"
+                report.longrepr = failure
+            return
         if call.when != "call" or not report.passed:
             return
         failure = witness_failure(self._catalog, item.nodeid, receipts.earned(item.nodeid))
@@ -270,6 +302,15 @@ class ReceiptWitnessPlugin:
 
     def _ran_a_witness(self, merged: Path) -> bool:
         return any(self._catalog.witnessed_by(r.node) for r in receipts.load_session(merged))
+
+
+def _skip_reason(report: pytest.TestReport) -> str:
+    if hasattr(report, "wasxfail"):
+        return f"xfail: {report.wasxfail}"
+    longrepr = report.longrepr
+    if isinstance(longrepr, tuple) and len(longrepr) == 3:
+        return str(longrepr[2])
+    return str(longrepr or "")
 
 
 def _receipts_dir(config: pytest.Config) -> Path:
