@@ -715,7 +715,7 @@ descendants, are skipped.
 |---------|---------|-----------|
 | `apm run SCRIPT` | Execute a named script (experimental; the interface may change, so do not depend on it in automation) | `-p name=value` (repeatable) |
 | `apm preview SCRIPT` | Preview script without running | `-p name=value` |
-| `apm list` | List available scripts | -- |
+| `apm list [NAME]` | Offline, read-only inventory of skills, agents, instructions, prompts, hooks, MCP servers and plugins on disk: APM-installed items with a STATE (`ok`, `modified`, `missing`, `orphaned`, `unverifiable`) and items other tools placed in each detected harness's documented locations (STATE `-`). Columns NAME, SCOPE, SOURCE, HARNESSES, STATE. Exits 0 whenever it renders (1 = NAME matched nothing, 2 = usage error); `apm audit --ci` is the gate. In CI it reads project scope only. Scripts moved to `apm run --list`. | `-t TARGET[,TARGET]` (one target adds ORDER), `-g` user + system scope, `-f json` (`schema_version` envelope), `-v` evidence + sources read |
 
 ## Security and audit
 
