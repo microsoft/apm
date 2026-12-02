@@ -107,8 +107,8 @@
     },
     {
       "id": "mcp-passthrough-denylist",
-      "decision": "MCP passthrough denylist and OpenCode enabled manifest intent",
-      "owner": "models/dependency/mcp.py (_EXTRA_DENYLIST, OpenCodeEnabled, opencode_enabled_value, opencode_enabled_matches)",
+      "decision": "MCP passthrough denylist and guarded passthrough merge (shared by install adapters and pack), and OpenCode enabled manifest intent",
+      "owner": "models/dependency/mcp.py (_EXTRA_DENYLIST, merge_passthrough_extra, OpenCodeEnabled, opencode_enabled_value, opencode_enabled_matches)",
       "selectors": [
         "src/apm_cli/models/dependency/mcp.py",
         "src/apm_cli/integration/mcp_integrator.py",
