@@ -522,3 +522,24 @@ def test_list_context_follows_scope_flags(project, monkeypatch):
         {"scope": "system", "reason": "ci"},
     ]
     assert seen[2]["cwd"] is None
+
+
+def test_undocumented_reader_target_is_named_once_and_listed_from_the_ledger():
+    deployed = Item(
+        "skill",
+        "pr-review",
+        "project",
+        _apm("acme-eng/review-kit"),
+        "ok",
+        (_loc(f"{P}/.grok/skills/pr-review", (), targets=("grok-cloud",)),),
+    )
+    inv = Inventory(
+        _context(harnesses=["grok-build", "kiro"], skipped=["grok-cloud"], profiles_applied=[]),
+        (deployed,),
+    )
+    out = render.text(inv, _opts()).splitlines()
+    assert out[1] == "Harnesses: grok-build, kiro; skipped: grok-cloud"
+    assert out[5] == "  pr-review  project  apm acme-eng/review-kit  -          ok"
+    assert out[-1] == "[i] Not read: grok-cloud (no documented sources yet)"
+    verbose = render.text(inv, _opts(verbose=True)).splitlines()
+    assert verbose[6] == "      .grok/skills/pr-review/  deployed for: grok-cloud"
