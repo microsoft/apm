@@ -32,7 +32,6 @@ class KiroClientAdapter(CopilotClientAdapter):
     _client_label: str = "Kiro"
     target_name: str = "kiro"
     mcp_servers_key: str = "mcpServers"
-    _refused_mcp_names: frozenset[str] = frozenset()
 
     def _get_kiro_root(self) -> Path:
         """Return the ``.kiro`` directory for the active scope."""
@@ -67,17 +66,6 @@ class KiroClientAdapter(CopilotClientAdapter):
             logger.debug("Skipping Kiro project-scope write -- %s does not exist", kiro_root)
             return None
 
-        spec = getattr(self, "mcp_json_spec", None)
-        if spec is not None:
-            from ...mcp_env_reference import adapter_env_reference
-            from .mcp_json_values import encode_mcp_updates
-
-            row = adapter_env_reference(self)
-            encoded = encode_mcp_updates(spec, row, config_updates, library_logger().warning)
-            self._refused_mcp_names = set(config_updates) - set(encoded)
-            config_updates = encoded
-            if not config_updates:
-                return True
         config_path = Path(self.get_config_path())
         current_config = self._parse_json_config_for_update(config_path)
         if current_config is None:
@@ -107,7 +95,36 @@ class KiroClientAdapter(CopilotClientAdapter):
             if key in server_info and server_info[key] is not None:
                 config[key] = server_info[key]
 
+    def server_refusal(self, server_info: dict[str, Any]) -> str | None:
+        """Reason a registry-declared harness cannot hold this server (read before render)."""
+        spec = getattr(self, "mcp_json_spec", None)
+        if spec is None:
+            return None
+        from ...mcp_env_reference import adapter_env_reference
+        from .mcp_json_values import declared_refusal
+
+        name = self.determine_config_key(server_info.get("name", ""), None, server_info)
+        row = adapter_env_reference(self)
+        return declared_refusal(spec, row, name, self._self_defined_stdio(server_info), server_info)
+
     def _format_server_config(
+        self,
+        server_info: dict[str, Any],
+        env_overrides: dict[str, str] | None = None,
+        runtime_vars: dict[str, str] | None = None,
+    ) -> dict[str, Any] | None:
+        """Format the entry, encoded for a registry-declared harness (writes and comparisons)."""
+        config = self._format_kiro_server(server_info, env_overrides, runtime_vars)
+        spec = getattr(self, "mcp_json_spec", None)
+        if spec is None or not isinstance(config, dict):
+            return config
+        from ...mcp_env_reference import adapter_env_reference
+        from .mcp_json_values import encode_mcp_server
+
+        name = self.determine_config_key(server_info.get("name", ""), None, server_info)
+        return encode_mcp_server(spec, adapter_env_reference(self), name, config)[0]
+
+    def _format_kiro_server(
         self,
         server_info: dict[str, Any],
         env_overrides: dict[str, str] | None = None,
@@ -232,7 +249,7 @@ class KiroClientAdapter(CopilotClientAdapter):
             # Integrator's install tree reports success once (#3994, #4089).
             written = self.update_config({config_key: server_config}) is not False
             names = ", ".join(sorted(self._last_env_placeholder_keys))
-            if written and spec is not None and names and config_key not in self._refused_mcp_names:
+            if written and spec is not None and names:
                 library_logger().info(
                     f"{spec.label} reads {names} for '{config_key}' from the environment; "
                     "define them before starting it",

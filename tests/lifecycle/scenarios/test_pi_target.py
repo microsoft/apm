@@ -860,6 +860,88 @@ def test_pi_mcp_header_literal_dollar_is_escaped(lifecycle_world: World) -> None
     _assert_user_kept(config, "header-escape")
 
 
+def _pi_claims(scene: PiWorld) -> tuple[str, ...]:
+    lock = LockFile.read(scene.manifest_root / "apm.lock.yaml")
+    assert lock is not None, "no lockfile"
+    return tuple(lock.mcp_target_servers.get(TARGET) or ())
+
+
+def _with_server(scene: PiWorld, overrides: dict) -> str:
+    manifest = scene.package_root / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    server = {**data["dependencies"]["mcp"][0], **overrides}
+    if server["transport"] == "http":
+        server.pop("command", None)
+        server.pop("args", None)
+    data["dependencies"]["mcp"] = [server]
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    return server["name"]
+
+
+@pytest.mark.parametrize("case", sorted(SECURITY))
+def test_pi_mcp_refused_server_is_neither_configured_nor_claimed(
+    lifecycle_world: World, case: str
+) -> None:
+    """A server Pi cannot hold is skipped before the write, like a transport refusal:
+    the install names it, prints no "(configured)" line for it and claims nothing."""
+    scene, roots = _mcp_scene(lifecycle_world, "project")
+    _seed(_mcp_path(roots, "project"))
+    name = _with_server(scene, SECURITY[case])
+
+    result = _approved(scene, "install", scene.spec)
+
+    output = " ".join(f"{result.stdout}\n{result.stderr}".split())
+    assert result.returncode == 0, output
+    assert f"Skipping MCP server '{name}'" in output, output
+    assert "(configured)" not in output, output
+    assert name not in _pi_claims(scene), _pi_claims(scene)
+
+
+def test_pi_mcp_existing_entry_in_written_form_is_not_a_conflict(lifecycle_world: World) -> None:
+    """Ownership comparisons render the same encoded entry the writer writes: an
+    existing entry identical to it (header "costs $$5") matches the authored
+    "costs $5" server instead of conflicting with it."""
+    scene, roots = _mcp_scene(lifecycle_world, "project")
+    config = _mcp_path(roots, "project")
+    _seed(config)
+    headers = {"X-Price": "costs $5"}
+    _with_server(scene, {"transport": "http", "url": "http://127.0.0.1:9/mcp", "headers": headers})
+    _assert_ok(_approved(scene, "install", scene.spec), "install")
+    written = config.read_bytes()
+    assert b"costs $$5" in written, written
+    scene.apm("uninstall", scene.spec)
+    config.write_bytes(written)  # the same entry, now the user's own
+
+    result = _approved(scene, "install", scene.spec)
+
+    output = " ".join(f"{result.stdout}\n{result.stderr}".split())
+    assert result.returncode == 0, output
+    assert "conflict" not in output.lower() and "differs" not in output, output
+    assert config.read_bytes() == written, config.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("scope", sorted(LAYOUT))
+def test_pi_mcp_uninstall_keeps_a_server_the_user_edited(
+    lifecycle_world: World, scope: str
+) -> None:
+    """Uninstall removes only entries that still match what APM wrote: an installed
+    server whose command the user edited is preserved, byte for byte, and named."""
+    scene, roots = _mcp_scene(lifecycle_world, scope)
+    config = _mcp_path(roots, scope)
+    _seed(config)
+    _assert_ok(_approved(scene, "install", scene.spec), "install")
+    document = json.loads(config.read_text(encoding="utf-8"))
+    document["mcpServers"][MCP_SERVER]["command"] = "my-own-launcher"
+    config.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    edited = config.read_bytes()
+
+    result = driver.run(lifecycle_world, ("uninstall", scene.spec), scope=scope)
+
+    output = " ".join(f"{result.stdout}\n{result.stderr}".split())
+    assert config.read_bytes() == edited, config.read_text(encoding="utf-8")
+    assert "Preserved MCP connection" in output and MCP_SERVER in output, output
+
+
 @pytest.mark.parametrize("scope", sorted(LAYOUT))
 def test_pi_mcp_skips_an_sse_server_and_writes_the_others(
     lifecycle_world: World, scope: str

@@ -206,7 +206,7 @@ def check_native_settings_writer(provider: FactsProvider) -> Iterable[Violation]
 
 _MCP_JSON_OWNER = "src/apm_cli/adapters/client/mcp_json_values.py"
 _MCP_JSON_WRITER = "src/apm_cli/adapters/client/kiro.py"
-_MCP_JSON_DEFS = ("encode_mcp_server", "encode_mcp_updates")
+_MCP_JSON_DEFS = ("encode_mcp_server", "declared_refusal")
 
 
 def check_mcp_json_value_encoding(provider: FactsProvider) -> tuple[Violation, ...]:
@@ -225,7 +225,7 @@ def check_mcp_json_value_encoding(provider: FactsProvider) -> tuple[Violation, .
     findings.extend(read_failures)
     findings.extend(
         violation(RULE_MCP_JSON_VALUES, _MCP_JSON_WRITER, f"the MCP JSON writer must call {name}")
-        for name in ("encode_mcp_updates",)
+        for name in _MCP_JSON_DEFS
         if name not in called
     )
     return tuple(findings)

@@ -5,13 +5,16 @@ How the harness reads values is its row in :mod:`apm_cli.mcp_env_reference`,
 which also owns the refusal of values the harness would run. This module
 applies the rest of the row: the server-name pattern, the expanded fields and
 the spelling of a literal ``$``. A server is refused, never renamed, and a
-``${VAR}`` placeholder in a field the harness does not expand refuses it.
+``${VAR}`` placeholder in a field the harness does not expand refuses it. The
+adapter judges refusals before render (``declared_refusal``, read through
+``mcp_env_reference``) and encodes in its formatter, so writes and ownership
+comparisons see one entry.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -31,6 +34,28 @@ class McpJsonSpec:
     evidence_url: str
     allowed_keys: tuple[str, ...] = ()
     """Server keys the harness reads; others are not written (empty: all)."""
+
+
+def declared_refusal(
+    spec: McpJsonSpec, row: EnvReference, name: str, stdio: Mapping | None, info: Mapping
+) -> str | None:
+    """Reason the harness cannot hold this server, judged before render.
+
+    *stdio* is the self-defined launcher with APM's plugin root already
+    rendered; remote URLs come from *info*.
+    """
+    if row.name_pattern and not re.fullmatch(row.name_pattern, name):
+        return f"its name does not match {row.name_pattern}"
+    remotes = [r for r in info.get("remotes") or () if isinstance(r, Mapping)]
+    declared = {
+        "command": (stdio or {}).get("command"),
+        "args": (stdio or {}).get("args"),
+        "url": [remote.get("url") for remote in remotes],
+    }
+    for key, value in declared.items():
+        if row.fields and key not in row.fields and _PLACEHOLDER.search(str(value or "")):
+            return f"'{key}' holds a ${{VAR}} placeholder {spec.label} does not expand"
+    return None
 
 
 def encode_mcp_server(
@@ -69,21 +94,3 @@ def _escape(value: Any, literal: str) -> Any:
         return value
     parts = re.split(f"({_PLACEHOLDER.pattern})", value)
     return "".join(p if i % 2 else p.replace("$", literal) for i, p in enumerate(parts))
-
-
-def refusal_message(spec: McpJsonSpec, name: str, reason: str) -> str:
-    return f"Refused MCP server '{name}' for {spec.label}: {reason}; nothing written for it"
-
-
-def encode_mcp_updates(
-    spec: McpJsonSpec, row: EnvReference, updates: Mapping[str, Any], warn: Callable[[str], Any]
-) -> dict:
-    """Encode every server in *updates*; warn once per refused server and drop it."""
-    kept: dict = {}
-    for name, entry in updates.items():
-        encoded, reason = encode_mcp_server(spec, row, name, entry)
-        if encoded is None:
-            warn(refusal_message(spec, name, reason))
-        else:
-            kept[name] = encoded
-    return kept

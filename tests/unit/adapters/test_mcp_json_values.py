@@ -6,8 +6,8 @@ import pytest
 
 from apm_cli.adapters.client.mcp_json_values import (
     McpJsonSpec,
+    declared_refusal,
     encode_mcp_server,
-    encode_mcp_updates,
 )
 from apm_cli.mcp_env_reference import EnvKind, EnvReference
 
@@ -82,20 +82,22 @@ def test_registry_list_form_is_escaped() -> None:
     assert encoded["env"] == [{"name": "P", "value": "costs $$5"}, {"name": "T", "value": "${T}"}]
 
 
-def test_updates_keep_every_other_server_and_warn_once_per_refusal() -> None:
-    warnings: list[str] = []
-    kept = encode_mcp_updates(
-        SPEC,
-        SHELL,
-        {"good": {"command": "c"}, "bad": {"url": "${U}"}, "b.ad": {"command": "c"}},
-        warnings.append,
-    )
-    assert kept == {"good": {"command": "c"}}
-    assert [w.split(":")[0] for w in warnings] == [
-        "Refused MCP server 'bad' for Harness",
-        "Refused MCP server 'b.ad' for Harness",
-    ]
-    assert all(w.endswith("; nothing written for it") for w in warnings)
+@pytest.mark.parametrize(
+    ("name", "stdio", "info", "reason"),
+    [
+        ("a.b", {"command": "c"}, {}, "its name does not match"),
+        ("ok", {"command": "c", "args": ["${P}"]}, {}, "'args' holds a ${VAR} placeholder"),
+        ("ok", None, {"remotes": [{"url": "http://h/${P}"}]}, "'url' holds a ${VAR}"),
+    ],
+)
+def test_declared_values_the_harness_cannot_hold_are_refused(name, stdio, info, reason) -> None:
+    assert (declared_refusal(SPEC, SHELL, name, stdio, info) or "").startswith(reason)
+
+
+def test_declared_values_the_harness_can_hold_pass() -> None:
+    stdio = {"command": "/abs/plugin/run", "args": ["--x"], "env": {"K": "${K}"}}
+    info = {"remotes": [{"url": "http://h/mcp", "headers": {"H": "${T}"}}]}
+    assert declared_refusal(SPEC, SHELL, "ok_name-1", stdio, info) is None
 
 
 def _declared_adapters() -> list[str]:
