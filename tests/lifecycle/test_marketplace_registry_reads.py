@@ -14,6 +14,7 @@ step runs I1-I9 through ``check_cross_cutting``.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection
 from dataclasses import dataclass
 
@@ -45,6 +46,8 @@ _HOME_BOOKKEEPING = (".apm/logs", ".apm/deployment-receipts", ".cache/apm", ".lo
 # ``marketplace add`` registers the source and caches its catalog.
 _ADD_WRITES = (REGISTRY, ".apm/marketplaces.lock", ".apm/cache")
 _NO_MARKETPLACES = r"No marketplaces registered\. Run 'apm marketplace add <source>'"
+# The registered entry's table row: its Name cell (the first column) is the name.
+_REGISTERED_ROW = rf"^\| {re.escape(MARKETPLACE_NAME)} +\|"
 
 
 @dataclass(frozen=True)
@@ -142,9 +145,11 @@ def test_marketplace_list_never_creates_or_rewrites_the_registry(lifecycle_world
             present={"home": (REGISTRY,)},
             unchanged={"home": (".apm",), "project": ("*",)},
             exit=0,
-            output_matches=(rf"\b{MARKETPLACE_NAME}\b",),
+            output_matches=(_REGISTERED_ROW,),
             output_forbids=(r"No marketplaces registered",),
             ascii_output=True,
         ),
     )
+    stdout = result.stdout.replace("\r\n", "\n")
+    assert re.search(_REGISTERED_ROW, stdout, re.M), f"no registered row:\n{stdout}"
     assert registry.read_bytes() == registered, "marketplace list rewrote the registry"
