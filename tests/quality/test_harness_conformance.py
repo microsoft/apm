@@ -1,0 +1,241 @@
+"""Static gates of the harness conformance contract (#3616).
+
+The contract (``tests/lifecycle/harness_contract.py``) states the promises every
+harness target owes; ``tests/quality/harness_conformance.json`` ratchets their
+cells. These checks hold without running the CLI: applicability is a pure
+registry function, every profile field is claimed, the ratchet accounts for
+every cell exactly once, witnesses exist, the baseline only shrinks, and cells
+of pending-witness promises never reach a committed artifact.
+"""
+
+from __future__ import annotations
+
+import ast
+import dataclasses
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from apm_cli.core.target_catalog import TARGET_CAPABILITIES
+from apm_cli.integration.targets import KNOWN_TARGETS
+from tests.lifecycle import harness_contract as contract
+from tests.lifecycle import harness_ratchet as ratchet
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-COMPAT-harness-conformance")]
+
+RATCHET_TEST_SCOPE = "repository"
+
+_ROOT = Path(__file__).resolve().parents[2]
+_CONTRACT_MODULES = (
+    "tests/lifecycle/harness_contract.py",
+    "tests/lifecycle/harness_ratchet.py",
+    "tests/lifecycle/scenarios/test_harness_conformance.py",
+)
+_REGISTRY_PREFIX = "registry:"
+
+
+def _cells() -> dict[str, tuple[str, str]]:
+    return contract.harness_obligations()
+
+
+def test_every_live_cell_has_a_known_verdict() -> None:
+    unknown = {k: v for k, v in contract.verdicts().items() if v[0] is contract.Verdict.UNKNOWN}
+    assert not unknown, f"UNKNOWN verdicts fail the contract: {sorted(unknown)[:10]}"
+    missing = [p.id for p in contract.PROMISES if p.applies_when is None]
+    assert not missing, f"promises without a predicate: {missing}"
+
+
+def test_promise_ids_are_unique_and_never_reuse_a_retired_id() -> None:
+    ids = [p.id for p in contract.PROMISES]
+    assert len(ids) == len(set(ids))
+    assert not set(ids) & set(contract.RETIRED_IDS)
+    assert {p.status for p in contract.PROMISES} <= {contract.LIVE, contract.PENDING_WITNESS}
+
+
+def test_a_missing_predicate_is_unknown_not_a_skip() -> None:
+    orphan = dataclasses.replace(contract.PROMISES[0], applies_when=None)
+    profile = next(iter(KNOWN_TARGETS.values()))
+    assert contract.applies(orphan, profile, contract.PROJECT)[0] is contract.Verdict.UNKNOWN
+
+
+def test_every_profile_field_is_claimed_by_a_predicate_or_classified() -> None:
+    assert contract.unclaimed_fields() == [], (
+        "a TargetProfile or capability field is read by no predicate: add it to a "
+        "predicate's fields, or classify it (IRRELEVANT_FIELDS is display or identity only)"
+    )
+
+
+def test_claimed_fields_exist_in_the_registry() -> None:
+    real = contract.profile_fields()
+    claimed = {f for f in contract.claimed_fields() if not f.startswith(_REGISTRY_PREFIX)}
+    assert sorted(claimed - real - contract.FORWARD_FIELDS) == []
+    assert not (contract.FORWARD_FIELDS & real), (
+        "a forward field landed: drop it from FORWARD_FIELDS"
+    )
+
+
+def test_predicate_pending_fields_only_shrink() -> None:
+    # Pinned: a field leaves this set when a predicate reads it; none may join.
+    assert set(contract.PREDICATE_PENDING_FIELDS) <= {
+        "generated_files",
+        "user_hook_home_reference",
+        "external_locator_encoder",
+        "external_locator_decoder",
+        "lockfile_uri_schemes",
+        "capability.mcp_only",
+        "capability.commands",
+        "capability.runtimes",
+        "capability.accepts_agent_skills_packages",
+        "warn_unsupported_primitives",
+    }
+
+
+def _harness_literals() -> frozenset[str]:
+    literals: set[str] = set()
+    for name, profile in KNOWN_TARGETS.items():
+        literals |= {name, profile.root_dir, f"{profile.root_dir}/"}
+        if profile.user_root_dir:
+            literals.add(profile.user_root_dir)
+    for capability in TARGET_CAPABILITIES.values():
+        literals |= {capability.name, *capability.aliases}
+    # Primitive kinds are contract vocabulary, not harness names, even where an
+    # alias shares the spelling.
+    kinds = {kind for profile in KNOWN_TARGETS.values() for kind in profile.primitives}
+    return frozenset(literals - kinds)
+
+
+@pytest.mark.parametrize("module", _CONTRACT_MODULES)
+def test_contract_code_names_no_harness(module: str) -> None:
+    tree = ast.parse((_ROOT / module).read_text(encoding="utf-8"))
+    literals = _harness_literals()
+    hits = sorted(
+        f"{module}:{node.lineno}: {node.value!r}"
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in literals
+    )
+    assert not hits, "contract code must read the registry, not name a harness:\n" + "\n".join(hits)
+
+
+def test_scope_is_evaluated_separately() -> None:
+    partial = [
+        (name, profile, kind)
+        for name, profile in KNOWN_TARGETS.items()
+        for kind in profile.unsupported_user_primitives or ()
+        if kind in profile.primitives
+    ]
+    assert partial, "precondition: a target with a user-scope primitive gap"
+    for name, profile, kind in partial:
+        item = next((p for p in contract.PROMISES if p.id == f"HC-DEPLOY-01.{kind}"), None)
+        if item is None:
+            continue
+        assert contract.applies(item, profile, contract.PROJECT)[0] is contract.Verdict.APPLIES
+        assert (
+            contract.applies(item, profile, contract.USER)[0] is contract.Verdict.NOT_APPLICABLE
+        ), name
+
+
+def test_the_ratchet_accounts_for_every_cell_exactly_once() -> None:
+    assert ratchet.cell_problems(ratchet.load_ratchet(), _cells()) == []
+
+
+def test_a_target_added_without_cells_fails_the_ratchet() -> None:
+    """Mutation (b): a new KNOWN_TARGETS entry with no ratchet rows is refused."""
+    source_name, source = next(iter(sorted(KNOWN_TARGETS.items())))
+    clone_name = f"{source_name}-mutant"
+    capability = dataclasses.replace(source.capability, name=clone_name)
+    registry = {**KNOWN_TARGETS, clone_name: dataclasses.replace(source, capability=capability)}
+    problems = ratchet.cell_problems(ratchet.load_ratchet(), contract.harness_obligations(registry))
+    assert problems
+    assert all(f"|{clone_name}|" in line for line in problems), problems
+
+
+def test_every_required_witness_exists() -> None:
+    assert ratchet.witness_problems(ratchet.load_ratchet()) == []
+
+
+def test_deleting_a_witness_turns_its_cell_red(tmp_path: Path) -> None:
+    """Mutation (a): removing a receipted witness test leaves its required cells unwitnessed."""
+    current = ratchet.load_ratchet()
+    assert current.required, "precondition: at least one receipted cell"
+    key, node = next(iter(sorted(current.required.items())))
+    path, _, test = node.partition("::")
+    function = test.split("[", 1)[0]
+    source = (_ROOT / path).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    target = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == function)
+    lines = source.splitlines()
+    start = min([d.lineno for d in target.decorator_list] + [target.lineno])
+    mutated = "\n".join(lines[: start - 1] + lines[target.end_lineno :])
+    (tmp_path / path).parent.mkdir(parents=True)
+    (tmp_path / path).write_text(mutated, encoding="utf-8")
+    problems = ratchet.witness_problems(current, root=tmp_path)
+    assert any(line.startswith(f"{key}:") for line in problems), problems
+
+
+def test_a_static_or_unit_witness_does_not_count() -> None:
+    fake = ratchet.Ratchet(required={"HC-ALL-01|x|project": "tests/unit/test_x.py::test_x"})
+    assert ratchet.witness_problems(fake) == [
+        "HC-ALL-01|x|project: witness tests/unit/test_x.py::test_x is not a lifecycle test"
+    ]
+
+
+def _base_ratchet() -> ratchet.Ratchet | None:
+    base = ratchet.load_ratchet().base_sha
+    rel = ratchet.RATCHET_PATH.relative_to(_ROOT).as_posix()
+    for ref in (f"{base}:{rel}", f"origin/main:{rel}"):
+        shown = subprocess.run(
+            ["git", "show", ref], cwd=_ROOT, capture_output=True, text=True, check=False
+        )
+        if shown.returncode == 0:
+            data = json.loads(shown.stdout)
+            return ratchet.Ratchet(baseline=data.get("baseline", {}))
+    return None
+
+
+def test_the_baseline_only_shrinks() -> None:
+    base = _base_ratchet()
+    if base is None:
+        pytest.skip("no committed ratchet at the base commit yet")
+    grown = sorted(set(ratchet.load_ratchet().baseline) - set(base.baseline))
+    assert not grown, f"baseline grew; a new cell needs a required witness: {grown[:10]}"
+
+
+def test_an_exemption_is_allowed_only_as_a_feature_gap() -> None:
+    feature = next(p for p in contract.PROMISES if p.feature_issue)
+    other = next(p for p in contract.PROMISES if not p.feature_issue)
+    cells = [f"{feature.id}|a|project", f"{feature.id}|b|project", f"{other.id}|a|project"]
+    assert contract.exemption_allowed(feature.id, cells, cells)
+    # One harness green and one in the baseline: a harness gap, not a feature gap.
+    assert not contract.exemption_allowed(feature.id, [cells[0], cells[2]], cells)
+    # A promise without an open feature issue is never exempt.
+    assert not contract.exemption_allowed(other.id, cells, cells)
+
+
+def test_recorded_exemptions_hold() -> None:
+    assert ratchet.exemption_problems(ratchet.load_ratchet(), _cells()) == []
+
+
+def _tracked_texts() -> dict[str, str]:
+    listed = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=_ROOT, capture_output=True, check=True
+    ).stdout.decode("utf-8")
+    texts = {}
+    for rel in filter(None, listed.split("\0")):
+        path = _ROOT / rel
+        if not path.is_file() or path.stat().st_size > 5_000_000:
+            continue
+        try:
+            texts[rel] = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+    return texts
+
+
+def test_committed_artifacts_carry_no_cells_of_pending_witness_promises() -> None:
+    pending = contract.promises(status=contract.PENDING_WITNESS)
+    assert pending, "precondition: the guard has a promise to check"
+    assert ratchet.pending_witness_leaks(_tracked_texts()) == []
+    sample = f"{pending[0].id}|t|project"
+    assert ratchet.pending_witness_leaks({"x.json": sample}) == ["x.json"]

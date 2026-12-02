@@ -183,6 +183,9 @@ def load_generated(
     universe = {key: Obligation(key, strength=strength) for key, (strength, _) in rows.items()}
     data = json.loads(path.read_text(encoding="ascii")) if path.is_file() else {}
     required = dict(data.get("required", {}))
+    from tests.lifecycle.harness_ratchet import load_ratchet
+
+    required.update(load_ratchet().required)
     known = dict(data.get("known_failing", {}))
     baseline = {
         key: lane for key, (_, lane) in rows.items() if key not in required and key not in known
