@@ -155,39 +155,33 @@ def _clone(name: str) -> tuple[str, dict]:
 
 
 def _with_reader_clone(monkeypatch: pytest.MonkeyPatch, source: str, clone: str) -> None:
+    """Register the clone's reader record, as a new harness would: one data row."""
     try:
         from apm_cli.lens.readers import records
     except ImportError:
         return
-    readers = dict(records.READERS)
-    if source in readers:
-        readers[clone] = copy.deepcopy(readers[source])
-    monkeypatch.setattr(records, "READERS", readers)
+    if source in records.READERS:
+        monkeypatch.setitem(records.READERS, clone, copy.deepcopy(records.READERS[source]))
+
+
+def _list_cells(registry: dict, target: str) -> set[tuple[str, str]]:
+    """The cells every LIST promise yields for *target*, by the contract's own verdict."""
+    return {
+        (item.id, scope)
+        for item in contract.LIST_PROMISES
+        if _pure(item)
+        for scope in contract.SCOPES
+        if contract.applies(item, registry[target], scope)[0] is contract.Verdict.APPLIES
+    }
 
 
 def test_a_cloned_target_gets_every_list_cell_from_data(monkeypatch: pytest.MonkeyPatch) -> None:
-    """C6 (a): the clone's LIST cells equal the source's, with LIST promises taken live."""
+    """C6 (a): the clone's LIST cells equal the source's, from registry data alone."""
     source = sorted(KNOWN_TARGETS)[0]
     clone, registry = _clone(source)
     _with_reader_clone(monkeypatch, source, clone)
-    live = tuple(
-        dataclasses.replace(p, status=contract.LIVE) if p in contract.LIST_PROMISES else p
-        for p in contract.PROMISES
-    )
-    monkeypatch.setattr(contract, "PROMISES", live)
-    cells = contract.harness_obligations(registry)
-
-    def own(target: str) -> set[tuple[str, str]]:
-        return {
-            (promise_id, scope)
-            for promise_id, name, scope in (key.split("|") for key in cells)
-            if name == target
-            and promise_id.startswith("HC-LIST-")
-            and _pure(contract.promise(promise_id))
-        }
-
-    assert own(source), "precondition: the source target has LIST cells"
-    assert own(clone) == own(source)
+    assert _list_cells(registry, source), "precondition: the source target has LIST cells"
+    assert _list_cells(registry, clone) == _list_cells(registry, source)
 
 
 _COLLECT = textwrap.dedent(
