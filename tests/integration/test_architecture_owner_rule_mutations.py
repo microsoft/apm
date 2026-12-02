@@ -4293,6 +4293,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Install pipeline stops resolving the shared EffectiveTargetDecision.",
     ),
     MutationCase(
+        guard_id="registry-delegation-lens-observation",
+        rule_id="registry_delegation.lens_observation",
+        path="src/apm_cli/lens/verdict.py",
+        old="def state(evidence: Evidence) -> State:",
+        new="def _state_removed(evidence: Evidence) -> State:",
+        intent="The apm list state owner loses its single evidence -> state judgment.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-manifest-target-declaration",
         rule_id="registry_delegation.target_vocabulary",
         path="src/apm_cli/install/target_filter.py",
