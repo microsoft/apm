@@ -4307,8 +4307,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="registry-delegation-mcp-json-value-encoding",
         rule_id="registry_delegation.mcp_json_value_encoding",
         path="src/apm_cli/adapters/client/kiro.py",
-        old="return encode_mcp_server(spec, adapter_env_reference(self), name, config)[0]",
-        new="return config",
+        old="encoded, reason = encode_mcp_server(spec, adapter_env_reference(self), name, config)",
+        new="encoded, reason = config, None",
         intent="The shared MCP JSON formatter stops applying the registry encoding.",
     ),
     MutationCase(

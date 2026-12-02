@@ -746,6 +746,7 @@ SHELL_EXEC = {
 SECURITY = {
     "url-placeholder": {"transport": "http", "url": "http://127.0.0.1:9/${PI_KIT_PATH}"},
     "args-placeholder": {"args": ["--root", "${PI_KIT_PATH}"]},
+    "cwd-placeholder": {"cwd": "${PI_KIT_PATH}"},
     "dotted-name": {"name": "pi.kit.mcp"},
 }
 

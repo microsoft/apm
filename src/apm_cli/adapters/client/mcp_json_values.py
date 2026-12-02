@@ -36,6 +36,17 @@ class McpJsonSpec:
     """Server keys the harness reads; others are not written (empty: all)."""
 
 
+def _refusal(spec: McpJsonSpec, row: EnvReference, name: str, entry: Mapping) -> str | None:
+    """The one check both judgements share: name pattern, then unexpanded placeholders."""
+    if row.name_pattern and not re.fullmatch(row.name_pattern, name):
+        return f"its name does not match {row.name_pattern}"
+    for key, value in entry.items():
+        written = not spec.allowed_keys or key in spec.allowed_keys
+        if written and row.fields and key not in row.fields and _PLACEHOLDER.search(str(value)):
+            return f"'{key}' holds a ${{VAR}} placeholder {spec.label} does not expand"
+    return None
+
+
 def declared_refusal(
     spec: McpJsonSpec, row: EnvReference, name: str, stdio: Mapping | None, info: Mapping
 ) -> str | None:
@@ -44,31 +55,19 @@ def declared_refusal(
     *stdio* is the self-defined launcher with APM's plugin root already
     rendered; remote URLs come from *info*.
     """
-    if row.name_pattern and not re.fullmatch(row.name_pattern, name):
-        return f"its name does not match {row.name_pattern}"
     remotes = [r for r in info.get("remotes") or () if isinstance(r, Mapping)]
-    declared = {
-        "command": (stdio or {}).get("command"),
-        "args": (stdio or {}).get("args"),
-        "url": [remote.get("url") for remote in remotes],
-    }
-    for key, value in declared.items():
-        if row.fields and key not in row.fields and _PLACEHOLDER.search(str(value or "")):
-            return f"'{key}' holds a ${{VAR}} placeholder {spec.label} does not expand"
-    return None
+    declared = {**(stdio or {}), "url": [remote.get("url") for remote in remotes]}
+    return _refusal(spec, row, name, declared)
 
 
 def encode_mcp_server(
     spec: McpJsonSpec, row: EnvReference, name: str, entry: Mapping[str, Any]
 ) -> tuple[dict | None, str | None]:
     """Return ``(entry, None)`` to write, or ``(None, reason)`` to refuse the server."""
-    if row.name_pattern and not re.fullmatch(row.name_pattern, name):
-        return None, f"its name does not match {row.name_pattern}"
     out = {k: v for k, v in entry.items() if not spec.allowed_keys or k in spec.allowed_keys}
-    if row.fields:
-        for key, value in out.items():
-            if key not in row.fields and _PLACEHOLDER.search(str(value)):
-                return None, f"'{key}' holds a ${{VAR}} placeholder {spec.label} does not expand"
+    reason = _refusal(spec, row, name, out)
+    if reason:
+        return None, reason
     if row.literal_dollar:
         for key in row.fields:
             if key in out:

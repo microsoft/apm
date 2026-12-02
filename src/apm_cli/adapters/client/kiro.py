@@ -122,7 +122,13 @@ class KiroClientAdapter(CopilotClientAdapter):
         from .mcp_json_values import encode_mcp_server
 
         name = self.determine_config_key(server_info.get("name", ""), None, server_info)
-        return encode_mcp_server(spec, adapter_env_reference(self), name, config)[0]
+        encoded, reason = encode_mcp_server(spec, adapter_env_reference(self), name, config)
+        if reason and not self._comparison_render_depth:
+            library_logger().warning(
+                f"Skipping MCP server '{name}' for {spec.label}: {reason}; nothing written for it.",
+                symbol="warning",
+            )
+        return encoded
 
     def _format_kiro_server(
         self,

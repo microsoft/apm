@@ -18,7 +18,7 @@ SPEC = McpJsonSpec(
     config_file="mcp.json",
     label="Harness",
     evidence_url="u",
-    allowed_keys=("command", "args", "env", "url", "headers"),
+    allowed_keys=("command", "args", "env", "cwd", "url", "headers"),
 )
 SHELL = EnvReference(
     EnvKind.INTERPOLATE,
@@ -88,6 +88,7 @@ def test_registry_list_form_is_escaped() -> None:
         ("a.b", {"command": "c"}, {}, "its name does not match"),
         ("ok", {"command": "c", "args": ["${P}"]}, {}, "'args' holds a ${VAR} placeholder"),
         ("ok", None, {"remotes": [{"url": "http://h/${P}"}]}, "'url' holds a ${VAR}"),
+        ("ok", {"command": "c", "cwd": "${W}"}, {}, "'cwd' holds a ${VAR} placeholder"),
     ],
 )
 def test_declared_values_the_harness_cannot_hold_are_refused(name, stdio, info, reason) -> None:
