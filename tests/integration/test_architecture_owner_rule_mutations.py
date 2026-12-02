@@ -4250,6 +4250,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A registered experimental flag loses its only reader.",
     ),
     MutationCase(
+        guard_id="registry-delegation-harness-name-literals",
+        rule_id="registry_delegation.harness_name_literals",
+        path=".apm/architecture/harness-literal-legacy.json",
+        old='    "kiro",\n',
+        new="",
+        intent="A harness whose literals live outside the registry leaves the legacy allowlist.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-harness-user-root-resolution",
         rule_id="registry_delegation.harness_user_root_resolution",
         path="src/apm_cli/integration/lsp_integrator.py",
@@ -4291,6 +4299,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old='    "src/apm_cli/__init__.py",\n',
         new="",
         intent="A module with no owner drops off the shrink-only unowned allowlist.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-native-settings-writer",
+        rule_id="registry_delegation.native_settings_writer",
+        path="src/apm_cli/copilot_plugins/settings.py",
+        old="enabled = loaded.get(ENABLED_KEY)",
+        new='enabled = loaded.get("enabledPlugins")',
+        intent="A module outside the native settings owner spells an activation key again.",
     ),
     MutationCase(
         guard_id="registry-delegation-output-diagnostics",

@@ -12,6 +12,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..integration.targets import static_target_roots
 from ..output.models import (
     CompilationResults,
     OptimizationDecision,
@@ -52,21 +53,11 @@ DEFAULT_EXCLUDED_DIRNAMES = frozenset(
     }
 )
 
-# Hidden roots owned by supported agent tools. Placement may examine these
-# trees when an applyTo pattern explicitly targets their non-hidden contents.
+# Hidden roots owned by supported agent tools (the target registry's hidden
+# deploy roots, plus .apm). Placement may examine these trees when an applyTo
+# pattern explicitly targets their non-hidden contents.
 PLACEMENT_HIDDEN_TOOL_TREES = frozenset(
-    {
-        ".agents",
-        ".apm",
-        ".claude",
-        ".codex",
-        ".cursor",
-        ".gemini",
-        ".github",
-        ".kiro",
-        ".opencode",
-        ".windsurf",
-    }
+    {".apm", *(root for root in static_target_roots() if root.startswith("."))}
 )
 
 
