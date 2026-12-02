@@ -150,6 +150,19 @@ def _install(tmp_path: Path, binary: Path, case: str) -> dict[str, str]:
     return written
 
 
+def _encode(relative: str) -> str:
+    """Spell dot-directories as ``_dot_<name>`` so no golden matches .gitignore."""
+    return "/".join(
+        f"_dot_{part[1:]}" if part.startswith(".") else part for part in relative.split("/")
+    )
+
+
+def _decode(relative: str) -> str:
+    return "/".join(
+        f".{part[5:]}" if part.startswith("_dot_") else part for part in relative.split("/")
+    )
+
+
 def _golden_dir(side: str, case: str) -> Path:
     return GOLDENS / side / case
 
@@ -157,7 +170,7 @@ def _golden_dir(side: str, case: str) -> Path:
 def _read_goldens(side: str, case: str) -> dict[str, str]:
     root = _golden_dir(side, case)
     return {
-        path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
+        _decode(path.relative_to(root).as_posix()): path.read_text(encoding="utf-8")
         for path in sorted(root.rglob("*"))
         if path.is_file()
     }
@@ -172,7 +185,7 @@ def test_written_mcp_configs_match_goldens(
     if side in ("parent", "head"):
         target = _golden_dir(side, case)
         for relative, text in written.items():
-            out = target / relative
+            out = target / _encode(relative)
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(text, encoding="utf-8")
         pytest.skip(f"wrote {side} goldens for {case}")
