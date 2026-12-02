@@ -123,8 +123,8 @@ def test_settings_file_reads_only_listed_keys(tmp_path: Path) -> None:
     )
     read = _read(tmp_path, source)
     assert sorted((obs.kind, obs.name, obs.configured) for obs in read.observations) == [
-        ("plugin", "a@m", "enabled"),
-        ("plugin", "b@m", "disabled"),
+        ("plugin", "a", "enabled"),
+        ("plugin", "b", "disabled"),
     ]
 
 
@@ -227,8 +227,8 @@ def test_record_dirs_list_plugins_at_their_depth(tmp_path: Path) -> None:
     assert sorted(
         (obs.name, obs.plugin_id, obs.record_kind, obs.layer) for obs in read.observations
     ) == [
-        ("solo", "_direct/solo", "h plugin", "harness-plugin"),
-        ("tool", "market/tool", "h plugin", "harness-plugin"),
+        ("solo", "solo", "h plugin", "harness-plugin"),
+        ("tool", "tool@market", "h plugin", "harness-plugin"),
     ]
 
 
@@ -245,7 +245,9 @@ def test_plugin_install_record_lists_names_only(tmp_path: Path) -> None:
     )
     read = _read(tmp_path, source)
     assert CANARY not in repr(read.observations)
-    assert [(obs.name, obs.record_kind) for obs in read.observations] == [("p@m", "h plugin")]
+    assert [(obs.name, obs.plugin_id, obs.record_kind) for obs in read.observations] == [
+        ("p", "p@m", "h plugin")
+    ]
 
 
 def test_user_root_variable_overrides_default(tmp_path: Path) -> None:
@@ -264,11 +266,12 @@ def test_user_root_variable_overrides_default(tmp_path: Path) -> None:
 
 
 def test_system_rows_resolve_only_on_their_os(tmp_path: Path) -> None:
-    source = _source(scope="system", path_template="/etc/x/y.json", os=("darwin",))
+    managed = str(tmp_path / "etc" / "x" / "y.json")
+    source = _source(scope="system", path_template=managed, os=("macos",))
     assert resolve(source, _ctx(tmp_path, platform="linux")) is None
-    assert resolve(source, _ctx(tmp_path, platform="darwin")) == [
-        Root("/etc/x/y.json", "/etc/x/y.json")
-    ]
+    assert resolve(source, _ctx(tmp_path, platform="darwin")) == [Root(managed, managed)]
+    relative = _source(scope="system", path_template="%Unset%/x.json", os=("windows",))
+    assert resolve(relative, _ctx(tmp_path, platform="windows")) is None
 
 
 def test_walk_up_reads_each_ancestor_to_the_repo_root(tmp_path: Path) -> None:

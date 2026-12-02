@@ -231,7 +231,8 @@ def scan(ctx: Any) -> NativeScan:
                 )
                 for obs in read.observations:
                     observations.setdefault((_norm(obs.path), obs.entry, obs.kind, obs.name), obs)
-    items = tuple(_item(model, obs, rows, detected) for obs in observations.values())
+    joined = _join_plugin_declarations(list(observations.values()))
+    items = tuple(_item(model, obs, rows, detected) for obs in joined)
     not_visible = tuple(
         model.NotVisible(record.target, channel.channel, channel.os, channel.doc_url)
         for record in records
@@ -241,6 +242,41 @@ def scan(ctx: Any) -> NativeScan:
     )
     skipped = tuple(record.target for record in records if record.is_harness and not record.sources)
     return NativeScan(items, tuple(coverage), not_visible, skipped, _order_rules(records))
+
+
+_SCOPE_RANK = {"project": 0, "user": 1, "system": 2}
+
+
+def _join_plugin_declarations(observations: list[Observation]) -> list[Observation]:
+    """Fold plugin activation entries into the install records they name.
+
+    A plugin activation entry in a settings file is evidence, not an item: it sets
+    ``configured`` and ``evidence_source`` on every install record with the same
+    plugin id. The narrowest scope wins, and within a scope the file read last
+    (for example a ``.local`` override). An entry naming no installed plugin
+    stays as one plugin item with ``present: no``.
+    """
+    order = {id(obs): index for index, obs in enumerate(observations)}
+    installs: dict[str, list[Observation]] = {}
+    for obs in observations:
+        if obs.kind == "plugin" and not obs.declaration and obs.plugin_id:
+            installs.setdefault(obs.plugin_id, []).append(obs)
+    chosen: dict[str, Observation] = {}
+    for obs in sorted(
+        (obs for obs in observations if obs.declaration),
+        key=lambda obs: (_SCOPE_RANK.get(obs.scope, 3), -order[id(obs)]),
+    ):
+        chosen.setdefault(obs.plugin_id or obs.name, obs)
+    kept = [obs for obs in observations if not obs.declaration]
+    for plugin_id, declaration in chosen.items():
+        matches = installs.get(plugin_id)
+        if not matches:
+            kept.append(declaration)
+            continue
+        for install in matches:
+            install.configured = declaration.configured
+            install.evidence_source = declaration.where
+    return kept
 
 
 def _item(model: Any, obs: Observation, rows, detected: set[str]) -> Any:
@@ -260,7 +296,7 @@ def _item(model: Any, obs: Observation, rows, detected: set[str]) -> Any:
     )
     evidence = model.Evidence(
         declared="n/a",
-        present="yes",
+        present=obs.present,
         configured=obs.configured,
         content="not-checked",
         evidence_source=obs.evidence_source,

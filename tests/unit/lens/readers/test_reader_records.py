@@ -55,10 +55,10 @@ def test_path_template_matches_its_scope(target: str, source) -> None:
         assert not template.startswith(("/", "~", "$", "%")), (target, template)
     elif source.scope == "user":
         assert template.startswith(("~/", "${")), (target, template)
-        assert source.os == ("linux", "darwin", "win32")
+        assert source.os == ("linux", "macos", "windows")
     else:
         assert re.match(r"^(/|%[A-Za-z]+%/|\$\{[A-Z_]+:-/)", template), (target, template)
-        assert set(source.os) <= {"linux", "darwin", "win32"} and source.os
+        assert set(source.os) <= {"linux", "macos", "windows"} and source.os
 
 
 @pytest.mark.parametrize(("target", "source"), _all_sources())
@@ -109,7 +109,7 @@ def test_ruled_never_scan_paths_have_no_source_row() -> None:
 def test_unobservable_channels_carry_an_os_and_a_citation() -> None:
     for record in READERS.values():
         for channel in record.unobservable:
-            assert channel.os and set(channel.os) <= {"linux", "darwin", "win32"}
+            assert channel.os and set(channel.os) <= {"linux", "macos", "windows"}
             assert urlparse(channel.doc_url).scheme == "https"
             assert channel.channel.isascii()
 

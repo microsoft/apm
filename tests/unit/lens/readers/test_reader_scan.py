@@ -12,6 +12,7 @@ import pytest
 from apm_cli.lens import model
 from apm_cli.lens.readers import NativeScan, scan
 from apm_cli.lens.readers.records import READERS
+from apm_cli.lens.readers.sources import platform_name
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-COMPAT-harness-conformance")]
 
@@ -95,7 +96,7 @@ def test_scan_lists_native_items_once_with_their_readers(world: dict, tmp_path: 
 
 def test_scan_sources_carry_the_render_contract(world: dict) -> None:
     items = _by_name(scan(world))
-    plugin = items["review@market"]
+    plugin = items["review"]
     assert (plugin.kind, plugin.source.layer, plugin.source.record_kind, plugin.source.owner) == (
         "plugin",
         "harness-plugin",
@@ -140,12 +141,18 @@ def test_malformed_file_does_not_hide_other_items(world: dict) -> None:
 @pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
 def test_not_visible_comes_from_records_for_the_running_os(world: dict, platform: str) -> None:
     result = scan({**world, "platform": platform})
+    word = platform_name(platform)
+    assert {os_word for row in result.not_visible for os_word in row.os} <= {
+        "linux",
+        "macos",
+        "windows",
+    }
     expected = {
         (record.target, channel.channel)
         for record in READERS.values()
         if record.is_harness
         for channel in record.unobservable
-        if platform in channel.os
+        if word in channel.os
     }
     assert {(row.harness, row.channel) for row in result.not_visible} == expected
 
@@ -234,3 +241,60 @@ def test_scan_opens_no_socket(world: dict, monkeypatch) -> None:
 def test_an_empty_selection_reads_nothing(world: dict) -> None:
     result = scan({**world, "harnesses": []})
     assert (result.items, result.coverage, result.not_visible) == ((), (), ())
+
+
+def test_plugin_activation_entry_feeds_its_install_record(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    (home / ".copilot" / "installed-plugins" / "market" / "tool").mkdir(parents=True)
+    (home / ".copilot" / "installed-plugins" / "other" / "tool").mkdir(parents=True)
+    _write(
+        home / ".copilot" / "settings.json",
+        json.dumps({"enabledPlugins": {"tool@market": False, "ghost@market": True}}),
+    )
+    ctx = {"cwd": None, "home": str(home), "scopes": ["user"], "env": {}, "platform": "linux"}
+    plugins = sorted(
+        (
+            item.name,
+            item.source.plugin_id,
+            item.source.layer,
+            item.locations[0].evidence.present,
+            item.locations[0].evidence.configured,
+            item.locations[0].evidence.evidence_source,
+        )
+        for item in scan({**ctx, "harnesses": ["copilot"]}).items
+        if item.kind == "plugin"
+    )
+    assert plugins == [
+        ("ghost", "ghost@market", "harness-plugin", "no", "enabled", "~/.copilot/settings.json"),
+        ("tool", "tool@market", "harness-plugin", "yes", "disabled", "~/.copilot/settings.json"),
+        ("tool", "tool@other", "harness-plugin", "yes", None, None),
+    ]
+
+
+def test_project_activation_entry_overrides_user_and_local_overrides_shared(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    project = tmp_path / "proj"
+    _write(
+        home / ".claude" / "plugins" / "installed_plugins.json",
+        json.dumps({"version": 2, "plugins": {"p@m": []}}),
+    )
+    _write(home / ".claude" / "settings.json", json.dumps({"enabledPlugins": {"p@m": True}}))
+    _write(project / ".claude" / "settings.json", json.dumps({"enabledPlugins": {"p@m": True}}))
+    _write(
+        project / ".claude" / "settings.local.json", json.dumps({"enabledPlugins": {"p@m": False}})
+    )
+    ctx = {
+        "cwd": str(project),
+        "home": str(home),
+        "env": {},
+        "platform": "linux",
+        "harnesses": ["claude"],
+    }
+    (plugin,) = [item for item in scan(ctx).items if item.kind == "plugin"]
+    evidence = plugin.locations[0].evidence
+    assert (plugin.name, evidence.present, evidence.configured, evidence.evidence_source) == (
+        "p",
+        "yes",
+        "disabled",
+        ".claude/settings.local.json",
+    )

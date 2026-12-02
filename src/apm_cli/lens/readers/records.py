@@ -31,10 +31,11 @@ from apm_cli.native_plugins.settings import ENABLED_KEY, MARKETPLACES_KEY
 DOC_CHECKED = "2026-12-02"
 
 Scope = Literal["project", "user", "system"]
-OsName = Literal["linux", "darwin", "win32"]
+# The apm list contract words (sys.platform is mapped once, in sources.platform_name).
+OsName = Literal["linux", "macos", "windows"]
 
-ALL_OS: tuple[OsName, ...] = ("linux", "darwin", "win32")
-POSIX_OS: tuple[OsName, ...] = ("linux", "darwin")
+ALL_OS: tuple[OsName, ...] = ("linux", "macos", "windows")
+POSIX_OS: tuple[OsName, ...] = ("linux", "macos")
 
 # Settings keys APM may read from a harness settings file: each is documented by
 # two or more harnesses or by a standard (the absorb rule). Values are never
@@ -225,9 +226,9 @@ _AGENTSKILLS = "https://agentskills.io/client-implementation/adding-skills-suppo
 _CL = "https://code.claude.com/docs/en/"
 _CLH = "${CLAUDE_CONFIG_DIR:-~/.claude}"
 _CL_MANAGED = (
-    ("darwin", "/Library/Application Support/ClaudeCode"),
+    ("macos", "/Library/Application Support/ClaudeCode"),
     ("linux", "/etc/claude-code"),
-    ("win32", "%ProgramFiles%/ClaudeCode"),
+    ("windows", "%ProgramFiles%/ClaudeCode"),
 )
 
 
@@ -346,8 +347,8 @@ _CLAUDE = ReaderRecord(
     unobservable=(
         Unobservable("server-managed settings", _CL + "managed-settings"),
         Unobservable("account-synced plugins", _CL + "plugins/loading"),
-        Unobservable("MDM configuration profile", _CL + "managed-settings", os=("darwin",)),
-        Unobservable("registry policy", _CL + "managed-settings", os=("win32",)),
+        Unobservable("MDM configuration profile", _CL + "managed-settings", os=("macos",)),
+        Unobservable("registry policy", _CL + "managed-settings", os=("windows",)),
         Unobservable("project trust state", _CL + "mcp"),
     ),
 )
@@ -406,7 +407,7 @@ _CODEX = ReaderRecord(
             "%ProgramData%/OpenAI/Codex/hooks.json",
             "file",
             _CX + "hooks",
-            os=("win32",),
+            os=("windows",),
         ),
     ),
     order_rules=(
@@ -421,7 +422,7 @@ _CODEX = ReaderRecord(
     unobservable=(
         Unobservable("cloud-managed requirements", _CX + "enterprise/managed-configuration"),
         Unobservable(
-            "MDM managed configuration", _CX + "enterprise/managed-configuration", os=("darwin",)
+            "MDM managed configuration", _CX + "enterprise/managed-configuration", os=("macos",)
         ),
         Unobservable("project trust state", _CX + "config-advanced"),
     ),
@@ -509,7 +510,7 @@ _COPILOT = ReaderRecord(
             "json",
             _GH_CLI,
             keys=_ABSORB5,
-            os=("darwin",),
+            os=("macos",),
             root_owned=True,
         ),
         ReaderSource(
@@ -529,7 +530,7 @@ _COPILOT = ReaderRecord(
             "json",
             _GH_CLI,
             keys=_ABSORB5,
-            os=("win32",),
+            os=("windows",),
         ),
     ),
     order_rules=(
@@ -547,7 +548,7 @@ _COPILOT = ReaderRecord(
     ),
     unobservable=(
         Unobservable("server-managed settings", _GH_SERVER),
-        Unobservable("MDM managed settings", _GH_CLI, os=("darwin", "win32")),
+        Unobservable("MDM managed settings", _GH_CLI, os=("macos", "windows")),
     ),
     # R-only (APM's canvas integrator); ruled: never scanned for non-APM items.
     never_scan=(".github/extensions", "~/.copilot/extensions"),
@@ -677,8 +678,8 @@ _GEM = "https://github.com/google-gemini/gemini-cli/blob/main/docs/"
 _GEM_CFG = _GEM + "reference/configuration.md"
 _GEM_SYSTEM = (
     ("linux", "/etc/gemini-cli"),
-    ("win32", "%ProgramData%/gemini-cli"),
-    ("darwin", "/Library/Application Support/GeminiCli"),
+    ("windows", "%ProgramData%/gemini-cli"),
+    ("macos", "/Library/Application Support/GeminiCli"),
 )
 
 
@@ -1096,8 +1097,8 @@ _KI = "https://kiro.dev/docs/"
 _KIH = "${KIRO_HOME:-~/.kiro}"
 _KI_MANAGED = (
     ("linux", "/etc/kiro/managed-settings.json"),
-    ("darwin", "/Library/Application Support/Kiro/managed-settings.json"),
-    ("win32", "%ProgramData%/Kiro/managed-settings.json"),
+    ("macos", "/Library/Application Support/Kiro/managed-settings.json"),
+    ("windows", "%ProgramData%/Kiro/managed-settings.json"),
 )
 
 _KIRO = ReaderRecord(
@@ -1255,8 +1256,8 @@ _OP = "https://opencode.ai/docs/"
 _OPH = "${XDG_CONFIG_HOME:-~/.config}/opencode"
 _OP_SYSTEM = (
     ("linux", "/etc/opencode"),
-    ("darwin", "/Library/Application Support/opencode"),
-    ("win32", "%ProgramData%/opencode"),
+    ("macos", "/Library/Application Support/opencode"),
+    ("windows", "%ProgramData%/opencode"),
 )
 
 
@@ -1359,7 +1360,7 @@ _OPENCODE = ReaderRecord(
     unobservable=(
         Unobservable("Console policy", _OP + "console/"),
         Unobservable("remote skill catalogs", _OP + "skills/"),
-        Unobservable("managed preferences", _OP + "config/", os=("darwin",)),
+        Unobservable("managed preferences", _OP + "config/", os=("macos",)),
     ),
 )
 
@@ -1369,9 +1370,9 @@ _OPENCODE = ReaderRecord(
 _WS = "https://docs.windsurf.com/fr/windsurf/cascade/"
 _WSH = "~/.codeium/windsurf"
 _WS_SYSTEM = (
-    ("darwin", "/Library/Application Support/Windsurf"),
+    ("macos", "/Library/Application Support/Windsurf"),
     ("linux", "/etc/windsurf"),
-    ("win32", "%ProgramData%/Windsurf"),
+    ("windows", "%ProgramData%/Windsurf"),
 )
 
 

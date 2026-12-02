@@ -34,12 +34,17 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def platform_name(value: str | None = None) -> str:
-    """Map ``sys.platform`` onto the record OS words (``linux``, ``darwin``, ``win32``)."""
+    """Map ``sys.platform`` onto the contract OS words: ``linux``, ``macos``, ``windows``.
+
+    The one mapping point; contract words pass through unchanged.
+    """
     value = value or sys.platform
+    if value in ("macos", "windows", "linux"):
+        return value
     if value.startswith("win") or value.startswith("cygwin"):
-        return "win32"
+        return "windows"
     if value.startswith("darwin"):
-        return "darwin"
+        return "macos"
     return "linux"
 
 
@@ -108,6 +113,8 @@ class Observation:
     configured: str | None = None
     evidence_source: str | None = None
     reason: str | None = None
+    present: str = "yes"
+    declaration: bool = False
 
 
 @dataclass
@@ -366,7 +373,7 @@ def _configured(entry: Any) -> str:
 
 
 def _settings_observations(
-    document: Any, source: ReaderSource, root: Root, layer: str
+    document: Any, source: ReaderSource, root: Root, layer: str, harness: str
 ) -> list[Observation]:
     observations: list[Observation] = []
     for key in source.keys:
@@ -393,10 +400,20 @@ def _settings_observations(
             if item_kind == "mcp":
                 obs.mcp = mcp_shape(value)
                 obs.configured = _configured(value)
-            elif isinstance(value, bool):
-                obs.configured = "enabled" if value else "disabled"
             else:
-                obs.configured = "unknown"
+                # A plugin activation entry: evidence for the matching install
+                # record (joined in scan), never an item of its own.
+                obs.configured = (
+                    ("enabled" if value else "disabled") if isinstance(value, bool) else "unknown"
+                )
+                obs.declaration = True
+                obs.present = "no"
+                obs.name = name.split("@", 1)[0] or name
+                obs.plugin_id = name
+                if layer == "unrecorded":
+                    obs.layer = "harness-plugin"
+                obs.harness_record = harness
+                obs.record_kind = f"{harness} plugin"
             observations.append(obs)
     return observations
 
@@ -414,7 +431,7 @@ def _plugin_record_observations(
             observations.append(
                 Observation(
                     kind="plugin",
-                    name=name,
+                    name=name.split("@", 1)[0] or name,
                     scope=source.scope,
                     path=root.path,
                     entry=f"plugins.{name}",
@@ -427,6 +444,14 @@ def _plugin_record_observations(
                 )
             )
     return observations
+
+
+def _record_dir_id(rel: str) -> str:
+    """``<market>/<plugin>`` -> ``plugin@market``; a direct or one-level record is its name."""
+    market, _, plugin = rel.rpartition("/")
+    if not market or market.startswith("_"):
+        return plugin
+    return f"{plugin}@{market}"
 
 
 def _self_reported(block: Any) -> tuple[dict[str, str] | None, str | None, str | None]:
@@ -524,7 +549,9 @@ def _read_source(source: ReaderSource, root: Root, harness: str, ctx: ScanContex
             if fmt == "plugin-json":
                 observations = _plugin_record_observations(document, source, root, harness)
             else:
-                observations = _settings_observations(document, source, root, _layer(source))
+                observations = _settings_observations(
+                    document, source, root, _layer(source), harness
+                )
         except ValueError as exc:
             return SourceRead("unreadable", str(exc))
         return SourceRead("read", "", observations)
@@ -564,7 +591,7 @@ def _read_source(source: ReaderSource, root: Root, harness: str, ctx: ScanContex
                         where=root.where,
                         harness_record=harness,
                         record_kind=f"{harness} {source.record_kind}",
-                        plugin_id=entry.rel,
+                        plugin_id=_record_dir_id(entry.rel),
                         reason="link not followed" if entry.is_link else None,
                     )
                 )

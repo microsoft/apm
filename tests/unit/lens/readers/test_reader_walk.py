@@ -152,7 +152,7 @@ def test_huge_unclosed_frontmatter_reads_at_most_the_cap(tmp_path: Path, monkeyp
 
 def test_closed_frontmatter_is_returned(tmp_path: Path) -> None:
     skill = tmp_path / "SKILL.md"
-    skill.write_text("---\nname: a\ndescription: b\n---\nbody\n", encoding="utf-8")
+    skill.write_bytes(b"---\nname: a\ndescription: b\n---\nbody\n")
     assert read_frontmatter_block(str(skill)) == "name: a\ndescription: b\n"
 
 
