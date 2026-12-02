@@ -29,7 +29,7 @@ see [Primitive types](../primitive-types/).
 | opencode        | `.opencode/`           |     [ ]      |   [ ]   |  [x]   |  [x]   |   [x]    |  [ ]  | [x] |
 | windsurf        | `.windsurf/` + `.agents/` |     [x]      |   [ ]   |  [ ]   |  [x]   |   [x]    |  [x]  | [x] |
 | kiro            | `.kiro/`               |     [x]      |   [x]   |  [x]   |  [x]   |   [ ]    |  [x]  | [x] |
-| pi              | `.pi/` + `.agents/` (`~/.pi/agent/` user scope) | [ ] | [ ] | [ ] | [x] | [x] | [ ] | [ ] |
+| pi              | `.pi/` + `.agents/` (`~/.pi/agent/` user scope) | [ ] | [ ] | [ ] | [x] | [x] | [ ] | [x] |
 | intellij        | user MCP config; files via Copilot |    [x] (*)   | [x] (*) | [x] (*) | [x] (*) |   [ ]    | [x] (*) | [x] |
 | agent-skills    | `.agents/`             |     [ ]      |   [ ]   |  [ ]   |  [x]   |   [ ]    |  [ ]  | [ ] |
 | hermes          | `.agents/` (`~/.hermes/` user scope) | [ ] | [ ] | [ ] | [x] | [ ] | [ ] | [x] |
@@ -341,15 +341,20 @@ Kiro IDE and CLI V3 target layout.
 - **Deploy directory.** `.pi/` and `.agents/` at project scope;
   `~/.pi/agent/` at user scope, or `$PI_CODING_AGENT_DIR` when set (absolute
   path).
-- **Supported primitives.** skills, commands (Pi prompt templates).
-  Instructions compile into `AGENTS.md`. Agents, hooks, and MCP are not
-  supported in this release.
+- **Supported primitives.** skills, commands (Pi prompt templates), MCP.
+  Instructions compile into `AGENTS.md`. Agents and hooks are not supported
+  in this release.
 - **File conventions.**
   - skills: `.agents/skills/<name>/SKILL.md` (project) or
     `~/.pi/agent/skills/<name>/SKILL.md` (user)
   - commands: `.pi/prompts/<name>.md` (project) or
     `~/.pi/agent/prompts/<name>.md` (user)
-- **Project trust.** Pi loads project skills and prompts only after you trust
+  - MCP: `mcpServers` in `.pi/mcp.json` (project, written only when `.pi/`
+    exists) or `~/.pi/agent/mcp.json` (user). Env values are written as
+    `${VAR}` placeholders; define them in your environment. APM refuses a
+    server whose env or header value starts with `!`, whose name has
+    characters other than letters, digits, `_` and `-`, or that needs SSE.
+- **Project trust.** Pi loads project skills, prompts and MCP servers only after you trust
   the project (`pi --approve`, or a saved decision). A project install prints
   one `[i]` reminder; APM never writes Pi's `trust.json` or `settings.json`.
 

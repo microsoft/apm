@@ -33,6 +33,7 @@ class KiroClientAdapter(CopilotClientAdapter):
     target_name: str = "kiro"
     mcp_servers_key: str = "mcpServers"
     _supports_runtime_env_substitution: bool = True
+    _refused_mcp_names: frozenset[str] = frozenset()
 
     def _get_kiro_root(self) -> Path:
         """Return the ``.kiro`` directory for the active scope."""
@@ -71,7 +72,9 @@ class KiroClientAdapter(CopilotClientAdapter):
         if spec is not None:
             from .mcp_json_values import encode_mcp_updates
 
-            config_updates = encode_mcp_updates(spec, config_updates, library_logger().warning)
+            encoded = encode_mcp_updates(spec, config_updates, library_logger().warning)
+            self._refused_mcp_names = set(config_updates) - set(encoded)
+            config_updates = encoded
             if not config_updates:
                 return True
         config_path = Path(self.get_config_path())
@@ -231,7 +234,15 @@ class KiroClientAdapter(CopilotClientAdapter):
             if not enabled:
                 server_config["disabled"] = True
             # Integrator's install tree reports success once (#3994, #4089).
-            return self.update_config({config_key: server_config}) is not False
+            written = self.update_config({config_key: server_config}) is not False
+            names = ", ".join(sorted(self._last_env_placeholder_keys))
+            if written and spec is not None and names and config_key not in self._refused_mcp_names:
+                library_logger().info(
+                    f"{spec.label} reads {names} for '{config_key}' from the environment; "
+                    "define them before starting it",
+                    symbol="info",
+                )
+            return written
         except Exception as exc:
             logger.debug("Kiro MCP configuration failed: %s", exc)
             library_logger().error(
