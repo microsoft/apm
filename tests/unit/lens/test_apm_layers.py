@@ -230,3 +230,19 @@ def test_mcp_rows_become_claims_not_file_items(project: Path) -> None:
         ("github", "claude", PKG)
     ]
     assert set(_by_name(layer)) == {("skill", "demo"), ("agent", "rev")}
+
+
+def test_user_scope_items_name_the_user_manifest(project: Path, tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    apm_home = home / ".apm"
+    apm_home.mkdir(parents=True)
+    user_lock = (project / "apm.lock.yaml").read_text(encoding="utf-8")
+    (apm_home / "apm.lock.yaml").write_text(
+        user_lock.replace("scope: project", "scope: user"), encoding="utf-8"
+    )
+
+    layer = read_layer(ScopeContext(scope="user", deploy_root=home, lock_dir=apm_home))
+
+    skill = _by_name(layer)[("skill", "demo")]
+    assert (skill.source.layer, skill.source.declared_in) == ("apm-user", "~/.apm/apm.yml")
+    assert _by_name(_layer(project))[("skill", "demo")].source.declared_in == "apm.yml"

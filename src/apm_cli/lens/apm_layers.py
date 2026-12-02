@@ -560,6 +560,7 @@ def build_items(
     lockfile,
     scope: Scope,
     source_path: str,
+    declared_in: str = "apm.yml",
 ) -> tuple[Item, ...]:
     """Collapse proven projections (same owner, kind, name) into logical items."""
     classify = _Classifier()
@@ -588,7 +589,7 @@ def build_items(
                 kind=kind,
                 name=name,
                 scope=scope,
-                source=_apm_source(lockfile, owner, scope),
+                source=_apm_source(lockfile, owner, scope, declared_in),
                 state=verdict.item_state(verdict.state(loc.evidence) for loc in ordered),
                 locations=ordered,
             )
@@ -616,7 +617,8 @@ def read_layer(scope_ctx: ScopeContext) -> ApmLayer:
     entries = _group(
         [record for record in records if not _is_mcp_row(record)], scope_ctx, user_scope
     )
-    items = build_items(entries, lockfile, scope_ctx.scope, str(lock_path))
+    declared_in = _declared_in(scope_ctx)
+    items = build_items(entries, lockfile, scope_ctx.scope, str(lock_path), declared_in)
     return ApmLayer(
         scope=scope_ctx.scope,
         items=items,
@@ -624,7 +626,7 @@ def read_layer(scope_ctx: ScopeContext) -> ApmLayer:
         lock="read",
         lock_path=str(lock_path),
         roots=tuple(sorted({str(entry.base) for entry in entries})),
-        mcp=_mcp_claims(mcp_rows, lockfile, scope_ctx.scope, str(lock_path)),
+        mcp=_mcp_claims(mcp_rows, lockfile, scope_ctx.scope, str(lock_path), declared_in),
     )
 
 
@@ -633,18 +635,34 @@ def _is_mcp_row(record) -> bool:
     return locator.target == "mcp" and bool(locator.runtime) and locator.kind.value == "uri"
 
 
-def _apm_source(lockfile, owner: str, scope: Scope) -> Source:
+def _declared_in(ctx: ScopeContext) -> str:
+    """The scope's manifest as shown: ``apm.yml``, or ``~/.apm/apm.yml`` for user scope."""
+    if ctx.scope == "project":
+        return "apm.yml"
+    from ..core.scope import manifest_file
+
+    manifest = manifest_file(ctx.lock_dir)
+    try:
+        relative = manifest.relative_to(ctx.deploy_root)
+    except ValueError:
+        return _printable(str(manifest))
+    return _printable("~/" + relative.as_posix())
+
+
+def _apm_source(lockfile, owner: str, scope: Scope, declared_in: str = "apm.yml") -> Source:
     return Source(
         layer="apm-project" if scope == "project" else "apm-user",
         owner="team" if scope == "project" else "you",
         tier="knows",
         package=_package(owner),
-        declared_in="apm.yml",
+        declared_in=declared_in,
         locked=_locked(lockfile, owner),
     )
 
 
-def _mcp_claims(records, lockfile, scope: Scope, lock_path: str) -> tuple[McpClaim, ...]:
+def _mcp_claims(
+    records, lockfile, scope: Scope, lock_path: str, declared_in: str
+) -> tuple[McpClaim, ...]:
     """Recorded MCP entries; the owner is the package the provenance names, else apm.yml."""
     provenance = getattr(lockfile, "mcp_config_provenance", None) or {}
     claims = []
@@ -658,7 +676,7 @@ def _mcp_claims(records, lockfile, scope: Scope, lock_path: str) -> tuple[McpCla
             McpClaim(
                 name=_printable(name),
                 runtime=_printable(record.locator.runtime or ""),
-                source=_apm_source(lockfile, owner, scope),
+                source=_apm_source(lockfile, owner, scope, declared_in),
                 fingerprint=record.content_hash,
                 evidence_source=lock_path,
             )
