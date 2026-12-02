@@ -86,14 +86,21 @@ def warn_unsupported_primitives(
     ctx: InstallContext | None,
     diagnostics: DiagnosticCollector,
 ) -> None:
-    """Warn once for profiles that intentionally omit package primitives.
+    """Warn once per target for profiles that intentionally omit package primitives.
 
     The warning goes through *diagnostics* only; the install summary renders
     it once. Instructions are not named for a target with a compile family: they
     reach it through ``apm compile``.
     """
-    limited_targets = [target for target in targets if target_warns_unsupported_primitives(target)]
-    if not limited_targets or ctx is None or ctx.cowork_nonsupported_warned:
+    if ctx is None:
+        return
+    warned = ctx.unsupported_warned_targets
+    limited_targets = [
+        target
+        for target in targets
+        if target_warns_unsupported_primitives(target) and target.name not in warned
+    ]
+    if not limited_targets:
         return
     apm_dir = Path(package_info.install_path) / ".apm"
     # Each package dir and the target primitives that can carry it: prompts
@@ -122,4 +129,5 @@ def warn_unsupported_primitives(
             f"{package_label} ({types_text}) will not deploy them"
         )
         diagnostics.warn(message)
+        warned.add(target.name)
         ctx.cowork_nonsupported_warned = True

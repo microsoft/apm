@@ -1192,12 +1192,12 @@ def test_hc_plugin_03_overlap(lifecycle_world: World, target, scope) -> None:
 
     assert result.returncode == 0, _flat(result)
     copies = _skill_copies(scene)
-    assert len(copies) <= 1, f"[{target}+{neighbour}] duplicate plugin skill: {copies}"
+    assert len(copies) == 1, f"[{target}+{neighbour}] plugin skill copies: {copies}"
     scene.witness(
         "HC-PLUGIN-03.overlap",
         before,
         result,
-        Evidence(exit=0, expected=True, observed=len(copies) <= 1),
+        Evidence(exit=0, present={scene.root_id: copies}, expected=1, observed=len(copies)),
     )
 
 

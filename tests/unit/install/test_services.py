@@ -16,7 +16,7 @@ from apm_cli.install.services import (
     _deployed_path_entry,
     _plugin_bin_deployable,
 )
-from apm_cli.integration.targets import KNOWN_TARGETS
+from apm_cli.integration.targets import KNOWN_TARGETS, target_supports_primitive
 from apm_cli.security.executables import AUTHORIZED_GATE_DISABLED, authorized_exec_map
 from apm_cli.utils.paths import portable_relpath
 
@@ -298,6 +298,7 @@ class TestAmendment6Warning:
         """
         ctx = MagicMock()
         ctx.cowork_nonsupported_warned = False
+        ctx.unsupported_warned_targets = set()
         return ctx
 
     def _make_pkg_info(self, tmp_path: Path, non_skill_dirs: list[str] | None = None) -> MagicMock:
@@ -781,3 +782,43 @@ def test_unsupported_primitive_warning_golden_is_rendered_once(
 
     out = " ".join(capsys.readouterr().out.split())
     assert out.count(_UNSUPPORTED_PRIMITIVE_GOLDENS[target_name]) == 1, out
+
+
+def test_one_target_warning_does_not_silence_another_target(tmp_path: Path) -> None:
+    """Each flagged target warns for the first package it cannot fully deploy."""
+    from apm_cli.install.context import InstallContext
+    from apm_cli.install.target_warnings import warn_unsupported_primitives
+    from apm_cli.utils.diagnostics import DiagnosticCollector
+
+    flagged = sorted(n for n, p in KNOWN_TARGETS.items() if p.warn_unsupported_primitives)
+    targets = [KNOWN_TARGETS[name] for name in flagged]
+    # Prompts reach targets that declare commands; agents reach none of them.
+    prompt_gaps = [
+        t.name
+        for t in targets
+        if not any(target_supports_primitive(t, c) for c in ("prompts", "commands"))
+    ]
+    command_carriers = [t.name for t in targets if t.name not in prompt_gaps]
+    assert prompt_gaps and command_carriers, flagged
+    ctx = InstallContext(
+        project_root=tmp_path,
+        apm_dir=tmp_path,
+        apm_package=MagicMock(),
+        existing_lockfile=None,
+        logger=MagicMock(),
+        diagnostics=MagicMock(),
+    )
+    diagnostics = DiagnosticCollector()
+    for package, subdir in (("prompts-pkg", "prompts"), ("agents-pkg", "agents")):
+        primitive_dir = tmp_path / package / ".apm" / subdir
+        primitive_dir.mkdir(parents=True)
+        (primitive_dir / "x.md").write_text("# x\n", encoding="utf-8")
+        warn_unsupported_primitives(
+            MagicMock(install_path=tmp_path / package), package, targets, ctx, diagnostics
+        )
+
+    messages = [d.message for d in diagnostics.by_category().get("warning", [])]
+    for name in command_carriers:
+        expected = f"{name} target does not support these primitives; agents-pkg (agents)"
+        assert any(m.startswith(expected) for m in messages), messages
+    assert len(messages) == len(flagged), messages

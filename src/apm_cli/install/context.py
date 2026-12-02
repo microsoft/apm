@@ -315,6 +315,7 @@ class InstallContext:
     # Cowork integration state
     # ------------------------------------------------------------------
     cowork_nonsupported_warned: bool = False  # integrate (once-per-run guard)
+    unsupported_warned_targets: set[str] = field(default_factory=set)  # integrate (per target)
 
     # ------------------------------------------------------------------
     # Failed-install residue report (#3525)
