@@ -38,17 +38,19 @@ def user_scope_runtime_labels() -> list[str]:
     Derived from each adapter's ``supports_user_scope`` and its remote-shape
     label, so help and errors never keep a second list.
     """
-    from apm_cli.adapters.client._remote_shapes import REMOTE_SHAPES
+    from apm_cli.adapters.client._remote_shapes import REMOTE_SHAPES, remote_shape_of
     from apm_cli.factory import ClientFactory
 
+    declared = sorted(ClientFactory.supported_clients() - set(REMOTE_SHAPES))
     labels: list[str] = []
-    for runtime, shape in REMOTE_SHAPES.items():
+    for runtime in (*REMOTE_SHAPES, *declared):
         try:
             client = ClientFactory.create_client(runtime)
         except ValueError:
             continue
-        if client.supports_user_scope and shape.label not in labels:
-            labels.append(shape.label)
+        label = remote_shape_of(client).label
+        if client.supports_user_scope and label not in labels:
+            labels.append(label)
     return labels
 
 

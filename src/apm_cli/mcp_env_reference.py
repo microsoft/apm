@@ -100,6 +100,17 @@ ENV_REFERENCES: Mapping[tuple[str, str], EnvReference] = {
             _interpolate("{{env:{name}}}", ("command", "env", "headers"), keep_literals=True)
         ),
         "kiro": _both(_interpolate("${{{name}}}", ("env", "headers"), keep_literals=False)),
+        "pi": _both(
+            EnvReference(
+                EnvKind.INTERPOLATE,
+                "${{{name}}}",
+                ("env", "headers"),
+                keep_literals=False,
+                exec_prefix="!",
+                literal_dollar="$$",
+                name_pattern=r"[A-Za-z0-9_-]+",
+            )
+        ),
         "intellij": _both(_interpolate("${{env:{name}}}", ("env", "headers"), keep_literals=False)),
         # Codex has no interpolation (developers.openai.com/codex/mcp): env is
         # forwarded by name through env_vars, and a header through

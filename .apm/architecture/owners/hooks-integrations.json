@@ -148,6 +148,16 @@
       "guards": ["hooks-integrations-mcp-server-table-shape"]
     },
     {
+      "id": "mcp-json-value-encoding",
+      "decision": "Encoding of MCP server entries for registry-declared JSON mcpServers targets (TargetProfile.mcp_json): allowed keys, refusal of values the harness would execute or placeholders it would not expand, server-name pattern, literal-dollar escaping; refusal is the default and every spec field defaults to off; the registry-bound adapter that writes them",
+      "owner": "adapters/client/mcp_json_values.py (McpJsonSpec, encode_mcp_server, exec_refusal, encode_mcp_updates); adapters/client/pi.py (registry-bound Kiro-shaped adapter)",
+      "selectors": [
+        "src/apm_cli/adapters/client/mcp_json_values.py",
+        "src/apm_cli/adapters/client/pi.py"
+      ],
+      "guards": ["registry-delegation-mcp-json-value-encoding"]
+    },
+    {
       "id": "mcp-remote-shape-table",
       "decision": "Per-harness remote MCP output shape (URL key, transport discriminator, unsupported transports and retired APM renders), one evidence-backed row per registered runtime, plus the warn-skip-unclaimed disposition for unsupported transports; an adapter whose row retires earlier shapes keeps native comparison on so those APM writes heal",
       "owner": "adapters/client/_remote_shapes.py (REMOTE_SHAPES, remote_shape_of, skip_unsupported_remote)",
@@ -191,6 +201,7 @@
       "decision": "User-root target capabilities: scoped instruction eligibility and user-scope hook home reference",
       "owner": "integration/targets.py (TargetProfile.include_scoped_in_user_root_context, TargetProfile.user_hook_home_reference, UserHookHomeReference.reference_for)",
       "selectors": [
+        "src/apm_cli/integration/target_locators.py",
         "src/apm_cli/integration/targets.py",
         "src/apm_cli/integration/user_scope_links.py"
       ],

@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
 from click import ClickException
 
+from apm_cli.adapters.client.mcp_json_values import McpJsonSpec
 from apm_cli.core.remediation import AUDIT_TARGET_FLAG_DISABLED
 from apm_cli.core.target_catalog import (
     GOVERNANCE_SCAN_ORDER,
@@ -38,6 +39,11 @@ from apm_cli.core.target_catalog import (
     normalize_target_name,
 )
 from apm_cli.integration import write_seam
+from apm_cli.integration.target_locators import (
+    _decode_cowork_locator,
+    _encode_copilot_app_locator,
+    _encode_cowork_locator,
+)
 from apm_cli.utils.file_ops import obstructed_path_message
 from apm_cli.utils.path_security import (
     PathTraversalError,
@@ -79,6 +85,11 @@ class UserRootVariable:
     """Use a nonblank value untrimmed, as the harness's own resolver does."""
 
 
+_PI_DOCS = (
+    "https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/"
+    "packages/coding-agent/docs/"
+)
+
 USER_ROOT_VARIABLES: dict[str, UserRootVariable] = {
     "claude": UserRootVariable(
         env_var="CLAUDE_CONFIG_DIR",
@@ -103,10 +114,7 @@ USER_ROOT_VARIABLES: dict[str, UserRootVariable] = {
         env_var="PI_CODING_AGENT_DIR",
         default_dir=".pi/agent",
         tool_label="Pi coding agent",
-        evidence_url=(
-            "https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/"
-            "packages/coding-agent/docs/configuration.md"
-        ),
+        evidence_url=_PI_DOCS + "configuration.md",
     ),
     "copilot": UserRootVariable(
         env_var="COPILOT_HOME",
@@ -529,6 +537,9 @@ class TargetProfile:
     trust_hint: str | None = None
     """``[i]`` line a project install prints when the harness requires project trust."""
 
+    mcp_json: McpJsonSpec | None = None
+    """MCP config written as a JSON ``mcpServers`` file at the scope root, if any."""
+
     hosts_agent_plugins: bool = False
     """Whether this target natively registers Agent Plugins v1 packages (OpenAPM 8.5.7)."""
 
@@ -786,27 +797,6 @@ class TargetProfile:
             generated_files=generated_files,
             user_scope=True,
         )
-
-
-def _encode_cowork_locator(path: Path, deploy_root: Path) -> str:
-    """Translate a Cowork path through its native target adapter."""
-    from apm_cli.integration.copilot_cowork_paths import to_lockfile_path
-
-    return to_lockfile_path(path, deploy_root)
-
-
-def _decode_cowork_locator(locator: str, deploy_root: Path) -> Path:
-    """Translate a Cowork lockfile URI through its native target adapter."""
-    from apm_cli.integration.copilot_cowork_paths import from_lockfile_path
-
-    return from_lockfile_path(locator, deploy_root)
-
-
-def _encode_copilot_app_locator(path: Path) -> str:
-    """Translate an app workflow row through its native target adapter."""
-    from apm_cli.integration.copilot_app_db import to_lockfile_uri
-
-    return to_lockfile_uri(path.name)
 
 
 # ------------------------------------------------------------------
@@ -1331,13 +1321,10 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
             (".github/agents/", ".opencode/agents/"),
         ),
     ),
-    # Pi coding agent: .pi/ project root, agent dir ~/.pi/agent ($PI_CODING_AGENT_DIR).
-    # Skills: Agent Skills .agents/skills/ (user: <agent-dir>/skills/). Prompt
-    # templates share Claude command frontmatter and $1/$@ substitution, so
-    # commands reuse claude_command into .pi/prompts/. Instructions compile to
-    # AGENTS.md. Project files load only after Pi's project trust; APM never
-    # writes trust state. Ref (Pi v1.6.0, faac5858):
-    # packages/coding-agent/docs/{skills,prompt-templates,configuration,security}.md
+    # Pi coding agent (v1.6.0, _PI_DOCS): skills in Agent Skills .agents/skills/,
+    # prompt templates (Claude command format) in .pi/prompts/, AGENTS.md, and
+    # mcp.json (env reference row in mcp_env_reference.py; SSE unsupported).
+    # Project files load only after Pi's project trust; APM never writes it.
     "pi": TargetProfile(
         capability=TARGET_CAPABILITIES["pi"],
         root_dir=".pi",
@@ -1357,8 +1344,15 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         },
         pack_cross_map=((".github/skills/", ".agents/skills/"),),
         trust_hint=(
-            "Pi loads .agents/skills and .pi/prompts only after you trust this "
-            "project (pi --approve, or accept Pi's trust prompt)."
+            "Pi loads .agents/skills, .pi/prompts and .pi/mcp.json only after you "
+            "trust this project (pi --approve, or accept Pi's trust prompt)."
+        ),
+        mcp_json=McpJsonSpec(
+            adapter="apm_cli.adapters.client.pi:PiClientAdapter",
+            config_file="mcp.json",
+            label="Pi",
+            evidence_url=_PI_DOCS + "mcp.md",
+            allowed_keys=("command", "args", "env", "cwd", "type", "url", "headers"),
         ),
         warn_unsupported_primitives=True,
     ),
