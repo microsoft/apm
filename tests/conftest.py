@@ -45,6 +45,10 @@ def valid_hook_package(tmp_path: Path) -> Path:
 _TMP_HOME = Path(tempfile.mkdtemp(prefix="apm-test-home-"))
 # Taken before HOME is repointed below: the real home the session must not change (#5594).
 from tests.utils.real_home_guard import RealHomeGuard, real_home, real_root_env  # noqa: E402
+from tests.utils.source_tree_guard import require_local_apm_cli  # noqa: E402
+
+# Before any conftest or test module imports apm_cli: refuse another checkout's (#5808).
+require_local_apm_cli(Path(__file__).resolve().parent.parent)
 
 _REAL_HOME = real_home()
 _REAL_ROOT_ENV = real_root_env()
