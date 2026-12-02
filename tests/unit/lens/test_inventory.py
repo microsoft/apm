@@ -291,3 +291,38 @@ def test_unobserved_mcp_entry_is_unverifiable(tmp_path: Path) -> None:
 
     assert item.state == "unverifiable"
     assert item.locations[0].targets == ("claude",)
+
+
+def test_a_multi_location_copy_ranks_by_its_best_location() -> None:
+    # opencode: later source wins; project OpenCode > global > .agents > .claude.
+    tiers = {".opencode": "project-opencode", ".agents": "agents", ".claude": "claude"}
+
+    def tier_of(harness: str, path: str, scope: str, ctx) -> str | None:
+        return next((tier for root, tier in tiers.items() if f"/{root}/" in path), None)
+
+    apm = _apm("pr-review", f"{PROJECT}/.agents/skills/pr-review")
+    apm = replace(
+        apm,
+        locations=(
+            *apm.locations,
+            replace(apm.locations[0], path=f"{PROJECT}/.claude/skills/pr-review"),
+        ),
+    )
+    ref = (HarnessRef(harness="opencode", detected=True),)
+    apm = replace(apm, locations=tuple(replace(loc, harnesses=ref) for loc in apm.locations))
+    native = _with_target(_native("pr-review", f"{PROJECT}/.opencode/skills/pr-review"), "opencode")
+    rule = SimpleNamespace(
+        kind="skill",
+        rule="ranked",
+        ranking=("project-opencode", "global-opencode", "agents", "claude"),
+        ties="unknown",
+        doc_url="",
+    )
+    readers = _Readers(records={"opencode": SimpleNamespace(order_rules=(rule,))}, tier_of=tier_of)
+
+    ordered = apply_order([apm, native], "opencode", readers, {})
+
+    assert [
+        {(ref.order, ref.order_rank) for loc in item.locations for ref in loc.harnesses}
+        for item in ordered
+    ] == [{("lower", 2)}, {("higher", 1)}]

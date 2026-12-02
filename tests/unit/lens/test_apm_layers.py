@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.lens import apm_layers
 from apm_cli.lens.apm_layers import ScopeContext, read_layer
 from apm_cli.utils.content_hash import compute_file_hash
 from apm_cli.version import get_version
@@ -128,12 +127,10 @@ def test_extra_file_at_any_depth_makes_folder_modified(project: Path, extra: str
     assert skill.locations[0].evidence.reason == "files not in the install record"
 
 
-def test_truncated_walk_is_unverifiable_never_ok(
-    project: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(apm_layers, "MAX_WALK_ENTRIES", 1)
+def test_truncated_walk_is_unverifiable_never_ok(project: Path) -> None:
+    ctx = ScopeContext(scope="project", deploy_root=project, lock_dir=project)
 
-    skill = _by_name(_layer(project))[("skill", "demo")]
+    skill = _by_name(read_layer(ctx, max_walk_entries=1))[("skill", "demo")]
     assert skill.state == "unverifiable"
 
 
@@ -172,11 +169,11 @@ def test_out_of_root_record_is_unverifiable_without_touching_it(
 
     monkeypatch.setattr(os.path, "lexists", spy)
 
-    items = _by_name(_layer(project))
-    location = items[("file", "secret.md")].locations[0]
-    assert location.path == "../secret.md"
-    assert location.evidence.content == "unverifiable"
-    assert location.evidence.reason == f"recorded path outside or not confined to {project}"
+    layer = _layer(project)
+    (cell,) = [cell for cell in layer.coverage if cell.source == "../secret.md"]
+    assert (cell.harness, cell.status) == ("copilot", "unreadable")
+    assert cell.reason == f"recorded path outside or not confined to {project}"
+    assert set(_by_name(layer)) == {("skill", "demo"), ("agent", "rev")}
     assert outside not in touched
 
 
@@ -252,3 +249,64 @@ def test_user_scope_items_name_the_user_manifest(project: Path, tmp_path: Path) 
     skill = _by_name(layer)[("skill", "demo")]
     assert (skill.source.layer, skill.source.declared_in) == ("apm-user", "~/.apm/apm.yml")
     assert _by_name(_layer(project))[("skill", "demo")].source.declared_in == "apm.yml"
+
+
+def test_instruction_deployments_with_different_suffixes_are_one_item() -> None:
+    from apm_cli.lens.apm_layers import _classify_path, _layout
+
+    layout = _layout(False)
+    names = {
+        _classify_path(parts, layout[target][0])[:2]
+        for target, parts in [
+            ("copilot", (".github", "instructions", "python-style.instructions.md")),
+            ("grok-build", (".grok", "rules", "python-style.instructions.md")),
+            ("cursor", (".cursor", "rules", "python-style.mdc")),
+        ]
+    }
+
+    assert names == {("instruction", "python-style")}
+
+
+def test_every_emitted_kind_is_a_contract_kind(project: Path) -> None:
+    from apm_cli.lens.model import KINDS
+
+    lock = project / "apm.lock.yaml"
+    lock.write_text(
+        lock.read_text(encoding="utf-8") + _row("copilot", "NOTES.md", None),
+        encoding="utf-8",
+    )
+
+    layer = _layer(project)
+
+    assert {item.kind for item in layer.items} <= set(KINDS)
+    (cell,) = [cell for cell in layer.coverage if cell.source == "NOTES.md"]
+    assert (cell.status, cell.reason) == (
+        "unsupported",
+        "recorded path matches no copilot primitive layout",
+    )
+
+
+def test_user_rows_under_a_root_variable_keep_their_kind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    claude_root = home / "custom-claude"
+    digest = _write(home, "custom-claude/skills/demo/SKILL.md", "skill\n")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_root))
+    apm_home = home / ".apm"
+    apm_home.mkdir()
+    _lock(
+        apm_home,
+        [
+            _row("claude", "custom-claude/skills/demo", None).replace("project\n", "user\n"),
+            _row("claude", "custom-claude/skills/demo/SKILL.md", digest).replace(
+                "project\n", "user\n"
+            ),
+        ],
+    )
+
+    layer = read_layer(ScopeContext(scope="user", deploy_root=home, lock_dir=apm_home))
+
+    skill = _by_name(layer)[("skill", "demo")]
+    assert skill.state == "ok"
+    assert [location.path for location in skill.locations] == [str(claude_root / "skills" / "demo")]

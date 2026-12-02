@@ -95,7 +95,7 @@ def _ancestor_manifest(cwd: str | None) -> str | None:
         if depth > _ANCESTOR_PROBE_LIMIT:
             return None
         if os.path.lexists(parent / _MANIFEST):
-            return os.path.join(*([".."] * depth), _MANIFEST)
+            return "/".join([*([".."] * depth), _MANIFEST])
         if os.path.lexists(parent / ".git"):
             return None
     return None
@@ -125,8 +125,19 @@ def _scope_contexts(ctx: Mapping[str, Any]) -> list[ScopeContext]:
 # -- join ------------------------------------------------------------------------
 
 
+def _norm(path: str) -> str:
+    """One comparable spelling of a path: normalized separators and case."""
+    return os.path.normcase(os.path.normpath(path))
+
+
 def _under(path: str, roots: Iterable[str]) -> bool:
-    return any(path == root or path.startswith(root.rstrip(os.sep) + os.sep) for root in roots)
+    """Whether *path* is one of *roots* or inside one (separator-agnostic)."""
+    target = _norm(path)
+    for root in roots:
+        base = _norm(root)
+        if target == base or target.startswith(base.rstrip(os.sep) + os.sep):
+            return True
+    return False
 
 
 def _not_checked(item: Item) -> Item:
@@ -187,13 +198,13 @@ def join(
             items.append(replace(item, locations=locations))
     apm_mcp, claimed = mcp_items(layers, scan)
     items.extend(apm_mcp)
-    seen: set[tuple[str, str | None]] = set(claimed)
+    seen: set[tuple[str, str | None]] = {(_norm(path), entry) for path, entry in claimed}
     for native in scan.items:
         if native.source.layer in APM_LAYERS:
             continue  # only the ledger makes an APM claim
         kept = []
         for location in native.locations:
-            key = (location.path, location.entry)
+            key = (_norm(location.path), location.entry)
             if key in seen or (location.entry is None and _under(location.path, apm_paths)):
                 continue
             seen.add(key)
@@ -465,13 +476,17 @@ def _rule_for(readers: _Readers, harness: str, kind: str) -> Any:
     return None
 
 
-def _copy_tier(
-    item: Item, harness: str, readers: _Readers, scan_ctx: Mapping[str, Any]
-) -> str | None:
-    """The ORDER tier of an observed copy; ``None`` when any location's tier is unknown."""
+def _copy_position(
+    item: Item, harness: str, ranking: Sequence[str], readers: _Readers, scan_ctx
+) -> int | None:
+    """Rank of a copy's BEST present location in *ranking*.
+
+    A location *harness* does not read is ignored; a tier the rule does not
+    rank, or no ranked location at all, leaves the copy unranked (``None``).
+    """
     if readers.tier_of is None:
         return None
-    tiers = set()
+    best: int | None = None
     for location in item.locations:
         if location.evidence.present == "no":
             continue
@@ -480,9 +495,12 @@ def _copy_tier(
         except Exception:
             return None
         if tier is None:
+            continue
+        if tier not in ranking:
             return None
-        tiers.add(tier)
-    return tiers.pop() if len(tiers) == 1 else None
+        position = ranking.index(tier)
+        best = position if best is None else min(best, position)
+    return best
 
 
 def _copy_orders(
@@ -495,24 +513,25 @@ def _copy_orders(
     ranking = tuple(getattr(rule, "ranking", None) or ())
     if kind != "ranked" or not ranking:
         return [(None, None) if gone else ("unknown", None) for gone in missing]
-    positions: list[int | None] = []
-    for item, gone in zip(copies, missing, strict=True):
-        tier = None if gone else _copy_tier(item, harness, readers, scan_ctx)
-        positions.append(ranking.index(tier) if tier in ranking else None)
+    positions = [
+        None if gone else _copy_position(item, harness, ranking, readers, scan_ctx)
+        for item, gone in zip(copies, missing, strict=True)
+    ]
     observed = [pos for pos, gone in zip(positions, missing, strict=True) if not gone]
-    if any(pos is None for pos in observed) or len(set(observed)) != len(observed):
-        tie = "coexist" if getattr(rule, "ties", None) == "coexist" else "unknown"
-        same_tier = None not in observed
-        word = tie if same_tier else "unknown"
-        return [(None, None) if gone else (word, None) for gone in missing]
-    order = sorted(observed)
+    if any(pos is None for pos in observed):
+        return [(None, None) if gone else ("unknown", None) for gone in missing]
+    tied = {pos for pos in observed if observed.count(pos) > 1}
+    tie_word = "coexist" if getattr(rule, "ties", None) == "coexist" else "unknown"
+    distinct = sorted(set(observed))
     result: list[tuple[str | None, int | None]] = []
     for pos, gone in zip(positions, missing, strict=True):
         if gone or pos is None:
             result.append((None, None))
-            continue
-        rank = order.index(pos) + 1
-        result.append(("higher" if rank == 1 else "lower", rank))
+        elif pos in tied:
+            result.append((tie_word, None))
+        else:
+            rank = distinct.index(pos) + 1
+            result.append(("higher" if rank == 1 else "lower", rank))
     return result
 
 

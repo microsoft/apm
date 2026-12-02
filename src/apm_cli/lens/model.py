@@ -80,6 +80,7 @@ KINDS: tuple[str, ...] = (
     "hook",
     "mcp",
     "plugin",
+    "canvas",
 )
 
 
