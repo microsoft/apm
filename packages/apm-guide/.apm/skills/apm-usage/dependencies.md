@@ -681,7 +681,7 @@ dependency's target-scoped primitives. They compose via intersection. See
 
 - Type: list of target keys. Stable targets are `copilot`, `claude`, `grok-build`,
   `cursor`, `codex`, `gemini`, `antigravity`, `windsurf`, `kiro`,
-  `opencode`, `agent-skills`, `hermes`, and `grok-bot`. Experimental targets are `openclaw`,
+  `opencode`, `pi`, `agent-skills`, `hermes`, and `grok-bot`. Experimental targets are `openclaw`,
   `copilot-cowork`, `copilot-app`, and `grok-cloud`. `vscode` is a
   deprecated alias of `copilot` (recorded as `copilot` in the lockfile; the
   consumer manifest warns); use `copilot`.

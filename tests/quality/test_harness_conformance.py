@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import re
 import subprocess
 from pathlib import Path
 
@@ -252,6 +253,94 @@ def test_baseline_growth_is_refused_even_when_base_sha_is_repointed() -> None:
         baseline={"HC-ALL-01|a|project": "#1", "HC-ALL-01|b|project": "#1"},
     )
     assert ratchet.baseline_growth(grown, base) == ["HC-ALL-01|b|project"]
+
+
+def test_known_failing_takes_only_cells_new_at_the_base() -> None:
+    """Compared with the base: known_failing never takes a cell the base required or
+    baselined (a demotion or a parked gap), only a new promise's or target's cells."""
+    commit = ratchet.resolve_base_commit()
+    if commit is None:
+        pytest.skip("outside CI and origin/main is not available")
+    base = ratchet.ratchet_at(commit)
+    if base is None:
+        pytest.skip(f"the base {commit[:12]} has no ratchet file yet")
+    grown = ratchet.known_failing_demotions(ratchet.load_ratchet(), base)
+    assert not grown, f"known_failing took cells the base recorded: {grown[:10]}"
+
+
+def test_known_failing_demotions_refuses_a_demotion_or_a_parked_gap() -> None:
+    """Mutation: a required cell and a baseline cell moved to known_failing are refused;
+    a cell new at the base is allowed."""
+    base = ratchet.Ratchet(
+        required={"HC-ALL-01|a|project": "tests/lifecycle/x.py::test_x"},
+        baseline={"HC-ALL-01|b|project": "#1"},
+    )
+    current = ratchet.Ratchet(
+        known_failing={
+            "HC-ALL-01|a|project": "#2",
+            "HC-ALL-01|b|project": "#2",
+            "HC-ALL-01|c|project": "#2",
+        }
+    )
+    assert ratchet.known_failing_demotions(current, base) == [
+        "HC-ALL-01|a|project",
+        "HC-ALL-01|b|project",
+    ]
+
+
+def test_a_known_failing_row_cites_an_issue_and_is_counted_once() -> None:
+    cells = {"HC-ALL-01|a|project": None, "HC-ALL-01|b|project": None}
+    bad = ratchet.Ratchet(
+        required={"HC-ALL-01|a|project": "tests/lifecycle/x.py::test_x"},
+        known_failing={"HC-ALL-01|a|project": "#2", "HC-ALL-01|b|project": "soon"},
+    )
+    assert ratchet.cell_problems(bad, cells) == [
+        "HC-ALL-01|a|project: both required and known_failing",
+        "HC-ALL-01|b|project: known_failing must cite '#<open issue>', not 'soon'",
+    ]
+
+
+def test_every_known_failing_row_reaches_the_open_issue_gate() -> None:
+    from tests.quality.known_cell_issues import known_cells
+
+    rows = ratchet.load_ratchet().known_failing
+    assert rows, "precondition: the ratchet has known_failing rows"
+    gated = known_cells()
+    missing = {key: issue for key, issue in rows.items() if gated.get(f"harness:{key}") != issue}
+    assert not missing, f"known_failing rows the open-issue gate does not see: {missing}"
+
+
+def test_the_test_session_scrubs_every_harness_user_root_variable() -> None:
+    """A developer's harness root variable never reaches a user-scope test cell."""
+    from apm_cli.integration.targets import USER_ROOT_VARIABLES
+    from tests.conftest import SCRUBBED_USER_ROOT_VARIABLES
+
+    registered = sorted(variable.env_var for variable in USER_ROOT_VARIABLES.values())
+    assert sorted(SCRUBBED_USER_ROOT_VARIABLES) == registered
+
+
+def test_the_promise_engine_keeps_known_failing_harness_cells_out_of_the_baseline() -> None:
+    """The engine reads each harness known_failing row as known failing, with its issue."""
+    from tests.lifecycle.obligations import load_generated
+
+    rows = ratchet.load_ratchet().known_failing
+    assert rows, "precondition: the ratchet has known_failing rows"
+    _, _, baseline, known = load_generated()
+    assert {key: known.get(key) for key in rows} == rows
+    assert not set(rows) & set(baseline), sorted(set(rows) & set(baseline))[:5]
+
+
+def test_a_closed_issue_on_a_known_failing_row_fails_the_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mutation: mark the issue a known_failing row cites CLOSED while the row remains."""
+    from tests.quality import test_known_cells_cite_open_issues as gate
+
+    key, issue = next(iter(sorted(ratchet.load_ratchet().known_failing.items())))
+    snapshot = {**gate.load_snapshot(), issue.lstrip("#"): "CLOSED"}
+    monkeypatch.setattr(gate, "load_snapshot", lambda: snapshot)
+    with pytest.raises(AssertionError, match=r"harness:" + re.escape(key)):
+        gate.test_no_known_cell_cites_a_closed_issue()
 
 
 def test_an_unreachable_base_fails_under_ci(tmp_path: Path) -> None:

@@ -82,3 +82,5 @@ steps:
       fence: .github/workflows/apm.yml
       commands: [apm install --frozen, apm audit --ci]
       pins: true
+harness_variants:
+  targets: [pi]

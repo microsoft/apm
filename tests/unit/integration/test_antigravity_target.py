@@ -562,8 +562,9 @@ def test_antigravity_hooks_preserve_sibling_user_hook_names(tmp_path: Path) -> N
     assert "apm" in data
 
 
-def test_antigravity_hooks_skip_when_agents_dir_absent(tmp_path: Path) -> None:
-    # require_dir=True: no .agents/ -> no write, no fabricated file.
+def test_antigravity_hooks_create_agents_dir_when_absent(tmp_path: Path) -> None:
+    # Antigravity is explicit-only and auto_create: selecting it is the opt-in, and
+    # .agents/ is created by its first write, as for its skills and rules (#5771).
     package_dir = _seed_antigravity_hook_package(tmp_path, "agyhooks")
 
     result = HookIntegrator().integrate_hooks_for_target(
@@ -572,8 +573,8 @@ def test_antigravity_hooks_skip_when_agents_dir_absent(tmp_path: Path) -> None:
         tmp_path,
     )
 
-    assert result.files_integrated == 0
-    assert not (tmp_path / ".agents" / "hooks.json").exists()
+    assert result.files_integrated == 1
+    assert "apm" in json.loads((tmp_path / ".agents" / "hooks.json").read_text(encoding="utf-8"))
 
 
 def _seed_matcher_hook_package(tmp_path: Path, matchers: dict[str, str | list[str]]) -> Path:

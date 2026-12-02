@@ -185,8 +185,10 @@ def load_generated(
     required = dict(data.get("required", {}))
     from tests.lifecycle.harness_ratchet import load_ratchet
 
-    required.update(load_ratchet().required)
+    harness = load_ratchet()
+    required.update(harness.required)
     known = dict(data.get("known_failing", {}))
+    known.update(harness.known_failing)
     baseline = {
         key: lane for key, (_, lane) in rows.items() if key not in required and key not in known
     }

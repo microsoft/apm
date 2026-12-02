@@ -122,7 +122,7 @@ CONTEXT_FILES = {"vscode": ".github/copilot-instructions.md"}
 
 # The unsupported-primitive warning HC-UNSUP-01 expects, one [!] line per target.
 # TODO(#5797): import the warn_unsupported_primitives owner's template once every
-# target emits it; today only one profile does (src/apm_cli/install/target_warnings.py).
+# target emits it; today only some profiles do (src/apm_cli/install/target_warnings.py).
 UNSUPPORTED_PRIMITIVES_WARNING = (
     "{target} target does not support these primitives; {package} ({types}) will not deploy them"
 )
@@ -147,19 +147,27 @@ _KNOWN = {
 }
 
 
-def _hc(promise_id: str, scope: str | None = None) -> list:
-    """(target, scope) params of *promise_id*: required cells, or every applicable one."""
-    required = load_ratchet().required
+def _hc(promise_id: str, scope: str | None = None, known: tuple[KnownFailure, ...] = ()) -> list:
+    """(target, scope) params of *promise_id*: required and known_failing cells (the latter
+    marked with the *known* entry citing the issue the ratchet names), or every
+    applicable one."""
+    ratchet = load_ratchet()
     discover = os.environ.get("HC_DISCOVER") == "1"
     params = []
     for target, cell_scope in harness_contract.applicable(promise_id, scope=scope):
         cell = harness_contract.cell_id(promise_id, target, cell_scope)
-        if discover or cell in required:
-            known = _KNOWN.get(cell)
-            marks = (known.mark(),) if known is not None else ()
-            params.append(
-                pytest.param(target, cell_scope, id=f"{target}-{cell_scope}", marks=marks)
-            )
+        marks: tuple = ()
+        if cell in ratchet.known_failing:
+            issue = ratchet.known_failing[cell]
+            match = [k for k in known if k.tracking == issue]
+            assert match, f"{cell}: the witness has no KnownFailure citing {issue}"
+            marks = (match[0].mark(),)
+        elif discover or cell in ratchet.required:
+            ledgered = _KNOWN.get(cell)
+            marks = (ledgered.mark(),) if ledgered is not None else ()
+        else:
+            continue
+        params.append(pytest.param(target, cell_scope, id=f"{target}-{cell_scope}", marks=marks))
     return params
 
 
@@ -980,3 +988,274 @@ def test_hc_mcp_02(lifecycle_world: World, target, scope, beside) -> None:
         absent={"project": [mcp_json]},
     )
     scene.witness("HC-MCP-02", before, result, evidence)
+
+
+# -- HC-AUDIT-02 / HC-POLICY-01 --------------------------------------------------
+
+HIDDEN = "\u202e"
+
+
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-AUDIT-02"))
+def test_hc_audit_02(lifecycle_world: World, target, scope) -> None:
+    """A hidden character planted in each deployed primitive file is a finding."""
+    scene = _scene(lifecycle_world, target, scope)
+    scene.apm("install", scene.spec)
+    planted = sorted(set(scene.deployed()))
+    for rel in planted:
+        path = scene.deploy_root / rel
+        path.write_text(path.read_text(encoding="utf-8") + f"Hidden {HIDDEN} text.\n", "utf-8")
+    before = scene.snapshot()
+
+    if scope == USER:  # audit has no -g form: scan each user-scope file by path
+        runs = [
+            driver.run(lifecycle_world, ("audit", "--file", str(scene.deploy_root / rel)))
+            for rel in planted
+        ]
+        clean = [rel for rel, r in zip(planted, runs, strict=True) if r.returncode == 0]
+        assert not clean, f"[{target}/{scope}] audit --file found nothing in {clean}"
+        result, shown = runs[-1], planted[-1:]
+        output = " ".join(_flat(r) for r in runs)
+    else:
+        result, shown = scene.apm("audit", expect=None), planted
+        output = _flat(result)
+    assert result.returncode != 0, output
+    missed = [rel for rel in planted if Path(rel).name not in output]
+    assert not missed, f"[{target}/{scope}] audit did not report {missed}: {output}"
+    scene.witness(
+        "HC-AUDIT-02",
+        before,
+        result,
+        Evidence(
+            exit=result.returncode,
+            output_matches=[re.escape(Path(rel).name) for rel in shown],
+            unchanged={scene.root_id: planted},
+        ),
+    )
+
+
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-POLICY-01"))
+def test_hc_policy_01(lifecycle_world: World, target, scope) -> None:
+    """A hand-written file under the target root is surfaced by an unmanaged_files deny."""
+    scene = _scene(lifecycle_world, target, scope)
+    scene.apm("install", scene.spec)
+    use_policy(lifecycle_world, "unmanaged-deny")
+    profile = _profile(target)
+    kind = next(
+        k
+        for k in ("instructions", "commands", "agents", "skills", *profile.primitives)
+        if k in profile.primitives and not profile.primitives[k].deploy_root
+    )
+    rel = scene.primitive_path(kind, "hc-hand-written")
+    (scene.deploy_root / rel).parent.mkdir(parents=True, exist_ok=True)
+    (scene.deploy_root / rel).write_text("hand written\n", encoding="utf-8")
+    before = scene.snapshot()
+
+    result = scene.apm("audit", "--ci", "--no-cache", expect=1)
+
+    output = _flat(result)
+    assert result.returncode == 1, output
+    assert "hc-hand-written" in output, f"[{target}] {rel} was not surfaced: {output}"
+    scene.witness(
+        "HC-POLICY-01",
+        before,
+        result,
+        Evidence(exit=1, output_matches=[r"hc-hand-written"], unchanged={scene.root_id: [rel]}),
+    )
+
+
+# -- HC-PLUGIN-01.refuse / HC-PLUGIN-03 ------------------------------------------
+
+AGENT_PLUGIN = "hc-ap-kit"
+CLAUDE_PLUGIN = "hc-claude-kit"
+PLUGIN_SKILL = "hc-plugin-skill"
+PLUGIN_COMMAND = "hc-plugin-command"
+
+
+def _plugin_root(scene: Scene, name: str) -> Path:
+    base = scene.world.root / "hc-src" if scene.scope == "user" else scene.world.project / "vendor"
+    root = base / name
+    skill = root / "skills" / PLUGIN_SKILL / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text(f"---\nname: {PLUGIN_SKILL}\ndescription: hc\n---\n\nUse hc.\n", "utf-8")
+    return root
+
+
+def _plugin_spec(scene: Scene, root: Path) -> str:
+    if scene.scope == "user":
+        return str(root)
+    return "./" + root.relative_to(scene.world.project).as_posix()
+
+
+def _agent_plugin(scene: Scene) -> str:
+    root = _plugin_root(scene, AGENT_PLUGIN)
+    manifest = {
+        "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+        "name": AGENT_PLUGIN,
+        "version": "1.0.0",
+        "description": "hc",
+        "license": "MIT",
+    }
+    (root / "plugin.json").write_text(json.dumps(manifest, indent=2) + "\n", "utf-8")
+    return _plugin_spec(scene, root)
+
+
+def _claude_plugin(scene: Scene) -> str:
+    root = _plugin_root(scene, CLAUDE_PLUGIN)
+    (root / ".claude-plugin").mkdir()
+    manifest = {"name": CLAUDE_PLUGIN, "version": "1.0.0", "description": "hc"}
+    (root / ".claude-plugin" / "plugin.json").write_text(json.dumps(manifest) + "\n", "utf-8")
+    (root / "commands").mkdir()
+    (root / "commands" / f"{PLUGIN_COMMAND}.md").write_text(
+        "---\ndescription: hc\n---\n\nReview hc.\n", "utf-8"
+    )
+    return _plugin_spec(scene, root)
+
+
+def _skill_copies(scene: Scene) -> list[str]:
+    return sorted(
+        p.relative_to(scene.deploy_root).as_posix()
+        for p in scene.deploy_root.rglob(f"{PLUGIN_SKILL}/SKILL.md")
+        if "apm_modules" not in p.parts and "vendor" not in p.parts
+    )
+
+
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-PLUGIN-01.refuse", USER))
+def test_hc_plugin_01_refuse(lifecycle_world: World, target, scope) -> None:
+    """An Agent Plugins dependency is skipped with one [!] line; nothing is written."""
+    scene = _scene(lifecycle_world, target, scope)
+    scene.package = Path(_agent_plugin(scene))
+    scene.drop_dependencies()
+    manifest = scene.manifest_root / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["apm"] = [str(scene.package)]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    skill = scene.primitive_path("skills", PLUGIN_SKILL)
+    before = scene.snapshot()
+
+    result = scene.apm("install", expect=None)
+
+    output = f"{result.stdout}\n{result.stderr}"
+    lines = [line for line in output.splitlines() if "[!]" in line and "Agent Plugins" in line]
+    assert len(lines) == 1, f"[{target}/{scope}] expected one Agent Plugins line: {output}"
+    assert not _skill_copies(scene), f"[{target}/{scope}] a plugin skill was written"
+    scene.witness(
+        "HC-PLUGIN-01.refuse",
+        before,
+        result,
+        Evidence(exit=result.returncode, absent={scene.root_id: [skill]}, expected=1, observed=1),
+    )
+
+
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-PLUGIN-03"))
+def test_hc_plugin_03(lifecycle_world: World, target, scope) -> None:
+    """A Claude-format plugin splits into the target's skill and command files."""
+    scene = _scene(lifecycle_world, target, scope)
+    spec = _claude_plugin(scene)
+    expected = [scene.primitive_path("skills", PLUGIN_SKILL)]
+    if "commands" in (_profile(target).for_scope(user_scope=scope == USER).primitives or {}):
+        expected.append(scene.primitive_path("commands", PLUGIN_COMMAND))
+    before = scene.snapshot()
+
+    result = scene.apm("install", spec)
+
+    missing = [rel for rel in expected if not (scene.deploy_root / rel).is_file()]
+    assert not missing, f"[{target}/{scope}] plugin not split into {missing}"
+    scene.witness(
+        "HC-PLUGIN-03", before, result, Evidence(exit=0, present={scene.root_id: expected})
+    )
+
+
+def _native_neighbour(target: str) -> str:
+    """A native plugin harness whose skills root is *target*'s (registry data)."""
+    profile = _profile(target)
+    shared = harness_contract._skills_root(profile)
+    return next(
+        name
+        for name, other in KNOWN_TARGETS.items()
+        if other is not profile
+        and harness_contract._native_plugin_harness(other)
+        and harness_contract._skills_root(other) == shared
+    )
+
+
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-PLUGIN-03.overlap"))
+def test_hc_plugin_03_overlap(lifecycle_world: World, target, scope) -> None:
+    """With a native harness on the same skills root, each plugin skill lands once."""
+    scene = _scene(lifecycle_world, target, scope)
+    neighbour = _native_neighbour(target)
+    _enable_flag(lifecycle_world, _profile(neighbour))
+    scene.set_targets(target, neighbour)
+    spec = _claude_plugin(scene)
+    before = scene.snapshot()
+
+    result = scene.apm("install", spec)
+
+    assert result.returncode == 0, _flat(result)
+    copies = _skill_copies(scene)
+    assert len(copies) <= 1, f"[{target}+{neighbour}] duplicate plugin skill: {copies}"
+    scene.witness(
+        "HC-PLUGIN-03.overlap",
+        before,
+        result,
+        Evidence(exit=0, expected=True, observed=len(copies) <= 1),
+    )
+
+
+# -- HC-PLUGIN-01.dryrun ---------------------------------------------------------
+
+EXPERIMENTAL_UNKNOWN = KnownFailure(
+    tracking="#3616",
+    reason="an experimental target stays an unknown install target after experimental enable",
+    match=r"Unknown target '\S+'",
+)
+
+
+@pytest.mark.parametrize(
+    ("target", "scope"), _hc("HC-PLUGIN-01.dryrun", known=(EXPERIMENTAL_UNKNOWN,))
+)
+def test_hc_plugin_01_dryrun(lifecycle_world: World, target, scope) -> None:
+    """req-tg-011: --dry-run reports the per-dependency decision of the real install (the
+    Agent Plugins dependency skipped, the ordinary one installed) and writes nothing."""
+    scene = _scene(lifecycle_world, target, scope)
+    ordinary = scene.spec
+    plugin = _agent_plugin(scene)
+    manifest = scene.manifest_root / "apm.yml"
+    holder = next(
+        (rid, base)
+        for rid, base in (
+            ("project", lifecycle_world.project),
+            ("home", lifecycle_world.home),
+            ("apm-home", lifecycle_world.apm_home),
+        )
+        if manifest.resolve().is_relative_to(base.resolve())
+    )
+    manifest_rel = manifest.resolve().relative_to(holder[1].resolve()).as_posix()
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data["dependencies"] = {"apm": [ordinary, plugin]}
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    before = scene.snapshot()
+
+    result = scene.apm("install", "--dry-run")
+
+    assert scene.snapshot() == before, f"[{target}/{scope}] install --dry-run changed files"
+    # The preview's owner stream is stdout (logger.progress); compare whole lines.
+    lines = result.stdout.replace("\r\n", "\n").split("\n")
+    shown = [line for line in lines if PACKAGE in line and "->" in line]
+    assert shown and "install" in shown[0], f"[{target}/{scope}] no decision for {PACKAGE}"
+    decided = [line for line in lines if AGENT_PLUGIN in line and "->" in line]
+    assert decided, f"[{target}/{scope}] no decision for {AGENT_PLUGIN}: {lines}"
+    assert all("-> install" not in line for line in decided), (
+        f"dry-run reports {AGENT_PLUGIN} as installed, not skipped: {decided}"
+    )
+    skip_line = f"[i]   - {plugin} -> skip"
+    assert skip_line in lines, f"[{target}/{scope}] no exact line {skip_line!r}: {decided}"
+    scene.witness(
+        "HC-PLUGIN-01.dryrun",
+        before,
+        result,
+        Evidence(
+            exit=0,
+            output_matches=[rf"(?m)^{re.escape(skip_line)}$"],
+            unchanged={holder[0]: [manifest_rel]},
+        ),
+    )

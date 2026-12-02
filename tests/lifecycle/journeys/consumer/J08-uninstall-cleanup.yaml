@@ -66,3 +66,23 @@ steps:
     files: []
     key_lines: ["No dependencies declared -- lockfile not required"]
 known_cells:
+harness_variants:
+  targets: [pi]
+  replace:
+    "copilot,claude": "{harness}"
+  steps:
+    1:
+      files:
+        - apm.yml
+        - apm.lock.yaml
+        - apm_modules/
+        - "{harness:skills}/review/SKILL.md"
+        - "{harness:skills}/triage/SKILL.md"
+    3:
+      files:
+        - apm_modules/
+        - apm.lock.yaml
+        - "{harness:skills}/live/SKILL.md"
+      key_lines:
+        - "[i] Removed acme/live-kit"
+        - "[*] Pruned 1 orphaned package(s)"

@@ -53,3 +53,12 @@ steps:
     files: []
     key_lines: ["[i] Deployed files verified against apm.lock.yaml."]
 known_cells:
+harness_variants:
+  targets: [pi]
+  replace:
+    "  - cursor\n": "  - {harness}\n"
+    "copilot, cursor": "copilot, {harness}"
+  steps:
+    # The skill already sits in the shared skills dir copilot deployed; nothing new lands, not even a lock row.
+    2:
+      files: []
